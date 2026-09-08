@@ -22,6 +22,7 @@ const js = @import("../js/js.zig");
 
 const Page = @import("../Page.zig");
 const Frame = @import("../Frame.zig");
+const VirtualTime = @import("../VirtualTime.zig");
 const Tokenizer = @import("../css/Tokenizer.zig");
 
 const Node = @import("Node.zig");
@@ -800,7 +801,7 @@ test "WebApi: IntersectionObserver checks slow down only for a page that keeps c
     try tick(frame);
 
     const state = &frame._rendering;
-    const now = lp.datetime.milliTimestamp(.boot);
+    const now = VirtualTime.milli();
 
     // A one-off change from work that doesn't hold the page's settle (here,
     // none at all) is checked at the next frame, before "done".
