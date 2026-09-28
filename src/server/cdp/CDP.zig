@@ -692,6 +692,7 @@ pub const BrowserContext = struct {
         try notification.register(.frame_dom_content_loaded, self, onFrameDOMContentLoaded);
         try notification.register(.frame_loaded, self, onFrameLoaded);
         try notification.register(.javascript_dialog_opening, self, onJavascriptDialogOpening);
+        try notification.register(.virtual_time_budget_expired, self, onVirtualTimeBudgetExpired);
     }
 
     pub fn deinit(self: *BrowserContext) void {
@@ -832,6 +833,11 @@ pub const BrowserContext = struct {
         }
         target.opener_frame_id = toFrameId(event.opener._frame_id);
         return @import("domains/target.zig").popupOpened(target);
+    }
+
+    fn onVirtualTimeBudgetExpired(ctx: *anyopaque, _: *const Notification.VirtualTimeBudgetExpired) !void {
+        const self: *BrowserContext = @ptrCast(@alignCast(ctx));
+        return @import("domains/emulation.zig").virtualTimeBudgetExpired(self);
     }
 
     // A new top-level Page, or the replacement of one after a root
