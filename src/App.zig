@@ -75,6 +75,10 @@ cloud: ?Cloud = null,
 cloud_loaded: bool = false,
 cloud_mutex: std.Io.Mutex = .init,
 
+// Serve workers alive, across threads. Virtual time moves a process-wide
+// clock, so a connection may only skip it while it's the only one.
+live_drivers: std.atomic.Value(u32) = .init(0),
+
 /// Picks the decision model's provider, "gemini" or "typesafe". Unset,
 /// TypeSafe answers: a Google key alone never sends page content to Gemini.
 pub const decision_provider_env_var_name = "LIGHTPANDA_DECISION_PROVIDER";

@@ -292,26 +292,6 @@ test "cdp.runtime: inspector responses go to the session that sent the command" 
 }
 
 // Number of `method` events the client received on `session_id`.
-fn countSentEvents(ctx: *testing.TestContext, method: []const u8, session_id: []const u8) !usize {
-    var count: usize = 0;
-    var i: usize = 0;
-    while (try ctx.getSentMessage(i)) |msg| : (i += 1) {
-        const obj = switch (msg) {
-            .object => |o| o,
-            else => continue,
-        };
-        const sent_method = obj.get("method") orelse continue;
-        if (sent_method != .string or !std.mem.eql(u8, sent_method.string, method)) {
-            continue;
-        }
-        const sent_session_id = obj.get("sessionId") orelse continue;
-        if (sent_session_id == .string and std.mem.eql(u8, sent_session_id.string, session_id)) {
-            count += 1;
-        }
-    }
-    return count;
-}
-
 // V8 keeps Runtime.enable per inspector session: a session only gets the
 // executionContextCreated events it asked for, stamped with its own id.
 test "cdp.runtime: inspector events go to the session that enabled them" {
@@ -324,14 +304,14 @@ test "cdp.runtime: inspector events go to the session that enabled them" {
     try ctx.processMessage(.{ .id = 70, .method = "Runtime.enable", .sessionId = "SID-AUX" });
     try ctx.expectSentResult(null, .{ .id = 70, .session_id = "SID-AUX" });
     try ctx.expectSentEvent("Runtime.executionContextCreated", .{ .context = .{ .auxData = .{ .isDefault = true, .type = "default" } } }, .{ .session_id = "SID-AUX" });
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.executionContextCreated", "SID-AUX"));
-    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.executionContextCreated", "SID-PRIMARY"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.executionContextCreated", "SID-AUX"));
+    try testing.expectEqual(0, try ctx.countSentEvents("Runtime.executionContextCreated", "SID-PRIMARY"));
 
     try ctx.processMessage(.{ .id = 71, .method = "Runtime.enable", .sessionId = "SID-PRIMARY" });
     try ctx.expectSentResult(null, .{ .id = 71, .session_id = "SID-PRIMARY" });
     try ctx.expectSentEvent("Runtime.executionContextCreated", .{ .context = .{ .auxData = .{ .isDefault = true, .type = "default" } } }, .{ .session_id = "SID-PRIMARY" });
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.executionContextCreated", "SID-AUX"));
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.executionContextCreated", "SID-PRIMARY"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.executionContextCreated", "SID-AUX"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.executionContextCreated", "SID-PRIMARY"));
 }
 
 // Lightpanda reports console calls and uncaught exceptions itself. As in
@@ -356,10 +336,10 @@ test "cdp.runtime: console and exception events go to each session that enabled 
     // Only the second session enables Runtime.
     try ctx.processMessage(.{ .id = 1, .method = "Runtime.enable", .sessionId = "SID-AUX" });
     _ = try ls.local.exec("console.log('aux', { tag: 'aux' }); reportError(new TypeError('aux'))", null);
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-AUX"));
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-AUX"));
-    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-PRIMARY"));
-    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-PRIMARY"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.consoleAPICalled", "SID-AUX"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-AUX"));
+    try testing.expectEqual(0, try ctx.countSentEvents("Runtime.consoleAPICalled", "SID-PRIMARY"));
+    try testing.expectEqual(0, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-PRIMARY"));
     const aux_logged = try loggedObjectId(&ctx, "SID-AUX");
     try testing.expectEqual("aux", try stringProperty(&ctx, 2, "SID-AUX", aux_logged, "tag"));
     try testing.expectEqual(null, try stringProperty(&ctx, 3, "SID-PRIMARY", aux_logged, "tag"));
@@ -368,10 +348,10 @@ test "cdp.runtime: console and exception events go to each session that enabled 
     // inspector session, so they name the objects just logged and thrown.
     try ctx.processMessage(.{ .id = 4, .method = "Runtime.enable", .sessionId = "SID-PRIMARY" });
     _ = try ls.local.exec("console.log('both', { tag: 'both' }); reportError(new TypeError('both'))", null);
-    try testing.expectEqual(2, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-AUX"));
-    try testing.expectEqual(2, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-AUX"));
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-PRIMARY"));
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-PRIMARY"));
+    try testing.expectEqual(2, try ctx.countSentEvents("Runtime.consoleAPICalled", "SID-AUX"));
+    try testing.expectEqual(2, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-AUX"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.consoleAPICalled", "SID-PRIMARY"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-PRIMARY"));
     var msg_id: usize = 5;
     for ([_][]const u8{ "SID-AUX", "SID-PRIMARY" }) |session_id| {
         try testing.expectEqual("both", try stringProperty(&ctx, msg_id, session_id, try loggedObjectId(&ctx, session_id), "tag"));
@@ -388,10 +368,10 @@ test "cdp.runtime: console and exception events go to each session that enabled 
     // The first disables it. The second keeps getting them.
     try ctx.processMessage(.{ .id = 20, .method = "Runtime.disable", .sessionId = "SID-PRIMARY" });
     _ = try ls.local.exec("console.log('disabled', { tag: 'disabled' }); reportError(new TypeError('disabled'))", null);
-    try testing.expectEqual(3, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-AUX"));
-    try testing.expectEqual(3, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-AUX"));
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-PRIMARY"));
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-PRIMARY"));
+    try testing.expectEqual(3, try ctx.countSentEvents("Runtime.consoleAPICalled", "SID-AUX"));
+    try testing.expectEqual(3, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-AUX"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.consoleAPICalled", "SID-PRIMARY"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-PRIMARY"));
 }
 
 test "cdp.runtime: a session that never enabled Runtime gets no console or exception events" {
@@ -414,8 +394,8 @@ test "cdp.runtime: a session that never enabled Runtime gets no console or excep
     frame.js.localScope(&ls);
     defer ls.deinit();
     _ = try ls.local.exec("console.log('detached', { tag: 'detached' }); reportError(new TypeError('detached'))", null);
-    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-PRIMARY"));
-    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-PRIMARY"));
+    try testing.expectEqual(0, try ctx.countSentEvents("Runtime.consoleAPICalled", "SID-PRIMARY"));
+    try testing.expectEqual(0, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-PRIMARY"));
 }
 
 test "cdp.runtime: executionContextsCleared goes to each session that enabled Runtime" {
@@ -434,15 +414,15 @@ test "cdp.runtime: executionContextsCleared goes to each session that enabled Ru
     // event is Lightpanda's own.
     try ctx.processMessage(.{ .id = 3, .method = "Runtime.enable", .sessionId = "SID-AUX" });
     try navigate(&ctx, target, 4, "?aux");
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.executionContextsCleared", "SID-AUX"));
-    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.executionContextsCleared", primary));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.executionContextsCleared", "SID-AUX"));
+    try testing.expectEqual(0, try ctx.countSentEvents("Runtime.executionContextsCleared", primary));
 
     // Both enable it: each gets the same events.
     try ctx.processMessage(.{ .id = 5, .method = "Runtime.enable", .sessionId = primary });
     try navigate(&ctx, target, 6, "?both");
-    const primary_cleared = try countSentEvents(&ctx, "Runtime.executionContextsCleared", primary);
+    const primary_cleared = try ctx.countSentEvents("Runtime.executionContextsCleared", primary);
     try testing.expect(primary_cleared > 0);
-    try testing.expectEqual(1 + primary_cleared, try countSentEvents(&ctx, "Runtime.executionContextsCleared", "SID-AUX"));
+    try testing.expectEqual(1 + primary_cleared, try ctx.countSentEvents("Runtime.executionContextsCleared", "SID-AUX"));
 }
 
 // The params of the last `method` event the client received on `session_id`.
@@ -572,7 +552,7 @@ test "cdp.runtime: an exception whose error event is cancelled is not reported" 
     try ctx.expectSentEvent("Runtime.exceptionThrown", .{
         .exceptionDetails = .{ .exception = .{ .type = "string", .value = "loud" } },
     }, .{});
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-X"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-X"));
 }
 
 test "cdp.runtime: an unhandled rejection emits Runtime.exceptionThrown once" {
@@ -594,7 +574,7 @@ test "cdp.runtime: an unhandled rejection emits Runtime.exceptionThrown once" {
         \\Promise.reject(new TypeError('nope'));
     , null);
     // Reported at the end of the microtask checkpoint, not when rejected.
-    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-X"));
+    try testing.expectEqual(0, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-X"));
     ls.local.runMicrotasks();
 
     try ctx.expectSentEvent("Runtime.exceptionThrown", .{
@@ -607,7 +587,7 @@ test "cdp.runtime: an unhandled rejection emits Runtime.exceptionThrown once" {
 
     // A later checkpoint doesn't report it again.
     ls.local.runMicrotasks();
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-X"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-X"));
     try testing.expectEqual(1, try (try ls.local.exec("window.unhandled", null)).toI32());
 }
 
@@ -636,7 +616,7 @@ test "cdp.runtime: a rejection handled before the checkpoint ends is not reporte
     , null);
     ls.local.runMicrotasks();
 
-    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-X"));
+    try testing.expectEqual(0, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-X"));
     try testing.expectEqual(0, try (try ls.local.exec("window.events.length", null)).toI32());
 }
 
@@ -670,7 +650,7 @@ test "cdp.runtime: a rejection whose unhandledrejection event is cancelled is no
     try ctx.expectSentEvent("Runtime.exceptionThrown", .{
         .exceptionDetails = .{ .text = "Uncaught (in promise)", .exception = .{ .type = "string", .value = "loud" } },
     }, .{});
-    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-X"));
+    try testing.expectEqual(1, try ctx.countSentEvents("Runtime.exceptionThrown", "SID-X"));
 }
 
 test "cdp.runtime: an exception carries the id of the context it was thrown in" {
