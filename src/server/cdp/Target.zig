@@ -56,6 +56,9 @@ pub const max_targets = 16;
 
 const CapturedResponse = struct {
     must_encode: bool,
+    // The MIME type of a text response. A body in a charset other than
+    // UTF-8 is decoded to UTF-8 before it is returned, as in Chrome.
+    text_mime: ?Mime = null,
     // null once evicted (size limit). We keep the map entry so that we
     // can give an "evicted" error instead of "unknown"
     data: ?std.ArrayList(u8),
@@ -708,6 +711,11 @@ fn onHttpResponseHeadersDone(ctx: *anyopaque, msg: *const Notification.ResponseH
                     break :blk null;
                 }
                 break :blk try std.ArrayList(u8).initCapacity(self.cdp.allocator, body_len);
+            },
+            .text_mime = blk: {
+                const ct = msg.transfer.contentType() orelse break :blk null;
+                const mime = Mime.parse(ct) catch break :blk null;
+                break :blk if (mime.isText()) mime else null;
             },
             // Encode the data in base64 by default, but don't encode
             // for well known content-type.

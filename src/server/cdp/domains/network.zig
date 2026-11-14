@@ -28,6 +28,7 @@ const net_error = @import("../../net_error.zig");
 const Config = @import("../../../Config.zig");
 const URL = @import("../../../browser/URL.zig");
 const Mime = @import("../../../browser/Mime.zig");
+const FileReader = @import("../../../browser/webapi/FileReader.zig");
 const Notification = @import("../../../Notification.zig");
 
 const HttpClient = @import("../../../network/HttpClient.zig");
@@ -415,6 +416,36 @@ fn getResponseBody(cmd: *CDP.Command) !void {
     const data = resp.data orelse {
         return cmd.sendError(-32000, "Request content was evicted from inspector cache", .{});
     };
+
+    // Like Chrome, return a text body in another charset decoded to UTF-8, so
+    // clients that read the body as UTF-8 get the text the page shows.
+    if (resp.text_mime) |*mime| {
+        const data_ = data.items;
+        // A document whose Content-Type has no charset is decoded with its
+        // <meta charset>, as the frame does (a UTF-16 one meaning UTF-8).
+        const charset: ?[]const u8 = blk: {
+            if (key.kind == .loader and mime.content_type == .text_html and mime.is_default_charset) {
+                const label = Mime.prescanCharset(data_) orelse break :blk null;
+                break :blk if (std.ascii.startsWithIgnoreCase(label, "utf-16")) null else label;
+            }
+            break :blk mime.explicitCharset();
+        };
+        // A BOM wins over the charset, and is not part of the text.
+        const has_bom = std.mem.startsWith(u8, data_, "\xEF\xBB\xBF") or
+            std.mem.startsWith(u8, data_, "\xFE\xFF") or
+            std.mem.startsWith(u8, data_, "\xFF\xFE");
+        const is_utf8 = if (charset) |label| std.ascii.eqlIgnoreCase(label, "utf-8") else true;
+        if (has_bom or !is_utf8) {
+            if (FileReader.decodeText(cmd.arena, data_, charset, "")) |text| {
+                if (std.unicode.utf8ValidateSlice(text)) {
+                    return cmd.sendResult(.{
+                        .body = text,
+                        .base64Encoded = false,
+                    }, .{ .size_hint = text.len });
+                }
+            } else |_| {}
+        }
+    }
 
     // must_encode trusts the declared charset; a server can declare UTF-8 and
     // still send invalid bytes.
@@ -1544,6 +1575,10 @@ const EchoDriver = struct {
     }
 
     fn run(bc: *CDP.BrowserContext, frame_id: u32, body: []const u8, partial: ?u32) ![14]u8 {
+        return runUrl(bc, frame_id, "http://127.0.0.1:9582/echo_body", body, partial);
+    }
+
+    fn runUrl(bc: *CDP.BrowserContext, frame_id: u32, url: [:0]const u8, body: []const u8, partial: ?u32) ![14]u8 {
         const client = &bc.cdp.browser.http_client;
         var request_id: [14]u8 = undefined;
         _ = std.mem.print(&request_id, "REQ-{d:0>10}", .{client.next_request_id +% 1}) catch unreachable;
@@ -1553,7 +1588,7 @@ const EchoDriver = struct {
             .frame_id = frame_id,
             .loader_id = 1,
             .method = .POST,
-            .url = "http://127.0.0.1:9582/echo_body",
+            .url = url,
             .body = body,
             .partial = partial,
             .origin = (try testing.firstTarget(bc)).security_origin,
@@ -1624,6 +1659,66 @@ test "cdp.Network: enable maxResourceBufferSize evicts oversized bodies" {
     });
     try ctx.expectSentError(-32000, "Request content was evicted from inspector cache", .{ .id = 5 });
     try testing.expectEqual(0, target.captured_responses_size);
+}
+
+test "cdp.Network: getResponseBody decodes a text body from its charset or BOM" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-CHS", .session_id = "SID-CHS" });
+    const page = try bc.session.createPage();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    const latin1 = try EchoDriver.runUrl(bc, page.frame_id, "http://127.0.0.1:9582/echo_body?charset=iso-8859-1", "caf\xe9", null);
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "Network.getResponseBody",
+        .params = .{ .requestId = &latin1 },
+    });
+    try ctx.expectSentResult(.{ .body = "caf\u{e9}", .base64Encoded = false }, .{ .id = 2 });
+
+    const sjis = try EchoDriver.runUrl(bc, page.frame_id, "http://127.0.0.1:9582/echo_body?charset=shift_jis", "\x93\xfa\x96\x7b", null);
+    try ctx.processMessage(.{
+        .id = 3,
+        .method = "Network.getResponseBody",
+        .params = .{ .requestId = &sjis },
+    });
+    try ctx.expectSentResult(.{ .body = "\u{65e5}\u{672c}", .base64Encoded = false }, .{ .id = 3 });
+
+    const bom = try EchoDriver.runUrl(bc, page.frame_id, "http://127.0.0.1:9582/echo_body?charset=utf-8", "\xEF\xBB\xBF{}", null);
+    try ctx.processMessage(.{
+        .id = 4,
+        .method = "Network.getResponseBody",
+        .params = .{ .requestId = &bom },
+    });
+    try ctx.expectSentResult(.{ .body = "{}", .base64Encoded = false }, .{ .id = 4 });
+}
+
+test "cdp.Network: getResponseBody decodes a document with its meta charset" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-MCS", .session_id = "SID-MCS" });
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    const page = try bc.session.createPage();
+    try page.navigate("http://127.0.0.1:9582/meta_charset_document", .{});
+    try testing.waitForPage(bc);
+
+    const loader_id = id.toLoaderId((try testing.firstTarget(bc)).mainFrame().?._loader_id);
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "Network.getResponseBody",
+        .params = .{ .requestId = &loader_id },
+    });
+    try ctx.expectSentResult(.{
+        .body = "<meta charset=\"shift_jis\"><p>\u{65e5}\u{672c}</p>",
+        .base64Encoded = false,
+    }, .{ .id = 2 });
 }
 
 test "cdp.Network: getResponseBody omits a partial body" {

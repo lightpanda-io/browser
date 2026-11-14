@@ -1061,6 +1061,26 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    if (std.mem.eql(u8, path, "/meta_charset_document")) {
+        // The charset is only in the document, not in the Content-Type.
+        return req.respond("<meta charset=\"shift_jis\"><p>\x93\xfa\x96\x7b</p>", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/html" },
+            },
+        });
+    }
+
+    if (std.mem.startsWith(u8, path, "/echo_body?charset=")) {
+        var body_buf: [4096]u8 = undefined;
+        const body = try req.readerExpectNone(&body_buf).allocRemaining(req_allocator, .limited(body_buf.len));
+        const content_type = try std.fmt.allocPrint(req_allocator, "text/plain; charset={s}", .{path["/echo_body?charset=".len..]});
+        return req.respond(body, .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = content_type },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/echo_body")) {
         // Echo the request body back verbatim, so tests can assert on the bytes
         // a request actually sent rather than just on its status.
