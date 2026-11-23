@@ -82,6 +82,15 @@ const purge_expired_sql =
     \\     and stored_at + max_age - age_at_store <= $1
 ;
 
+const evict_overflow_sql =
+    \\ delete from cache
+    \\ where rowid in (
+    \\     select rowid from cache
+    \\     order by stored_at desc
+    \\     limit -1 offset $1
+    \\ )
+;
+
 const SqliteCachePath = union(enum) {
     path: []const u8,
     memory,
@@ -168,7 +177,7 @@ fn open(allocator: std.mem.Allocator, path: SqliteCachePath, entry_limit: u32) !
             allocator.free(conn_caches);
         }
 
-        inline for (.{ select_sql, insert_sql }) |sql| {
+        inline for (.{ select_sql, insert_sql, purge_expired_sql, evict_overflow_sql }) |sql| {
             const stmt = try conn.prepareCached(&cc.stmts, allocator, sql);
             try stmt.reset();
         }
@@ -239,7 +248,9 @@ pub fn maintenance(self: *SqliteCache, now: u64) void {
     };
     defer self.pool.release(conn);
 
-    conn.exec(purge_expired_sql, .{@as(i64, @intCast(now))}) catch |err| {
+    const stmts = self.cacheFor(conn);
+
+    purgeExpired(conn, stmts, self.allocator, now) catch |err| {
         log.err(.cache, "purge expired", .{ .err = err });
     };
     const purged = conn.changes();
@@ -248,18 +259,27 @@ pub fn maintenance(self: *SqliteCache, now: u64) void {
         return;
     }
 
-    conn.exec(
-        \\ delete from cache
-        \\ where rowid in (
-        \\     select rowid from cache
-        \\     order by stored_at desc
-        \\     limit -1 offset $1
-        \\ )
-    , .{@as(i64, @intCast(self.entry_limit))}) catch |err| {
+    evictOverflow(conn, stmts, self.allocator, self.entry_limit) catch |err| {
         log.err(.cache, "evict overflow", .{ .err = err });
     };
 
     log.debug(.cache, "maintenance", .{ .purged = purged, .evicted = conn.changes() });
+}
+
+fn purgeExpired(conn: Sqlite.Conn, stmts: *Sqlite.StmtCache, allocator: std.mem.Allocator, now: u64) !void {
+    const stmt = try conn.prepareCached(stmts, allocator, purge_expired_sql);
+    defer stmt.reset() catch {};
+
+    try stmt.bind(.{@as(i64, @intCast(now))});
+    try stmt.stepToCompletion();
+}
+
+fn evictOverflow(conn: Sqlite.Conn, stmts: *Sqlite.StmtCache, allocator: std.mem.Allocator, entry_limit: u32) !void {
+    const stmt = try conn.prepareCached(stmts, allocator, evict_overflow_sql);
+    defer stmt.reset() catch {};
+
+    try stmt.bind(.{@as(i64, @intCast(entry_limit))});
+    try stmt.stepToCompletion();
 }
 
 const select_sql =
