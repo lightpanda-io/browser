@@ -630,6 +630,11 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     if (style_manager.getCachedLayout(self, kind)) |width| {
         return width;
     }
+    // Sized as if empty, so its descendants' container queries can't size it
+    if (mode != .scrollable and style_manager.sizeContainment(self) != .normal) {
+        style_manager.setCacheLayout(self, kind, 0);
+        return 0;
+    }
     const fill = StyleManager.fill_check.enter(style_manager);
     defer StyleManager.fill_check.exit(fill);
 
@@ -1234,6 +1239,12 @@ pub fn boxHeight(self: *Element, owner: *Frame) f64 {
     if (style_manager.aspectRatio(self)) |aspect| {
         return ratioHeight(self, aspect, edges, cached, owner);
     }
+    if (style_manager.sizeContainment(self) == .size) {
+        // Not cached as the content's height: scrollHeight reads that
+        const height = clampHeight(self, @max(own.value, edges.padding), edges, owner);
+        style_manager.setCacheLayout(self, .box_height, height);
+        return height;
+    }
     const content = cached.content orelse measureContentHeight(self, owner);
     // The fallback stands in for an empty box, padding included
     const height = clampHeight(self, @max(own.value, content + edges.padding), edges, owner);
@@ -1250,7 +1261,7 @@ fn ratioHeight(self: *Element, aspect: StyleManager.UsedAspectRatio, edges: Edge
         @max(edges.padding, aspect.ratio.heightOf(boxWidth(self, owner)))
     else
         aspect.ratio.heightOf(innerWidth(self, owner)) + edges.padding;
-    if (self.getTag().isReplacedOrControl()) {
+    if (self.getTag().isReplacedOrControl() or style_manager.sizeContainment(self) == .size) {
         const clamped = clampHeight(self, height, edges, owner);
         style_manager.setCacheLayout(self, .box_height, clamped);
         return clamped;
