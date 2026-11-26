@@ -49,7 +49,7 @@ const schema_version = 4;
 // overflow pages.
 const schema = [_][:0]const u8{
     \\ create table cache (
-    \\      url               text not null primary key,
+    \\      url               text not null,
     \\      private           integer not null,
     \\      status            integer not null,
     \\      stored_at         integer not null,
@@ -62,9 +62,11 @@ const schema = [_][:0]const u8{
     \\      vary_headers      blob not null,
     \\      headers           blob not null,
     \\      script_cache      blob,
-    \\      body              blob not null
+    \\      body              blob not null,
+    \\      primary key (url, private)
     \\ ) strict
     ,
+    "create index cache_url on cache(url)",
     "create index cache_stored_at on cache(stored_at)",
     \\ create index cache_expiry on cache(stored_at + max_age - age_at_store)
     \\     where etag is null and last_modified is null
@@ -91,7 +93,9 @@ const select_sql =
     \\ select status, stored_at, age_at_store, max_age, must_revalidate,
     \\     content_type, etag, last_modified, vary_headers, headers,
     \\     script_cache, body
-    \\ from cache where url = $1
+    \\ from cache where url = $1 and (private = 0 or $2)
+    \\ order by private desc
+    \\ limit 1
 ;
 
 const insert_sql =
@@ -101,9 +105,18 @@ const insert_sql =
     \\ values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ;
 
-const put_script_cache_sql = "update cache set script_cache = $1 where url = $2 and body = $3";
-const delete_sql = "delete from cache where url = $1";
-const keep_stored_headers_sql = "select headers from cache where url = $1";
+// Picks the same row select does for this url: the private row when
+// privatecache is on and one exists, otherwise the shared row. Keeps
+// deletes/updates from touching the other row's entry.
+const target_rowid_sql =
+    \\ select rowid from cache where url = $1 and (private = 0 or $2)
+    \\ order by private desc
+    \\ limit 1
+;
+
+const put_script_cache_sql = "update cache set script_cache = $1 where rowid = $2 and body = $3";
+const delete_sql = "delete from cache where rowid = $1";
+const keep_stored_headers_sql = "select headers from cache where rowid = $1";
 const renew_update_sql =
     \\ update cache
     \\ set stored_at = $1,
@@ -115,7 +128,7 @@ const renew_update_sql =
     \\     last_modified = coalesce($7, last_modified),
     \\     vary_headers = $8,
     \\     headers = $9
-    \\ where url = $10
+    \\ where rowid = $10
 ;
 
 // Each name below is resolved to a per-connection array index at comptime,
@@ -124,6 +137,7 @@ const Pool = PoolMod.Pool(.{
     .purge_expired = purge_expired_sql,
     .evict_overflow = evict_overflow_sql,
     .select = select_sql,
+    .target_rowid = target_rowid_sql,
     .insert = insert_sql,
     .put_script_cache = put_script_cache_sql,
     .delete = delete_sql,
@@ -278,9 +292,9 @@ pub fn get(self: *SqliteCache, arena: std.mem.Allocator, body_allocator: std.mem
     var conn = try self.pool.acquire();
     defer self.pool.release(conn);
 
-    return readEntry(&conn, arena, body_allocator, req) catch |err| switch (err) {
+    return readEntry(&conn, arena, body_allocator, req, self.privatecache) catch |err| switch (err) {
         error.CorruptEntry => {
-            discardCorrupt(&conn, req.url);
+            discardCorrupt(&conn, req.url, self.privatecache);
             return .miss;
         },
         else => return err,
@@ -292,8 +306,11 @@ fn readEntry(
     arena: std.mem.Allocator,
     body_allocator: std.mem.Allocator,
     req: CacheGetRequest,
+    privatecache: bool,
 ) !CacheGetResult {
-    const entry = try conn.row(.select, .{req.url}) orelse {
+    // Private rows win over shared rows for the same URL, but only when
+    // privatecache is enabled; otherwise ignore any (stale) private rows.
+    const entry = try conn.row(.select, .{ req.url, privatecache }) orelse {
         log.debug(.cache, "miss", .{ .url = req.url, .reason = "missing" });
         return .miss;
     };
@@ -362,7 +379,7 @@ pub fn put(self: *SqliteCache, req: CachePutRequest, body: []const u8) !void {
 
     try conn.exec(.insert, .{
         req.url,
-        false,
+        req.private,
         @as(i64, @intCast(req.status)),
         req.stored_at,
         @as(i64, @intCast(req.age_at_store)),
@@ -383,11 +400,13 @@ pub fn putScriptCache(self: *SqliteCache, url: []const u8, body: []const u8, byt
     var conn = try self.pool.acquire();
     defer self.pool.release(conn);
 
-    // We match on the body to make sure we're setting the script_cache for
-    // the right body. It is possible, though unlikely, that this row has been
-    // updated since we read it with a new body. If so, our cached script would
-    // no longer be valid.
-    try conn.exec(.put_script_cache, .{ Blob{ .data = bytes }, url, Blob{ .data = body } });
+    const rowid = try targetRowid(&conn, url, self.privatecache) orelse return;
+
+    // We also match on the body to make sure we're setting the script_cache
+    // for the right body. It is possible, though unlikely, that this row has
+    // been updated since we read it with a new body. If so, our cached
+    // script would no longer be valid.
+    try conn.exec(.put_script_cache, .{ Blob{ .data = bytes }, rowid, Blob{ .data = body } });
 }
 
 pub fn clear(self: *SqliteCache) !void {
@@ -405,19 +424,30 @@ pub fn evict(self: *SqliteCache, url: []const u8) void {
     };
     defer self.pool.release(conn);
 
-    deleteEntry(&conn, url);
+    deleteEntry(&conn, url, self.privatecache);
     log.debug(.cache, "evict", .{ .url = url });
 }
 
-fn deleteEntry(conn: *Pool.Conn, url: []const u8) void {
-    conn.exec(.delete, .{url}) catch |err| {
+fn targetRowid(conn: *Pool.Conn, url: []const u8, privatecache: bool) !?i64 {
+    const row = try conn.row(.target_rowid, .{ url, privatecache }) orelse return null;
+    defer row.deinit();
+    return row.get(i64, 0);
+}
+
+fn deleteEntry(conn: *Pool.Conn, url: []const u8, privatecache: bool) void {
+    deleteRow(conn, url, privatecache) catch |err| {
         log.err(.cache, "delete from cache", .{ .url = url, .err = err });
     };
 }
 
-fn discardCorrupt(conn: *Pool.Conn, url: []const u8) void {
+fn deleteRow(conn: *Pool.Conn, url: []const u8, privatecache: bool) !void {
+    const rowid = try targetRowid(conn, url, privatecache) orelse return;
+    try conn.exec(.delete, .{rowid});
+}
+
+fn discardCorrupt(conn: *Pool.Conn, url: []const u8, privatecache: bool) void {
     log.warn(.cache, "discarding corrupt entry", .{ .url = url });
-    deleteEntry(conn, url);
+    deleteEntry(conn, url, privatecache);
 }
 
 pub fn renew(self: *SqliteCache, arena: std.mem.Allocator, req: RenewResponse) !void {
@@ -429,13 +459,19 @@ pub fn renew(self: *SqliteCache, arena: std.mem.Allocator, req: RenewResponse) !
 
     assertLowercaseNames(req.headers);
 
+    const rowid = try targetRowid(&conn, req.url, self.privatecache) orelse {
+        log.debug(.cache, "miss", .{ .url = req.url, .reason = "missing" });
+        try conn.raw().commit();
+        return;
+    };
+
     // The 304's headers replace stored ones with the same name, except
     // content-length, which describes the 304 itself.
     var encoded: std.Io.Writer.Allocating = .init(arena);
     var encoder: HeaderEncoder = .{ .writer = &encoded.writer };
-    keepStoredHeaders(&conn, &encoder, req) catch |err| switch (err) {
+    keepStoredHeaders(&conn, &encoder, rowid, req) catch |err| switch (err) {
         error.CorruptEntry => {
-            discardCorrupt(&conn, req.url);
+            discardCorrupt(&conn, req.url, self.privatecache);
             try conn.raw().commit();
             return;
         },
@@ -464,7 +500,7 @@ pub fn renew(self: *SqliteCache, arena: std.mem.Allocator, req: RenewResponse) !
         directive.last_modified,
         Blob{ .data = &vary_digest },
         Blob{ .data = encoded.written() },
-        req.url,
+        rowid,
     });
 
     try conn.raw().commit();
@@ -476,8 +512,8 @@ pub fn renew(self: *SqliteCache, arena: std.mem.Allocator, req: RenewResponse) !
 }
 
 // Encodes the stored headers the 304 doesn't replace.
-fn keepStoredHeaders(conn: *Pool.Conn, encoder: *HeaderEncoder, req: RenewResponse) !void {
-    const current = try conn.row(.keep_stored_headers, .{req.url}) orelse {
+fn keepStoredHeaders(conn: *Pool.Conn, encoder: *HeaderEncoder, rowid: i64, req: RenewResponse) !void {
+    const current = try conn.row(.keep_stored_headers, .{rowid}) orelse {
         log.debug(.cache, "miss", .{ .url = req.url, .reason = "missing" });
         return error.CacheEntryNotFound;
     };
