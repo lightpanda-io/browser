@@ -46,6 +46,7 @@ _observing: std.ArrayList(Observing) = .empty,
 _pending_records: std.ArrayList(*MutationRecord) = .empty,
 /// Intrusively linked to next element (see Frame.zig).
 node: std.DoublyLinkedList.Node = .{},
+_frame: ?js.FrameHandle = null,
 
 const Observing = struct {
     target: *Node,
@@ -165,7 +166,7 @@ pub fn observe(self: *MutationObserver, target: *Node, options: ObserveOptions, 
         .options = store_options,
     });
 
-    if (self._observing.items.len == 1) {
+    if (self._frame == null) {
         try Frame.observers.registerMutationObserver(frame, self);
     }
 }
@@ -173,11 +174,9 @@ pub fn observe(self: *MutationObserver, target: *Node, options: ObserveOptions, 
 pub fn disconnect(self: *MutationObserver, frame: *Frame) void {
     releaseAll(self._pending_records.items, frame.page);
     self._pending_records.clearRetainingCapacity();
-
-    if (self._observing.items.len > 0) {
-        Frame.observers.unregisterMutationObserver(frame, self);
-    }
     self._observing.clearRetainingCapacity();
+    // This can drop the reference that keeps us alive.
+    Frame.observers.unregisterMutationObserver(self, frame.page);
 }
 
 fn takeRecords(self: *MutationObserver, frame: *Frame) !js.Value {
