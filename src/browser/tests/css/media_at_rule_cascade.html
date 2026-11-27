@@ -98,6 +98,14 @@
   @MEDIA SCREEN AND (MIN-WIDTH: 100PX) {
     #upper-case { display: none; }
   }
+  /* Range form: Tailwind 4 compiles `hidden sm:block` to these rules. */
+  #range-shown { display: none; }
+  @media (width >= 40rem) {
+    #range-shown { display: block; }
+  }
+  @media (width < 40rem) {
+    #range-miss { display: none; }
+  }
 </style>
 
 <body>
@@ -118,6 +126,8 @@
   <div id="nested-inner-miss">nested-inner-miss</div>
   <div id="ws-heavy">ws-heavy</div>
   <div id="upper-case">upper-case</div>
+  <div id="range-shown">range-shown</div>
+  <div id="range-miss">range-miss</div>
   <div id="dyn-target">dyn-target</div>
   <div id="dyn2-target">dyn2-target</div>
   <div id="deep-nest-target">deep-nest-target</div>
@@ -273,6 +283,13 @@
   // lower-case form — at-keywords, types, features, and units are all
   // case-insensitive.
   testing.expectFalse($('#upper-case').checkVisibility());
+}
+</script>
+
+<script id=cascade_range_syntax>
+{
+  testing.expectTrue($('#range-shown').checkVisibility());
+  testing.expectTrue($('#range-miss').checkVisibility());
 }
 </script>
 
