@@ -347,12 +347,16 @@ test "preload: prescan" {
         \\<link rel="stylesheet" href="unit_sheet.css">
         \\<link rel="stylesheet" href="unit_sheet.css">
         \\<link rel="alternate stylesheet" href="unit_alternate.css">
+        \\<link rel="preload stylesheet" as="style" href="unit_keyword.css">
+        \\<link rel=" Stylesheet " href="unit_case.css">
         \\<link rel="preload" as="style" href="unit_hinted.css">
         \\<link rel="stylesheet" href="data:text/css,p{}">
         \\<link rel="stylesheet">
         \\<template><link rel="stylesheet" href="unit_templated.css"></template>
         \\<noscript><link rel="stylesheet" href="unit_noscripted.css"></noscript>
     );
-    try testing.expectEqual(1, frame._preloaded_stylesheets.count());
+    try testing.expectEqual(3, frame._preloaded_stylesheets.count());
     try testing.expectEqual(true, frame._preloaded_stylesheets.contains("http://127.0.0.1:9582/serve-count/sub/unit_sheet.css"));
+    try testing.expectEqual(true, frame._preloaded_stylesheets.contains("http://127.0.0.1:9582/serve-count/sub/unit_keyword.css"));
+    try testing.expectEqual(true, frame._preloaded_stylesheets.contains("http://127.0.0.1:9582/serve-count/sub/unit_case.css"));
 }
