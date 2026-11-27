@@ -156,8 +156,8 @@ _http_owner: HttpClient.Owner,
 
 // List of active live ranges (for mutation updates per DOM spec)
 _live_ranges: std.DoublyLinkedList = .{},
-// Live NodeIterators for the DOM pre-removing steps. Iterators are
-// factory-allocated (frame lifetime) and never unlinked.
+// Live NodeIterators for the DOM pre-removing steps. An iterator unlinks
+// itself when it is collected.
 _live_node_iterators: std.DoublyLinkedList = .{},
 
 // List of open BroadcastChannels, used to route postMessage between same-named
@@ -4943,4 +4943,59 @@ test "Frame: iframeAddedCallback does not create a frame when termination is pen
     try frame.iframeAddedCallback(iframe);
     try testing.expectEqual(contexts_before, env.contexts.items.len);
     try testing.expectEqual(false, iframe._executed);
+}
+
+fn testRangesAndNodeIteratorsCollected(discard_script: []const u8) !void {
+    const page = try testing.pageTest("hi.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    {
+        var ls: JS.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        try ls.local.eval(discard_script, null);
+    }
+
+    // The discarded frame keeps its context, and its document can still be
+    // mutated through it, which walks these lists.
+    const discarded = frame.page.closed_frames.items[0];
+    try testing.expect(discarded._live_ranges.first != null);
+    try testing.expect(discarded._live_node_iterators.first != null);
+
+    // Not env.memoryPressureNotification: it skips small heaps.
+    const isolate = testing.test_session.browser.env.isolate;
+    for (0..3) |_| {
+        isolate.memoryPressureNotification(.critical);
+    }
+
+    try testing.expectEqual(null, discarded._live_ranges.first);
+    try testing.expectEqual(null, discarded._live_node_iterators.first);
+}
+
+test "Frame: ranges and node iterators collected after their iframe was removed" {
+    try testRangesAndNodeIteratorsCollected(
+        \\const iframe = document.createElement('iframe');
+        \\document.body.appendChild(iframe);
+        \\iframe.contentWindow.eval(`
+        \\  for (let i = 0; i < 20; i++) {
+        \\    document.createRange();
+        \\    document.createNodeIterator(document);
+        \\  }
+        \\`);
+        \\iframe.remove();
+    );
+}
+
+test "Frame: ranges and node iterators collected after their popup was closed" {
+    try testRangesAndNodeIteratorsCollected(
+        \\const popup = window.open();
+        \\popup.eval(`
+        \\  for (let i = 0; i < 20; i++) {
+        \\    document.createRange();
+        \\    document.createNodeIterator(document);
+        \\  }
+        \\`);
+        \\popup.close();
+    );
 }
