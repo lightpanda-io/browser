@@ -68,6 +68,7 @@ fn writeBrowserTools(w: *Writer) Writer.Error!void {
             try writeParams(w, s.parameters);
             const traits = [_]Flag{
                 .{ s.tool.isRecorded(), "Recorded in saved scripts." },
+                .{ s.tool.isScriptable() and !s.tool.isRecorded(), "Callable from a script, but never recorded in saved scripts." },
                 .{ s.tool.navigatesToUrl(), "Navigates first when given `url`." },
                 .{ s.tool.reportsPageState(), "Reports the resulting page state (`url`, `httpStatus`, `title`)." },
             };
