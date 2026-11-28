@@ -4442,6 +4442,17 @@ pub const Transfer = struct {
         }
     }
 
+    // BiDi network.continueRequest with cookies and no headers: replaces the
+    // one header and keeps the others with their sources, as an author header
+    // is what makes a CORS preflight. Puts the request's headers back if it's
+    // redirected, as replaceRequestHeaders does.
+    pub fn replaceRequestHeader(self: *Transfer, name: []const u8, value: []const u8) !void {
+        if (self._intercept_original_headers == null) {
+            self._intercept_original_headers = try self.arena.allocator().dupe(RequestHeader, self.req_headers.items);
+        }
+        try self.setHeader(name, value, .{ .source = .cdp });
+    }
+
     fn restoreInterceptHeaders(self: *Transfer) void {
         const headers = self._intercept_original_headers orelse return;
         self.req_headers.clearRetainingCapacity();

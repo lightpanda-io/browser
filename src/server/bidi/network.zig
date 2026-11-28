@@ -291,8 +291,7 @@ fn continueRequest(cmd: *BiDi.Command) !void {
     }
 
     // The spec replaces the whole header list with `headers`, then the
-    // Cookie header with `cookies`. Without `headers`, the cookies go into
-    // the request's current headers.
+    // Cookie header with `cookies`.
     var headers: ?std.ArrayList(http.Header) = null;
     if (p.headers) |inputs| {
         var list: std.ArrayList(http.Header) = try .initCapacity(arena, inputs.len + 1);
@@ -305,16 +304,9 @@ fn continueRequest(cmd: *BiDi.Command) !void {
         headers = list;
     }
 
+    var cookie_header: ?[]const u8 = null;
     if (p.cookies) |cookies| {
-        var list = headers orelse blk: {
-            var current: std.ArrayList(http.Header) = try .initCapacity(arena, transfer.req_headers.items.len + 1);
-            for (transfer.req_headers.items) |hdr| {
-                current.appendAssumeCapacity(.{ .name = hdr.name, .value = hdr.value });
-            }
-            break :blk current;
-        };
-
-        var cookie_header: std.Io.Writer.Allocating = .init(arena);
+        var writer: std.Io.Writer.Allocating = .init(arena);
         for (cookies, 0..) |cookie, i| {
             const cookie_value = cookie.value.decode(arena) catch |err| switch (err) {
                 error.OutOfMemory => return err,
@@ -326,11 +318,15 @@ fn continueRequest(cmd: *BiDi.Command) !void {
             if (!Cookie.isValidName(cookie.name) or !Cookie.isValidValue(cookie_value)) {
                 return cmd.sendError("invalid argument", "invalid cookie");
             }
-            if (i > 0) try cookie_header.writer.writeAll("; ");
-            try cookie_header.writer.print("{s}={s}", .{ cookie.name, cookie_value });
+            if (i > 0) try writer.writer.writeAll("; ");
+            try writer.writer.print("{s}={s}", .{ cookie.name, cookie_value });
         }
-        const value = cookie_header.written();
+        cookie_header = writer.written();
+    }
 
+    // With `headers`, the cookies go into the new list. Without, only the
+    // request's Cookie header is replaced below.
+    if (headers) |*list| if (cookie_header) |value| {
         var found = false;
         for (list.items) |*hdr| {
             if (std.ascii.eqlIgnoreCase(hdr.name, "Cookie")) {
@@ -342,8 +338,7 @@ fn continueRequest(cmd: *BiDi.Command) !void {
         if (!found) {
             try list.append(arena, .{ .name = "Cookie", .value = value });
         }
-        headers = list;
-    }
+    };
 
     // In the transfer arena: the request can be sent long after the
     // command, and sent again by a 307 or 308. A string value is a slice of
@@ -367,7 +362,13 @@ fn continueRequest(cmd: *BiDi.Command) !void {
     // Puts the request's headers back if it's redirected, as for CDP.
     // Like Chrome, the jar's cookies are still added when the client sends
     // no Cookie header.
-    if (headers) |list| try transfer.replaceRequestHeaders(list.items);
+    if (headers) |list| {
+        try transfer.replaceRequestHeaders(list.items);
+    } else if (cookie_header) |value| {
+        // The other headers keep their sources: an author header still
+        // makes a CORS preflight.
+        try transfer.replaceRequestHeader("Cookie", value);
+    }
 
     _ = cmd.bidi.blocked_requests.remove(transfer.id);
     try cmd.bidi.browser.http_client.continueIntercepted(transfer);
@@ -1309,6 +1310,58 @@ test "bidi.network: continueRequest changes the request" {
     try std.testing.expectEqualStrings("a=1; b=2", cookie.?);
 }
 
+test "bidi.network: continueRequest cookies only replace the Cookie header" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startIntercepted(&ctx, context_id, .{"network"});
+
+    const request = try blockedRequestId(&ctx);
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .cookies = .{.{ .name = "a", .value = .{ .type = "string", .value = "1" } }},
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try ctx.wait();
+
+    try expectResult(&ctx, context_id, "NONE");
+    const completed = (try findEvent(&ctx, "network.responseCompleted", "/echo-x-hop")).object;
+    var cookie: ?[]const u8 = null;
+    var user_agent = false;
+    for (completed.get("request").?.object.get("headers").?.array.items) |header| {
+        const name = header.object.get("name").?.string;
+        if (std.mem.eql(u8, name, "Cookie")) {
+            cookie = header.object.get("value").?.object.get("value").?.string;
+        }
+        if (std.mem.eql(u8, name, "User-Agent")) {
+            user_agent = true;
+        }
+    }
+    try std.testing.expectEqualStrings("a=1", cookie.?);
+    try testing.expect(user_agent);
+}
+
+test "bidi.network: continueRequest cookies keep the CORS preflight" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startInterceptedOn(&ctx, context_id, .{"network"}, "bidi/network_intercept_cors.html", "/echo_headers");
+
+    // Only the Cookie header changes: the page's x-other is still an author
+    // header, so the preflight runs, and refuses it.
+    const request = try blockedRequestIdOf(&ctx, "/echo_headers");
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .cookies = .{.{ .name = "a", .value = .{ .type = "string", .value = "1" } }},
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try runReleasingBlocked(&ctx);
+
+    try expectResult(&ctx, context_id, "error: TypeError");
+}
+
 test "bidi.network: continueRequest body outlives the command" {
     var ctx = try testing.context();
     defer ctx.deinit();
@@ -1481,6 +1534,23 @@ fn startInterceptedOn(ctx: *testing.TestContext, context_id: []const u8, events:
         _ = try runner.tickForFrame(frame_id, 20, .{});
     }
     return error.NeverBlocked;
+}
+
+// Runs the page, continuing any request that gets blocked (the preflight
+// matches the intercept too).
+fn runReleasingBlocked(ctx: *testing.TestContext) !void {
+    const bidi = ctx.bidi();
+    const frame_id = bidi.browsing_context.?.frame_id;
+    var runner = bidi.user_context.session.runner(.{});
+    for (0..50) |_| {
+        var it = bidi.blocked_requests.keyIterator();
+        if (it.next()) |id| {
+            const request = try testing.arena.print("{d}", .{id.*});
+            try ctx.processMessage(.{ .id = 4, .method = "network.continueRequest", .params = .{ .request = request } });
+            continue;
+        }
+        _ = try runner.tickForFrame(frame_id, 20, .{});
+    }
 }
 
 // The request id of the blocked beforeRequestSent event.
