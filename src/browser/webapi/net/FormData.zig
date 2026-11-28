@@ -354,20 +354,20 @@ pub fn delete(self: *FormData, name: String, exec: *Execution) void {
 // Removes the entries named `name` at or after `start`, keeping the order of
 // the rest.
 fn deleteByName(self: *FormData, name: String, start: usize, exec: *Execution) void {
-    var i = start;
-    while (i < self._entries.items.len) {
-        if (self._entries.items[i].name.eql(name)) {
-            const entry = self._entries.orderedRemove(i);
-
+    const items = self._entries.items;
+    var kept = start;
+    for (items[start..]) |entry| {
+        if (entry.name.eql(name)) {
             switch (entry.value) {
                 .file => |file| file.releaseRef(exec.page),
                 else => {},
             }
-
             continue;
         }
-        i += 1;
+        items[kept] = entry;
+        kept += 1;
     }
+    self._entries.shrinkRetainingCapacity(kept);
 }
 
 pub fn keys(self: *FormData, exec: *const js.Execution) !*KeyIterator {
