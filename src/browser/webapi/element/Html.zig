@@ -350,6 +350,12 @@ pub fn asEventTarget(self: *HtmlElement) *@import("../EventTarget.zig") {
 }
 
 pub fn getInnerText(self: *HtmlElement, writer: *std.Io.Writer, frame: *Frame) !void {
+    return self.getRenderedText(writer, frame, .inner_text);
+}
+
+const RenderedTextMode = enum { inner_text, webdriver };
+
+pub fn getRenderedText(self: *HtmlElement, writer: *std.Io.Writer, frame: *Frame, mode: RenderedTextMode) !void {
     const el = self.asElement();
     // An element that isn't being rendered returns its text content
     const owner = el.ownerFrame(frame) orelse return self.asNode().getTextContent(writer);
@@ -359,13 +365,14 @@ pub fn getInnerText(self: *HtmlElement, writer: *std.Io.Writer, frame: *Frame) !
     }
 
     const tag = el.getTag();
-    switch (innerTextDisplay(self, tag)) {
+    switch (innerTextDisplay(self, tag, mode)) {
         .skip, .replaced => return,
         else => {},
     }
 
     var state = InnerTextState{
         .writer = writer,
+        .mode = mode,
         .scratch = .init(frame.local_arena),
         .style_manager = style_manager,
         .preserve = !style_manager.whiteSpace(el).collapse,
@@ -711,6 +718,7 @@ pub fn parseInteger(input: []const u8) ?i32 {
 }
 
 const InnerTextState = struct {
+    mode: RenderedTextMode,
     writer: *std.Io.Writer,
 
     scratch: std.Io.Writer.Allocating,
@@ -892,7 +900,7 @@ fn handleChildElement(
         return;
     }
 
-    const display = innerTextDisplay(he, tag);
+    const display = innerTextDisplay(he, tag, state.mode);
     switch (display) {
         .skip => return,
         .replaced => {
@@ -948,7 +956,7 @@ fn handleChildElement(
     }
 }
 
-fn innerTextDisplay(he: *HtmlElement, tag: Element.Tag) Display {
+fn innerTextDisplay(he: *HtmlElement, tag: Element.Tag, mode: RenderedTextMode) Display {
     return switch (he._type) {
         .br => .@"inline", // handled before this point
         .p => .block_p,
@@ -960,7 +968,10 @@ fn innerTextDisplay(he: *HtmlElement, tag: Element.Tag) Display {
         .table_col => .skip,
         .option, .optgroup => .block,
         // Replaced / embedded content whose subtree is not part of innerText.
-        .img, .canvas, .iframe, .embed, .object, .media, .input, .textarea => .replaced,
+        .img, .canvas, .iframe, .embed, .object, .media, .input => .replaced,
+        // WebDriver visible text includes a textarea's child text, which
+        // represents its default value even after the user edits the control.
+        .textarea => if (mode == .webdriver) .@"inline" else .replaced,
         // Never-rendered elements (UA display:none / not parsed as content).
         .script, .style, .template, .head, .base, .link, .meta, .title, .source, .track, .param, .area, .datalist => .skip,
         else => if (tag.isHiddenByUaStylesheet())
