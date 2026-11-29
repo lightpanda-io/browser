@@ -3785,12 +3785,12 @@ pub fn isFlexRowItem(self: *StyleManager, el: *Element) bool {
     return parent_vis.display == .flex and parent_vis.flex_column == false;
 }
 
-/// A flex container that wraps its items onto new lines instead of
-/// shrinking them. The lines aren't modeled.
+/// A flex row that collects its items into multiple lines.
 pub fn flexWraps(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    return self.visibilityProps(el).flex_wrap;
+    const row = self.visibilityProps(el);
+    return row.display == .flex and !row.flex_column and row.flex_wrap;
 }
 
 pub fn flexShrinks(self: *StyleManager, el: *Element) bool {
@@ -3949,8 +3949,27 @@ pub fn blockMargins(self: *StyleManager, el: *Element) [2]Percent {
     return result;
 }
 
-/// What places a flex row's free space, from one read; null for an element
-/// that isn't a flex row.
+const SelfAlignment = enum(u2) {
+    auto,
+    stretch,
+    other,
+
+    fn parse(value: []const u8) SelfAlignment {
+        if (std.ascii.eqlIgnoreCase(value, "auto")) return .auto;
+        if (std.ascii.eqlIgnoreCase(value, "normal") or std.ascii.eqlIgnoreCase(value, "stretch")) return .stretch;
+        return .other;
+    }
+};
+
+pub fn stretchesRowItem(self: *StyleManager, el: *Element, parent: *Element) bool {
+    return switch (self.visibilityProps(el).align_self) {
+        .auto => self.visibilityProps(parent).stretch_items,
+        .stretch => true,
+        .other => false,
+    };
+}
+
+/// What places a flex row's free space.
 pub const FlexRow = struct {
     wraps: bool,
     justify: Justify,
@@ -7058,13 +7077,15 @@ const Calc = struct {
 const Visibility = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content" };
+        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self" };
 
         // Null for an invalid value: the declaration is dropped
         keyword: ?DisplayKeyword = null,
         flex_column: ?bool = null,
         flex_wrap: ?bool = null,
         justify: ?Justify = null,
+        stretch_items: ?bool = null,
+        align_self: ?SelfAlignment = null,
         // Inner null: an explicit inherit, which still wins the cascade
         visibility_hidden: ??bool = null,
         opacity_zero: ?bool = null,
@@ -7085,6 +7106,8 @@ const Visibility = struct {
                 .@"flex-wrap" => {
                     self.flex_wrap = isWrap(value);
                 },
+                .@"align-items" => self.stretch_items = SelfAlignment.parse(value) == .stretch,
+                .@"align-self" => self.align_self = SelfAlignment.parse(value),
                 .@"justify-content" => {
                     self.justify = Justify.parse(value);
                 },
@@ -7141,6 +7164,8 @@ const Visibility = struct {
         flex_column: bool = false,
         flex_wrap: bool = false,
         justify: Justify = .start,
+        stretch_items: bool = true,
+        align_self: SelfAlignment = .auto,
         author_display: bool = false,
         // Null takes the parent's value
         visibility_hidden: ?bool = null,
@@ -7150,7 +7175,7 @@ const Visibility = struct {
         outside_flat_tree: bool = false,
     };
 
-    const Computed = packed struct(u20) {
+    const Computed = packed struct(u23) {
         display: Display = .other,
         box: Box = .inline_level,
         // Unresolved: `inherit` reads the parent's, `ua` the tag's default
@@ -7158,6 +7183,8 @@ const Visibility = struct {
         flex_column: bool = false,
         flex_wrap: bool = false,
         justify: Justify = .start,
+        stretch_items: bool = true,
+        align_self: SelfAlignment = .auto,
         author_display: bool = false,
         visibility_hidden: bool = false, // inherited
         pointer_events_none: bool = false, // inherited
@@ -7174,6 +7201,8 @@ const Visibility = struct {
                 .flex_column = own.flex_column,
                 .flex_wrap = own.flex_wrap,
                 .justify = own.justify,
+                .stretch_items = own.stretch_items,
+                .align_self = own.align_self,
                 .author_display = own.author_display,
                 .visibility_hidden = own.visibility_hidden orelse parent.visibility_hidden,
                 .pointer_events_none = own.pointer_events_none orelse parent.pointer_events_none,

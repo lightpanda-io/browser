@@ -2173,6 +2173,13 @@ pub const LineCursor = struct {
     /// `node` is a child of the parent, at or after the last one asked for.
     pub fn offsetOf(self: *LineCursor, node: *Node, owner: *Frame) f64 {
         const style_manager = &owner._style_manager;
+        if (self.mode == .row) {
+            if (self.text) |t| {
+                if (style_manager.flexWraps(t.parent)) {
+                    if (node.is(Element)) |el| return layout.wrappedRowMetric(t.parent, el, .left, owner);
+                }
+            }
+        }
         const space: ?layout.RowSpace = self.space orelse blk: {
             const space = if (self.mode == .row and self.text != null) layout.rowSpace(self.text.?.parent, owner) else null;
             self.space = space;

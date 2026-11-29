@@ -170,3 +170,30 @@
   wrap.remove();
 }
 </script>
+
+<script id="wrappedFlexLines">
+{
+  const row = document.createElement('div');
+  row.style.cssText = 'display: flex; flex-wrap: wrap; width: 150px; gap: 3px 5px';
+  row.innerHTML = '<div style="width: 70px; height: 30px"></div><div style="width: 70px"><div style="height: 10px"></div></div><div style="width: 70px; height: 12px"></div>';
+  document.body.appendChild(row);
+  const box = i => row.children[i].getBoundingClientRect();
+  // Controls on the same line stretch to equal heights. A control that
+  // cannot fit starts a new line, growing its container by one row and gap.
+  testing.expectEqual(30, box(1).height);
+  testing.expectEqual(box(0).left + 75, box(1).left);
+  testing.expectEqual(box(0).left, box(2).left);
+  testing.expectEqual(box(0).bottom + 3, box(2).top);
+  testing.expectEqual(45, row.getBoundingClientRect().height);
+  row.children[0].style.height = '40px';
+  testing.expectEqual(40, box(1).height);
+  testing.expectEqual(box(0).bottom + 3, box(2).top);
+  row.children[0].style.height = '30px';
+  row.children[1].style.alignSelf = 'start';
+  testing.expectEqual(10, box(1).height);
+  row.style.width = '230px';
+  testing.expectEqual(box(0).top, box(2).top);
+  testing.expectEqual(30, row.getBoundingClientRect().height);
+  row.remove();
+}
+</script>

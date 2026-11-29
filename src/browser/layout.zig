@@ -344,8 +344,7 @@ pub const RowSpace = struct {
 /// A row with room left over gives it to its items' auto margins, in equal
 /// shares; without any, justify-content places it (CSS Flexbox §9.5). Null
 /// when there's none to place, and for a parent that isn't a flex row. A
-/// wrapping row's lines aren't modelled: it places its space only when
-/// justify-content asks, and its items fit on one line.
+/// wrapping row places its free space per line in wrappedRowMetric.
 pub fn rowSpace(self: *Element, owner: *Frame) ?RowSpace {
     const style_manager = &owner._style_manager;
     const row = style_manager.flexRow(self) orelse return null;
@@ -509,6 +508,77 @@ const RowItems = struct {
         // Snapped to Chrome's 1/64px layout unit, like an element item
         self.text_width = @round(self.text.end() * 64) / 64;
         return el;
+    }
+};
+
+const WrapMetric = enum { left, top, line_height, content_height };
+
+/// Places a wrapping row's items in source order. Read only the dimensions
+/// required by the caller: finding a horizontal offset never measures heights.
+pub fn wrappedRowMetric(row: *Element, target: ?*Element, comptime metric: WrapMetric, owner: *Frame) f64 {
+    const sm = &owner._style_manager;
+    sm.setSizesOthers(row);
+    const available = innerWidth(row, owner);
+    const gap = sm.gap(row, .width);
+    const row_gap = sm.gap(row, .height);
+    var line: WrapLine = .{};
+    var top: f64 = 0;
+    var items: RowItems = .init(row, owner);
+    while (true) {
+        const next = items.next(owner);
+        for ([_]?*Element{ null, next }) |item| {
+            const width = if (item) |el|
+                boxWidth(el, owner) + flexItemMargins(el, available, sm)
+            else if (items.text_width > 0) items.text_width else continue;
+            if (line.count != 0 and line.width + gap + width > available) {
+                if (line.target != null) return line.metric(row, available, top, metric, owner);
+                top += line.height + row_gap;
+                line = .{};
+            }
+            if (line.count > 0) line.width += gap;
+            if (item != null and item == target) {
+                if (metric == .top) return top;
+                line.target = .{ .left = line.width, .index = line.count, .auto_before = line.autos + @as(f64, @floatFromInt(@intFromBool(sm.margin(item.?, .left) == .auto))) };
+            }
+            line.width += width;
+            line.count += 1;
+            if (metric == .left) {
+                if (item) |el| line.autos += @floatFromInt(sm.autoMargins(el));
+            } else {
+                const outer = if (item) |el| blk: {
+                    const above, const below = blockMargins(el, owner);
+                    break :blk above + naturalBoxHeight(el, owner) + below;
+                } else textLineHeight(row, owner);
+                line.height = @max(line.height, outer);
+            }
+        }
+        if (next == null) break;
+    }
+    if (line.target != null) return line.metric(row, available, top, metric, owner);
+    return if (metric == .content_height) top + line.height else 0;
+}
+
+const WrapLine = struct {
+    width: f64 = 0,
+    height: f64 = 0,
+    count: f64 = 0,
+    autos: f64 = 0,
+    target: ?struct { left: f64, index: f64, auto_before: f64 } = null,
+
+    fn metric(line: WrapLine, row: *Element, available: f64, top: f64, comptime kind: WrapMetric, owner: *Frame) f64 {
+        if (kind == .line_height) return line.height;
+        if (kind == .top) return top;
+        const item = line.target.?;
+        const free = @max(0, available - line.width);
+        if (line.autos > 0) return item.left + free * item.auto_before / line.autos;
+        return item.left + switch (owner._style_manager.flexRow(row).?.justify) {
+            .start => @as(f64, 0),
+            .center => free / 2,
+            .end => free,
+            .space_between => if (line.count > 1) free * item.index / (line.count - 1) else 0,
+            .space_evenly => free * (item.index + 1) / (line.count + 1),
+            .space_around => free * (item.index + 0.5) / line.count,
+        };
     }
 };
 
@@ -1040,9 +1110,9 @@ fn boxOffset(self: *Element, parent: *Element, owner: *Frame) f64 {
     const start = contentStart(parent, .height, owner);
     var flow: Flow = .of(parent, owner);
     if (flow.mode == .row) {
-        // A row's children all sit at its content's top, below their own
-        // top margin (see Flow.at): nothing to stack, so nothing to cache.
-        return start + blockMargins(self, owner)[0];
+        // A flex item's top margin starts at the top of its line.
+        const line_top = if (style_manager.flexWraps(parent)) wrappedRowMetric(parent, self, .top, owner) else 0;
+        return start + line_top + blockMargins(self, owner)[0];
     }
 
     var next = parent.asNode().flatFirstChild(owner);
@@ -1206,6 +1276,16 @@ fn gridResumePoint(self: *Element, parent: *Element, owner: *Frame) ?ResumePoint
 
 /// The declared height, else the content's (within min-height and max-height)
 pub fn boxHeight(self: *Element, owner: *Frame) f64 {
+    const natural = naturalBoxHeight(self, owner);
+    const sm = &owner._style_manager;
+    const parent = sm.boxParent(self) orelse return natural;
+    if (!sm.flexWraps(parent) or !sm.isFlexRowItem(self) or !sm.stretchesRowItem(self, parent) or self.getElementAxis(owner, .height).explicit) return natural;
+    const above, const below = blockMargins(self, owner);
+    const fitted = wrappedRowMetric(parent, self, .line_height, owner) - above - below;
+    return clampHeight(self, @max(natural, fitted), Edges.of(self, .height, true, owner), owner);
+}
+
+fn naturalBoxHeight(self: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     // Both in one read: a box without its height usually lacks its content's
     const cached = style_manager.getCachedHeights(self);
@@ -1305,6 +1385,13 @@ pub fn contentHeight(self: *Element, owner: *Frame) f64 {
 // contentHeight, without the memo: the caller caches it
 fn measureContentHeight(self: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
+
+    if (style_manager.flexRow(self)) |row| {
+        if (row.wraps) {
+            style_manager.setHeightReadsWidth(self);
+            return wrappedRowMetric(self, null, .content_height, owner);
+        }
+    }
 
     // Text wraps at a declared width. An inline box's text wraps with its
     // line's, which isn't modelled: each text node with content is one line
