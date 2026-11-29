@@ -3793,6 +3793,15 @@ pub fn flexWraps(self: *StyleManager, el: *Element) bool {
     return self.visibilityProps(el).flex_wrap;
 }
 
+pub fn growsFromZero(self: *StyleManager, el: *Element) bool {
+    const geometry = self.geometryProps(el);
+    return geometry.flex_zero_basis and geometry.flex_grow;
+}
+
+pub fn flexZeroBasis(self: *StyleManager, el: *Element) bool {
+    return self.geometryProps(el).flex_zero_basis;
+}
+
 pub fn flexShrinks(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
@@ -7209,11 +7218,12 @@ const Visibility = struct {
 /// An element's box: its size and how it scrolls.
 const Geometry = struct {
     const Declared = struct {
-        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing", "aspect-ratio" };
+        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing", "aspect-ratio" };
 
         overflow_x_scrolls: ?bool = null,
         overflow_x_clips: ?bool = null,
         flex_grow: ?bool = null,
+        flex_zero_basis: ?bool = null,
         flex_no_shrink: ?bool = null,
         overflow_y_scrolls: ?bool = null,
         overscroll_x_contains: ?bool = null,
@@ -7247,6 +7257,7 @@ const Geometry = struct {
                     self.overflow_x_scrolls = overflowScrolls(value);
                     self.overflow_x_clips = overflowClips(value);
                 },
+                .@"flex-basis" => self.flex_zero_basis = isZeroBasis(value),
                 .@"flex-grow" => {
                     self.flex_grow = flexGrows(value);
                 },
@@ -7256,6 +7267,7 @@ const Geometry = struct {
                     }
                 },
                 .flex => {
+                    self.flex_zero_basis = flexShorthandZeroBasis(value);
                     self.flex_grow = flexShorthandGrows(value);
                     self.flex_no_shrink = flexShorthandNoShrink(value);
                 },
@@ -7480,6 +7492,25 @@ const Geometry = struct {
             return if (number >= 0) number else null;
         }
 
+        fn isZeroBasis(value: []const u8) bool {
+            const basis = Length.parse(value);
+            return switch (basis.unit) {
+                .px, .percent, .em, .rem, .vw, .vh => basis.value == 0,
+                else => false,
+            };
+        }
+
+        // A numeric shorthand with no basis expands to a zero percentage.
+        fn flexShorthandZeroBasis(value: []const u8) bool {
+            var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
+            const first = it.next() orelse return false;
+            if (flexFactor(first) == null) return isZeroBasis(first);
+            const second = it.next() orelse return true;
+            if (flexFactor(second) == null) return isZeroBasis(second);
+            const third = it.next() orelse return true;
+            return isZeroBasis(third);
+        }
+
         // `flex: <grow> [<shrink>] [<basis>]`; `auto` grows, `none` and
         // `initial` don't, and a lone width (`flex: 200px`) is a basis.
         fn flexShorthandGrows(value: []const u8) bool {
@@ -7623,10 +7654,11 @@ const Geometry = struct {
         return .{ .value = value, .unit = if (percent) .percent else .px };
     }
 
-    const Computed = packed struct(u753) {
+    const Computed = packed struct(u754) {
         overflow_x_scrolls: bool = false,
         overflow_x_clips: bool = false,
         flex_grow: bool = false,
+        flex_zero_basis: bool = false,
         flex_no_shrink: bool = false,
         overflow_y_scrolls: bool = false,
         overscroll_x_contains: bool = false,

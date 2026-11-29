@@ -61,7 +61,7 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
             // Snapped to Chrome's 1/64px layout unit, past the float error
             const shrunk = @round(item.base * (1 - rowShrinkRatio(row, owner)) * 64) / 64;
             var width = @max(item.floor, shrunk);
-            if (sizing == .grow and own.explicit == false) {
+            if ((sizing == .grow and !own.explicit) or style_manager.growsFromZero(self)) {
                 width = @max(width, growShare(self, owner));
             }
             break :blk clampWidth(self, width, .box, edges, owner);
@@ -277,7 +277,7 @@ const FlexBase = struct {
 };
 
 // Get a flex row's item hypothetical width and how far it can shrink.
-// No flex-basis (yet?)/
+// Definite zero bases start at the box edges before distributing free space.
 fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
     const style_manager = &owner._style_manager;
     // Its content decides how the row's other items shrink and grow
@@ -291,6 +291,14 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
         };
     }
     const edges: Edges = .of(self, .width, true, owner);
+    if (style_manager.flexZeroBasis(self)) {
+        const limit = if (own.explicit) edges.outer(own.value) else switch (sizing) {
+            .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
+            .fixed => |width| edges.outer(width),
+            else => if (self.getTag().isReplacedOrControl()) edges.outer(own.value) else std.math.inf(f64),
+        };
+        return .{ .base = edges.padding, .floor = flexMinWidth(self, limit, edges.padding, owner) };
+    }
     const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
         .fixed => |width| edges.outer(width),
         .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
@@ -405,7 +413,7 @@ fn rowFit(self: *Element, owner: *Frame) f64 {
         total += flexBase(el, row_width, owner).base + flexItemMargins(el, row_width, style_manager);
         count += 1;
         const sizing = style_manager.widthSizing(el);
-        if (sizing == .grow) {
+        if (sizing == .grow or style_manager.growsFromZero(el)) {
             grows = true;
         }
         autos += @floatFromInt(style_manager.autoMargins(el));
@@ -586,6 +594,8 @@ fn growShare(self: *Element, owner: *Frame) f64 {
     var taken: f64 = 0;
     var count: f64 = 0;
     var growers: f64 = 0;
+    var largest_min_share: f64 = 0;
+    var own_base: f64 = 0;
     var items: RowItems = .init(parent, owner);
     while (items.next(owner)) |el| {
         if (items.text_width > 0) {
@@ -593,8 +603,17 @@ fn growShare(self: *Element, owner: *Frame) f64 {
             count += 1;
         }
         count += 1;
-        switch (style_manager.widthSizing(el)) {
-            .grow => growers += 1,
+        const sizing = style_manager.widthSizing(el);
+        if (sizing == .grow or style_manager.growsFromZero(el)) {
+            growers += 1;
+            if (style_manager.flexZeroBasis(el)) {
+                const item = flexBase(el, row_width, owner);
+                taken += item.base;
+                if (el == self) own_base = item.base;
+                const min_width = clampWidth(el, item.floor, .box, .of(el, .width, true, owner), owner);
+                largest_min_share = @max(largest_min_share, min_width - item.base);
+            }
+        } else switch (sizing) {
             // Its children are the row's items
             .contents => taken += widthContribution(el, .clipped, owner),
             // Only walks up, and the row's width never reads a child's box
@@ -609,7 +628,27 @@ fn growShare(self: *Element, owner: *Frame) f64 {
     if (count > 1) {
         taken += style_manager.gap(parent, .width) * (count - 1);
     }
-    return @max(0, row_width - taken) / @max(1, growers);
+    const free = @max(0, row_width - taken);
+    var share = free / @max(1, growers);
+    // An item clamped by its minimum takes that space from the other growers.
+    // Most rows fit on the first pass (including rows with no minimum).
+    while (share > 0 and largest_min_share > share) {
+        var frozen: f64 = 0;
+        var reserved: f64 = 0;
+        var children: TreeWalker.FlatChildren = .init(parent.asNode(), .{ .frame = owner });
+        while (nextFlexItem(&children, style_manager)) |el| {
+            if (!style_manager.growsFromZero(el)) continue;
+            const item = flexBase(el, row_width, owner);
+            const min_share = clampWidth(el, item.floor, .box, .of(el, .width, true, owner), owner) - item.base;
+            if (min_share <= share) continue;
+            reserved += min_share;
+            frozen += 1;
+        }
+        const remaining = @max(0, free - reserved) / @max(1, growers - frozen);
+        if (remaining >= share) break;
+        share = remaining;
+    }
+    return own_base + share;
 }
 
 // The width the children would take unconstrained: the sum of their
