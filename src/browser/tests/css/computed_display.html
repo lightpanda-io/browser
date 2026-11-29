@@ -93,6 +93,19 @@
   testing.expectEqual('inline', getComputedStyle($('#div-inline')).display);
 </script>
 
+<textarea id=editor></textarea>
+<script id=textarea>
+{
+  const editor = document.getElementById('editor');
+  const style = getComputedStyle(editor);
+  testing.expectEqual('inline-block', style.display);
+  editor.style.display = 'block';
+  testing.expectEqual('block', style.display);
+  editor.style.removeProperty('display');
+  testing.expectEqual('inline-block', style.display);
+}
+</script>
+
 <script id=computed_form>
   testing.expectEqual('inline-grid', getComputedStyle($('#upper')).display);
   testing.expectEqual('inline-block', getComputedStyle($('#pair')).display);
