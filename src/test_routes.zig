@@ -645,6 +645,30 @@ pub fn handle(req: *std.http.Server.Request) !void {
         return req.respond("untyped", .{});
     }
 
+    if (std.mem.eql(u8, path, "/xhr/latin1")) {
+        return req.respond("caf\xe9", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain; charset=iso-8859-1" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/shift_jis")) {
+        return req.respond("\x82\xa0\x93\xfa", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain; charset=Shift_JIS" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/utf16le_bom")) {
+        return req.respond("\xFF\xFEh\x00i\x00", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain" },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/xhr/binary")) {
         return req.respond(&.{ 0, 0, 1, 2, 0, 0, 9 }, .{
             .extra_headers = &.{

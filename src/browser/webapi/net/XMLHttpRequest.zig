@@ -30,6 +30,7 @@ const Page = @import("../../Page.zig");
 const Frame = @import("../../Frame.zig");
 
 const Blob = @import("../Blob.zig");
+const FileReader = @import("../FileReader.zig");
 const Node = @import("../Node.zig");
 const Event = @import("../Event.zig");
 const EventTarget = @import("../EventTarget.zig");
@@ -84,6 +85,7 @@ _response_mime: ?Mime = null,
 _override_mime_raw: ?[]const u8 = null,
 _response_mime_raw: ?[]const u8 = null,
 _response_xml: ?*Node.Document = null,
+_response_text: ?[]const u8 = null,
 _response_headers: std.ArrayList(http.Header) = .empty,
 _response_type: ResponseType = .default,
 
@@ -188,6 +190,7 @@ fn freeResponseData(self: *XMLHttpRequest) void {
         account.pending -= @intCast(self._response_data_reported);
     }
     self._response_data_reported = 0;
+    self._response_text = null;
     self._response_data.deinit();
 }
 
@@ -597,12 +600,30 @@ fn setResponseType(self: *XMLHttpRequest, value: []const u8, exec: *const Execut
     }
 }
 
-fn getResponseText(self: *const XMLHttpRequest) []const u8 {
-    // TODO: per WHATWG XHR "get a text response", the bytes must be decoded
-    // using the final encoding derived from the final MIME type
-    // (_override_mime ?? _response_mime). Currently the raw bytes are
-    // returned and V8 treats them as UTF-8, minus a leading UTF-8 BOM.
-    return body_init.stripUtf8Bom(self._response_data.items());
+// https://xhr.spec.whatwg.org/#text-response
+fn getResponseText(self: *XMLHttpRequest) ![]const u8 {
+    if (self._response_text) |text| {
+        return text;
+    }
+
+    const data = self._response_data.items();
+    const final: ?*const Mime = if (self._override_mime) |*m| m else if (self._response_mime) |*m| m else null;
+    const charset: ?[]const u8 = if (final) |m| m.explicitCharset() else null;
+
+    // UTF-8 (the default) is handed to V8 as it is, minus a leading BOM.
+    if (charset == null or std.ascii.eqlIgnoreCase(charset.?, "utf-8")) {
+        if (!std.mem.startsWith(u8, data, "\xFE\xFF") and !std.mem.startsWith(u8, data, "\xFF\xFE")) {
+            return body_init.stripUtf8Bom(data);
+        }
+    }
+
+    const text = try FileReader.decodeText(self._arena.allocator(), data, charset, "");
+    // Text read while loading is decoded again on the next read, as more
+    // bytes may have arrived.
+    if (self._ready_state == .done) {
+        self._response_text = text;
+    }
+    return text;
 }
 
 pub fn getStatus(self: *const XMLHttpRequest) u16 {
@@ -626,7 +647,7 @@ fn getResponse(self: *XMLHttpRequest, exec: *const Execution) !?Response {
     // current bytes directly instead of caching a value that would go
     // stale as more data arrives.
     if (self._response_type == .default or self._response_type == .text) {
-        return .{ .text = self.getResponseText() };
+        return .{ .text = try self.getResponseText() };
     }
 
     if (self._ready_state != .done) {
