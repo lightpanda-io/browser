@@ -635,10 +635,11 @@ fn getElementText(cmd: *BiDi.Command, p: ElementId) !void {
     }
 
     var aw: std.Io.Writer.Allocating = .init(cmd.arena);
-    element.getInnerText(&aw.writer, frame) catch |err| switch (err) {
-        error.NotHtmlElement => try element.asNode().getTextContent(&aw.writer),
-        else => return err,
-    };
+    if (element.is(Html)) |html| {
+        try html.getRenderedText(&aw.writer, frame, .webdriver);
+    } else {
+        try element.asNode().getTextContent(&aw.writer);
+    }
     return cmd.sendResult(aw.written());
 }
 
