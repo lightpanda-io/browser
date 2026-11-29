@@ -268,7 +268,12 @@ fn continueRequest(cmd: *BiDi.Command) !void {
         return cmd.sendError("invalid argument", "request is not blocked in beforeRequestSent");
     }
     const transfer = blocked.transfer;
-    const arena = transfer.arena.allocator();
+    // The url and the body live as long as the request: they can be sent
+    // long after the command, and sent again by a 307 or 308. The headers
+    // are copied into the transfer by setHeader, so what builds them only
+    // lives for the command.
+    const transfer_arena = transfer.arena.allocator();
+    const arena = cmd.arena;
 
     // Everything is checked before the request changes: on an error, it
     // stays blocked as it was.
@@ -284,7 +289,7 @@ fn continueRequest(cmd: *BiDi.Command) !void {
 
     var url: ?[:0]const u8 = null;
     if (p.url) |u| {
-        url = URL.resolve(arena, "", u, .{}) catch |err| switch (err) {
+        url = URL.resolve(transfer_arena, "", u, .{}) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => return cmd.sendError("invalid argument", "invalid url"),
         };
@@ -340,17 +345,16 @@ fn continueRequest(cmd: *BiDi.Command) !void {
         }
     };
 
-    // In the transfer arena: the request can be sent long after the
-    // command, and sent again by a 307 or 308. A string value is a slice of
-    // the message, freed after the command.
+    // In the transfer arena: a string value is a slice of the message, freed
+    // after the command.
     var body: ?[]const u8 = null;
     if (p.body) |b| {
-        const decoded = b.decode(arena) catch |err| switch (err) {
+        const decoded = b.decode(transfer_arena) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => return cmd.sendError("invalid argument", "invalid body"),
         };
         body = switch (b.type) {
-            .string => try arena.dupe(u8, decoded),
+            .string => try transfer_arena.dupe(u8, decoded),
             .base64 => decoded,
         };
     }
@@ -1383,6 +1387,39 @@ test "bidi.network: continueRequest body outlives the command" {
 
     // The 307 sent the body again, long after the command.
     try expectResult(&ctx, context_id, "changed\tbody");
+}
+
+test "bidi.network: continueRequest headers and cookies outlive the command" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startIntercepted(&ctx, context_id, .{"network"});
+
+    // The escape and the base64 put the values in the message arena, not in
+    // the test's message, which is never freed.
+    const request = try blockedRequestId(&ctx);
+    const url = "http://127.0.0.1:9582/echo-authorization";
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .url = url,
+        .headers = .{.{ .name = "Authorization", .value = .{ .type = "string", .value = "a\tb" } }},
+        .cookies = .{.{ .name = "c", .value = .{ .type = "base64", .value = "Mg==" } }},
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    // Free the message's memory, as the end of a dispatch can.
+    _ = ctx.bidi().message_arena.reset(.free_all);
+    try ctx.wait();
+
+    try expectResult(&ctx, context_id, "a\tb");
+    const completed = (try findEvent(&ctx, "network.responseCompleted", "/echo-authorization")).object;
+    var cookie: ?[]const u8 = null;
+    for (completed.get("request").?.object.get("headers").?.array.items) |header| {
+        if (std.mem.eql(u8, header.object.get("name").?.string, "Cookie")) {
+            cookie = header.object.get("value").?.object.get("value").?.string;
+        }
+    }
+    try std.testing.expectEqualStrings("c=2", cookie.?);
 }
 
 test "bidi.network: failRequest" {
