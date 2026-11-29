@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<script type=module>
+  setTimeout(() => customElements.define('draft-editor', class extends HTMLElement {
+    set value(text) { this.textContent = text; }
+  }), 0);
+</script>
+<draft-editor></draft-editor>
+<script id=editor-upgrades-while-graph-loads type=module>
+  import './modules/base.js?delay_ms=200';
+  const editor = document.querySelector('draft-editor');
+  editor.value = 'draft';
+  testing.expectEqual('draft', editor.textContent);
+</script>

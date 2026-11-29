@@ -377,6 +377,10 @@ pub fn getIncumbent(self: *Context) ?*Frame {
 // `cacheable` is about our module map. `script_cache` is the HTTP cache entry
 // the source came from, see compileModule.
 pub fn module(self: *Context, comptime want_result: bool, local: *const js.Local, src: []const u8, url: []const u8, position: js.Local.SourcePosition, cacheable: bool, script_cache: ?HttpClient.ScriptCache) !(if (want_result) ModuleEntry else void) {
+    return self.runModule(want_result, local, src, url, position, cacheable, script_cache, null);
+}
+
+pub fn runModule(self: *Context, comptime want_result: bool, local: *const js.Local, src: []const u8, url: []const u8, position: js.Local.SourcePosition, cacheable: bool, script_cache: ?HttpClient.ScriptCache, prepared: ?js.Module.Global) !(if (want_result) ModuleEntry else void) {
     // Evaluating this module evaluates its static imports, which
     // compileModule queued along with it.
     defer self.flushModuleCodeCaches(local);
@@ -420,7 +424,7 @@ pub fn module(self: *Context, comptime want_result: bool, local: *const js.Local
         if (cacheable and !gop.found_existing) {
             gop.key_ptr.* = owned_url;
         }
-        const m = try self.compileModule(local, src, owned_url, position, script_cache);
+        const m = if (prepared) |compiled| local.toLocal(compiled) else try self.compileModule(local, src, owned_url, position, script_cache);
 
         if (cacheable) {
             // compileModule is synchronous - nothing can modify the cache during compilation
@@ -644,6 +648,29 @@ fn compileModuleSource(local: *const js.Local, src: []const u8, name: []const u8
         .module = .{ .local = local, .handle = module_handle },
         .cache_rejected = if (cached) |c| c.*.rejected else false,
     };
+}
+
+// Discover static requests without instantiating the module. The deferred
+// script stays queued while its graph fetches on the ordinary event loop.
+pub fn discoverDeferredImports(self: *Context, local: *const js.Local, script: *ScriptManagerBase.Script, url: []const u8, root: *ScriptManagerBase.Script) !void {
+    const mod = if (script.prepared_module) |compiled| local.toLocal(compiled) else blk: {
+        const compiled = try self.compileModule(local, script.source.content(), url, script.text_position, script.script_cache);
+        script.prepared_module = try compiled.persist();
+        break :blk compiled;
+    };
+    const referrer = try self.call_arena.dupeSentinel(u8, url, 0);
+    const requests = mod.getModuleRequests();
+    for (0..requests.len()) |i| {
+        const spec = try requests.get(i).specifier(local).toSliceZ();
+        const resolved = try self.script_manager.resolveSpecifier(self.call_arena, referrer, spec);
+        if (self.module_cache.get(resolved)) |cached| {
+            if (cached.module != null) continue;
+        }
+        if (root.import_graph.contains(resolved)) continue;
+        const key = try self.arena.dupeSentinel(u8, resolved, 0);
+        try root.import_graph.put(root.arena.allocator(), key, {});
+        _ = try self.script_manager.preloadModuleHint(null, key, url);
+    }
 }
 
 // After we compile a module, whether it's a top-level one, or a nested one,
@@ -932,7 +959,7 @@ fn _resolveModuleCallback(self: *Context, referrer: js.Module, specifier: [:0]co
     try_catch.init(local);
     defer try_catch.deinit();
 
-    const mod = try self.compileModule(local, source.src(), normalized_specifier, .{}, source.script.script_cache);
+    const mod = if (source.script.prepared_module) |compiled| local.toLocal(compiled) else try self.compileModule(local, source.src(), normalized_specifier, .{}, source.script.script_cache);
     try self.postCompileModule(mod, normalized_specifier, local);
     // waitForImport can cause module_cache to be mutated (via HttpClient.tick),
     // so we need to refetch this incase the hashmap changed
@@ -1180,7 +1207,7 @@ fn dynamicModuleSourceCallback(ctx: *anyopaque, module_source_: anyerror!ScriptM
         try_catch.init(local);
         defer try_catch.deinit();
 
-        break :blk self.module(true, local, ms.src(), state.specifier, .{}, true, ms.script.script_cache) catch |err| {
+        break :blk self.runModule(true, local, ms.src(), state.specifier, .{}, true, ms.script.script_cache, ms.script.prepared_module) catch |err| {
             const caught = try_catch.caughtOrError(self.local_arena, err);
             log.debug(.js, "module compilation failed", .{
                 .caught = caught,

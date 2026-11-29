@@ -569,6 +569,7 @@ pub fn evaluate(self: *ScriptManagerBase) void {
             while (self.defer_scripts.first) |n| {
                 var script: *Script = @fieldParentPtr("node", n);
                 if (script.complete == false) break;
+                if (!script.deferredGraphReady()) break;
                 defer {
                     _ = self.defer_scripts.popFirst();
                     script.deinit();
@@ -621,6 +622,11 @@ pub fn endEvaluationWindow(self: *ScriptManagerBase, was_evaluating: bool) void 
 }
 
 pub const Script = struct {
+    import_graph: std.StringArrayHashMapUnmanaged(void) = .empty,
+    prepared_module: ?js.Module.Global = null,
+    graph_started: bool = false,
+    graph_cursor: usize = 0,
+
     complete: bool,
     status: u16 = 0,
     source: Source,
@@ -912,6 +918,35 @@ pub const Script = struct {
 
     // Frame-only. Asserts extra == .frame; callers from the worker path never
     // reach here (workers only produce .import / .import_async).
+    fn deferredGraphReady(self: *Script) bool {
+        const fe = self.extra.frame;
+        if (fe.kind != .module or fe.frame.isGoingAway()) return true;
+        if (self.source == .remote and (self.status < 200 or self.status > 299)) return true;
+        const ctx = fe.frame.main_js;
+        var scope: js.Local.Scope = undefined;
+        ctx.localScope(&scope);
+        defer scope.deinit();
+        // The normal evaluation path reports syntax and resolution errors.
+        var caught: js.TryCatch = undefined;
+        caught.init(&scope.local);
+        defer caught.deinit();
+        if (!self.graph_started) {
+            self.graph_started = true;
+            ctx.discoverDeferredImports(&scope.local, self, self.url, self) catch return true;
+        }
+        while (self.graph_cursor < self.import_graph.count()) {
+            const url = self.import_graph.keys()[self.graph_cursor];
+            if (self.manager.imported_modules.get(url)) |entry| {
+                if (entry.state == .loading) return false;
+                if (entry.state == .done) {
+                    ctx.discoverDeferredImports(&scope.local, entry.state.done, url, self) catch return true;
+                }
+            }
+            self.graph_cursor += 1;
+        }
+        return true;
+    }
+
     pub fn eval(self: *Script) void {
         const fe = self.extra.frame;
         const frame = fe.frame;
@@ -1004,7 +1039,7 @@ pub const Script = struct {
                 },
                 .module => {
                     // We don't care about waiting for the evaluation here.
-                    frame.main_js.module(false, local, self.source.content(), url, self.text_position, cacheable, self.script_cache) catch break :blk false;
+                    frame.main_js.runModule(false, local, self.source.content(), url, self.text_position, cacheable, self.script_cache, self.prepared_module) catch break :blk false;
                 },
                 .importmap => unreachable, // handled before the try/catch.
             }
