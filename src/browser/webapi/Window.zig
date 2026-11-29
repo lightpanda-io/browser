@@ -382,9 +382,16 @@ fn getIsSecureContext(self: *const Window) bool {
     return frame.isSecureContext();
 }
 
-fn getFrameElement(self: *const Window) ?*Element.Html.IFrame {
-    const frame = self._frame.get() orelse return null;
-    return frame.iframe;
+fn getFrameElement(self: *const Window, frame: *Frame) ?*Element.Html.IFrame {
+    const current = self._frame.get() orelse return null;
+    const container = current.iframe orelse return null;
+    // The container's node document must be same origin-domain with the
+    // current settings object, the caller's.
+    const container_frame = current.parent orelse return null;
+    if (!Access.sameOrigin(container_frame.window, frame.window)) {
+        return null;
+    }
+    return container;
 }
 
 pub fn getLocation(self: *const Window) *Location {
