@@ -516,6 +516,9 @@ fn applyLayerRule(self: *StyleManager, build_arena: Allocator, entry: *const Rul
 /// An invalid prelude drops its rules.
 fn applyContainerRule(self: *StyleManager, build_arena: Allocator, entry: *const RuleStore.Entry, depth: u8, layer: u16, nest: ?[]const u8) Allocator.Error!void {
     const children = entry._children orelse return;
+    if (nest == null and children.length() == 0) {
+        return;
+    }
     const arena = self.arena.allocator();
     const queries = try ContainerQuery.parseList(arena, CssParser.atRulePrelude(entry.text())) orelse return;
     if (self.container_rules.items.len >= std.math.maxInt(u16)) {

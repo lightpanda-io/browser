@@ -139,6 +139,23 @@
   }
 
   #dynamic { width: 300px; }
+
+  /* Negative lengths are valid; negative ratios invalidate the query */
+  @container (min-width: -1px) { #neg-min { display: none; } }
+  @container not (width: -1px) { #not-neg-w { display: none; } }
+  @container not (aspect-ratio > -1/1) { #not-neg-ar { display: none; } }
+
+  /* var() inside @container and custom properties declared inside @container */
+  :root { --hide: none; }
+  @container (min-width: 400px) {
+    #var-in-cq { display: var(--hide); }
+    #cq-sets-var { --cq-disp: none; }
+  }
+  #cq-sets-var { display: var(--cq-disp, block); }
+
+  /* container-type: size with aspect-ratio doesn't expand for content */
+  #ar-size { container-type: size; width: 200px; aspect-ratio: 2 / 1; }
+  #ar-size-child { height: 500px; }
 </style>
 <body>
   <div class="card" id="narrow">
@@ -154,6 +171,8 @@
   <div class="card" id="wide">
     <div class="wide-only" id="wide-wide-only">wide only</div>
     <div class="narrow-hidden" id="wide-narrow-hidden">narrow hidden</div>
+    <div id="var-in-cq">var in cq</div>
+    <div id="cq-sets-var">cq sets var</div>
   </div>
   <div class="card" id="padded">
     <div class="wide-only" id="padded-wide-only">wide only</div>
@@ -176,6 +195,9 @@
   <div id="sized">
     <div id="tall">tall</div>
     <div id="landscape">landscape</div>
+    <div id="neg-min">neg min</div>
+    <div id="not-neg-w">not neg w</div>
+    <div id="not-neg-ar">not neg ar</div>
   </div>
   <div id="inline-only">
     <div id="no-height-axis">no height axis</div>
@@ -191,6 +213,7 @@
   <div class="card" id="dynamic">
     <div class="wide-only" id="dynamic-wide-only">wide only</div>
   </div>
+  <div id="ar-size"><div id="ar-size-child">x</div></div>
 </body>
 
 <script id=width_queries>
@@ -298,5 +321,16 @@
   }
   testing.expectTrue(rule !== null);
   testing.expectEqual(0, rule.type);
+}
+</script>
+
+<script id=negative_and_interactions>
+{
+  testing.expectFalse($('#neg-min').checkVisibility());
+  testing.expectFalse($('#not-neg-w').checkVisibility());
+  testing.expectTrue($('#not-neg-ar').checkVisibility());
+  testing.expectFalse($('#var-in-cq').checkVisibility());
+  testing.expectFalse($('#cq-sets-var').checkVisibility());
+  testing.expectEqual(100, $('#ar-size').getBoundingClientRect().height);
 }
 </script>

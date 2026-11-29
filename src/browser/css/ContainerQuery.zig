@@ -315,9 +315,6 @@ const Parser = struct {
     fn valueFrom(self: *Parser, token: Tokenizer.Token) ?Value {
         switch (token) {
             .dimension => |d| {
-                if (d.value < 0) {
-                    return null;
-                }
                 return .{ .dimension = .{ .value = d.value, .unit = units.lookup(d.unit) orelse return null } };
             },
             .number => |n| {
@@ -499,6 +496,11 @@ test "ContainerQuery: prefixed and range features" {
     try expectMatch(false, "(width)", 0, 0);
     try expectMatch(true, "(1in = width)", 96, 0);
     try expectMatch(true, "(MIN-WIDTH: 400PX)", 400, 0);
+    // Negative lengths are valid in size queries, matching Chrome
+    try expectMatch(true, "(min-width: -1px)", 0, 0);
+    try expectMatch(true, "(width > -10px)", 0, 0);
+    try expectMatch(false, "(width: -1px)", 0, 0);
+    try expectMatch(true, "not (width: -1px)", 0, 0);
 }
 
 test "ContainerQuery: em is the container's font size, rem the root's" {
@@ -575,7 +577,8 @@ test "ContainerQuery: invalid preludes" {
         "card card (width > 1px)",
         "(width > 1px),",
         "(width > 1px",
-        "(width: -1px)",
+        "(aspect-ratio > -1/1)",
+        "(aspect-ratio > -1)",
     }) |prelude| {
         const queries = try parseList(testing.allocator, prelude);
         if (queries) |q| {
