@@ -388,7 +388,7 @@ fn readI32(obj: js.Object, key: []const u8, default: i32) i32 {
 // element origin makes them offsets from its center, but the faux layout has
 // no center worth computing.
 fn dispatchWheel(el: *Element, x: i32, y: i32, delta_x: i32, delta_y: i32, frame: *Frame) void {
-    Frame.user_input.wheel(frame, el, @floatFromInt(x), @floatFromInt(y), @floatFromInt(delta_x), @floatFromInt(delta_y)) catch |err| {
+    Frame.user_input.wheel(frame, el, @floatFromInt(x), @floatFromInt(y), @floatFromInt(delta_x), @floatFromInt(delta_y), .{}) catch |err| {
         log.debug(.app, "webdriver wheel", .{ .err = err });
     };
 }

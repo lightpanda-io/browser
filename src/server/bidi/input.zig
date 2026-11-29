@@ -605,7 +605,7 @@ fn dispatch(bidi: *BiDi, frame: *Frame, source: *Source, action: *const Action) 
         },
         .scroll => |scroll| {
             const target = try resolveOrigin(bidi, frame, source, scroll.origin, scroll.x, scroll.y);
-            try user_input.triggerMouseWheel(frame, target.x, target.y, scroll.delta_x, scroll.delta_y);
+            try user_input.triggerMouseWheel(frame, target.x, target.y, scroll.delta_x, scroll.delta_y, .{});
         },
     }
 }

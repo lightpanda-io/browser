@@ -161,7 +161,7 @@ fn dispatchMouseEvent(cmd: *CDP.Command) !void {
         .mousePressed => try Frame.user_input.triggerMousePress(frame, params.x, params.y, button, params.clickCount, modifiers),
         .mouseReleased => try Frame.user_input.triggerMouseRelease(frame, params.x, params.y, button, params.clickCount, modifiers),
         .mouseMoved => try Frame.user_input.triggerMouseMove(frame, params.x, params.y, modifiers),
-        .mouseWheel => try Frame.user_input.triggerMouseWheel(frame, params.x, params.y, params.deltaX, params.deltaY),
+        .mouseWheel => try Frame.user_input.triggerMouseWheel(frame, params.x, params.y, params.deltaX, params.deltaY, modifiers),
     }
     // result already sent
 }
@@ -543,7 +543,7 @@ test "cdp.input: dispatchMouseEvent modifiers reach the mouse events" {
 
     _ = try ls.local.compileAndRun(
         \\window.seen = [];
-        \\for (const t of ['mousemove', 'mousedown', 'mouseup', 'click']) {
+        \\for (const t of ['mousemove', 'mousedown', 'mouseup', 'click', 'wheel']) {
         \\  document.getElementById('hoverTarget').addEventListener(t, (e) => {
         \\    window.seen.push(t + ':' + [e.altKey, e.ctrlKey, e.metaKey, e.shiftKey].map(Number).join(''));
         \\  });
@@ -559,7 +559,10 @@ test "cdp.input: dispatchMouseEvent modifiers reach the mouse events" {
     try ctx.processMessage(.{ .id = 2, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mousePressed", .x = rect_x, .y = rect_y, .button = "left", .clickCount = 1, .modifiers = 3 } });
     try ctx.processMessage(.{ .id = 3, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mouseReleased", .x = rect_x, .y = rect_y, .button = "left", .clickCount = 1, .modifiers = 4 } });
 
-    const result = try ls.local.compileAndRun("window.seen.join(' ') === 'mousemove:0001 mousedown:1100 mouseup:0010 click:0010'", null);
+    try ctx.processMessage(.{ .id = 4, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mouseWheel", .x = rect_x, .y = rect_y, .deltaY = 1, .modifiers = 15 } });
+    try ctx.processMessage(.{ .id = 5, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mouseWheel", .x = rect_x, .y = rect_y, .deltaY = 1 } });
+
+    const result = try ls.local.compileAndRun("window.seen.join(' ') === 'mousemove:0001 mousedown:1100 mouseup:0010 click:0010 wheel:1111 wheel:0000'", null);
     try testing.expect(result.isTrue());
 }
 

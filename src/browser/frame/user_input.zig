@@ -744,7 +744,7 @@ pub fn triggerMouseRelease(frame: *Frame, x: f64, y: f64, button: i32, click_cou
     });
 }
 
-pub fn triggerMouseWheel(frame: *Frame, x: f64, y: f64, delta_x: f64, delta_y: f64) !void {
+pub fn triggerMouseWheel(frame: *Frame, x: f64, y: f64, delta_x: f64, delta_y: f64, modifiers: Modifiers) !void {
     const hit = try mouseHitTest(frame, x, y);
     const target = hit.target orelse blk: {
         // Over an iframe whose document takes nothing, the wheel goes nowhere.
@@ -764,14 +764,14 @@ pub fn triggerMouseWheel(frame: *Frame, x: f64, y: f64, delta_x: f64, delta_y: f
         });
     }
 
-    try wheel(hit.frame, target, hit.x, hit.y, delta_x, delta_y);
+    try wheel(hit.frame, target, hit.x, hit.y, delta_x, delta_y, modifiers);
 }
 
 /// A wheel over `target`: a trusted `wheel`, then the scroll unless it was
 /// canceled. The event manager retypes it as Blink's legacy `mousewheel` for
 /// targets listening only to that, and makes it cancelable only while a
 /// listener on its dispatch path is non-passive.
-pub fn wheel(frame: *Frame, target: *Element, x: f64, y: f64, delta_x: f64, delta_y: f64) !void {
+pub fn wheel(frame: *Frame, target: *Element, x: f64, y: f64, delta_x: f64, delta_y: f64, modifiers: Modifiers) !void {
     // Listeners live in the event manager of the element's own frame, which
     // is not the caller's when the element belongs to an iframe's document.
     const owner = target.ownerFrame(frame) orelse return;
@@ -782,6 +782,10 @@ pub fn wheel(frame: *Frame, target: *Element, x: f64, y: f64, delta_x: f64, delt
         .composed = true,
         .clientX = x,
         .clientY = y,
+        .altKey = modifiers.alt,
+        .ctrlKey = modifiers.ctrl,
+        .metaKey = modifiers.meta,
+        .shiftKey = modifiers.shift,
         .deltaX = delta_x,
         .deltaY = delta_y,
     }, owner);
@@ -4949,7 +4953,7 @@ test "user_input: an excluded child document root is not a mouse target" {
         try triggerMouseMove(main, x, y, .{});
         try triggerMousePress(main, x, y, mouse_button.main, 1, .{});
         try triggerMouseRelease(main, x, y, mouse_button.main, 1, .{});
-        try triggerMouseWheel(main, x, y, 0, 10);
+        try triggerMouseWheel(main, x, y, 0, 10, .{});
         try testing.expect((try child_ls.local.compileAndRun("events.length === 0", null)).isTrue());
         try testing.expect((try main_ls.local.compileAndRun("parentEvents.length === 0", null)).isTrue());
         try root.setStyle("", child);
@@ -5143,7 +5147,7 @@ test "user_input: wheel listener removing its iframe prevents the scroll default
     const child_hit = (try child.document.hitTest(box_rect.x + 1, box_rect.y + 1, child)).?;
     try testing.expect(box.asNode().contains(child_hit.asNode()));
 
-    try triggerMouseWheel(main, x, y, 0, 20);
+    try triggerMouseWheel(main, x, y, 0, 20, .{});
 
     try testing.expect(child.window._closed);
     try testing.expect((try main_ls.local.compileAndRun("wheelEvents === 1 && parentWheels === 0 && window.scrollY === 0", null)).isTrue());
@@ -5581,7 +5585,7 @@ test "user_input: shadow mouse wheel preserves outer scroll container" {
     const rect = inner.boundingClientRectValues(frame);
     const scroller = frame.document.getElementById("scroller").?;
     try testing.expect(scroller.getScrollHeight(frame) > scroller.getClientHeight(frame));
-    try triggerMouseWheel(frame, rect.x + 1, rect.y + 1, 0, 20);
+    try triggerMouseWheel(frame, rect.x + 1, rect.y + 1, 0, 20, .{});
     try testing.expectEqual(@as(u32, 20), scroller.getScrollTop(frame));
     try testing.expectEqual(@as(u32, 0), frame.window.getScrollY());
 }
