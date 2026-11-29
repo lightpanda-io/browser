@@ -262,8 +262,8 @@ pub const Fields = struct {
 pub fn fromFields(allocator: Allocator, url: ?[:0]const u8, fields: Fields) error{ OutOfMemory, InvalidCookie, InvalidDomain }!Cookie {
     if ((fields.name.len == 0 and (fields.value.len == 0 or hasHiddenPrefix(fields.value))) or
         fields.name.len + fields.value.len > max_cookie_size or
-        !isValidField(fields.name, ";=") or
-        !isValidField(fields.value, ";"))
+        !isValidName(fields.name) or
+        !isValidValue(fields.value))
     {
         return error.InvalidCookie;
     }
