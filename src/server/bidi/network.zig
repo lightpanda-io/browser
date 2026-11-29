@@ -297,6 +297,8 @@ fn continueRequest(cmd: *BiDi.Command) !void {
 
     // The spec replaces the whole header list with `headers`, then the
     // Cookie header with `cookies`.
+    // We use plain http.Header here, source is set to .cdp by using
+    // transfer.replaceRequestHeaders when modifying the transfer itself.
     var headers: ?std.ArrayList(http.Header) = null;
     if (p.headers) |inputs| {
         var list: std.ArrayList(http.Header) = try .initCapacity(arena, inputs.len + 1);
