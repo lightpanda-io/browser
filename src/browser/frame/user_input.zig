@@ -29,7 +29,6 @@ const URL = @import("../URL.zig");
 const Frame = @import("../Frame.zig");
 const js = @import("../js/js.zig");
 const dump = @import("../dump.zig");
-const exec_command = @import("exec_command.zig");
 const StyleManager = @import("../StyleManager.zig");
 const EventManager = @import("../EventManager.zig");
 
@@ -50,6 +49,8 @@ const PointerEvent = @import("../webapi/event/PointerEvent.zig");
 const KeyboardEvent = @import("../webapi/event/KeyboardEvent.zig");
 const DragEvent = @import("../webapi/event/DragEvent.zig");
 const DataTransfer = @import("../webapi/DataTransfer.zig");
+
+const inline_format = @import("inline_format.zig");
 
 const log = lp.log;
 
@@ -2070,7 +2071,7 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
     const host = host_el.asNode();
     const selection = &frame.document._selection;
     // formatting chosen at a collapsed caret (execCommand('bold'))
-    const typing_style = exec_command.takeTypingStyle(frame.document);
+    const typing_style = inline_format.takeTypingStyle(frame.document);
     var container: *Node, var offset: u32 = firstCaretPosition(host);
     if (selection._range) |range| {
         const abstract = range.asAbstractRange();
@@ -2146,7 +2147,7 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
     }
     var caret_offset = caret;
     if (typing_style) |values| {
-        node, caret_offset = try exec_command.applyTypingStyle(frame, host_el, node.is(Node.CData.Text).?, offset, caret, values);
+        node, caret_offset = try inline_format.applyTypingStyle(frame, host_el, node.is(Node.CData.Text).?, offset, caret, values);
     }
     try selection.collapse(node, caret_offset, frame);
 
@@ -2281,7 +2282,7 @@ pub fn insertLineBreakAtSelection(frame: *Frame, host_el: *Element, input_type: 
     if (!isEditableIn(host, range.getStartContainer()) or !isEditableIn(host, range.getEndContainer())) {
         return false;
     }
-    const typing_style = exec_command.pendingTypingStyle(frame.document);
+    const typing_style = inline_format.pendingTypingStyle(frame.document);
     const style_manager = &frame._style_manager;
 
     if (!range.getCollapsed() and !try deleteInlineSelection(frame, host, live)) {
@@ -2362,10 +2363,14 @@ pub fn insertLineBreakAtSelection(frame: *Frame, host_el: *Element, input_type: 
         break :blk .{ container, offset };
     };
     if (typing_style) |values| {
-        try exec_command.formatTypedNode(frame, host_el, styled_break, values);
-        caret = if (paragraph_end) exec_command.boundaryBefore(styled_break) else exec_command.boundaryAfter(styled_break);
+        try inline_format.formatTypedNode(frame, host_el, styled_break, values);
+        caret = if (paragraph_end) inline_format.boundaryBefore(styled_break) else inline_format.boundaryAfter(styled_break);
     }
-    try selection.collapseWithTypingStyle(caret[0], caret[1], typing_style, frame);
+    try selection.collapse(caret[0], caret[1], frame);
+    if (typing_style) |values| {
+        // the new line starts with it
+        inline_format.setTypingStyle(frame.document, values);
+    }
 
     const event = try InputEvent.initTrusted(comptime .wrap("input"), .{
         .bubbles = true,
@@ -3293,7 +3298,7 @@ pub fn insertParagraphAtSelection(frame: *Frame, host_el: *Element) !bool {
     if (!isEditableIn(host, range.getStartContainer()) or !isEditableIn(host, range.getEndContainer())) {
         return false;
     }
-    const typing_style = exec_command.pendingTypingStyle(frame.document);
+    const typing_style = inline_format.pendingTypingStyle(frame.document);
     const style_manager = &frame._style_manager;
 
     // text-only elements: nothing to split into
@@ -3374,7 +3379,11 @@ pub fn insertParagraphAtSelection(frame: *Frame, host_el: *Element) !bool {
         const right = try splitBlock(frame, style_manager, host, block, wrap, container, offset);
         break :blk firstCaretPosition(right);
     };
-    try selection.collapseWithTypingStyle(caret[0], caret[1], typing_style, frame);
+    try selection.collapse(caret[0], caret[1], frame);
+    if (typing_style) |values| {
+        // the new line starts with it
+        inline_format.setTypingStyle(frame.document, values);
+    }
 
     const event = try InputEvent.initTrusted(comptime .wrap("input"), .{
         .bubbles = true,

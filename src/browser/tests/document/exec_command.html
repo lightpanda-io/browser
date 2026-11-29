@@ -360,11 +360,12 @@
   testing.expectEqual('hidden', host.querySelector('[hidden]').innerHTML);
   testing.expectEqual('B', host.querySelector('[hidden]').parentNode.tagName);
 
-  // A read-only selection still reports the formatting that is visible there.
+  // A selection that can't be edited has no state, whatever its formatting.
   host.innerHTML = '<span contenteditable="false"><b>x</b></span>';
   selectContents(host.querySelector('b'));
   testing.expectEqual(false, document.queryCommandEnabled('bold'));
-  testing.expectEqual(true, document.queryCommandState('bold'));
+  testing.expectEqual(false, document.queryCommandState('bold'));
+  testing.expectEqual('false', document.queryCommandValue('bold'));
 }
 </script>
 
@@ -452,6 +453,139 @@
   testing.expectEqual('abc<br><b><br></b>', host.innerHTML);
   exec('X');
   testing.expectEqual('abc<br><b>X</b>', host.innerHTML);
+}
+</script>
+
+<script id="format_nesting">
+{
+  const host = $('#host');
+  const middle = h => selectRange(h.firstChild, 1, h.firstChild, 2);
+
+  // a later format goes inside the earlier one
+  formatIn('bold', 'abc', middle);
+  document.execCommand('italic');
+  testing.expectEqual('a<b><i>b</i></b>c', host.innerHTML);
+  document.execCommand('underline');
+  document.execCommand('strikeThrough');
+  testing.expectEqual('a<b><i><u><strike>b</strike></u></i></b>c', host.innerHTML);
+
+  // and inside an element that's there for something else
+  formatIn('bold', '<span style="color:red">a<span style="font-weight:bold">b</span>c</span>', selectContents);
+  testing.expectEqual('<span style="color:red"><b>abc</b></span>', host.innerHTML);
+  formatIn('bold', '<a href="#">link</a>', selectContents);
+  testing.expectEqual('<a href="#"><b>link</b></a>', host.innerHTML);
+  formatIn('bold', '<span class="k">a<i>b</i></span>', selectContents);
+  testing.expectEqual('<span class="k"><b>a<i>b</i></b></span>', host.innerHTML);
+
+  // siblings share a wrapper
+  formatIn('bold', '<i>a</i><u>b</u>', selectContents);
+  testing.expectEqual('<b><i>a</i><u>b</u></b>', host.innerHTML);
+  formatIn('bold', 'a<!--x-->b', selectContents);
+  testing.expectEqual('<b>a<!--x-->b</b>', host.innerHTML);
+
+  // what's formatted already is left as it is
+  formatIn('bold', '<p>a</p><p><strong id="x">b</strong></p>', selectContents);
+  testing.expectEqual('<p><b>a</b></p><p><strong id="x">b</strong></p>', host.innerHTML);
+  formatIn('bold', 'x<strong>abc</strong>y', h => selectRange(h.firstChild, 0, h.childNodes[1].firstChild, 2));
+  testing.expectEqual('<b>x</b><strong>abc</strong>y', host.innerHTML);
+
+  // an underline takes the strikethrough inside it
+  formatIn('underline', '<strike>hello</strike>', selectContents);
+  testing.expectEqual('<u><strike>hello</strike></u>', host.innerHTML);
+  formatIn('underline', '<s class="k">abc</s>', selectContents);
+  testing.expectEqual('<span class="k"><u><strike>abc</strike></u></span>', host.innerHTML);
+  formatIn('strikeThrough', '<b><u>abc</u></b>', selectContents);
+  testing.expectEqual('<b><u><strike>abc</strike></u></b>', host.innerHTML);
+  testing.diverges('Chrome goes by the start of the run: it strikes, or loses the strikethrough on, the rest', () => {
+    formatIn('underline', '<strike>a</strike>b', selectContents);
+    testing.expectEqual('<u><strike>a</strike>b</u>', host.innerHTML);
+  });
+}
+</script>
+
+<script id="format_off_keeps_element">
+{
+  const host = $('#host');
+  const middle = h => selectRange(h.firstChild.firstChild, 1, h.firstChild.firstChild, 2);
+
+  // removed from part of an element: the rest keeps the element
+  formatIn('italic', '<em>abc</em>', middle);
+  testing.expectEqual('<em>a</em>b<em>c</em>', host.innerHTML);
+  testing.expectEqual('b:0-b:1', selection());
+  formatIn('strikeThrough', '<s>abc</s>', middle);
+  testing.expectEqual('<s>a</s>b<s>c</s>', host.innerHTML);
+  formatIn('bold', '<span style="font-weight:bold">abc</span>', middle);
+  testing.expectEqual('<span style="font-weight:bold">a</span>b<span style="font-weight:bold">c</span>', host.innerHTML);
+  formatIn('italic', '<em>abc</em>', h => selectRange(h.firstChild.firstChild, 1, h.firstChild.firstChild, 3));
+  testing.expectEqual('<em>a</em>bc', host.innerHTML);
+
+  // with its attributes, but for the id
+  formatIn('italic', '<em id="x" class="k">abc</em>', middle);
+  testing.expectEqual('<em id="x" class="k">a</em><span class="k">b</span><em class="k">c</em>', host.innerHTML);
+  formatIn('bold', '<b class="k">abc</b>', middle);
+  testing.expectEqual('<b class="k">a</b><span class="k">b</span><b class="k">c</b>', host.innerHTML);
+
+  // only the element the text is right in
+  formatIn('italic', '<em>a<br>bc</em>', h => selectRange(h.firstChild.lastChild, 0, h.firstChild.lastChild, 2));
+  testing.expectEqual('<i>a</i><br>bc', host.innerHTML);
+
+  // turned on in a span that turns it off
+  formatIn('bold', '<h1>a<span style="font-weight: normal;">bcd</span>e</h1>', h => {
+    const text = h.querySelector('span').firstChild;
+    selectRange(text, 1, text, 2);
+  });
+  testing.expectEqual('<h1>a<span style="font-weight: normal;">b</span>c<span style="font-weight: normal;">d</span>e</h1>', host.innerHTML);
+}
+</script>
+
+<script id="format_css_declarations">
+{
+  const host = $('#host');
+  document.execCommand('styleWithCSS', false, 'true');
+  try {
+    // one span takes them all
+    formatIn('bold', 'abc', h => selectRange(h.firstChild, 1, h.firstChild, 2));
+    document.execCommand('italic');
+    document.execCommand('underline');
+    document.execCommand('strikeThrough');
+    testing.expectEqual('a<span style="font-weight: bold; font-style: italic; text-decoration-line: underline line-through;">b</span>c', host.innerHTML);
+
+    // as does the element that holds all the text
+    formatIn('bold', '<i>abc</i>', selectContents);
+    testing.expectEqual('<i style="font-weight: bold;">abc</i>', host.innerHTML);
+    formatIn('bold', '<span class="k">abc</span>', selectContents);
+    document.execCommand('italic');
+    testing.expectEqual('<span class="k" style="font-weight: bold; font-style: italic;">abc</span>', host.innerHTML);
+
+    formatIn('bold', '<span style="font-weight: bold;">ab</span>cd', h => selectRange(h.lastChild, 0, h.lastChild, 1));
+    testing.expectEqual('<span style="font-weight: bold;">abc</span>d', host.innerHTML);
+    formatIn('bold', '<b>ab</b>cd', h => selectRange(h.lastChild, 0, h.lastChild, 1));
+    testing.expectEqual('<b>ab</b><span style="font-weight: bold;">c</span>d', host.innerHTML);
+
+    // typed text too
+    formatIn('bold', 'ab', h => collapseAt(h.firstChild, 1));
+    document.execCommand('italic');
+    document.execCommand('underline');
+    exec('X');
+    testing.expectEqual('a<span style="font-weight: bold; font-style: italic; text-decoration-line: underline;">X</span>b', host.innerHTML);
+  } finally {
+    document.execCommand('styleWithCSS', false, 'false');
+  }
+
+  // in the same order, whatever order they were chosen in
+  formatIn('strikeThrough', 'ab', h => collapseAt(h.firstChild, 1));
+  document.execCommand('underline');
+  document.execCommand('italic');
+  document.execCommand('bold');
+  exec('X');
+  testing.expectEqual('a<b><i><u><strike>X</strike></u></i></b>b', host.innerHTML);
+
+  // text that shifts the caret along keeps the typing style
+  formatIn('bold', 'ab', h => collapseAt(h.firstChild, 1));
+  host.firstChild.insertData(0, 'z');
+  testing.expectEqual(true, document.queryCommandState('bold'));
+  exec('X');
+  testing.expectEqual('za<b>X</b>b', host.innerHTML);
 }
 </script>
 

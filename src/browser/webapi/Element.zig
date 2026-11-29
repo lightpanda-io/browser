@@ -1263,11 +1263,19 @@ pub fn contentEditableState(self: *Element) ?bool {
 const Editability = enum { rich, plain, disabled };
 
 fn declaredEditability(self: *Element) ?Editability {
-    if (self.is(Html) == null) return null;
+    if (self.is(Html) == null) {
+        return null;
+    }
     const value = self.getAttributeInterned("contenteditable") orelse return null;
-    if (value.len == 0 or std.ascii.eqlIgnoreCase(value, "true")) return .rich;
-    if (std.ascii.eqlIgnoreCase(value, "plaintext-only")) return .plain;
-    if (std.ascii.eqlIgnoreCase(value, "false")) return .disabled;
+    if (value.len == 0 or std.ascii.eqlIgnoreCase(value, "true")) {
+        return .rich;
+    }
+    if (std.ascii.eqlIgnoreCase(value, "plaintext-only")) {
+        return .plain;
+    }
+    if (std.ascii.eqlIgnoreCase(value, "false")) {
+        return .disabled;
+    }
     return null;
 }
 
@@ -1295,6 +1303,7 @@ pub fn isEditable(self: *Element) bool {
     return self.inheritsEditability(false);
 }
 
+// Editable, and not in a plaintext-only host: content that can hold formatting.
 pub fn isRichlyEditable(self: *Element) bool {
     return self.inheritsEditability(true);
 }

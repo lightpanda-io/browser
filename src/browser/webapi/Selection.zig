@@ -22,9 +22,9 @@ const lp = @import("lightpanda");
 const js = @import("../js/js.zig");
 const Page = @import("../Page.zig");
 const Frame = @import("../Frame.zig");
+const inline_format = @import("../frame/inline_format.zig");
 
 const Range = @import("Range.zig");
-const exec_command = @import("../frame/exec_command.zig");
 const AbstractRange = @import("AbstractRange.zig");
 const Node = @import("Node.zig");
 const Event = @import("Event.zig");
@@ -37,6 +37,9 @@ pub const SelectionDirection = enum { backward, forward, none };
 _rc: lp.RC = .{},
 _range: ?*Range = null,
 _direction: SelectionDirection = .none,
+// execCommand('bold') at a caret, for the text typed next. Only pending while
+// _range is flagged _has_typing_style.
+_typing_style: inline_format.TypingStyle = .initFill(null),
 
 pub const init: Selection = .{};
 
@@ -687,10 +690,6 @@ pub fn setBaseAndExtent(
 }
 
 pub fn collapse(self: *Selection, _node: ?*Node, _offset: ?u32, frame: *Frame) !void {
-    return self.collapseWithTypingStyle(_node, _offset, null, frame);
-}
-
-pub fn collapseWithTypingStyle(self: *Selection, _node: ?*Node, _offset: ?u32, typing: ?exec_command.TypingStyle, frame: *Frame) !void {
     const node = _node orelse {
         try self.removeAllRanges(frame);
         return;
@@ -712,7 +711,6 @@ pub fn collapseWithTypingStyle(self: *Selection, _node: ?*Node, _offset: ?u32, t
     try range.setStart(node, offset);
     try range.setEnd(node, offset);
 
-    range._typing_style = typing;
     self.setRange(range, frame);
     self._direction = .none;
     try dispatchSelectionChangeEvent(frame);
@@ -725,7 +723,7 @@ pub fn toString(self: *const Selection, frame: *Frame) ![]const u8 {
 
 fn setRange(self: *Selection, new_range: ?*Range, frame: *Frame) void {
     if (self._range) |existing| {
-        existing._typing_style = null;
+        existing.asAbstractRange()._has_typing_style = false;
         _ = existing.asAbstractRange().releaseRef(frame.page);
     }
     if (new_range) |nr| {
