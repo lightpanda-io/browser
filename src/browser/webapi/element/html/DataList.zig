@@ -43,8 +43,11 @@ pub fn asNode(self: *DataList) *Node {
 
 // https://html.spec.whatwg.org/multipage/form-elements.html#dom-datalist-options
 // An HTMLCollection rooted at the datalist whose filter matches option elements.
-fn getOptions(self: *DataList, frame: *Frame) collections.NodeLive(.tag) {
-    return collections.NodeLive(.tag).init(self.asNode(), .option, frame);
+fn getOptions(self: *DataList, frame: *Frame) collections.NodeLive(.tag_name_ns) {
+    return collections.NodeLive(.tag_name_ns).init(self.asNode(), .{
+        .namespace = .html,
+        .local_name = comptime .wrap("option"),
+    }, frame);
 }
 
 pub const JsApi = struct {
@@ -55,7 +58,7 @@ pub const JsApi = struct {
         pub var class_id: bridge.ClassId = undefined;
     };
 
-    pub const options = bridge.accessor(DataList.getOptions, null, .{});
+    pub const options = bridge.accessor(DataList.getOptions, null, .{ .cache = .{ .internal = 1 } });
 };
 
 const testing = @import("../../../../testing.zig");
