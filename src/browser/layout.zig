@@ -83,9 +83,8 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
     return width;
 }
 
-// The padding on an axis's two sides together, and the box a declared size
-// is. Borders aren't modelled, so the padding is all there is between a
-// content box and its border box. Every size here is a border box's: the
+// The padding and borders on an axis's two sides, and the box a declared size
+// describes. Every size here is a border box's: the
 // content sits inside it at contentStart.
 const Edges = struct {
     padding: f64,

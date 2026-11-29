@@ -1761,7 +1761,9 @@ fn clientAxis(self: *Element, frame: *Frame, comptime axis: Axis) f64 {
     if (!self.isVisible(frame)) {
         return 0.0;
     }
-    return self.viewportAxis(frame, axis) orelse self.boxAxis(frame, axis);
+    if (self.viewportAxis(frame, axis)) |size| return size;
+    const owner = self.ownerFrame(frame) orelse return self.boxAxis(frame, axis);
+    return @max(0, self.boxAxis(owner, axis) - owner._style_manager.borderSum(self, axis));
 }
 
 /// Document.scrollSize, when self is the root scroller (see viewportAxis).
@@ -1920,7 +1922,7 @@ pub fn getScrollHeight(self: *Element, frame: *Frame) f64 {
 
     const owner = self.ownerFrame(frame) orelse return height;
     // The box's height, not the declared one: min-height and max-height apply
-    return @max(layout.boxHeight(self, owner), layout.contentHeight(self, owner));
+    return @max(self.clientAxis(owner, .height), layout.contentHeight(self, owner));
 }
 
 pub fn getScrollWidth(self: *Element, frame: *Frame) f64 {
@@ -1935,7 +1937,7 @@ pub fn getScrollWidth(self: *Element, frame: *Frame) f64 {
     }
 
     const owner = self.ownerFrame(frame) orelse return self.getElementAxis(frame, .width).value;
-    return @max(layout.boxWidth(self, owner), layout.contentWidth(self, .scrollable, owner));
+    return @max(self.clientAxis(owner, .width), layout.contentWidth(self, .scrollable, owner));
 }
 
 /// Null where we can't prove a limit, which leaves the offset unbounded:
@@ -2029,14 +2031,16 @@ pub fn getOffsetParent(self: *Element, frame: *Frame) ?*Element {
     return null;
 }
 
-pub fn getClientTop(_: *Element) f64 {
-    // Border width - in our dummy layout, we don't apply borders to layout
-    return 0.0;
+pub fn getClientTop(self: *Element, frame: *Frame) f64 {
+    const owner = self.ownerFrame(frame) orelse return 0;
+    if (!self.isVisible(owner)) return 0;
+    return owner._style_manager.borderStart(self, .height);
 }
 
-pub fn getClientLeft(_: *Element) f64 {
-    // Border width - in our dummy layout, we don't apply borders to layout
-    return 0.0;
+pub fn getClientLeft(self: *Element, frame: *Frame) f64 {
+    const owner = self.ownerFrame(frame) orelse return 0;
+    if (!self.isVisible(owner)) return 0;
+    return owner._style_manager.borderStart(self, .width);
 }
 
 // An element sits to the right of the visible element siblings before it on

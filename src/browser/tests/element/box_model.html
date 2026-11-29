@@ -528,3 +528,23 @@
   testing.expectEqual(el, document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
 }
 </script>
+
+<script id="declaredBorders">
+{
+  const box = document.createElement('div');
+  box.style.cssText = '--edge: 1px; width: 60px; height: 24px; padding: 6px; border: var(--edge) solid transparent';
+  document.body.append(box);
+  testing.expectEqual(38, box.getBoundingClientRect().height);
+  testing.expectEqual(36, box.clientHeight);
+  testing.expectEqual(1, box.clientTop);
+  box.style.borderTopStyle = 'hidden';
+  testing.expectEqual(37, box.offsetHeight);
+  testing.expectEqual(0, box.clientTop);
+  box.style.boxSizing = 'border-box';
+  box.style.borderLeftWidth = '5px';
+  testing.expectEqual(60, box.offsetWidth);
+  testing.expectEqual(54, box.clientWidth);
+  testing.expectEqual(5, box.clientLeft);
+  box.remove();
+}
+</script>

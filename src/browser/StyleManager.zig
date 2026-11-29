@@ -29,6 +29,7 @@ const Tokenizer = @import("css/Tokenizer.zig");
 const MediaQuery = @import("css/MediaQuery.zig");
 const supports = @import("css/supports.zig");
 const Animation = @import("css/Animation.zig");
+const color = @import("color.zig");
 const properties = @import("css/properties.zig");
 const DeclarationBlock = @import("css/DeclarationBlock.zig");
 const Node = @import("webapi/Node.zig");
@@ -3832,8 +3833,28 @@ fn inlineSum(self: *StyleManager, el: *Element, left: Length, right: Length, con
     return total;
 }
 
+fn usedBorder(self: *StyleManager, geometry: Geometry.Computed, el: *Element, comptime side: Side) f64 {
+    if (!@field(geometry, "border_" ++ @tagName(side) ++ "_visible")) return 0;
+    const width = @field(geometry, "border_" ++ @tagName(side) ++ "_width").resolve(self, el) orelse return 0;
+    return if (width > 0) @max(1, @floor(width)) else 0;
+}
+
+pub fn borderStart(self: *StyleManager, el: *Element, comptime axis: Element.Axis) f64 {
+    self.rebuildIfDirty() catch return 0;
+    return self.usedBorder(self.geometryProps(el), el, if (axis == .width) .left else .top);
+}
+
+pub fn borderSum(self: *StyleManager, el: *Element, comptime axis: Element.Axis) f64 {
+    self.rebuildIfDirty() catch return 0;
+    return self.borderSumFor(self.geometryProps(el), el, axis);
+}
+
+fn borderSumFor(self: *StyleManager, geometry: Geometry.Computed, el: *Element, comptime axis: Element.Axis) f64 {
+    return self.usedBorder(geometry, el, if (axis == .width) .left else .top) + self.usedBorder(geometry, el, if (axis == .width) .right else .bottom);
+}
+
 /// What separates el's content box from its border box on an axis: the
-/// padding on its two sides together (borders aren't modelled), and which of
+/// padding and used border widths on its two sides together, and which of
 /// the two boxes a declared size is. A percentage is of the containing
 /// block's width, on both axes.
 pub const BoxEdges = struct {
@@ -3849,11 +3870,11 @@ pub fn boxEdges(self: *StyleManager, el: *Element, comptime axis: Element.Axis) 
         .width => .{ geometry.padding_left, geometry.padding_right },
         .height => .{ geometry.padding_top, geometry.padding_bottom },
     };
-    if (start.isNone() and end.isNone()) {
-        // box-sizing only matters to a box with padding
+    const border = self.borderSumFor(geometry, el, axis);
+    if (start.isNone() and end.isNone() and border == 0) {
         return .{};
     }
-    var edges: BoxEdges = .{ .border_box = geometry.border_box };
+    var edges: BoxEdges = .{ .border_box = geometry.border_box, .padding = .{ .fraction = 0, .px = border } };
     for ([_]Length{ start, end }) |length| {
         if (length.percentage()) |percent| {
             // A negative padding is invalid, a calc() below 0 is 0: the
@@ -3867,7 +3888,7 @@ pub fn boxEdges(self: *StyleManager, el: *Element, comptime axis: Element.Axis) 
     return edges;
 }
 
-/// el's padding on an axis's start side (left, top): how far its content box
+/// el's border and padding on an axis's start side (left, top): how far its content box
 /// sits inside its border box. A percentage is of the containing block's
 /// width, on both axes.
 pub fn paddingStart(self: *StyleManager, el: *Element, comptime axis: Element.Axis) Percent {
@@ -3877,15 +3898,13 @@ pub fn paddingStart(self: *StyleManager, el: *Element, comptime axis: Element.Ax
         .width => "padding_left",
         .height => "padding_top",
     };
-    // One value: a position walk reads this for every box it passes
-    const start = self.geometry.ownProp(self.arena.allocator(), el, field, self.frame);
-    if (start.isNone()) {
-        return .{ .fraction = 0 };
-    }
+    const geometry = self.geometryProps(el);
+    const border = self.usedBorder(geometry, el, if (axis == .width) .left else .top);
+    const start = @field(geometry, field);
     if (start.percentage()) |percent| {
-        return percent;
+        return .{ .fraction = percent.fraction, .px = border + percent.px };
     }
-    return .{ .fraction = 0, .px = @max(0, start.resolve(self, el) orelse 0) };
+    return .{ .fraction = 0, .px = border + @max(0, start.resolve(self, el) orelse 0) };
 }
 
 /// One of el's margins. A length's percentage is of the containing block's
@@ -7209,7 +7228,7 @@ const Visibility = struct {
 /// An element's box: its size and how it scrolls.
 const Geometry = struct {
     const Declared = struct {
-        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing", "aspect-ratio" };
+        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing", "border", "border-width", "border-style", "border-top", "border-top-width", "border-top-style", "border-right", "border-right-width", "border-right-style", "border-bottom", "border-bottom-width", "border-bottom-style", "border-left", "border-left-width", "border-left-style", "aspect-ratio" };
 
         overflow_x_scrolls: ?bool = null,
         overflow_x_clips: ?bool = null,
@@ -7220,6 +7239,15 @@ const Geometry = struct {
         overscroll_y_contains: ?bool = null,
         z_index: ?ZIndex = null,
         border_box: ?bool = null,
+        border_top_width: ?Length = null,
+        border_top_visible: ?bool = null,
+        border_right_width: ?Length = null,
+        border_right_visible: ?bool = null,
+        border_bottom_width: ?Length = null,
+        border_bottom_visible: ?bool = null,
+        border_left_width: ?Length = null,
+        border_left_visible: ?bool = null,
+
         width: ?Length = null,
         height: ?Length = null,
         min_width: ?Length = null,
@@ -7349,6 +7377,41 @@ const Geometry = struct {
                         self.z_index = z;
                     }
                 },
+                .border, .@"border-top", .@"border-right", .@"border-bottom", .@"border-left" => {
+                    const parsed = parseBorder(value) orelse return;
+                    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+                        if (id == .border or id == @field(properties.Id, "border-" ++ side)) {
+                            @field(self, "border_" ++ side ++ "_width") = parsed.width;
+                            @field(self, "border_" ++ side ++ "_visible") = parsed.visible;
+                        }
+                    }
+                },
+                .@"border-width", .@"border-style" => {
+                    var it: Components = .{ .value = value };
+                    var tokens: [4][]const u8 = undefined;
+                    var n: usize = 0;
+                    while (it.next()) |token| {
+                        if (n == 4) return;
+                        if (id == .@"border-width" and borderWidth(token) == null) return;
+                        if (id == .@"border-style" and borderVisible(token) == null) return;
+                        tokens[n] = token;
+                        n += 1;
+                    }
+                    if (n == 0) return;
+                    const right = tokens[@min(1, n - 1)];
+                    const expanded = .{ tokens[0], right, if (n >= 3) tokens[2] else tokens[0], if (n == 4) tokens[3] else right };
+                    inline for (.{ "top", "right", "bottom", "left" }, expanded) |side, token| {
+                        if (id == .@"border-width") @field(self, "border_" ++ side ++ "_width") = borderWidth(token).? else @field(self, "border_" ++ side ++ "_visible") = borderVisible(token).?;
+                    }
+                },
+                .@"border-top-width" => self.border_top_width = borderWidth(value),
+                .@"border-top-style" => self.border_top_visible = borderVisible(value),
+                .@"border-right-width" => self.border_right_width = borderWidth(value),
+                .@"border-right-style" => self.border_right_visible = borderVisible(value),
+                .@"border-bottom-width" => self.border_bottom_width = borderWidth(value),
+                .@"border-bottom-style" => self.border_bottom_visible = borderVisible(value),
+                .@"border-left-width" => self.border_left_width = borderWidth(value),
+                .@"border-left-style" => self.border_left_visible = borderVisible(value),
                 .padding => {
                     const sides = boxSides(value, Length.parseEdge) orelse return;
                     self.padding_top = sides.top;
@@ -7388,6 +7451,42 @@ const Geometry = struct {
                 },
                 else => {},
             }
+        }
+
+        fn borderWidth(value: []const u8) ?Length {
+            inline for (.{ "thin", "medium", "thick" }, .{ 1, 3, 5 }) |keyword, px| {
+                if (std.ascii.eqlIgnoreCase(value, keyword)) return .{ .unit = .px, .value = px };
+            }
+            const width = Length.parse(value);
+            return if (width.resolves()) width else null;
+        }
+
+        fn borderVisible(value: []const u8) ?bool {
+            if (std.ascii.eqlIgnoreCase(value, "none") or std.ascii.eqlIgnoreCase(value, "hidden")) return false;
+            inline for (.{ "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset" }) |keyword| {
+                if (std.ascii.eqlIgnoreCase(value, keyword)) return true;
+            }
+            return null;
+        }
+
+        fn parseBorder(value: []const u8) ?struct { width: Length, visible: bool } {
+            var it: Components = .{ .value = value };
+            var width: ?Length = null;
+            var visible: ?bool = null;
+            var has_color = false;
+            while (it.next()) |token| {
+                if (borderWidth(token)) |w| {
+                    if (width != null) return null;
+                    width = w;
+                } else if (borderVisible(token)) |v| {
+                    if (visible != null) return null;
+                    visible = v;
+                } else {
+                    if (has_color or color.parse(token) == .invalid) return null;
+                    has_color = true;
+                }
+            }
+            return .{ .width = width orelse .{ .unit = .px, .value = 3 }, .visible = visible orelse false };
         }
 
         // top and bottom only from boxSides
@@ -7623,7 +7722,7 @@ const Geometry = struct {
         return .{ .value = value, .unit = if (percent) .percent else .px };
     }
 
-    const Computed = packed struct(u753) {
+    const Computed = packed struct(u901) {
         overflow_x_scrolls: bool = false,
         overflow_x_clips: bool = false,
         flex_grow: bool = false,
@@ -7634,6 +7733,15 @@ const Geometry = struct {
         z_index: ZIndex = .auto,
         // box-sizing: width and height are the border box's
         border_box: bool = false,
+        border_top_width: Length = .{ .unit = .px, .value = 3 },
+        border_top_visible: bool = false,
+        border_right_width: Length = .{ .unit = .px, .value = 3 },
+        border_right_visible: bool = false,
+        border_bottom_width: Length = .{ .unit = .px, .value = 3 },
+        border_bottom_visible: bool = false,
+        border_left_width: Length = .{ .unit = .px, .value = 3 },
+        border_left_visible: bool = false,
+
         width: Length = .{},
         height: Length = .{},
         // auto, none and the intrinsic keywords don't limit
@@ -11917,7 +12025,7 @@ test "StyleManager: records: a group allocates the chunks it reaches" {
 }
 
 test "StyleManager: records: geometry packs its lengths' units with the flags" {
-    try testing.expectEqual(100, @sizeOf(Records(Geometry.Stored).Entry));
+    try testing.expectEqual(120, @sizeOf(Records(Geometry.Stored).Entry));
 
     // Each field apart from its neighbours
     const names = Geometry.Stored.names;
