@@ -31,6 +31,7 @@ const supports = @import("css/supports.zig");
 const Animation = @import("css/Animation.zig");
 const properties = @import("css/properties.zig");
 const DeclarationBlock = @import("css/DeclarationBlock.zig");
+const color = @import("color.zig");
 const Node = @import("webapi/Node.zig");
 const Element = @import("webapi/Element.zig");
 const TreeWalker = @import("webapi/TreeWalker.zig");
@@ -8556,7 +8557,7 @@ const IdContext = struct {
 /// Custom properties and `content`: kept as declared, and resolved only when
 /// a script reads one.
 fn isLazy(id: properties.Id) bool {
-    return id == .content or properties.knownName(id) == null;
+    return id == .content or id == .color or id == .@"background-color" or properties.knownName(id) == null;
 }
 
 // Must agree with CSSStyleDeclaration.applyDeclarations, which is what the
@@ -8745,7 +8746,7 @@ const tracked_ids = blk: {
     var kvs: []const struct { []const u8, properties.Id } = &.{};
     for (0..properties.known_count) |i| {
         const id: properties.Id = @fromBackingInt(i);
-        if (Tracked.slot_of[i] != Tracked.untracked or properties.axisShorthand(id) != null or id == .content or Animation.Property.fromId(id) != null) {
+        if (Tracked.slot_of[i] != Tracked.untracked or properties.axisShorthand(id) != null or isLazy(id) or Animation.Property.fromId(id) != null) {
             kvs = kvs ++ .{.{ properties.knownName(id).?, id }};
         }
     }
@@ -8888,7 +8889,7 @@ pub fn customPropertyValue(self: *StyleManager, el: *Element, id: properties.Id)
     // Only the rules declaring this name; usually a handful, often none. An
     // element can still shadow them with an inline declaration, so a miss here
     // means walking for inline styles, not returning early.
-    const rules = self.parsedRules(self.lazy_rules.getPtr(id)) catch |err| blk: {
+    const rules = self.parsedRules(self.lazy_rules.getPtr(id), false) catch |err| blk: {
         log.err(.browser, "StyleManager customProperty", .{ .err = err });
         break :blk &.{};
     };
@@ -8940,7 +8941,7 @@ fn expandVar(self: *StyleManager, el: *Element, reach: Memos, name: []const u8, 
     // Numbered even when nothing declares it: what declares it later then
     // finds what it reaches.
     const id = (page.css_custom_names.intern(page.arena, name) catch return false) orelse return false;
-    const rules = self.parsedRules(self.lazy_rules.getPtr(id)) catch return false;
+    const rules = self.parsedRules(self.lazy_rules.getPtr(id), false) catch return false;
     self.varRead(id, reach, rules);
 
     var current: ?*Element = el;
@@ -9042,17 +9043,27 @@ fn trackVarSelector(self: *StyleManager, selector: Selector.Selector, reach: Mem
 /// Declared `content` of `el`, or null when nothing declares it. It doesn't
 /// inherit, so only `el`'s own declarations count.
 pub fn contentValue(self: *StyleManager, el: *Element) ?[]const u8 {
+    return self.lazyDeclaredValue(el, .content);
+}
+
+pub fn lazyDeclaredValue(self: *StyleManager, el: *Element, id: properties.Id) ?[]const u8 {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
 
-    const rules = self.parsedRules(self.lazy_rules.getPtr(.content)) catch |err| blk: {
-        log.err(.browser, "StyleManager content", .{ .err = err });
+    const rules = self.parsedRules(self.lazy_rules.getPtr(id), id == .color or id == .@"background-color") catch |err| blk: {
+        log.err(.browser, "StyleManager lazy declaration", .{ .err = err });
         break :blk &.{};
     };
     var before: ?u16 = null;
-    while (self.lazyWinner(el, .content, rules, before)) |winner| {
+    while (self.lazyWinner(el, id, rules, before)) |winner| {
         if (std.ascii.eqlIgnoreCase(winner.value, "revert-layer") == false) {
-            return winner.value;
+            if (id == .content or !Var.in(winner.value)) return winner.value;
+            var buf: Var.Buffer = undefined;
+            const resolver: Var.Resolver = .{ .style_manager = self, .el = el };
+            const value = resolver.resolve(id, winner.value, &buf);
+            // Invalid after substitution uses the property’s unset value.
+            if (color.parse(value) == .invalid) return "unset";
+            return self.frame.local_arena.dupe(u8, value) catch null;
         }
         // Back to the layers before the winner's. Chrome and Firefox drop the
         // later layers' declarations too, even under an important one.
@@ -9116,7 +9127,7 @@ fn animationWinner(self: *StyleManager, el: *Element, property: Animation.Proper
         return .{ .value = value, .layer = INLINE_LAYER, .priority = INLINE_IMPORTANT_PRIORITY };
     }
 
-    const rules = self.parsedRules(self.animation_rules.getPtr(property)) catch |err| blk: {
+    const rules = self.parsedRules(self.animation_rules.getPtr(property), false) catch |err| blk: {
         log.err(.browser, "StyleManager animation", .{ .err = err });
         break :blk &.{};
     };
@@ -9278,7 +9289,7 @@ fn lazyWinner(self: *StyleManager, el: *Element, id: properties.Id, rules: []con
 
 /// Gets the parsed rules of a lazy property; `maybe_property` is null when
 /// nothing declares it
-fn parsedRules(self: *StyleManager, maybe_property: ?*LazyRules) ![]const ParsedRule {
+fn parsedRules(self: *StyleManager, maybe_property: ?*LazyRules, validate_colors: bool) ![]const ParsedRule {
     const property = maybe_property orelse return &.{};
     if (property.parsed) |parsed| {
         // the property exists, and we already parsed it.
@@ -9289,6 +9300,7 @@ fn parsedRules(self: *StyleManager, maybe_property: ?*LazyRules) ![]const Parsed
     var parsed: std.ArrayList(ParsedRule) = .empty;
 
     for (property.rules.items) |rule| {
+        if (validate_colors and color.parse(rule.value) == .invalid) continue;
         const selectors = SelectorParser.parseList(arena, rule.selector_text) catch continue;
         for (selectors) |selector| {
             {

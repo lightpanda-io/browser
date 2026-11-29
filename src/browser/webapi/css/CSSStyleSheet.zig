@@ -498,7 +498,7 @@ test "CSSStyleSheet: a rule write or delete the cascade doesn't read skips the r
     const a = body.firstChild().?.as(Element);
 
     const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
-    try style_el.asNode().setTextContent(".a { display: none; color: red } .b { color: blue } .c { transform: none }", frame);
+    try style_el.asNode().setTextContent(".a { display: none; outline-color: red } .b { outline-color: blue } .c { transform: none }", frame);
     _ = try body.appendChild(style_el.asNode(), frame);
     const sheet = style_el._sheet orelse return error.NoSheet;
     try sheet.ensureParsed(frame);
@@ -509,8 +509,8 @@ test "CSSStyleSheet: a rule write or delete the cascade doesn't read skips the r
     const rule = (try sheet.ruleView(&sheet._store, 0, frame)).as(CSSStyleRule);
     const style = (try CSSStyleProperties.init(.{ .rule = rule }, frame)).asCSSStyleDeclaration();
 
-    try style.setProperty("color", "green", null, frame);
-    _ = try style.removeProperty("color", frame);
+    try style.setProperty("outline-color", "green", null, frame);
+    _ = try style.removeProperty("outline-color", frame);
     try style.setProperty("outline-width", "1px", null, frame);
     try testing.expectEqual(false, sm.dirty);
     try testing.expectEqual(true, sm.isHidden(a, .{}));

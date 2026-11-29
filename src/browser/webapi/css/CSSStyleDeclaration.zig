@@ -223,6 +223,7 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
         const owner = element.ownerFrame(frame) orelse break :computed;
         const style_manager = &owner._style_manager;
         switch (id) {
+            .color, .@"background-color" => return computedCascadedValue(style_manager, element, id, owner),
             .display => return computedDisplay(style_manager, element, owner),
             .visibility => if (style_manager.hasVisibilityHiddenInherited(element)) {
                 return "hidden";
@@ -279,7 +280,7 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
     return switch (id) {
         .width => resolvedDimension(element, .width, frame),
         .height => resolvedDimension(element, .height, frame),
-        else => inlineCascadedValue(style_manager, element, id, owner),
+        else => computedCascadedValue(style_manager, element, id, owner),
     };
 }
 
@@ -324,15 +325,22 @@ fn cascadedContent(style_manager: *StyleManager, element: *Element, owner: *Fram
     }
 }
 
-/// The computed value inline styles
-fn inlineCascadedValue(style_manager: *StyleManager, element: *Element, id: properties.Id, frame: *Frame) []const u8 {
+/// Resolve inheritance and CSS-wide keywords after selecting a declaration.
+fn computedCascadedValue(style_manager: *StyleManager, element: *Element, id: properties.Id, frame: *Frame) []const u8 {
     const inherited = if (properties.propertyOf(id)) |p| p.inherited else false;
     var current = element;
     while (true) {
         // Nothing declared reads like `revert`: the UA default, or else what
         // the property does by default.
         const keyword: CssWideKeyword = blk: {
-            const value = style_manager.inlineStyleValue(current, id) orelse break :blk .revert;
+            const value = (switch (id) {
+                .color, .@"background-color" => style_manager.lazyDeclaredValue(current, id),
+                else => style_manager.inlineStyleValue(current, id),
+            }) orelse break :blk .revert;
+            if (std.ascii.eqlIgnoreCase(value, "currentcolor")) {
+                if (id == .color) break :blk .inherit;
+                if (id == .@"background-color") return computedCascadedValue(style_manager, current, .color, frame);
+            }
             break :blk CssWideKeyword.parse(value) orelse return value;
         };
         switch (keyword) {
@@ -1588,6 +1596,10 @@ pub const JsApi = struct {
 const testing = @import("../../../testing.zig");
 test "WebApi: CSSStyleDeclaration computed transform" {
     try testing.htmlRunner("css/computed_transform.html", .{});
+}
+
+test "WebApi: CSSStyleDeclaration computed stylesheet colors" {
+    try testing.htmlRunner("css/stylesheet_colors.html", .{});
 }
 
 test "WebApi: CSSStyleDeclaration computed content" {

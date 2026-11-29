@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  :root { --ink: #212529; --paper: white }
+  .badge { color: var(--ink); background-color: var(--paper) }
+  #child { background-color: currentColor }
+  .badge { color: an-invalid-color }
+  .urgent { color: red !important }
+</style>
+<div class="badge"><span id="child"></span></div>
+<script id="stylesheet-contrast">
+  const badge = document.querySelector('.badge');
+  const child = document.querySelector('#child');
+  testing.expectEqual('rgb(33, 37, 41)', getComputedStyle(badge).color);
+  testing.expectEqual('rgb(255, 255, 255)', getComputedStyle(badge).backgroundColor);
+  testing.expectEqual('rgb(33, 37, 41)', getComputedStyle(child).backgroundColor);
+  badge.style.setProperty('--ink', 'blue');
+  testing.expectEqual('rgb(0, 0, 255)', getComputedStyle(child).color);
+  badge.style.color = 'green';
+  badge.classList.add('urgent');
+  testing.expectEqual('rgb(255, 0, 0)', getComputedStyle(child).color);
+  badge.style.setProperty('color', 'green', 'important');
+  testing.expectEqual('rgb(0, 128, 0)', getComputedStyle(child).color);
+  child.style.color = 'var(--missing, #123)';
+  testing.expectEqual('rgb(17, 34, 51)', getComputedStyle(child).color);
+  child.style.setProperty('--invalid', '20px');
+  child.style.color = 'var(--invalid)';
+  testing.expectEqual('rgb(0, 128, 0)', getComputedStyle(child).color);
+  const rule = document.styleSheets[0].cssRules[1];
+  rule.style.backgroundColor = 'navy';
+  testing.expectEqual('rgb(0, 0, 128)', getComputedStyle(badge).backgroundColor);
+</script>
