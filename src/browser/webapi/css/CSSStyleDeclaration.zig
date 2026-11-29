@@ -1592,16 +1592,16 @@ test "WebApi: CSSStyleDeclaration computed transform" {
     try testing.htmlRunner("css/computed_transform.html", .{});
 }
 
-test "WebApi: CSSStyleDeclaration computed text metrics" {
-    try testing.htmlRunner("css/computed_text_metrics.html", .{});
-}
-
 test "WebApi: CSSStyleDeclaration computed content" {
     try testing.htmlRunner("css/computed_content.html", .{});
 }
 
 test "WebApi: CSSStyleDeclaration computed display" {
     try testing.htmlRunner("css/computed_display.html", .{});
+}
+
+test "WebApi: CSSStyleDeclaration computed text metrics" {
+    try testing.htmlRunner("css/computed_text_metrics.html", .{});
 }
 
 test "WebApi: CSSStyleDeclaration computed inheritance" {
