@@ -1325,7 +1325,7 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
             if (wrap) |*w| {
                 // The text so far is the lines above a block
                 if (flow.mode == .block and role == .block) {
-                    flow.line = @max(flow.line, w.wrappedHeight());
+                    flow.line = @max(flow.line, w.wrappedHeight(usedLineHeight(self, owner)));
                     w.* = .{ .line_width = w.line_width, .font_size = w.font_size, .white_space = w.white_space };
                 }
             }
@@ -1352,7 +1352,7 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
         while (lines.next()) |data| : (first = false) {
             if (first == false) {
                 if (wrap) |*w| {
-                    flow.line = @max(flow.line, w.wrappedHeight());
+                    flow.line = @max(flow.line, w.wrappedHeight(usedLineHeight(self, owner)));
                     w.* = .{ .line_width = w.line_width, .font_size = w.font_size, .white_space = w.white_space };
                 }
                 const h = line_height orelse textLineHeight(self, owner);
@@ -1400,14 +1400,19 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
 
     if (wrap) |w| {
         // Its lines share the last line's height with the inline boxes there
-        flow.line = @max(flow.line, w.wrappedHeight());
+        flow.line = @max(flow.line, w.wrappedHeight(usedLineHeight(self, owner)));
     }
     return flow.height();
 }
 
 // A line of el's own text: whole pixels, like the wrapped height
 fn textLineHeight(el: *Element, owner: *Frame) f64 {
-    return @ceil(owner._style_manager.computedFontSize(el) * text_measure.LINE_HEIGHT);
+    return @ceil(usedLineHeight(el, owner));
+}
+
+fn usedLineHeight(el: *Element, owner: *Frame) f64 {
+    const styles = &owner._style_manager;
+    return styles.computedLineHeight(el) orelse styles.computedFontSize(el) * text_measure.LINE_HEIGHT;
 }
 
 // A parent's children, laid out top to bottom.

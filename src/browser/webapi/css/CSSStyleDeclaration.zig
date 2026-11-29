@@ -230,6 +230,8 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
             .@"pointer-events" => if (style_manager.hasPointerEventsNone(element)) {
                 return "none";
             },
+            .@"white-space" => return style_manager.computedWhiteSpace(element),
+            .@"line-height" => return if (style_manager.computedLineHeight(element)) |height| frame.local_arena.print("{d}px", .{height}) catch "normal" else "normal",
             // Inherited: the nearest declaration up the tree wins.
             .@"text-transform" => return style_manager.textTransform(element).keyword(),
             .position => return style_manager.position(element).keyword(),
@@ -1588,6 +1590,10 @@ pub const JsApi = struct {
 const testing = @import("../../../testing.zig");
 test "WebApi: CSSStyleDeclaration computed transform" {
     try testing.htmlRunner("css/computed_transform.html", .{});
+}
+
+test "WebApi: CSSStyleDeclaration computed text metrics" {
+    try testing.htmlRunner("css/computed_text_metrics.html", .{});
 }
 
 test "WebApi: CSSStyleDeclaration computed content" {

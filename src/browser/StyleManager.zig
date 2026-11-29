@@ -3564,6 +3564,44 @@ pub fn whiteSpace(self: *StyleManager, el: *Element) text_measure.WhiteSpace {
     };
 }
 
+/// CSSOM serializes the legacy single-keyword forms when possible.
+pub fn computedWhiteSpace(self: *StyleManager, el: *Element) []const u8 {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return "normal";
+    const p = self.textWrap(el);
+    const nowrap = p.text_wrap_mode == .nowrap;
+    return switch (p.white_space_collapse) {
+        .inherit => unreachable,
+        .collapse => if (nowrap) "nowrap" else "normal",
+        .preserve => if (nowrap) "pre" else "pre-wrap",
+        .preserve_breaks => if (nowrap) "preserve-breaks nowrap" else "pre-line",
+        .preserve_spaces => if (nowrap) "preserve-spaces nowrap" else "preserve-spaces",
+        .break_spaces => if (nowrap) "break-spaces nowrap" else "break-spaces",
+    };
+}
+
+/// Resolved line-height, or null for `normal`. Numbers inherit as numbers;
+/// relative lengths inherit the pixels computed at the declaring element.
+pub fn computedLineHeight(self: *StyleManager, el: *Element) ?f64 {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return null;
+    var current: ?*Element = el;
+    while (current) |elem| : (current = elem.asNode().flatTreeParentElement(self.frame)) {
+        if (!self.text.hasRules() and !elem._flags.has_inline_style) continue;
+        const line = self.text.ownProps(self.arena.allocator(), elem, self.frame).line_height;
+        switch (line.kind) {
+            .inherit => continue,
+            .normal => return null,
+            .multiplier => return line.length.value * self.computedFontSize(el),
+            .length => {
+                if (line.length.percentage()) |percent| return @max(0, percent.of(self.computedFontSize(elem)));
+                return @max(0, line.length.resolve(self, elem) orelse return null);
+            },
+        }
+    }
+    return null;
+}
+
 /// For tree walks that already know the parent's value, this returns null
 /// when it takes its parent value.
 pub fn ownKeepsSpaces(self: *StyleManager, el: *Element) ?bool {
@@ -7785,22 +7823,46 @@ const TouchAction = struct {
     };
 };
 
+const LineHeight = packed struct {
+    kind: enum(u2) { inherit, normal, multiplier, length } = .inherit,
+    length: Length = .{},
+
+    fn parse(value: []const u8) ?LineHeight {
+        if (isInheritKeyword(value)) return .{};
+        if (std.ascii.eqlIgnoreCase(value, "normal") or std.ascii.eqlIgnoreCase(value, "initial")) return .{ .kind = .normal };
+        if (units.parse(value)) |parsed| {
+            if (parsed.value < 0) return null;
+            if (parsed.unit == .none) return .{ .kind = .multiplier, .length = .{ .value = @floatCast(parsed.value) } };
+        } else |_| {}
+        const length = Length.parse(value);
+        return switch (length.unit) {
+            .auto, .content => null,
+            else => .{ .kind = .length, .length = length },
+        };
+    }
+};
+
 /// Inherited text properties. Each element stores only its own cascaded
 /// value; `.inherit` means it takes its parent's.
 const Text = struct {
     const Declared = struct {
-        const names = [_][]const u8{"text-transform"};
+        const names = [_][]const u8{ "text-transform", "line-height" };
 
         text_transform: ?TextTransform = null,
+        line_height: ?LineHeight = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
-            if (id != .@"text-transform") return;
-            self.text_transform = TextTransform.parse(value);
+            switch (id) {
+                .@"text-transform" => self.text_transform = TextTransform.parse(value),
+                .@"line-height" => self.line_height = LineHeight.parse(value),
+                else => {},
+            }
         }
     };
 
-    const Computed = packed struct(u3) {
+    const Computed = packed struct(u41) {
         text_transform: TextTransform = .inherit,
+        line_height: LineHeight = .{},
     };
 
     pub fn finish(p: *Computed, el: *Element, _: *Frame, priorities: *const Priorities(Declared)) void {

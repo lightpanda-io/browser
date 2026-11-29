@@ -143,8 +143,8 @@ pub const LineWrap = struct {
     }
 
     /// height, in whole pixels like scroll offsets
-    pub fn wrappedHeight(self: LineWrap) f64 {
-        return @ceil(self.height());
+    pub fn wrappedHeight(self: LineWrap, line_height: f64) f64 {
+        return @ceil(@as(f64, @floatFromInt(self.lines().count)) * line_height);
     }
 
     fn addSpace(self: *LineWrap, run: []const u8) void {

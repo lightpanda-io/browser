@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<meta name="lp-mode" content="test">
+<script src="../testing.js"></script>
+<style>
+  .menu { --leading: 1.5; line-height: var(--leading); white-space: nowrap }
+  .hint { display: block; width: 10px }
+</style>
+<div class="menu" style="font-size:20px"><span class="hint" style="font-size:12px">Menu hint</span></div>
+<script id="inherited-text-metrics">
+  const menu = document.querySelector('.menu');
+  const hint = document.querySelector('.hint');
+  const style = getComputedStyle(hint);
+  testing.expectEqual('nowrap', style.whiteSpace);
+  testing.expectEqual('18px', style.lineHeight);
+  testing.expectEqual(18, hint.getBoundingClientRect().height);
+  menu.style.setProperty('--leading', '125%');
+  testing.expectEqual('25px', style.lineHeight);
+  testing.expectEqual(25, hint.getBoundingClientRect().height);
+  menu.style.whiteSpace = 'normal';
+  testing.expectEqual('normal', style.whiteSpace);
+  testing.expectEqual(50, hint.getBoundingClientRect().height);
+  menu.style.lineHeight = 'normal';
+  testing.expectEqual('normal', style.lineHeight);
+</script>
