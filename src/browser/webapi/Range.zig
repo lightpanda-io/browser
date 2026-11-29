@@ -67,6 +67,7 @@ pub fn setStart(self: *Range, node: *Node, offset: u32) !void {
         return error.IndexSizeError;
     }
 
+    self._proto._has_typing_style = false;
     self._proto._start_container = node;
     self._proto._start_offset = offset;
 
@@ -89,6 +90,7 @@ pub fn setEnd(self: *Range, node: *Node, offset: u32) !void {
         return error.IndexSizeError;
     }
 
+    self._proto._has_typing_style = false;
     self._proto._end_container = node;
     self._proto._end_offset = offset;
 
@@ -139,6 +141,7 @@ fn selectNodeContents(self: *Range, node: *Node) !void {
 }
 
 pub fn collapse(self: *Range, to_start: ?bool) void {
+    self._proto._has_typing_style = false;
     // Per spec, toStart defaults to false: collapse to the end point.
     if (to_start orelse false) {
         self._proto._end_container = self._proto._start_container;

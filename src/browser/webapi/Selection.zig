@@ -22,6 +22,7 @@ const lp = @import("lightpanda");
 const js = @import("../js/js.zig");
 const Page = @import("../Page.zig");
 const Frame = @import("../Frame.zig");
+const inline_format = @import("../frame/inline_format.zig");
 
 const Range = @import("Range.zig");
 const AbstractRange = @import("AbstractRange.zig");
@@ -36,6 +37,9 @@ pub const SelectionDirection = enum { backward, forward, none };
 _rc: lp.RC = .{},
 _range: ?*Range = null,
 _direction: SelectionDirection = .none,
+// execCommand('bold') at a caret, for the text typed next. Only pending while
+// _range is flagged _has_typing_style.
+_typing_style: inline_format.TypingStyle = .initFill(null),
 
 pub const init: Selection = .{};
 
@@ -638,7 +642,7 @@ pub fn selectAllChildren(self: *Selection, parent: *Node, frame: *Frame) !void {
     try dispatchSelectionChangeEvent(frame);
 }
 
-fn setBaseAndExtent(
+pub fn setBaseAndExtent(
     self: *Selection,
     anchor_node: *Node,
     anchor_offset: u32,
@@ -719,6 +723,7 @@ pub fn toString(self: *const Selection, frame: *Frame) ![]const u8 {
 
 fn setRange(self: *Selection, new_range: ?*Range, frame: *Frame) void {
     if (self._range) |existing| {
+        existing.asAbstractRange()._has_typing_style = false;
         _ = existing.asAbstractRange().releaseRef(frame.page);
     }
     if (new_range) |nr| {
