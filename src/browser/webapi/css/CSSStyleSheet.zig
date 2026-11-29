@@ -511,8 +511,12 @@ test "CSSStyleSheet: a rule write or delete the cascade doesn't read skips the r
 
     try style.setProperty("outline-color", "green", null, frame);
     _ = try style.removeProperty("outline-color", frame);
-    try style.setProperty("outline-width", "1px", null, frame);
+    try style.setProperty("outline-offset", "1px", null, frame);
     try testing.expectEqual(false, sm.dirty);
+    try testing.expectEqual(true, sm.isHidden(a, .{}));
+
+    try style.setProperty("outline-width", "1px", null, frame);
+    try testing.expectEqual(true, sm.dirty);
     try testing.expectEqual(true, sm.isHidden(a, .{}));
 
     // margin-left is read, so a margin write is too

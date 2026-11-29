@@ -224,6 +224,7 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
         const style_manager = &owner._style_manager;
         switch (id) {
             .color, .@"background-color" => return computedCascadedValue(style_manager, element, id, owner),
+            .@"outline-style", .@"outline-width" => return style_manager.outlineValue(element, id),
             .display => return computedDisplay(style_manager, element, owner),
             .visibility => if (style_manager.hasVisibilityHiddenInherited(element)) {
                 return "hidden";
@@ -1600,6 +1601,10 @@ test "WebApi: CSSStyleDeclaration computed transform" {
 
 test "WebApi: CSSStyleDeclaration computed stylesheet colors" {
     try testing.htmlRunner("css/stylesheet_colors.html", .{});
+}
+
+test "WebApi: CSSStyleDeclaration computed focus outline" {
+    try testing.htmlRunner("css/computed_outline.html", .{});
 }
 
 test "WebApi: CSSStyleDeclaration computed content" {

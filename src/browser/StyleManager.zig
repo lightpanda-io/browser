@@ -5526,6 +5526,21 @@ fn extractLazyDeclarations(self: *StyleManager, block: *const DeclarationBlock) 
     var it = block.iterator(&self.frame.page.css_custom_names);
     while (it.next()) |declaration| {
         if (isLazy(declaration.id)) {
+            if (Outline.tracks(declaration.id)) {
+                if (!Outline.valid(declaration.id, declaration.value)) continue;
+                // On a priority tie the later declaration in the block wins.
+                // Keep a longhand only if a later shorthand leaves it intact.
+                if (declaration.id == .outline) {
+                    var i = declared.items.len;
+                    while (i > 0) {
+                        i -= 1;
+                        const prior = declared.items[i];
+                        if (Outline.tracks(prior.id) and (declaration.important or !prior.important)) {
+                            _ = declared.orderedRemove(i);
+                        }
+                    }
+                }
+            }
             // Not duping declaration.value is risky, but ok. Any write to the
             // declaration which would free the value also makes the StyleManager
             // as dirty and a rebuild would happen 100% of the time before the
@@ -8557,7 +8572,7 @@ const IdContext = struct {
 /// Custom properties and `content`: kept as declared, and resolved only when
 /// a script reads one.
 fn isLazy(id: properties.Id) bool {
-    return id == .content or id == .color or id == .@"background-color" or properties.knownName(id) == null;
+    return Outline.tracks(id) or id == .content or id == .color or id == .@"background-color" or properties.knownName(id) == null;
 }
 
 // Must agree with CSSStyleDeclaration.applyDeclarations, which is what the
@@ -8889,7 +8904,7 @@ pub fn customPropertyValue(self: *StyleManager, el: *Element, id: properties.Id)
     // Only the rules declaring this name; usually a handful, often none. An
     // element can still shadow them with an inline declaration, so a miss here
     // means walking for inline styles, not returning early.
-    const rules = self.parsedRules(self.lazy_rules.getPtr(id), false) catch |err| blk: {
+    const rules = self.parsedRules(self.lazy_rules.getPtr(id), id) catch |err| blk: {
         log.err(.browser, "StyleManager customProperty", .{ .err = err });
         break :blk &.{};
     };
@@ -8941,7 +8956,7 @@ fn expandVar(self: *StyleManager, el: *Element, reach: Memos, name: []const u8, 
     // Numbered even when nothing declares it: what declares it later then
     // finds what it reaches.
     const id = (page.css_custom_names.intern(page.arena, name) catch return false) orelse return false;
-    const rules = self.parsedRules(self.lazy_rules.getPtr(id), false) catch return false;
+    const rules = self.parsedRules(self.lazy_rules.getPtr(id), id) catch return false;
     self.varRead(id, reach, rules);
 
     var current: ?*Element = el;
@@ -9050,7 +9065,7 @@ pub fn lazyDeclaredValue(self: *StyleManager, el: *Element, id: properties.Id) ?
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
 
-    const rules = self.parsedRules(self.lazy_rules.getPtr(id), id == .color or id == .@"background-color") catch |err| blk: {
+    const rules = self.parsedRules(self.lazy_rules.getPtr(id), id) catch |err| blk: {
         log.err(.browser, "StyleManager lazy declaration", .{ .err = err });
         break :blk &.{};
     };
@@ -9070,6 +9085,125 @@ pub fn lazyDeclaredValue(self: *StyleManager, el: *Element, id: properties.Id) ?
         before = winner.layer;
     }
     return null;
+}
+
+const Outline = struct {
+    style: []const u8 = "none",
+    width: Length = .{ .value = 3, .unit = .px },
+
+    fn tracks(id: properties.Id) bool {
+        return id == .outline or id == .@"outline-width" or id == .@"outline-style";
+    }
+
+    fn valid(id: properties.Id, value: []const u8) bool {
+        return Var.in(value) or wide(value) != null or parse(id, value) != null;
+    }
+
+    fn wide(value: []const u8) ?[]const u8 {
+        for ([_][]const u8{ "inherit", "initial", "unset", "revert", "revert-layer" }) |keyword| {
+            if (std.ascii.eqlIgnoreCase(value, keyword)) return keyword;
+        }
+        return null;
+    }
+
+    fn parse(id: properties.Id, value: []const u8) ?Outline {
+        var result: Outline = .{};
+        var have_style = false;
+        var have_width = false;
+        var have_color = false;
+        var components: Geometry.Declared.Components = .{ .value = value };
+        while (components.next()) |component| {
+            if (id != .@"outline-width" and !have_style) {
+                for ([_][]const u8{ "none", "auto", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset" }) |keyword| {
+                    if (std.ascii.eqlIgnoreCase(component, keyword)) {
+                        result.style = keyword;
+                        have_style = true;
+                        break;
+                    }
+                } else {
+                    if (id == .@"outline-style") return null;
+                }
+                if (have_style) continue;
+            }
+            if (id != .@"outline-style" and !have_width) {
+                const length = if (std.ascii.eqlIgnoreCase(component, "thin"))
+                    Length{ .value = 1, .unit = .px }
+                else if (std.ascii.eqlIgnoreCase(component, "medium"))
+                    Length{ .value = 3, .unit = .px }
+                else if (std.ascii.eqlIgnoreCase(component, "thick"))
+                    Length{ .value = 5, .unit = .px }
+                else
+                    Length.parse(component);
+                if (length.resolves()) {
+                    if (units.parse(component)) |number| {
+                        if (number.unit == .none and number.value != 0) return null;
+                    } else |_| {}
+                    result.width = length;
+                    have_width = true;
+                    continue;
+                }
+            }
+            if (id != .outline or have_color or color.parse(component) == .invalid) return null;
+            have_color = true;
+        }
+        return if (have_style or have_width or have_color) result else null;
+    }
+};
+
+/// Each outline longhand can come from the shorthand or its own declaration.
+pub fn outlineValue(self: *StyleManager, element: *Element, id: properties.Id) []const u8 {
+    self.assertOwns(element);
+    const initial = if (id == .@"outline-style") "none" else "3px";
+    self.rebuildIfDirty() catch return initial;
+    var el = element;
+    while (true) {
+        var winner: ?LazyWinner = null;
+        var source = id;
+        var before: u16 = INLINE_LAYER;
+        var inline_style = el.inlineStyle(self.frame);
+        while (true) {
+            if (inline_style) |style| {
+                var it = style.asCSSStyleDeclaration().declarationBlock().iterator(&self.frame.page.css_custom_names);
+                while (it.next()) |decl| {
+                    if (decl.id != .outline and decl.id != id) continue;
+                    if (!Outline.valid(decl.id, decl.value)) continue;
+                    const priority = if (decl.important) INLINE_IMPORTANT_PRIORITY else INLINE_PRIORITY;
+                    if (winner == null or priority >= winner.?.priority) {
+                        winner = .{ .value = decl.value, .priority = priority, .layer = INLINE_LAYER };
+                        source = decl.id;
+                    }
+                }
+            }
+            for ([_]properties.Id{ .outline, id }) |property| {
+                const rules = self.parsedRules(self.lazy_rules.getPtr(property), property) catch continue;
+                const candidate = self.lazyWinner(el, property, rules, before) orelse continue;
+                if (winner == null or candidate.priority >= winner.?.priority) {
+                    winner = candidate;
+                    source = property;
+                }
+            }
+            const selected = winner orelse return initial;
+            var buf: Var.Buffer = undefined;
+            const resolver: Var.Resolver = .{ .style_manager = self, .el = el };
+            const value = resolver.resolve(source, selected.value, &buf);
+            if (Outline.wide(value)) |keyword| {
+                if (std.mem.eql(u8, keyword, "revert-layer")) {
+                    before = selected.layer;
+                    inline_style = null;
+                    winner = null;
+                    continue;
+                }
+                if (std.mem.eql(u8, keyword, "inherit")) break;
+                return initial;
+            }
+            const parsed = Outline.parse(source, value) orelse return initial;
+            if (id == .@"outline-style") return parsed.style;
+            const width = parsed.width.resolve(self, el) orelse return initial;
+            const snapped = if (width > 0) @max(1, @floor(width)) else 0;
+            return self.frame.local_arena.print("{d}px", .{snapped}) catch initial;
+        }
+        el = el.asNode().flatTreeParentElement(self.frame) orelse return initial;
+    }
 }
 
 /// The animation longhands `el` ends up with. One rule can set the name and
@@ -9127,7 +9261,7 @@ fn animationWinner(self: *StyleManager, el: *Element, property: Animation.Proper
         return .{ .value = value, .layer = INLINE_LAYER, .priority = INLINE_IMPORTANT_PRIORITY };
     }
 
-    const rules = self.parsedRules(self.animation_rules.getPtr(property), false) catch |err| blk: {
+    const rules = self.parsedRules(self.animation_rules.getPtr(property), null) catch |err| blk: {
         log.err(.browser, "StyleManager animation", .{ .err = err });
         break :blk &.{};
     };
@@ -9289,7 +9423,9 @@ fn lazyWinner(self: *StyleManager, el: *Element, id: properties.Id, rules: []con
 
 /// Gets the parsed rules of a lazy property; `maybe_property` is null when
 /// nothing declares it
-fn parsedRules(self: *StyleManager, maybe_property: ?*LazyRules, validate_colors: bool) ![]const ParsedRule {
+fn parsedRules(self: *StyleManager, maybe_property: ?*LazyRules, id: ?properties.Id) ![]const ParsedRule {
+    const validate_colors = id == .color or id == .@"background-color";
+    const match_dynamic = if (id) |property| Outline.tracks(property) else false;
     const property = maybe_property orelse return &.{};
     if (property.parsed) |parsed| {
         // the property exists, and we already parsed it.
@@ -9303,12 +9439,9 @@ fn parsedRules(self: *StyleManager, maybe_property: ?*LazyRules, validate_colors
         if (validate_colors and color.parse(rule.value) == .invalid) continue;
         const selectors = SelectorParser.parseList(arena, rule.selector_text) catch continue;
         for (selectors) |selector| {
-            {
-                // we don't use buckets for custom properties (are property name
-                // lookup is more efficient), but we still want to skip dynamic
-                // pseudo-classes just like visibility does
-                _ = getBucketKey(selector.rightmost()) orelse continue;
-            }
+            // Outline is matched afresh on every CSSOM read, so a focus
+            // change needs no invalidation. Other consumers cache matches.
+            if (!match_dynamic) _ = getBucketKey(selector.rightmost()) orelse continue;
 
             const first = selector.first();
             try parsed.append(arena, .{

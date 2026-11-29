@@ -1,0 +1,29 @@
+<!doctype html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  :root { --focus-color: #123; }
+  label:focus-within { outline-width: 1px; outline: .1875rem solid var(--focus-color); }
+  label.dashed:focus-within { outline-style: dashed !important; }
+</style>
+<label><input></label>
+<script id="focus-indicator">
+  const label = document.querySelector("label");
+  const input = label.firstElementChild;
+  const style = getComputedStyle(label);
+  testing.expectEqual("none", style.outlineStyle);
+  testing.expectEqual("3px", style.outlineWidth);
+  input.focus();
+  testing.expectEqual("solid", style.outlineStyle);
+  testing.expectEqual("3px", style.outlineWidth);
+  label.style.outline = "thick dotted red";
+  label.className = "dashed";
+  testing.expectEqual("dashed", style.outlineStyle);
+  testing.expectEqual("5px", style.outlineWidth);
+  label.style.outlineWidth = ".5px";
+  testing.expectEqual("1px", style.outlineWidth);
+  label.removeAttribute("style");
+  input.blur();
+  testing.expectEqual("none", style.outlineStyle);
+  testing.expectEqual("3px", style.outlineWidth);
+</script>
