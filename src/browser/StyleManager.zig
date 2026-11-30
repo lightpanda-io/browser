@@ -887,7 +887,7 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
     const allocator = self.arena.allocator();
     for (compound.parts) |*part| {
         const arguments: []const Selector.Selector = switch (part.*) {
-            .attribute => |*attr| {
+            .attribute => |attr| {
                 if (attr.name.eql(comptime .wrap("style"))) {
                     self.reads_style_attribute = true;
                 }
@@ -1245,7 +1245,7 @@ const Keys = struct {
                     try self.names.put(allocator, name, {});
                     return true;
                 },
-                .attribute => |*attr| {
+                .attribute => |attr| {
                     try self.names.put(allocator, attr.name.str(), {});
                     return true;
                 },
@@ -1558,8 +1558,8 @@ const max_class_attribute_selectors = 256;
 
 // Sites repeat a few: Tailwind Typography puts [class~=not-prose] in every
 // .prose rule, over a thousand of them
-fn listClassAttributeSelector(self: *StyleManager, attr: Selector.Attribute) Allocator.Error!void {
-    for (self.class_attribute_selectors.items) |listed| {
+fn listClassAttributeSelector(self: *StyleManager, attr: *const Selector.Attribute) Allocator.Error!void {
+    for (self.class_attribute_selectors.items) |*listed| {
         if (sameClassMatch(listed, attr)) {
             return;
         }
@@ -1568,12 +1568,12 @@ fn listClassAttributeSelector(self: *StyleManager, attr: Selector.Attribute) All
         self.class_attribute_unlisted = true;
         return;
     }
-    try self.class_attribute_selectors.append(self.arena.allocator(), attr);
+    try self.class_attribute_selectors.append(self.arena.allocator(), attr.*);
 }
 
 // Whether two [class...] selectors match the same strings (see
 // classAttributeMatchChanged): the name is class in both
-fn sameClassMatch(a: Selector.Attribute, b: Selector.Attribute) bool {
+fn sameClassMatch(a: *const Selector.Attribute, b: *const Selector.Attribute) bool {
     if (a.value_case != b.value_case or std.meta.activeTag(a.matcher) != std.meta.activeTag(b.matcher)) {
         return false;
     }
@@ -1954,8 +1954,8 @@ fn classAttributeMatchChanged(self: *const StyleManager, el: *const Element, old
                 continue;
             }
         }
-        const before = if (old) |value| SelectorList.matchesAttributeValue(value, attr.*, html) else false;
-        const after = if (new) |value| SelectorList.matchesAttributeValue(value, attr.*, html) else false;
+        const before = if (old) |value| SelectorList.matchesAttributeValue(value, attr, html) else false;
+        const after = if (new) |value| SelectorList.matchesAttributeValue(value, attr, html) else false;
         if (before != after) {
             return true;
         }
