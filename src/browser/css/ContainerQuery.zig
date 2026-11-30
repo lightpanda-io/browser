@@ -30,14 +30,34 @@ const Allocator = std.mem.Allocator;
 
 pub const Query = struct {
     name: ?[]const u8,
-    // Empty for a name-only query
-    condition: []const u8,
+    // Wyhash of `name` (0 when unnamed), matching StyleManager.Container.Names
+    name_hash: u32,
+    // Pre-compiled condition nodes; empty for a name-only query.
+    // Root is the last node (nodes[nodes.len - 1]).
+    nodes: []const Node,
     axes: Axes,
+    font_needs: FontNeeds,
+
+    pub fn isNameOnly(self: *const Query) bool {
+        return self.nodes.len == 0;
+    }
+
+    pub fn matches(self: *const Query, context: Context) bool {
+        if (self.nodes.len == 0) {
+            return true;
+        }
+        return evalNode(self.nodes, @intCast(self.nodes.len - 1), context);
+    }
 };
 
 pub const Axes = packed struct(u2) {
     width: bool = false,
     height: bool = false,
+};
+
+pub const FontNeeds = packed struct(u2) {
+    em: bool = false,
+    rem: bool = false,
 };
 
 pub const Context = struct {
@@ -50,14 +70,91 @@ pub const Context = struct {
     root_font_size: f64,
 };
 
+pub const Node = union(enum) {
+    not: u16,
+    @"and": Pair,
+    @"or": Pair,
+    holds: Feature,
+    length: LengthCompare,
+    ratio: RatioCompare,
+    orientation: Orientation,
+
+    const Pair = struct { lhs: u16, rhs: u16 };
+
+    const LengthCompare = struct {
+        axis: Axis,
+        op: Op,
+        unit: LengthUnit,
+        value: f64,
+    };
+
+    const RatioCompare = struct {
+        op: Op,
+        numerator: f64,
+        denominator: f64,
+    };
+
+    const Axis = enum(u1) { width, height };
+    const LengthUnit = enum(u3) { px, em, rem, vw, vh };
+    const Orientation = enum(u1) { portrait, landscape };
+};
+
+fn evalNode(nodes: []const Node, index: u16, context: Context) bool {
+    return switch (nodes[index]) {
+        .not => |child| !evalNode(nodes, child, context),
+        .@"and" => |pair| evalNode(nodes, pair.lhs, context) and evalNode(nodes, pair.rhs, context),
+        .@"or" => |pair| evalNode(nodes, pair.lhs, context) or evalNode(nodes, pair.rhs, context),
+        .holds => |f| switch (f) {
+            .width => context.width != 0,
+            .height => context.height != 0,
+            .aspect_ratio => context.width != 0 and context.height != 0,
+            .orientation => true,
+        },
+        .length => |cmp| {
+            const actual = switch (cmp.axis) {
+                .width => context.width,
+                .height => context.height,
+            };
+            const target = switch (cmp.unit) {
+                .px => cmp.value,
+                .em => cmp.value * context.font_size,
+                .rem => cmp.value * context.root_font_size,
+                .vw => cmp.value * context.viewport_width / 100,
+                .vh => cmp.value * context.viewport_height / 100,
+            };
+            return cmp.op.compare(actual, target);
+        },
+        .ratio => |cmp| cmp.op.compare(context.width * cmp.denominator, cmp.numerator * context.height),
+        .orientation => |o| switch (o) {
+            .portrait => context.height >= context.width,
+            .landscape => context.width > context.height,
+        },
+    };
+}
+
+pub fn hashName(name: []const u8) u32 {
+    return @truncate(std.hash.Wyhash.hash(0, name));
+}
+
 /// Null when invalid.
 pub fn parseList(allocator: Allocator, prelude: []const u8) Allocator.Error!?[]const Query {
     var queries: std.ArrayList(Query) = .empty;
-    defer queries.deinit(allocator);
+    errdefer {
+        for (queries.items) |q| {
+            if (q.nodes.len != 0) allocator.free(q.nodes);
+        }
+        queries.deinit(allocator);
+    }
     var rest = prelude;
     while (true) {
         const comma = nextTopLevelComma(rest);
-        const query = parseQuery(rest[0..comma]) orelse return null;
+        const query = try parseQuery(allocator, rest[0..comma]) orelse {
+            for (queries.items) |q| {
+                if (q.nodes.len != 0) allocator.free(q.nodes);
+            }
+            queries.deinit(allocator);
+            return null;
+        };
         try queries.append(allocator, query);
         if (comma == rest.len) {
             break;
@@ -67,8 +164,15 @@ pub fn parseList(allocator: Allocator, prelude: []const u8) Allocator.Error!?[]c
     return try queries.toOwnedSlice(allocator);
 }
 
-fn parseQuery(text: []const u8) ?Query {
-    var parser: Parser = .{ .tokenizer = .{ .input = text } };
+fn parseQuery(allocator: Allocator, text: []const u8) Allocator.Error!?Query {
+    var nodes: std.ArrayList(Node) = .empty;
+    errdefer nodes.deinit(allocator);
+
+    var parser: Parser = .{
+        .allocator = allocator,
+        .tokenizer = .{ .input = text },
+        .nodes = &nodes,
+    };
     var name: ?[]const u8 = null;
     const before_name = parser.tokenizer;
     if (parser.nextSignificant()) |token| {
@@ -79,27 +183,29 @@ fn parseQuery(text: []const u8) ?Query {
         }
     }
 
-    const condition_start = parser.tokenizer.position;
     if (parser.atEnd()) {
         if (name == null) {
             return null;
         }
-        return .{ .name = name, .condition = "", .axes = .{} };
+        return .{
+            .name = name,
+            .name_hash = hashName(name.?),
+            .nodes = &.{},
+            .axes = .{},
+            .font_needs = .{},
+        };
     }
-    if (parser.condition() == null or parser.atEnd() == false) {
+    if ((try parser.condition()) == null or parser.atEnd() == false) {
+        nodes.deinit(allocator);
         return null;
     }
     return .{
         .name = name,
-        .condition = std.mem.trim(u8, text[condition_start..], &std.ascii.whitespace),
+        .name_hash = if (name) |n| hashName(n) else 0,
+        .nodes = try nodes.toOwnedSlice(allocator),
         .axes = parser.axes,
+        .font_needs = parser.font_needs,
     };
-}
-
-/// `condition` was validated by parseList.
-pub fn matches(condition: []const u8, context: Context) bool {
-    var parser: Parser = .{ .tokenizer = .{ .input = condition }, .context = context };
-    return parser.condition() orelse false;
 }
 
 pub fn isContainerName(ident: []const u8) bool {
@@ -112,13 +218,23 @@ pub fn isContainerName(ident: []const u8) bool {
 }
 
 const Parser = struct {
+    allocator: Allocator,
     tokenizer: Tokenizer,
-    // Null while parseList validates: every feature is then false
-    context: ?Context = null,
+    nodes: *std.ArrayList(Node),
     // The axes the features read
     axes: Axes = .{},
+    font_needs: FontNeeds = .{},
     // Parentheses nest by recursion: cap them for the stack
     depth: u8 = 0,
+
+    fn emit(self: *Parser, node: Node) Allocator.Error!?u16 {
+        if (self.nodes.items.len >= std.math.maxInt(u16)) {
+            return null;
+        }
+        const index: u16 = @intCast(self.nodes.items.len);
+        try self.nodes.append(self.allocator, node);
+        return index;
+    }
 
     fn atEnd(self: *Parser) bool {
         return self.peekSignificant() == null;
@@ -135,18 +251,25 @@ const Parser = struct {
     }
 
     fn peekSignificant(self: *Parser) ?Tokenizer.Token {
-        var probe = self.*;
-        return probe.nextSignificant();
+        var probe = self.tokenizer;
+        while (probe.next()) |token| {
+            switch (token) {
+                .white_space, .comment => continue,
+                else => return token,
+            }
+        }
+        return null;
     }
 
     // <container-condition> = not <query-in-parens>
     //     | <query-in-parens> [ [ and <query-in-parens> ]* | [ or <query-in-parens> ]* ]
-    fn condition(self: *Parser) ?bool {
+    fn condition(self: *Parser) Allocator.Error!?u16 {
         const first = self.nextSignificant() orelse return null;
         if (first == .ident and std.ascii.eqlIgnoreCase(first.ident, "not")) {
-            return !(self.inParens(self.nextSignificant() orelse return null) orelse return null);
+            const child = try self.inParens(self.nextSignificant() orelse return null) orelse return null;
+            return try self.emit(.{ .not = child });
         }
-        var result = self.inParens(first) orelse return null;
+        var result = try self.inParens(first) orelse return null;
         var combinator: ?enum { @"and", @"or" } = null;
         while (self.peekSignificant()) |token| {
             if (token != .ident) {
@@ -164,39 +287,45 @@ const Parser = struct {
             }
             combinator = this;
             _ = self.nextSignificant();
-            const next = self.inParens(self.nextSignificant() orelse return null) orelse return null;
-            result = switch (this) {
-                .@"and" => result and next,
-                .@"or" => result or next,
-            };
+            const next = try self.inParens(self.nextSignificant() orelse return null) orelse return null;
+            result = try self.emit(switch (this) {
+                .@"and" => .{ .@"and" = .{ .lhs = result, .rhs = next } },
+                .@"or" => .{ .@"or" = .{ .lhs = result, .rhs = next } },
+            }) orelse return null;
         }
         return result;
     }
 
     // <query-in-parens> = ( <container-condition> ) | ( <size-feature> )
-    fn inParens(self: *Parser, first: Tokenizer.Token) ?bool {
+    fn inParens(self: *Parser, first: Tokenizer.Token) Allocator.Error!?u16 {
         if (first != .parenthesis_block or self.depth == 32) {
             return null;
         }
         self.depth += 1;
         defer self.depth -= 1;
-        const start = self.*;
-        if (self.feature()) |result| {
+        const saved_tokenizer = self.tokenizer;
+        const saved_axes = self.axes;
+        const saved_font_needs = self.font_needs;
+        const saved_nodes_len = self.nodes.items.len;
+        if (try self.feature()) |result| {
             if (self.nextSignificant()) |close| {
                 if (close == .close_parenthesis) {
                     return result;
                 }
             }
         }
-        self.* = start;
-        const result = self.condition() orelse return null;
+        self.tokenizer = saved_tokenizer;
+        self.axes = saved_axes;
+        self.font_needs = saved_font_needs;
+        self.nodes.shrinkRetainingCapacity(saved_nodes_len);
+        const result = try self.condition() orelse return null;
         const close = self.nextSignificant() orelse return null;
         return if (close == .close_parenthesis) result else null;
     }
 
     // `name`, `name: value`, `name op value`, `value op name` or
     // `value op name op value`. Orientation only takes `name: value`.
-    fn feature(self: *Parser) ?bool {
+    fn feature(self: *Parser) Allocator.Error!?u16 {
         const first = self.nextSignificant() orelse return null;
         if (first == .ident) {
             const next = self.peekSignificant() orelse return null;
@@ -204,17 +333,18 @@ const Parser = struct {
                 _ = self.nextSignificant();
                 const prefixed = Prefixed.parse(first.ident) orelse return null;
                 const value = self.featureValue(prefixed.feature) orelse return null;
-                return self.compare(prefixed.feature, prefixed.op, value);
+                return try self.emitCompare(prefixed.feature, prefixed.op, value);
             }
             const f = Feature.parse(first.ident) orelse return null;
             if (next == .close_parenthesis) {
-                return self.holds(f);
+                self.read(f);
+                return try self.emit(.{ .holds = f });
             }
             if (f == .orientation) {
                 return null;
             }
             const op = self.operator() orelse return null;
-            return self.compare(f, op, self.featureValue(f) orelse return null);
+            return try self.emitCompare(f, op, self.featureValue(f) orelse return null);
         }
 
         const left_value = self.valueFrom(first) orelse return null;
@@ -227,7 +357,7 @@ const Parser = struct {
         if (f == .orientation or left_value.isCompatible(f) == false) {
             return null;
         }
-        const left = self.compare(f, left_op.flip(), left_value);
+        const left = try self.emitCompare(f, left_op.flip(), left_value) orelse return null;
         const next = self.peekSignificant() orelse return null;
         if (next == .close_parenthesis) {
             return left;
@@ -237,8 +367,8 @@ const Parser = struct {
         if (left_op.isLess() != right_op.isLess() or left_op == .eq or right_op == .eq) {
             return null;
         }
-        const right = self.compare(f, right_op, self.featureValue(f) orelse return null);
-        return left and right;
+        const right = try self.emitCompare(f, right_op, self.featureValue(f) orelse return null) orelse return null;
+        return try self.emit(.{ .@"and" = .{ .lhs = left, .rhs = right } });
     }
 
     fn read(self: *Parser, f: Feature) void {
@@ -252,35 +382,38 @@ const Parser = struct {
         }
     }
 
-    // `(width)`: whether the feature isn't 0 (orientation always is something)
-    fn holds(self: *Parser, f: Feature) bool {
+    fn emitCompare(self: *Parser, f: Feature, op: Op, v: Value) Allocator.Error!?u16 {
         self.read(f);
-        const context = self.context orelse return false;
-        return switch (f) {
-            .width => context.width != 0,
-            .height => context.height != 0,
-            .aspect_ratio => context.width != 0 and context.height != 0,
-            .orientation => true,
-        };
-    }
-
-    fn compare(self: *Parser, f: Feature, op: Op, v: Value) bool {
-        self.read(f);
-        const context = self.context orelse return false;
-        return switch (f) {
-            .width => op.compare(context.width, v.px(context)),
-            .height => op.compare(context.height, v.px(context)),
-            // `w/h op a/b`, cross-multiplied
+        const node: Node = switch (f) {
+            .width, .height => blk: {
+                const axis: Node.Axis = if (f == .width) .width else .height;
+                const unit: Node.LengthUnit, const value: f64 = switch (v) {
+                    .dimension => |d| switch (d.unit) {
+                        .em => blk2: {
+                            self.font_needs.em = true;
+                            break :blk2 .{ .em, d.value };
+                        },
+                        .rem => blk2: {
+                            self.font_needs.rem = true;
+                            break :blk2 .{ .rem, d.value };
+                        },
+                        .vw => .{ .vw, d.value },
+                        .vh => .{ .vh, d.value },
+                        else => .{ .px, d.value * (units.absoluteLengthFactor(d.unit) orelse 0) },
+                    },
+                    .number => |n| .{ .px, n },
+                    .ratio, .orientation => unreachable,
+                };
+                break :blk .{ .length = .{ .axis = axis, .op = op, .unit = unit, .value = value } };
+            },
             .aspect_ratio => switch (v) {
-                .ratio => |r| op.compare(context.width * r.denominator, r.numerator * context.height),
-                .number => |n| op.compare(context.width, n * context.height),
+                .ratio => |r| .{ .ratio = .{ .op = op, .numerator = r.numerator, .denominator = r.denominator } },
+                .number => |n| .{ .ratio = .{ .op = op, .numerator = n, .denominator = 1 } },
                 else => unreachable,
             },
-            .orientation => switch (v.orientation) {
-                .portrait => context.height >= context.width,
-                .landscape => context.width > context.height,
-            },
+            .orientation => .{ .orientation = v.orientation },
         };
+        return try self.emit(node);
     }
 
     fn operator(self: *Parser) ?Op {
@@ -321,14 +454,31 @@ const Parser = struct {
                 if (n.value < 0) {
                     return null;
                 }
-                var probe = self.*;
-                if (probe.nextSignificant()) |slash| {
-                    if (slash == .delim and slash.delim == '/') {
-                        const denominator = probe.nextSignificant() orelse return null;
+                var probe = self.tokenizer;
+                const slash = blk: {
+                    while (probe.next()) |t| {
+                        switch (t) {
+                            .white_space, .comment => continue,
+                            else => break :blk t,
+                        }
+                    }
+                    break :blk null;
+                };
+                if (slash) |s| {
+                    if (s == .delim and s.delim == '/') {
+                        const denominator = blk: {
+                            while (probe.next()) |t| {
+                                switch (t) {
+                                    .white_space, .comment => continue,
+                                    else => break :blk t,
+                                }
+                            }
+                            break :blk null;
+                        } orelse return null;
                         if (denominator != .number or denominator.number.value < 0) {
                             return null;
                         }
-                        self.* = probe;
+                        self.tokenizer = probe;
                         return .{ .ratio = .{ .numerator = n.value, .denominator = denominator.number.value } };
                     }
                 }
@@ -344,7 +494,7 @@ const Parser = struct {
     }
 };
 
-const Op = enum {
+const Op = enum(u3) {
     eq,
     lt,
     le,
@@ -365,7 +515,7 @@ const Op = enum {
         };
     }
 
-    fn compare(self: Op, a: f64, b: f64) bool {
+    inline fn compare(self: Op, a: f64, b: f64) bool {
         return switch (self) {
             .eq => a == b,
             .lt => a < b,
@@ -380,7 +530,7 @@ const Value = union(enum) {
     dimension: struct { value: f64, unit: units.Unit },
     number: f64,
     ratio: struct { numerator: f64, denominator: f64 },
-    orientation: enum { portrait, landscape },
+    orientation: Node.Orientation,
 
     fn isCompatible(self: Value, f: Feature) bool {
         return switch (f) {
@@ -397,23 +547,9 @@ const Value = union(enum) {
             .orientation => self == .orientation,
         };
     }
-
-    fn px(self: Value, context: Context) f64 {
-        return switch (self) {
-            .dimension => |d| switch (d.unit) {
-                .em => d.value * context.font_size,
-                .rem => d.value * context.root_font_size,
-                .vw => d.value * context.viewport_width / 100,
-                .vh => d.value * context.viewport_height / 100,
-                else => d.value * (units.absoluteLengthFactor(d.unit) orelse 0),
-            },
-            .number => |n| n,
-            .ratio, .orientation => unreachable,
-        };
-    }
 };
 
-const Feature = enum {
+const Feature = enum(u2) {
     width,
     height,
     aspect_ratio,
@@ -468,13 +604,20 @@ fn nextTopLevelComma(text: []const u8) usize {
 
 const testing = std.testing;
 
+fn freeQueries(allocator: Allocator, queries: []const Query) void {
+    for (queries) |q| {
+        if (q.nodes.len != 0) allocator.free(q.nodes);
+    }
+    allocator.free(queries);
+}
+
 fn expectMatch(expected: bool, prelude: []const u8, width: f64, height: f64) !void {
     const queries = (try parseList(testing.allocator, prelude)) orelse return error.Invalid;
-    defer testing.allocator.free(queries);
+    defer freeQueries(testing.allocator, queries);
     const context: Context = .{ .width = width, .height = height, .viewport_width = 1000, .viewport_height = 800, .font_size = 16, .root_font_size = 16 };
     var any = false;
-    for (queries) |query| {
-        if (query.condition.len == 0 or matches(query.condition, context)) {
+    for (queries) |*query| {
+        if (query.matches(context)) {
             any = true;
         }
     }
@@ -505,8 +648,17 @@ test "ContainerQuery: prefixed and range features" {
 
 test "ContainerQuery: em is the container's font size, rem the root's" {
     const context: Context = .{ .width = 200, .height = 0, .viewport_width = 0, .viewport_height = 0, .font_size = 20, .root_font_size = 10 };
-    try testing.expect(matches("(width = 10em)", context));
-    try testing.expect(matches("(width = 20rem)", context));
+    const em_q = (try parseList(testing.allocator, "(width = 10em)")).?;
+    defer freeQueries(testing.allocator, em_q);
+    try testing.expect(em_q[0].font_needs.em);
+    try testing.expect(!em_q[0].font_needs.rem);
+    try testing.expect(em_q[0].matches(context));
+
+    const rem_q = (try parseList(testing.allocator, "(width = 20rem)")).?;
+    defer freeQueries(testing.allocator, rem_q);
+    try testing.expect(!rem_q[0].font_needs.em);
+    try testing.expect(rem_q[0].font_needs.rem);
+    try testing.expect(rem_q[0].matches(context));
 }
 
 test "ContainerQuery: boolean logic" {
@@ -544,18 +696,18 @@ test "ContainerQuery: nesting depth" {
 
 test "ContainerQuery: names and axes" {
     const queries = (try parseList(testing.allocator, "card (min-width: 1px), sidebar, (height > 2px)")).?;
-    defer testing.allocator.free(queries);
+    defer freeQueries(testing.allocator, queries);
     try testing.expectEqual(3, queries.len);
     try testing.expectEqualStrings("card", queries[0].name.?);
-    try testing.expectEqualStrings("(min-width: 1px)", queries[0].condition);
+    try testing.expectEqual(false, queries[0].isNameOnly());
     try testing.expectEqual(Axes{ .width = true }, queries[0].axes);
     try testing.expectEqualStrings("sidebar", queries[1].name.?);
-    try testing.expectEqualStrings("", queries[1].condition);
+    try testing.expectEqual(true, queries[1].isNameOnly());
     try testing.expectEqual(null, queries[2].name);
     try testing.expectEqual(Axes{ .height = true }, queries[2].axes);
 
     const ratio = (try parseList(testing.allocator, "(orientation: portrait)")).?;
-    defer testing.allocator.free(ratio);
+    defer freeQueries(testing.allocator, ratio);
     try testing.expectEqual(Axes{ .width = true, .height = true }, ratio[0].axes);
 }
 
@@ -582,7 +734,7 @@ test "ContainerQuery: invalid preludes" {
     }) |prelude| {
         const queries = try parseList(testing.allocator, prelude);
         if (queries) |q| {
-            testing.allocator.free(q);
+            freeQueries(testing.allocator, q);
             std.debug.print("expected invalid: {s}\n", .{prelude});
             return error.TestUnexpectedResult;
         }

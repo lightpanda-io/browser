@@ -141,10 +141,11 @@ querying: std.ArrayList(*Element) = .empty,
 // style_version were cascaded with
 query_results: std.AutoArrayHashMapUnmanaged(struct { *Element, *const ContainerQuery.Query }, bool) = .empty,
 query_results_version: usize = 0,
-// The layoutVersion query_results were last asked at
-query_results_layout: usize = 0,
-// A scoped invalidation kept memos a container's new size can change
+// A scoped invalidation or layout bump kept memos a container's new size can change
 queries_stale: bool = false,
+// Last (flat-tree parent, container rule) match result, valid while
+// style_version matches and cleared on any container-affecting mutation
+last_container_match: ?struct { parent: *Element, rule: u16, version: usize, holds: bool } = null,
 
 // Whether a sheet's text says "keyframes", until the next sheetModified().
 keyframes_mentioned: ?bool = null,
@@ -1448,7 +1449,7 @@ pub fn detachedChanged(self: *StyleManager, node: *Node) bool {
     // Nothing here bumps a version it could be checked against
     self.line_resume = null;
     self.origin_memo = null;
-    self.queries_stale = true;
+    self.markQueriesStale();
     if (self.dirty) {
         return true;
     }
@@ -1687,7 +1688,6 @@ pub fn classChanged(self: *StyleManager, el: *Element, old: ?[]const u8, new: ?[
         // the rebuild resets every memo
         return true;
     }
-    self.queries_stale = true;
     var reach: ?ClassReach = null;
     var moves: BoxReach = .none;
     var subjects: ClassSubjects = .{};
@@ -1745,8 +1745,14 @@ pub fn classChanged(self: *StyleManager, el: *Element, old: ?[]const u8, new: ?[
             if (changed.reach.contains(.heights)) {
                 self.heightWritten(el);
             }
+            if (changed.reach.intersectWith(query_affecting_memos).count() != 0) {
+                self.markQueriesStale();
+            }
             return true;
         }
+    }
+    if (moves == .layout or groups.intersectWith(query_affecting_memos).count() != 0) {
+        self.markQueriesStale();
     }
     if (moves == .hit) {
         self.inline_bumps += 1;
@@ -1763,7 +1769,7 @@ pub fn classChanged(self: *StyleManager, el: *Element, old: ?[]const u8, new: ?[
     }
     if (budget == 0) {
         if (moves == .layout) {
-            self.layout_bumps += 1;
+            self.bumpLayout();
         }
         return true;
     }
@@ -2019,12 +2025,12 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
         // the rebuild resets every memo
         return true;
     }
-    self.queries_stale = true;
     const focus = self.focus_reach;
     const within = self.focus_within_reach;
     if (focus == null and within == null) {
         return true;
     }
+    self.markQueriesStale();
     if (focus == .full or within == .full) {
         return false;
     }
@@ -2077,7 +2083,7 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
         }
     }
     if (budget == 0) {
-        self.layout_bumps += 1;
+        self.bumpLayout();
         return true;
     }
     var boxes: BoxScope = .init(self, &memos, &budget);
@@ -2116,7 +2122,7 @@ pub fn parserInserted(self: *StyleManager, parent: *Node, child: *Node) bool {
     if (self.dirty) {
         return false;
     }
-    self.queries_stale = true;
+    self.markQueriesStale();
     // The elements with something to keep, near enough
     var kept: usize = 0;
     inline for (group_fields) |field| {
@@ -2155,10 +2161,10 @@ pub fn parserInserted(self: *StyleManager, parent: *Node, child: *Node) bool {
 pub fn treeChanged(self: *StyleManager, parent: *Node, child: *Node, previous: ?*Node, next: ?*Node, op: TreeChange) bool {
     if (self.dirty) {
         // doesn't matter, a rebuild is needed anyways.
-        self.layout_bumps += 1;
+        self.bumpLayout();
         return true;
     }
-    self.queries_stale = true;
+    self.markQueriesStale();
 
     if (parent._type == .document) {
         // everything is under the root, invaliding its tree is the same as a
@@ -2177,7 +2183,7 @@ pub fn treeChanged(self: *StyleManager, parent: *Node, child: *Node, previous: ?
         }
     }
     if (budget == 0) {
-        self.layout_bumps += 1;
+        self.bumpLayout();
         return true;
     }
 
@@ -2264,7 +2270,7 @@ const BoxScope = struct {
             memos.insert(.layout);
             budget.* += style_manager.layout_memo.map.count();
         } else {
-            style_manager.layout_bumps += 1;
+            style_manager.bumpLayout();
         }
         return .{ .style_manager = style_manager, .memos = memos, .scoped = scoped };
     }
@@ -2272,7 +2278,7 @@ const BoxScope = struct {
     fn giveUp(self: *BoxScope) void {
         self.scoped = false;
         self.memos.remove(.layout);
-        self.style_manager.layout_bumps += 1;
+        self.style_manager.bumpLayout();
     }
 
     // `child` entered or left `parent`, between `previous` and `next`.
@@ -2801,9 +2807,12 @@ pub fn inlineStyleWritten(self: *StyleManager, el: *Element, id: properties.Id) 
     if (self.dirty or self.reads_style_attribute) {
         return false;
     }
-    self.queries_stale = true;
     if (@backingInt(id) >= properties.known_count) {
-        return self.customChanged(el, self.varReach(id));
+        const reach = self.varReach(id);
+        if (reach.intersectWith(query_affecting_memos).count() != 0) {
+            self.markQueriesStale();
+        }
+        return self.customChanged(el, reach);
     }
     var reach = propertyReach(id);
     if (reach.contains(.container) and self.queriesContainers()) {
@@ -2812,6 +2821,9 @@ pub fn inlineStyleWritten(self: *StyleManager, el: *Element, id: properties.Id) 
     }
     if (self.insetOnlyMoves(el, id)) {
         reach.remove(.layout);
+    }
+    if (reach.intersectWith(query_affecting_memos).count() != 0) {
+        self.markQueriesStale();
     }
     // z-index orders boxes, it doesn't move them
     self.invalidateInline(el, reach, id != .@"z-index");
@@ -2839,7 +2851,6 @@ pub fn styleAttributeChanged(self: *StyleManager, el: *Element, old: ?[]const u8
     if (self.dirty or self.reads_style_attribute) {
         return false;
     }
-    self.queries_stale = true;
     var reach: Memos = .empty;
     var it = declaredReach(old).unionWith(declaredReach(new)).iterator();
     while (it.next()) |memo| {
@@ -2851,8 +2862,12 @@ pub fn styleAttributeChanged(self: *StyleManager, el: *Element, old: ?[]const u8
         // What finds el as its container is under it
         return false;
     }
+    const custom_reach = self.customReach(old, new).unionWith(self.customReach(new, old));
+    if (reach.unionWith(custom_reach).intersectWith(query_affecting_memos).count() != 0) {
+        self.markQueriesStale();
+    }
     self.invalidateInline(el, reach, true);
-    return self.customChanged(el, self.customReach(old, new).unionWith(self.customReach(new, old)));
+    return self.customChanged(el, custom_reach);
 }
 
 // What the custom properties `text` declares reach, those `other` declares
@@ -2913,7 +2928,7 @@ fn customChanged(self: *StyleManager, el: *Element, reach: Memos) bool {
     }
     if (budget == 0) {
         if (moves == .layout) {
-            self.layout_bumps += 1;
+            self.bumpLayout();
         }
         return true;
     }
@@ -2986,7 +3001,7 @@ fn invalidateInline(self: *StyleManager, el: *Element, reach_: Memos, moves_box:
     var it = reach.iterator();
     while (it.next()) |memo| {
         switch (memo) {
-            .layout => self.layout_bumps += 1,
+            .layout => self.bumpLayout(),
             .heights => self.heightWritten(el),
             inline else => |m| {
                 const group = &@field(self, @tagName(m));
@@ -3054,7 +3069,21 @@ fn knownId(name: []const u8) ?properties.Id {
 
 /// Every box is sized against the viewport, so nothing laid out is kept.
 pub fn viewportChanged(self: *StyleManager) void {
+    self.bumpLayout();
+}
+
+const query_affecting_memos: Memos = .initMany(&.{ .layout, .heights, .geometry, .container });
+
+inline fn bumpLayout(self: *StyleManager) void {
     self.layout_bumps += 1;
+    self.markQueriesStale();
+}
+
+inline fn markQueriesStale(self: *StyleManager) void {
+    self.last_container_match = null;
+    if (self.query_results.count() != 0) {
+        self.queries_stale = true;
+    }
 }
 
 fn queriesContainers(self: *const StyleManager) bool {
@@ -3073,9 +3102,9 @@ fn mayContain(self: *const StyleManager, el: *Element) bool {
 /// A mutation, or anything else that moves boxes, can resize a container
 /// without restyling what's under it: the queries are asked again, and the
 /// memos go only if an answer changed. Runs at the start of every memo read,
-/// so the check for a page that asks none is inlined.
+/// so the fast path is a single boolean check.
 inline fn syncQueries(self: *StyleManager) void {
-    if (self.query_results.count() != 0) {
+    if (self.queries_stale) {
         self.recheckQueries();
     }
 }
@@ -3085,16 +3114,12 @@ noinline fn recheckQueries(self: *StyleManager) void {
     if (self.querying.items.len != 0) {
         return;
     }
+    self.queries_stale = false;
+    self.last_container_match = null;
     if (self.query_results_version != self.frame.page.style_version) {
         self.query_results.clearRetainingCapacity();
         return;
     }
-    const layout_version = self.layoutVersion();
-    if (self.queries_stale == false and self.query_results_layout == layout_version) {
-        return;
-    }
-    self.queries_stale = false;
-    self.query_results_layout = layout_version;
     // Asking one can cascade and add others, which are then asked too
     var i: usize = 0;
     while (i < self.query_results.count()) : (i += 1) {
@@ -3163,7 +3188,7 @@ fn heightWritten(self: *StyleManager, el: *Element) void {
         // Not placed: nothing after it is either
         const index: ?u32 = if (memo.map.getPtr(child)) |c| (if (c.get(.offset) != null) c.position else null) else null;
         const entry = self.layoutEntry(parent) orelse {
-            self.layout_bumps += 1;
+            self.bumpLayout();
             return;
         };
         if (index) |i| {
@@ -3379,6 +3404,8 @@ fn rebuildIfDirty(self: *StyleManager) !void {
     self.current_container = 0;
     self.querying = .empty;
     self.query_results = .empty;
+    self.queries_stale = false;
+    self.last_container_match = null;
     self.attribute_names = .empty;
     try self.attribute_names.ensureTotalCapacity(arena, attribute_names_count);
 
@@ -4124,7 +4151,11 @@ pub fn boxParent(self: *StyleManager, el: *Element) ?*Element {
 }
 
 fn generatesBox(self: *StyleManager, el: *Element) bool {
-    if (self.visibilityProps(el).box != .contents) {
+    return boxGenerated(el, self.visibilityProps(el));
+}
+
+fn boxGenerated(el: *Element, props: Visibility.Computed) bool {
+    if (props.box != .contents) {
         return true;
     }
     const parent = el.asNode().parentNode() orelse return false;
@@ -4380,10 +4411,25 @@ pub fn sizeContainment(self: *StyleManager, el: *Element) Container.Kind {
 
 /// Callers have run rebuildIfDirty.
 fn containerRuleMatches(self: *StyleManager, el: *Element, index: u16) bool {
+    const parent = el.asNode().flatTreeParentElement(self.frame) orelse return false;
+    const version = self.frame.page.style_version;
+    if (self.last_container_match) |last| {
+        if (last.parent == parent and last.rule == index and last.version == version) {
+            return last.holds;
+        }
+    }
+    const holds = self.containerRuleMatchesFrom(parent, index);
+    if (self.querying.items.len == 0) {
+        self.last_container_match = .{ .parent = parent, .rule = index, .version = version, .holds = holds };
+    }
+    return holds;
+}
+
+fn containerRuleMatchesFrom(self: *StyleManager, parent: *Element, index: u16) bool {
     var current = index;
     while (current != 0) {
         const rule = self.container_rules.items[current - 1];
-        if (self.anyQueryHolds(el, rule.queries) == false) {
+        if (self.anyQueryHolds(parent, rule.queries) == false) {
             return false;
         }
         current = rule.parent;
@@ -4391,25 +4437,39 @@ fn containerRuleMatches(self: *StyleManager, el: *Element, index: u16) bool {
     return true;
 }
 
-fn anyQueryHolds(self: *StyleManager, el: *Element, queries: []const ContainerQuery.Query) bool {
+fn anyQueryHolds(self: *StyleManager, first_ancestor: *Element, queries: []const ContainerQuery.Query) bool {
     for (queries) |*query| {
-        const container = self.findContainer(el, query.*) orelse continue;
-        if (query.condition.len == 0 or self.queryHolds(container, query)) {
+        const container = self.findContainer(first_ancestor, query) orelse continue;
+        if (query.isNameOnly() or self.queryHolds(container, query)) {
             return true;
         }
     }
     return false;
 }
 
-fn findContainer(self: *StyleManager, el: *Element, query: ContainerQuery.Query) ?*Element {
-    var current = el.asNode().flatTreeParentElement(self.frame);
+fn findContainer(self: *StyleManager, first_ancestor: *Element, query: *const ContainerQuery.Query) ?*Element {
+    const has_rules = self.container.hasRules();
+    const memo = if (has_rules) self.container.freshMemo(self.frame) else null;
+    var current: ?*Element = first_ancestor;
     while (current) |ancestor| : (current = ancestor.asNode().flatTreeParentElement(self.frame)) {
-        const props = self.container.ownProps(self.arena.allocator(), ancestor, self.frame);
+        if (has_rules == false and ancestor._flags.has_inline_style == false) {
+            continue;
+        }
+        var computed: Container.Computed = undefined;
+        const props: *const Container.Computed = if (memo) |m|
+            m.getPtr(ancestor) orelse blk: {
+                computed = self.container.ownProps(self.arena.allocator(), ancestor, self.frame);
+                break :blk &computed;
+            }
+        else blk: {
+            computed = self.container.ownProps(self.arena.allocator(), ancestor, self.frame);
+            break :blk &computed;
+        };
         if (props.kind.contains(query.axes) == false) {
             continue;
         }
-        if (query.name) |name| {
-            if (props.named.contains(name) == false) {
+        if (query.name != null) {
+            if (props.named.containsHash(query.name_hash) == false) {
                 continue;
             }
         }
@@ -4419,13 +4479,17 @@ fn findContainer(self: *StyleManager, el: *Element, query: ContainerQuery.Query)
 }
 
 fn queryHolds(self: *StyleManager, container: *Element, query: *const ContainerQuery.Query) bool {
-    if (self.query_results.get(.{ container, query })) |holds| {
+    const version = self.frame.page.style_version;
+    if (self.query_results_version != version) {
+        self.query_results.clearRetainingCapacity();
+        self.query_results_version = version;
+        self.queries_stale = false;
+    } else if (self.query_results.get(.{ container, query })) |holds| {
         return holds;
     }
     const holds = self.evaluateQuery(container, query);
     if (self.query_results.count() == 0) {
         self.query_results_version = self.frame.page.style_version;
-        self.query_results_layout = self.layoutVersion();
         self.queries_stale = false;
     }
     self.query_results.put(self.arena.allocator(), .{ container, query }, holds) catch {};
@@ -4435,26 +4499,27 @@ fn queryHolds(self: *StyleManager, container: *Element, query: *const ContainerQ
 /// Sizing `container` cascades other elements, whose queries containment
 /// keeps from reaching it again. A cycle anyway fails the query.
 fn evaluateQuery(self: *StyleManager, container: *Element, query: *const ContainerQuery.Query) bool {
-    if (std.mem.findScalar(*Element, self.querying.items, container) != null) {
+    if (self.querying.items.len != 0 and std.mem.findScalar(*Element, self.querying.items, container) != null) {
         return false;
     }
     const arena = self.arena.allocator();
     self.querying.append(arena, container) catch return false;
     defer _ = self.querying.pop();
     // Without a box the query is unknown, which fails even under `not`
-    if (self.visibilityProps(container).isHidden(.{}) or self.generatesBox(container) == false) {
+    const props = self.visibilityProps(container);
+    if (props.isHidden(.{}) or boxGenerated(container, props) == false) {
         return false;
     }
 
     const layout = @import("layout.zig");
     const viewport = self.frame.page.getViewport();
-    const holds = ContainerQuery.matches(query.condition, .{
+    const holds = query.matches(.{
         .width = if (query.axes.width) layout.innerWidth(container, self.frame) else 0,
         .height = if (query.axes.height) layout.innerHeight(container, self.frame) else 0,
         .viewport_width = @floatFromInt(viewport.width),
         .viewport_height = @floatFromInt(viewport.height),
-        .font_size = self.computedFontSize(container),
-        .root_font_size = self.computedFontSize(self.frame.document.getDocumentElement()),
+        .font_size = if (query.font_needs.em) self.computedFontSize(container) else 0,
+        .root_font_size = if (query.font_needs.rem) self.computedFontSize(self.frame.document.getDocumentElement()) else 0,
     });
     return holds;
 }
@@ -5223,6 +5288,7 @@ fn Group(comptime Spec: type) type {
         // Whether any bucketed rule is !important, so importantRuleWins can
         // skip the cascade on the many pages without one.
         has_important: bool = false,
+        has_rules: bool = false,
 
         // Valid while Page.style_version == memo_version.
         memo: Records(Stored) = .{},
@@ -5241,7 +5307,7 @@ fn Group(comptime Spec: type) type {
         cascades: if (lp.IS_TEST) usize else void = if (lp.IS_TEST) 0 else {},
 
         fn hasRules(self: *const Self) bool {
-            return self.subject.isEmpty() == false or self.parent.isEmpty() == false or self.other_rules.len != 0;
+            return self.has_rules;
         }
 
         fn capacities(self: *const Self) Capacities {
@@ -5261,6 +5327,7 @@ fn Group(comptime Spec: type) type {
 
             self.other_rules = .{};
             self.has_important = false;
+            self.has_rules = false;
             try self.other_rules.ensureTotalCapacity(allocator, caps.other_rules);
         }
 
@@ -5276,6 +5343,7 @@ fn Group(comptime Spec: type) type {
                 placed.run = list.items(.run)[list.len - 1];
             }
             try list.append(allocator, placed);
+            self.has_rules = true;
             if (rule.priority & IMPORTANT_BIT != 0) {
                 self.has_important = true;
             }
@@ -5466,6 +5534,9 @@ fn Group(comptime Spec: type) type {
         // checkRules keeps the strongest rule per property, so the order the
         // lists are walked in doesn't change the result.
         fn applyRules(self: *const Self, p: *Cascaded, priorities: *Priorities(Declared), el: *Element, frame: *Frame) void {
+            if (self.has_rules == false) {
+                return;
+            }
             var has: ElementHas = .{};
             self.subject.apply(el, p, priorities, el, &has, frame);
 
@@ -5513,7 +5584,6 @@ fn Group(comptime Spec: type) type {
                 const selector = all.items(.selector)[i];
                 const parent_needs = all.items(.parent_needs)[i];
                 const ancestor_needs = all.items(.ancestor_needs)[i];
-                const container = all.items(.container)[i];
                 if (parent_needs != 0) {
                     const parent = has.parent orelse blk: {
                         const parent = KeyBits.ofParent(el);
@@ -5558,6 +5628,7 @@ fn Group(comptime Spec: type) type {
                                 continue :rules;
                             },
                         }
+                        const container = all.items(.container)[i];
                         if (container != 0 and frame._style_manager.containerRuleMatches(el, container) == false) {
                             continue :rules;
                         }
@@ -8241,19 +8312,15 @@ pub const Container = struct {
                     return null;
                 }
                 if (names.len < names.hashes.len) {
-                    names.hashes[names.len] = hash(name);
+                    names.hashes[names.len] = ContainerQuery.hashName(name);
                     names.len += 1;
                 }
             }
             return if (names.len == 0) null else names;
         }
 
-        fn contains(self: Names, name: []const u8) bool {
-            return std.mem.findScalar(u32, self.hashes[0..self.len], hash(name)) != null;
-        }
-
-        fn hash(name: []const u8) u32 {
-            return @truncate(std.hash.Wyhash.hash(0, name));
+        fn containsHash(self: Names, h: u32) bool {
+            return std.mem.findScalar(u32, self.hashes[0..self.len], h) != null;
         }
     };
 };
