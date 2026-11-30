@@ -85,6 +85,11 @@ style_version: usize = 0,
 // The next Element._style_slot to hand out.
 next_style_slot: u32 = 1,
 
+// The slots of elements that left their document (see
+// StyleManager.releaseSlot), handed out again before next_style_slot grows:
+// the records are indexed by slot and never shrink.
+free_style_slots: std.ArrayList(u32) = .empty,
+
 // Monotonic creation counter for BroadcastChannels in this Page. A postMessage
 // captures the current value so delivery targets only channels that existed
 // when it was called

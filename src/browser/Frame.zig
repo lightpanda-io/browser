@@ -3275,6 +3275,9 @@ pub fn removeNode(self: *Frame, parent: *Node, child: *Node, opts: RemoveNodeOpt
         // both the list and the rebuild belong to the element's frame, which is
         // the one holding the sheet in its cascade.
         const sheet_owner = el.ownerFrame(self);
+        if (sheet_owner) |owner| {
+            owner._style_manager.releaseSlot(el);
+        }
         if (el.is(Element.Html.Style)) |style| {
             if (style._sheet) |sheet| {
                 removeStyleSheet(sheet_owner, sheet);
