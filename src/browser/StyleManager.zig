@@ -2440,8 +2440,8 @@ fn memoizedHeightDeclared(self: *StyleManager, el: *Element) bool {
     if (group.fresh(self.frame) == false) {
         return false;
     }
-    const stored = group.memo.get(el) orelse return false;
-    return @TypeOf(group.*).load(stored).height.resolves();
+    const stored = group.memo.getPtr(el) orelse return false;
+    return @TypeOf(group.*).load(stored.*).height.resolves();
 }
 
 // Whether `child` entering or leaving between `previous` and `next` can
@@ -2766,10 +2766,9 @@ pub fn inlineStyleWritten(self: *StyleManager, el: *Element, id: properties.Id) 
 // (see property_reach), unless the box is pinned on both sides: it then
 // stretches between them, and that width is cached (see widthSizing).
 fn insetOnlyMoves(self: *StyleManager, el: *Element, id: properties.Id) bool {
-    const geometry = self.geometryProps(el);
     return switch (id) {
-        .left => geometry.right.unit == .auto,
-        .right => geometry.left.unit == .auto,
+        .left => self.geometry.ownProp(self.arena.allocator(), el, "right", self.frame).unit == .auto,
+        .right => self.geometry.ownProp(self.arena.allocator(), el, "left", self.frame).unit == .auto,
         else => false,
     };
 }
@@ -2950,8 +2949,8 @@ fn hadAspectRatio(self: *StyleManager, el: *Element) bool {
     if (self.geometry.fresh(self.frame) == false) {
         return false;
     }
-    const cached = self.geometry.memo.get(el) orelse return false;
-    return @TypeOf(self.geometry).load(cached).aspect_ratio.isNone() == false;
+    const cached = self.geometry.memo.getPtr(el) orelse return false;
+    return @TypeOf(self.geometry).load(cached.*).aspect_ratio.isNone() == false;
 }
 
 /// Drops `root`'s entry and those of everything that inherits from it.
@@ -3610,8 +3609,8 @@ fn textWrap(self: *StyleManager, el: *Element) TextWrap.Computed {
 /// on that axis is auto, scroll or overlay. No ancestor walk.
 pub fn overflowAxes(self: *StyleManager, el: *Element) Element.ScrollAxes {
     self.rebuildIfDirty() catch return .{};
-    const p = self.geometryProps(el);
-    return .{ .x = p.overflow_x_scrolls, .y = p.overflow_y_scrolls };
+    const x, const y = self.geometry.ownPair(self.arena.allocator(), el, "overflow_x_scrolls", "overflow_y_scrolls", self.frame);
+    return .{ .x = x, .y = y };
 }
 
 /// The axes along which `el` keeps a scroll from chaining out of it: its own
@@ -3619,8 +3618,8 @@ pub fn overflowAxes(self: *StyleManager, el: *Element) Element.ScrollAxes {
 /// walk.
 pub fn overscrollContainAxes(self: *StyleManager, el: *Element) Element.ScrollAxes {
     self.rebuildIfDirty() catch return .{};
-    const p = self.geometryProps(el);
-    return .{ .x = p.overscroll_x_contains, .y = p.overscroll_y_contains };
+    const x, const y = self.geometry.ownPair(self.arena.allocator(), el, "overscroll_x_contains", "overscroll_y_contains", self.frame);
+    return .{ .x = x, .y = y };
 }
 
 /// The axes along which the effective touch-action of `el`, its own
@@ -3688,10 +3687,9 @@ pub fn aspectRatio(self: *StyleManager, el: *Element) ?UsedAspectRatio {
 pub fn takesNaturalSize(self: *StyleManager, el: *Element, comptime axis: Element.Axis) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return true;
-    const geometry = self.geometryProps(el);
     return switch (axis) {
-        .width => geometry.width.percentage() == null,
-        .height => geometry.aspect_ratio.isNone(),
+        .width => self.geometry.ownProp(self.arena.allocator(), el, "width", self.frame).percentage() == null,
+        .height => self.geometry.ownProp(self.arena.allocator(), el, "aspect_ratio", self.frame).isNone(),
     };
 }
 
@@ -3700,7 +3698,7 @@ pub fn takesNaturalSize(self: *StyleManager, el: *Element, comptime axis: Elemen
 pub fn rootHeight(self: *StyleManager, el: *Element) ?f64 {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
-    const length = self.geometryProps(el).height;
+    const length = self.geometry.ownProp(self.arena.allocator(), el, "height", self.frame);
     if (length.percentage()) |percent| {
         const base: f64 = switch (el.getTag()) {
             .html => @floatFromInt(self.frame.page.getViewport().height),
@@ -3739,7 +3737,7 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
         return .contents;
     }
 
-    const width = self.geometryProps(el).width;
+    const width = self.geometry.ownProp(self.arena.allocator(), el, "width", self.frame);
     if (width.percentage()) |percent| {
         return .{ .percent = percent };
     }
@@ -3754,8 +3752,8 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
         // Pinned on both sides, it stretches between them (CSS 2 §10.3.7).
         // It's blockified, so an inline box does too; a table and a
         // replaced box keep their own width.
-        const geometry = self.geometryProps(el);
-        if (vis.box == .table or el.getTag().isReplacedOrControl() or geometry.left.unit == .auto or geometry.right.unit == .auto) {
+        const left, const right = self.geometry.ownPair(self.arena.allocator(), el, "left", "right", self.frame);
+        if (vis.box == .table or el.getTag().isReplacedOrControl() or left.unit == .auto or right.unit == .auto) {
             return .shrink;
         }
         return .fill;
@@ -3770,7 +3768,7 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
         // Block, grid and column-flex containers stretch their children
         return .fill;
     }
-    return if (self.geometryProps(el).flex_grow) .grow else .shrink;
+    return if (self.geometry.ownProp(self.arena.allocator(), el, "flex_grow", self.frame)) .grow else .shrink;
 }
 
 /// An in-flow child of a row flex container: one of the row's flex items.
@@ -3797,20 +3795,20 @@ pub fn flexWraps(self: *StyleManager, el: *Element) bool {
 pub fn growsFromZero(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    const geometry = self.geometryProps(el);
-    return geometry.flex_zero_basis and geometry.flex_grow;
+    const zero_basis, const grow = self.geometry.ownPair(self.arena.allocator(), el, "flex_zero_basis", "flex_grow", self.frame);
+    return zero_basis and grow;
 }
 
 pub fn flexZeroBasis(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    return self.geometryProps(el).flex_zero_basis;
+    return self.geometry.ownProp(self.arena.allocator(), el, "flex_zero_basis", self.frame);
 }
 
 pub fn flexShrinks(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    return self.geometryProps(el).flex_no_shrink == false;
+    return self.geometry.ownProp(self.arena.allocator(), el, "flex_no_shrink", self.frame) == false;
 }
 
 /// The left and right margins together. A percentage resolves against the
@@ -3818,8 +3816,8 @@ pub fn flexShrinks(self: *StyleManager, el: *Element) bool {
 pub fn inlineMargins(self: *StyleManager, el: *Element, containing_width: ?f64) f64 {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return 0;
-    const geometry = self.geometryProps(el);
-    return self.inlineSum(el, geometry.margin_left, geometry.margin_right, containing_width);
+    const left, const right = self.geometry.ownPair(self.arena.allocator(), el, "margin_left", "margin_right", self.frame);
+    return self.inlineSum(el, left, right, containing_width);
 }
 
 /// The left and right offsets of a positioned box, 0 for one in flow. A
@@ -3830,8 +3828,8 @@ pub fn inlineInsets(self: *StyleManager, el: *Element, containing_width: f64) f6
     if (self.flowProps(el).position.outOfFlow() == false) {
         return 0;
     }
-    const geometry = self.geometryProps(el);
-    return self.inlineSum(el, geometry.left, geometry.right, containing_width);
+    const left, const right = self.geometry.ownPair(self.arena.allocator(), el, "left", "right", self.frame);
+    return self.inlineSum(el, left, right, containing_width);
 }
 
 // A left and right length together, in px. A percentage resolves against
@@ -4361,7 +4359,7 @@ pub fn inFixedBox(self: *StyleManager, el: *Element) bool {
 pub fn clipsOverflowX(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    return self.geometryProps(el).overflow_x_clips;
+    return self.geometry.ownProp(self.arena.allocator(), el, "overflow_x_clips", self.frame);
 }
 
 /// A length that may depend on the containing block's size.
@@ -4403,8 +4401,8 @@ pub fn heightInsets(self: *StyleManager, el: *Element) ?[2]BoxLength {
 pub fn insets(self: *StyleManager, el: *Element, comptime start: Side, comptime end: Side) [2]?BoxLength {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .{ null, null };
-    const geometry = self.geometryProps(el);
-    return .{ self.widthLimit(el, @field(geometry, @tagName(start))), self.widthLimit(el, @field(geometry, @tagName(end))) };
+    const first, const second = self.geometry.ownPair(self.arena.allocator(), el, @tagName(start), @tagName(end), self.frame);
+    return .{ self.widthLimit(el, first), self.widthLimit(el, second) };
 }
 
 /// min-width and max-width. Null where they don't limit: auto, none, the
@@ -4412,16 +4410,16 @@ pub fn insets(self: *StyleManager, el: *Element, comptime start: Side, comptime 
 pub fn widthLimits(self: *StyleManager, el: *Element) struct { min: ?BoxLength, max: ?BoxLength } {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .{ .min = null, .max = null };
-    const geometry = self.geometryProps(el);
-    return .{ .min = self.widthLimit(el, geometry.min_width), .max = self.widthLimit(el, geometry.max_width) };
+    const min, const max = self.geometry.ownPair(self.arena.allocator(), el, "min_width", "max_width", self.frame);
+    return .{ .min = self.widthLimit(el, min), .max = self.widthLimit(el, max) };
 }
 
 /// min-height and max-height in px. Null if there's no limit (aka auto).
 pub fn heightLimits(self: *StyleManager, el: *Element) struct { min: ?f64, max: ?f64 } {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .{ .min = null, .max = null };
-    const geometry = self.geometryProps(el);
-    return .{ .min = self.heightLimit(el, geometry.min_height), .max = self.heightLimit(el, geometry.max_height) };
+    const min, const max = self.geometry.ownPair(self.arena.allocator(), el, "min_height", "max_height", self.frame);
+    return .{ .min = self.heightLimit(el, min), .max = self.heightLimit(el, max) };
 }
 
 fn heightLimit(self: *StyleManager, el: *Element, length: Length) ?f64 {
@@ -4740,8 +4738,8 @@ pub fn lineResume(self: *StyleManager, parent: *Node) ?*Element.LineCursor {
     return &saved.cursor;
 }
 
-pub fn setLineResume(self: *StyleManager, parent: *Node, cursor: Element.LineCursor) void {
-    self.line_resume = .{ .version = self.hitVersion(), .parent = parent, .cursor = cursor };
+pub fn setLineResume(self: *StyleManager, parent: *Node, cursor: *const Element.LineCursor) void {
+    self.line_resume = .{ .version = self.hitVersion(), .parent = parent, .cursor = cursor.* };
 }
 
 /// Whether a walk recorded the bands and no box moved since. When not, they
@@ -5103,8 +5101,8 @@ fn Group(comptime Spec: type) type {
         fn ownProps(self: *Self, allocator: Allocator, el: *Element, frame: *Frame) Computed {
             comptime std.debug.assert(Cascaded == Computed);
             const memo = self.freshMemo(frame);
-            if (memo.get(el)) |cached| {
-                return load(cached);
+            if (memo.getPtr(el)) |cached| {
+                return load(cached.*);
             }
             const computed = self.compute(el, frame);
             const index = frame._style_manager.claimSlot(el) orelse return computed;
@@ -5149,8 +5147,8 @@ fn Group(comptime Spec: type) type {
             var above: Computed = .{};
             var current: ?*Element = el;
             while (current) |elem| : (current = elem.asNode().flatTreeParentElement(frame)) {
-                if (memo.get(elem)) |cached| {
-                    above = load(cached);
+                if (memo.getPtr(elem)) |cached| {
+                    above = load(cached.*);
                     break;
                 }
                 if (comptime lp.IS_TEST) {
@@ -5244,8 +5242,8 @@ fn Group(comptime Spec: type) type {
         // Whether an !important rule beats a normal inline declaration of the
         // properties `declared` sets: the cascade seeded with just that
         // declaration, every other property out of reach.
-        fn importantRuleWins(self: *const Self, declared: Declared, el: *Element, frame: *Frame) bool {
-            if (self.has_important == false or declaresAny(&declared) == false) {
+        fn importantRuleWins(self: *const Self, declared: *const Declared, el: *Element, frame: *Frame) bool {
+            if (self.has_important == false or declaresAny(declared) == false) {
                 return false;
             }
             var p: Cascaded = .{};
@@ -8466,11 +8464,11 @@ const LazyDeclarations = struct {
     declared: []LazyDeclaration = &.{},
     animation: LazyAnimation = .{},
 
-    fn isEmpty(self: LazyDeclarations) bool {
+    fn isEmpty(self: *const LazyDeclarations) bool {
         return self.declared.len == 0 and self.animation.isEmpty();
     }
 
-    fn declares(self: LazyDeclarations, id: properties.Id) bool {
+    fn declares(self: *const LazyDeclarations, id: properties.Id) bool {
         for (self.declared) |declaration| {
             if (declaration.id == id) {
                 return true;
@@ -8884,7 +8882,7 @@ fn importantRuleWins(self: *StyleManager, el: *Element, id: properties.Id, value
     slots.apply(id, value, false);
     const declared = slots.props(.any);
     inline for (group_fields) |field| {
-        if (@field(self, field).importantRuleWins(@field(declared, field), el, self.frame)) {
+        if (@field(self, field).importantRuleWins(&@field(declared, field), el, self.frame)) {
             return true;
         }
     }

@@ -2151,7 +2151,7 @@ pub const LineCursor = struct {
         }
         var cursor: LineCursor = .init(parent, mode, frame);
         const x = cursor.offsetOf(node, owner);
-        style_manager.setLineResume(parent, cursor);
+        style_manager.setLineResume(parent, &cursor);
         return x;
     }
 

@@ -455,7 +455,7 @@ fn matchNextSibling(node: *Node, compound: Selector.Compound, scope: *Node, nth:
 
 fn matchesCompound(el: *Node.Element, compound: Selector.Compound, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
     // For compound selectors, ALL parts must match
-    for (compound.parts) |part| {
+    for (compound.parts) |*part| {
         if (!matchesPart(el, part, scope, nth, frame)) {
             return false;
         }
@@ -464,8 +464,8 @@ fn matchesCompound(el: *Node.Element, compound: Selector.Compound, scope: *Node,
 }
 
 /// As this changes, we need to review Parser.neverMatches to make sure it's still in sync.
-fn matchesPart(el: *Node.Element, part: Part, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
-    switch (part) {
+fn matchesPart(el: *Node.Element, part: *const Part, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
+    switch (part.*) {
         .id => |id| {
             const element_id = el.getAttributeInterned("id") orelse return false;
             return std.mem.eql(u8, element_id, id);
