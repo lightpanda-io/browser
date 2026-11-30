@@ -4,11 +4,10 @@
 <h1 align="center">Lightpanda Browser</h1>
 <p align="center">
 <strong>The headless browser built from scratch for AI agents and automation.</strong><br>
-Not a Chromium fork. Not a WebKit patch. A new browser, written in Zig.</strong><br>
+Not a Chromium fork. Not a WebKit patch. A new browser, written in Zig.<br>
 16x lighter and 9x faster than Chromium.
 </p>
 
-</div>
 <div align="center">
 
 [![License](https://img.shields.io/github/license/lightpanda-io/browser)](https://github.com/lightpanda-io/browser/blob/main/LICENSE)
@@ -19,10 +18,10 @@ Not a Chromium fork. Not a WebKit patch. A new browser, written in Zig.</strong>
 </div>
 <div align="center">
 
-[<img width="350px" src="https://cdn.lightpanda.io/assets/images/github/execution-time-v2.svg">
+[<img width="350px" alt="Execution time: Lightpanda 9x faster than headless Chrome" src="https://cdn.lightpanda.io/assets/images/github/execution-time-v2.svg">
 ](https://github.com/lightpanda-io/demo)
 &emsp;
-[<img width="350px" src="https://cdn.lightpanda.io/assets/images/github/memory-frame-v2.svg">
+[<img width="350px" alt="Peak memory: Lightpanda uses 16x less than headless Chrome" src="https://cdn.lightpanda.io/assets/images/github/memory-frame-v2.svg">
 ](https://github.com/lightpanda-io/demo)
 </div>
 
@@ -37,6 +36,15 @@ See [benchmark details](https://github.com/lightpanda-io/demo/blob/main/BENCHMAR
 | Execution time (100 pages) | 5s | 46s | ~9x faster |
 
 ## Quick start
+
+> [!TIP]
+> Working from Claude Code, Codex, Cursor or another coding agent? Add the
+> [Lightpanda skill](https://github.com/lightpanda-io/agent-skill): the agent
+> installs Lightpanda and picks the right interface (MCP, `fetch`, CDP or agent mode).
+>
+> ```console
+> npx skills add lightpanda-io/agent-skill
+> ```
 
 ### Install
 
@@ -285,7 +293,7 @@ curl -s http://127.0.0.1:9223/mcp -H 'Content-Type: application/json' -d '{
 }'
 ```
 
-[Read full documentation](https://lightpanda.io/docs/open-source/guides/mcp-server)
+[Read full documentation](https://lightpanda.io/docs/usage/mcp)
 
 A skill is available in [lightpanda-io/agent-skill](https://github.com/lightpanda-io/agent-skill).
 
@@ -311,6 +319,8 @@ Set `LIGHTPANDA_DISABLE_CORE_DUMP` (to any value) to suppress crash core dumps b
 
 Here are the key features we have implemented.
 For full details, see our [Web Platform Tests results](https://perf.lightpanda.io/wpt).
+Lightpanda computes an approximate layout and never paints the page: use Chrome
+when a task needs a pixel-accurate render, such as visual regression tests.
 
 - [x] CORS
 - [x] HTTP loader ([Libcurl](https://curl.se/libcurl/))
