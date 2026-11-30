@@ -18,31 +18,31 @@
 
 const std = @import("std");
 const lp = @import("lightpanda");
-const js = @import("../../js/js.zig");
 
 const http = @import("../../../network/http.zig");
 const HttpClient = @import("../../../network/HttpClient.zig");
-const Transfer = HttpClient.Transfer;
 
 const URL = @import("../../URL.zig");
+const js = @import("../../js/js.zig");
 const Mime = @import("../../Mime.zig");
 const Page = @import("../../Page.zig");
 const Frame = @import("../../Frame.zig");
+const html5ever = @import("../../parser/html5ever.zig");
 
 const Blob = @import("../Blob.zig");
-const FileReader = @import("../FileReader.zig");
 const Node = @import("../Node.zig");
 const Event = @import("../Event.zig");
 const EventTarget = @import("../EventTarget.zig");
 
 const Headers = @import("Headers.zig");
 const body_init = @import("body_init.zig");
-const BodyInit = body_init.BodyInit;
 const XMLHttpRequestEventTarget = @import("XMLHttpRequestEventTarget.zig");
 const XMLHttpRequestUpload = @import("XMLHttpRequestUpload.zig");
 
 const log = lp.log;
 const Execution = js.Execution;
+const BodyInit = body_init.BodyInit;
+const Transfer = HttpClient.Transfer;
 
 const XMLHttpRequest = @This();
 
@@ -85,7 +85,9 @@ _response_mime: ?Mime = null,
 _override_mime_raw: ?[]const u8 = null,
 _response_mime_raw: ?[]const u8 = null,
 _response_xml: ?*Node.Document = null,
-_response_text: ?[]const u8 = null,
+// responseText decoded from a non-UTF-8 charset, once the body is complete.
+// Lives with _response_data and is reported with it.
+_response_text: ?HttpClient.Body = null,
 _response_headers: std.ArrayList(http.Header) = .empty,
 _response_type: ResponseType = .default,
 
@@ -179,7 +181,10 @@ fn releaseSelfRef(self: *XMLHttpRequest) void {
 // Like _arena.report(), for the body we hold outside the arena.
 fn reportResponseData(self: *XMLHttpRequest) void {
     const account = self._arena.account orelse return;
-    const cap = self._response_data.capacity();
+    var cap = self._response_data.capacity();
+    if (self._response_text) |*text| {
+        cap += text.capacity();
+    }
     account.pending += @as(i64, @intCast(cap)) - @as(i64, @intCast(self._response_data_reported));
     self._response_data_reported = cap;
 }
@@ -190,8 +195,11 @@ fn freeResponseData(self: *XMLHttpRequest) void {
         account.pending -= @intCast(self._response_data_reported);
     }
     self._response_data_reported = 0;
-    self._response_text = null;
     self._response_data.deinit();
+    if (self._response_text) |*text| {
+        text.deinit();
+        self._response_text = null;
+    }
 }
 
 pub fn releaseRef(self: *XMLHttpRequest, page: *Page) void {
@@ -601,29 +609,36 @@ fn setResponseType(self: *XMLHttpRequest, value: []const u8, exec: *const Execut
 }
 
 // https://xhr.spec.whatwg.org/#text-response
-fn getResponseText(self: *XMLHttpRequest) ![]const u8 {
-    if (self._response_text) |text| {
-        return text;
+fn getResponseText(self: *XMLHttpRequest, exec: *const Execution) ![]const u8 {
+    if (self._response_text) |*text| {
+        return text.items();
     }
 
     const data = self._response_data.items();
-    const final: ?*const Mime = if (self._override_mime) |*m| m else if (self._response_mime) |*m| m else null;
-    const charset: ?[]const u8 = if (final) |m| m.explicitCharset() else null;
+    const encoding = self.finalEncoding() orelse html5ever.EncodingInfo.utf8();
 
-    // UTF-8 (the default) is handed to V8 as it is, minus a leading BOM.
-    if (charset == null or std.ascii.eqlIgnoreCase(charset.?, "utf-8")) {
-        if (!std.mem.startsWith(u8, data, "\xFE\xFF") and !std.mem.startsWith(u8, data, "\xFF\xFE")) {
-            return body_init.stripUtf8Bom(data);
-        }
+    // A BOM wins over the charset. UTF-8 is handed to V8 as it is, minus the
+    // BOM: V8 replaces invalid bytes.
+    const utf8 = if (Mime.bomCharset(data)) |bom| std.mem.eql(u8, bom, "UTF-8") else encoding.isUtf8();
+    if (utf8) {
+        return body_init.stripUtf8Bom(data);
     }
 
-    const text = try FileReader.decodeText(self._arena.allocator(), data, charset, "");
-    // Text read while loading is decoded again on the next read, as more
-    // bytes may have arrived.
-    if (self._ready_state == .done) {
-        self._response_text = text;
+    // V8 copies the string, so it only has to outlive this call.
+    const text = try html5ever.decodeToUtf8(exec.local_arena, encoding.handle.?, data);
+    if (self._ready_state != .done) {
+        // more bytes may arrive, decoded again on the next read
+        return text;
     }
+    self._response_text = try .dupe(exec.session.browser.allocator, text);
+    self.reportResponseData();
     return text;
+}
+
+// https://xhr.spec.whatwg.org/#final-charset
+fn finalEncoding(self: *const XMLHttpRequest) ?html5ever.EncodingInfo {
+    const mime: *const Mime = if (self._override_mime) |*m| m else if (self._response_mime) |*m| m else return null;
+    return .forLabel(mime.explicitCharset());
 }
 
 pub fn getStatus(self: *const XMLHttpRequest) u16 {
@@ -647,7 +662,7 @@ fn getResponse(self: *XMLHttpRequest, exec: *const Execution) !?Response {
     // current bytes directly instead of caching a value that would go
     // stale as more data arrives.
     if (self._response_type == .default or self._response_type == .text) {
-        return .{ .text = try self.getResponseText() };
+        return .{ .text = try self.getResponseText(exec) };
     }
 
     if (self._ready_state != .done) {
@@ -1093,6 +1108,38 @@ test "WebApi: XHR reports its response body to V8 and gives it back" {
     // capacity, so at least its length.
     _ = try ls.local.exec("req.open('GET', 'http://localhost:9582/xhr', false);", null);
     try testing.expect(reported - browser.arena_account.pending >= @as(i64, @intFromFloat(len)));
+}
+
+test "WebApi: XHR reports decoded responseText to V8 and gives it back" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    try frame.navigate("http://localhost:9582/", .{});
+    try testing.waitForFrame();
+
+    const browser = frame.page.session.browser;
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.exec(
+        \\globalThis.req = new XMLHttpRequest();
+        \\req.open('GET', 'http://localhost:9582/xhr/latin1', false);
+        \\req.send();
+    , null);
+    const before = browser.arena_account.pending;
+
+    // "café": 4 bytes in latin1, 5 decoded.
+    try testing.expectEqual(4, try (try ls.local.exec("req.responseText.length", null)).toF64());
+    try testing.expectEqual(before + 5, browser.arena_account.pending);
+
+    // Read from the cache, not decoded and reported again.
+    _ = try ls.local.exec("req.responseText", null);
+    try testing.expectEqual(before + 5, browser.arena_account.pending);
+
+    _ = try ls.local.exec("req.open('GET', 'http://localhost:9582/xhr', false);", null);
+    try testing.expect(before + 5 - browser.arena_account.pending >= 4 + 5);
 }
 
 test "WebApi: XHR listeners are dropped when the XHR is freed" {
