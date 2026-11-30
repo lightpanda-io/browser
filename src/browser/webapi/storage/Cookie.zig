@@ -262,8 +262,8 @@ pub const Fields = struct {
 pub fn fromFields(allocator: Allocator, url: ?[:0]const u8, fields: Fields) error{ OutOfMemory, InvalidCookie, InvalidDomain }!Cookie {
     if ((fields.name.len == 0 and (fields.value.len == 0 or hasHiddenPrefix(fields.value))) or
         fields.name.len + fields.value.len > max_cookie_size or
-        !isValidField(fields.name, ";=") or
-        !isValidField(fields.value, ";"))
+        !isValidName(fields.name) or
+        !isValidValue(fields.value))
     {
         return error.InvalidCookie;
     }
@@ -345,6 +345,16 @@ pub fn prefixOf(name: []const u8) ?Prefix {
 /// prefixed name in the Cookie header.
 pub fn hasHiddenPrefix(value: []const u8) bool {
     return prefixOf(std.mem.trimStart(u8, value, " \t")) != null;
+}
+
+// Chrome's IsValidCookieName.
+pub fn isValidName(name: []const u8) bool {
+    return isValidField(name, ";=");
+}
+
+// Chrome's IsValidCookieValue.
+pub fn isValidValue(value: []const u8) bool {
+    return isValidField(value, ";");
 }
 
 // Chrome's IsValidCookieName/Value: no control character (tab included) and

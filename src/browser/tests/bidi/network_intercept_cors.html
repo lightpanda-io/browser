@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<title>bidi network intercept cors</title>
+<script>
+  // Cross-origin, with a header the preflight doesn't allow.
+  window.result = 'pending';
+  fetch('http://localhost:9582/echo_headers', {headers: {'x-other': '1'}}).then(
+    (res) => res.text().then(() => { window.result = 'sent'; }),
+    (err) => { window.result = 'error: ' + err.name; },
+  );
+</script>
