@@ -240,6 +240,10 @@ fn claimSlot(self: *StyleManager, el: *Element) ?u32 {
         return el._style_slot;
     }
     const page = self.frame.page;
+    if (page.free_style_slots.pop()) |index| {
+        el._style_slot = index;
+        return index;
+    }
     if (page.next_style_slot == std.math.maxInt(u32)) {
         // Unlikely, but doesn't break anything. Just gets slower: el isn't memoized
         return null;
@@ -248,6 +252,29 @@ fn claimSlot(self: *StyleManager, el: *Element) ?u32 {
     el._style_slot = index;
     page.next_style_slot = index + 1;
     return index;
+}
+
+/// el left its document: its slot goes to the next element that needs one.
+/// Without this, a page that keeps replacing its elements (a virtualized
+/// list, a view swap) grows every record by one entry per element ever read.
+pub fn releaseSlot(self: *StyleManager, el: *Element) void {
+    if (el._style_slot == 0) {
+        return;
+    }
+    // Usually dropped already (see treeChanged), but the slot's next element
+    // must find nothing of el's
+    inline for (group_fields) |field| {
+        _ = @field(self, field).memo.remove(el);
+    }
+    _ = self.layout_memo.map.remove(el);
+    _ = self.hit_bands.map.remove(el);
+    _ = self.ancestors.memo.remove(el);
+
+    const page = self.frame.page;
+    const index = el._style_slot;
+    el._style_slot = 0;
+    // On failure the slot just isn't reused
+    page.free_style_slots.append(page.arena, index) catch {};
 }
 
 fn ancestorFilter(self: *StyleManager, el: *Element) AncestorFilter.Bits {
@@ -11915,6 +11942,49 @@ test "StyleManager: records: an adopted element gives up its slot" {
     try testing.expectEqual(false, sm.visibility.memo.contains(b));
     try testing.expectEqual(true, sm.hasVisibilityHiddenInherited(b));
     try testing.expect(b._style_slot > was);
+}
+
+test "StyleManager: records: a removed element's slot goes to the next one" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const sm = &frame._style_manager;
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+
+    try Frame.parse.htmlAsChildren(frame, body, "<div><b style=\"visibility: hidden\"></b></div><p></p>");
+    const div = body.firstChild().?.as(Element);
+    const b = div.asNode().firstChild().?.as(Element);
+    const p = body.lastChild().?.as(Element);
+    try testing.expectEqual(true, sm.hasVisibilityHiddenInherited(b));
+    try testing.expectEqual(false, sm.hasVisibilityHiddenInherited(p));
+    sm.setCacheLayout(b, .box_width, 50);
+    const div_slot = div._style_slot;
+    const b_slot = b._style_slot;
+    try testing.expect(div_slot != 0 and b_slot != 0 and p._style_slot != 0);
+    const next = frame.page.next_style_slot;
+
+    // The whole subtree gives its slots back, and p keeps its own
+    _ = try body.removeChild(div.asNode(), frame);
+    try testing.expectEqual(0, div._style_slot);
+    try testing.expectEqual(0, b._style_slot);
+    try testing.expect(p._style_slot != 0);
+    try testing.expectEqual(2, frame.page.free_style_slots.items.len);
+
+    // The next elements read take them, with nothing of the old ones
+    const span = try doc.createElement("span", null, frame);
+    _ = try body.appendChild(span.asNode(), frame);
+    try testing.expectEqual(null, sm.getCachedLayout(span, .box_width));
+    try testing.expectEqual(false, sm.hasVisibilityHiddenInherited(span));
+    try testing.expect(span._style_slot == div_slot or span._style_slot == b_slot);
+    try testing.expectEqual(null, sm.getCachedLayout(span, .box_width));
+    try testing.expectEqual(next, frame.page.next_style_slot);
+
+    // Read while detached, the removed ones claim new slots
+    try testing.expectEqual(true, sm.hasVisibilityHiddenInherited(b));
+    try testing.expect(b._style_slot != 0 and b._style_slot != span._style_slot);
 }
 
 test "StyleManager: records: a group allocates the chunks it reaches" {
