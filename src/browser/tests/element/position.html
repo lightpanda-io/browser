@@ -1156,7 +1156,7 @@
     testing.expectEqual(200, second.offsetWidth, css);
     row.remove();
   }
-  for (const css of ['flex: 1', 'flex: 0 1 auto', 'flex: auto', 'flex-shrink: 2']) {
+  for (const css of ['flex: 0 1 auto', 'flex: auto', 'flex-shrink: 2']) {
     const { row, first } = pair(css, '');
     testing.expectEqual(300, first.offsetWidth, css);
     row.remove();

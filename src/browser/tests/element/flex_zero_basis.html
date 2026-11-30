@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .row { display: flex; width: 800px }
+  .row > * { width: 100% }
+  .row > :first-child { flex: 0 0 auto; width: 25% }
+  .row > .half { width: 50% }
+  .grow { flex: 1 0 0% }
+</style>
+<div class=row><div>A</div><div class=grow>B</div><div class=grow>C</div></div>
+<div class=row><div>A</div><div class="half grow">B</div><div class="half grow">C</div></div>
+<script id=aligned>
+  for (const row of document.querySelectorAll('.row')) {
+    const cells = [...row.children];
+    testing.expectEqual('200,300,300', cells.map(el => el.getBoundingClientRect().width).join(','));
+    testing.expectEqual(500, cells[2].getBoundingClientRect().left - row.getBoundingClientRect().left);
+  }
+</script>
+<script id=minimum-and-auto-basis>
+  const row = document.querySelector('.row');
+  const [fixed, first, second] = row.children;
+  first.style.minWidth = '400px';
+  testing.expectEqual(400, first.offsetWidth);
+  testing.expectEqual(200, second.offsetWidth);
+  first.style.minWidth = '0';
+  fixed.style.display = 'none';
+  row.style.width = '600px';
+  first.style.cssText = 'width:400px; flex:1';
+  second.style.cssText = 'width:400px; flex:0 1 auto';
+  testing.expectEqual(200, first.offsetWidth);
+  testing.expectEqual(400, second.offsetWidth);
+  first.style.flexBasis = 'auto';
+  testing.expectEqual(300, first.offsetWidth);
+</script>
+<script id=minimum-overflows-row>
+{
+  // Its content keeps it at 250: the row overflows, so the sibling shrinks
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex; width:300px';
+  row.innerHTML = '<div style="flex:1"><div style="width:250px; height:1px"></div></div><div style="width:200px">x</div>';
+  document.body.appendChild(row);
+  testing.expectEqual(250, row.children[0].offsetWidth);
+  testing.expectEqual(50, row.children[1].offsetWidth);
+  row.remove();
+}
+</script>
+<script id=share-follows-row>
+{
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex; width:600px';
+  row.innerHTML = '<div style="width:100px">x</div><div style="flex:1">a</div><div style="flex:1">b</div>';
+  document.body.appendChild(row);
+  const [fixed, first, second] = row.children;
+  testing.expectEqual(250, first.offsetWidth);
+  fixed.style.width = '200px';
+  testing.expectEqual(200, first.offsetWidth);
+  testing.expectEqual(200, second.offsetWidth);
+  row.style.width = '800px';
+  testing.expectEqual(300, second.offsetWidth);
+  const third = document.createElement('div');
+  third.style.flex = '1';
+  row.appendChild(third);
+  testing.expectEqual(200, first.offsetWidth);
+  testing.expectEqual(200, third.offsetWidth);
+  third.remove();
+  testing.expectEqual(300, first.offsetWidth);
+  row.remove();
+}
+</script>
+<script id=maximum-leaves-space>
+{
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex; width:600px';
+  row.innerHTML = '<div style="flex:1; max-width:100px">a</div><div style="flex:1">b</div>';
+  document.body.appendChild(row);
+  testing.expectEqual(100, row.children[0].offsetWidth);
+  testing.diverges('Chrome: 500, the space a max-width leaves goes to the other growers', () => {
+    testing.expectEqual(300, row.children[1].offsetWidth);
+  });
+  row.remove();
+}
+</script>
