@@ -505,7 +505,7 @@ fn matchesTagName(el: *Node.Element, lower: []const u8) bool {
     return std.ascii.eqlIgnoreCase(el.getLocalName(), lower);
 }
 
-fn matchesAttribute(el: *Node.Element, attr: Selector.Attribute) bool {
+fn matchesAttribute(el: *Node.Element, attr: *const Selector.Attribute) bool {
     // Attribute names match ASCII case-insensitively on HTML elements (both
     // sides lowercased) and case-sensitively on foreign elements, whose
     // attributes are stored as written.
@@ -537,7 +537,7 @@ fn contains(haystack: []const u8, needle: []const u8) bool {
 
 /// Whether an attribute holding `value` matches `attr`, on an HTML element
 /// or a foreign one.
-pub fn matchesAttributeValue(value: []const u8, attr: Selector.Attribute, html: bool) bool {
+pub fn matchesAttributeValue(value: []const u8, attr: *const Selector.Attribute, html: bool) bool {
     const case_insensitive = switch (attr.value_case) {
         .sensitive => false,
         .insensitive => true,

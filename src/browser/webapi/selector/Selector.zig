@@ -324,7 +324,7 @@ pub const Part = union(enum) {
     tag_name: []const u8, // fallback for custom/unknown tags
     universal, // '*' any element
     pseudo_class: PseudoClass,
-    attribute: Attribute,
+    attribute: *const Attribute, // Boxed, else every Part becomes @sizeOf(Attribute)
     pseudo_element, // Matches no element.
     never, // never maches (and doesn't carry additional meaning like pseudo_element)
 };
