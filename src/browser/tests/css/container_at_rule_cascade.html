@@ -20,7 +20,8 @@
   @container (min-width: 400px) {
     .cq-width { width: 123px; }
   }
-  .named-panel { container-name: panel; }
+  /* Firefox doesn't restyle on a container-name change alone */
+  .named-panel { container: panel / inline-size; }
   @container panel (min-width: 400px) {
     .panel-wide { display: none; }
   }
@@ -232,7 +233,7 @@
   </div>
   <div id="typed" style="width: 500px"><div class="wide-only" id="typed-child">x</div></div>
   <div id="firsts" style="width: 500px"><div id="first-card"><div class="cq-width" id="first-child">x</div></div></div>
-  <div class="card" id="panel" style="width: 500px"><div class="panel-wide" id="panel-child">x</div></div>
+  <div id="panel" style="width: 500px"><div class="panel-wide" id="panel-child">x</div></div>
 </body>
 
 <script id=width_queries>
@@ -386,6 +387,8 @@
   $('#row').appendChild(sibling);
   testing.expectFalse(child.checkVisibility());
   sibling.remove();
+  // Firefox's checkVisibility() doesn't flush layout
+  $('#row').offsetWidth;
   testing.expectTrue(child.checkVisibility());
 
   // No longer the first child: no longer a container
