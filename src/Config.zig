@@ -728,7 +728,7 @@ pub fn v8MaxHeapMb(self: *const Config) ?u32 {
 
 pub fn v8MaglevInvocationCount(self: *const Config) u16 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.v8_maglev_invocation_count orelse 800,
+        inline .serve, .fetch, .mcp, .agent, .embed => |opts| opts.v8_maglev_invocation_count orelse 800,
         else => unreachable,
     };
 }
