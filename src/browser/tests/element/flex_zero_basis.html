@@ -33,3 +33,51 @@
   first.style.flexBasis = 'auto';
   testing.expectEqual(300, first.offsetWidth);
 </script>
+<script id=minimum-overflows-row>
+{
+  // Its content keeps it at 250: the row overflows, so the sibling shrinks
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex; width:300px';
+  row.innerHTML = '<div style="flex:1"><div style="width:250px; height:1px"></div></div><div style="width:200px">x</div>';
+  document.body.appendChild(row);
+  testing.expectEqual(250, row.children[0].offsetWidth);
+  testing.expectEqual(50, row.children[1].offsetWidth);
+  row.remove();
+}
+</script>
+<script id=share-follows-row>
+{
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex; width:600px';
+  row.innerHTML = '<div style="width:100px">x</div><div style="flex:1">a</div><div style="flex:1">b</div>';
+  document.body.appendChild(row);
+  const [fixed, first, second] = row.children;
+  testing.expectEqual(250, first.offsetWidth);
+  fixed.style.width = '200px';
+  testing.expectEqual(200, first.offsetWidth);
+  testing.expectEqual(200, second.offsetWidth);
+  row.style.width = '800px';
+  testing.expectEqual(300, second.offsetWidth);
+  const third = document.createElement('div');
+  third.style.flex = '1';
+  row.appendChild(third);
+  testing.expectEqual(200, first.offsetWidth);
+  testing.expectEqual(200, third.offsetWidth);
+  third.remove();
+  testing.expectEqual(300, first.offsetWidth);
+  row.remove();
+}
+</script>
+<script id=maximum-leaves-space>
+{
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex; width:600px';
+  row.innerHTML = '<div style="flex:1; max-width:100px">a</div><div style="flex:1">b</div>';
+  document.body.appendChild(row);
+  testing.expectEqual(100, row.children[0].offsetWidth);
+  testing.diverges('Chrome: 500, the space a max-width leaves goes to the other growers', () => {
+    testing.expectEqual(300, row.children[1].offsetWidth);
+  });
+  row.remove();
+}
+</script>
