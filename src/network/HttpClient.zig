@@ -5007,7 +5007,7 @@ pub const Body = struct {
         return self._list.items;
     }
 
-    fn dupe(allocator: Allocator, bytes: []const u8) !Body {
+    pub fn dupe(allocator: Allocator, bytes: []const u8) !Body {
         return .fromOwnedSlice(allocator, try allocator.dupe(u8, bytes));
     }
 
