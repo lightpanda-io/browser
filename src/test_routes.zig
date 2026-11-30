@@ -1076,17 +1076,19 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
-    if (std.mem.eql(u8, path, "/echo_body")) {
+    if (std.mem.eql(u8, path, "/echo_body") or std.mem.startsWith(u8, path, "/echo_body?charset=")) {
         // Echo the request body back verbatim, so tests can assert on the bytes
-        // a request actually sent rather than just on its status.
+        // a request actually sent rather than just on its status. `?charset=`
+        // sets the charset the response declares.
         var body_buf: [4096]u8 = undefined;
         const body = if (req.head.method.requestHasBody())
             try req.readerExpectNone(&body_buf).allocRemaining(req_allocator, .limited(body_buf.len))
         else
             "";
+        const charset = if (std.mem.findScalar(u8, path, '=')) |i| path[i + 1 ..] else "utf-8";
         return req.respond(body, .{
             .extra_headers = &.{
-                .{ .name = "Content-Type", .value = "text/plain; charset=utf-8" },
+                .{ .name = "Content-Type", .value = try std.fmt.allocPrint(req_allocator, "text/plain; charset={s}", .{charset}) },
             },
         });
     }
