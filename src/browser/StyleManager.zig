@@ -3128,12 +3128,33 @@ noinline fn recheckQueries(self: *StyleManager) void {
     var i: usize = 0;
     while (i < self.query_results.count()) : (i += 1) {
         const key = self.query_results.keys()[i];
+        if (self.answerKept(key[0], key[1])) {
+            continue;
+        }
         if (self.evaluateQuery(key[0], key[1]) != self.query_results.values()[i]) {
             self.query_results.clearRetainingCapacity();
             Frame.change.rulesChanged(self.frame);
             return;
         }
     }
+}
+
+/// Whether the container still has the sizes the answer read: the layout
+/// memo keeps a box's entry only while nothing that styles, sizes or shows
+/// it changed. Not font sizes, which it doesn't hold, nor a percentage
+/// padding, which reads the containing block.
+fn answerKept(self: *StyleManager, container: *Element, query: *const ContainerQuery.Query) bool {
+    if (query.font_needs.em or query.font_needs.rem or self.layout_memo.version != self.layoutVersion()) {
+        return false;
+    }
+    const entry = self.layout_memo.map.getPtr(container) orelse return false;
+    if (query.axes.width and (entry.get(.box_width) == null or self.boxEdges(container, .width).padding.fraction != 0)) {
+        return false;
+    }
+    if (query.axes.height and (entry.get(.box_height) == null or self.boxEdges(container, .height).padding.fraction != 0)) {
+        return false;
+    }
+    return true;
 }
 
 /// The version the layout memos are valid for.
