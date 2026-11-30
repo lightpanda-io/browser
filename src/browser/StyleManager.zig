@@ -137,9 +137,14 @@ current_container: u16 = 0,
 // Containers whose query is being evaluated: reaching one again is a cycle
 querying: std.ArrayList(*Element) = .empty,
 
-// Each container's answer to each query, valid for one layoutVersion
-query_results: std.AutoHashMapUnmanaged(struct { *Element, *const ContainerQuery.Query }, bool) = .empty,
+// Each container's answer to each query, which the memos of this
+// style_version were cascaded with
+query_results: std.AutoArrayHashMapUnmanaged(struct { *Element, *const ContainerQuery.Query }, bool) = .empty,
 query_results_version: usize = 0,
+// The layoutVersion query_results were last asked at
+query_results_layout: usize = 0,
+// A scoped invalidation kept memos a container's new size can change
+queries_stale: bool = false,
 
 // Whether a sheet's text says "keyframes", until the next sheetModified().
 keyframes_mentioned: ?bool = null,
@@ -1443,7 +1448,7 @@ pub fn detachedChanged(self: *StyleManager, node: *Node) bool {
     // Nothing here bumps a version it could be checked against
     self.line_resume = null;
     self.origin_memo = null;
-    self.query_results.clearRetainingCapacity();
+    self.queries_stale = true;
     if (self.dirty) {
         return true;
     }
@@ -1682,9 +1687,7 @@ pub fn classChanged(self: *StyleManager, el: *Element, old: ?[]const u8, new: ?[
         // the rebuild resets every memo
         return true;
     }
-    if (self.queriesContainers()) {
-        return false;
-    }
+    self.queries_stale = true;
     var reach: ?ClassReach = null;
     var moves: BoxReach = .none;
     var subjects: ClassSubjects = .{};
@@ -1775,7 +1778,8 @@ pub fn classChanged(self: *StyleManager, el: *Element, old: ?[]const u8, new: ?[
     // the layout memo and the hit bands then outlive the styles.
     var boxes: BoxScope = if (moves == .layout) .init(self, &memos, &budget) else .{ .style_manager = self, .memos = &memos, .scoped = false };
     keyed: {
-        if (subjects.any) {
+        // Or el's container-name or type can change what's under it finds
+        if (subjects.any or self.mayContain(el)) {
             break :keyed;
         }
         // No changed class is a subject's own: root keeps its style, and so
@@ -2015,9 +2019,7 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
         // the rebuild resets every memo
         return true;
     }
-    if (self.queriesContainers()) {
-        return false;
-    }
+    self.queries_stale = true;
     const focus = self.focus_reach;
     const within = self.focus_within_reach;
     if (focus == null and within == null) {
@@ -2111,9 +2113,10 @@ pub const TreeChange = enum { inserted, removed };
 /// memos are empty. Once a script has read styles or boxes mid-parse, each
 /// insert drops what it can change, like a script's own insert.
 pub fn parserInserted(self: *StyleManager, parent: *Node, child: *Node) bool {
-    if (self.dirty or self.queriesContainers()) {
+    if (self.dirty) {
         return false;
     }
+    self.queries_stale = true;
     // The elements with something to keep, near enough
     var kept: usize = 0;
     inline for (group_fields) |field| {
@@ -2155,9 +2158,7 @@ pub fn treeChanged(self: *StyleManager, parent: *Node, child: *Node, previous: ?
         self.layout_bumps += 1;
         return true;
     }
-    if (self.queriesContainers()) {
-        return false;
-    }
+    self.queries_stale = true;
 
     if (parent._type == .document) {
         // everything is under the root, invaliding its tree is the same as a
@@ -2570,7 +2571,8 @@ fn dropSiblings(self: *StyleManager, previous: ?*Node, next: ?*Node, boxes: *Box
 // but for what inherits from it.
 fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, boxes: *BoxScope, budget: *usize) bool {
     boxes.restyled(node);
-    if (subtree) {
+    // What finds node as its container is under it
+    if (subtree or self.mayContain(node.as(Element))) {
         return self.dropSubtree(node, boxes.memos.*, budget);
     }
     const el = node.as(Element);
@@ -2796,13 +2798,18 @@ pub fn inlineStyleWritten(self: *StyleManager, el: *Element, id: properties.Id) 
     if (el.asNode().isConnected() == false) {
         return self.detachedChanged(el.asNode());
     }
-    if (self.dirty or self.reads_style_attribute or self.queriesContainers()) {
+    if (self.dirty or self.reads_style_attribute) {
         return false;
     }
+    self.queries_stale = true;
     if (@backingInt(id) >= properties.known_count) {
         return self.customChanged(el, self.varReach(id));
     }
     var reach = propertyReach(id);
+    if (reach.contains(.container) and self.queriesContainers()) {
+        // What finds el as its container is under it
+        return false;
+    }
     if (self.insetOnlyMoves(el, id)) {
         reach.remove(.layout);
     }
@@ -2829,15 +2836,20 @@ fn insetOnlyMoves(self: *StyleManager, el: *Element, id: properties.Id) bool {
 /// scoped: the caller reports a full style change.
 pub fn styleAttributeChanged(self: *StyleManager, el: *Element, old: ?[]const u8, new: ?[]const u8) bool {
     self.assertOwns(el);
-    if (self.dirty or self.reads_style_attribute or self.queriesContainers()) {
+    if (self.dirty or self.reads_style_attribute) {
         return false;
     }
+    self.queries_stale = true;
     var reach: Memos = .empty;
     var it = declaredReach(old).unionWith(declaredReach(new)).iterator();
     while (it.next()) |memo| {
         if (sameDeclarations(old, new, memo) == false) {
             reach.insert(memo);
         }
+    }
+    if (reach.contains(.container) and self.queriesContainers()) {
+        // What finds el as its container is under it
+        return false;
     }
     self.invalidateInline(el, reach, true);
     return self.customChanged(el, self.customReach(old, new).unionWith(self.customReach(new, old)));
@@ -3043,15 +3055,56 @@ fn knownId(name: []const u8) ?properties.Id {
 /// Every box is sized against the viewport, so nothing laid out is kept.
 pub fn viewportChanged(self: *StyleManager) void {
     self.layout_bumps += 1;
-    if (self.queriesContainers()) {
-        Frame.change.rulesChanged(self.frame);
+}
+
+fn queriesContainers(self: *const StyleManager) bool {
+    return self.container_rules.items.len != 0;
+}
+
+/// Whether a restyle of el can change what's under it finds as its container:
+/// a lookup through el (findContainer) left its entry.
+fn mayContain(self: *const StyleManager, el: *Element) bool {
+    if (self.queriesContainers() == false or self.container.fresh(self.frame) == false) {
+        return false;
+    }
+    return (self.container.hasRules() or el._flags.has_inline_style) and self.container.memo.contains(el);
+}
+
+/// A mutation, or anything else that moves boxes, can resize a container
+/// without restyling what's under it: the queries are asked again, and the
+/// memos go only if an answer changed. Runs at the start of every memo read,
+/// so the check for a page that asks none is inlined.
+inline fn syncQueries(self: *StyleManager) void {
+    if (self.query_results.count() != 0) {
+        self.recheckQueries();
     }
 }
 
-/// A resize can change what an @container rule matches anywhere below the
-/// box, which the scoped invalidations don't follow.
-fn queriesContainers(self: *const StyleManager) bool {
-    return self.container_rules.items.len != 0;
+noinline fn recheckQueries(self: *StyleManager) void {
+    // A query's own reads: the read that asked it has synced
+    if (self.querying.items.len != 0) {
+        return;
+    }
+    if (self.query_results_version != self.frame.page.style_version) {
+        self.query_results.clearRetainingCapacity();
+        return;
+    }
+    const layout_version = self.layoutVersion();
+    if (self.queries_stale == false and self.query_results_layout == layout_version) {
+        return;
+    }
+    self.queries_stale = false;
+    self.query_results_layout = layout_version;
+    // Asking one can cascade and add others, which are then asked too
+    var i: usize = 0;
+    while (i < self.query_results.count()) : (i += 1) {
+        const key = self.query_results.keys()[i];
+        if (self.evaluateQuery(key[0], key[1]) != self.query_results.values()[i]) {
+            self.query_results.clearRetainingCapacity();
+            Frame.change.rulesChanged(self.frame);
+            return;
+        }
+    }
 }
 
 /// The version the layout memos are valid for.
@@ -4365,16 +4418,23 @@ fn findContainer(self: *StyleManager, el: *Element, query: ContainerQuery.Query)
     return null;
 }
 
-/// Sizing `container` cascades other elements, whose queries containment
-/// keeps from reaching it again. A cycle anyway fails the query.
 fn queryHolds(self: *StyleManager, container: *Element, query: *const ContainerQuery.Query) bool {
-    if (self.query_results_version != self.layoutVersion()) {
-        self.query_results.clearRetainingCapacity();
-        self.query_results_version = self.layoutVersion();
-    }
     if (self.query_results.get(.{ container, query })) |holds| {
         return holds;
     }
+    const holds = self.evaluateQuery(container, query);
+    if (self.query_results.count() == 0) {
+        self.query_results_version = self.frame.page.style_version;
+        self.query_results_layout = self.layoutVersion();
+        self.queries_stale = false;
+    }
+    self.query_results.put(self.arena.allocator(), .{ container, query }, holds) catch {};
+    return holds;
+}
+
+/// Sizing `container` cascades other elements, whose queries containment
+/// keeps from reaching it again. A cycle anyway fails the query.
+fn evaluateQuery(self: *StyleManager, container: *Element, query: *const ContainerQuery.Query) bool {
     if (std.mem.findScalar(*Element, self.querying.items, container) != null) {
         return false;
     }
@@ -4396,7 +4456,6 @@ fn queryHolds(self: *StyleManager, container: *Element, query: *const ContainerQ
         .font_size = self.computedFontSize(container),
         .root_font_size = self.computedFontSize(self.frame.document.getDocumentElement()),
     });
-    self.query_results.put(arena, .{ container, query }, holds) catch {};
     return holds;
 }
 
@@ -4950,6 +5009,7 @@ fn layoutMemoLive(self: *StyleManager) bool {
 // Rebuilding resets the arena the memo lives in, so it runs first.
 fn freshLayoutMemo(self: *StyleManager) ?*LayoutMemo {
     self.rebuildIfDirty() catch return null;
+    self.syncQueries();
     const memo = &self.layout_memo;
     const version = self.layoutVersion();
     if (memo.version != version) {
@@ -5338,6 +5398,7 @@ fn Group(comptime Spec: type) type {
         }
 
         fn freshMemo(self: *Self, frame: *Frame) *Records(Stored) {
+            frame._style_manager.syncQueries();
             const version = frame.page.style_version;
             if (self.memo_version != version) {
                 self.memo.clear();

@@ -15,6 +15,15 @@
   #narrow { width: 300px; }
   #wide { width: 600px; }
   #padded { width: 420px; padding: 0 20px; box-sizing: border-box; }
+  .roomy { width: 500px; }
+  #firsts > :first-child { container-type: inline-size; }
+  @container (min-width: 400px) {
+    .cq-width { width: 123px; }
+  }
+  .named-panel { container-name: panel; }
+  @container panel (min-width: 400px) {
+    .panel-wide { display: none; }
+  }
 
   .wide-only { display: none; }
   @container (min-width: 400px) {
@@ -214,6 +223,16 @@
     <div class="wide-only" id="dynamic-wide-only">wide only</div>
   </div>
   <div id="ar-size"><div id="ar-size-child">x</div></div>
+  <div id="outer" style="width: 300px">
+    <div class="card" id="outer-card"><div class="wide-only" id="outer-child">x</div></div>
+  </div>
+  <div id="narrow-box" style="width: 300px"></div>
+  <div id="row" style="display: flex; width: 600px">
+    <div class="card" id="row-card" style="flex: 1 1 0"><div class="wide-only" id="row-child">x</div></div>
+  </div>
+  <div id="typed" style="width: 500px"><div class="wide-only" id="typed-child">x</div></div>
+  <div id="firsts" style="width: 500px"><div id="first-card"><div class="cq-width" id="first-child">x</div></div></div>
+  <div class="card" id="panel" style="width: 500px"><div class="panel-wide" id="panel-child">x</div></div>
 </body>
 
 <script id=width_queries>
@@ -332,5 +351,69 @@
   testing.expectFalse($('#var-in-cq').checkVisibility());
   testing.expectFalse($('#cq-sets-var').checkVisibility());
   testing.expectEqual(100, $('#ar-size').getBoundingClientRect().height);
+}
+</script>
+
+<script id=resized_from_outside>
+{
+  // The container's own styles stay, its size comes from around it
+  const outer = $('#outer');
+  const child = $('#outer-child');
+  testing.expectFalse(child.checkVisibility());
+  outer.style.width = '500px';
+  testing.expectTrue(child.checkVisibility());
+  outer.removeAttribute('style');
+  outer.className = 'roomy';
+  testing.expectTrue(child.checkVisibility());
+  outer.className = '';
+  outer.style.width = '300px';
+  testing.expectFalse(child.checkVisibility());
+
+  // Moved into a narrower parent
+  outer.style.width = '500px';
+  testing.expectTrue(child.checkVisibility());
+  $('#narrow-box').appendChild($('#outer-card'));
+  testing.expectFalse(child.checkVisibility());
+}
+</script>
+
+<script id=sibling_inserted>
+{
+  const child = $('#row-child');
+  testing.expectTrue(child.checkVisibility());
+  const sibling = document.createElement('div');
+  sibling.style.cssText = 'width: 300px; flex: none';
+  $('#row').appendChild(sibling);
+  testing.expectFalse(child.checkVisibility());
+  sibling.remove();
+  testing.expectTrue(child.checkVisibility());
+
+  // No longer the first child: no longer a container
+  const first = $('#first-child');
+  testing.expectEqual(123, first.getBoundingClientRect().width);
+  const before = $('#firsts').insertBefore(document.createElement('div'), $('#first-card'));
+  testing.expectEqual(500, first.getBoundingClientRect().width);
+  before.remove();
+  testing.expectEqual(123, first.getBoundingClientRect().width);
+}
+</script>
+
+<script id=becomes_container>
+{
+  const typed = $('#typed');
+  const child = $('#typed-child');
+  testing.expectFalse(child.checkVisibility());
+  typed.style.containerType = 'inline-size';
+  testing.expectTrue(child.checkVisibility());
+  typed.setAttribute('style', 'width: 500px');
+  testing.expectFalse(child.checkVisibility());
+
+  const panel = $('#panel');
+  const named = $('#panel-child');
+  testing.expectTrue(named.checkVisibility());
+  panel.classList.add('named-panel');
+  testing.expectFalse(named.checkVisibility());
+  panel.classList.remove('named-panel');
+  testing.expectTrue(named.checkVisibility());
 }
 </script>
