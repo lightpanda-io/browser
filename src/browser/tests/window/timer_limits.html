@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <script id=one-shot-limit>
@@ -26,12 +27,16 @@
   } catch (e) {
     threw = true;
   }
-  testing.expectEqual(true, threw);
-  testing.expectEqual(2048, intervals.length);
+  testing.diverges("Lightpanda caps live intervals at 2048, Chrome has no limit", () => {
+    testing.expectEqual(true, threw);
+    testing.expectEqual(2048, intervals.length);
+  });
 
+  // Clearing frees a slot (at the cap, the push would throw otherwise).
+  const live = intervals.length;
   window.clearInterval(intervals.pop());
   intervals.push(window.setInterval(() => {}, 100000));
-  testing.expectEqual(2048, intervals.length);
+  testing.expectEqual(live, intervals.length);
 
   for (const id of intervals) {
     window.clearInterval(id);

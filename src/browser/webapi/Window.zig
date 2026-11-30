@@ -984,9 +984,9 @@ pub fn scrollTo(self: *Window, opts: Element.ScrollToOpts, y: ?i32, frame: *Fram
                     return null;
                 }
 
+                pos.state = .end;
                 const event = try Event.initTrusted(comptime .wrap("scroll"), .{ .bubbles = true }, f.page);
                 try f._event_manager.dispatch(f.document.asEventTarget(), event);
-                pos.state = .end;
 
                 return null;
             }
@@ -1010,9 +1010,9 @@ pub fn scrollTo(self: *Window, opts: Element.ScrollToOpts, y: ?i32, frame: *Fram
                     .end => {},
                     .done => return null,
                 }
+                pos.state = .done;
                 const event = try Event.initTrusted(comptime .wrap("scrollend"), .{ .bubbles = true }, f.page);
                 try f._event_manager.dispatch(f.document.asEventTarget(), event);
-                pos.state = .done;
 
                 return null;
             }

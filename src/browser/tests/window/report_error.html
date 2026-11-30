@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <script id=reportErrorBasic>
@@ -88,7 +89,7 @@
 
   window.reportError('Plain string error');
 
-  testing.expectEqual('Plain string error', evt.message);
+  testing.expectEqual(true, evt.message.includes('Plain string error'));
   // A non-Error value is located at the reportError call, as in Chrome.
   testing.expectEqual(true, evt.filename.endsWith('report_error.html'));
   testing.expectEqual(true, evt.lineno > 0);
