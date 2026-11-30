@@ -1785,7 +1785,7 @@ pub fn classChanged(self: *StyleManager, el: *Element, old: ?[]const u8, new: ?[
     var boxes: BoxScope = if (moves == .layout) .init(self, &memos, &budget) else .{ .style_manager = self, .memos = &memos, .scoped = false };
     keyed: {
         // Or el's container-name or type can change what's under it finds
-        if (subjects.any or self.mayContain(el)) {
+        if (subjects.any or (groups.contains(.container) and self.containerChanged(el))) {
             break :keyed;
         }
         // No changed class is a subject's own: root keeps its style, and so
@@ -2578,7 +2578,7 @@ fn dropSiblings(self: *StyleManager, previous: ?*Node, next: ?*Node, boxes: *Box
 fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, boxes: *BoxScope, budget: *usize) bool {
     boxes.restyled(node);
     // What finds node as its container is under it
-    if (subtree or self.mayContain(node.as(Element))) {
+    if (subtree or self.containerChanged(node.as(Element))) {
         return self.dropSubtree(node, boxes.memos.*, budget);
     }
     const el = node.as(Element);
@@ -3090,13 +3090,17 @@ fn queriesContainers(self: *const StyleManager) bool {
     return self.container_rules.items.len != 0;
 }
 
-/// Whether a restyle of el can change what's under it finds as its container:
-/// a lookup through el (findContainer) left its entry.
-fn mayContain(self: *const StyleManager, el: *Element) bool {
+/// Whether el's container-type or container-name changed in a restyle, which
+/// changes what's under it finds as its container. Without an entry no lookup
+/// went through el (findContainer leaves one). Refills the entry.
+fn containerChanged(self: *StyleManager, el: *Element) bool {
     if (self.queriesContainers() == false or self.container.fresh(self.frame) == false) {
         return false;
     }
-    return (self.container.hasRules() or el._flags.has_inline_style) and self.container.memo.contains(el);
+    const stored = self.container.memo.get(el) orelse return false;
+    const old = @TypeOf(self.container).load(stored);
+    _ = self.container.memo.remove(el);
+    return std.meta.eql(old, self.container.ownProps(self.arena.allocator(), el, self.frame)) == false;
 }
 
 /// A mutation, or anything else that moves boxes, can resize a container
