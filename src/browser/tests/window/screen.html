@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <script id=screen>
@@ -6,11 +7,11 @@
   if (testing.IS_TEST_RUNNER) {
     testing.expectEqual(1920, screen.width);
     testing.expectEqual(1080, screen.height);
+    // puppeteer's default viewport emulates portrait-primary
+    testing.expectEqual(0, screen.orientation.angle);
+    testing.expectEqual('landscape-primary', screen.orientation.type);
   }
-
-  let orientation = screen.orientation;
-  testing.expectEqual(0, orientation.angle);
-  testing.expectEqual('landscape-primary', orientation.type);
+  testing.expectEqual(true, ['landscape-primary', 'portrait-primary'].includes(screen.orientation.type));
 
   // this shouldn't crash (it used to)
   screen.addEventListener('change', () => {});
@@ -74,7 +75,9 @@
 
   state.resolve();
   await state.done(() => {
-    testing.expectEqual(false, document.fullscreenEnabled);
+    testing.diverges("we never grant fullscreen, Chrome's policy allows it", () => {
+      testing.expectEqual(false, document.fullscreenEnabled);
+    });
     testing.expectEqual(false, document.fullscreen);
     testing.expectEqual(null, document.fullscreenElement);
     testing.expectEqual(true, requestError instanceof TypeError);

@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <script id=visual_viewport>
@@ -8,7 +9,9 @@
   testing.expectEqual(0, vp.offsetTop);
   testing.expectEqual(0, vp.pageLeft);
   testing.expectEqual(0, vp.pageTop);
-  testing.expectEqual(1920, vp.width);
-  testing.expectEqual(1080, vp.height);
+  if (testing.IS_TEST_RUNNER) {
+    testing.expectEqual(1920, vp.width);
+    testing.expectEqual(1080, vp.height);
+  }
   testing.expectEqual(1.0, vp.scale);
 </script>
