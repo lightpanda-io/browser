@@ -350,7 +350,7 @@ fn findPrebuiltV8(b: *Build, target: Build.ResolvedTarget, dev_fast: bool) ?[]co
     };
     b.dependOnFileMetadata(b.path(path));
     std.debug.print("Using prebuilt V8: {s}\n", .{path});
-    return path;
+    return rootPath(b, path);
 }
 
 fn rootPath(b: *Build, sub_path: []const u8) []const u8 {
@@ -443,11 +443,8 @@ fn linkRust(b: *Build, mod: *Build.Module, deps: Deps, prebuilt_rust_path: ?[]co
     const profile, const out_subdir = if (deps.optimize == .debug) .{ "dev", "debug" } else .{ "release", "release" };
 
     // One cargo workspace, one staticlib (src/rust/Cargo.toml explains why).
-    const exec_cargo = b.addSystemCommand(&.{
-        "cargo",           "build",
-        "--profile",       profile,
-        "--manifest-path", "src/rust/ffi/Cargo.toml",
-    });
+    const exec_cargo = b.addSystemCommand(&.{ "cargo", "build", "--profile", profile, "--manifest-path" });
+    exec_cargo.addFileArg(b.path("src/rust/ffi/Cargo.toml"));
 
     addDirInputs(b, exec_cargo, "src/rust", "target") catch |err| {
         std.debug.panic("walk src/rust: {t}", .{err});
