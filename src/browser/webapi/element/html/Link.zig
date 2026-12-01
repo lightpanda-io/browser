@@ -201,6 +201,14 @@ pub const JsApi = struct {
 pub const Build = struct {
     pub fn attributeChange(element: *Element, name: String, value: String, frame: *Frame) !void {
         const link = element.as(Link);
+        if (name.eql(comptime .wrap("media"))) {
+            // regardless of the media, the sheet stays loaded, the media only
+            // decides if its rules apply.
+            if (link._sheet) |sheet| {
+                sheet.rulesModified(frame);
+            }
+            return;
+        }
         const is_rel = name.eql(comptime .wrap("rel"));
         if (!is_rel and !name.eql(comptime .wrap("href"))) return;
         if (is_rel and std.mem.eql(u8, value.str(), link._processed_rel)) return;
@@ -239,6 +247,10 @@ test "WebApi: HTML.Link stylesheet prescan" {
 
 test "WebApi: HTML.Link external stylesheet charset" {
     try testing.htmlRunner("css/stylesheet_charset.html", .{ .load_resources = .{ .stylesheet = true } });
+}
+
+test "WebApi: HTML.Link stylesheet media" {
+    try testing.htmlRunner("css/stylesheet_media.html", .{ .load_resources = .{ .stylesheet = true } });
 }
 
 test "WebApi: HTML.Link external stylesheet event ordering" {
