@@ -143,6 +143,11 @@ query_results: std.AutoArrayHashMapUnmanaged(struct { *Element, *const Container
 query_results_version: usize = 0,
 // A scoped invalidation or layout bump kept memos a container's new size can change
 queries_stale: bool = false,
+// With queries_stale: only containers under it can have changed size (see
+// markQueriesStaleUnder). Null: any of them
+stale_under: ?*Element = null,
+// dirty or queries_stale: the one check a read makes (see rebuildIfDirty)
+unsynced: bool = false,
 // Last (flat-tree parent, container rule) match result, valid while
 // style_version matches and cleared on any container-affecting mutation
 last_container_match: ?struct { parent: *Element, rule: u16, version: usize, holds: bool } = null,
@@ -2823,7 +2828,7 @@ pub fn inlineStyleWritten(self: *StyleManager, el: *Element, id: properties.Id) 
         reach.remove(.layout);
     }
     if (reach.intersectWith(query_affecting_memos).count() != 0) {
-        self.markQueriesStale();
+        self.markQueriesStaleUnder(el);
     }
     // z-index orders boxes, it doesn't move them
     self.invalidateInline(el, reach, id != .@"z-index");
@@ -2863,8 +2868,10 @@ pub fn styleAttributeChanged(self: *StyleManager, el: *Element, old: ?[]const u8
         return false;
     }
     const custom_reach = self.customReach(old, new).unionWith(self.customReach(new, old));
-    if (reach.unionWith(custom_reach).intersectWith(query_affecting_memos).count() != 0) {
+    if (custom_reach.intersectWith(query_affecting_memos).count() != 0) {
         self.markQueriesStale();
+    } else if (reach.intersectWith(query_affecting_memos).count() != 0) {
+        self.markQueriesStaleUnder(el);
     }
     self.invalidateInline(el, reach, true);
     return self.customChanged(el, custom_reach);
@@ -3001,7 +3008,8 @@ fn invalidateInline(self: *StyleManager, el: *Element, reach_: Memos, moves_box:
     var it = reach.iterator();
     while (it.next()) |memo| {
         switch (memo) {
-            .layout => self.bumpLayout(),
+            // The callers marked the container answers stale
+            .layout => self.layout_bumps += 1,
             .heights => self.heightWritten(el),
             inline else => |m| {
                 const group = &@field(self, @tagName(m));
@@ -3083,7 +3091,59 @@ inline fn markQueriesStale(self: *StyleManager) void {
     self.last_container_match = null;
     if (self.query_results.count() != 0) {
         self.queries_stale = true;
+        self.stale_under = null;
+        self.unsynced = true;
     }
+}
+
+/// el's own values changed, inline. Inside a size container that can't resize
+/// the container, nor anything outside it: its inline size doesn't read its
+/// content. Only the containers under it are asked again.
+fn markQueriesStaleUnder(self: *StyleManager, el: *Element) void {
+    self.last_container_match = null;
+    if (self.query_results.count() == 0) {
+        return;
+    }
+    const under = self.sizeContainerAbove(el);
+    if (self.queries_stale and self.stale_under != under) {
+        self.stale_under = null;
+    } else {
+        self.stale_under = under;
+    }
+    self.queries_stale = true;
+    self.unsynced = true;
+}
+
+// The nearest ancestor known to be a size container with a box, from the
+// memos: an invalidation doesn't cascade to find out.
+fn sizeContainerAbove(self: *StyleManager, el: *Element) ?*Element {
+    if (self.container.fresh(self.frame) == false or self.visibility.fresh(self.frame) == false) {
+        return null;
+    }
+    var current = el.asNode().flatTreeParentElement(self.frame);
+    while (current) |ancestor| : (current = ancestor.asNode().flatTreeParentElement(self.frame)) {
+        const stored = self.container.memo.get(ancestor) orelse continue;
+        if (@TypeOf(self.container).load(stored).kind == .normal) {
+            continue;
+        }
+        const shown = @TypeOf(self.visibility).load(self.visibility.memo.get(ancestor) orelse continue);
+        if (shown.in_display_none or shown.box == .contents) {
+            continue;
+        }
+        return ancestor;
+    }
+    return null;
+}
+
+// Whether el is under `ancestor`, in the flat tree
+fn isUnder(self: *StyleManager, el: *Element, ancestor: *Element) bool {
+    var current = el.asNode().flatTreeParentElement(self.frame);
+    while (current) |a| : (current = a.asNode().flatTreeParentElement(self.frame)) {
+        if (a == ancestor) {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn queriesContainers(self: *const StyleManager) bool {
@@ -3105,14 +3165,8 @@ fn containerChanged(self: *StyleManager, el: *Element) bool {
 
 /// A mutation, or anything else that moves boxes, can resize a container
 /// without restyling what's under it: the queries are asked again, and the
-/// memos go only if an answer changed. Runs at the start of every memo read,
-/// so the fast path is a single boolean check.
-inline fn syncQueries(self: *StyleManager) void {
-    if (self.queries_stale) {
-        self.recheckQueries();
-    }
-}
-
+/// memos go only if an answer changed. Runs from rebuildIfDirty, which
+/// every read starts with.
 noinline fn recheckQueries(self: *StyleManager) void {
     // A query's own reads: the read that asked it has synced
     if (self.querying.items.len != 0) {
@@ -3120,6 +3174,8 @@ noinline fn recheckQueries(self: *StyleManager) void {
     }
     self.queries_stale = false;
     self.last_container_match = null;
+    const under = self.stale_under;
+    self.stale_under = null;
     if (self.query_results_version != self.frame.page.style_version) {
         self.query_results.clearRetainingCapacity();
         return;
@@ -3128,6 +3184,12 @@ noinline fn recheckQueries(self: *StyleManager) void {
     var i: usize = 0;
     while (i < self.query_results.count()) : (i += 1) {
         const key = self.query_results.keys()[i];
+        if (under) |scope| {
+            // A height can follow a box outside the scope's
+            if (key[1].axes.height == false and self.isUnder(key[0], scope) == false) {
+                continue;
+            }
+        }
         if (self.answerKept(key[0], key[1])) {
             continue;
         }
@@ -3354,6 +3416,7 @@ fn startsPseudoElement(after_colon: []const u8) bool {
 
 pub fn sheetModified(self: *StyleManager) void {
     self.dirty = true;
+    self.unsynced = true;
     self.keyframes_mentioned = null;
     Frame.change.rulesChanged(self.frame);
     Frame.css_animations.documentChanged(self.frame);
@@ -3362,9 +3425,23 @@ pub fn sheetModified(self: *StyleManager) void {
 /// Rebuilds the rule list from all document stylesheets.
 /// Called lazily when dirty flag is set and rules are needed.
 fn rebuildIfDirty(self: *StyleManager) !void {
-    if (!self.dirty) {
+    if (!self.unsynced) {
         return;
     }
+    return self.sync();
+}
+
+noinline fn sync(self: *StyleManager) !void {
+    if (self.dirty) {
+        try self.rebuild();
+    }
+    self.unsynced = false;
+    if (self.queries_stale) {
+        self.recheckQueries();
+    }
+}
+
+fn rebuild(self: *StyleManager) !void {
 
     // There are some allocations that only need to live for the duration of
     // this rebuild. Having two arena (build_arena and self.arena) isn't ideal
@@ -5099,7 +5176,6 @@ fn layoutMemoLive(self: *StyleManager) bool {
 // Rebuilding resets the arena the memo lives in, so it runs first.
 fn freshLayoutMemo(self: *StyleManager) ?*LayoutMemo {
     self.rebuildIfDirty() catch return null;
-    self.syncQueries();
     const memo = &self.layout_memo;
     const version = self.layoutVersion();
     if (memo.version != version) {
@@ -5431,6 +5507,10 @@ fn Group(comptime Spec: type) type {
         /// element is cascaded once per memo version however deep the tree.
         fn inheritedProps(self: *Self, allocator: Allocator, el: *Element, frame: *Frame) Computed {
             const memo = self.freshMemo(frame);
+            // The usual read: no path to keep
+            if (memo.get(el)) |cached| {
+                return load(cached);
+            }
             // Reentrant: a container query sizes its container mid-cascade
             const base = self.path.items.len;
             defer self.path.shrinkRetainingCapacity(base);
@@ -5491,7 +5571,6 @@ fn Group(comptime Spec: type) type {
         }
 
         fn freshMemo(self: *Self, frame: *Frame) *Records(Stored) {
-            frame._style_manager.syncQueries();
             const version = frame.page.style_version;
             if (self.memo_version != version) {
                 self.memo.clear();
@@ -9464,6 +9543,7 @@ fn varRead(self: *StyleManager, id: properties.Id, reach: Memos, rules: []const 
         log.err(.browser, "StyleManager var", .{ .err = err });
         // Its changes can't be scoped: start over
         self.dirty = true;
+        self.unsynced = true;
     };
 }
 
