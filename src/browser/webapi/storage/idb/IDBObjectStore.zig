@@ -137,10 +137,10 @@ fn deleteBounds(self: *IDBObjectStore, bounds: Engine.Bounds) !void {
 pub fn clear(self: *IDBObjectStore, exec: *Execution) !*IDBRequest {
     try self.assertLive();
     const txn = self._txn;
+    try txn.assertActive();
     if (txn._mode == .readonly) {
         return error.ReadOnlyError;
     }
-    try txn.assertActive();
     const request = try txn.newRequest();
     return request.submit(.{ .store_clear = self }, exec);
 }
@@ -327,10 +327,10 @@ pub const PreparedKey = union(enum) {
 fn write(self: *IDBObjectStore, value: js.Value, key_arg: ?js.Value, kind: WriteKind, exec: *Execution) !*IDBRequest {
     try self.assertLive();
     const txn = self._txn;
+    try txn.assertActive();
     if (txn._mode == .readonly) {
         return error.ReadOnlyError;
     }
-    try txn.assertActive();
 
     if (self._key_path != null and key_arg != null) {
         // can't have an explicit key if we're configured for in-line keys
