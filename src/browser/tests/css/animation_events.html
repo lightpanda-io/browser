@@ -150,7 +150,7 @@
     const state = await testing.async();
     const el = document.getElementById('delay');
     const log = record(el);
-    const begin = performance.now();
+    const begin = document.timeline.currentTime;
     let started_after = 0;
     el.addEventListener('animationstart', () => started_after = performance.now() - begin);
     untilEvent(el, 'animationend').then(state.resolve);
