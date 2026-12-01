@@ -155,6 +155,8 @@ pub const LockRequest = struct {
         _ = result.toPromise().thenAndCatch(on_fulfilled, on_rejected) catch {
             self.finish();
         };
+
+        local.runMicrotasks();
     }
 
     fn fireCallback(self: *LockRequest) void {
