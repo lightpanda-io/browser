@@ -1052,11 +1052,12 @@ pub const FastFunction = struct {
     /// Whether an object that passed V8's signature check for `T`'s interface
     /// can still hold something other than a `T`. The check proves the object
     /// was made from that interface, and an object normally holds the type it
-    /// was made for. HTML element interfaces are the exception: they share
-    /// `HtmlElement.upgradeConstruct`, which binds the custom element being
-    /// upgraded to whichever of them got constructed. A custom element whose
-    /// class extends another interface than its own is thus, say, an
-    /// HTMLInputElement object that doesn't hold an `Input`.
+    /// was made for. HTML element interfaces are the exception: their
+    /// constructors come from `HtmlElement.BuiltinConstructor`, whose upgrade
+    /// path binds the custom element being upgraded to whichever of them got
+    /// constructed. A custom element whose class extends another interface
+    /// than its own is thus, say, an HTMLInputElement object that doesn't
+    /// hold an `Input`.
     ///
     /// `HtmlElement` itself is included to keep the rule simple. Its own
     /// constructor binds the element being upgraded too, and only the fact
