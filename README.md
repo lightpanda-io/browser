@@ -319,8 +319,6 @@ Set `LIGHTPANDA_DISABLE_CORE_DUMP` (to any value) to suppress crash core dumps b
 
 Here are the key features we have implemented.
 For full details, see our [Web Platform Tests results](https://perf.lightpanda.io/wpt).
-Lightpanda computes an approximate layout and never paints the page: use Chrome
-when a task needs a pixel-accurate render, such as visual regression tests.
 
 - [x] CORS
 - [x] HTTP loader ([Libcurl](https://curl.se/libcurl/))
@@ -342,6 +340,7 @@ when a task needs a pixel-accurate render, such as visual regression tests.
 - [x] Respect `robots.txt` with option `--obey-robots`
 - [x] CDP and Webdriver Bidi
 - [x] Adblocker
+- [x] Layout built for agents (still improving)
 
 ## Build from sources
 
@@ -560,4 +559,4 @@ Supporting Javascript with real performance meant building from scratch rather t
 
 - Not based on Chromium, Blink, or WebKit
 - Written in Zig, a low-level language with explicit memory control
-- No graphical rendering engine
+- Sees pages the way an agent needs to, not the way a human does
