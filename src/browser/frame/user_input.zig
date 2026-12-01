@@ -1826,7 +1826,7 @@ fn keypressFor(frame: *Frame, keydown: *const KeyboardEvent) !*KeyboardEvent {
         .key = keydown.getKey().asString(),
         .code = keydown._code,
         .location = keydown._location,
-        .repeat = keydown.getRepeat(),
+        .repeat = keydown._repeat,
         .ctrlKey = keydown.getCtrlKey(),
         .shiftKey = keydown.getShiftKey(),
         .altKey = keydown.getAltKey(),

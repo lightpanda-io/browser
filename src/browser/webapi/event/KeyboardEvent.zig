@@ -430,10 +430,6 @@ pub fn getMetaKey(self: *const KeyboardEvent) bool {
     return self._meta_key;
 }
 
-pub fn getRepeat(self: *const KeyboardEvent) bool {
-    return self._repeat;
-}
-
 pub fn getShiftKey(self: *const KeyboardEvent) bool {
     return self._shift_key;
 }
