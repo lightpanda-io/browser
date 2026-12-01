@@ -269,23 +269,6 @@ fn createHeadersList(cmd: *BiDi.Command, arena: std.mem.Allocator, inputs: []con
     return list;
 }
 
-// The decoded `body`, copied into `arena`: a string value is a slice of the
-// message, freed after the command. Answers the command and returns null
-// when it's invalid.
-fn decodeBody(cmd: *BiDi.Command, arena: std.mem.Allocator, body: storage.BytesValue) !?[]const u8 {
-    const decoded = body.decode(arena) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => {
-            try cmd.sendError("invalid argument", "invalid body");
-            return null;
-        },
-    };
-    return switch (body.type) {
-        .string => try arena.dupe(u8, decoded),
-        .base64 => decoded,
-    };
-}
-
 fn continueRequest(cmd: *BiDi.Command) !void {
     const p = try cmd.params(struct {
         request: []const u8,
@@ -373,11 +356,18 @@ fn continueRequest(cmd: *BiDi.Command) !void {
         }
     };
 
-    // In the transfer arena: the request can be sent long after the
-    // command, and sent again by a 307 or 308.
+    // In the transfer arena: a string value is a slice of the message, freed
+    // after the command.
     var body: ?[]const u8 = null;
     if (p.body) |b| {
-        body = (try decodeBody(cmd, transfer_arena, b)) orelse return;
+        const decoded = b.decode(transfer_arena) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return cmd.sendError("invalid argument", "invalid body"),
+        };
+        body = switch (b.type) {
+            .string => try transfer_arena.dupe(u8, decoded),
+            .base64 => decoded,
+        };
     }
 
     const req = &transfer.req;
@@ -514,7 +504,9 @@ fn provideResponse(cmd: *BiDi.Command) !void {
     }
 
     // Always set: after a redirect, the transfer still has the 3xx's phrase.
-    transfer.res.status_text = .init(p.reasonPhrase orelse "");
+    // Without a phrase, the page gets the status code's standard one, as
+    // Chrome does.
+    transfer.res.status_text = if (p.reasonPhrase) |phrase| .init(phrase) else .{};
 
     _ = cmd.bidi.blocked_requests.remove(transfer.id);
     // Like a response from the network: the Set-Cookie headers go to the
@@ -1580,8 +1572,9 @@ test "bidi.network: provideResponse answers a blocked request" {
     _ = ctx.bidi().message_arena.reset(.free_all);
     try ctx.wait();
 
-    // The page got the provided body, and the jar the cookie.
+    // The page got the provided body and phrase, and the jar the cookie.
     try expectResult(&ctx, context_id, "provided\tbody");
+    try expectStatusText(&ctx, context_id, "Made Up");
     try ctx.processMessage(.{ .id = 201, .method = "script.evaluate", .params = .{
         .expression = "document.cookie",
         .target = .{ .context = context_id },
@@ -1626,6 +1619,8 @@ test "bidi.network: provideResponse defaults" {
     try ctx.wait();
 
     try expectResult(&ctx, context_id, "");
+    // No phrase: the status code's standard one, as in Chrome.
+    try expectStatusText(&ctx, context_id, "OK");
     try ctx.expectSentEvent("network.responseCompleted", .{
         .request = .{ .request = request },
         .response = .{ .status = 200 },
@@ -1895,6 +1890,19 @@ fn expectResult(ctx: *testing.TestContext, context_id: []const u8, expected: []c
         .type = "success",
         .result = .{ .type = "string", .value = expected },
     }, .{ .id = 200 });
+}
+
+// The statusText of the fixture's fetch response.
+fn expectStatusText(ctx: *testing.TestContext, context_id: []const u8, expected: []const u8) !void {
+    try ctx.processMessage(.{ .id = 202, .method = "script.evaluate", .params = .{
+        .expression = "window.statusText",
+        .target = .{ .context = context_id },
+        .awaitPromise = false,
+    } });
+    try ctx.expectSentResult(.{
+        .type = "success",
+        .result = .{ .type = "string", .value = expected },
+    }, .{ .id = 202 });
 }
 
 fn navigate(ctx: *testing.TestContext, context_id: []const u8, path: []const u8) !void {
