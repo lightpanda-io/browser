@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+  <script>
+    // Chrome loads a non-matching sheet without blocking the parser, so the
+    // links are only checked once they've fired load.
+    const printLoaded = new Promise(resolve => window.onPrintLoad = resolve);
+    const flipLoaded = new Promise(resolve => window.onFlipLoad = resolve);
+  </script>
+  <link id="print" rel="stylesheet" href="/styles/visibility.css" media="print" onload="onPrintLoad()">
+  <link id="flip" rel="stylesheet" href="/styles/visibility2.css" media="print" onload="this.media='all'; onFlipLoad()">
+  <style id="s_print" media="print">#a { display: none }</style>
+  <style id="s_narrow" media="(max-width: 1px)">#b { display: none }</style>
+  <style id="s_screen" media="screen">#c { display: none }</style>
+  <style id="s_toggle" media="print">#d { display: none }</style>
+</head>
+<body>
+  <div id="ext" class="ext-hide">ext</div>
+  <div id="ext2" class="ext-hide-2">ext2</div>
+  <div id="a">a</div>
+  <div id="b">b</div>
+  <div id="c">c</div>
+  <div id="d">d</div>
+
+  <script id="style_media">
+  {
+    testing.expectTrue(document.getElementById('a').checkVisibility());
+    testing.expectTrue(document.getElementById('b').checkVisibility());
+    testing.expectFalse(document.getElementById('c').checkVisibility());
+  }
+  </script>
+
+  <script id="style_media_changes">
+  {
+    const d = document.getElementById('d');
+    const style = document.getElementById('s_toggle');
+    testing.expectTrue(d.checkVisibility());
+
+    style.media = 'all';
+    testing.expectFalse(d.checkVisibility());
+
+    style.media = 'print';
+    testing.expectTrue(d.checkVisibility());
+
+    style.removeAttribute('media');
+    testing.expectFalse(d.checkVisibility());
+  }
+  </script>
+
+  <script id="link_media" type=module>
+    const state = await testing.async();
+    await Promise.all([printLoaded, flipLoaded]);
+
+    // Fetched and listed, but its rules don't apply on screen.
+    const link = document.getElementById('print');
+    const sheet = [...document.styleSheets].find(s => s.ownerNode === link);
+    const ext = document.getElementById('ext');
+    const results = {
+      href: sheet?.href,
+      rules: sheet?.cssRules.length,
+      visible: ext.checkVisibility(),
+      display: getComputedStyle(ext).display,
+    };
+
+    link.media = 'screen';
+    results.screen = ext.checkVisibility();
+    link.media = 'print';
+    results.back = ext.checkVisibility();
+
+    // The async-CSS pattern: `media=print onload="this.media='all'"`. The
+    // print sheet must still load and fire `load` for the page to get its CSS.
+    const flip = document.getElementById('flip');
+    results.flipMedia = flip.media;
+    results.flipVisible = document.getElementById('ext2').checkVisibility();
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual(testing.ORIGIN + '/styles/visibility.css', results.href);
+      testing.expectEqual(1, results.rules);
+      testing.expectTrue(results.visible);
+      testing.expectEqual('block', results.display);
+      testing.expectFalse(results.screen);
+      testing.expectTrue(results.back);
+      testing.expectEqual('all', results.flipMedia);
+      testing.expectFalse(results.flipVisible);
+    });
+  </script>
+</body>

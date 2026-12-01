@@ -3539,7 +3539,7 @@ fn rebuild(self: *StyleManager) !void {
 
     const sheets = self.frame.document._style_sheets orelse return;
     for (sheets._sheets.items) |sheet| {
-        if (sheet._disabled) {
+        if (!self.sheetApplies(sheet)) {
             continue;
         }
         const before = self.next_doc_order;
@@ -3553,6 +3553,18 @@ fn rebuild(self: *StyleManager) !void {
     }
 
     try self.finalizeLayerRanks(build_arena.allocator());
+}
+
+/// A sheet is in the cascade unless it's disabled or its owner's media
+/// attribute doesn't match: `<link rel=stylesheet media=print>` is fetched and
+/// listed in document.styleSheets, but its rules don't apply on screen.
+fn sheetApplies(self: *const StyleManager, sheet: *const CSSStyleSheet) bool {
+    if (sheet._disabled) {
+        return false;
+    }
+    const owner = sheet._owner_node orelse return true;
+    const media = owner.getAttributeSafe(comptime .wrap("media")) orelse return true;
+    return MediaQuery.matches(media, self.frame.page.getViewport());
 }
 
 pub fn isHidden(self: *StyleManager, el: *Element, options: CheckVisibilityOptions) bool {
@@ -5904,7 +5916,7 @@ const no_declarations: Declarations = .{};
 /// last in cascade order, so it joins the buckets directly. Anything else
 /// takes the rebuild path.
 pub fn ruleInserted(self: *StyleManager, sheet: *CSSStyleSheet, index: u32) void {
-    if (self.dirty or sheet._disabled) {
+    if (self.dirty or !self.sheetApplies(sheet)) {
         // The pending rebuild reads the sheet's rules and picks it up.
         return;
     }
@@ -9787,7 +9799,7 @@ fn sheetsMentionKeyframes(self: *StyleManager) bool {
 fn searchSheetsForKeyframes(self: *StyleManager) !bool {
     const sheets = self.frame.document._style_sheets orelse return false;
     for (sheets._sheets.items) |sheet| {
-        if (sheet._disabled) {
+        if (!self.sheetApplies(sheet)) {
             continue;
         }
         try sheet.ensureParsed(self.frame);
