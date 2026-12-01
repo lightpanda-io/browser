@@ -364,9 +364,8 @@ pub fn getRenderedText(self: *HtmlElement, writer: *std.Io.Writer, frame: *Frame
         return self.asNode().getTextContent(writer);
     }
 
-    const tag = el.getTag();
-    switch (innerTextDisplay(self, tag, mode)) {
-        .skip, .replaced => return,
+    switch (innerTextDisplay(self, style_manager.usedBox(el, false).display, mode)) {
+        .skip, .replaced, .replaced_block => return,
         else => {},
     }
 
@@ -377,9 +376,10 @@ pub fn getRenderedText(self: *HtmlElement, writer: *std.Io.Writer, frame: *Frame
         .style_manager = style_manager,
         .preserve = !style_manager.whiteSpace(el).collapse,
         .transform = style_manager.textTransform(el),
+        .in_flex_or_grid = style_manager.blockifiesChildren(el),
     };
     defer state.scratch.deinit();
-    try self.collectInnerText(&state);
+    try self.collectInnerText(&state, false);
 }
 
 pub fn setInnerText(self: *HtmlElement, text: []const u8, frame: *Frame) !void {
@@ -757,6 +757,9 @@ const InnerTextState = struct {
     // rows of <thead>, <tbody> and <tfoot> are separated from each other too.
     saw_row: bool = false,
 
+    // The children being walked are flex or grid items, which are blockified
+    in_flex_or_grid: bool = false,
+
     fn requireBreaks(self: *InnerTextState, n: u8) void {
         if (n > self.pending_breaks) {
             self.pending_breaks = n;
@@ -792,7 +795,8 @@ const InnerTextState = struct {
 
 const ChildFilter = enum { none, select, optgroup };
 
-fn collectInnerText(self: *HtmlElement, state: *InnerTextState) std.Io.Writer.Error!void {
+// A row group passes its table's row count through to its rows.
+fn collectInnerText(self: *HtmlElement, state: *InnerTextState, row_group: bool) std.Io.Writer.Error!void {
     const el = self.asElement();
     const self_tag = el.getTag();
 
@@ -813,11 +817,7 @@ fn collectInnerText(self: *HtmlElement, state: *InnerTextState) std.Io.Writer.Er
     // tab separators *between* them.
     var saw_cell = false;
 
-    // Rows are counted per table; only row groups pass the count through.
-    const row_group = switch (self_tag) {
-        .tbody, .thead, .tfoot => true,
-        else => false,
-    };
+    // Rows are counted per table, so anything else starts its own count.
     const parent_saw_row = state.saw_row;
     defer if (!row_group) {
         state.saw_row = parent_saw_row;
@@ -847,7 +847,7 @@ fn collectInnerText(self: *HtmlElement, state: *InnerTextState) std.Io.Writer.Er
                             .select => if (tag != .option and tag != .optgroup) continue,
                             .optgroup => if (tag != .option) continue,
                         }
-                        try handleChildElement(e.subtype(HtmlElement), tag, state, &saw_cell);
+                        try handleChildElement(e.subtype(HtmlElement), state, &saw_cell);
                     },
                 }
             },
@@ -873,11 +873,10 @@ fn collectInnerText(self: *HtmlElement, state: *InnerTextState) std.Io.Writer.Er
     }
 }
 
-const Display = enum { skip, replaced, @"inline", block, block_p, transparent, table_cell, table_row };
+const Display = enum { skip, replaced, replaced_block, @"inline", block, block_p, transparent, row_group, table_cell, table_row };
 
 fn handleChildElement(
     he: *HtmlElement,
-    tag: Element.Tag,
     state: *InnerTextState,
     saw_cell: *bool,
 ) !void {
@@ -886,7 +885,9 @@ fn handleChildElement(
     // visibility of el.parent doesn't matter. So we only care about visibility
     // on the element itself and then on each child. This is much simpler too.
     const el = he.asElement();
-    if (state.style_manager.hasDisplayNone(el)) {
+    const box = state.style_manager.usedBox(el, state.in_flex_or_grid);
+    const used = box.display;
+    if (used == .none) {
         return;
     }
 
@@ -900,10 +901,14 @@ fn handleChildElement(
         return;
     }
 
-    const display = innerTextDisplay(he, tag, state.mode);
+    const display = innerTextDisplay(he, used, state.mode);
     switch (display) {
         .skip => return,
-        .replaced => {
+        .replaced, .replaced_block => {
+            // `foo<img style="display:block">bar` is "foo\nbar"
+            if (display == .replaced_block) {
+                state.requireBreaks(1);
+            }
             // `foo<img>bar` capitalizes to "FooBar"
             state.in_word = false;
             return;
@@ -919,6 +924,13 @@ fn handleChildElement(
         state.transform = own_transform;
     }
 
+    // A display:contents element's children are its parent's items
+    const parent_in_flex_or_grid = state.in_flex_or_grid;
+    defer state.in_flex_or_grid = parent_in_flex_or_grid;
+    if (used != .contents) {
+        state.in_flex_or_grid = box.blockifies_children;
+    }
+
     // just like text-transform, white-space also inherits
     const parent_preserve = state.preserve;
     defer state.preserve = parent_preserve;
@@ -927,16 +939,17 @@ fn handleChildElement(
     }
 
     switch (display) {
-        .skip, .replaced => unreachable,
-        .@"inline", .transparent => try he.collectInnerText(state),
+        .skip, .replaced, .replaced_block => unreachable,
+        .@"inline", .transparent => try he.collectInnerText(state, false),
+        .row_group => try he.collectInnerText(state, true),
         .block => {
             state.requireBreaks(1);
-            try he.collectInnerText(state);
+            try he.collectInnerText(state, false);
             state.requireBreaks(1);
         },
         .block_p => {
             state.requireBreaks(2);
-            try he.collectInnerText(state);
+            try he.collectInnerText(state, false);
             state.requireBreaks(2);
         },
         .table_cell => {
@@ -944,53 +957,50 @@ fn handleChildElement(
                 try state.writeSeparator('\t');
             }
             saw_cell.* = true;
-            try he.collectInnerText(state);
+            try he.collectInnerText(state, false);
         },
         .table_row => {
             if (state.saw_row) {
                 try state.writeSeparator('\n');
             }
             state.saw_row = true;
-            try he.collectInnerText(state);
+            try he.collectInnerText(state, false);
         },
     }
 }
 
-fn innerTextDisplay(he: *HtmlElement, tag: Element.Tag, mode: RenderedTextMode) Display {
+// Line breaks follow the used display, as in Chrome; only the cases below keep
+// their tag's.
+fn innerTextDisplay(he: *HtmlElement, used: StyleManager.UsedDisplay, mode: RenderedTextMode) Display {
     return switch (he._type) {
         .br => .@"inline", // handled before this point
+        // Two breaks whatever its display
         .p => .block_p,
-        .table_cell => .table_cell,
-        .table_row => .table_row,
-        .table_caption => .block,
-        // Row groups / column groups are transparent: no break of their own.
-        .table_section => .transparent,
-        .table_col => .skip,
+        // A <select> lays its options out itself, ignoring their display
         .option, .optgroup => .block,
+        // The UA's position:absolute blockifies it, which Flow doesn't see
+        .dialog => .block,
+        .table_col => .skip,
         // Replaced / embedded content whose subtree is not part of innerText.
-        .img, .canvas, .iframe, .embed, .object, .media, .input => .replaced,
+        .img, .canvas, .iframe, .embed, .object, .media, .input => replaced(used),
         // WebDriver visible text includes a textarea's child text, which
         // represents its default value even after the user edits the control.
-        .textarea => if (mode == .webdriver) .@"inline" else .replaced,
-        // Never-rendered elements (UA display:none / not parsed as content).
-        .script, .style, .template, .head, .base, .link, .meta, .title, .source, .track, .param, .area, .datalist => .skip,
-        else => if (tag.isHiddenByUaStylesheet())
-            .skip
-        else if (isInnerTextBlockTag(tag))
-            .block
-        else
-            .@"inline",
+        .textarea => if (mode == .webdriver) .@"inline" else replaced(used),
+        else => switch (used) {
+            .none => .skip,
+            .block => .block,
+            .@"inline" => .@"inline",
+            // Neither adds a break of its own
+            .contents => .transparent,
+            .table_row_group => .row_group,
+            .table_cell => .table_cell,
+            .table_row => .table_row,
+        },
     };
 }
 
-fn isInnerTextBlockTag(tag: Element.Tag) bool {
-    if (tag.isBlock()) {
-        return true;
-    }
-    return switch (tag) {
-        .summary, .details, .dialog, .menu, .dd, .dt, .form, .li => true,
-        else => false,
-    };
+fn replaced(used: StyleManager.UsedDisplay) Display {
+    return if (used == .block) .replaced_block else .replaced;
 }
 
 fn isAllAsciiWhitespace(s: []const u8) bool {

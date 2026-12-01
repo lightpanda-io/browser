@@ -4726,6 +4726,68 @@ pub fn flowRole(self: *StyleManager, el: *Element) FlowRole {
     };
 }
 
+/// The kind of box el generates once blockified (CSS Display §2.7): a float,
+/// an out-of-flow box and a flex or grid item are block-level whatever their
+/// `display`. innerText breaks lines on it.
+pub const UsedDisplay = enum {
+    none,
+    contents,
+    block,
+    @"inline",
+    table_cell,
+    table_row,
+    table_row_group,
+};
+
+pub const UsedBox = struct {
+    display: UsedDisplay,
+    // A flex or grid container: its children are blockified
+    blockifies_children: bool,
+};
+
+/// For a walk down the tree, which knows whether el's box parent blockifies
+/// it (see blockifiesChildren) without looking it up.
+pub fn usedBox(self: *StyleManager, el: *Element, in_flex_or_grid: bool) UsedBox {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .{ .display = .@"inline", .blockifies_children = false };
+    const visibility = self.visibilityProps(el);
+    const blockifies_children = switch (visibility.display) {
+        .flex, .grid => true,
+        .none, .other => false,
+    };
+    if (visibility.display == .none) {
+        return .{ .display = .none, .blockifies_children = false };
+    }
+    const kind: UsedDisplay = switch (visibility.box) {
+        .block_level, .table => .block,
+        .contents => .contents,
+        .inline_level, .atomic_inline => .@"inline",
+        .table_cell => .table_cell,
+        .table_row => .table_row,
+        .table_row_group => .table_row_group,
+    };
+    const blockified = switch (kind) {
+        .none, .block, .contents => false,
+        .@"inline", .table_cell, .table_row, .table_row_group => in_flex_or_grid or visibility.position.outOfFlow() or visibility.floated,
+    };
+    return .{
+        .display = if (blockified) .block else kind,
+        .blockifies_children = blockifies_children,
+    };
+}
+
+/// el's children, or its box parent's when el is display:contents, are
+/// flex or grid items.
+pub fn blockifiesChildren(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    const box = self.boxElement(el) orelse return false;
+    return switch (self.visibilityProps(box).display) {
+        .flex, .grid => true,
+        .none, .other => false,
+    };
+}
+
 /// position: absolute or fixed
 pub fn isOutOfFlow(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
