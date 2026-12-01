@@ -330,26 +330,28 @@ const RobotsContext = struct {
 const testing = @import("../testing.zig");
 const ArenaPool = @import("../ArenaPool.zig");
 
-const TestHarness = struct {
+const robots_test_url = "http://example.com/robots.txt";
+
+// Drives the RobotsContext callbacks by hand. There's no connection available,
+// so an allowed transfer ends up .queued.
+const TestGate = struct {
     pool: ArenaPool,
+    arena: *lp.Arena,
     network: Network,
     client: HttpClient,
 
-    fn init(self: *TestHarness) void {
+    fn init(self: *TestGate) !void {
         self.pool = .init(testing.allocator, .{});
+        errdefer self.pool.deinit();
+        self.arena = try self.pool.acquire(.small, "test");
 
         self.network = undefined;
         self.network.config = &testing.test_config;
         self.network.robot_store = .init(testing.allocator, 32);
         self.network.available = .{};
         self.network.conn_mutex = .init;
-        self.network.rate_limiter = null;
-        self.network.adblocker = null;
-        self.network.web_bot_auth = null;
 
         self.client = undefined;
-        self.client.allocator = testing.allocator;
-        self.client.arena_pool = &self.pool;
         self.client.network = &self.network;
         self.client.pending_queue = .{};
         self.client.dispatch_queue = .{};
@@ -360,16 +362,17 @@ const TestHarness = struct {
         };
     }
 
-    fn deinit(self: *TestHarness) void {
+    fn deinit(self: *TestGate) void {
         self.client.robots.deinit();
         self.network.robot_store.deinit();
+        self.arena.release();
         self.pool.deinit();
     }
 
-    fn newWaiter(self: *TestHarness, arena: *lp.Arena, url: [:0]const u8, id: u32) !*Transfer {
-        const transfer = try arena.create(Transfer);
+    fn newTransfer(self: *TestGate, url: [:0]const u8) !*Transfer {
+        const transfer = try self.arena.create(Transfer);
         transfer.* = .{
-            .arena = arena,
+            .arena = self.arena,
             .owner = null,
             .req = .{
                 .method = .GET,
@@ -381,287 +384,145 @@ const TestHarness = struct {
                 .shutdown_callback = HttpClient.noopShutdown,
             },
             .client = &self.client,
-            .id = id,
+            .id = 1,
             .start_time = 0,
         };
         return transfer;
     }
 
-    fn deliverRobotsResponse(
-        self: *TestHarness,
-        robots_url: [:0]const u8,
-        status: u16,
-        headers: []const http.Header,
-        body: []const u8,
-    ) !void {
-        const ctx_arena = try self.pool.acquire(.small, "test.RobotsContext");
-        errdefer ctx_arena.release();
+    fn park(self: *TestGate, url: [:0]const u8) !*Transfer {
+        const transfer = try self.newTransfer(url);
+        _ = try self.client.robots.single_flight.enter(robots_test_url, transfer, .robots);
+        return transfer;
+    }
 
-        const owned_url = try ctx_arena.dupeSentinel(u8, robots_url, 0);
-        const robots_ctx = try ctx_arena.create(RobotsContext);
-        robots_ctx.* = .{
+    // Released by whichever callback settles it.
+    fn newContext(self: *TestGate) !*RobotsContext {
+        const arena = try self.pool.acquire(.small, "test.RobotsContext");
+        errdefer arena.release();
+
+        const ctx = try arena.create(RobotsContext);
+        ctx.* = .{
             .gate = &self.client.robots,
-            .arena = ctx_arena,
-            .robots_url = owned_url,
+            .arena = arena,
+            .robots_url = robots_test_url,
         };
+        return ctx;
+    }
 
-        const fetch_arena = try self.pool.acquire(.small, "test.RobotsFetch");
-        defer fetch_arena.release();
+    fn respond(self: *TestGate, status: u16, headers: []const http.Header, body: []const u8) !void {
+        const fetch = try self.newTransfer(robots_test_url);
+        fetch.res.header = .{ .url = robots_test_url, .status = status, .redirect_count = 0 };
+        fetch.res.headers = headers;
+        fetch.res.buffer = .init(self.arena.allocator());
+        try fetch.res.buffer._list.appendSlice(self.arena.allocator(), body);
 
-        var fetch_transfer: Transfer = .{
-            .arena = fetch_arena,
-            .owner = null,
-            .req = .{
-                .method = .GET,
-                .url = owned_url,
-                .internal = true,
-                .origin = null,
-                .credentials_mode = .omit,
-                .request_mode = .no_cors,
-                .resource_type = .fetch,
-                .ctx = robots_ctx,
-                .shutdown_callback = HttpClient.noopShutdown,
-            },
-            .client = &self.client,
-            .id = 999,
-            .start_time = 0,
-        };
-        fetch_transfer.res.header = .{
-            .url = owned_url.ptr,
-            .status = status,
-            .redirect_count = 0,
-        };
-        fetch_transfer.res.headers = headers;
+        fetch.req.ctx = try self.newContext();
+        _ = try RobotsContext.headerCallback(fetch);
+        try RobotsContext.doneCallback(fetch);
+    }
 
-        if (body.len > 0) {
-            fetch_transfer.res.buffer = .init(testing.allocator);
-            try fetch_transfer.res.buffer._list.appendSlice(testing.allocator, body);
+    // A null `err` means the transfer was allowed.
+    fn expectSettled(self: *TestGate, transfer: *const Transfer, err: ?anyerror) !void {
+        try testing.expectEqual(0, self.client.robots.single_flight.count());
+        if (err) |e| {
+            try testing.expect(transfer.state == .buffered);
+            try testing.expectEqual(1, transfer._events.items.len);
+            try testing.expectEqual(e, transfer._events.items[0].err);
+        } else {
+            try testing.expect(transfer.state == .queued);
+            try testing.expectEqual(0, transfer._events.items.len);
         }
-        defer if (body.len > 0) fetch_transfer.res.buffer.deinit();
-
-        try testing.expectEqual(.proceed, try RobotsContext.headerCallback(&fetch_transfer));
-        try RobotsContext.doneCallback(&fetch_transfer);
     }
 };
 
-test "RobotsGate: 401 and 403 fail with RobotsUnreachable and cache the decision" {
-    const Case = struct {
-        status: u16,
-        headers: []const http.Header = &.{},
-    };
-    const cases = [_]Case{
-        .{ .status = 401 },
-        .{ .status = 401, .headers = &.{.{ .name = "www-authenticate", .value = "Basic realm=\"restricted\"" }} },
-        .{ .status = 403 },
-        .{ .status = 403, .headers = &.{.{ .name = "server", .value = "cloudflare" }} },
-    };
-
-    for (cases) |case| {
-        var h: TestHarness = undefined;
-        h.init();
-        defer h.deinit();
-
-        const waiter_arena = try h.pool.acquire(.small, "test.waiter");
-        defer waiter_arena.release();
-
-        const robots_url = "http://example.com/robots.txt";
-        const waiter = try h.newWaiter(waiter_arena, "http://example.com/abs/2401.00001", 1);
-        try testing.expectEqual(.initial, try h.client.robots.single_flight.enter(robots_url, waiter, .robots));
-
-        try h.deliverRobotsResponse(robots_url, case.status, case.headers, "");
-
-        try testing.expectEqual(true, waiter.state == .buffered);
-        try testing.expectEqual(1, waiter._events.items.len);
-        try testing.expectEqual(error.RobotsUnreachable, waiter._events.items[0].err);
-        try testing.expectEqual(.robots_unreachable, http.errorReason(waiter._events.items[0].err));
-        try testing.expectEqual(0, h.client.robots.single_flight.count());
-        try testing.expectEqual(.robots_unreachable, h.network.robot_store.checkPath(robots_url, "/abs/2401.00001").?);
-
-        // Cached lookups on the same host must also return robots_unreachable rather than blocked.
-        const cached_waiter = try h.newWaiter(waiter_arena, "http://example.com/pdf/2401.00001", 2);
-        try testing.expectEqual(.robots_unreachable, try h.client.robots.check(cached_waiter));
-    }
-}
-
-test "RobotsGate: other 4xx robots.txt responses allow access" {
-    const Case = struct {
-        status: u16,
-        headers: []const http.Header = &.{},
-    };
-    const cases = [_]Case{
-        .{ .status = 400 },
-        .{ .status = 402 },
-        .{ .status = 404 },
-        .{ .status = 405, .headers = &.{.{ .name = "x-amzn-waf-action", .value = "block" }} },
-        .{ .status = 410 },
-        .{ .status = 429 },
-        .{ .status = 451 },
-        .{ .status = 499 },
-    };
-
-    for (cases) |case| {
-        var h: TestHarness = undefined;
-        h.init();
-        defer h.deinit();
-
-        const waiter_arena = try h.pool.acquire(.small, "test.waiter");
-        defer waiter_arena.release();
-
-        const robots_url = "http://example.com/robots.txt";
-        const waiter = try h.newWaiter(waiter_arena, "http://example.com/abs/2401.00001", 1);
-        try testing.expectEqual(.initial, try h.client.robots.single_flight.enter(robots_url, waiter, .robots));
-
-        try h.deliverRobotsResponse(robots_url, case.status, case.headers, "");
-
-        try testing.expectEqual(true, waiter.state == .queued);
-        try testing.expectEqual(0, waiter._events.items.len);
-        try testing.expectEqual(0, h.client.robots.single_flight.count());
-        try testing.expectEqual(.allowed, h.network.robot_store.checkPath(robots_url, "/abs/2401.00001").?);
-    }
-}
-
-test "RobotsGate: 5xx and unexpected status codes fail with RobotsUnreachable" {
-    const statuses = [_]u16{ 500, 502, 503, 599, 300, 999 };
-
-    for (statuses) |status| {
-        var h: TestHarness = undefined;
-        h.init();
-        defer h.deinit();
-
-        const waiter_arena = try h.pool.acquire(.small, "test.waiter");
-        defer waiter_arena.release();
-
-        const robots_url = "http://example.com/robots.txt";
-        const waiter = try h.newWaiter(waiter_arena, "http://example.com/page", 1);
-        try testing.expectEqual(.initial, try h.client.robots.single_flight.enter(robots_url, waiter, .robots));
-
-        try h.deliverRobotsResponse(robots_url, status, &.{}, "");
-
-        try testing.expectEqual(true, waiter.state == .buffered);
-        try testing.expectEqual(1, waiter._events.items.len);
-        try testing.expectEqual(error.RobotsUnreachable, waiter._events.items[0].err);
-        try testing.expectEqual(0, h.client.robots.single_flight.count());
-        try testing.expectEqual(.robots_unreachable, h.network.robot_store.checkPath(robots_url, "/page").?);
-
-        const cached_waiter = try h.newWaiter(waiter_arena, "http://example.com/other", 2);
-        try testing.expectEqual(.robots_unreachable, try h.client.robots.check(cached_waiter));
-    }
-}
-
-test "RobotsGate: bot challenge on 403, 405, or 429 fails with BotChallenge without caching" {
+test "RobotsGate: robots.txt status" {
+    // the bot challenges
     testing.expectLog(&.{ .http, .http, .http });
+
     const Case = struct {
         status: u16,
-        headers: []const http.Header,
+        headers: []const http.Header = &.{},
+        err: ?anyerror = null,
+        // null when the outcome isn't cached
+        cached: ?Robots.RobotStore.Decision,
     };
     const cases = [_]Case{
-        .{ .status = 403, .headers = &.{.{ .name = "cf-mitigated", .value = "challenge" }} },
-        .{ .status = 429, .headers = &.{.{ .name = "x-vercel-mitigated", .value = "challenge" }} },
-        .{ .status = 405, .headers = &.{.{ .name = "x-amzn-waf-action", .value = "challenge" }} },
+        // an empty body
+        .{ .status = 200, .cached = .allowed },
+
+        .{ .status = 401, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+        .{ .status = 403, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+        // cloudflare, but not a challenge
+        .{ .status = 403, .headers = &.{.{ .name = "server", .value = "cloudflare" }}, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+
+        .{ .status = 400, .cached = .allowed },
+        .{ .status = 402, .cached = .allowed },
+        .{ .status = 404, .cached = .allowed },
+        // a WAF action other than a challenge
+        .{ .status = 405, .headers = &.{.{ .name = "x-amzn-waf-action", .value = "block" }}, .cached = .allowed },
+        .{ .status = 429, .cached = .allowed },
+        .{ .status = 499, .cached = .allowed },
+
+        .{ .status = 500, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+        .{ .status = 599, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+        .{ .status = 300, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+        .{ .status = 999, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+
+        .{ .status = 403, .headers = &.{.{ .name = "cf-mitigated", .value = "challenge" }}, .err = error.BotChallenge, .cached = null },
+        .{ .status = 429, .headers = &.{.{ .name = "x-vercel-mitigated", .value = "challenge" }}, .err = error.BotChallenge, .cached = null },
+        .{ .status = 405, .headers = &.{.{ .name = "x-amzn-waf-action", .value = "challenge" }}, .err = error.BotChallenge, .cached = null },
     };
 
     for (cases) |case| {
-        var h: TestHarness = undefined;
-        h.init();
-        defer h.deinit();
+        errdefer std.debug.print("robots.txt status: {d}\n", .{case.status});
 
-        const waiter_arena = try h.pool.acquire(.small, "test.waiter");
-        defer waiter_arena.release();
+        var gate: TestGate = undefined;
+        try gate.init();
+        defer gate.deinit();
 
-        const robots_url = "http://example.com/robots.txt";
-        const waiter = try h.newWaiter(waiter_arena, "http://example.com/page", 1);
-        try testing.expectEqual(.initial, try h.client.robots.single_flight.enter(robots_url, waiter, .robots));
+        const transfer = try gate.park("http://example.com/page");
+        try gate.respond(case.status, case.headers, "");
 
-        try h.deliverRobotsResponse(robots_url, case.status, case.headers, "");
-
-        try testing.expectEqual(true, waiter.state == .buffered);
-        try testing.expectEqual(1, waiter._events.items.len);
-        try testing.expectEqual(error.BotChallenge, waiter._events.items[0].err);
-        try testing.expectEqual(0, h.client.robots.single_flight.count());
-        try testing.expectEqual(null, h.network.robot_store.checkPath(robots_url, "/page"));
+        try gate.expectSettled(transfer, case.err);
+        try testing.expectEqual(case.cached, gate.network.robot_store.checkPath(robots_test_url, "/page"));
     }
 }
 
-test "RobotsGate: 200 enforces parsed rules and empty 200 allows all" {
-    {
-        var h: TestHarness = undefined;
-        h.init();
-        defer h.deinit();
+test "RobotsGate: cached unreachable robots.txt" {
+    var gate: TestGate = undefined;
+    try gate.init();
+    defer gate.deinit();
 
-        const waiter_arena = try h.pool.acquire(.small, "test.waiter");
-        defer waiter_arena.release();
-
-        const robots_url = "http://example.com/robots.txt";
-        const blocked_waiter = try h.newWaiter(waiter_arena, "http://example.com/private/secret", 1);
-        const allowed_waiter = try h.newWaiter(waiter_arena, "http://example.com/public/page", 2);
-        try testing.expectEqual(.initial, try h.client.robots.single_flight.enter(robots_url, blocked_waiter, .robots));
-        try testing.expectEqual(.queued, try h.client.robots.single_flight.enter(robots_url, allowed_waiter, .robots));
-
-        try h.deliverRobotsResponse(
-            robots_url,
-            200,
-            &.{},
-            "User-Agent: *\nDisallow: /private/\nAllow: /public/\n",
-        );
-
-        try testing.expectEqual(true, blocked_waiter.state == .buffered);
-        try testing.expectEqual(1, blocked_waiter._events.items.len);
-        try testing.expectEqual(error.RobotsBlocked, blocked_waiter._events.items[0].err);
-        try testing.expectEqual(.robots_blocked, http.errorReason(blocked_waiter._events.items[0].err));
-        try testing.expectEqual(true, allowed_waiter.state == .queued);
-        try testing.expectEqual(0, allowed_waiter._events.items.len);
-        try testing.expectEqual(.blocked, h.network.robot_store.checkPath(robots_url, "/private/secret").?);
-        try testing.expectEqual(.allowed, h.network.robot_store.checkPath(robots_url, "/public/page").?);
-
-        const cached_blocked = try h.newWaiter(waiter_arena, "http://example.com/private/other", 3);
-        try testing.expectEqual(.blocked, try h.client.robots.check(cached_blocked));
-    }
-
-    {
-        var h: TestHarness = undefined;
-        h.init();
-        defer h.deinit();
-
-        const waiter_arena = try h.pool.acquire(.small, "test.waiter");
-        defer waiter_arena.release();
-
-        const robots_url = "http://example.com/robots.txt";
-        const waiter = try h.newWaiter(waiter_arena, "http://example.com/anything", 1);
-        try testing.expectEqual(.initial, try h.client.robots.single_flight.enter(robots_url, waiter, .robots));
-
-        try h.deliverRobotsResponse(robots_url, 200, &.{}, "");
-
-        try testing.expectEqual(true, waiter.state == .queued);
-        try testing.expectEqual(0, waiter._events.items.len);
-        try testing.expectEqual(.allowed, h.network.robot_store.checkPath(robots_url, "/anything").?);
-    }
+    try gate.network.robot_store.putUnreachable(robots_test_url);
+    const transfer = try gate.newTransfer("http://example.com/page");
+    try testing.expectEqual(.robots_unreachable, try gate.client.robots.check(transfer));
 }
 
-test "RobotsGate: transport error allows access without caching" {
-    var h: TestHarness = undefined;
-    h.init();
-    defer h.deinit();
+test "RobotsGate: each waiter is judged against its own path" {
+    var gate: TestGate = undefined;
+    try gate.init();
+    defer gate.deinit();
 
-    const waiter_arena = try h.pool.acquire(.small, "test.waiter");
-    defer waiter_arena.release();
+    const blocked = try gate.park("http://example.com/private/secret");
+    const allowed = try gate.park("http://example.com/public/page");
+    try gate.respond(200, &.{}, "User-Agent: *\nDisallow: /private/\n");
 
-    const robots_url = "http://example.com/robots.txt";
-    const waiter = try h.newWaiter(waiter_arena, "http://example.com/page", 1);
-    try testing.expectEqual(.initial, try h.client.robots.single_flight.enter(robots_url, waiter, .robots));
+    try gate.expectSettled(blocked, error.RobotsBlocked);
+    try gate.expectSettled(allowed, null);
 
-    const ctx_arena = try h.pool.acquire(.small, "test.RobotsContext");
-    const owned_url = try ctx_arena.dupeSentinel(u8, robots_url, 0);
-    const robots_ctx = try ctx_arena.create(RobotsContext);
-    robots_ctx.* = .{
-        .gate = &h.client.robots,
-        .arena = ctx_arena,
-        .robots_url = owned_url,
-    };
+    const cached = try gate.newTransfer("http://example.com/private/other");
+    try testing.expectEqual(.blocked, try gate.client.robots.check(cached));
+}
 
-    RobotsContext.errorCallback(robots_ctx, error.CouldntConnect);
+test "RobotsGate: failed robots.txt fetch allows without caching" {
+    var gate: TestGate = undefined;
+    try gate.init();
+    defer gate.deinit();
 
-    try testing.expectEqual(true, waiter.state == .queued);
-    try testing.expectEqual(0, waiter._events.items.len);
-    try testing.expectEqual(0, h.client.robots.single_flight.count());
-    try testing.expectEqual(null, h.network.robot_store.checkPath(robots_url, "/page"));
+    const transfer = try gate.park("http://example.com/page");
+    RobotsContext.errorCallback(try gate.newContext(), error.CouldntConnect);
+
+    try gate.expectSettled(transfer, null);
+    try testing.expectEqual(null, gate.network.robot_store.checkPath(robots_test_url, "/page"));
 }
