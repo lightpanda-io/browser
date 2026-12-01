@@ -24,13 +24,14 @@ const URL = @import("../../URL.zig");
 const Page = @import("../../Page.zig");
 
 const EventTarget = @import("../EventTarget.zig");
+const PaymentResponse = @import("PaymentResponse.zig");
 
 const Execution = js.Execution;
 
 // https://w3c.github.io/payment-request/#paymentrequest-interface
 //
-// Behaves like Chrome with no payment app installed, which sends checkout
-// pages to their card-form fallback.
+// Without a Session.payment_hook, behaves like Chrome with no payment app
+// installed, which sends checkout pages to their card-form fallback.
 const PaymentRequest = @This();
 
 pub const Proto = EventTarget;
@@ -39,7 +40,10 @@ _rc: lp.RC = .{},
 _arena: *lp.Arena,
 _proto: *EventTarget,
 _id: []const u8,
-// The spec's "interactive" state is never entered: show() closes at once.
+_origin: []const u8,
+_method_names_json: []const u8,
+_method_data_json: []const u8,
+_total_json: []const u8,
 _closed: bool = false,
 _shipping_option: ?[]const u8 = null,
 _shipping_type: ?ShippingType = null,
@@ -69,6 +73,7 @@ const PaymentShippingOption = struct {
 };
 
 const PaymentMethodData = struct {
+    data: ?js.Value = null,
     supportedMethods: []const u8,
 };
 
@@ -156,13 +161,59 @@ pub fn init(
         break :blk uuid;
     };
 
-    return exec._factory.eventTargetWithAllocator(arena.allocator(), PaymentRequest{
+    const alloc = arena.allocator();
+    const origin = try arena.dupe(u8, exec.origin() orelse "");
+    const method_names_json = try serializeMethodNames(alloc, method_data);
+    const method_data_json = try serializeMethodData(alloc, method_data, exec.call_arena);
+    const total_json = try std.json.Stringify.valueAlloc(alloc, .{
+        .currency = details.total.amount.currency,
+        .value = details.total.amount.value,
+    }, .{});
+
+    return exec._factory.eventTargetWithAllocator(alloc, PaymentRequest{
         ._arena = arena,
         ._proto = undefined,
         ._id = id,
+        ._origin = origin,
+        ._method_names_json = method_names_json,
+        ._method_data_json = method_data_json,
+        ._total_json = total_json,
         ._shipping_option = if (selected_shipping) |s| try arena.dupe(u8, s) else null,
         ._shipping_type = if (options.requestShipping) options.shippingType else null,
     });
+}
+
+fn serializeMethodNames(allocator: std.mem.Allocator, method_data: []const PaymentMethodData) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    var jws: std.json.Stringify = .{ .writer = &out.writer };
+    try jws.beginArray();
+    for (method_data) |md| {
+        try jws.write(md.supportedMethods);
+    }
+    try jws.endArray();
+    return out.toOwnedSlice();
+}
+
+fn serializeMethodData(allocator: std.mem.Allocator, method_data: []const PaymentMethodData, scratch: std.mem.Allocator) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    var jws: std.json.Stringify = .{ .writer = &out.writer };
+    try jws.beginObject();
+    for (method_data) |md| {
+        try jws.objectField(md.supportedMethods);
+        if (md.data) |v| {
+            if (try v.toJson(scratch)) |raw| {
+                try jws.beginWriteRaw();
+                try jws.writer.writeAll(raw);
+                jws.endWriteRaw();
+                continue;
+            }
+        }
+        try jws.beginWriteRaw();
+        try jws.writer.writeAll("{}");
+        jws.endWriteRaw();
+    }
+    try jws.endObject();
+    return out.toOwnedSlice();
 }
 
 pub fn deinit(self: *PaymentRequest, page: *Page) void {
@@ -287,12 +338,38 @@ fn isDigits(s: []const u8) bool {
     return true;
 }
 
-pub fn show(self: *PaymentRequest, _: ?js.Value) !js.Promise {
+pub fn show(self: *PaymentRequest, _: ?js.Value, exec: *const Execution) !js.Promise {
     if (self._closed) {
         return error.InvalidStateError;
     }
     self._closed = true;
-    return error.NotSupported;
+    const hook = exec.page.session.payment_hook orelse return error.NotSupported;
+    const heartbeat = &exec.page.session.browser.http_client.heartbeat;
+    heartbeat.enterWait();
+    defer heartbeat.exitWait();
+    const res = hook.show(
+        hook.context,
+        exec.call_arena,
+        self._origin,
+        self._id,
+        self._method_names_json,
+        self._method_data_json,
+        self._total_json,
+    );
+    return switch (res.status) {
+        .ok => blk: {
+            const response = try PaymentResponse.create(
+                exec,
+                self._id,
+                res.method_name,
+                res.details_json,
+                self._shipping_option,
+            );
+            break :blk exec.js.local.?.resolvePromise(response);
+        },
+        .abort => error.AbortError,
+        .not_supported => error.NotSupported,
+    };
 }
 
 // Only an interactive request can be aborted, and none ever is.
@@ -304,7 +381,16 @@ fn canMakePayment(self: *PaymentRequest, exec: *const Execution) !js.Promise {
     if (self._closed) {
         return error.InvalidStateError;
     }
-    return exec.js.local.?.resolvePromise(false);
+    const ready = if (exec.page.session.payment_hook) |hook|
+        hook.can_make_payment(
+            hook.context,
+            self._origin,
+            self._method_names_json,
+            self._method_data_json,
+        )
+    else
+        false;
+    return exec.js.local.?.resolvePromise(ready);
 }
 
 // Dropped from the spec; Chrome still ships it.
@@ -355,6 +441,164 @@ pub const JsApi = struct {
 };
 
 const testing = @import("../../../testing.zig");
+const Session = @import("../../Session.zig");
+
 test "WebApi: PaymentRequest" {
     try testing.htmlRunner("payment_request.html", .{});
+}
+
+test "WebApi: PaymentRequest with Session.payment_hook" {
+    const page = try testing.pageTest("hi.html", .{});
+    defer page.close();
+
+    const MockState = struct {
+        mode: Session.PaymentShowResult.Status = .ok,
+        can_make_calls: usize = 0,
+        show_calls: usize = 0,
+        saw_google_pay: bool = false,
+        saw_total: bool = false,
+        saw_data: bool = false,
+
+        fn canMakePayment(
+            ctx: *anyopaque,
+            _: []const u8,
+            method_names_json: []const u8,
+            method_data_json: []const u8,
+        ) bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.can_make_calls += 1;
+            self.saw_google_pay = std.mem.indexOf(u8, method_names_json, "https://google.com/pay") != null;
+            self.saw_data = std.mem.indexOf(u8, method_data_json, "exampleGatewayMerchantId") != null;
+            return self.saw_google_pay;
+        }
+
+        fn show(
+            ctx: *anyopaque,
+            allocator: std.mem.Allocator,
+            _: []const u8,
+            _: []const u8,
+            _: []const u8,
+            _: []const u8,
+            total_json: []const u8,
+        ) Session.PaymentShowResult {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.show_calls += 1;
+            self.saw_total = std.mem.indexOf(u8, total_json, "12.50") != null and
+                std.mem.indexOf(u8, total_json, "USD") != null;
+            return switch (self.mode) {
+                .ok => .{
+                    .status = .ok,
+                    .method_name = allocator.dupe(u8, "https://google.com/pay") catch "",
+                    .details_json = allocator.dupe(u8, "{\"token\":\"tok_123\",\"card\":\"1111\"}") catch "{}",
+                },
+                .abort => .{ .status = .abort },
+                .not_supported => .{ .status = .not_supported },
+            };
+        }
+    };
+
+    var mock: MockState = .{};
+    page.session.payment_hook = .{
+        .context = @ptrCast(&mock),
+        .can_make_payment = MockState.canMakePayment,
+        .show = MockState.show,
+    };
+    defer page.session.payment_hook = null;
+
+    const frame = page.frame().?;
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\window.__out = {};
+            \\(async () => {
+            \\  const req = new PaymentRequest(
+            \\    [{
+            \\      supportedMethods: 'https://google.com/pay',
+            \\      data: { gatewayMerchantId: 'exampleGatewayMerchantId' },
+            \\    }],
+            \\    { id: 'order-42', total: { label: 'Total', amount: { currency: 'USD', value: '12.50' } } },
+            \\  );
+            \\  window.__out.canMake = await req.canMakePayment();
+            \\  const resp = await req.show();
+            \\  window.__out.isResp = resp instanceof PaymentResponse;
+            \\  window.__out.requestId = resp.requestId;
+            \\  window.__out.methodName = resp.methodName;
+            \\  window.__out.token = resp.details.token;
+            \\  window.__out.card = resp.details.card;
+            \\  window.__out.sameDetails = resp.details === resp.details;
+            \\  await resp.complete('success');
+            \\  try {
+            \\    await resp.complete('success');
+            \\    window.__out.secondComplete = 'ok';
+            \\  } catch (e) {
+            \\    window.__out.secondComplete = e.name;
+            \\  }
+            \\})();
+        , null);
+        ls.local.runMicrotasks();
+    }
+
+    try testing.expectEqual(1, mock.can_make_calls);
+    try testing.expectEqual(1, mock.show_calls);
+    try testing.expect(mock.saw_google_pay);
+    try testing.expect(mock.saw_data);
+    try testing.expect(mock.saw_total);
+
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        const ok = try ls.local.exec(
+            \\window.__out.canMake === true &&
+            \\window.__out.isResp === true &&
+            \\window.__out.requestId === 'order-42' &&
+            \\window.__out.methodName === 'https://google.com/pay' &&
+            \\window.__out.token === 'tok_123' &&
+            \\window.__out.card === '1111' &&
+            \\window.__out.sameDetails === true &&
+            \\window.__out.secondComplete === 'InvalidStateError'
+        , null);
+        try testing.expect(ok.toBool());
+    }
+
+    // Abort and NotSupported paths.
+    mock.mode = .abort;
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\window.__abortErr = '';
+            \\new PaymentRequest(
+            \\  [{ supportedMethods: 'https://google.com/pay' }],
+            \\  { total: { label: 'T', amount: { currency: 'USD', value: '1.00' } } },
+            \\).show().catch(e => { window.__abortErr = e.name; });
+        , null);
+        ls.local.runMicrotasks();
+    }
+
+    mock.mode = .not_supported;
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\window.__notSupErr = '';
+            \\new PaymentRequest(
+            \\  [{ supportedMethods: 'https://google.com/pay' }],
+            \\  { total: { label: 'T', amount: { currency: 'USD', value: '1.00' } } },
+            \\).show().catch(e => { window.__notSupErr = e.name; });
+        , null);
+        ls.local.runMicrotasks();
+    }
+
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        const ok = try ls.local.exec("window.__abortErr === 'AbortError' && window.__notSupErr === 'NotSupportedError'", null);
+        try testing.expect(ok.toBool());
+    }
 }
