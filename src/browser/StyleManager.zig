@@ -8069,6 +8069,9 @@ const Geometry = struct {
                     return .auto;
                 }
             }
+            if (Calc.isCalc(trimmed)) {
+                return calcZIndex(trimmed);
+            }
             // A CSS <integer>: parseInt also takes 1_000
             const negative = std.mem.startsWith(u8, trimmed, "-");
             const digits = if (negative or std.mem.startsWith(u8, trimmed, "+")) trimmed[1..] else trimmed;
@@ -8080,6 +8083,22 @@ const Geometry = struct {
                 return .of(if (negative) std.math.minInt(i64) else std.math.maxInt(i64));
             };
             return .of(z);
+        }
+
+        // A calc() resolving to a number, rounded to the nearest integer (ties
+        // toward +infinity), as where an <integer> is expected
+        fn calcZIndex(value: []const u8) ?ZIndex {
+            var parser: Calc.Parser = .{ .tokenizer = .{ .input = value } };
+            const calc = parser.calc() orelse return null;
+            if (parser.nextToken() != null or calc.number == false) {
+                return null;
+            }
+            const z = @floor(calc.terms[0] + 0.5);
+            if (std.math.isNan(z)) {
+                return null;
+            }
+            const limit: f64 = @floatFromInt(std.math.maxInt(i32));
+            return .of(@intFromFloat(std.math.clamp(z, -limit, limit)));
         }
 
         // `contain` keeps the scroll in the box, `none` also kills the bounce we
