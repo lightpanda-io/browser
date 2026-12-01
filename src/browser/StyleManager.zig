@@ -66,7 +66,6 @@ geometry: Group(Geometry) = .{},
 touch_action: Group(TouchAction) = .{},
 text: Group(Text) = .{},
 text_wrap: Group(TextWrap) = .{},
-flow: Group(Flow) = .{},
 grid: Group(Grid) = .{},
 container: Group(Container) = .{},
 
@@ -1904,7 +1903,6 @@ fn ownValuesChanged(self: *StyleManager, el: *Element, groups: Memos) ?OwnChange
                 .touch_action => self.touchActionProps(el),
                 .text => self.text.ownProps(self.arena.allocator(), el, frame),
                 .text_wrap => self.textWrapProps(el),
-                .flow => self.flowProps(el),
                 .grid => self.gridProps(el),
                 .container => self.container.ownProps(self.arena.allocator(), el, frame),
                 .layout, .heights => comptime unreachable,
@@ -2625,7 +2623,7 @@ fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, boxes: *BoxScop
                     // Entries hold the element's own values
                     .geometry, .text, .grid, .container => _ = group.memo.remove(el),
                     // Entries hold resolved values: el's reach its descendants
-                    .visibility, .touch_action, .text_wrap, .flow => self.dropInherited(&group.memo, node),
+                    .visibility, .touch_action, .text_wrap => self.dropInherited(&group.memo, node),
                     .layout, .heights => unreachable,
                 }
             },
@@ -2819,7 +2817,7 @@ fn dropSubtree(self: *StyleManager, root: *Node, memos: Memos, budget: *usize) b
 
 /// The memos an inline write can invalidate on its own, one per Group. Plus
 /// the layout memos comes from several groups.
-const Memo = enum { visibility, geometry, touch_action, text, text_wrap, flow, grid, container, layout, heights };
+const Memo = enum { visibility, geometry, touch_action, text, text_wrap, grid, container, layout, heights };
 const Memos = std.EnumSet(Memo);
 
 comptime {
@@ -3046,7 +3044,7 @@ fn invalidateInline(self: *StyleManager, el: *Element, reach_: Memos, moves_box:
                     // children, but not their styles.
                     .geometry, .text, .grid, .container => _ = group.memo.remove(el),
                     // Entries hold resolved values: el's reach its descendants
-                    .visibility, .touch_action, .text_wrap, .flow => self.dropInherited(&group.memo, el.asNode()),
+                    .visibility, .touch_action, .text_wrap => self.dropInherited(&group.memo, el.asNode()),
                     .layout, .heights => unreachable,
                 };
             },
@@ -3681,17 +3679,16 @@ pub fn hitFacts(self: *StyleManager, el: *Element) HitFacts {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .{};
     const visibility = self.visibilityProps(el);
-    const flow = self.flowProps(el);
     // On the root element it computes to block instead
     const contents = visibility.box == .contents and if (el.asNode().parentNode()) |parent| parent._type != .document else true;
-    const in_flow = flow.position.outOfFlow() == false and flow.floated == false;
+    const in_flow = visibility.position.outOfFlow() == false and visibility.floated == false;
     return .{
         .display_none = visibility.display == .none,
         .hittable = !visibility.visibility_hidden and !visibility.pointer_events_none and contents == false,
         .contents = contents,
         .row = visibility.display == .flex and visibility.flex_column == false,
         .grid = visibility.display == .grid and self.childFlow(el) == .grid,
-        .position = flow.position,
+        .position = visibility.position,
         .line = switch (visibility.box) {
             .block_level, .table, .table_row, .table_row_group => if (in_flow) .block else .line,
             .table_cell => if (in_flow) .cell else .line,
@@ -4018,8 +4015,7 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
     if (width.unit == .content) {
         return .shrink;
     }
-    const flow = self.flowProps(el);
-    if (flow.position.outOfFlow()) {
+    if (vis.position.outOfFlow()) {
         // Pinned on both sides, it stretches between them (CSS 2 §10.3.7).
         // It's blockified, so an inline box does too; a table and a
         // replaced box keep their own width.
@@ -4030,7 +4026,7 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
         return .fill;
     }
     // A row fills its table; the table and its cells shrink to their content
-    if ((vis.box != .block_level and vis.box != .table_row and vis.box != .table_row_group) or el.getTag().isReplacedOrControl() or flow.floated) {
+    if ((vis.box != .block_level and vis.box != .table_row and vis.box != .table_row_group) or el.getTag().isReplacedOrControl() or vis.floated) {
         return .shrink;
     }
     const parent = self.boxParent(el) orelse return .fill;
@@ -4046,7 +4042,7 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
 pub fn isFlexRowItem(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    if (self.flowProps(el).position.outOfFlow()) {
+    if (self.visibilityProps(el).position.outOfFlow()) {
         return false;
     }
     const parent = self.boxParent(el) orelse return false;
@@ -4096,7 +4092,7 @@ pub fn inlineMargins(self: *StyleManager, el: *Element, containing_width: ?f64) 
 pub fn inlineInsets(self: *StyleManager, el: *Element, containing_width: f64) f64 {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return 0;
-    if (self.flowProps(el).position.outOfFlow() == false) {
+    if (self.visibilityProps(el).position.outOfFlow() == false) {
         return 0;
     }
     const left, const right = self.geometry.ownPair(self.arena.allocator(), el, "left", "right", self.frame);
@@ -4312,12 +4308,12 @@ fn boxGenerated(el: *Element, props: Visibility.Computed) bool {
 pub fn containingBlock(self: *StyleManager, el: *Element) ?*Element {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return self.boxParent(el);
-    switch (self.flowProps(el).position) {
+    switch (self.visibilityProps(el).position) {
         .fixed => return null,
         .absolute => {
             var current = self.boxParent(el);
             while (current) |c| : (current = self.boxParent(c)) {
-                if (self.flowProps(c).position != .static) {
+                if (self.visibilityProps(c).position != .static) {
                     return c;
                 }
             }
@@ -4351,16 +4347,17 @@ pub fn isPlainInline(self: *StyleManager, el: *Element) bool {
 }
 
 fn plainInline(self: *StyleManager, el: *Element) bool {
-    if (self.visibilityProps(el).box != .inline_level or el.getTag().isReplacedOrControl()) {
+    const vis = self.visibilityProps(el);
+    if (vis.box != .inline_level or el.getTag().isReplacedOrControl()) {
         return false;
     }
     // Floats, out-of-flow boxes and flex/grid items are blockified
-    const flow = self.flowProps(el);
-    if (flow.position.outOfFlow() or flow.floated) {
+    if (vis.position.outOfFlow() or vis.floated) {
         return false;
     }
     const parent = self.boxParent(el) orelse return false;
-    return self.visibilityProps(parent).display != .flex and self.visibilityProps(parent).display != .grid;
+    const parent_display = self.visibilityProps(parent).display;
+    return parent_display != .flex and parent_display != .grid;
 }
 
 /// The children lay out side by side: a flex row, a grid or a table row.
@@ -4422,7 +4419,7 @@ pub fn gridOf(self: *StyleManager, el: *Element) ?*Element {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
     const parent = el.asNode().flatTreeParentElement(self.frame) orelse return null;
-    if (self.visibilityProps(parent).display != .grid or self.flowProps(el).position.outOfFlow()) {
+    if (self.visibilityProps(parent).display != .grid or self.visibilityProps(el).position.outOfFlow()) {
         return null;
     }
     return if (self.gridFlow(parent) == .wrap) parent else null;
@@ -4445,8 +4442,8 @@ pub const Alongside = enum {
 pub fn alongside(self: *StyleManager, el: *Element) Alongside {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .line;
-    const flow = self.flowProps(el);
-    if (flow.position.outOfFlow()) {
+    const vis = self.visibilityProps(el);
+    if (vis.position.outOfFlow()) {
         return .line;
     }
     if (self.boxParent(el)) |parent| {
@@ -4458,10 +4455,10 @@ pub fn alongside(self: *StyleManager, el: *Element) Alongside {
             .none, .other => {},
         }
     }
-    if (flow.floated) {
+    if (vis.floated) {
         return .line;
     }
-    return switch (self.visibilityProps(el).box) {
+    return switch (vis.box) {
         .table_cell => .row,
         .block_level, .table, .table_row, .table_row_group => .block,
         .inline_level, .atomic_inline, .contents => .line,
@@ -4670,12 +4667,10 @@ fn evaluateQuery(self: *StyleManager, container: *Element, query: *const Contain
 /// flow those are blocks.
 pub fn takesMargins(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
-    switch (self.visibilityProps(el).box) {
+    const vis = self.visibilityProps(el);
+    switch (vis.box) {
         .contents => return self.generatesBox(el),
-        .table_cell, .table_row, .table_row_group => {
-            const flow = self.flowProps(el);
-            return flow.position.outOfFlow() or flow.floated;
-        },
+        .table_cell, .table_row, .table_row_group => return vis.position.outOfFlow() or vis.floated,
         else => return true,
     }
 }
@@ -4684,22 +4679,22 @@ pub fn takesMargins(self: *StyleManager, el: *Element) bool {
 pub fn isTableCell(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    if (self.visibilityProps(el).box != .table_cell) {
+    const vis = self.visibilityProps(el);
+    if (vis.box != .table_cell) {
         return false;
     }
-    const flow = self.flowProps(el);
-    return flow.position.outOfFlow() == false and flow.floated == false;
+    return vis.position.outOfFlow() == false and vis.floated == false;
 }
 
 pub fn isBlockLevel(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    switch (self.visibilityProps(el).box) {
+    const vis = self.visibilityProps(el);
+    switch (vis.box) {
         .block_level, .table, .table_row, .table_row_group => {},
         .inline_level, .atomic_inline, .contents, .table_cell => return false,
     }
-    const flow = self.flowProps(el);
-    return flow.position.outOfFlow() == false and flow.floated == false;
+    return vis.position.outOfFlow() == false and vis.floated == false;
 }
 
 /// How a box takes part in its parent's flow, for the walks that would
@@ -4722,12 +4717,11 @@ pub fn flowRole(self: *StyleManager, el: *Element) FlowRole {
     if (visibility.display == .none) {
         return .none;
     }
-    const flow = self.flowProps(el);
-    if (flow.position.outOfFlow()) {
+    if (visibility.position.outOfFlow()) {
         return .out_of_flow;
     }
     return switch (visibility.box) {
-        .block_level, .table, .table_row, .table_row_group => if (flow.floated) .line else .block,
+        .block_level, .table, .table_row, .table_row_group => if (visibility.floated) .line else .block,
         .inline_level, .atomic_inline, .contents, .table_cell => .line,
     };
 }
@@ -4736,21 +4730,21 @@ pub fn flowRole(self: *StyleManager, el: *Element) FlowRole {
 pub fn isOutOfFlow(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    return self.flowProps(el).position.outOfFlow();
+    return self.visibilityProps(el).position.outOfFlow();
 }
 
 /// Own property, not inherited.
 pub fn position(self: *StyleManager, el: *Element) Position {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .static;
-    return self.flowProps(el).position;
+    return self.visibilityProps(el).position;
 }
 
 /// `position: fixed` on `el` or on a box above it.
 pub fn inFixedBox(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    return self.flowProps(el).in_fixed;
+    return self.visibilityProps(el).in_fixed;
 }
 
 /// Overflow along x is clipped or scrolled within the box, so it doesn't
@@ -4776,7 +4770,7 @@ pub const Side = enum { top, right, bottom, left };
 pub fn heightInsets(self: *StyleManager, el: *Element) ?[2]BoxLength {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
-    if (self.flowProps(el).position.outOfFlow() == false) {
+    if (self.visibilityProps(el).position.outOfFlow() == false) {
         return null;
     }
     const top, const bottom = self.insets(el, .top, .bottom);
@@ -5239,11 +5233,6 @@ fn textWrapProps(self: *StyleManager, el: *Element) TextWrap.Computed {
 /// Callers must have run rebuildIfDirty, which resets the memo.
 fn geometryProps(self: *StyleManager, el: *Element) Geometry.Computed {
     return self.geometry.ownProps(self.arena.allocator(), el, self.frame);
-}
-
-/// Callers must have run rebuildIfDirty, which resets the memo.
-fn flowProps(self: *StyleManager, el: *Element) Flow.Computed {
-    return self.flow.inheritedProps(self.arena.allocator(), el, self.frame);
 }
 
 /// Callers must have run rebuildIfDirty, which resets the memo.
@@ -7489,7 +7478,7 @@ const Calc = struct {
 const Visibility = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content" };
+        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content", "position", "float" };
 
         // Null for an invalid value: the declaration is dropped
         keyword: ?DisplayKeyword = null,
@@ -7500,6 +7489,8 @@ const Visibility = struct {
         visibility_hidden: ??bool = null,
         opacity_zero: ?bool = null,
         pointer_events_none: ??bool = null,
+        position: ?Position = null,
+        floated: ?bool = null,
 
         pub fn accepts(id: properties.Id, value: []const u8) bool {
             return id != .display or DisplayKeyword.parse(value) != null;
@@ -7546,6 +7537,13 @@ const Visibility = struct {
                         "bounding-box",
                     });
                 },
+                .position => {
+                    self.position = Position.parse(value);
+                },
+                .float => {
+                    self.floated = std.ascii.eqlIgnoreCase(value, "left") or std.ascii.eqlIgnoreCase(value, "right") or
+                        std.ascii.eqlIgnoreCase(value, "inline-start") or std.ascii.eqlIgnoreCase(value, "inline-end");
+                },
                 else => {},
             }
         }
@@ -7579,9 +7577,11 @@ const Visibility = struct {
         pointer_events_none: ?bool = null,
         // see Node.isOutsideFlatTree. Hidden like display:none
         outside_flat_tree: bool = false,
+        position: Position = .static,
+        floated: bool = false,
     };
 
-    const Computed = packed struct(u20) {
+    const Computed = packed struct(u25) {
         display: Display = .other,
         box: Box = .inline_level,
         // Unresolved: `inherit` reads the parent's, `ua` the tag's default
@@ -7594,6 +7594,9 @@ const Visibility = struct {
         pointer_events_none: bool = false, // inherited
         in_display_none: bool = false, // This element or an ancestor
         in_opacity_zero: bool = false, // This element or an ancestor
+        position: Position = .static,
+        floated: bool = false,
+        in_fixed: bool = false, // This element or an ancestor
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
@@ -7610,6 +7613,9 @@ const Visibility = struct {
                 .pointer_events_none = own.pointer_events_none orelse parent.pointer_events_none,
                 .in_display_none = kind == .none or own.outside_flat_tree or parent.in_display_none,
                 .in_opacity_zero = own.opacity_zero or parent.in_opacity_zero,
+                .position = own.position,
+                .floated = own.floated,
+                .in_fixed = own.position == .fixed or parent.in_fixed,
             };
         }
 
@@ -8493,47 +8499,6 @@ pub const Container = struct {
 };
 
 /// Where a box sits: its position and whether it floats.
-const Flow = struct {
-    const Declared = struct {
-        const names = [_][]const u8{ "position", "float" };
-
-        position: ?Position = null,
-        floated: ?bool = null,
-
-        fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
-            switch (id) {
-                .position => {
-                    self.position = Position.parse(value);
-                },
-                .float => {
-                    self.floated = std.ascii.eqlIgnoreCase(value, "left") or std.ascii.eqlIgnoreCase(value, "right") or
-                        std.ascii.eqlIgnoreCase(value, "inline-start") or std.ascii.eqlIgnoreCase(value, "inline-end");
-                },
-                else => {},
-            }
-        }
-    };
-
-    pub const Cascaded = struct {
-        position: Position = .static,
-        floated: bool = false,
-    };
-
-    const Computed = packed struct(u5) {
-        position: Position = .static,
-        floated: bool = false,
-        in_fixed: bool = false, // This element or an ancestor
-
-        fn resolve(own: Cascaded, parent: Computed) Computed {
-            return .{
-                .position = own.position,
-                .floated = own.floated,
-                .in_fixed = own.position == .fixed or parent.in_fixed,
-            };
-        }
-    };
-};
-
 /// A grid container's column tracks, and where an item sits among them.
 /// Rows aren't modelled: an item's row is where the columns wrap. The gaps
 /// are a flex container's too.
@@ -8889,14 +8854,13 @@ const Var = struct {
 };
 
 const Declarations = struct {
-    const names = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Flow.Declared.names ++ Grid.Declared.names ++ Container.Declared.names;
+    const names = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Grid.Declared.names ++ Container.Declared.names;
 
     visibility: Visibility.Declared = .{},
     geometry: Geometry.Declared = .{},
     touch_action: TouchAction.Declared = .{},
     text: Text.Declared = .{},
     text_wrap: TextWrap.Declared = .{},
-    flow: Flow.Declared = .{},
     grid: Grid.Declared = .{},
     container: Container.Declared = .{},
 
@@ -10438,8 +10402,8 @@ test "StyleManager: inlineDeclared: scan matches the parsed style object" {
         .{ .geometry = .{ .width = .{ .value = 2, .unit = .em } } },
         .{ .visibility = .{ .keyword = .flex } },
         .{ .visibility = .{ .keyword = .inline_grid } },
-        .{ .geometry = .{ .width = .{ .unit = .content } }, .flow = .{ .position = .absolute, .floated = true } },
-        .{ .geometry = .{ .width = .{ .unit = .content } }, .flow = .{ .position = .relative, .floated = false } },
+        .{ .geometry = .{ .width = .{ .unit = .content } }, .visibility = .{ .position = .absolute, .floated = true } },
+        .{ .geometry = .{ .width = .{ .unit = .content } }, .visibility = .{ .position = .relative, .floated = false } },
     };
 
     var i: usize = 0;
@@ -10451,7 +10415,6 @@ test "StyleManager: inlineDeclared: scan matches the parsed style object" {
         try std.testing.expectEqual(expected[i], scanned);
         try std.testing.expectEqual(expected[i].visibility, inlineDeclared(Visibility.Declared, el, frame).props(.any));
         try std.testing.expectEqual(expected[i].geometry, inlineDeclared(Geometry.Declared, el, frame).props(.any));
-        try std.testing.expectEqual(expected[i].flow, inlineDeclared(Flow.Declared, el, frame).props(.any));
         // scanning never creates the style object
         try testing.expectEqual(null, el.existingStyle(frame));
         const materialized = extractDeclared(Declarations, (try el.getOrCreateStyle(frame)).asCSSStyleDeclaration().declarationBlock(), frame).props(.any);
@@ -12364,8 +12327,6 @@ test "StyleManager: memo: an inherited inline write drops the element's subtree"
     try testing.expectEqual(false, sm.visibility.memo.contains(b));
     try testing.expectEqual(true, sm.visibility.memo.contains(body.as(Element)));
     try testing.expectEqual(true, sm.visibility.memo.contains(span));
-    // flow doesn't declare visibility
-    try testing.expectEqual(true, sm.flow.memo.contains(b));
     try testing.expectEqual(true, sm.hasVisibilityHiddenInherited(b));
     try testing.expectEqual(true, sm.hasVisibilityHiddenInherited(i));
 
