@@ -549,6 +549,7 @@ test "RobotsGate: 5xx and unexpected status codes fail with RobotsUnreachable" {
 }
 
 test "RobotsGate: bot challenge on 403, 405, or 429 fails with BotChallenge without caching" {
+    testing.expectLog(&.{ .http, .http, .http });
     const Case = struct {
         status: u16,
         headers: []const http.Header,
