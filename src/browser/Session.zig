@@ -124,7 +124,8 @@ experimental_features: Config.ExperimentalFeatures,
 /// (goto, search, waitForSelector, …) without sitting through the full
 /// timeout.
 cancel_hook: ?CancelHook = null,
-payment_hook: ?PaymentHook = null,
+/// Host handler for `PaymentRequest`; see `PaymentRequest.Hook`.
+payment_hook: ?@import("webapi/payment/PaymentRequest.zig").Hook = null,
 tool_observer: ?@import("tools.zig").Observer = null,
 
 // Download handling configured via the `Browser.setDownloadBehavior` CDP
@@ -152,33 +153,6 @@ pub const DownloadBehavior = enum {
 const CancelHook = struct {
     context: *anyopaque,
     check: *const fn (*anyopaque) bool,
-};
-
-pub const PaymentShowResult = struct {
-    pub const Status = enum { ok, abort, not_supported };
-    status: Status = .not_supported,
-    method_name: []const u8 = "",
-    details_json: []const u8 = "",
-};
-
-/// Caller-supplied Payment Request API handler (e.g. Android Google Pay).
-pub const PaymentHook = struct {
-    context: *anyopaque,
-    can_make_payment: *const fn (
-        ctx: *anyopaque,
-        origin: []const u8,
-        method_names_json: []const u8,
-        method_data_json: []const u8,
-    ) bool,
-    show: *const fn (
-        ctx: *anyopaque,
-        allocator: std.mem.Allocator,
-        origin: []const u8,
-        request_id: []const u8,
-        method_names_json: []const u8,
-        method_data_json: []const u8,
-        total_json: []const u8,
-    ) PaymentShowResult,
 };
 
 pub fn isCancelled(self: *const Session) bool {

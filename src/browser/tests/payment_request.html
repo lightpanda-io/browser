@@ -166,6 +166,14 @@
   }
 </script>
 
+<script id=method_data_object>
+  for (const data of ['x', 1, null]) {
+    testing.expectError('TypeError', () => new PaymentRequest([{ supportedMethods: 'https://example.com/pay', data }], DETAILS));
+  }
+  new PaymentRequest([{ supportedMethods: 'https://example.com/pay', data: undefined }], DETAILS);
+  new PaymentRequest([{ supportedMethods: 'https://example.com/pay', data: { a: 1 } }], DETAILS);
+</script>
+
 <script id=events>
   {
     const e = new PaymentRequestUpdateEvent('shippingaddresschange', { bubbles: true });

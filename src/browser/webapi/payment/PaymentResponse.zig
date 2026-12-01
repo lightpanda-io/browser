@@ -20,6 +20,7 @@ const lp = @import("lightpanda");
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
 const EventTarget = @import("../EventTarget.zig");
+const PaymentRequest = @import("PaymentRequest.zig");
 
 const Execution = js.Execution;
 
@@ -31,37 +32,40 @@ pub const Proto = EventTarget;
 _rc: lp.RC = .{},
 _arena: *lp.Arena,
 _proto: *EventTarget,
-_request_id: []const u8,
+_request: *PaymentRequest,
 _method_name: []const u8,
-_details_json: []const u8,
-_details: ?*js.GlobalSlot = null,
-_shipping_option: ?[]const u8 = null,
+_details: *js.GlobalSlot,
 _complete: bool = false,
 
 pub fn create(
     exec: *const Execution,
-    request_id: []const u8,
+    local: *const js.Local,
+    request: *PaymentRequest,
     method_name: []const u8,
     details_json: []const u8,
-    shipping_option: ?[]const u8,
 ) !*PaymentResponse {
-    const arena = try exec.getArena(.tiny, "PaymentResponse");
+    // Details carry the payment token, often past 1KB.
+    const arena = try exec.getArena(.small, "PaymentResponse");
     errdefer arena.release();
 
-    return exec._factory.eventTargetWithAllocator(arena.allocator(), PaymentResponse{
+    const details = try local.parseJSON(details_json);
+    const slot = try details.persistBare(arena.allocator());
+    errdefer slot.reset();
+
+    const response = try exec._factory.eventTargetWithAllocator(arena.allocator(), PaymentResponse{
         ._arena = arena,
         ._proto = undefined,
-        ._request_id = try arena.dupe(u8, request_id),
+        ._request = request,
         ._method_name = try arena.dupe(u8, method_name),
-        ._details_json = try arena.dupe(u8, details_json),
-        ._shipping_option = if (shipping_option) |s| try arena.dupe(u8, s) else null,
+        ._details = slot,
     });
+    request.acquireRef();
+    return response;
 }
 
 pub fn deinit(self: *PaymentResponse, page: *Page) void {
-    if (self._details) |slot| {
-        slot.reset();
-    }
+    self._details.reset();
+    self._request.releaseRef(page);
     page.removeTarget(self._proto);
     self._arena.release();
 }
@@ -79,22 +83,15 @@ pub fn asEventTarget(self: *PaymentResponse) *EventTarget {
 }
 
 fn getRequestId(self: *const PaymentResponse) []const u8 {
-    return self._request_id;
+    return self._request._request.id;
 }
 
 fn getMethodName(self: *const PaymentResponse) []const u8 {
     return self._method_name;
 }
 
-fn getDetails(self: *PaymentResponse, exec: *const Execution) !js.Value {
-    const local = exec.js.local.?;
-    if (self._details) |slot| {
-        return slot.local(local);
-    }
-    const raw = if (self._details_json.len == 0) "{}" else self._details_json;
-    const value = local.parseJSON(raw) catch return error.JsException;
-    self._details = try value.persistBare(self._arena.allocator());
-    return value;
+fn getDetails(self: *const PaymentResponse, exec: *const Execution) js.Value {
+    return self._details.local(exec.js.local.?);
 }
 
 fn getShippingAddress(_: *const PaymentResponse) ?js.Object {
@@ -102,7 +99,7 @@ fn getShippingAddress(_: *const PaymentResponse) ?js.Object {
 }
 
 fn getShippingOption(self: *const PaymentResponse) ?[]const u8 {
-    return self._shipping_option;
+    return self._request._shipping_option;
 }
 
 fn getPayerName(_: *const PaymentResponse) ?[]const u8 {
@@ -117,12 +114,33 @@ fn getPayerPhone(_: *const PaymentResponse) ?[]const u8 {
     return null;
 }
 
-fn complete(self: *PaymentResponse, _: ?[]const u8, exec: *const Execution) !js.Promise {
+fn complete(self: *PaymentResponse, result: ?PaymentRequest.Hook.Completion, exec: *const Execution) !js.Promise {
     if (self._complete) {
         return error.InvalidStateError;
     }
     self._complete = true;
+    const request = self._request;
+    const hook = request._pending._hook;
+    hook.complete(hook.context, &request._request, result orelse .unknown);
     return exec.js.local.?.resolvePromise({});
+}
+
+fn toJSON(self: *const PaymentResponse, exec: *const Execution) struct {
+    requestId: []const u8,
+    methodName: []const u8,
+    details: js.Value,
+    shippingAddress: ?js.Object = null,
+    shippingOption: ?[]const u8,
+    payerName: ?[]const u8 = null,
+    payerEmail: ?[]const u8 = null,
+    payerPhone: ?[]const u8 = null,
+} {
+    return .{
+        .requestId = self.getRequestId(),
+        .methodName = self._method_name,
+        .details = self.getDetails(exec),
+        .shippingOption = self.getShippingOption(),
+    };
 }
 
 pub const JsApi = struct {
@@ -143,4 +161,5 @@ pub const JsApi = struct {
     pub const payerPhone = bridge.accessor(getPayerPhone, null, .{});
 
     pub const complete = bridge.function(PaymentResponse.complete, .{});
+    pub const toJSON = bridge.function(PaymentResponse.toJSON, .{});
 };

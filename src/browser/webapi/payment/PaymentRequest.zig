@@ -24,6 +24,7 @@ const URL = @import("../../URL.zig");
 const Page = @import("../../Page.zig");
 
 const EventTarget = @import("../EventTarget.zig");
+const DOMException = @import("../DOMException.zig");
 const PaymentResponse = @import("PaymentResponse.zig");
 
 const Execution = js.Execution;
@@ -39,12 +40,9 @@ pub const Proto = EventTarget;
 _rc: lp.RC = .{},
 _arena: *lp.Arena,
 _proto: *EventTarget,
-_id: []const u8,
-_origin: []const u8,
-_method_names_json: []const u8,
-_method_data_json: []const u8,
-_total_json: []const u8,
+_request: Hook.Request,
 _closed: bool = false,
+_pending: Pending = .{},
 _shipping_option: ?[]const u8 = null,
 _shipping_type: ?ShippingType = null,
 
@@ -55,12 +53,110 @@ const ShippingType = enum {
     pub const js_enum_from_string = true;
 };
 
-const PaymentCurrencyAmount = struct {
+/// Host handler for show() and canMakePayment(), e.g. Google Pay on Android.
+/// Installed as `Session.payment_hook`.
+/// Every callback runs on the browser thread and must return without waiting
+/// on the user.
+pub const Hook = struct {
+    context: *anyopaque,
+    can_make_payment: *const fn (ctx: *anyopaque, request: *const Request) bool,
+    /// Opens the payment UI. The host reports its outcome later with
+    /// `pending.settle`; `request` stays valid until then. Returns false when
+    /// it opens none: `show()` then rejects with NotSupportedError.
+    show: *const fn (ctx: *anyopaque, request: *const Request, pending: *Pending) bool,
+    /// Closes the UI of a shown request: the page aborted it or went away.
+    /// `pending` must not be settled afterwards.
+    abort: *const fn (ctx: *anyopaque, pending: *Pending) void,
+    /// The page called `PaymentResponse.complete()`, or `.fail` when a settled
+    /// payment could not be handed to the page.
+    complete: *const fn (ctx: *anyopaque, request: *const Request, result: Completion) void,
+
+    pub const Request = struct {
+        /// Origin of the realm that constructed the request.
+        origin: []const u8,
+        id: []const u8,
+        methods: []const Method,
+        total: PaymentItem,
+    };
+
+    pub const Method = struct {
+        name: []const u8,
+        /// The method's `data` as JSON, `{}` when absent.
+        data_json: []const u8,
+    };
+
+    pub const ShowResult = union(enum) {
+        ok: struct {
+            method_name: []const u8,
+            details_json: []const u8,
+        },
+        abort,
+        not_supported,
+    };
+
+    pub const Completion = enum {
+        fail,
+        success,
+        unknown,
+        pub const js_enum_from_string = true;
+    };
+};
+
+/// A shown request, until the host settles it or it is aborted.
+pub const Pending = struct {
+    _resolver: ?js.PromiseResolver.Global = null,
+    _exec: js.ExecutionHandle = undefined,
+    _hook: Hook = undefined,
+
+    /// Settles the promise `show()` returned. Called once, on the browser
+    /// thread, outside any hook callback; the result is copied.
+    pub fn settle(self: *Pending, result: Hook.ShowResult) void {
+        const resolver = self.take() orelse return;
+        defer resolver.release();
+        // Its realm is gone, so is the page's interest in the result.
+        const exec = self._exec.get() orelse return;
+
+        var ls: js.Local.Scope = undefined;
+        exec.js.localScope(&ls);
+        defer ls.deinit();
+        const local = &ls.local;
+        const promise = resolver.local(local);
+        const err = switch (result) {
+            .ok => |ok| blk: {
+                const request: *PaymentRequest = @fieldParentPtr("_pending", self);
+                var try_catch: js.TryCatch = undefined;
+                try_catch.init(local);
+                defer try_catch.deinit();
+                const response = PaymentResponse.create(exec, local, request, ok.method_name, ok.details_json) catch {
+                    self._hook.complete(self._hook.context, &request._request, .fail);
+                    break :blk error.OperationError;
+                };
+                return promise.resolve("PaymentRequest.show", response);
+            },
+            .abort => error.AbortError,
+            .not_supported => error.NotSupported,
+        };
+        promise.rejectError("PaymentRequest.show", .{ .dom_exception = .{ .err = err } });
+    }
+
+    fn take(self: *Pending) ?js.PromiseResolver.Global {
+        defer self._resolver = null;
+        return self._resolver;
+    }
+
+    fn dismiss(self: *Pending) ?js.PromiseResolver.Global {
+        const resolver = self.take() orelse return null;
+        self._hook.abort(self._hook.context, self);
+        return resolver;
+    }
+};
+
+pub const PaymentCurrencyAmount = struct {
     currency: []const u8,
     value: []const u8,
 };
 
-const PaymentItem = struct {
+pub const PaymentItem = struct {
     amount: PaymentCurrencyAmount,
     label: []const u8,
 };
@@ -102,6 +198,13 @@ pub fn init(
     options_: ?PaymentOptions,
     exec: *const Execution,
 ) !*PaymentRequest {
+    for (method_data) |md| {
+        const data = md.data orelse continue;
+        if (!data.isUndefined() and !data.isObject()) {
+            return exec.js.typeError("PaymentMethodData.data is not an object");
+        }
+    }
+
     // Chrome's order decides which error a multiply-invalid request throws.
     if (details.id) |id| {
         try validateLength(id, exec);
@@ -152,7 +255,7 @@ pub fn init(
         try validateMethod(modifier.supportedMethods, exec);
     }
 
-    const arena = try exec.getArena(.tiny, "PaymentRequest");
+    const arena = try exec.getArena(.small, "PaymentRequest");
     errdefer arena.release();
 
     const id = if (details.id) |id| try arena.dupe(u8, id) else blk: {
@@ -161,62 +264,39 @@ pub fn init(
         break :blk uuid;
     };
 
-    const alloc = arena.allocator();
-    const origin = try arena.dupe(u8, exec.origin() orelse "");
-    const method_names_json = try serializeMethodNames(alloc, method_data);
-    const method_data_json = try serializeMethodData(alloc, method_data, exec.call_arena);
-    const total_json = try std.json.Stringify.valueAlloc(alloc, .{
-        .currency = details.total.amount.currency,
-        .value = details.total.amount.value,
-    }, .{});
+    const methods = try arena.alloc(Hook.Method, method_data.len);
+    for (methods, method_data) |*m, md| {
+        const data_json = (if (md.data) |v| try v.toJson(exec.call_arena) else null) orelse "{}";
+        m.* = .{
+            .name = try arena.dupe(u8, md.supportedMethods),
+            .data_json = try arena.dupe(u8, data_json),
+        };
+    }
 
-    return exec._factory.eventTargetWithAllocator(alloc, PaymentRequest{
+    return exec._factory.eventTargetWithAllocator(arena.allocator(), PaymentRequest{
         ._arena = arena,
         ._proto = undefined,
-        ._id = id,
-        ._origin = origin,
-        ._method_names_json = method_names_json,
-        ._method_data_json = method_data_json,
-        ._total_json = total_json,
+        ._request = .{
+            .origin = try arena.dupe(u8, exec.origin() orelse ""),
+            .id = id,
+            .methods = methods,
+            .total = .{
+                .label = try arena.dupe(u8, details.total.label),
+                .amount = .{
+                    .currency = try arena.dupe(u8, details.total.amount.currency),
+                    .value = try arena.dupe(u8, details.total.amount.value),
+                },
+            },
+        },
         ._shipping_option = if (selected_shipping) |s| try arena.dupe(u8, s) else null,
         ._shipping_type = if (options.requestShipping) options.shippingType else null,
     });
 }
 
-fn serializeMethodNames(allocator: std.mem.Allocator, method_data: []const PaymentMethodData) ![]u8 {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    var jws: std.json.Stringify = .{ .writer = &out.writer };
-    try jws.beginArray();
-    for (method_data) |md| {
-        try jws.write(md.supportedMethods);
-    }
-    try jws.endArray();
-    return out.toOwnedSlice();
-}
-
-fn serializeMethodData(allocator: std.mem.Allocator, method_data: []const PaymentMethodData, scratch: std.mem.Allocator) ![]u8 {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    var jws: std.json.Stringify = .{ .writer = &out.writer };
-    try jws.beginObject();
-    for (method_data) |md| {
-        try jws.objectField(md.supportedMethods);
-        if (md.data) |v| {
-            if (try v.toJson(scratch)) |raw| {
-                try jws.beginWriteRaw();
-                try jws.writer.writeAll(raw);
-                jws.endWriteRaw();
-                continue;
-            }
-        }
-        try jws.beginWriteRaw();
-        try jws.writer.writeAll("{}");
-        jws.endWriteRaw();
-    }
-    try jws.endObject();
-    return out.toOwnedSlice();
-}
-
 pub fn deinit(self: *PaymentRequest, page: *Page) void {
+    if (self._pending.dismiss()) |resolver| {
+        resolver.release();
+    }
     page.removeTarget(self._proto);
     self._arena.release();
 }
@@ -344,37 +424,26 @@ pub fn show(self: *PaymentRequest, _: ?js.Value, exec: *const Execution) !js.Pro
     }
     self._closed = true;
     const hook = exec.page.session.payment_hook orelse return error.NotSupported;
-    const heartbeat = &exec.page.session.browser.http_client.heartbeat;
-    heartbeat.enterWait();
-    defer heartbeat.exitWait();
-    const res = hook.show(
-        hook.context,
-        exec.call_arena,
-        self._origin,
-        self._id,
-        self._method_names_json,
-        self._method_data_json,
-        self._total_json,
-    );
-    return switch (res.status) {
-        .ok => blk: {
-            const response = try PaymentResponse.create(
-                exec,
-                self._id,
-                res.method_name,
-                res.details_json,
-                self._shipping_option,
-            );
-            break :blk exec.js.local.?.resolvePromise(response);
-        },
-        .abort => error.AbortError,
-        .not_supported => error.NotSupported,
+    const resolver = exec.js.local.?.createPromiseResolver();
+    self._pending = .{
+        ._resolver = try resolver.persist(),
+        ._exec = exec.handle(),
+        ._hook = hook,
     };
+    if (!hook.show(hook.context, &self._request, &self._pending)) {
+        self._pending.take().?.release();
+        return error.NotSupported;
+    }
+    return resolver.promise();
 }
 
-// Only an interactive request can be aborted, and none ever is.
-pub fn abort(_: *PaymentRequest) !js.Promise {
-    return error.InvalidStateError;
+pub fn abort(self: *PaymentRequest, exec: *const Execution) !js.Promise {
+    const resolver = self._pending.dismiss() orelse return error.InvalidStateError;
+    defer resolver.release();
+    const local = exec.js.local.?;
+    // Settled without a microtask checkpoint: the caller is still running.
+    try resolver.local(local).rejectValue(try local.zigValueToJs(DOMException.fromError(error.AbortError).?, .{}));
+    return local.resolvePromise({});
 }
 
 fn canMakePayment(self: *PaymentRequest, exec: *const Execution) !js.Promise {
@@ -382,12 +451,7 @@ fn canMakePayment(self: *PaymentRequest, exec: *const Execution) !js.Promise {
         return error.InvalidStateError;
     }
     const ready = if (exec.page.session.payment_hook) |hook|
-        hook.can_make_payment(
-            hook.context,
-            self._origin,
-            self._method_names_json,
-            self._method_data_json,
-        )
+        hook.can_make_payment(hook.context, &self._request)
     else
         false;
     return exec.js.local.?.resolvePromise(ready);
@@ -399,7 +463,7 @@ fn hasEnrolledInstrument(self: *PaymentRequest, exec: *const Execution) !js.Prom
 }
 
 fn getId(self: *const PaymentRequest) []const u8 {
-    return self._id;
+    return self._request.id;
 }
 
 fn getShippingAddress(_: *const PaymentRequest) ?js.Object {
@@ -441,164 +505,104 @@ pub const JsApi = struct {
 };
 
 const testing = @import("../../../testing.zig");
-const Session = @import("../../Session.zig");
 
 test "WebApi: PaymentRequest" {
     try testing.htmlRunner("payment_request.html", .{});
 }
 
 test "WebApi: PaymentRequest with Session.payment_hook" {
-    const page = try testing.pageTest("hi.html", .{});
-    defer page.close();
-
-    const MockState = struct {
-        mode: Session.PaymentShowResult.Status = .ok,
+    const Mock = struct {
         can_make_calls: usize = 0,
         show_calls: usize = 0,
+        abort_calls: usize = 0,
         saw_google_pay: bool = false,
-        saw_total: bool = false,
         saw_data: bool = false,
+        saw_total: bool = false,
+        completions: [4]Hook.Completion = undefined,
+        completion_count: usize = 0,
+        settles: [8]Settle = undefined,
+        settle_count: usize = 0,
 
-        fn canMakePayment(
-            ctx: *anyopaque,
-            _: []const u8,
-            method_names_json: []const u8,
-            method_data_json: []const u8,
-        ) bool {
+        const Settle = struct {
+            pending: *Pending,
+            result: Hook.ShowResult,
+
+            fn run(ctx: *anyopaque) anyerror!?u32 {
+                const self: *Settle = @ptrCast(@alignCast(ctx));
+                self.pending.settle(self.result);
+                return null;
+            }
+        };
+
+        fn canMakePayment(ctx: *anyopaque, request: *const Hook.Request) bool {
             const self: *@This() = @ptrCast(@alignCast(ctx));
             self.can_make_calls += 1;
-            self.saw_google_pay = std.mem.indexOf(u8, method_names_json, "https://google.com/pay") != null;
-            self.saw_data = std.mem.indexOf(u8, method_data_json, "exampleGatewayMerchantId") != null;
+            const method = request.methods[0];
+            self.saw_google_pay = request.methods.len == 1 and std.mem.eql(u8, method.name, "https://google.com/pay");
+            self.saw_data = std.mem.indexOf(u8, method.data_json, "exampleGatewayMerchantId") != null;
             return self.saw_google_pay;
         }
 
-        fn show(
-            ctx: *anyopaque,
-            allocator: std.mem.Allocator,
-            _: []const u8,
-            _: []const u8,
-            _: []const u8,
-            _: []const u8,
-            total_json: []const u8,
-        ) Session.PaymentShowResult {
+        // The request id picks the outcome; "decline" opens no UI, "wait" is
+        // never settled, and
+        // "late" settles after its realm has navigated away.
+        fn show(ctx: *anyopaque, request: *const Hook.Request, pending: *Pending) bool {
             const self: *@This() = @ptrCast(@alignCast(ctx));
             self.show_calls += 1;
-            self.saw_total = std.mem.indexOf(u8, total_json, "12.50") != null and
-                std.mem.indexOf(u8, total_json, "USD") != null;
-            return switch (self.mode) {
-                .ok => .{
-                    .status = .ok,
-                    .method_name = allocator.dupe(u8, "https://google.com/pay") catch "",
-                    .details_json = allocator.dupe(u8, "{\"token\":\"tok_123\",\"card\":\"1111\"}") catch "{}",
-                },
-                .abort => .{ .status = .abort },
-                .not_supported => .{ .status = .not_supported },
-            };
+            const id = request.id;
+            if (std.mem.eql(u8, id, "decline")) return false;
+            if (std.mem.eql(u8, id, "wait")) return true;
+            const result: Hook.ShowResult = if (std.mem.eql(u8, id, "abort"))
+                .abort
+            else if (std.mem.eql(u8, id, "not-supported"))
+                .not_supported
+            else
+                .{ .ok = .{
+                    .method_name = "https://google.com/pay",
+                    .details_json = if (std.mem.eql(u8, id, "bad-details")) "tok_123" else "{\"token\":\"tok_123\",\"card\":\"1111\"}",
+                } };
+            if (std.mem.eql(u8, id, "order-42")) {
+                self.saw_total = std.mem.eql(u8, request.total.label, "Total") and
+                    std.mem.eql(u8, request.total.amount.currency, "USD") and
+                    std.mem.eql(u8, request.total.amount.value, "12.50");
+            }
+            const s = &self.settles[self.settle_count];
+            self.settle_count += 1;
+            s.* = .{ .pending = pending, .result = result };
+            const delay: u32 = if (std.mem.eql(u8, id, "late")) 50 else 0;
+            pending._exec.page().frame.js.scheduler.add(s, Settle.run, delay, .{ .name = "payment settle" }) catch unreachable;
+            return true;
+        }
+
+        fn abort(ctx: *anyopaque, _: *Pending) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.abort_calls += 1;
+        }
+
+        fn complete(ctx: *anyopaque, _: *const Hook.Request, result: Hook.Completion) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.completions[self.completion_count] = result;
+            self.completion_count += 1;
         }
     };
 
-    var mock: MockState = .{};
-    page.session.payment_hook = .{
-        .context = @ptrCast(&mock),
-        .can_make_payment = MockState.canMakePayment,
-        .show = MockState.show,
+    var mock: Mock = .{};
+    testing.test_session.payment_hook = .{
+        .context = &mock,
+        .can_make_payment = Mock.canMakePayment,
+        .show = Mock.show,
+        .abort = Mock.abort,
+        .complete = Mock.complete,
     };
-    defer page.session.payment_hook = null;
+    defer testing.test_session.payment_hook = null;
 
-    const frame = page.frame().?;
-    {
-        var ls: js.Local.Scope = undefined;
-        frame.js.localScope(&ls);
-        defer ls.deinit();
-        _ = try ls.local.exec(
-            \\window.__out = {};
-            \\(async () => {
-            \\  const req = new PaymentRequest(
-            \\    [{
-            \\      supportedMethods: 'https://google.com/pay',
-            \\      data: { gatewayMerchantId: 'exampleGatewayMerchantId' },
-            \\    }],
-            \\    { id: 'order-42', total: { label: 'Total', amount: { currency: 'USD', value: '12.50' } } },
-            \\  );
-            \\  window.__out.canMake = await req.canMakePayment();
-            \\  const resp = await req.show();
-            \\  window.__out.isResp = resp instanceof PaymentResponse;
-            \\  window.__out.requestId = resp.requestId;
-            \\  window.__out.methodName = resp.methodName;
-            \\  window.__out.token = resp.details.token;
-            \\  window.__out.card = resp.details.card;
-            \\  window.__out.sameDetails = resp.details === resp.details;
-            \\  await resp.complete('success');
-            \\  try {
-            \\    await resp.complete('success');
-            \\    window.__out.secondComplete = 'ok';
-            \\  } catch (e) {
-            \\    window.__out.secondComplete = e.name;
-            \\  }
-            \\})();
-        , null);
-        ls.local.runMicrotasks();
-    }
+    try testing.htmlRunner("payment_request_hook.html", .{});
 
     try testing.expectEqual(1, mock.can_make_calls);
-    try testing.expectEqual(1, mock.show_calls);
+    try testing.expectEqual(7, mock.show_calls);
     try testing.expect(mock.saw_google_pay);
     try testing.expect(mock.saw_data);
     try testing.expect(mock.saw_total);
-
-    {
-        var ls: js.Local.Scope = undefined;
-        frame.js.localScope(&ls);
-        defer ls.deinit();
-        const ok = try ls.local.exec(
-            \\window.__out.canMake === true &&
-            \\window.__out.isResp === true &&
-            \\window.__out.requestId === 'order-42' &&
-            \\window.__out.methodName === 'https://google.com/pay' &&
-            \\window.__out.token === 'tok_123' &&
-            \\window.__out.card === '1111' &&
-            \\window.__out.sameDetails === true &&
-            \\window.__out.secondComplete === 'InvalidStateError'
-        , null);
-        try testing.expect(ok.toBool());
-    }
-
-    // Abort and NotSupported paths.
-    mock.mode = .abort;
-    {
-        var ls: js.Local.Scope = undefined;
-        frame.js.localScope(&ls);
-        defer ls.deinit();
-        _ = try ls.local.exec(
-            \\window.__abortErr = '';
-            \\new PaymentRequest(
-            \\  [{ supportedMethods: 'https://google.com/pay' }],
-            \\  { total: { label: 'T', amount: { currency: 'USD', value: '1.00' } } },
-            \\).show().catch(e => { window.__abortErr = e.name; });
-        , null);
-        ls.local.runMicrotasks();
-    }
-
-    mock.mode = .not_supported;
-    {
-        var ls: js.Local.Scope = undefined;
-        frame.js.localScope(&ls);
-        defer ls.deinit();
-        _ = try ls.local.exec(
-            \\window.__notSupErr = '';
-            \\new PaymentRequest(
-            \\  [{ supportedMethods: 'https://google.com/pay' }],
-            \\  { total: { label: 'T', amount: { currency: 'USD', value: '1.00' } } },
-            \\).show().catch(e => { window.__notSupErr = e.name; });
-        , null);
-        ls.local.runMicrotasks();
-    }
-
-    {
-        var ls: js.Local.Scope = undefined;
-        frame.js.localScope(&ls);
-        defer ls.deinit();
-        const ok = try ls.local.exec("window.__abortErr === 'AbortError' && window.__notSupErr === 'NotSupportedError'", null);
-        try testing.expect(ok.toBool());
-    }
+    try testing.expectEqual(1, mock.abort_calls);
+    try testing.expectEqualSlices(Hook.Completion, &.{ .success, .fail }, mock.completions[0..mock.completion_count]);
 }
