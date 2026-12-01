@@ -1092,7 +1092,8 @@ pub const FastFunction = struct {
                 // V8 only takes the fast path for a receiver that passed the
                 // accessor's signature check, and canReceiverMismatch ruled
                 // out the interfaces whose objects can hold another type.
-                const self = TaggedOpaque.fromJS(*const T, @ptrCast(recv)) catch unreachable;
+                const tao = TaggedOpaque.fromObjectNoIsolate(@ptrCast(recv)) orelse unreachable;
+                const self = tao.as(T) orelse unreachable;
                 return @field(self, field);
             }
         }.wrap;
