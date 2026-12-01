@@ -367,3 +367,7 @@ const testing = @import("../../../testing.zig");
 test "WebApi: indexed properties" {
     try testing.htmlRunner("collections/indexed_properties.html", .{});
 }
+
+test "WebApi: [SameObject] collections" {
+    try testing.htmlRunner("collections/same_object.html", .{});
+}
