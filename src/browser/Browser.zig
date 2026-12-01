@@ -294,6 +294,7 @@ pub fn closeSession(self: *Browser) void {
         session.deinit();
         self.session = null;
         self.viewport_override = null;
+        self.geolocation_override = null;
     }
     self.clearTimezoneOverride();
     self.flushArenaMemory();
