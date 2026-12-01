@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="./testing.js"></script>
+
+<script id=iframe_allow_reflects>
+  {
+    const f = document.createElement('iframe');
+    testing.expectEqual('', f.allow);
+    f.allow = "payment 'src'";
+    testing.expectEqual("payment 'src'", f.getAttribute('allow'));
+  }
+</script>
+
+<script id=permissions_policy type=module>
+  {
+    const state = await testing.async();
+    const same = testing.BASE_URL + 'support/payment_frame.html';
+    const cross = same.replace('127.0.0.1', 'localhost');
+    const cases = {
+      same_origin: { src: same },
+      same_origin_none: { src: same, allow: "payment 'none'" },
+      cross_origin: { src: cross },
+      cross_origin_allow: { src: cross, allow: 'payment' },
+      cross_origin_star: { src: cross, allow: 'camera; payment *' },
+      cross_origin_listed: { src: cross, allow: 'payment ' + new URL(cross).origin },
+      cross_origin_other: { src: cross, allow: 'payment https://example.com' },
+      cross_origin_self: { src: cross, allow: "payment 'self'" },
+      // The parent allows it, but nothing passes it on to the grandchild.
+      nested_cross: { src: same, nested: cross },
+      nested_cross_allow: { src: cross, allow: 'payment', nested: cross, nested_allow: 'payment' },
+      nested_blocked: { src: cross, nested: cross, nested_allow: 'payment' },
+    };
+
+    const results = {};
+    const expected = Object.keys(cases).length + Object.values(cases).filter((c) => c.nested).length;
+    let received = 0;
+    window.addEventListener('message', (e) => {
+      results[e.data.tag] = e.data.result;
+      received += 1;
+      if (received === expected) state.resolve();
+    });
+
+    for (const [tag, c] of Object.entries(cases)) {
+      const url = new URL(c.src);
+      url.searchParams.set('tag', tag);
+      if (c.nested) {
+        const nested = new URL(c.nested);
+        nested.searchParams.set('tag', tag + '/nested');
+        url.searchParams.set('nested', nested.href);
+        if (c.nested_allow) url.searchParams.set('nested_allow', c.nested_allow);
+      }
+      const f = document.createElement('iframe');
+      if (c.allow) f.allow = c.allow;
+      f.src = url.href;
+      document.body.appendChild(f);
+    }
+
+    await state.done(() => {
+      testing.expectEqual({
+        'same_origin': 'allowed',
+        'same_origin_none': 'SecurityError',
+        'cross_origin': 'SecurityError',
+        'cross_origin_allow': 'allowed',
+        'cross_origin_star': 'allowed',
+        'cross_origin_listed': 'allowed',
+        'cross_origin_other': 'SecurityError',
+        'cross_origin_self': 'SecurityError',
+        'nested_cross': 'allowed',
+        'nested_cross/nested': 'SecurityError',
+        'nested_cross_allow': 'allowed',
+        'nested_cross_allow/nested': 'allowed',
+        'nested_blocked': 'SecurityError',
+        'nested_blocked/nested': 'SecurityError',
+      }, results);
+    });
+  }
+</script>

@@ -22,8 +22,10 @@ const lp = @import("lightpanda");
 const js = @import("../../js/js.zig");
 const URL = @import("../../URL.zig");
 const Page = @import("../../Page.zig");
+const Frame = @import("../../Frame.zig");
 
 const EventTarget = @import("../EventTarget.zig");
+const IFrame = @import("../element/html/IFrame.zig");
 const DOMException = @import("../DOMException.zig");
 const PaymentResponse = @import("PaymentResponse.zig");
 
@@ -205,6 +207,14 @@ pub fn init(
         }
     }
 
+    const allowed = switch (exec.js.global) {
+        .frame => |frame| try allowedToUsePayment(frame, exec.call_arena),
+        .worker => false,
+    };
+    if (!allowed) {
+        return error.SecurityError;
+    }
+
     // Chrome's order decides which error a multiply-invalid request throws.
     if (details.id) |id| {
         try validateLength(id, exec);
@@ -311,6 +321,73 @@ pub fn acquireRef(self: *PaymentRequest) void {
 
 pub fn asEventTarget(self: *PaymentRequest) *EventTarget {
     return self._proto;
+}
+
+/// Whether `frame`'s document may use the "payment" permissions-policy feature,
+/// whose default allowlist is 'self'. Reads each `allow` attribute as it is
+/// now, where Chrome takes it when the frame navigates.
+fn allowedToUsePayment(frame: *Frame, arena: std.mem.Allocator) !bool {
+    const parent = frame.parent orelse return true;
+    if (!try allowedToUsePayment(parent, arena)) {
+        return false;
+    }
+    const origin = frame.origin orelse return false;
+    const iframe = frame.iframe orelse return sameOrigin(origin, parent.origin);
+    const allow = iframe.asElement().getAttributeSafe(comptime .wrap("allow")) orelse "";
+    const allowlist = paymentAllowlist(allow) orelse return sameOrigin(origin, parent.origin);
+
+    var tokens = std.mem.tokenizeAny(u8, allowlist, policy_whitespace);
+    if (tokens.peek() == null) {
+        return sameOrigin(origin, try srcOrigin(iframe, parent, arena));
+    }
+    while (tokens.next()) |token| {
+        const listed: ?[]const u8 = if (std.mem.eql(u8, token, "*"))
+            return true
+        else if (std.mem.eql(u8, token, "'self'"))
+            parent.origin
+        else if (std.mem.eql(u8, token, "'src'"))
+            try srcOrigin(iframe, parent, arena)
+        else if (std.mem.eql(u8, token, "'none'"))
+            null
+        else
+            try URL.getOrigin(arena, try arena.dupeSentinel(u8, token, 0));
+        if (sameOrigin(origin, listed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const policy_whitespace = " \t\n\r\x0c";
+
+/// The allowlist of the first "payment" directive in an `allow` attribute.
+fn paymentAllowlist(allow: []const u8) ?[]const u8 {
+    var directives = std.mem.splitScalar(u8, allow, ';');
+    while (directives.next()) |raw| {
+        const directive = std.mem.trim(u8, raw, policy_whitespace);
+        const name_end = std.mem.findAny(u8, directive, policy_whitespace) orelse directive.len;
+        if (std.mem.eql(u8, directive[0..name_end], "payment")) {
+            return directive[name_end..];
+        }
+    }
+    return null;
+}
+
+/// The origin 'src' stands for: the iframe's URL's, or its parent's when the
+/// document inherits it (no URL, about:blank, srcdoc).
+fn srcOrigin(iframe: *IFrame, parent: *Frame, arena: std.mem.Allocator) !?[]const u8 {
+    if (iframe.hasSrcdoc()) {
+        return parent.origin;
+    }
+    const src = try iframe.getSrc(parent);
+    if (src.len == 0 or std.mem.startsWith(u8, src, "about:")) {
+        return parent.origin;
+    }
+    return URL.getOrigin(arena, try arena.dupeSentinel(u8, src, 0));
+}
+
+fn sameOrigin(origin: []const u8, other: ?[]const u8) bool {
+    return std.mem.eql(u8, origin, other orelse return false);
 }
 
 // Chrome's caps.
@@ -508,6 +585,10 @@ const testing = @import("../../../testing.zig");
 
 test "WebApi: PaymentRequest" {
     try testing.htmlRunner("payment_request.html", .{});
+}
+
+test "WebApi: PaymentRequest permissions policy" {
+    try testing.htmlRunner("payment_request_allow.html", .{});
 }
 
 test "WebApi: PaymentRequest with Session.payment_hook" {
