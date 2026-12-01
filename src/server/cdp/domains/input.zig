@@ -51,6 +51,7 @@ fn dispatchKeyEvent(cmd: *CDP.Command) !void {
         code: ?[]const u8 = null,
         modifiers: u4 = 0,
         text: []const u8 = "",
+        autoRepeat: bool = false,
         // Reported as keyCode and which by keydown and keyup, as in Chrome.
         windowsVirtualKeyCode: u32 = 0,
         // Many optional parameters are not implemented yet, see documentation url.
@@ -80,6 +81,7 @@ fn dispatchKeyEvent(cmd: *CDP.Command) !void {
         .key = if (params.key.len > 0) params.key else params.text,
         .code = params.code,
         .keyCode = params.windowsVirtualKeyCode,
+        .repeat = params.autoRepeat,
         .altKey = modifiers.alt,
         .ctrlKey = modifiers.ctrl,
         .metaKey = modifiers.meta,
@@ -360,6 +362,58 @@ test "cdp.input: rawKeyDown dispatches keydown for keys without text" {
     try ctx.processMessage(.{ .id = 1, .method = "Input.dispatchKeyEvent", .params = .{ .type = "rawKeyDown", .key = "Backspace", .code = "Backspace" } });
     try ctx.processMessage(.{ .id = 2, .method = "Input.dispatchKeyEvent", .params = .{ .type = "keyUp", .key = "Backspace", .code = "Backspace" } });
     try testing.expect((try ls.local.compileAndRun("keys.join() === 'Backspace' && inp.value === 'ab'", null)).isTrue());
+}
+
+test "cdp.input: dispatchKeyEvent exposes autoRepeat on keyboard events" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .url = "mcp_actions.html" });
+    const frame = (try testing.firstTarget(bc)).mainFrame().?;
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.getElementById('inp').focus();
+        \\window.keys = [];
+        \\for (const type of ['keydown', 'keypress', 'keyup']) {
+        \\  document.addEventListener(type, (e) => keys.push(e.type + ':' + e.key + ':' + e.repeat));
+        \\}
+    , null);
+
+    const Step = struct {
+        type: []const u8,
+        key: []const u8 = "Backspace",
+        text: []const u8 = "",
+        autoRepeat: ?bool = null,
+    };
+    const steps = [_]Step{
+        .{ .type = "keyDown" },
+        .{ .type = "keyDown", .autoRepeat = true },
+        .{ .type = "keyUp" },
+        .{ .type = "rawKeyDown", .autoRepeat = false },
+        .{ .type = "rawKeyDown", .autoRepeat = true },
+        .{ .type = "keyUp" },
+        .{ .type = "keyDown", .key = "a", .text = "a", .autoRepeat = true },
+        .{ .type = "keyUp", .key = "a", .autoRepeat = true },
+        .{ .type = "char", .key = "a", .text = "a", .autoRepeat = true },
+    };
+    for (steps, 1..) |step, id| {
+        const message = try std.json.Stringify.valueAlloc(testing.arena_allocator, .{
+            .id = id,
+            .method = "Input.dispatchKeyEvent",
+            .params = step,
+        }, .{ .emit_null_optional_fields = false });
+        try ctx.processMessage(message);
+        try ctx.expectSentResult(null, .{ .id = id });
+    }
+
+    const actual = try (try ls.local.compileAndRun("keys.join(',')", null)).toStringSlice();
+    const expected = "keydown:Backspace:false,keydown:Backspace:true,keyup:Backspace:false," ++
+        "keydown:Backspace:false,keydown:Backspace:true,keyup:Backspace:false,keydown:a:true,keypress:a:true,keyup:a:true,keypress:a:true";
+    try testing.expectEqualSlices(u8, expected, actual);
 }
 
 test "cdp.input: insertText replaces select()ed value of email and number inputs" {

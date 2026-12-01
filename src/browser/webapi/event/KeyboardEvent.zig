@@ -438,7 +438,7 @@ pub fn getMetaKey(self: *const KeyboardEvent) bool {
     return self._meta_key;
 }
 
-fn getRepeat(self: *const KeyboardEvent) bool {
+pub fn getRepeat(self: *const KeyboardEvent) bool {
     return self._repeat;
 }
 
