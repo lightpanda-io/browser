@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<!-- Each module script below waits 200ms on a static import. A zero-delay
+     timer, queued first, must upgrade the editors during that wait: setting
+     .value before the upgrade would shadow the setter with an own property. -->
+<script type=module>
+  setTimeout(() => customElements.define('draft-editor', class extends HTMLElement {
+    set value(text) { this.textContent = text; }
+  }), 0);
+</script>
+<draft-editor id=deferred></draft-editor>
+<draft-editor id=async></draft-editor>
+<draft-editor id=ordered></draft-editor>
+
+<script type=module>
+  import './modules/base.js?delay_ms=200&deferred';
+  document.getElementById('deferred').value = 'draft';
+</script>
+
+<script type=module async>
+  import './modules/base.js?delay_ms=200&async';
+  document.getElementById('async').value = 'draft';
+</script>
+
+<script>
+  const script = document.createElement('script');
+  script.type = 'module';
+  script.async = false;
+  script.textContent = `
+    import './modules/base.js?delay_ms=200&ordered';
+    document.getElementById('ordered').value = 'draft';
+  `;
+  document.head.appendChild(script);
+</script>
+
+<script id=module_graphs_load_while_timers_run>
+  testing.onload(() => {
+    for (const id of ['deferred', 'async', 'ordered']) {
+      testing.expectEqual('draft', document.getElementById(id).textContent);
+    }
+  });
+</script>
