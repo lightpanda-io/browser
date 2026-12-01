@@ -848,6 +848,21 @@ pub const Function = struct {
     };
 
     pub fn call(comptime T: type, info_handle: *const v8.FunctionCallbackInfo, func: anytype, comptime opts: Opts) void {
+        const info = FunctionCallbackInfo{ .handle = info_handle };
+
+        // Set on a miss when the result can be stored for the next read.
+        var cache_state: ?CacheState = null;
+
+        // An internal-field hit needs nothing from the context, so it's
+        // answered before the context lookup.
+        if (comptime opts.cache) |cache| {
+            if (comptime cache == .internal) {
+                if (respondFromInternal(cache.internal, info, &cache_state)) {
+                    return;
+                }
+            }
+        }
+
         const v8_isolate = v8.v8__FunctionCallbackInfo__GetIsolate(info_handle).?;
         const ctx, const v8_context = Context.fromIsolate(.{ .handle = v8_isolate }) orelse {
             throwDetachedError(v8_isolate);
@@ -856,16 +871,12 @@ pub const Function = struct {
         if (refuseIfTerminating(ctx, v8_isolate)) {
             return;
         }
-        const info = FunctionCallbackInfo{ .handle = info_handle };
 
-        var cache_state: CacheState = undefined;
         if (comptime opts.cache) |cache| {
-            // This API is a bit weird. On
-            if (respondFromCache(cache, ctx, v8_context, info, &cache_state)) {
-                // Value was fetched from the cache and returned already
-                return;
-            } else {
-                // Cache miss: cache_state will have been populated
+            if (comptime cache == .private) {
+                if (respondFromPrivate(cache.private, ctx, v8_context, info, &cache_state)) {
+                    return;
+                }
             }
         }
 
@@ -901,8 +912,8 @@ pub const Function = struct {
                 return;
             };
 
-        if (comptime opts.cache) |cache| {
-            cache_state.save(cache, js_value);
+        if (cache_state) |state| {
+            state.save(js_value);
         }
     }
 
@@ -967,86 +978,74 @@ pub const Function = struct {
     //       info.returnValue().set(cached_value);
     //   }
     //
-    // That above pseudocode snippet is largely what this respondFromCache is doing.
-    // But on miss, it's also setting the `cache_state` with all of the data it
-    // got checking the cache, so that, once we get the value from our Zig code,
-    // it's quick to store in the v8::Object for subsequent calls.
-    fn respondFromCache(comptime cache: Opts.Caching, ctx: *Context, v8_context: *const v8.Context, info: FunctionCallbackInfo, cache_state: *CacheState) bool {
+    // That above pseudocode snippet is largely what respondFromInternal and
+    // respondFromPrivate do. On a miss, they also set `cache_state` with what
+    // they found, so that once we get the value from our Zig code it's quick
+    // to store in the v8::Object for subsequent calls. They leave it null when
+    // the receiver can't hold the value.
+    //
+    // Neither can cache undefined: it's what a missing value reads as.
+    fn respondFromInternal(comptime idx: u8, info: FunctionCallbackInfo, cache_state: *?CacheState) bool {
         const js_this = info.getThis();
-        const return_value = info.getReturnValue();
 
-        switch (cache) {
-            .internal => |idx| {
-                // Defensive check: verify object has enough internal fields.
-                // This guards against edge cases where signature check passes but
-                // the receiver doesn't have expected internal fields (e.g., global
-                // proxy vs global object, cross-context scenarios).
-                if (v8.v8__Object__InternalFieldCount(js_this) <= idx) {
-                    if (comptime lp.IS_DEBUG) {
-                        std.debug.assert(false);
-                    }
-                    return false;
-                }
-
-                if (v8.v8__Object__GetInternalField(js_this, idx)) |cached| {
-                    // means we can't cache undefined, since we can't tell the
-                    // difference between "it isn't in the cache" and  "it's
-                    // in the cache with a value of undefined"
-                    if (!v8.v8__Value__IsUndefined(cached)) {
-                        return_value.set(cached);
-                        return true;
-                    }
-                }
-
-                // store this so that we can quickly save the result into the cache
-                cache_state.* = .{
-                    .js_this = js_this,
-                    .v8_context = v8_context,
-                    .mode = .{ .internal = idx },
-                };
-            },
-            .private => |private_symbol| {
-                const global_handle = &@field(ctx.env.private_symbols, private_symbol).handle;
-                const private_key: *const v8.Private = v8.v8__Global__Get(global_handle, ctx.isolate.handle).?;
-                if (v8.v8__Object__GetPrivate(js_this, v8_context, private_key)) |cached| {
-                    // This means we can't cache "undefined", since we can't tell
-                    // the difference between a (a) undefined == not in the cache
-                    // and (b) undefined == the cache value.  If this becomes
-                    // important, we can check HasPrivate first. But that requires
-                    // calling HasPrivate then GetPrivate.
-                    if (!v8.v8__Value__IsUndefined(cached)) {
-                        return_value.set(cached);
-                        return true;
-                    }
-                }
-
-                // store this so that we can quickly save the result into the cache
-                cache_state.* = .{
-                    .js_this = js_this,
-                    .v8_context = v8_context,
-                    .mode = .{ .private = private_key },
-                };
-            },
+        // Defensive check: verify object has enough internal fields.
+        // This guards against edge cases where signature check passes but
+        // the receiver doesn't have expected internal fields (e.g., global
+        // proxy vs global object, cross-context scenarios).
+        if (v8.v8__Object__InternalFieldCount(js_this) <= idx) {
+            if (comptime lp.IS_DEBUG) {
+                std.debug.assert(false);
+            }
+            return false;
         }
 
-        // cache miss
+        if (v8.v8__Object__GetInternalField(js_this, idx)) |cached| {
+            if (!v8.v8__Value__IsUndefined(cached)) {
+                info.getReturnValue().set(cached);
+                return true;
+            }
+        }
+
+        cache_state.* = .{ .internal = .{ .js_this = js_this, .idx = idx } };
         return false;
     }
 
-    const CacheState = struct {
-        js_this: *const v8.Object,
-        v8_context: *const v8.Context,
-        mode: union(enum) {
-            internal: u8,
-            private: *const v8.Private,
+    fn respondFromPrivate(comptime name: []const u8, ctx: *Context, v8_context: *const v8.Context, info: FunctionCallbackInfo, cache_state: *?CacheState) bool {
+        const js_this = info.getThis();
+        const global_handle = &@field(ctx.env.private_symbols, name).handle;
+        const key: *const v8.Private = v8.v8__Global__Get(global_handle, ctx.isolate.handle).?;
+
+        // If telling undefined apart from a miss ever matters, check
+        // HasPrivate first, at the cost of a second call.
+        if (v8.v8__Object__GetPrivate(js_this, v8_context, key)) |cached| {
+            if (!v8.v8__Value__IsUndefined(cached)) {
+                info.getReturnValue().set(cached);
+                return true;
+            }
+        }
+
+        cache_state.* = .{ .private = .{ .js_this = js_this, .v8_context = v8_context, .key = key } };
+        return false;
+    }
+
+    const CacheState = union(enum) {
+        internal: struct {
+            js_this: *const v8.Object,
+            idx: u8,
+        },
+        private: struct {
+            js_this: *const v8.Object,
+            v8_context: *const v8.Context,
+            key: *const v8.Private,
         },
 
-        pub fn save(self: *const CacheState, comptime cache: Opts.Caching, js_value: js.Value) void {
-            if (comptime cache == .internal) {
-                v8.v8__Object__SetInternalField(self.js_this, self.mode.internal, js_value.handle);
-            } else {
-                var out: v8.MaybeBool = undefined;
-                v8.v8__Object__SetPrivate(self.js_this, self.v8_context, self.mode.private, js_value.handle, &out);
+        fn save(self: CacheState, js_value: js.Value) void {
+            switch (self) {
+                .internal => |s| v8.v8__Object__SetInternalField(s.js_this, s.idx, js_value.handle),
+                .private => |s| {
+                    var out: v8.MaybeBool = undefined;
+                    v8.v8__Object__SetPrivate(s.js_this, s.v8_context, s.key, js_value.handle, &out);
+                },
             }
         }
     };

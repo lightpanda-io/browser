@@ -1052,29 +1052,36 @@ const DisabledApiNames = struct {
 const PrivateSymbols = struct {
     const Private = @import("Private.zig");
 
+    // Each is created under its field name.
     child_nodes: Private,
+    children: Private,
     crypto_key_algorithm: Private,
     crypto_key_usages: Private,
+    document_all: Private,
+    document_anchors: Private,
+    document_applets: Private,
+    // document.embeds and document.plugins: the same object.
+    document_embeds: Private,
+    document_forms: Private,
+    document_images: Private,
+    document_links: Private,
+    document_scripts: Private,
     // Set on a WebGL object (WebGLBuffer, …) once bound, and once deleted
     webgl_bound: Private,
     webgl_deleted: Private,
 
     fn init(isolate: *v8.Isolate) PrivateSymbols {
-        return .{
-            .child_nodes = Private.init(isolate, "child_nodes"),
-            .crypto_key_algorithm = Private.init(isolate, "crypto_key_algorithm"),
-            .crypto_key_usages = Private.init(isolate, "crypto_key_usages"),
-            .webgl_bound = Private.init(isolate, "webgl_bound"),
-            .webgl_deleted = Private.init(isolate, "webgl_deleted"),
-        };
+        var self: PrivateSymbols = undefined;
+        inline for (@typeInfo(PrivateSymbols).@"struct".field_names) |name| {
+            @field(self, name) = Private.init(isolate, name);
+        }
+        return self;
     }
 
     fn deinit(self: *PrivateSymbols) void {
-        self.child_nodes.deinit();
-        self.crypto_key_algorithm.deinit();
-        self.crypto_key_usages.deinit();
-        self.webgl_bound.deinit();
-        self.webgl_deleted.deinit();
+        inline for (@typeInfo(PrivateSymbols).@"struct".field_names) |name| {
+            @field(self, name).deinit();
+        }
     }
 };
 

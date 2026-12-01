@@ -2260,7 +2260,7 @@ pub const JsApi = struct {
     pub const documentURI = bridge.accessor(Document.getURL, null, .{});
     pub const documentElement = bridge.accessor(Document.getDocumentElement, null, .{});
     pub const scrollingElement = bridge.accessor(Document.getDocumentElement, null, .{});
-    pub const children = bridge.accessor(Document.getChildren, null, .{});
+    pub const children = bridge.accessor(Document.getChildren, null, .{ .cache = .{ .private = "children" } });
     pub const readyState = bridge.accessor(Document.getReadyState, null, .{});
     pub const implementation = bridge.accessor(Document.getImplementation, null, .{});
     pub const activeElement = bridge.accessor(Document.getActiveElement, null, .{});
@@ -2345,16 +2345,16 @@ pub const JsApi = struct {
     pub const head = bridge.accessor(Document.getHead, null, .{});
     pub const body = bridge.accessor(Document.getBody, Document.setBody, .{ .ce_reactions = true });
     pub const title = bridge.accessor(Document.getTitle, Document.setTitle, .{ .ce_reactions = true });
-    pub const images = bridge.accessor(Document.getImages, null, .{});
-    pub const scripts = bridge.accessor(Document.getScripts, null, .{});
-    pub const links = bridge.accessor(Document.getLinks, null, .{});
-    pub const anchors = bridge.accessor(Document.getAnchors, null, .{});
-    pub const forms = bridge.accessor(Document.getForms, null, .{});
-    pub const embeds = bridge.accessor(Document.getEmbeds, null, .{});
-    pub const applets = bridge.accessor(Document.getApplets, null, .{});
-    pub const plugins = bridge.accessor(Document.getEmbeds, null, .{});
+    pub const images = bridge.accessor(Document.getImages, null, .{ .cache = .{ .private = "document_images" } });
+    pub const scripts = bridge.accessor(Document.getScripts, null, .{ .cache = .{ .private = "document_scripts" } });
+    pub const links = bridge.accessor(Document.getLinks, null, .{ .cache = .{ .private = "document_links" } });
+    pub const anchors = bridge.accessor(Document.getAnchors, null, .{ .cache = .{ .private = "document_anchors" } });
+    pub const forms = bridge.accessor(Document.getForms, null, .{ .cache = .{ .private = "document_forms" } });
+    pub const embeds = bridge.accessor(Document.getEmbeds, null, .{ .cache = .{ .private = "document_embeds" } });
+    pub const applets = bridge.accessor(Document.getApplets, null, .{ .cache = .{ .private = "document_applets" } });
+    pub const plugins = bridge.accessor(Document.getEmbeds, null, .{ .cache = .{ .private = "document_embeds" } });
     pub const currentScript = bridge.accessor(Document.getCurrentScript, null, .{});
-    pub const all = bridge.accessor(Document.getAll, null, .{});
+    pub const all = bridge.accessor(Document.getAll, null, .{ .cache = .{ .private = "document_all" } });
 
     pub const doctype = bridge.accessor(Document.getDocType, null, .{});
     pub const firstElementChild = bridge.accessor(Document.getFirstElementChild, null, .{});

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- a collection read while parsing sees what the parser added since -->
+<script id=read_while_parsing>
+  window.held_paragraphs = document.getElementsByTagName('p');
+  testing.expectEqual(0, held_paragraphs.length);
+</script>
+<p></p><p></p>
+<script id=parsed_after_read>
+  testing.expectEqual(2, held_paragraphs.length);
+</script>
+
+<form id=f><fieldset id=fs><input></fieldset></form>
+<select id=s><option selected>a</option><option>b</option></select>
+<table id=t><tbody id=tb><tr id=tr><td>x</td></tr></tbody></table>
+<div id=d><span></span></div>
+
+<!-- [SameObject] attributes return the same collection on every read -->
+<script id=document>
+  {
+    for (const name of ['images', 'scripts', 'links', 'anchors', 'forms', 'embeds', 'plugins', 'applets', 'all', 'children']) {
+      testing.expectEqual(true, document[name] === document[name]);
+    }
+    // the spec makes plugins return the embeds collection itself
+    testing.expectEqual(true, document.plugins === document.embeds);
+
+    const xml = document.implementation.createDocument(null, 'root');
+    testing.expectEqual(true, xml.children === xml.children);
+    testing.expectEqual(false, xml.children === document.children);
+  }
+</script>
+
+<script id=element>
+  {
+    const d = document.getElementById('d');
+    testing.expectEqual(true, d.children === d.children);
+
+    const fragment = document.createDocumentFragment();
+    testing.expectEqual(true, fragment.children === fragment.children);
+
+    const shadow = d.attachShadow({ mode: 'open' });
+    testing.expectEqual(true, shadow.children === shadow.children);
+    testing.expectEqual(false, shadow.children === d.children);
+  }
+</script>
+
+<script id=forms>
+  {
+    const f = document.getElementById('f');
+    testing.expectEqual(true, f.elements === f.elements);
+    const fs = document.getElementById('fs');
+    testing.expectEqual(true, fs.elements === fs.elements);
+
+    const s = document.getElementById('s');
+    testing.expectEqual(true, s.options === s.options);
+    testing.expectEqual(true, s.selectedOptions === s.selectedOptions);
+  }
+</script>
+
+<script id=tables>
+  {
+    const t = document.getElementById('t');
+    testing.expectEqual(true, t.tBodies === t.tBodies);
+    testing.expectEqual(true, t.rows === t.rows);
+    const tb = document.getElementById('tb');
+    testing.expectEqual(true, tb.rows === tb.rows);
+    const tr = document.getElementById('tr');
+    testing.expectEqual(true, tr.cells === tr.cells);
+  }
+</script>
+
+<!-- the kept collection stays live -->
+<script id=live>
+  {
+    const d = document.getElementById('d');
+    const children = d.children;
+    d.appendChild(document.createElement('b'));
+    testing.expectEqual(2, children.length);
+    testing.expectEqual(true, children === d.children);
+
+    const s = document.getElementById('s');
+    const selected = s.selectedOptions;
+    s.selectedIndex = 1;
+    testing.expectEqual('b', selected[0].textContent);
+
+    const images = document.images;
+    document.body.appendChild(document.createElement('img'));
+    testing.expectEqual(1, images.length);
+  }
+</script>

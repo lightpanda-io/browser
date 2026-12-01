@@ -133,6 +133,7 @@ fn treeChanged(parent: *Node, child: *Node, previous: ?*Node, next: ?*Node, op: 
 /// parser's root memo stays valid (an insertion never changes an existing
 /// node's root).
 pub fn parserInserted(parent: *Node, child: *Node, frame: *Frame) void {
+    frame.page.parser_inserts += 1;
     // The adoption agency moves elements the parser already inserted
     frame._style_manager.ancestorsMoved(child);
     // During a parse insert, only a fragment can be detached.
