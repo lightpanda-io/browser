@@ -198,6 +198,58 @@ pub fn subtype(self: *const EventTarget, comptime T: type) *T {
     return sub;
 }
 
+// Takes a reference on the most specific type in the target's chain that owns
+// an lp.RC (e.g. a WebSocket or an XMLHttpRequest), so the target outlives its
+// JS wrapper. Returns false if none does, as for nodes and windows, which live
+// as long as their frame. Uses the RC directly: some types' acquireRef and
+// releaseRef track their JS wrapper instead (IDBRequest's releaseRef drops its
+// result).
+pub fn retain(self: *EventTarget) bool {
+    return refChain(self, .acquire, null);
+}
+
+// Undoes a retain that returned true.
+pub fn releaseRetained(self: *EventTarget, page: *Page) void {
+    _ = refChain(self, .release, page);
+}
+
+fn refChain(value: anytype, comptime op: enum { acquire, release }, page: ?*Page) bool {
+    const T = @typeInfo(@TypeOf(value)).pointer.child;
+    if (comptime T == Node or T == Window) {
+        return false;
+    }
+    if (comptime @hasField(T, "_type")) {
+        switch (@typeInfo(@TypeOf(value._type))) {
+            .@"enum" => if (comptime @hasDecl(T, "Subtype")) {
+                switch (value._type) {
+                    inline else => |tag| {
+                        const S = T.Subtype(tag);
+                        if (S != T and refChain(value.subtype(S), op, page)) {
+                            return true;
+                        }
+                    },
+                }
+            },
+            .@"union" => switch (value._type) {
+                inline else => |child| if (@typeInfo(@TypeOf(child)) == .pointer) {
+                    if (refChain(child, op, page)) {
+                        return true;
+                    }
+                },
+            },
+            else => {},
+        }
+    }
+    if (comptime @hasField(T, "_rc") and @FieldType(T, "_rc") == lp.RC) {
+        switch (op) {
+            .acquire => value._rc.acquire(),
+            .release => value._rc.release(value, page.?),
+        }
+        return true;
+    }
+    return false;
+}
+
 // Returns the target as a more specific type, or null if it isn't a `T`.
 pub fn is(self: *EventTarget, comptime T: type) ?*T {
     switch (self._type) {
