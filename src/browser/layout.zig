@@ -275,7 +275,12 @@ fn widthContribution(self: *Element, comptime mode: ContentMode, owner: *Frame) 
     const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
         .fixed => |width| edges.outer(width),
         .shrink, .grow => @max(own.value, contentWidth(self, mode, owner) + edges.padding),
-        .percent, .fill => edges.padding + if (mode != .full and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
+        .percent, .fill => if (self.getTag().isReplacedOrControl() and !(mode == .min and sizing == .percent))
+            // Its own size, not its children's. Only a percentage width
+            // lets it compress to nothing (CSS Sizing §5.2.2)
+            @max(own.value, contentWidth(self, mode, owner) + edges.padding)
+        else
+            edges.padding + if (mode != .full and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
         .contents => unreachable,
     };
     return clampWidth(self, width, .contribution, edges, owner) + style_manager.inlineMargins(self, null);
