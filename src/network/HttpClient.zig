@@ -2761,7 +2761,8 @@ pub const Transfer = struct {
     _redirect_count: u8 = 0,
 
     // Fetch.continueRequest header overrides apply to a single network hop. We
-    // need to restore (and hence capture) the original headers.
+    // need to restore (and hence capture) the original headers. CorsGate also
+    // uses them for the preflight.
     _intercept_original_headers: ?[]const RequestHeader = null,
 
     // Fetch.continueRequest's interceptResponse override.
@@ -4294,7 +4295,7 @@ pub const Transfer = struct {
         }
     }
 
-    const RequestHeader = struct {
+    pub const RequestHeader = struct {
         name: []const u8,
         value: []const u8,
         source: HeaderSource = .user_agent,
