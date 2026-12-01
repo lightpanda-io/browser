@@ -561,6 +561,23 @@
   }
 </script>
 
+<script id=xhr_text_override_without_charset type=module>
+  {
+    // https://xhr.spec.whatwg.org/#final-charset: an override MIME type with
+    // no charset keeps the response's charset.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1');
+    req.overrideMimeType('text/plain');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\u00e9', req.responseText);
+    });
+  }
+</script>
+
 <script id=xhr_text_charset_loading type=module>
   {
     // Read while loading, then again once done.
