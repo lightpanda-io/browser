@@ -1989,10 +1989,11 @@ fn processBody(self: *Frame, transfer: *HttpClient.Transfer, body: []const u8) !
         } orelse .unknown;
 
         // If the HTTP Content-Type header didn't specify a charset and this is HTML,
-        // prescan the first 1024 bytes for a <meta charset> declaration.
+        // prescan the first 1024 bytes for a <meta charset> declaration, then
+        // the rest of the head (the parser would change the encoding there).
         var html_prescan_found_charset = false;
         if (mime.content_type == .text_html and mime.is_default_charset) {
-            if (Mime.prescanCharset(body)) |charset| {
+            if (Mime.prescanCharset(body) orelse Mime.headMetaCharset(body)) |charset| {
                 html_prescan_found_charset = true;
                 if (charset.len <= 40) {
                     @memcpy(mime.charset[0..charset.len], charset);
