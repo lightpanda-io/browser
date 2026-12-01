@@ -237,14 +237,19 @@ fn setTimezoneOverride(cmd: *CDP.Command) !void {
         }
         return cmd.sendResult(null, .{});
     }
+    const owner = cmd.cdp.timezone_override_context orelse cmd.cdp.browser_context;
+    const peer_owns_override = browser.timezone_overridden and owner != cmd.browser_context;
     if (id.len == 0) {
-        browser.clearTimezoneOverride();
-        cmd.cdp.timezone_override_context = null;
+        if (!peer_owns_override) {
+            browser.clearTimezoneOverride();
+            cmd.cdp.timezone_override_context = null;
+        }
         return cmd.sendResult(null, .{});
     }
 
     // Same shape check as --timezone; it also bounds the id for the buffer.
     Config.validateTimezone(id) catch return cmd.sendError(-32602, "Invalid timezone id", .{});
+    if (peer_owns_override) return cmd.sendError(-32000, "Timezone override is already in effect", .{});
     var buf: [65]u8 = undefined;
     @memcpy(buf[0..id.len], id);
     buf[id.len] = 0;
@@ -406,9 +411,18 @@ test "cdp.Emulation: setTimezoneOverride ends with the browser context" {
         try testing.expectEqual("Pacific/Kiritimati -840", try (try ls.local.exec(probe, null)).toStringSlice());
     }
 
-    const peer_id = try ctx.cdp().createBrowserContext();
-    ctx.cdp().disposeContext(ctx.cdp().findBrowserContext(peer_id).?);
-    try testing.expectEqual(true, ctx.cdp().browser.timezone_overridden);
+    const cdp = ctx.cdp();
+    const peer_id = try cdp.createBrowserContext();
+    const peer = cdp.findBrowserContext(peer_id).?;
+    try ctx.processMessage(.{ .id = 2, .method = "Target.createTarget", .params = .{ .url = "about:blank", .browserContextId = peer_id } });
+    try ctx.processMessage(.{ .id = 3, .method = "Target.setAutoAttach", .params = .{ .autoAttach = true, .waitForDebuggerOnStart = false } });
+    const peer_session = (try testing.firstTarget(peer)).session_id.?;
+    try ctx.processMessage(.{ .id = 4, .method = "Emulation.setTimezoneOverride", .sessionId = peer_session, .params = .{ .timezoneId = "Asia/Tokyo" } });
+    try ctx.expectSentError(-32000, "Timezone override is already in effect", .{ .id = 4 });
+    try ctx.processMessage(.{ .id = 5, .method = "Emulation.setTimezoneOverride", .sessionId = peer_session, .params = .{ .timezoneId = "" } });
+    try ctx.expectSentResult(null, .{ .id = 5, .session_id = peer_session });
+    cdp.disposeContext(peer);
+    try testing.expectEqual(true, cdp.browser.timezone_overridden);
 
     // loadBrowserContext disposes the previous context first.
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-TZ3", .url = "hi.html" });

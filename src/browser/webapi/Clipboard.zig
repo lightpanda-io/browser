@@ -34,7 +34,7 @@ _proto: *EventTarget,
 /// read what the user copied unless it was allowed to.
 fn readText(_: *const Clipboard, exec: *Execution) !js.Promise {
     const browser = exec.session.browser;
-    if (browser.permissions.get("clipboard-read") orelse .prompt != .granted) {
+    if (exec.session.permissions.get("clipboard-read") orelse .prompt != .granted) {
         return error.NotAllowedError;
     }
     return exec.js.local.?.resolvePromise(browser.clipboard);
@@ -45,7 +45,7 @@ fn readText(_: *const Clipboard, exec: *Execution) !js.Promise {
 /// succeed: copy buttons are what pages call this from.
 fn writeText(_: *const Clipboard, data: []const u8, exec: *Execution) !js.Promise {
     const browser = exec.session.browser;
-    if (browser.permissions.get("clipboard-write") orelse .prompt == .denied) {
+    if (exec.session.permissions.get("clipboard-write") orelse .prompt == .denied) {
         return error.NotAllowedError;
     }
     try browser.setClipboard(data);
@@ -72,10 +72,10 @@ test "WebApi: Clipboard" {
 test "WebApi: Clipboard granted" {
     const browser = testing.test_session.browser;
     defer {
-        browser.clearPermissions();
+        testing.test_session.clearPermissions();
         browser.allocator.free(browser.clipboard);
         browser.clipboard = "";
     }
-    try browser.setPermission("clipboard-read", .granted);
+    try testing.test_session.setPermission("clipboard-read", .granted);
     try testing.htmlRunner("clipboard_granted.html", .{});
 }
