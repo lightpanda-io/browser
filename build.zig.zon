@@ -40,7 +40,7 @@
             .hash = "N-V-__8AALc_rgC04POe18O0LKFRm4ouQpLtL3riscEmWp-Q",
         },
         .zenai = .{
-            .url = "git+https://github.com/lightpanda-io/zenai.git#879adabee1727250a59babff771d85f1a80e613a",
+            .url = "git+https://github.com/lightpanda-io/zenai.git#52ba7b996c272442eac5c93acecab8223505332d",
             .hash = "zenai-0.0.0-iOY_VGx9CgD2j50KHnOZxyr0MmBDqVPOHBx5ueFrWwtS",
         },
         .isocline = .{
