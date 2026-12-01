@@ -264,6 +264,78 @@
   }
 </script>
 
+<script id=innerTextDisplay>
+  // Line breaks follow the element's used display, not its tag. Values from
+  // Chrome 157.
+  {
+    const style = document.createElement('style');
+    style.textContent = '.blk { display: block }';
+    document.head.appendChild(style);
+    const cases = [
+      ['x<span style="display:block">a</span>y', 'x\na\ny'],
+      ['x<span class=blk>a</span>y', 'x\na\ny'],
+      ['x<div style="display:inline">a</div>y', 'xay'],
+      ['x<li style="display:inline">a</li>y', 'xay'],
+      ['x<center style="display:inline">a</center>y', 'xay'],
+      ['x<summary>s</summary>y', 'x\ns\ny'],
+      ['x<details style="display:inline"><summary style="display:inline">s</summary>b</details>y', 'xsy'],
+      ['x<custom-el style="display:block">a</custom-el>y', 'x\na\ny'],
+      ['x<div style="display:contents">a</div>y', 'xay'],
+      ['x<span style="display:list-item">a</span>y', 'x\na\ny'],
+      ['x<span style="display:flow-root">a</span>y', 'x\na\ny'],
+      ['x<span style="display:table">a</span>y', 'x\na\ny'],
+      ['x<span style="display:table-caption">a</span>y', 'x\na\ny'],
+      ['x<span style="display:inline-table">a</span>y', 'xay'],
+      ['x<span style="display:inline-block">a</span>y', 'xay'],
+      ['x<span style="display:inline-block"><div>a</div></span>y', 'x\na\ny'],
+      ['x<span style="display:table-cell">a</span><span style="display:table-cell">b</span>y', 'xa\tby'],
+      ['x<span style="display:table-row">a</span><span style="display:table-row">b</span>y', 'xa\nby'],
+      ['x<span style="display:table-row-group">a</span>y', 'xay'],
+      // <p> keeps its two breaks whatever its display
+      ['x<p style="display:inline">a</p>y', 'x\n\na\n\ny'],
+      // Table parts follow their display too
+      ['<table><caption style="display:inline">c</caption><tr><td>a</td></tr></table>', 'ca'],
+      ['<table><tr><td style="display:inline">a</td><td style="display:inline">b</td></tr></table>', 'ab'],
+      ['<table><tbody style="display:block"><tr><td>a</td></tr></tbody><tbody><tr><td>b</td></tr></tbody></table>', 'a\nb'],
+      // Floats, out-of-flow boxes and flex/grid items are blockified
+      ['x<span style="float:left">a</span>y', 'x\na\ny'],
+      ['x<span style="display:inline-block;float:left">a</span>y', 'x\na\ny'],
+      ['x<span style="float:left;display:table-cell">a</span>y', 'x\na\ny'],
+      ['x<span style="position:absolute">a</span>y', 'x\na\ny'],
+      ['x<span style="position:fixed">a</span>y', 'x\na\ny'],
+      ['<span style="display:flex"><i>a</i><i>b</i></span>', 'a\nb'],
+      ['<div style="display:flex">a<i>b</i>c</div>', 'a\nb\nc'],
+      ['<div style="display:grid"><i>a</i><i>b</i></div>', 'a\nb'],
+      ['<div style="display:grid">x<span style="display:inline">a</span>y</div>', 'x\na\ny'],
+      ['<div style="display:flex">x<span style="display:table-cell">a</span>y</div>', 'x\na\ny'],
+      ['<div style="display:flex">x<span style="display:contents"><i>a</i><i>b</i></span>y</div>', 'x\na\nb\ny'],
+      ['x<span style="display:inline-flex"><i>a</i><i>b</i></span>y', 'x\na\nb\ny'],
+      // Replaced elements have no text, but a block one still breaks the line
+      ['x<img style="display:block">y', 'x\ny'],
+      ['x<input style="display:block" value=v>y', 'x\ny'],
+      ['x<textarea style="display:block">t</textarea>y', 'x\ny'],
+      ['x<button style="display:block">b</button>y', 'x\nb\ny'],
+      ['x<button>b</button>y', 'xby'],
+      // UA display:none elements are shown by an author display
+      ['x<style style="display:block">.q{}</style>y', 'x\n.q{}\ny'],
+      ['x<script style="display:inline">var q<\/script>y', 'xvar qy'],
+      ['x<div hidden style="display:block">a</div>y', 'x\na\ny'],
+      // <select> lays out its options itself
+      ['x<select style="display:block"><option style="display:inline">a</option><option>b</option></select>y', 'x\na\nb\ny'],
+    ];
+    // Every mismatch in one message
+    const wrong = [];
+    for (const [html, expected] of cases) {
+      d1.innerHTML = html;
+      if (d1.innerText !== expected) {
+        wrong.push(`${html} => ${JSON.stringify(d1.innerText)}, expected ${JSON.stringify(expected)}`);
+      }
+    }
+    testing.expectEqual('', wrong.join('\n'));
+    style.remove();
+  }
+</script>
+
 <script id=rawTextContext>
   // Setting innerHTML on a raw-text element (script/style/textarea/title) must
   // parse the content in the matching raw-text tokenizer state. In particular a
