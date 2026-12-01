@@ -674,6 +674,9 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
         // An invalid value leaves the declaration as it was
         return false;
     }
+    if ((id == .container or id == .@"container-type" or id == .@"container-name") and color.usesSubstitution(value) == false and StyleManager.Container.Declared.accepts(id, value) == false) {
+        return false;
+    }
 
     // Normalize the value for canonical serialization
     const normalized_value = blk: {
