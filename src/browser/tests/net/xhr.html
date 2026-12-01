@@ -627,6 +627,72 @@
   }
 </script>
 
+<script id=xhr_document_charset type=module>
+  {
+    // https://xhr.spec.whatwg.org/#document-response: an HTML response is
+    // decoded with its Content-Type charset, not read as UTF-8.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1.html');
+    req.responseType = 'document';
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('café', req.response.querySelector('p').textContent);
+      testing.expectEqual('windows-1252', req.response.characterSet);
+    });
+  }
+</script>
+
+<script id=xhr_document_meta_charset type=module>
+  {
+    // Without a Content-Type charset, a <meta> charset decides.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1_meta.html');
+    req.responseType = 'document';
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('café', req.response.querySelector('p').textContent);
+      testing.expectEqual('windows-1252', req.response.characterSet);
+    });
+  }
+</script>
+
+<script id=xhr_response_xml_declaration type=module>
+  {
+    // An XML response is decoded with the encoding its XML declaration names.
+    // Read as UTF-8 it is not well-formed, and responseXML was null.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1.xml');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('café', req.responseXML.documentElement.textContent);
+    });
+  }
+</script>
+
+<script id=xhr_response_xml_charset type=module>
+  {
+    // The Content-Type charset wins for XML too.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1_header.xml');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('café', req.responseXML.documentElement.textContent);
+    });
+  }
+</script>
+
 <script id=xhr_override_mime type=module>
   {
     // overrideMimeType is callable in state UNSENT (no open() yet)

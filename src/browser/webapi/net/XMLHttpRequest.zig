@@ -627,6 +627,24 @@ fn getResponseText(self: *XMLHttpRequest, exec: *const Execution) ![]const u8 {
     return text;
 }
 
+// https://xhr.spec.whatwg.org/#document-response: the body is decoded with
+// the final charset, else the encoding an HTML <meta> or the XML declaration
+// names, else UTF-8. A BOM wins over all of them.
+fn documentText(self: *const XMLHttpRequest, exec: *const Execution, xml: bool) !struct { text: []const u8, charset: []const u8 } {
+    const data = self._response_data.items();
+    var encoding = self.finalEncoding() orelse
+        html5ever.EncodingInfo.forLabel(if (xml) Mime.xmlDeclarationEncoding(data) else Mime.prescanCharset(data)) orelse
+        html5ever.EncodingInfo.utf8();
+    if (!xml and encoding.isUtf16() and self.finalEncoding() == null) {
+        // A <meta> naming UTF-16 means UTF-8.
+        encoding = html5ever.EncodingInfo.utf8();
+    }
+    return .{
+        .text = try html5ever.validUtf8(exec.local_arena, encoding, data),
+        .charset = Mime.bomCharset(data) orelse encoding.name(),
+    };
+}
+
 // https://xhr.spec.whatwg.org/#final-charset
 fn finalEncoding(self: *const XMLHttpRequest) ?html5ever.EncodingInfo {
     // The override's charset wins, but an override without one keeps the
@@ -696,13 +714,17 @@ fn getResponse(self: *XMLHttpRequest, exec: *const Execution) !?Response {
                 .frame => |frame| {
                     const final: Mime = self._override_mime orelse self._response_mime orelse .{ .content_type = .text_xml };
                     if (final.isXML()) {
-                        const document = (try Frame.parse.xmlDocument(frame, data)) orelse return null;
+                        const text = try self.documentText(exec, true);
+                        const document = (try Frame.parse.xmlDocument(frame, text.text)) orelse return null;
+                        document.asDocument()._charset = text.charset;
                         break :blk .{ .document = document.asDocument() };
                     }
                     if (!final.isHTML()) {
                         return null;
                     }
-                    const document = (try Frame.parse.htmlDocument(frame, data, .{})).asDocument();
+                    const text = try self.documentText(exec, false);
+                    const document = (try Frame.parse.htmlDocument(frame, text.text, .{})).asDocument();
+                    document._charset = text.charset;
                     // the document can outlive this request and its arena
                     document._url = try frame.page_arena.dupeSentinel(u8, self._response_url, 0);
                     break :blk .{ .document = document };
@@ -754,8 +776,10 @@ fn getResponseXML(self: *XMLHttpRequest, exec: *const Execution) !?*Node.Documen
 
     switch (exec.js.global) {
         .frame => |frame| {
-            const xml_document = (try Frame.parse.xmlDocument(frame, self._response_data.items())) orelse return null;
+            const text = try self.documentText(exec, true);
+            const xml_document = (try Frame.parse.xmlDocument(frame, text.text)) orelse return null;
             const document = xml_document.asDocument();
+            document._charset = text.charset;
             self._response_xml = document;
             return document;
         },
