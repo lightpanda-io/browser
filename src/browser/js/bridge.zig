@@ -132,6 +132,7 @@ pub const Function = struct {
     arity: usize,
     noop: bool = false,
     wpt_only: bool = false,
+    unforgeable: bool = false, // Web IDL [LegacyUnforgeable]
     js_name: ?[:0]const u8 = null,
     exposed: Caller.Function.Opts.Exposed = .both,
     cache: ?Caller.Function.Opts.Caching = null,
@@ -143,6 +144,7 @@ pub const Function = struct {
             .cache = opts.cache,
             .static = opts.static,
             .wpt_only = opts.wpt_only,
+            .unforgeable = opts.unforgeable,
             .js_name = opts.js_name,
             .exposed = opts.exposed,
             .rejects_bad_receiver = returnsPromise(@TypeOf(func)),
@@ -717,6 +719,14 @@ pub fn unknownWindowPropertyCallback(c_name: ?*const v8.Name, handle: ?*const v8
     // Only Page contexts have document.getElementById lookup
     switch (local.ctx.global) {
         .frame => |frame| {
+            // a child frame's name wins over an element id, as the spec's
+            // named access on Window object orders them
+            if (frame.window.getNamedFrame(property, frame)) |access| {
+                const js_val = local.zigValueToJs(access, .{}) catch return js.Intercepted.no;
+                var pc = Caller.PropertyCallbackInfo{ .handle = handle.? };
+                pc.getReturnValue().set(js_val);
+                return js.Intercepted.yes;
+            }
             const document = frame.document;
             if (document.getElementById(property)) |el| {
                 const js_val = local.zigValueToJs(el, .{}) catch return js.Intercepted.no;
@@ -1216,6 +1226,7 @@ pub const PageJsApis = flattenTypes(&.{
     @import("../webapi/media/VTTCue.zig"),
     @import("../webapi/media/VTTRegion.zig"),
     @import("../webapi/animation/Animation.zig"),
+    @import("../webapi/animation/DocumentTimeline.zig"),
     @import("../webapi/EventTarget.zig"),
     @import("../webapi/Location.zig"),
     @import("../webapi/ModelContext.zig"),
@@ -1276,6 +1287,7 @@ pub const PageJsApis = flattenTypes(&.{
     @import("../webapi/FileReader.zig"),
     @import("../webapi/DataTransfer.zig"),
     @import("../webapi/Screen.zig"),
+    @import("../webapi/Clipboard.zig"),
     @import("../webapi/VisualViewport.zig"),
     @import("../webapi/PerformanceObserver.zig"),
     @import("../webapi/navigation/Navigation.zig"),
@@ -1284,6 +1296,7 @@ pub const PageJsApis = flattenTypes(&.{
     @import("../webapi/navigation/NavigationDestination.zig"),
     @import("../webapi/canvas/CanvasRenderingContext2D.zig"),
     @import("../webapi/canvas/WebGLRenderingContext.zig"),
+    @import("../webapi/canvas/WebGL2RenderingContext.zig"),
     @import("../webapi/canvas/OffscreenCanvas.zig"),
     @import("../webapi/canvas/OffscreenCanvasRenderingContext2D.zig"),
     @import("../webapi/canvas/TextMetrics.zig"),
@@ -1402,6 +1415,8 @@ const worker_common_apis = [_]type{
     @import("../webapi/URLPattern.zig"),
     @import("../webapi/canvas/OffscreenCanvas.zig"),
     @import("../webapi/canvas/OffscreenCanvasRenderingContext2D.zig"),
+    @import("../webapi/canvas/WebGLRenderingContext.zig"),
+    @import("../webapi/canvas/WebGL2RenderingContext.zig"),
     @import("../webapi/canvas/TextMetrics.zig"),
     @import("../webapi/canvas/CanvasGradient.zig"),
     @import("../webapi/canvas/CanvasPattern.zig"),
@@ -1474,6 +1489,12 @@ pub const JsApis = blk: {
 };
 
 // Whether Child is Ancestor or inherits from it, following the Proto chain.
+// A cross-origin Window or Location: members are own properties, the prototype
+// is null and the interface isn't exposed on the global.
+pub fn isCrossOrigin(comptime JsApi: type) bool {
+    return @hasDecl(JsApi.Meta, "cross_origin") and JsApi.Meta.cross_origin;
+}
+
 pub fn inheritsOrIs(comptime Child: type, comptime Ancestor: type) bool {
     comptime {
         const target = Ancestor.bridge.type;

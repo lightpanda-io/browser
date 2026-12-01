@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 <!-- Chrome don't scroll if the body isn't big enough. -->
 <body style=height:4000px;width:4000px></body>
@@ -9,11 +10,23 @@
 
     let scrollevt = 0;
     let scrollendevt = 0;
+    let rescrolled = false;
     document.addEventListener("scroll", (event) => {
       scrollevt++;
+      // A scroll from a scroll handler fires its own scroll event.
+      if (scrollevt === 1) {
+        window.scrollTo(30, 40);
+      }
     });
     document.addEventListener("scrollend", (event) => {
       scrollendevt++;
+      // A scroll from a scrollend handler too.
+      if (scrollevt === 2 && rescrolled === false) {
+        rescrolled = true;
+        window.scrollTo(40, 60);
+      } else if (scrollevt === 3) {
+        state.resolve();
+      }
     });
 
     window.scrollTo(10, 20);
@@ -25,25 +38,10 @@
     testing.expectEqual(0, scrollevt);
     testing.expectEqual(0, scrollendevt);
 
-    // wait 10ms and scroll again: we should have a 2nd scroll, but no scrollend.
-    window.setTimeout(() => {
-      window.scrollTo(30, 40);
-    }, 10);
-
-    // wait until scrollend happens.
-    window.setTimeout(() => {
-      state.resolve();
-    }, 100);
-
     await state.done(() => {
-      testing.expectEqual(2, scrollevt);
-      // This test used to assert that scrollendevt == 1. The idea being that
-      // the above resolve() would stop the test running after "scroll" fires but
-      // before "scrollend" fires. That timing is pretty sensitive/fragile. If
-      // the browser gets delayed and doesn't figure the scroll event exactly when
-      // schedule, it could easily execute in the same scheduler.run call as the
-      // scrollend.
-      testing.expectEqual(true, scrollendevt === 1 || scrollendevt === 2);
+      testing.expectEqual(3, scrollevt);
+      testing.expectEqual(40, window.scrollX);
+      testing.expectEqual(60, window.scrollY);
     });
   }
 </script>

@@ -18,16 +18,16 @@
 
 const std = @import("std");
 const lp = @import("lightpanda");
-const js = @import("../../js/js.zig");
 
 const http = @import("../../../network/http.zig");
 const HttpClient = @import("../../../network/HttpClient.zig");
-const Transfer = HttpClient.Transfer;
 
 const URL = @import("../../URL.zig");
+const js = @import("../../js/js.zig");
 const Mime = @import("../../Mime.zig");
 const Page = @import("../../Page.zig");
 const Frame = @import("../../Frame.zig");
+const html5ever = @import("../../parser/html5ever.zig");
 
 const Blob = @import("../Blob.zig");
 const Node = @import("../Node.zig");
@@ -35,18 +35,20 @@ const Event = @import("../Event.zig");
 const EventTarget = @import("../EventTarget.zig");
 
 const Headers = @import("Headers.zig");
-const BodyInit = @import("body_init.zig").BodyInit;
+const body_init = @import("body_init.zig");
 const XMLHttpRequestEventTarget = @import("XMLHttpRequestEventTarget.zig");
 const XMLHttpRequestUpload = @import("XMLHttpRequestUpload.zig");
 
 const log = lp.log;
 const Execution = js.Execution;
+const BodyInit = body_init.BodyInit;
+const Transfer = HttpClient.Transfer;
 
 const XMLHttpRequest = @This();
 
 pub const Proto = XMLHttpRequestEventTarget;
 _rc: lp.RC = .{},
-_exec: *const Execution,
+_exec: js.ExecutionHandle,
 _proto: *XMLHttpRequestEventTarget,
 _upload: ?*XMLHttpRequestUpload = null,
 _arena: *lp.Arena,
@@ -83,6 +85,9 @@ _response_mime: ?Mime = null,
 _override_mime_raw: ?[]const u8 = null,
 _response_mime_raw: ?[]const u8 = null,
 _response_xml: ?*Node.Document = null,
+// responseText decoded from a non-UTF-8 charset, once the body is complete.
+// Lives with _response_data and is reported with it.
+_response_text: ?HttpClient.Body = null,
 _response_headers: std.ArrayList(http.Header) = .empty,
 _response_type: ResponseType = .default,
 
@@ -126,7 +131,7 @@ pub fn init(exec: *const Execution) !*XMLHttpRequest {
     const arena = try exec.getPinnedArena(.large, "XMLHttpRequest");
     errdefer arena.release();
     const self = try exec._factory.xhrEventTarget(arena.allocator(), XMLHttpRequest{
-        ._exec = exec,
+        ._exec = exec.handle(),
         ._arena = arena,
         ._proto = undefined,
         ._request_headers = try Headers.initGuarded(null, .request, exec),
@@ -170,13 +175,16 @@ fn releaseSelfRef(self: *XMLHttpRequest) void {
         self._arena.report();
         self.reportResponseData();
     }
-    self.releaseRef(self._exec.page);
+    self.releaseRef(self._exec.page());
 }
 
 // Like _arena.report(), for the body we hold outside the arena.
 fn reportResponseData(self: *XMLHttpRequest) void {
     const account = self._arena.account orelse return;
-    const cap = self._response_data.capacity();
+    var cap = self._response_data.capacity();
+    if (self._response_text) |*text| {
+        cap += text.capacity();
+    }
     account.pending += @as(i64, @intCast(cap)) - @as(i64, @intCast(self._response_data_reported));
     self._response_data_reported = cap;
 }
@@ -188,6 +196,10 @@ fn freeResponseData(self: *XMLHttpRequest) void {
     }
     self._response_data_reported = 0;
     self._response_data.deinit();
+    if (self._response_text) |*text| {
+        text.deinit();
+        self._response_text = null;
+    }
 }
 
 pub fn releaseRef(self: *XMLHttpRequest, page: *Page) void {
@@ -229,6 +241,9 @@ pub fn setTimeout(self: *XMLHttpRequest, value: u32, exec: *const Execution) !vo
 // TODO: this takes an optional 3 more parameters
 // TODO: url should be a union, as it can be multiple things
 pub fn open(self: *XMLHttpRequest, method_: []const u8, url: [:0]const u8, async_: ?bool) !void {
+    // https://xhr.spec.whatwg.org/#the-open()-method step 1: if the document
+    // of the request's global isn't fully active, throw an InvalidStateError.
+    const exec = self._exec.get() orelse return error.InvalidStateError;
     // Abort any in-progress request, _send_flag unset as this should not fire
     // any events.
     self._send_flag = false;
@@ -240,7 +255,7 @@ pub fn open(self: *XMLHttpRequest, method_: []const u8, url: [:0]const u8, async
 
     // Reset internal state. _override_mime intentionally survives open()
     // per https://xhr.spec.whatwg.org/#the-overridemimetype()-method.
-    self.clearResponse(self._exec.page);
+    self.clearResponse(exec.page);
     self._response_xml = null;
     self.freeResponseData();
     self._response_status = 0;
@@ -258,7 +273,6 @@ pub fn open(self: *XMLHttpRequest, method_: []const u8, url: [:0]const u8, async
         return error.InvalidAccessError;
     }
 
-    const exec = self._exec;
     self._method = try parseMethod(method_);
     self._url = try URL.resolve(self._arena.allocator(), exec.base(), url, .{ .encoding = exec.charset.* });
     try self.stateChanged(.opened, exec);
@@ -312,6 +326,9 @@ pub fn send(self: *XMLHttpRequest, body_: ?BodyInit, exec_: *const Execution) !v
     if (comptime lp.IS_DEBUG) {
         log.debug(.http, "XMLHttpRequest.send", .{ .url = self._url });
     }
+    // As in Chrome, nothing is fetched for a document that is gone, whatever
+    // the state of the request.
+    const exec = self._exec.get() orelse return error.NetworkError;
     if (self._ready_state != .opened or self._send_flag) {
         return error.InvalidStateError;
     }
@@ -336,8 +353,6 @@ pub fn send(self: *XMLHttpRequest, body_: ?BodyInit, exec_: *const Execution) !v
             }
         }
     }
-
-    const exec = self._exec;
 
     self._send_flag = true;
     self._send_id +%= 1;
@@ -482,7 +497,7 @@ fn getUpload(self: *XMLHttpRequest) !*XMLHttpRequestUpload {
     if (self._upload) |upload| {
         return upload;
     }
-    const upload = try self._exec._factory.xhrEventTarget(
+    const upload = try self._exec.page().factory.xhrEventTarget(
         self._arena.allocator(),
         XMLHttpRequestUpload{ ._proto = undefined, ._xhr = self },
     );
@@ -493,9 +508,10 @@ fn getUpload(self: *XMLHttpRequest) !*XMLHttpRequestUpload {
 // https://xhr.spec.whatwg.org/#upload-listener-flag
 fn hasUploadListeners(self: *XMLHttpRequest) bool {
     const upload = self._upload orelse return false;
+    const exec = self._exec.get() orelse return false;
     const target = upload.asEventTarget();
     inline for (.{ "loadstart", "progress", "abort", "error", "load", "timeout", "loadend" }) |typ| {
-        if (self._exec.hasDirectListeners(target, typ)) {
+        if (exec.hasDirectListeners(target, typ)) {
             return true;
         }
     }
@@ -592,12 +608,37 @@ fn setResponseType(self: *XMLHttpRequest, value: []const u8, exec: *const Execut
     }
 }
 
-fn getResponseText(self: *const XMLHttpRequest) []const u8 {
-    // TODO: per WHATWG XHR "get a text response", the bytes must be decoded
-    // using the final encoding derived from the final MIME type
-    // (_override_mime ?? _response_mime). Currently the raw bytes are
-    // returned and V8 treats them as UTF-8.
-    return self._response_data.items();
+// https://xhr.spec.whatwg.org/#text-response
+fn getResponseText(self: *XMLHttpRequest, exec: *const Execution) ![]const u8 {
+    if (self._response_text) |*text| {
+        return text.items();
+    }
+
+    const data = self._response_data.items();
+    const encoding = self.finalEncoding() orelse html5ever.EncodingInfo.utf8();
+
+    // A BOM wins over the charset. UTF-8 is handed to V8 as it is, minus the
+    // BOM: V8 replaces invalid bytes.
+    const utf8 = if (Mime.bomCharset(data)) |bom| std.mem.eql(u8, bom, "UTF-8") else encoding.isUtf8();
+    if (utf8) {
+        return body_init.stripUtf8Bom(data);
+    }
+
+    // V8 copies the string, so it only has to outlive this call.
+    const text = try html5ever.decodeToUtf8(exec.local_arena, encoding.handle.?, data);
+    if (self._ready_state != .done) {
+        // more bytes may arrive, decoded again on the next read
+        return text;
+    }
+    self._response_text = try .dupe(exec.session.browser.allocator, text);
+    self.reportResponseData();
+    return text;
+}
+
+// https://xhr.spec.whatwg.org/#final-charset
+fn finalEncoding(self: *const XMLHttpRequest) ?html5ever.EncodingInfo {
+    const mime: *const Mime = if (self._override_mime) |*m| m else if (self._response_mime) |*m| m else return null;
+    return .forLabel(mime.explicitCharset());
 }
 
 pub fn getStatus(self: *const XMLHttpRequest) u16 {
@@ -621,7 +662,7 @@ fn getResponse(self: *XMLHttpRequest, exec: *const Execution) !?Response {
     // current bytes directly instead of caching a value that would go
     // stale as more data arrives.
     if (self._response_type == .default or self._response_type == .text) {
-        return .{ .text = self._response_data.items() };
+        return .{ .text = try self.getResponseText(exec) };
     }
 
     if (self._ready_state != .done) {
@@ -639,8 +680,7 @@ fn getResponse(self: *XMLHttpRequest, exec: *const Execution) !?Response {
         .json => blk: {
             const local = exec.js.local.?;
 
-            // per spec, we need to strip a JSON's body leading BOM
-            const json_text = if (std.mem.startsWith(u8, data, "\u{FEFF}")) data[3..] else data;
+            const json_text = body_init.stripUtf8Bom(data);
 
             var try_catch: js.TryCatch = undefined;
             try_catch.init(local);
@@ -676,7 +716,7 @@ fn getResponse(self: *XMLHttpRequest, exec: *const Execution) !?Response {
         .arraybuffer => .{ .arraybuffer = .{ .values = data } },
         .blob => blk: {
             const content_type = self._override_mime_raw orelse self._response_mime_raw orelse "text/xml";
-            const blob = try Blob.initFromBytes(data, content_type, exec);
+            const blob = try Blob.initFromContentType(data, content_type, exec);
             blob.acquireRef();
             break :blk .{ .blob = blob };
         },
@@ -775,7 +815,9 @@ fn httpHeaderDoneCallback(transfer: *Transfer) !Transfer.HeaderResult {
         });
     }
 
-    const exec = self._exec;
+    // The transfer belongs to the `Frame` or `Worker`, which an isolated
+    // world's request can be left with once that world is gone.
+    const exec = self._exec.get() orelse return .abort;
 
     var ls: js.Local.Scope = undefined;
     exec.js.localScope(&ls);
@@ -812,7 +854,7 @@ fn httpHeaderDoneCallback(transfer: *Transfer) !Transfer.HeaderResult {
     try self.applyResponseHeaders(transfer.responseHeaders(), transfer._cors_cross_origin, !transfer.req.credentialsAllowed());
 
     self._response_status = transfer.responseStatus().?;
-    self._exec.page.status.noteResponse(.xhr, transfer);
+    exec.page.status.noteResponse(.xhr, transfer);
     if (transfer.statusText()) |st| {
         self._response_status_text = try self._arena.dupe(u8, st);
     }
@@ -828,13 +870,19 @@ fn httpHeaderDoneCallback(transfer: *Transfer) !Transfer.HeaderResult {
 fn httpDoneCallback(transfer: *Transfer) !void {
     const self: *XMLHttpRequest = @ptrCast(@alignCast(transfer.req.ctx));
 
+    const exec = self._exec.get() orelse {
+        self._http_transfer = null;
+        self.releaseSelfRef();
+        return;
+    };
+
     self.freeResponseData();
     self._response_data = transfer.takeBody();
     if (self._response_data.len() > 0) {
         try self._proto.dispatch(.progress, .{
             .total = transfer.getContentLength() orelse 0,
             .loaded = self._response_data.len(),
-        }, self._exec);
+        }, exec);
 
         if (transfer.isAborted()) {
             // The progress handler called abort()/open() or tore the page
@@ -858,8 +906,6 @@ fn httpDoneCallback(transfer: *Transfer) !void {
     // object. It isn't safe to keep it around.
     self._http_transfer = null;
 
-    const exec = self._exec;
-
     try self.stateChanged(.done, exec);
 
     const loaded = self._response_data.len();
@@ -878,7 +924,7 @@ fn httpDoneCallback(transfer: *Transfer) !void {
 fn httpErrorCallback(ctx: *anyopaque, err: anyerror) void {
     const self: *XMLHttpRequest = @ptrCast(@alignCast(ctx));
     if (self._response_status == 0) {
-        self._exec.page.status.noteError(.xhr, err);
+        self._exec.page().status.noteError(.xhr, err);
     }
     // handleError can execute JS, which could .send() again: clear this now.
     self._http_transfer = null;
@@ -915,9 +961,9 @@ fn _handleError(self: *XMLHttpRequest, err: anyerror) !void {
     const is_timeout = err == error.OperationTimedout;
 
     const new_state: ReadyState = if (is_abort) .unsent else .done;
-    if (new_state != self._ready_state) {
-        const exec = self._exec;
-
+    // No events once the request's realm is gone.
+    const live = if (new_state != self._ready_state) self._exec.get() else null;
+    if (live) |exec| {
         try self.stateChanged(new_state, exec);
         // https://xhr.spec.whatwg.org/#request-error-steps: an unfinished
         // upload gets the error first.
@@ -1064,6 +1110,38 @@ test "WebApi: XHR reports its response body to V8 and gives it back" {
     try testing.expect(reported - browser.arena_account.pending >= @as(i64, @intFromFloat(len)));
 }
 
+test "WebApi: XHR reports decoded responseText to V8 and gives it back" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    try frame.navigate("http://localhost:9582/", .{});
+    try testing.waitForFrame();
+
+    const browser = frame.page.session.browser;
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.exec(
+        \\globalThis.req = new XMLHttpRequest();
+        \\req.open('GET', 'http://localhost:9582/xhr/latin1', false);
+        \\req.send();
+    , null);
+    const before = browser.arena_account.pending;
+
+    // "café": 4 bytes in latin1, 5 decoded.
+    try testing.expectEqual(4, try (try ls.local.exec("req.responseText.length", null)).toF64());
+    try testing.expectEqual(before + 5, browser.arena_account.pending);
+
+    // Read from the cache, not decoded and reported again.
+    _ = try ls.local.exec("req.responseText", null);
+    try testing.expectEqual(before + 5, browser.arena_account.pending);
+
+    _ = try ls.local.exec("req.open('GET', 'http://localhost:9582/xhr', false);", null);
+    try testing.expect(before + 5 - browser.arena_account.pending >= 4 + 5);
+}
+
 test "WebApi: XHR listeners are dropped when the XHR is freed" {
     // A freed XHR's address gets reused by a new one, which must not inherit
     // the old one's listeners.
@@ -1116,7 +1194,7 @@ test "WebApi: worker XHR listeners are dropped when the XHR is freed" {
     try testing.waitForFrame();
 
     const worker = try @import("../Worker.zig").init("http://localhost:9582/src/browser/tests/testing.js", null, frame);
-    const ctx = worker._worker_scope._proto.js;
+    const ctx = worker._worker_scope.?._proto.js;
 
     {
         var ls: js.Local.Scope = undefined;

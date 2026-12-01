@@ -388,7 +388,7 @@ fn readI32(obj: js.Object, key: []const u8, default: i32) i32 {
 // element origin makes them offsets from its center, but the faux layout has
 // no center worth computing.
 fn dispatchWheel(el: *Element, x: i32, y: i32, delta_x: i32, delta_y: i32, frame: *Frame) void {
-    Frame.user_input.wheel(frame, el, @floatFromInt(x), @floatFromInt(y), @floatFromInt(delta_x), @floatFromInt(delta_y)) catch |err| {
+    Frame.user_input.wheel(frame, el, @floatFromInt(x), @floatFromInt(y), @floatFromInt(delta_x), @floatFromInt(delta_y), frame.page.input_modifiers) catch |err| {
         log.debug(.app, "webdriver wheel", .{ .err = err });
     };
 }
@@ -737,5 +737,39 @@ test "WebApi: WebDriver a second mouse pointerUp dispatches no second click" {
         "window.clickCount === 1 && window.dblclickCount === 0 && JSON.stringify(mousePointerTypes) === '[\"mouse\",\"mouse\",\"mouse\"]'",
         null,
     );
+    try testing.expect(result.isTrue());
+}
+
+test "WebApi: WebDriver a wheel carries the modifiers its key sources hold" {
+    if (!lp.build_config.wpt_extensions) return error.SkipZigTest;
+
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    var try_catch: js.TryCatch = undefined;
+    try_catch.init(&ls.local);
+    defer try_catch.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\window.wheels = [];
+        \\const t = document.getElementById('hoverTarget');
+        \\t.addEventListener('wheel', (e) => window.wheels.push(e.shiftKey));
+        \\const scroll = { type: 'wheel', actions: [{ type: 'scroll', origin: t, deltaY: 1 }] };
+        \\window.webdriver.actionSequence([
+        \\  { type: 'key', actions: [{ type: 'keyDown', value: '' }] },
+        \\  scroll,
+        \\  { type: 'key', actions: [{ type: 'keyUp', value: '' }] },
+        \\  scroll,
+        \\]);
+    , null);
+
+    try testing.waitForFrame();
+
+    const result = try ls.local.compileAndRun("window.wheels.join(',') === 'true,false'", null);
     try testing.expect(result.isTrue());
 }

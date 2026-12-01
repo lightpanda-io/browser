@@ -50,6 +50,8 @@ const KeyboardEvent = @import("../webapi/event/KeyboardEvent.zig");
 const DragEvent = @import("../webapi/event/DragEvent.zig");
 const DataTransfer = @import("../webapi/DataTransfer.zig");
 
+const inline_format = @import("inline_format.zig");
+
 const log = lp.log;
 
 // DOM MouseEvent.button values.
@@ -595,7 +597,7 @@ fn mouseHitTest(frame: *Frame, x: f64, y: f64) !MouseHit {
         const iframe = target.is(Element.Html.IFrame) orelse break;
         const window = iframe._window orelse break;
         if (window._closed) break;
-        const child = window._frame;
+        const child = window._frame.get() orelse break;
         const rect = target.boundingClientRectValues(hit.frame);
         const child_x = hit.x - rect.x - target.getClientLeft();
         const child_y = hit.y - rect.y - target.getClientTop();
@@ -661,7 +663,7 @@ pub fn pointInFrame(from: *Frame, to: *Frame, x: f64, y: f64) Point {
     return .{ .x = x + from_origin.x - to_origin.x, .y = y + from_origin.y - to_origin.y };
 }
 
-pub fn triggerMousePress(frame: *Frame, x: f64, y: f64, button: i32, click_count: i32) !void {
+pub fn triggerMousePress(frame: *Frame, x: f64, y: f64, button: i32, click_count: i32, modifiers: Modifiers) !void {
     const hit = try mouseHitTest(frame, x, y);
     const target = hit.target orelse {
         // Don't leave a prior gesture's state for the next message to misread.
@@ -684,16 +686,17 @@ pub fn triggerMousePress(frame: *Frame, x: f64, y: f64, button: i32, click_count
         // clickCount 0 (omitted) stays 0, not forced to 1: Chrome and Firefox
         // both fire mousedown with detail 0 in that case.
         .click_count = if (click_count > 0) @intCast(click_count) else 0,
+        .modifiers = modifiers,
         .x = hit.x,
         .y = hit.y,
     });
 }
 
-pub fn triggerMouseMove(frame: *Frame, x: f64, y: f64) !void {
+pub fn triggerMouseMove(frame: *Frame, x: f64, y: f64, modifiers: Modifiers) !void {
     const hit = try mouseHitTest(frame, x, y);
     const target = hit.target orelse {
         // A miss ends hover without releasing a held button.
-        updateHoverTarget(frame, null, HoverContext{ .x = x, .y = y, .buttons = frame.page.input_pointer.held });
+        updateHoverTarget(frame, null, HoverContext{ .x = x, .y = y, .buttons = frame.page.input_pointer.held, .modifiers = modifiers });
         return;
     };
     if (comptime lp.IS_DEBUG) {
@@ -706,10 +709,10 @@ pub fn triggerMouseMove(frame: *Frame, x: f64, y: f64) !void {
         });
     }
 
-    try moveSequence(hit.frame, target, .{ .buttons_down = frame.page.input_pointer.held, .x = hit.x, .y = hit.y });
+    try moveSequence(hit.frame, target, .{ .buttons_down = frame.page.input_pointer.held, .modifiers = modifiers, .x = hit.x, .y = hit.y });
 }
 
-pub fn triggerMouseRelease(frame: *Frame, x: f64, y: f64, button: i32, click_count: i32) !void {
+pub fn triggerMouseRelease(frame: *Frame, x: f64, y: f64, button: i32, click_count: i32, modifiers: Modifiers) !void {
     const pointer = &frame.page.input_pointer;
     // A release that misses every element still lets go of the button, so
     // the next message doesn't read it as held.
@@ -735,12 +738,13 @@ pub fn triggerMouseRelease(frame: *Frame, x: f64, y: f64, button: i32, click_cou
     _ = try pointer.release(hit.frame, target, .{
         .button = button,
         .click_count = if (click_count > 0) @intCast(click_count) else 0,
+        .modifiers = modifiers,
         .x = hit.x,
         .y = hit.y,
     });
 }
 
-pub fn triggerMouseWheel(frame: *Frame, x: f64, y: f64, delta_x: f64, delta_y: f64) !void {
+pub fn triggerMouseWheel(frame: *Frame, x: f64, y: f64, delta_x: f64, delta_y: f64, modifiers: Modifiers) !void {
     const hit = try mouseHitTest(frame, x, y);
     const target = hit.target orelse blk: {
         // Over an iframe whose document takes nothing, the wheel goes nowhere.
@@ -760,14 +764,14 @@ pub fn triggerMouseWheel(frame: *Frame, x: f64, y: f64, delta_x: f64, delta_y: f
         });
     }
 
-    try wheel(hit.frame, target, hit.x, hit.y, delta_x, delta_y);
+    try wheel(hit.frame, target, hit.x, hit.y, delta_x, delta_y, modifiers);
 }
 
 /// A wheel over `target`: a trusted `wheel`, then the scroll unless it was
 /// canceled. The event manager retypes it as Blink's legacy `mousewheel` for
 /// targets listening only to that, and makes it cancelable only while a
 /// listener on its dispatch path is non-passive.
-pub fn wheel(frame: *Frame, target: *Element, x: f64, y: f64, delta_x: f64, delta_y: f64) !void {
+pub fn wheel(frame: *Frame, target: *Element, x: f64, y: f64, delta_x: f64, delta_y: f64, modifiers: Modifiers) !void {
     // Listeners live in the event manager of the element's own frame, which
     // is not the caller's when the element belongs to an iframe's document.
     const owner = target.ownerFrame(frame) orelse return;
@@ -778,6 +782,10 @@ pub fn wheel(frame: *Frame, target: *Element, x: f64, y: f64, delta_x: f64, delt
         .composed = true,
         .clientX = x,
         .clientY = y,
+        .altKey = modifiers.alt,
+        .ctrlKey = modifiers.ctrl,
+        .metaKey = modifiers.meta,
+        .shiftKey = modifiers.shift,
         .deltaX = delta_x,
         .deltaY = delta_y,
     }, owner);
@@ -1714,7 +1722,7 @@ pub fn focusedFrame(frame: *Frame) *Frame {
     while (current.document._active_element) |active| {
         const iframe = active.is(Element.Html.IFrame) orelse break;
         const window = iframe._window orelse break;
-        current = window._frame;
+        current = window._frame.get() orelse break;
     }
     return current;
 }
@@ -1973,7 +1981,7 @@ fn deleteInEditingHost(frame: *Frame, target: *Element, forward: bool) !void {
         return;
     }
 
-    if (!try deleteAtSelection(frame, host_el, forward)) {
+    if (!try deleteAtSelection(frame, host_el, forward, input_type)) {
         // Chrome merges blocks, deletes a <br>, an image, ...
         log.info(.not_implemented, "contenteditable delete", .{ .forward = forward });
     }
@@ -2068,6 +2076,8 @@ fn editingHostOf(node: *Node) ?*Element {
 pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !void {
     const host = host_el.asNode();
     const selection = &frame.document._selection;
+    // formatting chosen at a collapsed caret (execCommand('bold'))
+    const typing_style = inline_format.takeTypingStyle(frame.document);
     var container: *Node, var offset: u32 = firstCaretPosition(host);
     if (selection._range) |range| {
         const abstract = range.asAbstractRange();
@@ -2136,12 +2146,16 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
         offset = 0;
         break :blk @intCast(Node.CData.utf16Len(text));
     };
-    const node = text_node.?.asCData().asNode();
+    var node = text_node.?.asCData().asNode();
     _ = try rebalanceSpaces(frame, node, caret);
     if (std.mem.indexOfNone(u8, text, " ") != null) {
         _ = try rebalanceSpaces(frame, node, offset);
     }
-    try selection.collapse(node, caret, frame);
+    var caret_offset = caret;
+    if (typing_style) |values| {
+        node, caret_offset = try inline_format.applyTypingStyle(frame, host_el, node.is(Node.CData.Text).?, offset, caret, values);
+    }
+    try selection.collapse(node, caret_offset, frame);
 
     const event = try InputEvent.initTrusted(comptime .wrap("input"), .{
         .bubbles = true,
@@ -2158,7 +2172,7 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
 /// <br>, an image or a non-editable inline goes whole. At the edge of a block
 /// its line joins the one next to it. A noop at the edge of the host. Returns
 /// false, with no edit, for things we don't currently handle, e.g. tables.
-pub fn deleteAtSelection(frame: *Frame, host_el: *Element, forward: bool) !bool {
+pub fn deleteAtSelection(frame: *Frame, host_el: *Element, forward: bool, input_type: []const u8) !bool {
     const host = host_el.asNode();
     const selection = &frame.document._selection;
     const usable = if (selection._range) |range| blk: {
@@ -2257,7 +2271,7 @@ pub fn deleteAtSelection(frame: *Frame, host_el: *Element, forward: bool) !bool 
         .bubbles = true,
         .composed = true,
         .data = null,
-        .inputType = if (forward) "deleteContentForward" else "deleteContentBackward",
+        .inputType = input_type,
     }, frame);
     try frame._event_manager.dispatch(host_el.asEventTarget(), event.asEvent());
     return true;
@@ -2274,6 +2288,7 @@ pub fn insertLineBreakAtSelection(frame: *Frame, host_el: *Element, input_type: 
     if (!isEditableIn(host, range.getStartContainer()) or !isEditableIn(host, range.getEndContainer())) {
         return false;
     }
+    const typing_style = inline_format.pendingTypingStyle(frame.document);
     const style_manager = &frame._style_manager;
 
     if (!range.getCollapsed() and !try deleteInlineSelection(frame, host, live)) {
@@ -2340,17 +2355,27 @@ pub fn insertLineBreakAtSelection(frame: *Frame, host_el: *Element, input_type: 
     const line_break = if (use_br) (try doc.createElement("br", null, frame)).asNode() else try doc.createTextNode("\n");
     _ = try parent.insertBefore(line_break, parent.getChildAt(index), frame);
 
-    if (paragraph_end) {
-        // the caret goes on the new line, before the second break
-        const extra = if (use_br) (try doc.createElement("br", null, frame)).asNode() else try doc.createTextNode("\n");
-        _ = try parent.insertBefore(extra, line_break.nextSibling(), frame);
-        try selection.collapse(parent, index + 1, frame);
-    } else {
+    var styled_break = line_break;
+    var caret: struct { *Node, u32 } = if (paragraph_end) blk: {
+        // At the end, the second break holds the new line open for typing.
+        styled_break = if (use_br) (try doc.createElement("br", null, frame)).asNode() else try doc.createTextNode("\n");
+        _ = try parent.insertBefore(styled_break, line_break.nextSibling(), frame);
+        break :blk .{ parent, index + 1 };
+    } else blk: {
         const container, const offset = caretAfter(style_manager, root, parent, index + 1);
         if (keep_space and container.is(Node.CData.Text) != null) {
             _ = try rebalanceSpaces(frame, container, offset);
         }
-        try selection.collapse(container, offset, frame);
+        break :blk .{ container, offset };
+    };
+    if (typing_style) |values| {
+        try inline_format.formatTypedNode(frame, host_el, styled_break, values);
+        caret = if (paragraph_end) inline_format.boundaryBefore(styled_break) else inline_format.boundaryAfter(styled_break);
+    }
+    try selection.collapse(caret[0], caret[1], frame);
+    if (typing_style) |values| {
+        // the new line starts with it
+        inline_format.setTypingStyle(frame.document, values);
     }
 
     const event = try InputEvent.initTrusted(comptime .wrap("input"), .{
@@ -3279,6 +3304,7 @@ pub fn insertParagraphAtSelection(frame: *Frame, host_el: *Element) !bool {
     if (!isEditableIn(host, range.getStartContainer()) or !isEditableIn(host, range.getEndContainer())) {
         return false;
     }
+    const typing_style = inline_format.pendingTypingStyle(frame.document);
     const style_manager = &frame._style_manager;
 
     // text-only elements: nothing to split into
@@ -3360,6 +3386,10 @@ pub fn insertParagraphAtSelection(frame: *Frame, host_el: *Element) !bool {
         break :blk firstCaretPosition(right);
     };
     try selection.collapse(caret[0], caret[1], frame);
+    if (typing_style) |values| {
+        // the new line starts with it
+        inline_format.setTypingStyle(frame.document, values);
+    }
 
     const event = try InputEvent.initTrusted(comptime .wrap("input"), .{
         .bubbles = true,
@@ -3742,7 +3772,7 @@ fn hostChildAt(host: *Node, container: *Node, offset: u32) ?*Node {
 // Where Chrome puts a caret that sits between nodes rather than in text: at
 // the end of the text or inline element before it, else at the start of
 // what follows, else at the end of the block before it.
-fn canonicalCaret(style_manager: *StyleManager, start: *Node, start_offset: u32) struct { *Node, u32 } {
+pub fn canonicalCaret(style_manager: *StyleManager, start: *Node, start_offset: u32) struct { *Node, u32 } {
     var container = start;
     var offset = start_offset;
     if (container.is(Node.CData) != null) {
@@ -4704,9 +4734,9 @@ test "user_input: mouse hit testing skips inert flat-tree subtrees" {
         const y = rect.y + 1;
         try testing.expect((try frame.document.hitTest(x, y, frame)) == behind);
         try testing.expect((try frame.document.hitTestVertical(y, frame)) == behind);
-        try triggerMouseMove(frame, x, y);
-        try triggerMousePress(frame, x, y, mouse_button.main, 1);
-        try triggerMouseRelease(frame, x, y, mouse_button.main, 1);
+        try triggerMouseMove(frame, x, y, .{});
+        try triggerMousePress(frame, x, y, mouse_button.main, 1, .{});
+        try triggerMouseRelease(frame, x, y, mouse_button.main, 1, .{});
         try testing.expect((try ls.local.compileAndRun(
             \\inertEvents === 0 && document.activeElement === behind &&
             \\events.map(e => e.type).join(',') === 'pointerdown,mousedown,pointerup,mouseup,click' &&
@@ -4716,8 +4746,8 @@ test "user_input: mouse hit testing skips inert flat-tree subtrees" {
         // Removing inert restores hit testing without changing layout.
         _ = try ls.local.compileAndRun("inert.inert = false; events.length = 0", null);
         try testing.expect((try mouseHitTest(frame, x, y)).target == target);
-        try triggerMousePress(frame, x, y, mouse_button.main, 1);
-        try triggerMouseRelease(frame, x, y, mouse_button.main, 1);
+        try triggerMousePress(frame, x, y, mouse_button.main, 1, .{});
+        try triggerMouseRelease(frame, x, y, mouse_button.main, 1, .{});
         try testing.expect((try ls.local.compileAndRun(
             \\events.map(e => e.type).join(',') === 'pointerdown,mousedown,pointerup,mouseup,click' &&
             \\events.every(e => e.trusted) && inertEvents > 0
@@ -4750,7 +4780,7 @@ test "user_input: inert roots are excluded from mouse fallback and iframe descen
     try testing.expect(hit.frame == child);
     try testing.expect(hit.target == null);
     try testing.expect((try documentHit(child, 299, 299, 300, 300)) == null);
-    try triggerMousePress(main, x, y, mouse_button.main, 1);
+    try triggerMousePress(main, x, y, mouse_button.main, 1, .{});
     try testing.expect(main.page.input_pointer.down_target == null);
     try testing.expect(main.document._active_element == null);
     try testing.expect(child.document._active_element == null);
@@ -4785,9 +4815,9 @@ test "user_input: mouse hit testing descends nested iframe viewports" {
         \\  target.addEventListener(type, e => events.push({type, x:e.clientX, y:e.clientY, trusted:e.isTrusted}));
         \\}
     , null);
-    try triggerMouseMove(main, x, y);
-    try triggerMousePress(main, x, y, mouse_button.main, 1);
-    try triggerMouseRelease(main, x, y, mouse_button.main, 1);
+    try triggerMouseMove(main, x, y, .{});
+    try triggerMousePress(main, x, y, mouse_button.main, 1, .{});
+    try triggerMouseRelease(main, x, y, mouse_button.main, 1, .{});
     try testing.expect(focusedFrame(main) == nested);
     try insertText(focusedFrame(main), "typed");
     try testing.expect((try ls.local.compileAndRun(
@@ -4813,9 +4843,9 @@ test "user_input: mouse release in another document does not click" {
     main.js.localScope(&ls);
     defer ls.deinit();
     _ = try ls.local.compileAndRun("window.clicks = 0; document.addEventListener('click', () => clicks++);", null);
-    try triggerMousePress(main, inner_rect.x + nested_rect.x + child_rect.x + 1, inner_rect.y + nested_rect.y + child_rect.y + 1, mouse_button.main, 1);
+    try triggerMousePress(main, inner_rect.x + nested_rect.x + child_rect.x + 1, inner_rect.y + nested_rect.y + child_rect.y + 1, mouse_button.main, 1, .{});
     try testing.expect(main.page.input_pointer.down_target == inner);
-    try triggerMouseRelease(main, outer_rect.x + 1, outer_rect.y + 1, mouse_button.main, 1);
+    try triggerMouseRelease(main, outer_rect.x + 1, outer_rect.y + 1, mouse_button.main, 1, .{});
     try testing.expect((try ls.local.compileAndRun("clicks === 0", null)).isTrue());
     try testing.expectEqual(0, main.page.input_pointer.held);
     try testing.expect(main.page.input_pointer.down_target == null);
@@ -4840,19 +4870,19 @@ test "user_input: a blank viewport point hovers the root; only leaving the viewp
         \\  document.documentElement.addEventListener(type, e => events.push(`${type}:${e.target.tagName}`));
         \\}
     , null);
-    try triggerMouseMove(main, rect.x + 1, rect.y + 1);
+    try triggerMouseMove(main, rect.x + 1, rect.y + 1, .{});
     _ = try ls.local.compileAndRun("events = []", null);
 
-    try triggerMouseMove(main, 1, blank_y);
+    try triggerMouseMove(main, 1, blank_y, .{});
     try testing.expect(main.page.input_hover_target == main.document.getDocumentElement().?);
-    try triggerMousePress(main, 1, blank_y, mouse_button.main, 1);
-    try triggerMouseRelease(main, 1, blank_y, mouse_button.main, 1);
+    try triggerMousePress(main, 1, blank_y, mouse_button.main, 1, .{});
+    try triggerMouseRelease(main, 1, blank_y, mouse_button.main, 1, .{});
     try testing.expect((try ls.local.compileAndRun(
         \\events.join(',') === 'mouseout:INPUT,mouseover:HTML,mousedown:HTML,click:HTML'
     , null)).isTrue());
 
     _ = try ls.local.compileAndRun("events = []", null);
-    try triggerMouseMove(main, 1, blank_y + 10);
+    try triggerMouseMove(main, 1, blank_y + 10, .{});
     try testing.expect(main.page.input_hover_target == null);
     try testing.expect((try ls.local.compileAndRun("events.join(',') === 'mouseout:HTML,mouseleave:HTML'", null)).isTrue());
 }
@@ -4875,7 +4905,7 @@ test "user_input: removing hit iframe in pointerdown stops its mouse sequence" {
         \\for (const type of ['mousedown', 'focus', 'mouseup', 'click']) childInput.addEventListener(type, () => events.push(type));
     , null);
     try testing.expect((try main.document.hitTest(rect.x + iframe_rect.x + 1, rect.y + iframe_rect.y + 1, main)) == child.iframe.?.asElement());
-    try triggerMousePress(main, rect.x + iframe_rect.x + 1, rect.y + iframe_rect.y + 1, mouse_button.main, 1);
+    try triggerMousePress(main, rect.x + iframe_rect.x + 1, rect.y + iframe_rect.y + 1, mouse_button.main, 1, .{});
     try testing.expect((try ls.local.compileAndRun("events.join(',') === 'pointerdown'", null)).isTrue());
     try testing.expect(child.window._closed);
     try testing.expect(main.page.input_pointer.down_target == null);
@@ -4920,10 +4950,10 @@ test "user_input: an excluded child document root is not a mouse target" {
         try testing.expect((try main.document.hitTest(x, y, main)) == iframe);
         try testing.expect((try child.document.hitTest(1, 1, child)) == null);
 
-        try triggerMouseMove(main, x, y);
-        try triggerMousePress(main, x, y, mouse_button.main, 1);
-        try triggerMouseRelease(main, x, y, mouse_button.main, 1);
-        try triggerMouseWheel(main, x, y, 0, 10);
+        try triggerMouseMove(main, x, y, .{});
+        try triggerMousePress(main, x, y, mouse_button.main, 1, .{});
+        try triggerMouseRelease(main, x, y, mouse_button.main, 1, .{});
+        try triggerMouseWheel(main, x, y, 0, 10, .{});
         try testing.expect((try child_ls.local.compileAndRun("events.length === 0", null)).isTrue());
         try testing.expect((try main_ls.local.compileAndRun("parentEvents.length === 0", null)).isTrue());
         try root.setStyle("", child);
@@ -4961,9 +4991,9 @@ test "user_input: mouse hit testing still enters a blank child document" {
         \\}
     , null);
 
-    try triggerMouseMove(main, x, y);
-    try triggerMousePress(main, x, y, mouse_button.main, 1);
-    try triggerMouseRelease(main, x, y, mouse_button.main, 1);
+    try triggerMouseMove(main, x, y, .{});
+    try triggerMousePress(main, x, y, mouse_button.main, 1, .{});
+    try triggerMouseRelease(main, x, y, mouse_button.main, 1, .{});
     try testing.expect((try ls.local.compileAndRun(
         \\events.map(e => e.type).join(',') === 'pointerover,mouseover,pointermove,mousemove,pointerdown,mousedown,pointerup,mouseup,click' &&
         \\events.every(e => e.target === 'HTML' && e.x === 1 && e.y === 1)
@@ -4993,25 +5023,25 @@ test "user_input: excluded child roots clear hover without releasing held button
                 \\  target.addEventListener(type, e => events.push({type, buttons:e.buttons, related:e.relatedTarget, trusted:e.isTrusted}));
                 \\}
             , null);
-            try triggerMouseMove(main, x, y);
-            try triggerMousePress(main, x, y, mouse_button.main, 1);
+            try triggerMouseMove(main, x, y, .{});
+            try triggerMousePress(main, x, y, mouse_button.main, 1, .{});
             try testing.expect(main.page.input_hover_target == target);
             const root = child.document.getDocumentElement().?;
             try root.setStyle(style, child);
             try testing.expect((try child.document.hitTest(1, 1, child)) == null);
-            try triggerMouseMove(main, iframe_rect.x + 1, iframe_rect.y + 1);
+            try triggerMouseMove(main, iframe_rect.x + 1, iframe_rect.y + 1, .{});
             try testing.expect(main.page.input_hover_target == null);
             try testing.expectEqual(1, main.page.input_pointer.held);
             try testing.expect(main.page.input_pointer.down_target == target);
             try root.setStyle("", child);
-            try triggerMouseMove(main, x, y);
+            try triggerMouseMove(main, x, y, .{});
             try testing.expect(main.page.input_hover_target == target);
             try testing.expect((try ls.local.compileAndRun(
                 \\events.map(e => e.type).join(',') === 'pointerover,mouseover,pointerenter,mouseenter,pointerout,mouseout,pointerleave,mouseleave,pointerover,mouseover,pointerenter,mouseenter' &&
                 \\events.every(e => e.related === null && e.trusted) &&
                 \\events.slice(0,4).every(e => e.buttons === 0) && events.slice(4).every(e => e.buttons === 1)
             , null)).isTrue());
-            try triggerMouseRelease(main, x, y, mouse_button.main, 1);
+            try triggerMouseRelease(main, x, y, mouse_button.main, 1, .{});
             try testing.expectEqual(0, main.page.input_pointer.held);
             try testing.expect(main.page.input_pointer.down_target == null);
         }
@@ -5049,7 +5079,7 @@ test "user_input: removing a pressed iframe between messages clears pointer stat
         , null);
     }
 
-    try triggerMousePress(main, target_rect.x + iframe_rect.x + 1, target_rect.y + iframe_rect.y + 1, mouse_button.main, 1);
+    try triggerMousePress(main, target_rect.x + iframe_rect.x + 1, target_rect.y + iframe_rect.y + 1, mouse_button.main, 1, .{});
     try testing.expect(main.page.input_pointer.down_target == target);
     try testing.expectEqual(@as(u16, 1), main.page.input_pointer.held);
     try testing.expect(main.page.input_pointer.mousedown_suppressed);
@@ -5061,12 +5091,12 @@ test "user_input: removing a pressed iframe between messages clears pointer stat
     try testing.expectEqual(@as(u16, 0), main.page.input_pointer.held);
     try testing.expect(!main.page.input_pointer.mousedown_suppressed);
 
-    try triggerMouseRelease(main, outer_rect.x + 1, outer_rect.y + 1, mouse_button.main, 1);
+    try triggerMouseRelease(main, outer_rect.x + 1, outer_rect.y + 1, mouse_button.main, 1, .{});
     try testing.expect((try main_ls.local.compileAndRun("events.join(',') === 'mouseup'", null)).isTrue());
 
     // A stale suppression flag would drop this new gesture's mousedown.
-    try triggerMousePress(main, outer_rect.x + 1, outer_rect.y + 1, mouse_button.main, 1);
-    try triggerMouseRelease(main, outer_rect.x + 1, outer_rect.y + 1, mouse_button.main, 1);
+    try triggerMousePress(main, outer_rect.x + 1, outer_rect.y + 1, mouse_button.main, 1, .{});
+    try triggerMouseRelease(main, outer_rect.x + 1, outer_rect.y + 1, mouse_button.main, 1, .{});
     try testing.expect((try main_ls.local.compileAndRun("events.join(',') === 'mouseup,mousedown,mouseup,click'", null)).isTrue());
     try testing.expect(main.page.input_pointer.down_target == null);
     try testing.expectEqual(@as(u16, 0), main.page.input_pointer.held);
@@ -5117,7 +5147,7 @@ test "user_input: wheel listener removing its iframe prevents the scroll default
     const child_hit = (try child.document.hitTest(box_rect.x + 1, box_rect.y + 1, child)).?;
     try testing.expect(box.asNode().contains(child_hit.asNode()));
 
-    try triggerMouseWheel(main, x, y, 0, 20);
+    try triggerMouseWheel(main, x, y, 0, 20, .{});
 
     try testing.expect(child.window._closed);
     try testing.expect((try main_ls.local.compileAndRun("wheelEvents === 1 && parentWheels === 0 && window.scrollY === 0", null)).isTrue());
@@ -5187,9 +5217,9 @@ test "user_input: mouse hover transitions cross nested iframe documents" {
     , null);
 
     // Start on the top-level input, then enter the child input.
-    try triggerMouseMove(main, outer_rect.x + 1, outer_rect.y + 1);
+    try triggerMouseMove(main, outer_rect.x + 1, outer_rect.y + 1, .{});
     _ = try main_ls.local.compileAndRun("events = []", null);
-    try triggerMouseMove(main, child_rect.x + middle_rect.x + 1, child_rect.y + middle_rect.y + 1);
+    try triggerMouseMove(main, child_rect.x + middle_rect.x + 1, child_rect.y + middle_rect.y + 1, .{});
     try testing.expect((try main_ls.local.compileAndRun(
         \\events.map(e => `${e.where}:${e.type}`).join(',') ===
         \\'outer:pointerout,outer:mouseout,outer:pointerleave,outer:mouseleave,' +
@@ -5208,7 +5238,7 @@ test "user_input: mouse hover transitions cross nested iframe documents" {
     _ = try main_ls.local.compileAndRun("events = []", null);
     const nested_x = child_rect.x + nested_rect.x + inner_rect.x + 1;
     const nested_y = child_rect.y + nested_rect.y + inner_rect.y + 1;
-    try triggerMouseMove(main, nested_x, nested_y);
+    try triggerMouseMove(main, nested_x, nested_y, .{});
     try testing.expect((try main_ls.local.compileAndRun(
         \\events.map(e => `${e.where}:${e.type}`).join(',') ===
         \\'middle:pointerout,middle:mouseout,middle:pointerleave,middle:mouseleave,' +
@@ -5225,7 +5255,7 @@ test "user_input: mouse hover transitions cross nested iframe documents" {
 
     // Leaving the nested frame keeps relatedTarget local to the child document.
     _ = try main_ls.local.compileAndRun("events = []", null);
-    try triggerMouseMove(main, child_rect.x + middle_rect.x + 1, child_rect.y + middle_rect.y + 1);
+    try triggerMouseMove(main, child_rect.x + middle_rect.x + 1, child_rect.y + middle_rect.y + 1, .{});
     try testing.expect((try main_ls.local.compileAndRun(
         \\events.map(e => `${e.where}:${e.type}`).join(',') ===
         \\'inner:pointerout,inner:mouseout,inner:pointerleave,inner:mouseleave,' +
@@ -5239,7 +5269,7 @@ test "user_input: mouse hover transitions cross nested iframe documents" {
 
     // Leave the child frame for the top-level input.
     _ = try main_ls.local.compileAndRun("events = []", null);
-    try triggerMouseMove(main, outer_rect.x + 1, outer_rect.y + 1);
+    try triggerMouseMove(main, outer_rect.x + 1, outer_rect.y + 1, .{});
     try testing.expect((try main_ls.local.compileAndRun(
         \\events.map(e => `${e.where}:${e.type}`).join(',') ===
         \\'middle:pointerout,middle:mouseout,middle:pointerleave,middle:mouseleave,' +
@@ -5265,8 +5295,8 @@ test "user_input: mouse blank iframe takes document focus" {
     _ = try ls.local.compileAndRun("document.body.replaceChildren();", null);
     try outer.focus(main);
     const rect = child.iframe.?.asElement().boundingClientRectValues(main);
-    try triggerMousePress(main, rect.x + 1, rect.y + 1, mouse_button.main, 1);
-    try triggerMouseRelease(main, rect.x + 1, rect.y + 1, mouse_button.main, 1);
+    try triggerMousePress(main, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
+    try triggerMouseRelease(main, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
     try testing.expect(main.document._active_element == child.iframe.?.asElement());
     try testing.expect(focusedFrame(main) == child);
     try insertText(focusedFrame(main), "wrong-document");
@@ -5291,8 +5321,8 @@ test "user_input: mouse static nested iframe takes document focus" {
     const nested_rect = nested.iframe.?.asElement().boundingClientRectValues(child);
     const x = child_rect.x + nested_rect.x + 10;
     const y = child_rect.y + nested_rect.y + 10;
-    try triggerMousePress(main, x, y, mouse_button.main, 1);
-    try triggerMouseRelease(main, x, y, mouse_button.main, 1);
+    try triggerMousePress(main, x, y, mouse_button.main, 1, .{});
+    try triggerMouseRelease(main, x, y, mouse_button.main, 1, .{});
     try testing.expect(main.document._active_element == child.iframe.?.asElement());
     try testing.expect(child.document._active_element == nested.iframe.?.asElement());
     try testing.expect(focusedFrame(main) == nested);
@@ -5314,8 +5344,8 @@ test "user_input: mouse blank iframe cancelled press preserves focus" {
         _ = try ls.local.compileAndRun(script, null);
         try outer.focus(main);
         const rect = child.iframe.?.asElement().boundingClientRectValues(main);
-        try triggerMousePress(main, rect.x + 1, rect.y + 1, mouse_button.main, 1);
-        try triggerMouseRelease(main, rect.x + 1, rect.y + 1, mouse_button.main, 1);
+        try triggerMousePress(main, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
+        try triggerMouseRelease(main, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
         try testing.expect(main.document._active_element == outer);
         try testing.expect(focusedFrame(main) == main);
     }
@@ -5340,7 +5370,7 @@ test "user_input: mouse removed blank iframe does not take focus" {
         _ = try ls.local.compileAndRun(script, null);
         try outer.focus(main);
         const rect = child.iframe.?.asElement().boundingClientRectValues(main);
-        try triggerMousePress(main, rect.x + 1, rect.y + 1, mouse_button.main, 1);
+        try triggerMousePress(main, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
         try testing.expect(child.window._closed);
         try testing.expect(main.document._active_element == outer);
         try testing.expect(focusedFrame(main) == main);
@@ -5367,8 +5397,8 @@ test "user_input: mouse blank sibling iframe clears old focus chain" {
     , null);
     try middle.focus(child);
     const rect = sibling.iframe.?.asElement().boundingClientRectValues(main);
-    try triggerMousePress(main, rect.x + 1, rect.y + 1, mouse_button.main, 1);
-    try triggerMouseRelease(main, rect.x + 1, rect.y + 1, mouse_button.main, 1);
+    try triggerMousePress(main, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
+    try triggerMouseRelease(main, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
     try testing.expect(main.document._active_element == sibling.iframe.?.asElement());
     try testing.expect(child.document._active_element == null);
     try testing.expect(focusedFrame(main) == sibling);
@@ -5404,13 +5434,13 @@ test "user_input: shadow mouse rects are viewport relative and native clicks rea
     const host_rect = host.boundingClientRectValues(frame);
     const rect = inner.boundingClientRectValues(frame);
     try testing.expectEqual(host_rect.x + 20, rect.x);
-    try testing.expectEqual(host_rect.y + 5, rect.y);
+    try testing.expectEqual(host_rect.y, rect.y);
     const x = rect.x + 1;
     const y = rect.y + 1;
     try testing.expect((try mouseHitTest(frame, x, y)).target == inner);
-    try triggerMouseMove(frame, x, y);
-    try triggerMousePress(frame, x, y, mouse_button.main, 1);
-    try triggerMouseRelease(frame, x, y, mouse_button.main, 1);
+    try triggerMouseMove(frame, x, y, .{});
+    try triggerMousePress(frame, x, y, mouse_button.main, 1, .{});
+    try triggerMouseRelease(frame, x, y, mouse_button.main, 1, .{});
     try testing.expect((try ls.local.compileAndRun(
         \\events.length === 2 && events[0].listener === 'inner' && events[0].target === 'inner' &&
         \\events[1].listener === 'host' && events[1].target === 'host' && events[1].inner && events.every(e => e.trusted)
@@ -5462,14 +5492,14 @@ test "user_input: shadow mouse nested closed roots and window scroll share coord
     const host_rect = host.boundingClientRectValues(frame);
     const before = target.boundingClientRectValues(frame);
     try testing.expectEqual(host_rect.x + 25, before.x);
-    try testing.expectEqual(host_rect.y + 10, before.y);
+    try testing.expectEqual(host_rect.y, before.y);
     _ = try ls.local.compileAndRun("document.body.style.width = '3000px'; document.body.style.height = '3000px'; window.scrollTo(30, 10)", null);
     const rect = target.boundingClientRectValues(frame);
     try testing.expectEqual(before.x - 30, rect.x);
     try testing.expectEqual(before.y - 10, rect.y);
     try testing.expect((try mouseHitTest(frame, rect.x + 1, rect.y + 1)).target == target);
-    try triggerMousePress(frame, rect.x + 1, rect.y + 1, mouse_button.main, 1);
-    try triggerMouseRelease(frame, rect.x + 1, rect.y + 1, mouse_button.main, 1);
+    try triggerMousePress(frame, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
+    try triggerMouseRelease(frame, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
     try testing.expect((try ls.local.compileAndRun("deepClicks === 1 && nested.shadowRoot === null", null)).isTrue());
     _ = try ls.local.compileAndRun("nested.style.display = 'none'", null);
     try testing.expect((try mouseHitTest(frame, rect.x + 1, rect.y + 1)).target == host);
@@ -5517,24 +5547,24 @@ test "user_input: shadow mouse keeps host boundary path and common click target"
         const host = frame.document.getElementById("boundaryHost").?;
         const rect = inner.boundingClientRectValues(frame);
         const host_rect = host.boundingClientRectValues(frame);
-        try triggerMouseMove(frame, rect.x + 1, rect.y + 1);
+        try triggerMouseMove(frame, rect.x + 1, rect.y + 1, .{});
         try testing.expect((try ls.local.compileAndRun("enters.join(',') === 'pointer,mouse' && leaves.length === 0", null)).isTrue());
         // Moving within the host does not leave or re-enter it.
-        try triggerMouseMove(frame, host_rect.x + 1, host_rect.y + 1);
-        try triggerMouseMove(frame, rect.x + 1, rect.y + 1);
+        try triggerMouseMove(frame, host_rect.x + 1, host_rect.y + 1, .{});
+        try triggerMouseMove(frame, rect.x + 1, rect.y + 1, .{});
         try testing.expect((try ls.local.compileAndRun("enters.length === 2 && leaves.length === 0", null)).isTrue());
-        try triggerMousePress(frame, rect.x + 1, rect.y + 1, mouse_button.main, 1);
-        try triggerMouseRelease(frame, rect.x + 1, rect.y + 1, mouse_button.main, 1);
+        try triggerMousePress(frame, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
+        try triggerMouseRelease(frame, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
         try testing.expect((try ls.local.compileAndRun(
             \\clicks.length === 2 && clicks[0].where === 'inner' && clicks[0].target === 'boundaryInner' &&
             \\clicks[1].where === 'host' && clicks[1].target === 'boundaryHost' &&
             \\clicks[1].inner === (boundaryMode === 'open') && clicks.every(e => e.trusted)
         , null)).isTrue());
         _ = try ls.local.compileAndRun("clicks = []", null);
-        try triggerMousePress(frame, host_rect.x + 1, host_rect.y + 1, mouse_button.main, 1);
-        try triggerMouseRelease(frame, rect.x + 1, rect.y + 1, mouse_button.main, 1);
+        try triggerMousePress(frame, host_rect.x + 1, host_rect.y + 1, mouse_button.main, 1, .{});
+        try triggerMouseRelease(frame, rect.x + 1, rect.y + 1, mouse_button.main, 1, .{});
         try testing.expect((try ls.local.compileAndRun("clicks.length === 1 && clicks[0].where === 'host' && clicks[0].trusted", null)).isTrue());
-        try triggerMouseMove(frame, -1, -1);
+        try triggerMouseMove(frame, -1, -1, .{});
         try testing.expect((try ls.local.compileAndRun("leaves.join(',') === 'pointer,mouse'", null)).isTrue());
     }
 }
@@ -5555,7 +5585,7 @@ test "user_input: shadow mouse wheel preserves outer scroll container" {
     const rect = inner.boundingClientRectValues(frame);
     const scroller = frame.document.getElementById("scroller").?;
     try testing.expect(scroller.getScrollHeight(frame) > scroller.getClientHeight(frame));
-    try triggerMouseWheel(frame, rect.x + 1, rect.y + 1, 0, 20);
+    try triggerMouseWheel(frame, rect.x + 1, rect.y + 1, 0, 20, .{});
     try testing.expectEqual(@as(u32, 20), scroller.getScrollTop(frame));
     try testing.expectEqual(@as(u32, 0), frame.window.getScrollY());
 }
@@ -5578,8 +5608,8 @@ test "user_input: shadow mouse press and release on shadow siblings clicks the h
     const end = other.boundingClientRectValues(frame);
     try testing.expect((try mouseHitTest(frame, start.x + 1, start.y + 1)).target == inner);
     try testing.expect((try mouseHitTest(frame, end.x + end.width - 1, end.y + 1)).target == other);
-    try triggerMousePress(frame, start.x + 1, start.y + 1, mouse_button.main, 1);
-    try triggerMouseRelease(frame, end.x + end.width - 1, end.y + 1, mouse_button.main, 1);
+    try triggerMousePress(frame, start.x + 1, start.y + 1, mouse_button.main, 1, .{});
+    try triggerMouseRelease(frame, end.x + end.width - 1, end.y + 1, mouse_button.main, 1, .{});
     try testing.expect((try ls.local.compileAndRun("events.length === 1 && events[0].listener === 'host' && events[0].trusted", null)).isTrue());
 }
 
@@ -5710,8 +5740,8 @@ test "user_input: trusted mouse events stop at a disabled form control" {
     const inner = frame.document.getElementById("inner").?;
     const point = gesturePoint(frame, inner);
     for (1..3) |count| {
-        try triggerMousePress(frame, point.x, point.y, mouse_button.main, @intCast(count));
-        try triggerMouseRelease(frame, point.x, point.y, mouse_button.main, @intCast(count));
+        try triggerMousePress(frame, point.x, point.y, mouse_button.main, @intCast(count), .{});
+        try triggerMouseRelease(frame, point.x, point.y, mouse_button.main, @intCast(count), .{});
     }
     const dbl = try (try ls.local.compileAndRun("take()", null)).toStringSliceWithAlloc(testing.arena_allocator);
     try testing.expectString(pointer_bubbles ++ " " ++ pointer_bubbles ++ " dblclick@inner", dbl);

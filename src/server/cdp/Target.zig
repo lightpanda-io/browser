@@ -39,6 +39,7 @@ const Mime = @import("../../browser/Mime.zig");
 const Page = @import("../../browser/Page.zig");
 const Frame = @import("../../browser/Frame.zig");
 const Session = @import("../../browser/Session.zig");
+const html5ever = @import("../../browser/parser/html5ever.zig");
 
 const fetch = @import("domains/fetch.zig");
 const network_domain = @import("domains/network.zig");
@@ -55,10 +56,29 @@ const Target = @This();
 pub const max_targets = 16;
 
 const CapturedResponse = struct {
-    must_encode: bool,
+    body: Body,
     // null once evicted (size limit). We keep the map entry so that we
     // can give an "evicted" error instead of "unknown"
     data: ?std.ArrayList(u8),
+
+    // How getResponseBody needs to return the body.
+    const Body = union(enum) {
+        binary, // base64 (not text, or a charset we can't decode)
+        utf8, // utf-8 (still validated and will be base64d if not valid)
+        decode: *anyopaque, // decoded with encoding_rs
+        html_undeclared, // no charset, try to sniff it from the body
+
+        fn fromCharset(label: []const u8) Body {
+            const info = html5ever.EncodingInfo.forLabel(label) orelse return .binary;
+            if (info.isUtf8()) {
+                return .utf8;
+            }
+            if (std.mem.eql(u8, info.name(), "replacement")) {
+                return .binary;
+            }
+            return .{ .decode = info.handle.? };
+        }
+    };
 };
 
 // Key for `captured_responses` / `captured_requests`. Documents are
@@ -375,6 +395,7 @@ pub fn createIsolatedWorld(self: *Target, world_name: []const u8, grant_universa
     world.* = .{
         .arena = arena,
         .browser = browser,
+        .identity = .{ .allocator = browser.allocator },
         .name = try arena.dupe(u8, world_name),
         .grant_universal_access = grant_universal_access,
     };
@@ -708,20 +729,19 @@ fn onHttpResponseHeadersDone(ctx: *anyopaque, msg: *const Notification.ResponseH
                 }
                 break :blk try std.ArrayList(u8).initCapacity(self.cdp.allocator, body_len);
             },
-            // Encode the data in base64 by default, but don't encode
-            // for well known content-type.
-            .must_encode = blk: {
-                if (msg.transfer.contentType()) |ct| {
-                    const mime = Mime.parse(ct) catch break :blk true;
-                    if (!mime.isText()) {
-                        break :blk true;
-                    }
-
-                    if (std.ascii.eqlIgnoreCase("UTF-8", mime.charsetString())) {
-                        break :blk false;
-                    }
+            .body = blk: {
+                const ct = msg.transfer.contentType() orelse break :blk .binary;
+                const mime = Mime.parse(ct) catch break :blk .binary;
+                if (!mime.isText()) {
+                    break :blk .binary;
                 }
-                break :blk true;
+                if (mime.explicitCharset()) |charset| {
+                    break :blk .fromCharset(charset);
+                }
+                if (key.kind == .loader and mime.content_type == .text_html) {
+                    break :blk .html_undeclared;
+                }
+                break :blk .utf8;
             },
         };
     }

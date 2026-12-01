@@ -171,8 +171,12 @@ _message_ports: std.DoublyLinkedList = .{},
 _resize: observers.Resize = .{},
 _mutation: observers.Mutation = .{},
 _intersection: observers.Intersection = .{},
+_rendering: observers.Rendering = .{},
 
 _css_animations: css_animations.State = .{},
+
+// resolved url => preloaded stylesheet
+_preloaded_stylesheets: std.StringHashMapUnmanaged(*preload.Stylesheet) = .empty,
 
 // Slots that need slotchange events to be fired, in signal order. Delivered
 // by deliverMutations because there is specific timing with for these events
@@ -416,11 +420,11 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     }
 
     const window_template = Window{
-        ._frame = self,
+        ._frame = undefined,
         ._proto = undefined,
         ._document = self.document,
         ._location = undefined,
-        ._history = .{ ._frame = self },
+        ._history = .{ ._frame = undefined },
         ._performance = try .init(factory, page_arena),
         ._screen = screen,
         ._visual_viewport = visual_viewport,
@@ -435,7 +439,7 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     } else {
         self.window = try factory.eventTarget(window_template);
     }
-    self.window._cross_origin_wrapper = .{ .window = self.window };
+    self.window._cross_origin_wrapper = .init(self.window);
 
     self._http_owner = GlobalScope.initHttpOwner(.{ .frame = self });
 
@@ -455,6 +459,8 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     errdefer browser.env.destroyContext(self.js);
     self.main_js = self.js;
     self.window._performance.attach(self.js);
+    self.window._frame = self.handle();
+    self.window._history._frame = self.window._frame;
 
     const location = try Location.init("about:blank", self);
     // We're holding a reference in Zig-side.
@@ -524,9 +530,9 @@ pub fn deinit(self: *Frame) void {
         container.detach();
     }
 
-    if (self._queued_navigation) |qn| {
-        qn.release();
-    }
+    // The parent's load isn't completed for it, as cancelling would: when we
+    // still have a navigation queued here, the parent is being torn down too.
+    _ = self.dropQueuedNavigation();
 
     while (self._message_ports.first) |node| {
         const port: *MessagePort = @alignCast(@fieldParentPtr("_node", node));
@@ -570,10 +576,28 @@ pub fn deinit(self: *Frame) void {
     self._script_manager.base.shutdown = true;
 
     self._script_manager.deinit();
+
+    {
+        var it = self._preloaded_stylesheets.valueIterator();
+        while (it.next()) |sheet| {
+            sheet.*.deinit();
+        }
+    }
+
     self._style_manager.deinit();
 
     self._call_arena.release();
     self._local_arena.release();
+}
+
+pub fn handle(self: *const Frame) JS.FrameHandle {
+    return .{ .anchor = self.main_js.anchor };
+}
+
+// The frame of the window that opened `window`, while it has one.
+fn openerFrame(window: *const Window) ?*Frame {
+    const opener = window._opener orelse return null;
+    return opener._frame.get();
 }
 
 // Frees what local_arena holds. For Zig code that runs outside a JS call
@@ -583,6 +607,8 @@ pub fn resetLocalArena(self: *Frame) void {
 }
 
 pub fn viewportChanged(self: *Frame) void {
+    self._style_manager.viewportChanged();
+    observers.intersectionViewportMoved(self);
     var i: usize = 0;
     while (i < self._media_query_lists.items.len) : (i += 1) {
         self._media_query_lists.items[i].viewportChanged();
@@ -791,11 +817,11 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
                 // creator's policy container, including the referrer policy
                 self.referrer_policy = parent.referrer_policy;
             }
-        } else if (self.window._opener) |opener| {
-            self.origin = opener._frame.origin;
+        } else if (openerFrame(self.window)) |opener| {
+            self.origin = opener.origin;
             if (is_about_blank) {
-                self.inherited_base_url = opener._frame.base();
-                self.referrer_policy = opener._frame.referrer_policy;
+                self.inherited_base_url = opener.base();
+                self.referrer_policy = opener.referrer_policy;
             }
         } else {
             self.origin = null;
@@ -1053,7 +1079,17 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
     const target = switch (nt) {
         .form, .anchor => |p| p,
         .script => |p| p orelse originator,
-        .iframe => |iframe| iframe._window.?._frame, // only an frame with existing content (i.e. a window) can be navigated
+        // Only a `Frame` with existing content can be navigated.
+        .iframe => |iframe| blk: {
+            if (iframe._window) |window| {
+                if (window._frame.get()) |frame| {
+                    break :blk frame;
+                }
+            }
+            // don't defer this, the caller is responsible for freeing it on error
+            arena.release();
+            return;
+        },
     };
 
     // The competing navigation, if any, is queued on the target, which isn't
@@ -1346,6 +1382,23 @@ pub fn newRequest(self: *Frame, req: HttpClient.Request) !*HttpClient.Transfer {
     return self._session.http_client.newRequest(req, &self._http_owner);
 }
 
+// The request for a <link rel=stylesheet>, not yet submitted.
+pub fn stylesheetRequest(self: *Frame, url: [:0]const u8) !*HttpClient.Transfer {
+    const transfer = try self.newRequest(.{
+        .url = url,
+        .method = .GET,
+        .origin = self.origin,
+        .request_mode = .no_cors,
+        .credentials_mode = .same_origin,
+        .resource_type = .stylesheet,
+        .shutdown_callback = HttpClient.noopShutdown,
+    });
+    errdefer transfer.deinit();
+    try transfer.setHeader("Accept", "text/css,*/*;q=0.1", .{});
+    try self.headersForRequest(transfer, .{});
+    return transfer;
+}
+
 // Synchronously abort every transfer and WebSocket owned by this frame
 // and all of its descendants.
 pub fn abortTransfers(self: *Frame) void {
@@ -1497,13 +1550,9 @@ fn loadEventsAborted(self: *const Frame) bool {
 }
 
 pub fn cancelQueuedNavigation(self: *Frame) void {
-    const qn = self._queued_navigation orelse return;
-    const queued = self.page.queued_navigation;
-    if (std.mem.findScalar(*Frame, queued.items, self)) |idx| {
-        _ = queued.swapRemove(idx);
+    if (self.dropQueuedNavigation() == false) {
+        return;
     }
-    qn.release();
-    self._queued_navigation = null;
 
     // Our own load is aborted and the replacement that would have completed it
     // is now gone, so _documentIsComplete will never reach the parent. Release
@@ -1511,6 +1560,20 @@ pub fn cancelQueuedNavigation(self: *Frame) void {
     if (self.document._load_aborted) {
         self.releaseParentLoadDelay();
     }
+}
+
+// Releases the queued navigation, if there's one, and takes us out of the
+// page's queue. The batch that the session is going through can still list us:
+// it skips a frame that has no navigation.
+fn dropQueuedNavigation(self: *Frame) bool {
+    const qn = self._queued_navigation orelse return false;
+    self._queued_navigation = null;
+    const queued = self.page.queued_navigation;
+    if (std.mem.findScalar(*Frame, queued.items, self)) |idx| {
+        _ = queued.swapRemove(idx);
+    }
+    qn.release();
+    return true;
 }
 
 // Stop delaying the parent's load event without dispatching the iframe
@@ -1964,12 +2027,20 @@ fn processBody(self: *Frame, transfer: *HttpClient.Transfer, body: []const u8) !
 
         switch (mime.content_type) {
             .text_html => {
-                // Normalize and store the charset using encoding_rs canonical names
-                const charset_str = mime.charsetString();
-                const info = h5e.encoding_for_label(charset_str.ptr, charset_str.len);
-                if (info.isValid()) {
-                    const name = info.name();
-                    self.charset = if (html_prescan_found_charset and info.isUtf16()) "UTF-8" else name;
+                if (Mime.bomCharset(body)) |name| {
+                    // BOM overrides the Content-Type charset and <meta>
+                    self.charset = name;
+                } else {
+                    // Normalize and store the charset using encoding_rs canonical names
+                    const charset_str = mime.charsetString();
+                    const info = h5e.encoding_for_label(charset_str.ptr, charset_str.len);
+                    if (info.isValid()) {
+                        const name = info.name();
+                        self.charset = if (html_prescan_found_charset and info.isUtf16()) "UTF-8" else name;
+                    }
+                    if (mime.is_default_charset and html_prescan_found_charset == false) {
+                        self.charset = self.undeclaredCharset(body);
+                    }
                 }
                 self._parse_state = .{ .html = .{ .xml = false } };
             },
@@ -2030,6 +2101,26 @@ fn processBody(self: *Frame, transfer: *HttpClient.Transfer, body: []const u8) !
         .err => unreachable,
         .raw_done => unreachable,
     }
+}
+
+// Charset for an HTML body with no BOM, no Content-Type charset and no <meta>
+fn undeclaredCharset(self: *const Frame, body: []const u8) []const u8 {
+    if (self.parent) |parent| {
+        // Child inherits its parent value.
+        const utf16 = std.mem.startsWith(u8, parent.charset, "UTF-16");
+        if (utf16 == false and sameOrigin(self, parent)) {
+            // But we need to be a bit careful with UTF16, as that might have
+            // come from the parent's BOM, which would be their specific bytes.
+            return parent.charset;
+        }
+    }
+    // Otherwise the spec leaves the fallback to the browser (Chrome runs a
+    // detector that never picks UTF-8). We keep it as UTF8 unless it clearly
+    // isn't (too many invalid multibyte sequences). In that case, we
+    // fallback to windows-1252. Why? It shares the ascii range, and it +
+    // ISO-8859-1 are the most common legacy encodings (windows-1252 is a
+    // superset of ISO-8859-1). Want something fancier? encoding_rs crate.
+    return if (Mime.isLegacyEncoded(body)) "windows-1252" else "UTF-8";
 }
 
 fn frameDone(self: *Frame, body: []const u8) !void {
@@ -2347,6 +2438,7 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
     new_frame._http_owner.block_all = !loading;
     iframe._window = new_frame.window;
     errdefer iframe._window = null;
+    try new_frame.window.setName(iframe.asElement().getName() orelse "", self);
 
     // on first load, dispatch frame_created event
     self._session.notification.dispatch(.frame_child_frame_created, &.{
@@ -2743,31 +2835,6 @@ pub fn loadExternalStylesheet(self: *Frame, link: *Element.Html.Link, href: []co
         return;
     };
 
-    const http_client = session.http_client;
-
-    // `syncRequest` below registers a blocking request for this frame; the
-    // client's dispatcher holds back every OTHER transfer's callbacks for
-    // the frame while it's registered (they'd run JS on the parser's stack)
-    // and delivers them on the next tick after the sync fetch returns.
-
-    const transfer = http_client.newRequest(.{
-        .url = resolved,
-        .method = .GET,
-        .origin = self.origin,
-        .request_mode = .no_cors,
-        .credentials_mode = .same_origin,
-        .resource_type = .stylesheet,
-        .shutdown_callback = HttpClient.noopShutdown, // syncRequest installs its own
-    }, &self._http_owner) catch |err| {
-        log.debug(.http, "external stylesheet fetch", .{ .err = err, .url = resolved });
-        return self.queueLinkEvent(link, .@"error", generation);
-    };
-    {
-        errdefer transfer.deinit();
-        try transfer.setHeader("Accept", "text/css,*/*;q=0.1", .{});
-        try self.headersForRequest(transfer, .{});
-    }
-
     // Set the script-manager `is_evaluating` flag for the same reason
     // `ScriptManager.addFromElement` does: `syncRequest` pumps the CDP
     // socket inline, so a `Target.closeTarget` / `Page.close` arriving
@@ -2780,10 +2847,28 @@ pub fn loadExternalStylesheet(self: *Frame, link: *Element.Html.Link, href: []co
     sm.is_evaluating = true;
     defer sm.endEvaluationWindow(was_evaluating);
 
-    var response = transfer.submitSync(.{}) catch |err| {
-        log.debug(.http, "external stylesheet fetch", .{ .err = err, .url = resolved });
-        return self.queueLinkEvent(link, .@"error", generation);
+    var response = switch (preload.takeStylesheet(self, resolved)) {
+        .response => |res| res,
+        .none => blk: { // wasn't preloaded
+            // `syncRequest` below registers a blocking request for this frame; the
+            // client's dispatcher holds back every OTHER transfer's callbacks for
+            // the frame while it's registered (they'd run JS on the parser's stack)
+            // and delivers them on the next tick after the sync fetch returns.
+            const transfer = self.stylesheetRequest(resolved) catch |err| {
+                log.debug(.http, "external stylesheet fetch", .{ .err = err, .url = resolved });
+                return self.queueLinkEvent(link, .@"error", generation);
+            };
+            break :blk transfer.submitSync(.{}) catch |err| {
+                log.debug(.http, "external stylesheet fetch", .{ .err = err, .url = resolved });
+                return self.queueLinkEvent(link, .@"error", generation);
+            };
+        },
+        .err => {
+            // already logged
+            return self.queueLinkEvent(link, .@"error", generation);
+        },
     };
+
     defer response.deinit();
 
     if (response.status < 200 or response.status >= 300) {
@@ -2838,7 +2923,8 @@ pub fn loadExternalStylesheet(self: *Frame, link: *Element.Html.Link, href: []co
 // https://html.spec.whatwg.org/multipage/iframe-embed-object.html#iframe-load-event-steps
 // A document.open() from within this event mutes the element's later loads.
 fn fireIFrameLoad(self: *Frame, iframe: *IFrame) !void {
-    const child_doc = if (iframe._window) |w| w._frame.document else null;
+    const child = if (iframe._window) |w| w._frame.get() else null;
+    const child_doc = if (child) |f| f.document else null;
     if (child_doc) |doc| {
         if (doc._mute_iframe_load) return;
         doc._iframe_load_in_progress = true;
@@ -3189,6 +3275,9 @@ pub fn removeNode(self: *Frame, parent: *Node, child: *Node, opts: RemoveNodeOpt
         // both the list and the rebuild belong to the element's frame, which is
         // the one holding the sheet in its cascade.
         const sheet_owner = el.ownerFrame(self);
+        if (sheet_owner) |owner| {
+            owner._style_manager.releaseSlot(el);
+        }
         if (el.is(Element.Html.Style)) |style| {
             if (style._sheet) |sheet| {
                 removeStyleSheet(sheet_owner, sheet);
@@ -3413,6 +3502,7 @@ fn _insertNodeRelative(self: *Frame, comptime from_parser: bool, parent: *Node, 
         try img.sourceChanged(self);
     } else if (child.is(Element.Html.Source)) |source| {
         try Element.Html.Picture.sourceInserted(parent, source, self);
+        try Element.Html.Media.sourceInserted(parent, self);
     } else if (child.is(Element.Html.Track)) |track| {
         try track.insertedInto(parent, self);
     }
@@ -4563,6 +4653,36 @@ test "Frame: document.open cancels the queued navigation without reviving load" 
     try testing.expectEqual(0, frame.page.queued_navigation.items.len);
     try testing.expectEqual("Rewritten", try (try ls.local.exec("document.title", null)).toStringSlice());
     try testing.expectEqual("", try (try ls.local.exec("events.join('|')", null)).toStringSlice());
+}
+
+test "Frame: a root navigation takes its descendants' queued navigations with it" {
+    // replaced right away, and once the response arrives
+    inline for (.{ "about:blank", "/src/browser/tests/hi.html?next" }) |target| {
+        const page = try testing.pageTest("hi.html", .{});
+        defer page.close();
+        {
+            const frame = page.frame().?;
+            var ls: JS.Local.Scope = undefined;
+            frame.js.localScope(&ls);
+            defer ls.deinit();
+            try ls.local.eval(
+                \\const iframe = document.createElement('iframe');
+                \\document.body.appendChild(iframe);
+                \\iframe.src = 'about:blank';
+                \\location.assign('
+            ++ target ++ "');", null);
+            try testing.expect(frame.child_frames.items[0]._queued_navigation != null);
+            try testing.expectEqual(2, frame.page.queued_navigation.items.len);
+        }
+
+        var runner = testing.test_session.runner(.{});
+        try runner.waitForFrame(page.frame_id, 2000, .{ .until = .done });
+
+        const frame = page.frame().?;
+        try testing.expect(std.mem.endsWith(u8, frame.url, target));
+        try testing.expectEqual(0, frame.child_frames.items.len);
+        try testing.expectEqual(0, frame.page.queued_navigation.items.len);
+    }
 }
 
 test "Frame: document.open after inline navigation does not restart the parser" {

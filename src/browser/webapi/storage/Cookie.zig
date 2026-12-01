@@ -262,8 +262,8 @@ pub const Fields = struct {
 pub fn fromFields(allocator: Allocator, url: ?[:0]const u8, fields: Fields) error{ OutOfMemory, InvalidCookie, InvalidDomain }!Cookie {
     if ((fields.name.len == 0 and (fields.value.len == 0 or hasHiddenPrefix(fields.value))) or
         fields.name.len + fields.value.len > max_cookie_size or
-        !isValidField(fields.name, ";=") or
-        !isValidField(fields.value, ";"))
+        !isValidName(fields.name) or
+        !isValidValue(fields.value))
     {
         return error.InvalidCookie;
     }
@@ -345,6 +345,16 @@ pub fn prefixOf(name: []const u8) ?Prefix {
 /// prefixed name in the Cookie header.
 pub fn hasHiddenPrefix(value: []const u8) bool {
     return prefixOf(std.mem.trimStart(u8, value, " \t")) != null;
+}
+
+// Chrome's IsValidCookieName.
+pub fn isValidName(name: []const u8) bool {
+    return isValidField(name, ";=");
+}
+
+// Chrome's IsValidCookieValue.
+pub fn isValidValue(value: []const u8) bool {
+    return isValidField(value, ";");
 }
 
 // Chrome's IsValidCookieName/Value: no control character (tab included) and
@@ -984,6 +994,36 @@ pub const Jar = struct {
         origin_url: SiteForCookies,
     };
     pub fn forRequest(self: *Jar, target_url: [:0]const u8, writer: anytype, opts: LookupOpts) !void {
+        const Writer = struct {
+            writer: @TypeOf(writer),
+            prefix: ?[]const u8,
+            first: bool = true,
+
+            fn write(w: *@This(), cookie: *const Cookie) !void {
+                if (w.first) {
+                    if (w.prefix) |prefix| {
+                        try w.writer.writeAll(prefix);
+                    }
+                    w.first = false;
+                } else {
+                    try w.writer.writeAll("; ");
+                }
+                try writeCookie(cookie, w.writer);
+            }
+        };
+        var w: Writer = .{ .writer = writer, .prefix = opts.prefix };
+        return self.forEachForRequest(target_url, opts, &w, Writer.write);
+    }
+
+    // Calls `f` with each cookie a request to `target_url` sends, in the
+    // order they go in the Cookie header. `opts.prefix` is ignored.
+    pub fn forEachForRequest(
+        self: *Jar,
+        target_url: [:0]const u8,
+        opts: LookupOpts,
+        ctx: anytype,
+        comptime f: fn (@TypeOf(ctx), *const Cookie) anyerror!void,
+    ) !void {
         const target = PreparedUri.init(target_url);
         const same_site = areSameSite(opts.origin_url, target.host);
         const now = opts.request_time orelse lp.datetime.timestamp(.real);
@@ -993,7 +1033,6 @@ pub const Jar = struct {
             self.removeExpiredAt(g, now);
         }
 
-        var first = true;
         for (self.siteCookies(target.host)) |*cookie| {
             const applies = cookie.appliesTo(&target, .{
                 .same_site = same_site,
@@ -1005,17 +1044,7 @@ pub const Jar = struct {
                 continue;
             }
             cookie.last_access_time = now;
-
-            // we have a match!
-            if (first) {
-                if (opts.prefix) |prefix| {
-                    try writer.writeAll(prefix);
-                }
-                first = false;
-            } else {
-                try writer.writeAll("; ");
-            }
-            try writeCookie(cookie, writer);
+            try f(ctx, cookie);
         }
     }
 

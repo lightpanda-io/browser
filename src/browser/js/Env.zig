@@ -22,6 +22,7 @@ const lp = @import("lightpanda");
 const js = @import("js.zig");
 const bridge = @import("bridge.zig");
 const Context = @import("Context.zig");
+const Anchor = @import("handle.zig").Anchor;
 const WasmStreaming = @import("WasmStreaming.zig");
 const Isolate = @import("Isolate.zig");
 const Platform = @import("Platform.zig");
@@ -131,7 +132,7 @@ heap_limit_protected: bool = false,
 // Think of it as our own little global errno. How cute.
 error_message: ?[]const u8 = null,
 
-gc_hint_floor: ?u64,
+gc_request_min: ?u64,
 
 pub const InitOpts = struct {
     with_inspector: bool = false,
@@ -240,7 +241,7 @@ pub fn init(app: *App, opts: InitOpts) !Env {
         .private_symbols = private_symbols,
         .disabled_api_names = disabled_api_names,
         .microtask_queues_are_running = false,
-        .gc_hint_floor = app.config.v8GCHintFloor(),
+        .gc_request_min = app.config.v8GCRequestMin(),
         .eternal_function_templates = eternal_function_templates,
     };
 }
@@ -285,6 +286,8 @@ const ContextParams = struct {
     call_arena: Allocator,
     local_arena: Allocator,
     debug_name: []const u8 = "Context",
+    // For an isolated world, this is the main world of its `Frame`.
+    main_world: ?*Context = null,
 };
 
 pub fn createContext(self: *Env, frame: *Frame, params: ContextParams) !*Context {
@@ -362,6 +365,16 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
     errdefer page.releaseOrigin(origin);
 
     const context = try context_arena.create(Context);
+
+    // `Anchor` is owned by `Page` and `Context` holds a pointer to it. An
+    // `Anchor` can, and is going to, outlive the `Context`.
+    const anchor = try page.arena.create(Anchor);
+    anchor.* = .{
+        .context = context,
+        .page = page,
+        .main = if (params.main_world) |main| main.anchor else anchor,
+    };
+
     context.* = .{
         .env = self,
         .global = if (comptime is_frame) .{ .frame = global } else .{ .worker = global },
@@ -370,6 +383,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
         .page = page,
         .isolate = isolate,
         .arena = context_arena,
+        .anchor = anchor,
         .handle = context_global,
         .templates = self.templates,
         .call_arena = params.call_arena,
@@ -401,7 +415,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
     const identity_key = if (comptime is_frame) js.Identity.keyOf(global.window) else switch (global._type) {
         inline else => |scope| js.Identity.keyOf(scope),
     };
-    const gop = try params.identity.identity_map.getOrPut(params.identity_arena, identity_key);
+    const gop = try params.identity.identity_map.getOrPut(params.identity.allocator, identity_key);
     if (gop.found_existing == false) {
         var global_global: v8.Global = undefined;
         v8.v8__Global__New(isolate.handle, global_obj, &global_global);
@@ -444,9 +458,10 @@ pub fn hideServiceWorker(self: *const Env, comptime is_frame: bool, v8_context: 
 // origin must not see. Like serviceWorker, they're baked into the snapshot, so
 // they're deleted per context rather than never added.
 pub fn hideSecureContextInterfaces(self: *const Env, v8_context: *const v8.Context, global_obj: *const v8.Object) void {
-    inline for (.{ "payment_request", "payment_response", "payment_request_update_event", "payment_method_change_event" }) |name| {
+    inline for (.{ "payment_request", "payment_response", "payment_request_update_event", "payment_method_change_event", "clipboard_interface" }) |name| {
         self.deleteGlobal(v8_context, global_obj, name);
     }
+    self.deletePrototypeMember(v8_context, global_obj, "navigator", "clipboard");
 }
 
 fn deleteGlobal(self: *const Env, v8_context: *const v8.Context, global_obj: *const v8.Object, comptime name: []const u8) void {
@@ -710,9 +725,9 @@ pub fn runIdleTasks(self: *const Env) void {
 // any contexts which have been freed.
 // Skips if there's little to reclaim
 pub fn memoryPressureNotification(self: *Env, level: Isolate.MemoryPressureLevel) void {
-    const hint_floor = self.gc_hint_floor orelse return;
+    const request_min = self.gc_request_min orelse return;
     const stats = self.isolate.getHeapStatistics();
-    if (stats.used_heap_size + stats.external_memory < hint_floor) {
+    if (stats.used_heap_size + stats.external_memory < request_min) {
         return;
     }
     var handle_scope: js.HandleScope = undefined;
@@ -1008,6 +1023,8 @@ const DisabledApiNames = struct {
     payment_response: v8.Eternal,
     payment_request_update_event: v8.Eternal,
     payment_method_change_event: v8.Eternal,
+    clipboard: v8.Eternal,
+    clipboard_interface: v8.Eternal,
 
     fn init(isolate: *v8.Isolate) DisabledApiNames {
         var self: DisabledApiNames = undefined;
@@ -1021,6 +1038,8 @@ const DisabledApiNames = struct {
         intern(isolate, &self.payment_response, "PaymentResponse");
         intern(isolate, &self.payment_request_update_event, "PaymentRequestUpdateEvent");
         intern(isolate, &self.payment_method_change_event, "PaymentMethodChangeEvent");
+        intern(isolate, &self.clipboard, "clipboard");
+        intern(isolate, &self.clipboard_interface, "Clipboard");
         return self;
     }
 
@@ -1041,12 +1060,17 @@ const PrivateSymbols = struct {
     child_nodes: Private,
     crypto_key_algorithm: Private,
     crypto_key_usages: Private,
+    // Set on a WebGL object (WebGLBuffer, …) once bound, and once deleted
+    webgl_bound: Private,
+    webgl_deleted: Private,
 
     fn init(isolate: *v8.Isolate) PrivateSymbols {
         return .{
             .child_nodes = Private.init(isolate, "child_nodes"),
             .crypto_key_algorithm = Private.init(isolate, "crypto_key_algorithm"),
             .crypto_key_usages = Private.init(isolate, "crypto_key_usages"),
+            .webgl_bound = Private.init(isolate, "webgl_bound"),
+            .webgl_deleted = Private.init(isolate, "webgl_deleted"),
         };
     }
 
@@ -1054,6 +1078,8 @@ const PrivateSymbols = struct {
         self.child_nodes.deinit();
         self.crypto_key_algorithm.deinit();
         self.crypto_key_usages.deinit();
+        self.webgl_bound.deinit();
+        self.webgl_deleted.deinit();
     }
 };
 
@@ -1250,7 +1276,7 @@ test "Env: Worker context " {
     const worker = try @import("../webapi/Worker.zig").init("http://localhost:9582/src/browser/tests/testing.js", null, frame);
 
     var ls: js.Local.Scope = undefined;
-    worker._worker_scope._proto.js.localScope(&ls);
+    worker._worker_scope.?._proto.js.localScope(&ls);
     defer ls.deinit();
 
     try testing.expectEqual(true, (try ls.local.exec("typeof Node === 'undefined'", null)).isTrue());

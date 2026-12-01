@@ -17,10 +17,10 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 // Per-frame MutationObserver, IntersectionObserver and ResizeObserver
-// bookkeeping: registration, the scheduling of the microtask deliveries, and
+// bookkeeping: registration, the scheduling of their deliveries, and
 // broadcasting DOM mutations to the registered observers. The state lives on
-// the Frame (frame._mutation / frame._intersection / frame._resize); these
-// functions operate on it.
+// the Frame (frame._mutation / frame._intersection / frame._resize /
+// frame._rendering); these functions operate on it.
 
 const std = @import("std");
 const lp = @import("lightpanda");
@@ -56,7 +56,7 @@ pub const Mutation = struct {
 pub const Intersection = struct {
     // List of active IntersectionObservers
     observers: std.ArrayList(*IntersectionObserver) = .empty,
-    check_scheduled: bool = false,
+    pending: Pending = .{},
     delivery_scheduled: bool = false,
 
     // Deliveries closer together than INTERSECTION_QUIET_MS form one burst.
@@ -71,9 +71,46 @@ pub const Intersection = struct {
 pub const Resize = struct {
     // List of active ResizeObservers (i.e. those with >= 1 observation)
     observers: std.ArrayList(*ResizeObserver) = .empty,
-    check_scheduled: bool = false,
-    delivery_scheduled: bool = false,
-    delivery_depth: u32 = 0,
+    pending: Pending = .{},
+};
+
+// What a layout observer's next check has to look at.
+const Pending = struct {
+    // An observe(), a scroll, the viewport, the rules: check
+    forced: bool = false,
+
+    // A DOM change, which may have moved no box: check only if one moved
+    changed: bool = false,
+
+    // StyleManager.geometryVersion at the last check
+    checked_version: usize = 0,
+
+    checks: if (lp.IS_TEST) u32 else void = if (lp.IS_TEST) 0 else {},
+
+    fn any(self: *const Pending) bool {
+        return self.forced or self.changed;
+    }
+
+    // Whether a check is due at `version`, which this then counts as done
+    fn take(self: *Pending, version: usize) bool {
+        const due = self.forced or (self.changed and version != self.checked_version);
+        self.forced = false;
+        self.changed = false;
+        self.checked_version = version;
+        if (comptime lp.IS_TEST) {
+            if (due) self.checks += 1;
+        }
+        return due;
+    }
+};
+
+// The frame's rendering update.
+pub const Rendering = struct {
+    prompt_scheduled: bool = false,
+    slow_scheduled: bool = false,
+
+    streak: u8 = 0,
+    last_ms: u64 = 0,
 };
 
 // Releases the frame's references to its registered observers. Called from
@@ -165,166 +202,200 @@ pub fn scheduleIntersectionDelivery(frame: *Frame) !void {
     try frame.js.queueIntersectionDelivery();
 }
 
+// The layout observers are checked once per rendering opportunity, i.e. the
+// same 5ms frequency as requestAnimationFrame.
+pub const RENDERING_MS = 5;
+
+// Checks are expensive. We hook into the attribution system and on a stream of
+// non-holding triggers, we only check every 100ms.
+pub const RENDERING_SLOW_MS = 100;
+const RENDERING_STREAK = 3;
+const RENDERING_STREAK_GAP_MS = 2 * RENDERING_SLOW_MS;
+
+/// An observe(), a scroll, the viewport: the targets have to be checked.
 pub fn scheduleIntersectionChecks(frame: *Frame) void {
-    if (frame._intersection.check_scheduled) {
+    if (frame._intersection.observers.items.len == 0) {
         return;
     }
-    frame._intersection.check_scheduled = true;
-    frame.js.queueIntersectionChecks() catch |err| {
-        frame._intersection.check_scheduled = false;
-        log.err(.frame, "scheduleIntersectionChecks", .{ .err = err, .type = frame._type, .url = frame.url });
-    };
+    frame._intersection.pending.forced = true;
+    scheduleRendering(frame);
 }
 
-pub fn scheduleResizeDelivery(frame: *Frame) void {
-    if (frame._resize.observers.items.len == 0) {
-        return;
-    }
-    if (frame._resize.delivery_scheduled) {
-        return;
-    }
-    frame._resize.delivery_scheduled = true;
-    frame.js.queueResizeDelivery() catch |err| {
-        frame._resize.delivery_scheduled = false;
-        log.err(.frame, "frame.scheduleResizeDelivery", .{ .err = err, .type = frame._type, .url = frame.url });
-    };
-}
-
-// Called on every DOM change, a full delivery is too expensive to call here.
-// What we can do is schedule a check.
+/// An observe(), the rules: the targets have to be checked.
 pub fn scheduleResizeChecks(frame: *Frame) void {
     if (frame._resize.observers.items.len == 0) {
         return;
     }
-    if (frame._resize.check_scheduled or frame._resize.delivery_scheduled) {
-        // check is already scheduled OR delivery is already scheduled
-        return;
-    }
-    frame._resize.check_scheduled = true;
-    frame.js.queueResizeChecks() catch |err| {
-        frame._resize.check_scheduled = false;
-        log.err(.frame, "frame.scheduleResizeChecks", .{ .err = err, .type = frame._type, .url = frame.url });
-    };
+    frame._resize.pending.forced = true;
+    scheduleRendering(frame);
 }
 
-pub fn performScheduledResizeChecks(frame: *Frame) void {
-    if (!frame._resize.check_scheduled) {
-        return;
+/// A DOM change, which can move or resize a box. Most don't, and the checks
+/// then skip the targets (see Pending.take).
+pub fn layoutChanged(frame: *Frame, comptime which: enum { all, resize }) void {
+    var any = false;
+    if (which == .all and frame._intersection.observers.items.len != 0) {
+        frame._intersection.pending.changed = true;
+        any = true;
     }
-
-    frame._resize.check_scheduled = false;
-    if (frame._resize.delivery_scheduled) {
-        return;
+    if (frame._resize.observers.items.len != 0) {
+        frame._resize.pending.changed = true;
+        any = true;
     }
-
-    // Check if we should schedule a delivery. If you're wondering why we're
-    // scheduling within a schedule, it's because this can be expensive and we
-    // want to coalesce as many of these into a single call as possible.
-    for (frame._resize.observers.items) |observer| {
-        if (observer.connectivityChanged()) {
-            scheduleResizeDelivery(frame);
-            return;
-        }
+    if (any) {
+        scheduleRendering(frame);
     }
 }
 
-// Only these attributes can change an element's size or visibility in our
-// styling model (StyleManager.isHidden + Element.getElementAxis), and
-// only for the element itself and its descendants — so a delivery is only
-// scheduled when an observed element is in the changed element's subtree.
-fn resizeAttributeChanged(frame: *Frame, element: *Element, name: String) void {
-    if (frame._resize.observers.items.len == 0) {
-        return;
-    }
-    if (frame._resize.delivery_scheduled) {
+fn scheduleRendering(frame: *Frame) void {
+    const state = &frame._rendering;
+    if (state.prompt_scheduled) {
         return;
     }
 
-    // This has proven to be on the hot path
-    switch (name.len) {
-        2 => if (!name.eqlWithSameLen(comptime .wrap("id"))) {
+    const now = lp.datetime.milliTimestamp(.boot);
+    const streaking = state.streak >= RENDERING_STREAK and now - state.last_ms <= RENDERING_STREAK_GAP_MS;
+    if (!streaking or js.Attribution.isTracked(frame.js.attribution.current())) {
+        frame.js.scheduler.add(frame, runPromptRendering, RENDERING_MS, .{
+            .name = "observers.rendering",
+            .kind = .observer,
+        }) catch |err| {
+            log.err(.frame, "scheduleRendering", .{ .err = err, .type = frame._type, .url = frame.url });
             return;
-        },
-        4 => if (!name.eqlWithSameLen(comptime .wrap("type")) and !name.eqlWithSameLen(comptime .wrap("open"))) {
-            return;
-        },
-        5 => if (!name.eqlWithSameLen(comptime .wrap("style")) and !name.eqlWithSameLen(comptime .wrap("class")) and !name.eqlWithSameLen(comptime .wrap("width"))) {
-            return;
-        },
-        6 => if (!name.eqlWithSameLen(comptime .wrap("hidden")) and !name.eqlWithSameLen(comptime .wrap("height"))) {
-            return;
-        },
-        else => return,
-    }
-
-    for (frame._resize.observers.items) |observer| {
-        if (observer.observesWithin(element, frame)) {
-            scheduleResizeDelivery(frame);
-            return;
-        }
-    }
-}
-
-pub fn deliverResizes(frame: *Frame) void {
-    if (!frame._resize.delivery_scheduled) {
-        return;
-    }
-    frame._resize.delivery_scheduled = false;
-
-    // guard against a callback that keeps mutating the layout, and thus causes
-    // an endless stram of deliveries.
-    frame._resize.delivery_depth += 1;
-    defer if (!frame._resize.delivery_scheduled) {
-        frame._resize.delivery_depth = 0;
-    };
-    if (frame._resize.delivery_depth > 16) {
-        log.debug(.frame, "frame.ResizeLimit", .{ .type = frame._type, .url = frame.url });
-        frame._resize.delivery_depth = 0;
-        return;
-    }
-
-    // snapshot and acquireRef because a the callback for observer A could
-    // disconnect, which would then wipe our reference from under us.
-    const observers = frame.call_arena.dupe(*ResizeObserver, frame._resize.observers.items) catch |err| {
-        log.err(.frame, "deliverResizes.snapshot", .{ .err = err, .type = frame._type, .url = frame.url });
-        return;
-    };
-
-    for (observers) |observer| {
-        observer.acquireRef();
-    }
-    defer for (observers) |observer| {
-        observer.releaseRef(frame.page);
-    };
-
-    const attribution = frame.js.attribution;
-    const task_scope = attribution.enterNew(.observer, .{ .label = "ResizeObserver" });
-    defer task_scope.exit();
-
-    for (observers) |observer| {
-        observer.deliverEntries(frame) catch |err| {
-            log.debug(.frame, "frame.deliverResizes", .{ .err = err, .type = frame._type, .url = frame.url });
-            if (err == error.ExecutionTerminated) {
-                return;
-            }
         };
+        state.prompt_scheduled = true;
+        return;
+    }
+
+    if (state.slow_scheduled) {
+        return;
+    }
+    frame.js.scheduler.add(frame, runSlowRendering, RENDERING_SLOW_MS, .{
+        .name = "observers.slowRendering",
+        .kind = .observer,
+        .blocks_done = false,
+    }) catch |err| {
+        log.err(.frame, "scheduleRendering", .{ .err = err, .type = frame._type, .url = frame.url });
+        return;
+    };
+    state.slow_scheduled = true;
+}
+
+/// The frame's viewport moved (a scroll) or changed size.
+pub fn intersectionViewportMoved(frame: *Frame) void {
+    frame._intersection.last_delivery_ms = 0;
+    scheduleIntersectionChecks(frame);
+}
+
+/// A scroll in frame also moves every frame nested in it, and their observers
+/// are registered on them.
+pub fn intersectionScrolled(frame: *Frame) void {
+    intersectionViewportMoved(frame);
+    for (frame.child_frames.items) |child| {
+        intersectionScrolled(child);
     }
 }
 
-pub fn performScheduledIntersectionChecks(frame: *Frame) void {
-    if (!frame._intersection.check_scheduled) {
+// A callback that keeps resizing what it observes would otherwise hold the
+// frame forever.
+const RESIZE_DEPTH_LIMIT = 16;
+
+fn deliverResizes(frame: *Frame, local: *const js.Local) void {
+    const style_manager = &frame._style_manager;
+    var depth: u32 = 0;
+    while (frame._resize.pending.take(style_manager.geometryVersion())) : (depth += 1) {
+        if (depth == RESIZE_DEPTH_LIMIT) {
+            log.debug(.frame, "frame.ResizeLimit", .{ .type = frame._type, .url = frame.url });
+            return;
+        }
+
+        {
+            // in a block, so that we release before the microtask runs, which
+            // could clear call_arena
+
+            // snapshot and acquireRef because a the callback for observer A could
+            // disconnect, which would then wipe our reference from under us.
+            const observers = frame.call_arena.dupe(*ResizeObserver, frame._resize.observers.items) catch |err| {
+                log.err(.frame, "deliverResizes.snapshot", .{ .err = err, .type = frame._type, .url = frame.url });
+                return;
+            };
+            for (observers) |observer| {
+                observer.acquireRef();
+            }
+            defer for (observers) |observer| {
+                observer.releaseRef(frame.page);
+            };
+
+            const attribution = frame.js.attribution;
+            const task_scope = attribution.enterNew(.observer, .{ .label = "ResizeObserver" });
+            defer task_scope.exit();
+
+            for (observers) |observer| {
+                observer.deliverEntries(frame) catch |err| {
+                    log.debug(.frame, "frame.deliverResizes", .{ .err = err, .type = frame._type, .url = frame.url });
+                    if (err == error.ExecutionTerminated) {
+                        return;
+                    }
+                };
+            }
+        }
+        local.runMicrotasks();
+    }
+}
+
+fn runPromptRendering(ctx: *anyopaque) !?u32 {
+    const frame: *Frame = @ptrCast(@alignCast(ctx));
+    frame._rendering.prompt_scheduled = false;
+    performRendering(frame);
+    return null;
+}
+
+fn runSlowRendering(ctx: *anyopaque) !?u32 {
+    const frame: *Frame = @ptrCast(@alignCast(ctx));
+    frame._rendering.slow_scheduled = false;
+    performRendering(frame);
+    return null;
+}
+
+fn performRendering(frame: *Frame) void {
+    if (!frame._resize.pending.any() and !frame._intersection.pending.any()) {
         return;
     }
-    frame._intersection.check_scheduled = false;
+
+    const state = &frame._rendering;
+    const now = lp.datetime.milliTimestamp(.boot);
+    state.streak = if (now - state.last_ms <= RENDERING_STREAK_GAP_MS) state.streak +| 1 else 1;
+    state.last_ms = now;
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    deliverResizes(frame, &ls.local);
+
+    // After the resizes: what their callbacks moved is part of this frame
+    if (!frame._intersection.pending.take(frame._style_manager.geometryVersion())) {
+        return;
+    }
     checkIntersections(frame) catch |err| {
         log.err(.frame, "frame.schedIntersectChecks", .{ .err = err, .type = frame._type, .url = frame.url });
     };
+    // delivery is queued as a microtask
+    ls.local.runMicrotasks();
 }
 
-// We report every attached element as fully visible, so a page that observes a
-// fresh sentinel from inside its own callback never settles: the replacement
-// intersects the moment it is attached. Observed on a storefront paginating
-// itself past page 18 at ~30 deliveries/s until the watchdog killed the page.
+// A page that observes a fresh sentinel from inside its own callback never
+// settles if the sentinel intersects the moment it is attached: content that
+// should push it out of view doesn't (our layout made it too short), or the
+// sentinel sits where content never reaches. Observed on a storefront
+// paginating itself past page 18 at ~30 deliveries/s until the watchdog killed
+// the page, back when every target was reported as intersecting.
+//
+// Only deliveries that report a target intersecting on its first check count
+// towards a burst: that is the runaway's signature. Targets entering and
+// leaving as the page scrolls or a carousel turns are ordinary, and a scroll or
+// viewport change also starts a new burst, since something outside the page's
+// observers paces those.
 //
 // A delivery count cannot separate this from a busy but healthy page: airbnb
 // legitimately needs up to ~50 deliveries per load, and the runaway had already
@@ -335,10 +406,10 @@ pub fn performScheduledIntersectionChecks(frame: *Frame) void {
 // Gaps inside a healthy burst stayed under 800ms; the runaway paused once for
 // 1.1s on a network stall.
 //
-// A chain that re-observes synchronously never leaves the microtask checkpoint,
-// so the clock alone would let it spin for the full limit. The per-burst count
-// exists for that case only; at 20x the busiest healthy page it is not a tuning
-// knob.
+// Each check is its own task, so even a chain that re-observes from inside its
+// callback advances one delivery per RENDERING_MS: the per-burst count
+// stops it within about 5s, before the clock would. At 20x the busiest healthy
+// page it is not a tuning knob.
 pub const INTERSECTION_RUNAWAY_MS = 10_000;
 pub const INTERSECTION_QUIET_MS = 2_000;
 pub const INTERSECTION_BURST_LIMIT = 1024;
@@ -366,19 +437,24 @@ pub fn deliverIntersections(frame: *Frame) void {
     }
     frame._intersection.delivery_scheduled = false;
 
-    const now = lp.datetime.milliTimestamp(.boot);
-    if (now - frame._intersection.last_delivery_ms > INTERSECTION_QUIET_MS) {
-        frame._intersection.burst_start_ms = now;
-        frame._intersection.burst_deliveries = 0;
-        frame._intersection.runaway = false;
-    }
-    frame._intersection.last_delivery_ms = now;
-    frame._intersection.burst_deliveries += 1;
+    const counts = for (frame._intersection.observers.items) |observer| {
+        if (observer.reportsNewTargetIntersecting()) break true;
+    } else false;
+    if (counts) {
+        const now = lp.datetime.milliTimestamp(.boot);
+        if (now - frame._intersection.last_delivery_ms > INTERSECTION_QUIET_MS) {
+            frame._intersection.burst_start_ms = now;
+            frame._intersection.burst_deliveries = 0;
+            frame._intersection.runaway = false;
+        }
+        frame._intersection.last_delivery_ms = now;
+        frame._intersection.burst_deliveries += 1;
 
-    const too_long = now - frame._intersection.burst_start_ms > INTERSECTION_RUNAWAY_MS;
-    if (too_long or frame._intersection.burst_deliveries > INTERSECTION_BURST_LIMIT) {
-        disconnectRunawayIntersectionObservers(frame);
-        return;
+        const too_long = now - frame._intersection.burst_start_ms > INTERSECTION_RUNAWAY_MS;
+        if (too_long or frame._intersection.burst_deliveries > INTERSECTION_BURST_LIMIT) {
+            disconnectRunawayIntersectionObservers(frame);
+            return;
+        }
     }
 
     // snapshot and acquireRef because a the callback for observer A could
@@ -508,10 +584,9 @@ pub fn deliverMutations(frame: *Frame) void {
     }
 }
 
-// Broadcast an attribute change to every registered MutationObserver and to
-// the resize bookkeeping. The caller (Frame.attributeChange / attributeRemove)
-// handles the non-observer side effects (build hooks, custom-element
-// callbacks, slot/popover updates).
+// Broadcast an attribute change to every registered MutationObserver. The
+// caller (Frame.attributeChange / attributeRemove) handles the non-observer
+// side effects (build hooks, custom-element callbacks, slot/popover updates).
 pub fn notifyAttributeChange(frame: *Frame, element: *Element, name: String, old_value: ?String) void {
     var it: ?*std.DoublyLinkedList.Node = frame._mutation.observers.first;
     while (it) |node| : (it = node.next) {
@@ -520,7 +595,6 @@ pub fn notifyAttributeChange(frame: *Frame, element: *Element, name: String, old
             log.err(.frame, "attributeChange.notifyObserver", .{ .err = err, .type = frame._type, .url = frame.url });
         };
     }
-    resizeAttributeChanged(frame, element, name);
 }
 
 pub fn notifyCharacterDataChange(frame: *Frame, target: *Node, old_value: String) void {

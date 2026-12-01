@@ -20,6 +20,7 @@ const std = @import("std");
 
 const js = @import("../js/js.zig");
 const Frame = @import("../Frame.zig");
+const layout = @import("../layout.zig");
 const text_measure = @import("../text_measure.zig");
 
 const Node = @import("Node.zig");
@@ -66,6 +67,7 @@ pub fn setStart(self: *Range, node: *Node, offset: u32) !void {
         return error.IndexSizeError;
     }
 
+    self._proto._has_typing_style = false;
     self._proto._start_container = node;
     self._proto._start_offset = offset;
 
@@ -88,6 +90,7 @@ pub fn setEnd(self: *Range, node: *Node, offset: u32) !void {
         return error.IndexSizeError;
     }
 
+    self._proto._has_typing_style = false;
     self._proto._end_container = node;
     self._proto._end_offset = offset;
 
@@ -138,6 +141,7 @@ fn selectNodeContents(self: *Range, node: *Node) !void {
 }
 
 pub fn collapse(self: *Range, to_start: ?bool) void {
+    self._proto._has_typing_style = false;
     // Per spec, toStart defaults to false: collapse to the end point.
     if (to_start orelse false) {
         self._proto._end_container = self._proto._start_container;
@@ -827,14 +831,9 @@ fn nextAfterSubtree(node: *Node, root: *Node) ?*Node {
     return null;
 }
 
-pub fn getBoundingClientRect(self: *const Range, frame: *Frame) !*DOMRect {
-    const rect = try self.clientRect(frame) orelse DOMRect.Data{};
-    return DOMRect.create(rect, frame._factory);
-}
-
 // One rect per selected element whose parent isn't selected, and one per
 // selected piece of text, including text inside those elements.
-fn getClientRects(self: *const Range, frame: *Frame) ![]*DOMRect {
+fn clientRects(self: *const Range, frame: *Frame) ![]DOMRect.Data {
     if (self._proto.getCollapsed()) {
         return &.{};
     }
@@ -843,7 +842,7 @@ fn getClientRects(self: *const Range, frame: *Frame) ![]*DOMRect {
     const start_offset = self._proto._start_offset;
     const end_offset = self._proto._end_offset;
 
-    var rects: std.ArrayList(*DOMRect) = .empty;
+    var rects: std.ArrayList(DOMRect.Data) = .empty;
 
     if (start_node == end_node) {
         if (start_node.is(Node.CData)) |cdata| {
@@ -889,7 +888,7 @@ fn getClientRects(self: *const Range, frame: *Frame) ![]*DOMRect {
         }
         covering = node;
         if (el.isVisible(frame)) {
-            try rects.append(frame.local_arena, try DOMRect.create(el.boundingClientRectValuesForVisible(frame), frame._factory));
+            try rects.append(frame.local_arena, el.boundingClientRectValuesForVisible(frame));
         }
     }
 
@@ -902,9 +901,9 @@ fn getClientRects(self: *const Range, frame: *Frame) ![]*DOMRect {
 }
 
 // The rect of cdata's text between two UTF-16 offsets; a null end is its end.
-fn appendTextRect(rects: *std.ArrayList(*DOMRect), cdata: *Node.CData, start: u32, end: ?u32, frame: *Frame) !void {
+fn appendTextRect(rects: *std.ArrayList(DOMRect.Data), cdata: *Node.CData, start: u32, end: ?u32, frame: *Frame) !void {
     const rect = textRangeRect(cdata, start, end, frame) orelse return;
-    try rects.append(frame.local_arena, try DOMRect.create(rect, frame._factory));
+    try rects.append(frame.local_arena, rect);
 }
 
 // The rect of a whole text node, in the viewport of its own frame.
@@ -991,10 +990,11 @@ fn measureText(parent: *Node.Element, text: []const u8, frame: *Frame) ?DOMRect.
         return null;
     }
 
+    // The text starts inside its box's padding
     const origin = box.clientOrigin(frame);
     return .{
-        .x = origin.x,
-        .y = origin.y,
+        .x = origin.x + layout.contentStart(box, .width, owner),
+        .y = origin.y + layout.contentStart(box, .height, owner),
         .width = lines.width,
         .height = lines.height(font_size),
     };
@@ -1004,7 +1004,7 @@ fn lineWidth(box: *Node.Element, owner: *Frame) f64 {
     const block = owner._style_manager.blockContainer(box) orelse {
         return @floatFromInt(owner.page.getViewport().width);
     };
-    return block.boxAxis(owner, .width);
+    return layout.innerWidth(block, owner);
 }
 
 fn getContainerElement(self: *const Range, frame: *Frame) ?*Node.Element {
@@ -1065,8 +1065,21 @@ pub const JsApi = struct {
     pub const surroundContents = bridge.function(Range.surroundContents, .{ .ce_reactions = true });
     pub const createContextualFragment = bridge.function(Range.createContextualFragment, .{ .ce_reactions = true });
     pub const toString = bridge.function(Range.toString, .{});
-    pub const getBoundingClientRect = bridge.function(Range.getBoundingClientRect, .{});
-    pub const getClientRects = bridge.function(Range.getClientRects, .{});
+    pub const getBoundingClientRect = bridge.function(struct {
+        fn wrap(self: *const Range, frame: *Frame) !js.NoIdentity(DOMRect) {
+            return .wrap(try DOMRect.create(try self.clientRect(frame) orelse .{}, frame._factory));
+        }
+    }.wrap, .{});
+    pub const getClientRects = bridge.function(struct {
+        fn wrap(self: *const Range, frame: *Frame) ![]js.NoIdentity(DOMRect) {
+            const rects = try self.clientRects(frame);
+            const wrapped = try frame.local_arena.alloc(js.NoIdentity(DOMRect), rects.len);
+            for (rects, wrapped) |rect, *w| {
+                w.* = .wrap(try DOMRect.create(rect, frame._factory));
+            }
+            return wrapped;
+        }
+    }.wrap, .{});
 };
 
 const testing = @import("../../testing.zig");

@@ -106,13 +106,21 @@
 {
   const state = await testing.async();
   const order = [];
-  const delayed = scheduler.postTask(() => order.push('delayed'), { delay: 5 });
   const first = scheduler.postTask(() => order.push('first'));
   const second = scheduler.postTask(() => order.push('second'));
+  // Posted last: posted first, a slow host could make it due before the others.
+  const posted = performance.now();
+  let elapsed = 0;
+  const delayed = scheduler.postTask(() => {
+    elapsed = performance.now() - posted;
+    order.push('delayed');
+  }, { delay: 5 });
   await Promise.all([delayed, first, second]);
   state.resolve(order.join(','));
   await state.done((v) => {
     testing.expectEqual('first,second,delayed', v);
+    // run_at is in whole ms, so allow the sub-ms truncation
+    testing.expectEqual(true, elapsed >= 4);
   });
 }
 </script>

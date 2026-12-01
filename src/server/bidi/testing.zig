@@ -83,7 +83,7 @@ pub const TestContext = struct {
             // get a compile error, so no big deal.
             break :blk msg;
         };
-        return self.bidi().onMessage(payload);
+        return self.bidi().processMessage(payload);
     }
 
     // Starts the session every command outside the session module needs.
@@ -222,7 +222,8 @@ pub const TestContext = struct {
         }
     }
 
-    fn read(self: *TestContext) !void {
+    // Reads what was sent so far into `received`.
+    pub fn read(self: *TestContext) !void {
         while (true) {
             const n = posix.read(self.socket, self.read_buf[self.read_at..]) catch |err| switch (err) {
                 error.WouldBlock => return,

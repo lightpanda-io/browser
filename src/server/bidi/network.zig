@@ -1,0 +1,1669 @@
+// Copyright (C) 2023-2026  Lightpanda (Selecy SAS)
+//
+// Francis Bouvier <francis@lightpanda.io>
+// Pierre Tachoire <pierre@lightpanda.io>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+// The network module: events about the requests a page makes.
+// https://w3c.github.io/webdriver-bidi/#module-network
+
+const std = @import("std");
+const lp = @import("lightpanda");
+
+const Notification = @import("../../Notification.zig");
+const HttpClient = @import("../../network/HttpClient.zig");
+const Cookie = @import("../../browser/webapi/storage/Cookie.zig");
+const Mime = @import("../../browser/Mime.zig");
+const URL = @import("../../browser/URL.zig");
+const http = @import("../../network/http.zig");
+
+const BiDi = @import("BiDi.zig");
+const storage = @import("storage.zig");
+const browsing_context = @import("browsing_context.zig");
+const UrlPattern = @import("UrlPattern.zig");
+const uuidv4 = @import("../../id.zig").uuidv4;
+const net_error = @import("../net_error.zig");
+
+const Transfer = HttpClient.Transfer;
+
+pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
+    const command = std.meta.stringToEnum(enum {
+        addIntercept,
+        removeIntercept,
+        continueRequest,
+        failRequest,
+    }, action) orelse return error.UnknownCommand;
+
+    switch (command) {
+        .addIntercept => return addIntercept(cmd),
+        .removeIntercept => return removeIntercept(cmd),
+        .continueRequest => return continueRequest(cmd),
+        .failRequest => return failRequest(cmd),
+    }
+}
+
+// network.InterceptPhase
+pub const InterceptPhase = enum {
+    beforeRequestSent,
+    responseStarted,
+    authRequired,
+};
+
+// A network.addIntercept registration: the requests it blocks, and in which
+// phases.
+pub const Intercept = struct {
+    id: [36]u8,
+    phases: std.EnumSet(InterceptPhase),
+    // The navigable whose requests it blocks, null for every navigable.
+    // There's only one navigable, so a list of contexts is that one.
+    context: ?[36]u8,
+    // Empty matches every url.
+    url_patterns: []const UrlPattern,
+
+    // The spec's "get the network intercepts", for one intercept.
+    // `context` is the request's top-level context, `url` its url, split
+    // once for all the intercepts.
+    fn matches(self: *const Intercept, phase: InterceptPhase, context: ?[]const u8, url: *const UrlPattern.Components) bool {
+        if (self.context) |*id| {
+            const c = context orelse return false;
+            if (!std.mem.eql(u8, id, c)) return false;
+        }
+        if (!self.phases.contains(phase)) {
+            return false;
+        }
+        if (self.url_patterns.len == 0) {
+            return true;
+        }
+        for (self.url_patterns) |*pattern| {
+            if (pattern.matches(url)) return true;
+        }
+        return false;
+    }
+};
+
+fn addIntercept(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        phases: []const InterceptPhase,
+        contexts: ?[]const []const u8 = null,
+        urlPatterns: []const UrlPattern.Input = &.{},
+    });
+
+    if (p.phases.len == 0) {
+        return cmd.sendError("invalid argument", "phases is empty");
+    }
+
+    var context: ?[36]u8 = null;
+    if (p.contexts) |contexts| {
+        if (contexts.len == 0) {
+            return cmd.sendError("invalid argument", "contexts is empty");
+        }
+        // There's only one navigable, and it's top-level.
+        for (contexts) |id| {
+            const ctx = (try browsing_context.requireContext(cmd, id)) orelse return;
+            context = ctx.id;
+        }
+    }
+
+    // Parsed in the message arena: parsing leaves temporary buffers, and a
+    // pattern can still be invalid. Only the result goes to the session.
+    const parsed = try cmd.arena.alloc(UrlPattern, p.urlPatterns.len);
+    for (p.urlPatterns, parsed) |input, *pattern| {
+        pattern.* = UrlPattern.parse(cmd.arena, input) catch |err| switch (err) {
+            error.InvalidArgument => return cmd.sendError("invalid argument", "invalid url pattern"),
+            else => return err,
+        };
+    }
+
+    // In the session arena, so a removed intercept isn't freed until the
+    // session ends.
+    const bidi = cmd.bidi;
+    const allocator = bidi.session_arena.allocator();
+
+    const url_patterns = try allocator.alloc(UrlPattern, parsed.len);
+    for (parsed, url_patterns) |*src, *dest| {
+        dest.* = try src.dupe(allocator);
+    }
+
+    var intercept: Intercept = .{
+        .id = undefined,
+        .phases = .initMany(p.phases),
+        .context = context,
+        .url_patterns = url_patterns,
+    };
+    uuidv4(&intercept.id);
+    try bidi.intercepts.append(allocator, intercept);
+
+    return cmd.sendResult(.{ .intercept = &intercept.id });
+}
+
+fn removeIntercept(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        intercept: []const u8,
+    });
+
+    // Requests it already blocks stay blocked: only later ones are affected.
+    const bidi = cmd.bidi;
+    for (bidi.intercepts.items, 0..) |*intercept, i| {
+        if (std.mem.eql(u8, &intercept.id, p.intercept)) {
+            _ = bidi.intercepts.orderedRemove(i);
+            return cmd.sendResult(struct {}{});
+        }
+    }
+    return cmd.sendError("no such intercept", "unknown intercept");
+}
+
+// The spec's "get the network intercepts": the ids of the intercepts that
+// block the request in `phase`, in the order they were added. They point
+// into bidi.intercepts: send them before an intercept can be added or
+// removed.
+fn getIntercepts(bidi: *const BiDi, phase: InterceptPhase, transfer: *Transfer) ![]const []const u8 {
+    if (bidi.intercepts.items.len == 0) {
+        return &.{};
+    }
+    const ctx = topLevelContext(bidi, transfer);
+    const context: ?[]const u8 = if (ctx) |c| &c.id else null;
+    const url: UrlPattern.Components = .init(transfer.req.url);
+
+    var ids: std.ArrayList([]const u8) = .empty;
+    for (bidi.intercepts.items) |*intercept| {
+        if (intercept.matches(phase, context, &url)) {
+            try ids.append(transfer.arena.allocator(), &intercept.id);
+        }
+    }
+    return ids.items;
+}
+
+// A request in the spec's blocked request map, and the phase it's blocked
+// in.
+const Blocked = struct {
+    transfer: *Transfer,
+    phase: InterceptPhase,
+};
+
+// The blocked request `request_id` names. Answers `no such request` and
+// returns null when it isn't blocked, or no longer is: a blocked transfer
+// can be aborted from elsewhere (the page navigates away, the session
+// ends).
+fn blockedRequest(cmd: *BiDi.Command, request_id: []const u8) !?Blocked {
+    const bidi = cmd.bidi;
+    const id = std.fmt.parseInt(u32, request_id, 10) catch {
+        try cmd.sendError("no such request", "unknown request");
+        return null;
+    };
+    const phase = bidi.blocked_requests.get(id) orelse {
+        try cmd.sendError("no such request", "unknown request");
+        return null;
+    };
+
+    const transfer = bidi.browser.http_client.findTransfer(id) orelse {
+        _ = bidi.blocked_requests.remove(id);
+        try cmd.sendError("no such request", "unknown request");
+        return null;
+    };
+    const parked: @TypeOf(transfer.state.parked) = switch (phase) {
+        .beforeRequestSent => .intercept_request,
+        .responseStarted => .intercept_response,
+        .authRequired => .intercept_auth,
+    };
+    if (transfer.state != .parked or transfer.state.parked != parked) {
+        _ = bidi.blocked_requests.remove(id);
+        try cmd.sendError("no such request", "unknown request");
+        return null;
+    }
+    return .{ .transfer = transfer, .phase = phase };
+}
+
+// network.Header, as the client sends it.
+const HeaderInput = struct {
+    name: []const u8,
+    value: storage.BytesValue,
+};
+
+// network.CookieHeader: the same fields as network.Header.
+const CookieHeader = HeaderInput;
+
+// The spec's "deserialize header". Null when it isn't a valid header, bad
+// base64 included.
+fn deserializeHeader(arena: std.mem.Allocator, input: HeaderInput) !?http.Header {
+    const value = input.value.decode(arena) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return null,
+    };
+    if (!Mime.isHttpToken(input.name)) {
+        return null;
+    }
+    // The Fetch spec's header value: no leading or trailing whitespace, and
+    // no NUL, CR or LF. curl sends a header as given: a CR or LF would start
+    // another header.
+    if (!Mime.isHttpHeaderValue(value) or std.mem.trim(u8, value, &Mime.HTTP_WHITESPACE).len != value.len) {
+        return null;
+    }
+    return .{ .name = input.name, .value = value };
+}
+
+fn continueRequest(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        request: []const u8,
+        body: ?storage.BytesValue = null,
+        cookies: ?[]const CookieHeader = null,
+        headers: ?[]const HeaderInput = null,
+        method: ?[]const u8 = null,
+        url: ?[]const u8 = null,
+    });
+
+    const blocked = (try blockedRequest(cmd, p.request)) orelse return;
+    if (blocked.phase != .beforeRequestSent) {
+        return cmd.sendError("invalid argument", "request is not blocked in beforeRequestSent");
+    }
+    const transfer = blocked.transfer;
+    // The url and the body live as long as the request: they can be sent
+    // long after the command, and sent again by a 307 or 308. The headers
+    // are copied into the transfer by setHeader, so what builds them only
+    // lives for the command.
+    const transfer_arena = transfer.arena.allocator();
+    const arena = cmd.arena;
+
+    // Everything is checked before the request changes: on an error, it
+    // stays blocked as it was.
+
+    // Lightpanda only knows the methods of http.Method: any other valid
+    // method is refused too.
+    var method: ?http.Method = null;
+    if (p.method) |m| {
+        method = std.meta.stringToEnum(http.Method, m) orelse {
+            return cmd.sendError("invalid argument", "unsupported method");
+        };
+    }
+
+    var url: ?[:0]const u8 = null;
+    if (p.url) |u| {
+        url = URL.resolve(transfer_arena, "", u, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return cmd.sendError("invalid argument", "invalid url"),
+        };
+    }
+
+    // The spec replaces the whole header list with `headers`, then the
+    // Cookie header with `cookies`.
+    // We use plain http.Header here, source is set to .cdp by using
+    // transfer.replaceRequestHeaders when modifying the transfer itself.
+    var headers: ?std.ArrayList(http.Header) = null;
+    if (p.headers) |inputs| {
+        var list: std.ArrayList(http.Header) = try .initCapacity(arena, inputs.len + 1);
+        for (inputs) |input| {
+            const header = (try deserializeHeader(arena, input)) orelse {
+                return cmd.sendError("invalid argument", "invalid header");
+            };
+            list.appendAssumeCapacity(header);
+        }
+        headers = list;
+    }
+
+    var cookie_header: ?[]const u8 = null;
+    if (p.cookies) |cookies| {
+        var writer: std.Io.Writer.Allocating = .init(arena);
+        for (cookies, 0..) |cookie, i| {
+            const cookie_value = cookie.value.decode(arena) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => return cmd.sendError("invalid argument", "invalid cookie"),
+            };
+            // The spec doesn't check the cookies, but they go out in a
+            // header: a CR or LF would inject another header, a ";" another
+            // cookie. Chrome's cookie name and value rules refuse both.
+            if (!Cookie.isValidName(cookie.name) or !Cookie.isValidValue(cookie_value)) {
+                return cmd.sendError("invalid argument", "invalid cookie");
+            }
+            if (i > 0) try writer.writer.writeAll("; ");
+            try writer.writer.print("{s}={s}", .{ cookie.name, cookie_value });
+        }
+        cookie_header = writer.written();
+    }
+
+    // With `headers`, the cookies go into the new list. Without, only the
+    // request's Cookie header is replaced below.
+    if (headers) |*list| if (cookie_header) |value| {
+        var found = false;
+        for (list.items) |*hdr| {
+            if (std.ascii.eqlIgnoreCase(hdr.name, "Cookie")) {
+                hdr.value = value;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            try list.append(arena, .{ .name = "Cookie", .value = value });
+        }
+    };
+
+    // In the transfer arena: a string value is a slice of the message, freed
+    // after the command.
+    var body: ?[]const u8 = null;
+    if (p.body) |b| {
+        const decoded = b.decode(transfer_arena) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return cmd.sendError("invalid argument", "invalid body"),
+        };
+        body = switch (b.type) {
+            .string => try transfer_arena.dupe(u8, decoded),
+            .base64 => decoded,
+        };
+    }
+
+    const req = &transfer.req;
+    if (method) |m| req.method = m;
+    if (url) |u| req.url = u;
+    if (body) |b| req.body = b;
+    // Puts the request's headers back if it's redirected, as for CDP.
+    // Like Chrome, the jar's cookies are still added when the client sends
+    // no Cookie header.
+    if (headers) |list| {
+        try transfer.replaceRequestHeaders(list.items);
+    } else if (cookie_header) |value| {
+        // The other headers keep their sources: an author header still
+        // makes a CORS preflight.
+        try transfer.replaceRequestHeader("Cookie", value);
+    }
+
+    _ = cmd.bidi.blocked_requests.remove(transfer.id);
+    try cmd.bidi.browser.http_client.continueIntercepted(transfer);
+    return cmd.sendResult(struct {}{});
+}
+
+fn failRequest(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        request: []const u8,
+    });
+
+    const blocked = (try blockedRequest(cmd, p.request)) orelse return;
+    if (blocked.phase == .authRequired) {
+        return cmd.sendError("invalid argument", "request is blocked in authRequired");
+    }
+
+    _ = cmd.bidi.blocked_requests.remove(blocked.transfer.id);
+    // BiDi has no error reason: error.Failed is net::ERR_FAILED in the
+    // fetchError that follows. Aborted after the answer, as for CDP.
+    defer blocked.transfer.abortParked(error.Failed);
+    return cmd.sendResult(struct {}{});
+}
+
+// The request's top-level browsing context. Child frames have no BiDi
+// context of their own yet: their requests are reported on the top-level
+// context.
+fn topLevelContext(bidi: *const BiDi, transfer: *const Transfer) ?*const browsing_context.Context {
+    const c = &(bidi.browsing_context orelse return null);
+    const req = &transfer.req;
+    const root = if (req.root_frame_id != 0) req.root_frame_id else req.document_frame_id orelse req.frame_id;
+    return if (c.frame_id == root) c else null;
+}
+
+pub fn registerNotifications(bidi: *BiDi) !void {
+    try bidi.notification.register(.http_request_start, bidi, onHttpRequestStart);
+    try bidi.notification.register(.http_request_intercept, bidi, onHttpRequestIntercept);
+    try bidi.notification.register(.http_response_header_done, bidi, onHttpResponseHeaderDone);
+    try bidi.notification.register(.http_request_done, bidi, onHttpRequestDone);
+    try bidi.notification.register(.http_request_fail, bidi, onHttpRequestFail);
+}
+
+fn onHttpRequestStart(ptr: *anyopaque, msg: *const Notification.RequestStart) !void {
+    const bidi: *BiDi = @ptrCast(@alignCast(ptr));
+    const transfer = msg.transfer;
+
+    // A redirect keeps the same transfer. The response of the previous hop
+    // (the 3xx) is still on it, and is never delivered: report it here,
+    // before the request of the next hop.
+    //
+    // TODO: the 3xx events report the wrong request. By now
+    // applyRedirectTarget has already changed the request for the next hop:
+    // the method can be GET, the body null, some headers are removed, and
+    // the cookies are the ones for the new url. Only the url is fixed (see
+    // Hop.redirect). Send these two events from the redirect `.follow` branch
+    // of HttpClient.processOneMessage instead, after materializeResponse and
+    // before followRedirect, while the request still describes the 3xx hop.
+    // Make sure CDP doesn't get those events for a 3xx: it reports the
+    // redirect in Network.requestWillBeSent's redirectResponse.
+    if (msg.redirect_response) {
+        try sendResponseEvent(bidi, "network.responseStarted", transfer, .redirect, .started);
+        try sendResponseEvent(bidi, "network.responseCompleted", transfer, .redirect, .completed);
+    }
+    // beforeRequestSent is sent by onHttpRequestIntercept, which always
+    // comes right after: it can block the request.
+}
+
+// Sends beforeRequestSent, and blocks the request when an intercept
+// matches it. As the spec says, an intercept only blocks a request when the
+// session is subscribed to the phase's event.
+fn onHttpRequestIntercept(ptr: *anyopaque, msg: *const Notification.RequestIntercept) !void {
+    const bidi: *BiDi = @ptrCast(@alignCast(ptr));
+    const transfer = msg.transfer;
+
+    const method = "network.beforeRequestSent";
+    if (!bidi.subscribed(method)) {
+        return;
+    }
+
+    // The spec's "get the initiator" no longer sets anything, so the event
+    // has no `initiator`.
+    const intercepts = try getIntercepts(bidi, .beforeRequestSent, transfer);
+    if (intercepts.len == 0) {
+        return bidi.sendEvent(method, BaseParameters{ .bidi = bidi, .transfer = transfer });
+    }
+
+    try bidi.blocked_requests.put(bidi.app.allocator, transfer.id, .beforeRequestSent);
+    errdefer _ = bidi.blocked_requests.remove(transfer.id);
+    try bidi.sendEvent(method, BaseParameters{ .bidi = bidi, .transfer = transfer, .intercepts = intercepts });
+
+    // Waits for continueRequest or failRequest.
+    msg.wait_for_interception.* = true;
+}
+
+// Sent when the response is delivered. Lightpanda has the whole body by
+// then (unless the response is streamed), but the spec's sizes are only
+// known at responseCompleted, so they are reported there.
+fn onHttpResponseHeaderDone(ptr: *anyopaque, msg: *const Notification.ResponseHeaderDone) !void {
+    const bidi: *BiDi = @ptrCast(@alignCast(ptr));
+    return sendResponseEvent(bidi, "network.responseStarted", msg.transfer, .current, .started);
+}
+
+fn onHttpRequestDone(ptr: *anyopaque, msg: *const Notification.RequestDone) !void {
+    const bidi: *BiDi = @ptrCast(@alignCast(ptr));
+    return sendResponseEvent(bidi, "network.responseCompleted", msg.transfer, .current, .completed);
+}
+
+// Every failure is reported, the page's own aborts (net::ERR_ABORTED)
+// included, as chromium-bidi does.
+fn onHttpRequestFail(ptr: *anyopaque, msg: *const Notification.RequestFail) !void {
+    const bidi: *BiDi = @ptrCast(@alignCast(ptr));
+    // A blocked request can be aborted from elsewhere: it's no longer
+    // blocked.
+    _ = bidi.blocked_requests.remove(msg.transfer.id);
+
+    const method = "network.fetchError";
+    if (!bidi.subscribed(method)) {
+        return;
+    }
+    return bidi.sendEvent(method, BaseParameters{
+        .bidi = bidi,
+        .transfer = msg.transfer,
+        .error_text = net_error.netError(msg.err),
+    });
+}
+
+fn sendResponseEvent(bidi: *BiDi, comptime method: []const u8, transfer: *Transfer, hop: Hop, phase: ResponseData.Phase) !void {
+    if (!bidi.subscribed(method)) {
+        return;
+    }
+    return bidi.sendEvent(method, BaseParameters{
+        .bidi = bidi,
+        .transfer = transfer,
+        .hop = hop,
+        .response = .{ .transfer = transfer, .phase = phase },
+    });
+}
+
+// Which hop of the transfer an event is about.
+const Hop = enum {
+    // The request the transfer is on now.
+    current,
+    // The redirect the transfer just followed. req.url is already the
+    // redirect target and _redirect_count is already incremented, but the
+    // 3xx response is still on the transfer.
+    redirect,
+};
+
+// network.BaseParameters, the fields every network event has, plus the
+// `response` of the response events and the `errorText` of fetchError.
+const BaseParameters = struct {
+    bidi: *const BiDi,
+    transfer: *Transfer,
+    // The intercepts that block the request, null when it isn't blocked.
+    intercepts: ?[]const []const u8 = null,
+    hop: Hop = .current,
+    response: ?ResponseData = null,
+    error_text: ?[]const u8 = null,
+
+    pub fn jsonStringify(self: *const BaseParameters, jws: anytype) !void {
+        const bidi = self.bidi;
+        const transfer = self.transfer;
+        const req = &transfer.req;
+
+        const ctx = topLevelContext(bidi, transfer);
+
+        try jws.beginObject();
+        try jws.objectField("context");
+        try jws.write(if (ctx) |c| &c.id else null);
+
+        try jws.objectField("isBlocked");
+        try jws.write(self.intercepts != null);
+        if (self.intercepts) |intercepts| {
+            try jws.objectField("intercepts");
+            try jws.write(intercepts);
+        }
+
+        // Only the request that loads the top-level document belongs to a
+        // navigation.
+        try jws.objectField("navigation");
+        if (ctx != null and req.resource_type == .document and req.frame_id == ctx.?.frame_id) {
+            try jws.write(&ctx.?.navigation_id);
+        } else {
+            try jws.write(null);
+        }
+
+        try jws.objectField("redirectCount");
+        try jws.write(switch (self.hop) {
+            .current => transfer._redirect_count,
+            .redirect => transfer._redirect_count - 1,
+        });
+
+        const url = if (transfer.res.header) |header|
+            std.mem.span(header.url)
+        else
+            transfer.req.url;
+        try jws.objectField("request");
+        try jws.write(RequestData{
+            .transfer = transfer,
+            .url = switch (self.hop) {
+                .current => null,
+                .redirect => url,
+            },
+            // Whether to report the request's cookies, in `cookies` and in the
+            // Cookie header. The response events and fetchError don't: we read
+            // the jar when we send the event, and by then it can have the
+            // response's Set-Cookie.
+            // TODO: keep the exact Cookie header sent on the transfer and report it.
+            .req_cookies = self.response == null and self.error_text == null,
+        });
+
+        if (self.response) |*response| {
+            try jws.objectField("response");
+            try jws.write(response);
+        }
+
+        if (self.error_text) |text| {
+            try jws.objectField("errorText");
+            try jws.write(text);
+        }
+
+        try jws.objectField("timestamp");
+        try jws.write(lp.datetime.milliTimestamp(.real));
+
+        try jws.objectField("userContext");
+        try jws.write(if (ctx != null) bidi.user_context.id() else null);
+        try jws.endObject();
+    }
+};
+
+// network.RequestData
+const RequestData = struct {
+    transfer: *Transfer,
+    // The url of a redirect hop: req.url is already the redirect target.
+    url: ?[]const u8 = null,
+    req_cookies: bool,
+
+    pub fn jsonStringify(self: *const RequestData, jws: anytype) !void {
+        self._jsonStringify(jws) catch return error.WriteFailed;
+    }
+
+    fn _jsonStringify(self: *const RequestData, jws: anytype) !void {
+        const transfer = self.transfer;
+        const req = &transfer.req;
+        const arena = transfer.arena.allocator();
+
+        try jws.beginObject();
+        try jws.objectField("request");
+        try jws.print("\"{d}\"", .{transfer.id});
+
+        try jws.objectField("url");
+        try jws.write(self.url orelse req.url);
+
+        try jws.objectField("method");
+        try jws.write(@tagName(req.method));
+
+        var headers_size: usize = 0;
+        try jws.objectField("headers");
+        try jws.beginArray();
+        for (transfer.req_headers.items) |hdr| {
+            try jws.write(Header{ .name = hdr.name, .value = hdr.value });
+            headers_size += Header.size(hdr.name, hdr.value);
+        }
+
+        if (self.req_cookies) {
+            // The jar adds the Cookie header when the request goes out, so it
+            // isn't in req_headers yet.
+            const cookie_header = try transfer.getCookieString(arena);
+
+            if (cookie_header) |value| {
+                try jws.write(Header{ .name = "Cookie", .value = value });
+                headers_size += Header.size("Cookie", value);
+            }
+        }
+        try jws.endArray();
+
+        try jws.objectField("cookies");
+        try jws.beginArray();
+        if (self.req_cookies) {
+            try transfer.forEachCookie(jws, struct {
+                fn write(w: @TypeOf(jws), cookie: *const Cookie) !void {
+                    try w.write(storage.BiDiCookie{ .cookie = cookie });
+                }
+            }.write);
+        }
+        try jws.endArray();
+
+        try jws.objectField("headersSize");
+        try jws.write(headers_size);
+
+        try jws.objectField("bodySize");
+        try jws.write(if (req.body) |body| body.len else null);
+
+        try jws.objectField("destination");
+        try jws.write(destination(req.resource_type));
+
+        try jws.objectField("initiatorType");
+        try jws.write(initiatorType(req.resource_type));
+
+        // Lightpanda doesn't keep fetch timings: every field is 0.
+        try jws.objectField("timings");
+        try jws.write(FetchTimingInfo{});
+        try jws.endObject();
+    }
+};
+
+// network.Header: the value is a network.BytesValue.
+const Header = struct {
+    name: []const u8,
+    value: []const u8,
+
+    // As written on the wire: "name: value\r\n".
+    fn size(name: []const u8, value: []const u8) usize {
+        return name.len + 2 + value.len + 2;
+    }
+
+    pub fn jsonStringify(self: Header, jws: anytype) !void {
+        try jws.beginObject();
+        try jws.objectField("name");
+        try jws.write(self.name);
+        try jws.objectField("value");
+        try writeBytesValue(jws, self.value);
+        try jws.endObject();
+    }
+};
+
+// network.ResponseData
+const ResponseData = struct {
+    transfer: *Transfer,
+    phase: Phase,
+
+    const Phase = enum { started, completed };
+
+    pub fn jsonStringify(self: *const ResponseData, jws: anytype) !void {
+        self._jsonStringify(jws) catch return error.WriteFailed;
+    }
+
+    fn _jsonStringify(self: *const ResponseData, jws: anytype) !void {
+        const transfer = self.transfer;
+        var headers_size: usize = 0;
+        for (transfer.responseHeaders()) |hdr| {
+            headers_size += Header.size(hdr.name, hdr.value);
+        }
+
+        const url = if (transfer.res.header) |header|
+            std.mem.span(header.url)
+        else
+            transfer.req.url;
+        try jws.beginObject();
+        try jws.objectField("url");
+        try jws.write(url);
+
+        try jws.objectField("protocol");
+        try writeProtocol(jws, transfer, url);
+
+        try jws.objectField("status");
+        try jws.write(transfer.responseStatus() orelse 0);
+
+        try jws.objectField("statusText");
+        try jws.write(transfer.statusText() orelse "");
+
+        try jws.objectField("fromCache");
+        try jws.write(transfer._from_cache);
+
+        try jws.objectField("headers");
+        try jws.beginArray();
+        for (transfer.responseHeaders()) |hdr| {
+            try jws.write(Header{ .name = hdr.name, .value = hdr.value });
+        }
+        try jws.endArray();
+
+        const mime: Mime = blk: {
+            if (transfer.contentType()) |ct| {
+                break :blk Mime.parse(ct) catch .unknown;
+            }
+            break :blk .unknown;
+        };
+        try jws.objectField("mimeType");
+        try jws.write(mime.contentTypeString());
+
+        try jws.objectField("headersSize");
+        try jws.write(headers_size);
+
+        // The sizes are known once the body is read: at responseStarted,
+        // only the headers count.
+        switch (self.phase) {
+            .started => {
+                try jws.objectField("bytesReceived");
+                try jws.write(headers_size);
+                try jws.objectField("bodySize");
+                try jws.write(null);
+                try jws.objectField("content");
+                try jws.write(.{ .size = 0 });
+            },
+            .completed => {
+                const timing = &transfer._timing;
+                try jws.objectField("bytesReceived");
+                try jws.write(transfer._encoded_data_length);
+                // A cached response wasn't transmitted: its encoded size is
+                // its decoded size, as in the resource timing entry.
+                try jws.objectField("bodySize");
+                try jws.write(if (transfer._from_cache) timing.decoded_body_size else timing.encoded_body_size);
+                try jws.objectField("content");
+                try jws.write(.{ .size = timing.decoded_body_size });
+            },
+        }
+        try jws.endObject();
+    }
+};
+
+// The spec's "get the protocol": the ALPN protocol, else the url's scheme.
+fn writeProtocol(jws: anytype, transfer: *const Transfer, url: []const u8) !void {
+    const protocol = transfer._timing.protocol;
+    if (protocol.len > 0) {
+        return jws.write(protocol);
+    }
+    const i = std.mem.findScalar(u8, url, ':') orelse return jws.write("");
+    return jws.write(url[0..i]);
+}
+
+// network.BytesValue: a string when the bytes are UTF-8, base64 otherwise.
+fn writeBytesValue(jws: anytype, bytes: []const u8) !void {
+    try jws.beginObject();
+    if (std.unicode.utf8ValidateSlice(bytes)) {
+        try jws.objectField("type");
+        try jws.write("string");
+        try jws.objectField("value");
+        try jws.write(bytes);
+    } else {
+        try jws.objectField("type");
+        try jws.write("base64");
+        try jws.objectField("value");
+        try jws.print("\"{b64}\"", .{bytes});
+    }
+    try jws.endObject();
+}
+
+// network.FetchTimingInfo
+const FetchTimingInfo = struct {
+    timeOrigin: f64 = 0,
+    requestTime: f64 = 0,
+    redirectStart: f64 = 0,
+    redirectEnd: f64 = 0,
+    fetchStart: f64 = 0,
+    dnsStart: f64 = 0,
+    dnsEnd: f64 = 0,
+    connectStart: f64 = 0,
+    connectEnd: f64 = 0,
+    tlsStart: f64 = 0,
+    requestStart: f64 = 0,
+    responseStart: f64 = 0,
+    responseEnd: f64 = 0,
+};
+
+// The Fetch spec's request destination.
+// https://fetch.spec.whatwg.org/#concept-request-destination
+fn destination(resource_type: HttpClient.Request.ResourceType) []const u8 {
+    return switch (resource_type) {
+        .document => "document",
+        .script => "script",
+        .stylesheet => "style",
+        .image => "image",
+        .text_track => "track",
+        .worker => "worker",
+        .xhr, .fetch, .eventsource, .beacon, .download => "",
+    };
+}
+
+// The Fetch spec's request initiator type, null for a navigation.
+// https://fetch.spec.whatwg.org/#request-initiator-type
+fn initiatorType(resource_type: HttpClient.Request.ResourceType) ?[]const u8 {
+    return switch (resource_type) {
+        .document, .download => null,
+        .xhr => "xmlhttprequest",
+        .fetch => "fetch",
+        .beacon => "beacon",
+        .script => "script",
+        .stylesheet => "link",
+        .image => "img",
+        .text_track => "track",
+        .worker, .eventsource => "other",
+    };
+}
+
+const testing = @import("testing.zig");
+test "bidi.network: beforeRequestSent" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"network.beforeRequestSent"} } });
+    try navigate(&ctx, context_id, "bidi/network.html");
+    const navigation = &ctx.bidi().browsing_context.?.navigation_id;
+
+    // The document request belongs to the navigation.
+    try ctx.expectSentEvent("network.beforeRequestSent", .{
+        .context = context_id,
+        .isBlocked = false,
+        .navigation = navigation,
+        .redirectCount = 0,
+        .userContext = "default",
+        .request = .{
+            .url = testing.test_server ++ "bidi/network.html",
+            .method = "GET",
+            .destination = "document",
+        },
+    });
+    const document_request = (try findEvent(&ctx, "network.beforeRequestSent", "bidi/network.html")).object.get("request").?.object;
+    try testing.expect(document_request.get("initiatorType").? == .null);
+    try testing.expect(document_request.get("bodySize").? == .null);
+    try testing.expectEqual(0, document_request.get("cookies").?.array.items.len);
+    try testing.expectEqual(13, document_request.get("timings").?.object.count());
+
+    // A subresource doesn't.
+    try ctx.expectSentEvent("network.beforeRequestSent", .{
+        .context = context_id,
+        .request = .{
+            .url = testing.test_server ++ "bidi/network.js",
+            .destination = "script",
+            .initiatorType = "script",
+        },
+    });
+    const script_event = try findEvent(&ctx, "network.beforeRequestSent", "bidi/network.js");
+    try testing.expect(script_event.object.get("navigation").? == .null);
+}
+
+test "bidi.network: beforeRequestSent cookies and body" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"network"} } });
+    try ctx.processMessage(.{ .id = 2, .method = "storage.setCookie", .params = .{
+        .cookie = .{ .name = "c1", .value = .{ .type = "string", .value = "v1" }, .domain = "127.0.0.1" },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try navigate(&ctx, context_id, "bidi/network_post.html");
+
+    try ctx.expectSentEvent("network.beforeRequestSent", .{
+        .context = context_id,
+        .request = .{
+            .url = "http://127.0.0.1:9582/xhr",
+            .method = "POST",
+            .bodySize = 5,
+            .destination = "",
+            .initiatorType = "fetch",
+        },
+    });
+
+    const request = (try findEvent(&ctx, "network.beforeRequestSent", "/xhr")).object.get("request").?.object;
+    const cookies = request.get("cookies").?.array.items;
+    try testing.expectEqual(1, cookies.len);
+    try testing.expectEqual(true, std.mem.eql(u8, cookies[0].object.get("name").?.string, "c1"));
+    try testing.expectEqual(true, std.mem.eql(u8, cookies[0].object.get("value").?.object.get("value").?.string, "v1"));
+
+    var found = false;
+    for (request.get("headers").?.array.items) |header| {
+        if (!std.mem.eql(u8, header.object.get("name").?.string, "Cookie")) continue;
+        try testing.expectEqual(true, std.mem.eql(u8, header.object.get("value").?.object.get("value").?.string, "c1=v1"));
+        found = true;
+    }
+    try testing.expect(found);
+    try testing.expect(request.get("headersSize").?.integer > 0);
+}
+
+test "bidi.network: responseStarted and responseCompleted" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"network"} } });
+    try navigate(&ctx, context_id, "bidi/network.html");
+    const navigation = &ctx.bidi().browsing_context.?.navigation_id;
+    const url = testing.test_server ++ "bidi/network.html";
+
+    try ctx.expectSentEvent("network.responseStarted", .{
+        .context = context_id,
+        .isBlocked = false,
+        .navigation = navigation,
+        .redirectCount = 0,
+        .request = .{ .url = url, .method = "GET" },
+        .response = .{
+            .url = url,
+            .protocol = "http/1.1",
+            .status = 200,
+            .fromCache = false,
+            .mimeType = "text/html",
+            .content = .{ .size = 0 },
+        },
+    });
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .context = context_id,
+        .navigation = navigation,
+        .request = .{ .url = url },
+        .response = .{ .url = url, .status = 200 },
+    });
+
+    const started = (try findEvent(&ctx, "network.responseStarted", "bidi/network.html")).object;
+    try testing.expect(started.get("response").?.object.get("bodySize").? == .null);
+
+    const completed = (try findEvent(&ctx, "network.responseCompleted", "bidi/network.html")).object;
+    const response = completed.get("response").?.object;
+    try testing.expect(response.get("bodySize").?.integer > 0);
+    try testing.expect(response.get("bytesReceived").?.integer > response.get("bodySize").?.integer);
+    try testing.expect(response.get("headersSize").?.integer > 0);
+    try testing.expect(response.get("content").?.object.get("size").?.integer > 0);
+    try testing.expect(response.get("headers").?.array.items.len > 0);
+
+    // The three events of one request share its id, in order.
+    const events = try networkEvents(&ctx, "bidi/network.html");
+    try testing.expectEqual(3, events.len);
+    try std.testing.expectEqualStrings("network.beforeRequestSent", events[0].method);
+    try std.testing.expectEqualStrings("network.responseStarted", events[1].method);
+    try std.testing.expectEqualStrings("network.responseCompleted", events[2].method);
+    for (events[1..]) |e| {
+        try std.testing.expectEqualStrings(events[0].request_id, e.request_id);
+    }
+
+    // The script's response is not tied to the navigation.
+    const script = (try findEvent(&ctx, "network.responseCompleted", "bidi/network.js")).object;
+    try testing.expect(script.get("navigation").? == .null);
+}
+
+test "bidi.network: redirect" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"network"} } });
+    const from = "http://127.0.0.1:9582/redirect-no-fragment";
+    const to = "http://127.0.0.1:9582/redirect-target";
+    try navigateUrl(&ctx, context_id, from);
+
+    // The 3xx hop: its request and its response, with redirectCount 0.
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .context = context_id,
+        .redirectCount = 0,
+        .request = .{ .url = from },
+        .response = .{ .url = from, .status = 302 },
+    });
+    // The next hop: redirectCount 1.
+    try ctx.expectSentEvent("network.beforeRequestSent", .{
+        .context = context_id,
+        .redirectCount = 1,
+        .request = .{ .url = to },
+    });
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .context = context_id,
+        .redirectCount = 1,
+        .request = .{ .url = to },
+        .response = .{ .url = to, .status = 200, .mimeType = "text/html" },
+    });
+
+    // One request id for both hops, events in order.
+    const events = try networkEvents(&ctx, "");
+    const expected = [_]struct { []const u8, []const u8 }{
+        .{ "network.beforeRequestSent", from },
+        .{ "network.responseStarted", from },
+        .{ "network.responseCompleted", from },
+        .{ "network.beforeRequestSent", to },
+        .{ "network.responseStarted", to },
+        .{ "network.responseCompleted", to },
+    };
+    try testing.expectEqual(expected.len, events.len);
+    for (expected, events) |exp, e| {
+        try std.testing.expectEqualStrings(exp[0], e.method);
+        try std.testing.expectEqualStrings(exp[1], e.url);
+        try std.testing.expectEqualStrings(events[0].request_id, e.request_id);
+    }
+}
+
+test "bidi.network: fetchError on a failed navigation" {
+    testing.silenceLog(&.{ .http, .frame });
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"network"} } });
+    // Nothing listens on port 2.
+    const url = "http://127.0.0.1:2/";
+    try navigateUrl(&ctx, context_id, url);
+    const navigation = &ctx.bidi().browsing_context.?.navigation_id;
+
+    try ctx.expectSentEvent("network.fetchError", .{
+        .context = context_id,
+        .isBlocked = false,
+        .navigation = navigation,
+        .redirectCount = 0,
+        .request = .{ .url = url, .method = "GET", .destination = "document" },
+        .errorText = "net::ERR_CONNECTION_REFUSED",
+    });
+
+    // The request has no response events.
+    const events = try networkEvents(&ctx, url);
+    try testing.expectEqual(2, events.len);
+    try std.testing.expectEqualStrings("network.beforeRequestSent", events[0].method);
+    try std.testing.expectEqualStrings("network.fetchError", events[1].method);
+    try std.testing.expectEqualStrings(events[0].request_id, events[1].request_id);
+}
+
+test "bidi.network: fetchError on a request the page aborts" {
+    testing.silenceLog(&.{ .http, .js, .frame });
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"network.fetchError"} } });
+    try navigate(&ctx, context_id, "bidi/network_abort.html");
+
+    try ctx.expectSentEvent("network.fetchError", .{
+        .context = context_id,
+        .request = .{ .url = "http://127.0.0.1:9582/xhr/slow", .initiatorType = "fetch" },
+        .errorText = "net::ERR_ABORTED",
+    });
+    const event = (try findEvent(&ctx, "network.fetchError", "/xhr/slow")).object;
+    try testing.expect(event.get("navigation").? == .null);
+
+    // Only fetchError is subscribed: the document's other events aren't sent.
+    try testing.expectError(error.EventNotFound, findEvent(&ctx, "network.beforeRequestSent", "/xhr/slow"));
+}
+
+test "bidi.network: no event without a subscription" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    _ = try ctx.createContext(.{ .url = "bidi/network.html" });
+    try testing.expectError(error.EventNotFound, findEvent(&ctx, "network.beforeRequestSent", "bidi/network.html"));
+}
+
+test "bidi.network: addIntercept and removeIntercept" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "network.addIntercept", .params = .{
+        .phases = .{ "beforeRequestSent", "responseStarted" },
+        .contexts = .{context_id},
+        .urlPatterns = .{
+            .{ .type = "string", .pattern = "http://127.0.0.1:9582/a" },
+            .{ .type = "pattern", .hostname = "localhost" },
+        },
+    } });
+
+    const intercepts = &ctx.bidi().intercepts;
+    try testing.expectEqual(1, intercepts.items.len);
+    const intercept = &intercepts.items[0];
+    const id = try testing.arena.dupe(u8, &intercept.id);
+    try ctx.expectSentResult(.{ .intercept = id }, .{ .id = 1 });
+
+    try testing.expectEqual(true, std.mem.eql(u8, context_id, &intercept.context.?));
+    try testing.expectEqual(true, intercept.phases.contains(.beforeRequestSent));
+    try testing.expectEqual(true, intercept.phases.contains(.responseStarted));
+    try testing.expectEqual(false, intercept.phases.contains(.authRequired));
+    try testing.expectEqual(2, intercept.url_patterns.len);
+
+    // Without contexts and urlPatterns: every navigable, every url.
+    try ctx.processMessage(.{ .id = 2, .method = "network.addIntercept", .params = .{ .phases = .{"authRequired"} } });
+    try testing.expectEqual(2, intercepts.items.len);
+    try testing.expect(intercepts.items[1].context == null);
+    try testing.expectEqual(0, intercepts.items[1].url_patterns.len);
+
+    try ctx.processMessage(.{ .id = 3, .method = "network.removeIntercept", .params = .{ .intercept = id } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try testing.expectEqual(1, intercepts.items.len);
+
+    // Already removed.
+    try ctx.processMessage(.{ .id = 4, .method = "network.removeIntercept", .params = .{ .intercept = id } });
+    try ctx.expectSentError("no such intercept", "unknown intercept", .{ .id = 4 });
+}
+
+test "bidi.network: addIntercept errors" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    _ = try ctx.createContext(.{});
+    const session_capacity = ctx.bidi().session_arena.queryCapacity();
+
+    try ctx.processMessage(.{ .id = 1, .method = "network.addIntercept", .params = .{ .phases = .{} } });
+    try ctx.expectSentError("invalid argument", "phases is empty", .{ .id = 1 });
+
+    try ctx.processMessage(.{ .id = 2, .method = "network.addIntercept", .params = .{ .phases = .{"responseCompleted"} } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 2 });
+
+    try ctx.processMessage(.{ .id = 3, .method = "network.addIntercept", .params = .{ .phases = .{"beforeRequestSent"}, .contexts = .{} } });
+    try ctx.expectSentError("invalid argument", "contexts is empty", .{ .id = 3 });
+
+    try ctx.processMessage(.{ .id = 4, .method = "network.addIntercept", .params = .{ .phases = .{"beforeRequestSent"}, .contexts = .{"nope"} } });
+    try ctx.expectSentError("no such frame", "unknown context", .{ .id = 4 });
+
+    try ctx.processMessage(.{ .id = 5, .method = "network.addIntercept", .params = .{
+        .phases = .{"beforeRequestSent"},
+        .urlPatterns = .{.{ .type = "pattern", .pathname = "/*" }},
+    } });
+    try ctx.expectSentError("invalid argument", "invalid url pattern", .{ .id = 5 });
+
+    try ctx.processMessage(.{ .id = 6, .method = "network.addIntercept", .params = .{} });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 6 });
+
+    try ctx.processMessage(.{ .id = 7, .method = "network.removeIntercept", .params = .{} });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 7 });
+
+    try ctx.processMessage(.{ .id = 8, .method = "network.addIntercept", .params = .{
+        .phases = .{"beforeRequestSent"},
+        .urlPatterns = .{.{ .type = "nope" }},
+    } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 8 });
+
+    try ctx.processMessage(.{ .id = 9, .method = "network.addIntercept", .params = .{
+        .phases = .{"beforeRequestSent"},
+        .urlPatterns = .{
+            .{ .type = "string", .pattern = "http://127.0.0.1:9582/a" },
+            .{ .type = "pattern", .hostname = "a/b" },
+        },
+    } });
+    try ctx.expectSentError("invalid argument", "invalid url pattern", .{ .id = 9 });
+
+    // None of them added an intercept, or left anything in the session arena.
+    try testing.expectEqual(0, ctx.bidi().intercepts.items.len);
+    try testing.expectEqual(session_capacity, ctx.bidi().session_arena.queryCapacity());
+}
+
+test "bidi.network: Intercept.matches" {
+    const arena = testing.arena;
+    const context = "11111111-1111-4111-8111-111111111111";
+    const url: UrlPattern.Components = .init("http://127.0.0.1:9582/a");
+
+    const patterns = [_]UrlPattern{
+        try UrlPattern.parse(arena, .{ .type = .pattern, .pathname = "/a" }),
+        try UrlPattern.parse(arena, .{ .type = .pattern, .hostname = "localhost" }),
+    };
+    var intercept: Intercept = .{
+        .id = undefined,
+        .phases = .initOne(.beforeRequestSent),
+        .context = context.*,
+        .url_patterns = &patterns,
+    };
+
+    try testing.expect(intercept.matches(.beforeRequestSent, context, &url));
+    // Another phase.
+    try testing.expect(!intercept.matches(.responseStarted, context, &url));
+    // Another context, or no context (a request with no top-level context).
+    try testing.expect(!intercept.matches(.beforeRequestSent, "22222222-2222-4222-8222-222222222222", &url));
+    try testing.expect(!intercept.matches(.beforeRequestSent, null, &url));
+    // One pattern is enough.
+    try testing.expect(intercept.matches(.beforeRequestSent, context, &.init("http://localhost:9582/b")));
+    try testing.expect(!intercept.matches(.beforeRequestSent, context, &.init("http://127.0.0.1:9582/b")));
+
+    // No context and no patterns: every request in the phase.
+    intercept.context = null;
+    intercept.url_patterns = &.{};
+    try testing.expect(intercept.matches(.beforeRequestSent, null, &.init("http://example.com/")));
+}
+
+test "bidi.network: unknown command" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.startSession();
+    try ctx.processMessage(.{ .id = 1, .method = "network.nope", .params = .{} });
+    try ctx.expectSentError("unknown command", "network.nope", .{ .id = 1 });
+}
+
+// Navigates to a fixture under testing.test_server.
+test "bidi.network: beforeRequestSent blocks, continueRequest resumes" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    const intercept = try startIntercepted(&ctx, context_id, .{"network"});
+
+    // The fetch is blocked, the document isn't.
+    try ctx.expectSentEvent("network.beforeRequestSent", .{
+        .context = context_id,
+        .isBlocked = true,
+        .intercepts = .{intercept},
+        .request = .{ .url = echo_url, .method = "GET" },
+    });
+    try ctx.expectSentEvent("network.beforeRequestSent", .{
+        .isBlocked = false,
+        .request = .{ .url = testing.test_server ++ "bidi/network_intercept.html" },
+    });
+    const document = (try findEvent(&ctx, "network.beforeRequestSent", "bidi/network_intercept.html")).object;
+    try testing.expect(document.get("intercepts") == null);
+    try testing.expectEqual(1, ctx.bidi().blocked_requests.count());
+
+    const request = try blockedRequestId(&ctx);
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueRequest", .params = .{ .request = request } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try ctx.wait();
+
+    try expectResult(&ctx, context_id, "NONE");
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .isBlocked = false,
+        .request = .{ .request = request, .url = echo_url },
+        .response = .{ .status = 200 },
+    });
+    try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
+
+    // It's no longer blocked.
+    try ctx.processMessage(.{ .id = 4, .method = "network.continueRequest", .params = .{ .request = request } });
+    try ctx.expectSentError("no such request", "unknown request", .{ .id = 4 });
+}
+
+test "bidi.network: continueRequest changes the request" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startIntercepted(&ctx, context_id, .{"network"});
+
+    const request = try blockedRequestId(&ctx);
+    const url = "http://127.0.0.1:9582/echo-authorization";
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .url = url,
+        .method = "PUT",
+        .headers = .{.{ .name = "Authorization", .value = .{ .type = "string", .value = "bidi" } }},
+        .cookies = .{
+            .{ .name = "a", .value = .{ .type = "string", .value = "1" } },
+            .{ .name = "b", .value = .{ .type = "base64", .value = "Mg==" } },
+        },
+        .body = .{ .type = "string", .value = "abc" },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try ctx.wait();
+
+    // The server got the new url and header.
+    try expectResult(&ctx, context_id, "bidi");
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .request = .{ .request = request, .url = url, .method = "PUT", .bodySize = 3 },
+        .response = .{ .url = url, .status = 200 },
+    });
+
+    const completed = (try findEvent(&ctx, "network.responseCompleted", "/echo-authorization")).object;
+    var cookie: ?[]const u8 = null;
+    for (completed.get("request").?.object.get("headers").?.array.items) |header| {
+        if (std.mem.eql(u8, header.object.get("name").?.string, "Cookie")) {
+            cookie = header.object.get("value").?.object.get("value").?.string;
+        }
+    }
+    try std.testing.expectEqualStrings("a=1; b=2", cookie.?);
+}
+
+test "bidi.network: continueRequest cookies only replace the Cookie header" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startIntercepted(&ctx, context_id, .{"network"});
+
+    const request = try blockedRequestId(&ctx);
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .cookies = .{.{ .name = "a", .value = .{ .type = "string", .value = "1" } }},
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try ctx.wait();
+
+    try expectResult(&ctx, context_id, "NONE");
+    const completed = (try findEvent(&ctx, "network.responseCompleted", "/echo-x-hop")).object;
+    var cookie: ?[]const u8 = null;
+    var user_agent = false;
+    for (completed.get("request").?.object.get("headers").?.array.items) |header| {
+        const name = header.object.get("name").?.string;
+        if (std.mem.eql(u8, name, "Cookie")) {
+            cookie = header.object.get("value").?.object.get("value").?.string;
+        }
+        if (std.mem.eql(u8, name, "User-Agent")) {
+            user_agent = true;
+        }
+    }
+    try std.testing.expectEqualStrings("a=1", cookie.?);
+    try testing.expect(user_agent);
+}
+
+test "bidi.network: continueRequest cookies keep the CORS preflight" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startInterceptedOn(&ctx, context_id, .{"network"}, "bidi/network_intercept_cors.html", "/echo_headers");
+
+    // Only the Cookie header changes: the page's x-other is still an author
+    // header, so the preflight runs, and refuses it.
+    const request = try blockedRequestIdOf(&ctx, "/echo_headers");
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .cookies = .{.{ .name = "a", .value = .{ .type = "string", .value = "1" } }},
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try runReleasingBlocked(&ctx);
+
+    try expectResult(&ctx, context_id, "error: TypeError");
+}
+
+test "bidi.network: continueRequest body outlives the command" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startInterceptedOn(&ctx, context_id, .{"network"}, "bidi/network_intercept_post.html", "/307-echo-body");
+
+    // The escape makes the JSON parser decode the value into the message
+    // arena, and not slice the test's message, which is never freed.
+    const request = try blockedRequestIdOf(&ctx, "/307-echo-body");
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .body = .{ .type = "string", .value = "changed\tbody" },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    // Free the message's memory, as the end of a dispatch can.
+    _ = ctx.bidi().message_arena.reset(.free_all);
+    try ctx.wait();
+
+    // The 307 sent the body again, long after the command.
+    try expectResult(&ctx, context_id, "changed\tbody");
+}
+
+test "bidi.network: continueRequest headers and cookies outlive the command" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startIntercepted(&ctx, context_id, .{"network"});
+
+    // The escape and the base64 put the values in the message arena, not in
+    // the test's message, which is never freed.
+    const request = try blockedRequestId(&ctx);
+    const url = "http://127.0.0.1:9582/echo-authorization";
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .url = url,
+        .headers = .{.{ .name = "Authorization", .value = .{ .type = "string", .value = "a\tb" } }},
+        .cookies = .{.{ .name = "c", .value = .{ .type = "base64", .value = "Mg==" } }},
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    // Free the message's memory, as the end of a dispatch can.
+    _ = ctx.bidi().message_arena.reset(.free_all);
+    try ctx.wait();
+
+    try expectResult(&ctx, context_id, "a\tb");
+    const completed = (try findEvent(&ctx, "network.responseCompleted", "/echo-authorization")).object;
+    var cookie: ?[]const u8 = null;
+    for (completed.get("request").?.object.get("headers").?.array.items) |header| {
+        if (std.mem.eql(u8, header.object.get("name").?.string, "Cookie")) {
+            cookie = header.object.get("value").?.object.get("value").?.string;
+        }
+    }
+    try std.testing.expectEqualStrings("c=2", cookie.?);
+}
+
+test "bidi.network: failRequest" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startIntercepted(&ctx, context_id, .{"network"});
+
+    const request = try blockedRequestId(&ctx);
+    try ctx.processMessage(.{ .id = 3, .method = "network.failRequest", .params = .{ .request = request } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try ctx.wait();
+
+    try expectResult(&ctx, context_id, "error: TypeError");
+    try ctx.expectSentEvent("network.fetchError", .{
+        .isBlocked = false,
+        .errorText = "net::ERR_FAILED",
+        .request = .{ .request = request, .url = echo_url },
+    });
+    try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
+
+    try ctx.processMessage(.{ .id = 4, .method = "network.failRequest", .params = .{ .request = request } });
+    try ctx.expectSentError("no such request", "unknown request", .{ .id = 4 });
+}
+
+test "bidi.network: continueRequest and failRequest errors" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startIntercepted(&ctx, context_id, .{"network"});
+    const request = try blockedRequestId(&ctx);
+
+    try ctx.processMessage(.{ .id = 10, .method = "network.continueRequest", .params = .{ .request = "999999" } });
+    try ctx.expectSentError("no such request", "unknown request", .{ .id = 10 });
+    try ctx.processMessage(.{ .id = 11, .method = "network.continueRequest", .params = .{ .request = "nope" } });
+    try ctx.expectSentError("no such request", "unknown request", .{ .id = 11 });
+    try ctx.processMessage(.{ .id = 12, .method = "network.failRequest", .params = .{ .request = "999999" } });
+    try ctx.expectSentError("no such request", "unknown request", .{ .id = 12 });
+
+    try ctx.processMessage(.{ .id = 13, .method = "network.continueRequest", .params = .{ .request = request, .method = "FOO" } });
+    try ctx.expectSentError("invalid argument", "unsupported method", .{ .id = 13 });
+    try ctx.processMessage(.{ .id = 14, .method = "network.continueRequest", .params = .{ .request = request, .url = "not a url" } });
+    try ctx.expectSentError("invalid argument", "invalid url", .{ .id = 14 });
+    try ctx.processMessage(.{ .id = 15, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .headers = .{.{ .name = "a b", .value = .{ .type = "string", .value = "1" } }},
+    } });
+    try ctx.expectSentError("invalid argument", "invalid header", .{ .id = 15 });
+    try ctx.processMessage(.{ .id = 16, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .headers = .{.{ .name = "a", .value = .{ .type = "string", .value = "1\r\nb: 2" } }},
+    } });
+    try ctx.expectSentError("invalid argument", "invalid header", .{ .id = 16 });
+    try ctx.processMessage(.{ .id = 17, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .body = .{ .type = "base64", .value = "!!" },
+    } });
+    try ctx.expectSentError("invalid argument", "invalid body", .{ .id = 17 });
+    try ctx.processMessage(.{ .id = 20, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .cookies = .{.{ .name = "a", .value = .{ .type = "string", .value = "1\r\nX-Evil: injected" } }},
+    } });
+    try ctx.expectSentError("invalid argument", "invalid cookie", .{ .id = 20 });
+    try ctx.processMessage(.{ .id = 21, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .cookies = .{.{ .name = "a\nb", .value = .{ .type = "base64", .value = "MQ==" } }},
+    } });
+    try ctx.expectSentError("invalid argument", "invalid cookie", .{ .id = 21 });
+    try ctx.processMessage(.{ .id = 22, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .cookies = .{.{ .name = "a", .value = .{ .type = "string", .value = "1; admin=true" } }},
+    } });
+    try ctx.expectSentError("invalid argument", "invalid cookie", .{ .id = 22 });
+    try ctx.processMessage(.{ .id = 23, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .headers = .{.{ .name = "a", .value = .{ .type = "base64", .value = "!!" } }},
+    } });
+    try ctx.expectSentError("invalid argument", "invalid header", .{ .id = 23 });
+    try ctx.processMessage(.{ .id = 24, .method = "network.continueRequest", .params = .{
+        .request = request,
+        .cookies = .{.{ .name = "a", .value = .{ .type = "base64", .value = "!!" } }},
+    } });
+    try ctx.expectSentError("invalid argument", "invalid cookie", .{ .id = 24 });
+    try ctx.processMessage(.{ .id = 18, .method = "network.continueRequest", .params = .{} });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 18 });
+
+    // None of them released it, or changed it.
+    try testing.expectEqual(1, ctx.bidi().blocked_requests.count());
+    try ctx.processMessage(.{ .id = 19, .method = "network.continueRequest", .params = .{ .request = request } });
+    try ctx.expectSentResult(null, .{ .id = 19 });
+    try ctx.wait();
+    try expectResult(&ctx, context_id, "NONE");
+}
+
+test "bidi.network: an intercept doesn't block without a beforeRequestSent subscription" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"network.responseCompleted"} } });
+    try ctx.processMessage(.{ .id = 2, .method = "network.addIntercept", .params = .{ .phases = .{"beforeRequestSent"} } });
+    try navigate(&ctx, context_id, "bidi/network_intercept.html");
+
+    try expectResult(&ctx, context_id, "NONE");
+    try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .isBlocked = false,
+        .request = .{ .url = echo_url },
+    });
+}
+
+const echo_url = "http://127.0.0.1:9582/echo-x-hop";
+
+// Subscribes to `events`, adds an intercept for echo_url, and loads the
+// network_intercept.html fixture until its fetch is blocked. Returns the
+// intercept id.
+fn startIntercepted(ctx: *testing.TestContext, context_id: []const u8, events: anytype) ![]const u8 {
+    return startInterceptedOn(ctx, context_id, events, "bidi/network_intercept.html", "/echo-x-hop");
+}
+
+// startIntercepted, for the request to `pathname` that `fixture` makes.
+fn startInterceptedOn(ctx: *testing.TestContext, context_id: []const u8, events: anytype, comptime fixture: []const u8, pathname: []const u8) ![]const u8 {
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = events } });
+    try ctx.processMessage(.{ .id = 2, .method = "network.addIntercept", .params = .{
+        .phases = .{"beforeRequestSent"},
+        .urlPatterns = .{.{ .type = "pattern", .pathname = pathname }},
+    } });
+    const bidi = ctx.bidi();
+    const intercept = try testing.arena.dupe(u8, &bidi.intercepts.items[0].id);
+    try ctx.expectSentResult(.{ .intercept = intercept }, .{ .id = 2 });
+
+    try ctx.processMessage(.{
+        .id = 100,
+        .method = "browsingContext.navigate",
+        .params = .{
+            .context = context_id,
+            .url = testing.test_server ++ fixture,
+            .wait = "none",
+        },
+    });
+
+    // Runs the page until the fetch is blocked.
+    const frame_id = bidi.browsing_context.?.frame_id;
+    var runner = bidi.user_context.session.runner(.{});
+    for (0..100) |_| {
+        if (bidi.blocked_requests.count() > 0) return intercept;
+        _ = try runner.tickForFrame(frame_id, 20, .{});
+    }
+    return error.NeverBlocked;
+}
+
+// Runs the page, continuing any request that gets blocked (the preflight
+// matches the intercept too).
+fn runReleasingBlocked(ctx: *testing.TestContext) !void {
+    const bidi = ctx.bidi();
+    const frame_id = bidi.browsing_context.?.frame_id;
+    var runner = bidi.user_context.session.runner(.{});
+    for (0..50) |_| {
+        var it = bidi.blocked_requests.keyIterator();
+        if (it.next()) |id| {
+            const request = try testing.arena.print("{d}", .{id.*});
+            try ctx.processMessage(.{ .id = 4, .method = "network.continueRequest", .params = .{ .request = request } });
+            continue;
+        }
+        _ = try runner.tickForFrame(frame_id, 20, .{});
+    }
+}
+
+// The request id of the blocked beforeRequestSent event.
+fn blockedRequestId(ctx: *testing.TestContext) ![]const u8 {
+    return blockedRequestIdOf(ctx, "/echo-x-hop");
+}
+
+fn blockedRequestIdOf(ctx: *testing.TestContext, suffix: []const u8) ![]const u8 {
+    const event = (try findEvent(ctx, "network.beforeRequestSent", suffix)).object;
+    try testing.expect(event.get("isBlocked").?.bool);
+    return event.get("request").?.object.get("request").?.string;
+}
+
+// The fixture's window.result.
+fn expectResult(ctx: *testing.TestContext, context_id: []const u8, expected: []const u8) !void {
+    try ctx.processMessage(.{ .id = 200, .method = "script.evaluate", .params = .{
+        .expression = "window.result",
+        .target = .{ .context = context_id },
+        .awaitPromise = false,
+    } });
+    try ctx.expectSentResult(.{
+        .type = "success",
+        .result = .{ .type = "string", .value = expected },
+    }, .{ .id = 200 });
+}
+
+fn navigate(ctx: *testing.TestContext, context_id: []const u8, path: []const u8) !void {
+    return navigateUrl(ctx, context_id, try testing.arena.print(testing.test_server ++ "{s}", .{path}));
+}
+
+fn navigateUrl(ctx: *testing.TestContext, context_id: []const u8, url: []const u8) !void {
+    try ctx.processMessage(.{
+        .id = 100,
+        .method = "browsingContext.navigate",
+        .params = .{ .context = context_id, .url = url, .wait = "none" },
+    });
+    try ctx.wait();
+}
+
+const NetworkEvent = struct {
+    method: []const u8,
+    url: []const u8,
+    request_id: []const u8,
+};
+
+// The network events whose request url ends with `suffix`, in the order they
+// were sent.
+fn networkEvents(ctx: *testing.TestContext, suffix: []const u8) ![]const NetworkEvent {
+    try ctx.read();
+    var events: std.ArrayList(NetworkEvent) = .empty;
+    for (ctx.received.items) |msg| {
+        const m = msg.object.get("method") orelse continue;
+        if (!std.mem.startsWith(u8, m.string, "network.")) continue;
+        const request = msg.object.get("params").?.object.get("request").?.object;
+        const url = request.get("url").?.string;
+        if (!std.mem.endsWith(u8, url, suffix)) continue;
+        try events.append(testing.arena, .{
+            .method = m.string,
+            .url = url,
+            .request_id = request.get("request").?.string,
+        });
+    }
+    return events.items;
+}
+
+// The params of the first `method` event whose request url ends with `suffix`.
+fn findEvent(ctx: *testing.TestContext, method: []const u8, suffix: []const u8) !std.json.Value {
+    try ctx.read();
+    for (ctx.received.items) |msg| {
+        const m = msg.object.get("method") orelse continue;
+        if (!std.mem.eql(u8, m.string, method)) continue;
+        const params = msg.object.get("params").?;
+        const url = params.object.get("request").?.object.get("url").?.string;
+        if (std.mem.endsWith(u8, url, suffix)) return params;
+    }
+    return error.EventNotFound;
+}

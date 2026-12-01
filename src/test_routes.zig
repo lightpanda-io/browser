@@ -49,6 +49,9 @@ var serve_counts = [_]struct { name: []const u8, count: u32 = 0 }{
     .{ .name = "prescan_blocking" },
     .{ .name = "prescan_defer" },
     .{ .name = "prescan_module" },
+    .{ .name = "prescan_sheet" },
+    .{ .name = "prescan_sheet_after_script" },
+    .{ .name = "prescan_sheet_failed" },
 };
 
 // /cache/set-cookie responses sent; only ever touched from the test HTTP server thread.
@@ -310,6 +313,21 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    if (std.mem.eql(u8, path, "/307-echo-body")) {
+        // A 307 keeps the method and the body: /echo_body shows the body
+        // that was sent again.
+        var body_buf: [4096]u8 = undefined;
+        if (req.head.method.requestHasBody()) {
+            _ = try req.readerExpectNone(&body_buf).allocRemaining(req_allocator, .limited(body_buf.len));
+        }
+        return req.respond("", .{
+            .status = .temporary_redirect,
+            .extra_headers = &.{
+                .{ .name = "Location", .value = "/echo_body" },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/redirect-bad-port")) {
         return req.respond("", .{
             .status = .found,
@@ -480,6 +498,37 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    if (std.mem.startsWith(u8, path, "/serve-count/") and std.mem.endsWith(u8, path, ".css")) {
+        // The stylesheet counterpart of the .js route below: the N-th serve
+        // of <name>.css sets `--serve-count-<name>: N` on the root.
+        const name = path["/serve-count/".len .. path.len - ".css".len];
+        const slot: *u32 = blk: {
+            for (&serve_counts) |*sc| {
+                if (std.mem.eql(u8, sc.name, name)) break :blk &sc.count;
+            }
+            return req.respond("unknown counter", .{ .status = .not_found });
+        };
+        slot.* += 1;
+        if (std.mem.eql(u8, name, "prescan_sheet_failed")) {
+            // A body that fails to decode: a transfer error, not a status.
+            return req.respond("not actually gzip", .{
+                .extra_headers = &.{
+                    .{ .name = "Content-Type", .value = "text/css" },
+                    .{ .name = "Content-Encoding", .value = "gzip" },
+                    .{ .name = "Cache-Control", .value = "no-store" },
+                },
+            });
+        }
+        var buf: [96]u8 = undefined;
+        const body = try std.mem.print(&buf, ":root {{ --serve-count-{s}: {d}; }}", .{ name, slot.* });
+        return req.respond(body, .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/css" },
+                .{ .name = "Cache-Control", .value = "no-store" },
+            },
+        });
+    }
+
     if (std.mem.startsWith(u8, path, "/serve-count/") and std.mem.endsWith(u8, path, ".js")) {
         // Serves `window.__serve_count_<name> = N;` where N counts how many
         // times this URL has been served. Lets a fixture assert a preloaded
@@ -609,6 +658,30 @@ pub fn handle(req: *std.http.Server.Request) !void {
 
     if (std.mem.eql(u8, path, "/xhr/no_content_type")) {
         return req.respond("untyped", .{});
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/latin1")) {
+        return req.respond("caf\xe9", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain; charset=iso-8859-1" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/shift_jis")) {
+        return req.respond("\x82\xa0\x93\xfa", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain; charset=Shift_JIS" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/utf16le_bom")) {
+        return req.respond("\xFF\xFEh\x00i\x00", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain" },
+            },
+        });
     }
 
     if (std.mem.eql(u8, path, "/xhr/binary")) {
@@ -1027,17 +1100,19 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
-    if (std.mem.eql(u8, path, "/echo_body")) {
+    if (std.mem.eql(u8, path, "/echo_body") or std.mem.startsWith(u8, path, "/echo_body?charset=")) {
         // Echo the request body back verbatim, so tests can assert on the bytes
-        // a request actually sent rather than just on its status.
+        // a request actually sent rather than just on its status. `?charset=`
+        // sets the charset the response declares.
         var body_buf: [4096]u8 = undefined;
         const body = if (req.head.method.requestHasBody())
             try req.readerExpectNone(&body_buf).allocRemaining(req_allocator, .limited(body_buf.len))
         else
             "";
+        const charset = if (std.mem.findScalar(u8, path, '=')) |i| path[i + 1 ..] else "utf-8";
         return req.respond(body, .{
             .extra_headers = &.{
-                .{ .name = "Content-Type", .value = "text/plain; charset=utf-8" },
+                .{ .name = "Content-Type", .value = try std.fmt.allocPrint(req_allocator, "text/plain; charset={s}", .{charset}) },
             },
         });
     }

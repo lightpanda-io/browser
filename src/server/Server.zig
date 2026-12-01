@@ -1798,8 +1798,8 @@ test "server: bidi errors" {
     try c.bidiCommand("{\"id\":5,\"method\":\"session.over9000\"}");
     try assertBidiMessage(&c, .{ .type = "error", .id = 5, .@"error" = "unknown command", .message = "session.over9000" });
 
-    try c.bidiCommand("{\"id\":6,\"method\":\"network.addIntercept\"}");
-    try assertBidiMessage(&c, .{ .type = "error", .id = 6, .@"error" = "unknown command", .message = "network.addIntercept" });
+    try c.bidiCommand("{\"id\":6,\"method\":\"bluetooth.simulateAdapter\"}");
+    try assertBidiMessage(&c, .{ .type = "error", .id = 6, .@"error" = "unknown command", .message = "bluetooth.simulateAdapter" });
 
     try c.bidiCommand("{\"id\":7,\"method\":\"nodothere\"}");
     try assertBidiMessage(&c, .{ .type = "error", .id = 7, .@"error" = "unknown command", .message = "nodothere" });
@@ -2407,6 +2407,16 @@ test "server: HTTP element commands" {
     try testing.expectEqual("{\"value\":\"P\"}", try elementCommand(&c, &session_id, msg, "/property/tagName"));
     try testing.expectEqual("{\"value\":\"rgb(1, 2, 3)\"}", try elementCommand(&c, &session_id, msg, "/css/color"));
     try testing.expectEqual("{\"value\":null}", try elementCommand(&c, &session_id, msg, "/attribute/nope"));
+
+    // The textarea's default text remains in the element tree after editing.
+    {
+        const row = try findElement(&c, &session_id, "css selector", "#memo-row");
+        const memo = try findElement(&c, &session_id, "css selector", "#memo");
+        try testing.expectEqual("{\"value\":\"Memo Lottery Won\"}", try elementCommand(&c, &session_id, row, "/text"));
+        try testing.expectEqual("{\"value\":\"Lottery Won\"}", try elementCommand(&c, &session_id, memo, "/text"));
+        try testing.expectEqual("{\"value\":\"Lottery Won Twice\"}", try elementCommand(&c, &session_id, memo, "/property/value"));
+        try testing.expectEqual("{\"value\":\"\"}", try elementCommand(&c, &session_id, memo, "/property/innerText"));
+    }
 
     // the same node keeps its reference
     try testing.expectEqual(msg, try findElement(&c, &session_id, "css selector", "#msg"));

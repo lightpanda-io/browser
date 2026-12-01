@@ -23,6 +23,7 @@ const Page = @import("../../Page.zig");
 const Frame = @import("../../Frame.zig");
 
 const EventTarget = @import("../EventTarget.zig");
+const DocumentTimeline = @import("DocumentTimeline.zig");
 const AnimationPlaybackEvent = @import("../event/AnimationPlaybackEvent.zig");
 
 const log = lp.log;
@@ -40,11 +41,11 @@ const PlayState = enum {
 
 _rc: lp.RC = .{},
 _proto: *EventTarget,
-_frame: *Frame,
+_frame: js.FrameHandle,
 _arena: *lp.Arena,
 
 _effect: ?js.Object.Global = null,
-_timeline: ?js.Object.Global = null,
+_timeline: ?*DocumentTimeline,
 _ready_resolver: ?js.PromiseResolver.Global = null,
 _finished_resolver: ?js.PromiseResolver.Global = null,
 _startTime: ?f64 = null,
@@ -54,15 +55,16 @@ _playState: PlayState = .idle,
 // .idle => .running once play() is called.
 // .running => .finished after 10ms when update() is callback.
 //
-// TODO add support for effect and timeline
-pub fn init(frame: *Frame) !*Animation {
+// TODO add support for effect; the timeline is stored but drives nothing
+pub fn init(timeline: ?*DocumentTimeline, frame: *Frame) !*Animation {
     const arena = try frame.getArena(.tiny, "Animation");
     errdefer arena.release();
 
     return frame._factory.eventTargetWithAllocator(arena.allocator(), Animation{
         ._proto = undefined,
-        ._frame = frame,
+        ._frame = frame.handle(),
         ._arena = arena,
+        ._timeline = timeline,
     });
 }
 
@@ -105,7 +107,7 @@ pub fn play(self: *Animation, frame: *Frame) !void {
 // The scheduler drops pending tasks when the context is torn down.
 fn cancelled(ctx: *anyopaque) void {
     const self: *Animation = @ptrCast(@alignCast(ctx));
-    self.releaseRef(self._frame.page);
+    self.releaseRef(self._frame.page());
 }
 
 pub fn pause(self: *Animation) void {
@@ -150,12 +152,14 @@ pub fn finish(self: *Animation, frame: *Frame) !void {
 const PlaybackEventType = enum { finish, cancel };
 
 fn queuePlaybackEvent(self: *Animation, comptime typ: PlaybackEventType) !void {
+    // No events for an animation whose document is gone.
+    const context = self._frame.js() orelse return;
     self.acquireRef();
-    errdefer self.releaseRef(self._frame.page);
-    try self._frame.js.scheduler.add(self, struct {
+    errdefer self.releaseRef(context.page);
+    try context.scheduler.add(self, struct {
         fn run(ctx: *anyopaque) !?u32 {
             const animation: *Animation = @ptrCast(@alignCast(ctx));
-            defer animation.releaseRef(animation._frame.page);
+            defer animation.releaseRef(animation._frame.page());
             try animation.dispatchPlaybackEvent(comptime .wrap(@tagName(typ)));
             return null;
         }
@@ -163,7 +167,7 @@ fn queuePlaybackEvent(self: *Animation, comptime typ: PlaybackEventType) !void {
 }
 
 fn dispatchPlaybackEvent(self: *Animation, typ: lp.String) !void {
-    const frame = self._frame;
+    const frame = self._frame.get() orelse return;
     const target = self.asEventTarget();
     if (frame.hasDirectListeners(target, typ.str()) == false) {
         return;
@@ -204,11 +208,11 @@ fn setEffect(self: *Animation, effect: ?js.Object.Global) !void {
     self._effect = effect;
 }
 
-fn getTimeline(self: *const Animation) ?js.Object.Global {
+fn getTimeline(self: *const Animation) ?*DocumentTimeline {
     return self._timeline;
 }
 
-fn setTimeline(self: *Animation, timeline: ?js.Object.Global) !void {
+fn setTimeline(self: *Animation, timeline: ?*DocumentTimeline) void {
     self._timeline = timeline;
 }
 
@@ -230,15 +234,17 @@ fn setStartTime(self: *Animation, value: ?f64, frame: *Frame) !void {
 // callback function transitioning from a state to another
 fn update(ctx: *anyopaque) !?u32 {
     const self: *Animation = @ptrCast(@alignCast(ctx));
-    defer self.releaseRef(self._frame.page);
+    defer self.releaseRef(self._frame.page());
 
     switch (self._playState) {
         .running => {
+            const context = self._frame.js() orelse return null;
+
             // transition to finished.
             self._playState = .finished;
 
             var ls: js.Local.Scope = undefined;
-            self._frame.js.localScope(&ls);
+            context.localScope(&ls);
             defer ls.deinit();
 
             // resolve finished

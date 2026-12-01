@@ -73,11 +73,22 @@ fn preprocessInput(arena: Allocator, input: []const u8) ![]const u8 {
     return result.items;
 }
 
+/// The selectors of a list that can match an element. Given `a:hover, b` we
+/// only get `b` back (the parser knows we don't support :hover, so it drops it)
+/// This isn't an error, it's an optimization.
 pub fn parseList(arena: Allocator, input: []const u8) ParseError![]const Selector.Selector {
+    return parseSelectors(arena, input, false);
+}
+
+pub fn parseAll(arena: Allocator, input: []const u8) ParseError![]const Selector.Selector {
+    return parseSelectors(arena, input, true);
+}
+
+fn parseSelectors(arena: Allocator, input: []const u8, keep_never_matching: bool) ParseError![]const Selector.Selector {
     // Preprocess input to normalize line endings
     const preprocessed = try preprocessInput(arena, input);
 
-    var selectors: std.ArrayList(Selector.Selector) = .empty;
+    var selectors: Scratch(Selector.Selector) = .{};
 
     var remaining = preprocessed;
     while (true) {
@@ -147,44 +158,122 @@ pub fn parseList(arena: Allocator, input: []const u8) ParseError![]const Selecto
             return error.InvalidSelector;
         }
         const selector = try parse(arena, selector_input);
-        try selectors.append(arena, selector);
+        // Only here: an argument of :is(), :not() or :has() still counts
+        // toward the specificity
+        if (keep_never_matching or neverMatches(selector) == false) {
+            try selectors.append(arena, selector);
+        }
 
         if (comma_pos >= trimmed.len) break;
         remaining = trimmed[comma_pos + 1 ..];
     }
 
-    if (selectors.items.len == 0) {
-        return error.InvalidSelector;
-    }
-
-    return selectors.items;
+    return selectors.toSlice(arena);
 }
 
 fn parse(arena: Allocator, input: []const u8) ParseError!Selector.Selector {
     var parser = Parser{ .input = input };
     const first = try parser.parseCompound(arena);
 
-    var segments: std.ArrayList(Segment) = .empty;
+    var segments: Scratch(Segment) = .{};
     while (parser.skipSpaces()) {
         const combinator = parser.parseCombinator();
-        try segments.append(arena, .{
-            .combinator = combinator,
-            .compound = try parser.parseCompound(arena),
-        });
+        if (segments.len == Selector.Selector.max_len) {
+            return error.InvalidSelector;
+        }
+        try segments.append(arena, .init(combinator, try parser.parseCompound(arena)));
     }
 
-    return .{ .first = first, .segments = segments.items };
+    return .init(first, try segments.toSlice(arena));
+}
+
+// Small stack buffer to collect things without havnig to dynamically allocate
+// and grow into an ArrayList (where the first growth is sized to the cache line).
+// Most parts/segments only hold 1 or 2 values.
+fn Scratch(comptime T: type) type {
+    return struct {
+        len: usize = 0,
+        buf: [inline_len]T = undefined,
+        // Used, and then holding every item, once buf is full
+        overflow: std.ArrayList(T) = .empty,
+
+        const Self = @This();
+        const inline_len = 8;
+
+        fn append(self: *Self, arena: Allocator, value: T) !void {
+            if (self.len < inline_len) {
+                self.buf[self.len] = value;
+            } else {
+                if (self.len == inline_len) {
+                    try self.overflow.ensureTotalCapacity(arena, inline_len * 2);
+                    self.overflow.appendSliceAssumeCapacity(&self.buf);
+                }
+                try self.overflow.append(arena, value);
+            }
+            self.len += 1;
+        }
+
+        fn toSlice(self: *const Self, arena: Allocator) ![]const T {
+            if (self.len > inline_len) {
+                return self.overflow.items;
+            }
+            return arena.dupe(T, self.buf[0..self.len]);
+        }
+    };
+}
+
+// Whether no element can match the selector: one of its compounds has a part
+// List.matchesPart always fails.
+fn neverMatches(selector: Selector.Selector) bool {
+    if (compoundNeverMatches(selector.first())) {
+        return true;
+    }
+    for (selector.segments()) |segment| {
+        if (compoundNeverMatches(segment.compound())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn compoundNeverMatches(compound: Selector.Compound) bool {
+    for (compound.parts) |part| {
+        switch (part) {
+            .never => return true,
+            .pseudo_class => |pseudo| switch (pseudo) {
+                // No pointer, no keyboard, no history, no tree-scoped sheets
+                .hover, .active, .focus_visible, .visited, .host => return true,
+                // One argument has to match. Not :not(): it matches when
+                // its arguments don't.
+                .is, .where, .has => |list| {
+                    for (list) |argument| {
+                        if (neverMatches(argument) == false) {
+                            break;
+                        }
+                    } else {
+                        return true;
+                    }
+                },
+                else => {},
+            },
+            else => {},
+        }
+    }
+    return false;
 }
 
 // Parts written with no whitespace between them ("div.a#b") form a compound.
 fn parseCompound(self: *Parser, arena: Allocator) ParseError!Selector.Compound {
     _ = self.skipSpaces();
-    var parts: std.ArrayList(Part) = .empty;
+    var parts: Scratch(Part) = .{};
     while (true) {
+        if (parts.len == Selector.Selector.max_len) {
+            return error.InvalidSelector;
+        }
         try parts.append(arena, try self.parsePart(arena));
         if (!isStartOfPart(self.peek())) break;
     }
-    return .{ .parts = parts.items };
+    return .{ .parts = try parts.toSlice(arena) };
 }
 
 // Whitespace alone, already skipped by the caller, is a descendant combinator.
@@ -207,14 +296,15 @@ fn parseCombinator(self: *Parser) Combinator {
 const scope_anchor = [_]Part{.{ .pseudo_class = .scope }};
 
 fn absolutize(arena: Allocator, selector: Selector.Selector, combinator: Combinator) !Selector.Selector {
-    const segments = try arena.alloc(Segment, selector.segments.len + 1);
-    segments[0] = .{ .combinator = combinator, .compound = selector.first };
-    @memcpy(segments[1..], selector.segments);
+    const following = selector.segments();
+    if (following.len == Selector.Selector.max_len) {
+        return error.InvalidSelector;
+    }
+    const segments = try arena.alloc(Segment, following.len + 1);
+    segments[0] = .init(combinator, selector.first());
+    @memcpy(segments[1..], following);
 
-    return .{
-        .first = .{ .parts = &scope_anchor },
-        .segments = segments,
-    };
+    return .init(.{ .parts = &scope_anchor }, segments);
 }
 
 fn parsePart(self: *Parser, arena: Allocator) !Part {
@@ -568,7 +658,7 @@ fn pseudoClass(self: *Parser, arena: Allocator) !Selector.PseudoClass {
         if (std.mem.eql(u8, name, "not")) {
             // CSS Level 4: :not() can contain a full selector list (comma-separated selectors)
             // e.g., :not(div, .class, #id > span)
-            var selectors: std.ArrayList(Selector.Selector) = .empty;
+            var selectors: Scratch(Selector.Selector) = .{};
 
             _ = self.skipSpaces();
 
@@ -594,12 +684,12 @@ fn pseudoClass(self: *Parser, arena: Allocator) !Selector.PseudoClass {
             if (self.peek() != ')') return error.InvalidPseudoClass;
             self.input = self.input[1..]; // Skip ')'
 
-            if (selectors.items.len == 0) return error.InvalidPseudoClass;
-            return .{ .not = selectors.items };
+            if (selectors.len == 0) return error.InvalidPseudoClass;
+            return .{ .not = try selectors.toSlice(arena) };
         }
 
         if (std.mem.eql(u8, name, "is")) {
-            var selectors: std.ArrayList(Selector.Selector) = .empty;
+            var selectors: Scratch(Selector.Selector) = .{};
 
             _ = self.skipSpaces();
             while (true) {
@@ -623,11 +713,11 @@ fn pseudoClass(self: *Parser, arena: Allocator) !Selector.PseudoClass {
             self.input = self.input[1..];
 
             // Empty :is() is valid per spec - matches nothing
-            return .{ .is = selectors.items };
+            return .{ .is = try selectors.toSlice(arena) };
         }
 
         if (std.mem.eql(u8, name, "where")) {
-            var selectors: std.ArrayList(Selector.Selector) = .empty;
+            var selectors: Scratch(Selector.Selector) = .{};
 
             _ = self.skipSpaces();
             while (true) {
@@ -650,11 +740,11 @@ fn pseudoClass(self: *Parser, arena: Allocator) !Selector.PseudoClass {
             self.input = self.input[1..];
 
             // Empty :where() is valid per spec - matches nothing
-            return .{ .where = selectors.items };
+            return .{ .where = try selectors.toSlice(arena) };
         }
 
         if (std.mem.eql(u8, name, "has")) {
-            var selectors: std.ArrayList(Selector.Selector) = .empty;
+            var selectors: Scratch(Selector.Selector) = .{};
 
             _ = self.skipSpaces();
             while (true) {
@@ -684,8 +774,8 @@ fn pseudoClass(self: *Parser, arena: Allocator) !Selector.PseudoClass {
             if (self.peek() != ')') return error.InvalidPseudoClass;
             self.input = self.input[1..];
 
-            if (selectors.items.len == 0) return error.InvalidPseudoClass;
-            return .{ .has = selectors.items };
+            if (selectors.len == 0) return error.InvalidPseudoClass;
+            return .{ .has = try selectors.toSlice(arena) };
         }
 
         if (std.mem.eql(u8, name, "lang")) {
@@ -711,6 +801,7 @@ fn pseudoClass(self: *Parser, arena: Allocator) !Selector.PseudoClass {
         4 => switch (@as(u32, @bitCast(name[0..4].*))) {
             asUint("root") => return .root,
             asUint("link") => return .link,
+            asUint("host") => return .host,
             else => {},
         },
         5 => switch (@as(u40, @bitCast(name[0..5].*))) {
@@ -801,7 +892,7 @@ fn parseNthOf(self: *Parser, arena: Allocator) !?[]const Selector.Selector {
     self.input = input[2..];
     _ = self.skipSpaces();
 
-    var selectors: std.ArrayList(Selector.Selector) = .empty;
+    var selectors: Scratch(Selector.Selector) = .{};
     while (true) {
         if (self.peek() == ')' or self.peek() == 0) return error.InvalidPseudoClass;
 
@@ -814,7 +905,7 @@ fn parseNthOf(self: *Parser, arena: Allocator) !?[]const Selector.Selector {
         self.input = self.input[1..];
         _ = self.skipSpaces();
     }
-    return selectors.items;
+    return try selectors.toSlice(arena);
 }
 
 fn parseNthPattern(self: *Parser) !Selector.NthPattern {
@@ -856,25 +947,15 @@ fn parseNthPattern(self: *Parser) !Selector.NthPattern {
         self.input = self.input[1..];
     } else {
         // Parse numeric coefficient
-        var num: i32 = 0;
-        var digit_count: usize = 0;
-        p = self.peek();
-        while (std.ascii.isDigit(p)) {
-            num = num * 10 + @as(i32, p - '0');
-            self.input = self.input[1..];
-            digit_count += 1;
-            p = self.peek();
-        }
-
-        if (digit_count > 0) {
+        if (self.nthDigits()) |num| {
             p = self.peek();
             if (p == 'n' or p == 'N') {
-                a = sign_a * num;
+                a = nthInteger(sign_a, num);
                 has_n = true;
                 self.input = self.input[1..];
             } else {
                 // Just a number, no 'n', so this is 'b'
-                b = sign_a * num;
+                b = nthInteger(sign_a, num);
                 return .{ .a = 0, .b = b };
             }
         } else if (sign_a != 1) {
@@ -888,31 +969,47 @@ fn parseNthPattern(self: *Parser) !Selector.NthPattern {
     }
 
     // Parse offset 'b'
-    _ = self.skipSpaces();
+    var spaced = self.skipSpacesConsumed();
     p = self.peek();
     if (p == '+' or p == '-') {
         const sign_b: i32 = if (p == '-') -1 else 1;
         self.input = self.input[1..];
-        _ = self.skipSpaces();
-
-        var num: i32 = 0;
-        var digit_count: usize = 0;
-        p = self.peek();
-        while (std.ascii.isDigit(p)) {
-            num = num * 10 + @as(i32, p - '0');
-            self.input = self.input[1..];
-            digit_count += 1;
-            p = self.peek();
+        if (self.skipSpacesConsumed()) {
+            spaced = true;
         }
 
-        if (digit_count == 0) {
+        const num = self.nthDigits() orelse return error.InvalidNthPattern;
+
+        // "n-123" written without a space is a single <ident-token> so they
+        // aren't clamped. A selector is invalid when they don't fit an i32.
+        if (sign_b == -1 and !spaced and num > -std.math.minInt(i32)) {
             return error.InvalidNthPattern;
         }
 
-        b = sign_b * num;
+        b = nthInteger(sign_b, num);
     }
 
     return .{ .a = a, .b = b };
+}
+
+// Consumes a run of ASCII digits in saturating fashion, null if there's none.
+fn nthDigits(self: *Parser) ?u32 {
+    const input = self.input;
+    var num: u32 = 0;
+    var i: usize = 0;
+    while (i < input.len and std.ascii.isDigit(input[i])) : (i += 1) {
+        num = num *| 10 +| (input[i] - '0');
+    }
+    if (i == 0) {
+        return null;
+    }
+    self.input = input[i..];
+    return num;
+}
+
+// A CSS <integer> beyond the i32 range is clamped to it, as in Blink.
+fn nthInteger(sign: i32, magnitude: u32) i32 {
+    return std.math.lossyCast(i32, @as(i64, sign) * magnitude);
 }
 
 pub fn id(self: *Parser, arena: Allocator) ![]const u8 {
@@ -1133,12 +1230,14 @@ fn attribute(self: *Parser, arena: Allocator) !Selector.Part {
         if (self.peek() == ']') {
             self.input = self.input[1..];
         }
-        return .{ .attribute = .{
+        const attr = try arena.create(Selector.Attribute);
+        attr.* = .{
             .name = name,
             .matcher = .presence,
             .original_name = .wrap(attr_name),
             .value_case = .sensitive,
-        } };
+        };
+        return .{ .attribute = attr };
     }
 
     const matcher_type = try self.attributeMatcher();
@@ -1186,12 +1285,14 @@ fn attribute(self: *Parser, arena: Allocator) !Selector.Part {
         .presence => unreachable,
     };
 
-    return .{ .attribute = .{
+    const attr = try arena.create(Selector.Attribute);
+    attr.* = .{
         .name = name,
         .matcher = matcher,
         .original_name = .wrap(attr_name),
         .value_case = value_case,
-    } };
+    };
+    return .{ .attribute = attr };
 }
 
 // Attributes whose values match ASCII case-insensitively on HTML elements
@@ -1795,6 +1896,86 @@ test "Selector: Parser.parseNthPattern" {
         try testing.expectEqual(1, pattern.b);
         try testing.expectEqual("  )", parser.input);
     }
+
+    // An integer beyond the i32 range is clamped to it
+    const max = std.math.maxInt(i32);
+    const min = std.math.minInt(i32);
+    {
+        var parser = Parser{ .input = "2147483647n+2147483647)" };
+        const pattern = try parser.parseNthPattern();
+        try testing.expectEqual(max, pattern.a);
+        try testing.expectEqual(max, pattern.b);
+        try testing.expectEqual(")", parser.input);
+    }
+
+    {
+        var parser = Parser{ .input = "2147483648)" };
+        const pattern = try parser.parseNthPattern();
+        try testing.expectEqual(0, pattern.a);
+        try testing.expectEqual(max, pattern.b);
+        try testing.expectEqual(")", parser.input);
+    }
+
+    {
+        var parser = Parser{ .input = "-2147483649)" };
+        const pattern = try parser.parseNthPattern();
+        try testing.expectEqual(0, pattern.a);
+        try testing.expectEqual(min, pattern.b);
+        try testing.expectEqual(")", parser.input);
+    }
+
+    {
+        // 2^32 and 2^64, which wrap a u32 and a u64 to 0
+        var parser = Parser{ .input = "4294967296n+18446744073709551616)" };
+        const pattern = try parser.parseNthPattern();
+        try testing.expectEqual(max, pattern.a);
+        try testing.expectEqual(max, pattern.b);
+        try testing.expectEqual(")", parser.input);
+    }
+
+    {
+        var parser = Parser{ .input = "-1111111111111111111111111111111111111111n - 1111111111111111111111111111111111111111)" };
+        const pattern = try parser.parseNthPattern();
+        try testing.expectEqual(min, pattern.a);
+        try testing.expectEqual(min, pattern.b);
+        try testing.expectEqual(")", parser.input);
+    }
+
+    // "n-<digits>" without a space is one identifier: its digits aren't
+    // clamped, they have to fit
+    {
+        var parser = Parser{ .input = "-n-2147483648)" };
+        const pattern = try parser.parseNthPattern();
+        try testing.expectEqual(-1, pattern.a);
+        try testing.expectEqual(min, pattern.b);
+        try testing.expectEqual(")", parser.input);
+    }
+
+    {
+        var parser = Parser{ .input = "n-2147483649)" };
+        try testing.expectError(error.InvalidNthPattern, parser.parseNthPattern());
+    }
+
+    {
+        var parser = Parser{ .input = "2n-1111111111111111111111111111111111111111)" };
+        try testing.expectError(error.InvalidNthPattern, parser.parseNthPattern());
+    }
+
+    {
+        var parser = Parser{ .input = "n- 2147483649)" };
+        const pattern = try parser.parseNthPattern();
+        try testing.expectEqual(1, pattern.a);
+        try testing.expectEqual(min, pattern.b);
+        try testing.expectEqual(")", parser.input);
+    }
+
+    {
+        var parser = Parser{ .input = "n -2147483649)" };
+        const pattern = try parser.parseNthPattern();
+        try testing.expectEqual(1, pattern.a);
+        try testing.expectEqual(min, pattern.b);
+        try testing.expectEqual(")", parser.input);
+    }
 }
 
 test "Selector: Parser.attributeValue" {
@@ -2147,52 +2328,52 @@ test "Selector: Parser.has" {
     // No leading combinator: absolutized with an implied descendant combinator.
     {
         const selector = try parse(arena, "div:has(p)");
-        const args = selector.first.parts[1].pseudo_class.has;
+        const args = selector.first().parts[1].pseudo_class.has;
         try testing.expectEqual(1, args.len);
-        try testing.expectEqual(true, args[0].first.parts[0].pseudo_class == .scope);
-        try testing.expectEqual(1, args[0].segments.len);
-        try testing.expectEqual(.descendant, args[0].segments[0].combinator);
-        try testing.expectEqual(.p, args[0].segments[0].compound.parts[0].tag);
+        try testing.expectEqual(true, args[0].first().parts[0].pseudo_class == .scope);
+        try testing.expectEqual(1, args[0].segments().len);
+        try testing.expectEqual(.descendant, args[0].segments()[0].combinator);
+        try testing.expectEqual(.p, args[0].segments()[0].compound().parts[0].tag);
     }
 
     // Explicit leading combinators.
     {
         const selector = try parse(arena, "div:has(> p)");
-        const arg = selector.first.parts[1].pseudo_class.has[0];
-        try testing.expectEqual(true, arg.first.parts[0].pseudo_class == .scope);
-        try testing.expectEqual(.child, arg.segments[0].combinator);
+        const arg = selector.first().parts[1].pseudo_class.has[0];
+        try testing.expectEqual(true, arg.first().parts[0].pseudo_class == .scope);
+        try testing.expectEqual(.child, arg.segments()[0].combinator);
     }
 
     {
         const selector = try parse(arena, "li:has(~ li.active)");
-        const arg = selector.first.parts[1].pseudo_class.has[0];
-        try testing.expectEqual(.subsequent_sibling, arg.segments[0].combinator);
-        try testing.expectEqual(.li, arg.segments[0].compound.parts[0].tag);
-        try testing.expectEqual("active", arg.segments[0].compound.parts[1].class);
+        const arg = selector.first().parts[1].pseudo_class.has[0];
+        try testing.expectEqual(.subsequent_sibling, arg.segments()[0].combinator);
+        try testing.expectEqual(.li, arg.segments()[0].compound().parts[0].tag);
+        try testing.expectEqual("active", arg.segments()[0].compound().parts[1].class);
     }
 
     {
         const selector = try parse(arena, "span:has(+em)");
-        const arg = selector.first.parts[1].pseudo_class.has[0];
-        try testing.expectEqual(.next_sibling, arg.segments[0].combinator);
+        const arg = selector.first().parts[1].pseudo_class.has[0];
+        try testing.expectEqual(.next_sibling, arg.segments()[0].combinator);
     }
 
     // The argument's own combinators are preserved after the anchor segment.
     {
         const selector = try parse(arena, "div:has(~ p a)");
-        const arg = selector.first.parts[1].pseudo_class.has[0];
-        try testing.expectEqual(2, arg.segments.len);
-        try testing.expectEqual(.subsequent_sibling, arg.segments[0].combinator);
-        try testing.expectEqual(.descendant, arg.segments[1].combinator);
+        const arg = selector.first().parts[1].pseudo_class.has[0];
+        try testing.expectEqual(2, arg.segments().len);
+        try testing.expectEqual(.subsequent_sibling, arg.segments()[0].combinator);
+        try testing.expectEqual(.descendant, arg.segments()[1].combinator);
     }
 
     // Comma-separated relative selector list.
     {
         const selector = try parse(arena, "div:has(> p, ~ a)");
-        const args = selector.first.parts[1].pseudo_class.has;
+        const args = selector.first().parts[1].pseudo_class.has;
         try testing.expectEqual(2, args.len);
-        try testing.expectEqual(.child, args[0].segments[0].combinator);
-        try testing.expectEqual(.subsequent_sibling, args[1].segments[0].combinator);
+        try testing.expectEqual(.child, args[0].segments()[0].combinator);
+        try testing.expectEqual(.subsequent_sibling, args[1].segments()[0].combinator);
     }
 
     // A combinator with nothing after it is invalid.
@@ -2205,4 +2386,100 @@ test "Selector: Parser.has" {
     {
         try testing.expectError(error.InvalidPseudoClass, parse(arena, "div:has()"));
     }
+}
+
+test "Selector: Parser caps parts and segments at Selector.max_len" {
+    const arena = testing.arena_allocator;
+    const max = Selector.Selector.max_len;
+
+    try testing.expectEqual(24, @sizeOf(Selector.Selector));
+    try testing.expectEqual(16, @sizeOf(Segment));
+    try testing.expectEqual(40, @sizeOf(Part));
+
+    {
+        const input = try arena.alloc(u8, (max + 1) * 2);
+        for (0..max + 1) |i| {
+            input[i * 2 ..][0..2].* = ".a".*;
+        }
+        const selector = try parse(arena, input[0 .. max * 2]);
+        try testing.expectEqual(max, selector.first().parts.len);
+        try testing.expectError(error.InvalidSelector, parse(arena, input));
+    }
+
+    {
+        // "a" then max + 1 times " a"
+        const input = try arena.alloc(u8, 1 + (max + 1) * 2);
+        input[0] = 'a';
+        for (0..max + 1) |i| {
+            input[1 + i * 2 ..][0..2].* = " a".*;
+        }
+        const longest = input[0 .. 1 + max * 2];
+        const selector = try parse(arena, longest);
+        try testing.expectEqual(max, selector.segments().len);
+        try testing.expectEqual(.a, selector.rightmost().parts[0].tag);
+        try testing.expectError(error.InvalidSelector, parse(arena, input));
+
+        // :has() adds the :scope anchor's segment
+        const has = try std.mem.concat(arena, u8, &.{ "div:has(", longest, ")" });
+        try testing.expectError(error.InvalidSelector, parse(arena, has));
+    }
+}
+
+test "Selector: Parser flags a selector no element can match" {
+    const arena = testing.arena_allocator;
+    const cases = [_]struct { []const u8, bool }{
+        .{ "a:hover", true },
+        .{ ".a:active", true },
+        .{ ":focus-visible", true },
+        .{ "a:visited", true },
+        .{ ":host", true },
+        // in any compound
+        .{ ".menu:hover .item", true },
+        .{ ".a:hover > .b", true },
+        .{ ".a:hover + .b ~ .c", true },
+        // an :is(), :where() or :has() whose every argument is one
+        .{ ":where(.a:hover)", true },
+        .{ ":is(.a:hover, .b:active) .c", true },
+        .{ ".a:has(.b:hover)", true },
+        .{ ".a:has(> .b:hover, ~ .c:active)", true },
+        .{ ":where(:is(.a:hover))", true },
+        .{ ":where(.a, .b:hover)", false },
+        .{ ":is(.a:hover, .a:focus-within) .b", false },
+        .{ ".a:has(.b:hover, .c)", false },
+        // :not() matches when its argument doesn't
+        .{ ".a:not(:hover)", false },
+        .{ ":not(:where(.a:hover))", false },
+        // these do match
+        .{ "input:focus", false },
+        .{ ".a:focus-within .b", false },
+        .{ ":target", false },
+        .{ "a:link", false },
+        .{ ".a .b > .c", false },
+    };
+    for (cases) |case| {
+        const all = try parseAll(arena, case[0]);
+        const matchable = try parseList(arena, case[0]);
+        errdefer std.debug.print("\nselector: {s}\n", .{case[0]});
+        try testing.expectEqual(1, all.len);
+        try testing.expectEqual(case[1], neverMatches(all[0]));
+        try testing.expectEqual(@intFromBool(case[1] == false), matchable.len);
+    }
+
+    // an attribute value that can't match
+    try testing.expectEqual(0, (try parseList(arena, "a[href^=\"\"] b")).len);
+
+    // parseList keeps the selectors of a list that can match, in order
+    const list = try parseList(arena, "a:hover, b, .c:active .d, i");
+    try testing.expectEqual(2, list.len);
+    try testing.expectEqual(.b, list[0].first().parts[0].tag);
+    try testing.expectEqual(.i, list[1].first().parts[0].tag);
+    try testing.expectEqual(4, (try parseAll(arena, "a:hover, b, .c:active .d, i")).len);
+
+    // an argument stays, for the specificity
+    const nested = try parseList(arena, ":is(.a, #b:hover)");
+    try testing.expectEqual(2, nested[0].first().parts[0].pseudo_class.is.len);
+
+    // dropped, not forgiven
+    try testing.expectError(error.InvalidSelector, parseList(arena, "a:hover,"));
+    try testing.expectError(error.InvalidSelector, parseList(arena, "a:hover, ,b"));
 }

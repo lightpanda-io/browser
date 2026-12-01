@@ -45,6 +45,7 @@ pub const LimitedWriter = @import("LimitedWriter.zig");
 pub const SemanticTree = @import("SemanticTree.zig");
 pub const NodeRegistry = @import("NodeRegistry.zig");
 pub const crash_handler = @import("crash_handler.zig");
+pub const JsonEscapingWriter = @import("JsonEscapingWriter.zig");
 
 // for `zig build test-server`
 pub const test_routes = @import("test_routes.zig");
@@ -171,6 +172,7 @@ pub const FetchOpts = struct {
     wait_selector: ?[:0]const u8 = null,
     dump: dump.Opts,
     dump_mode: ?Config.DumpFormat = null,
+    png_mode: screenshot.Mode = .layout,
     /// Dump only the first match instead of the document.
     selector: ?[:0]const u8 = null,
     /// Any page with an HTTP status >= 400 fails the fetch with `error.HttpError`.
@@ -446,6 +448,7 @@ fn followMarkdownAlternates(session: *Session, pages: []Session.PageHandle, erro
 
 fn writeResults(app: *App, opts: FetchOpts, pages: []const Session.PageHandle, errors: []?anyerror, alternates: []const bool) !void {
     const writer = opts.writer orelse return;
+    defer writer.flush() catch {};
 
     if (opts.json) {
         // A single url keeps the original bare-object output. Multiple urls are
@@ -523,14 +526,14 @@ const Binary = union(enum) {
 fn prepareBinary(arena: std.mem.Allocator, frame: *Frame, opts: FetchOpts) !Binary {
     const state = try RenderTree.resolve(arena, try dumpRoot(frame, opts.selector), opts.dump.strip, frame);
     return switch (opts.dump_mode.?) {
-        .png => .{ .png = try screenshot.preparePng(arena, state, pngOpts(frame), frame) },
+        .png => .{ .png = try screenshot.preparePng(arena, state, pngOpts(frame, opts), frame) },
         .pdf => .{ .pdf = try pdf.prepare(arena, state, .{}, frame) },
         else => unreachable,
     };
 }
 
-fn pngOpts(frame: *Frame) screenshot.Opts {
-    return .fromViewport(frame.page.getViewport(), true);
+fn pngOpts(frame: *Frame, opts: FetchOpts) screenshot.Opts {
+    return .fromViewport(frame.page.getViewport(), true, opts.png_mode);
 }
 
 fn dumpRoot(frame: *Frame, selector: ?[]const u8) !*Node {
@@ -551,16 +554,14 @@ fn dumpContent(app: *App, mode: Config.DumpFormat, opts: FetchOpts, frame: *Fram
         .html => try dump.render(state, opts.dump, writer, frame),
         .markdown => try markdown.dump(state, .{ .max_bytes = opts.dump.max_bytes }, writer, frame),
         .png => {
-            _ = try screenshot.png(arena.allocator(), state, pngOpts(frame), writer, frame);
+            _ = try screenshot.png(arena.allocator(), state, pngOpts(frame, opts), writer, frame);
         },
         .pdf => {
             try pdf.print(arena.allocator(), state, .{}, writer, frame);
         },
         .semantic_tree, .semantic_tree_text => {
-            var registry = NodeRegistry.init(app.allocator);
-            defer registry.deinit();
-
-            const st: SemanticTree = try .init(frame.call_arena, state.root, &registry, frame, .{
+            var last_id: NodeRegistry.Id = 0;
+            const st: SemanticTree = try .init(frame.call_arena, state.root, .{ .ephemeral = &last_id }, frame, .{
                 .prune = (mode == .semantic_tree_text),
             });
 
@@ -596,6 +597,7 @@ fn writeJsonEnvelope(writer: *std.Io.Writer, frame: ?*Frame, dump_mode: ?Config.
         .dump = if (dump_mode) |mode| @tagName(mode) else "",
         .content = content,
         .@"error" = if (err) |e| @errorName(e) else null,
+        .terminated = if (frame) |f| f.js.env.terminatePending() else false,
         .bot_challenge = if (frame) |f| f._bot_challenge else null,
         .page_status = if (frame) |f| &f.page.status else null,
     }, .{}, writer);
@@ -742,6 +744,7 @@ test "writeJsonEnvelope: page status" {
     try writeJsonEnvelope(&aw.writer, page.frame().?, null, "", null);
     try testing.expectJson(.{
         .http_status = 200,
+        .terminated = false,
         .page_status = .{
             .js_errors = 2,
             .unsupported = .{ .webgl = 0, .canvas2d = 0 },

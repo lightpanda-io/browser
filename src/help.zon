@@ -27,6 +27,12 @@
     \\          upgrades included, accepts this name as the Host header,
     \\          alongside IP literals and localhost.
     \\          Defaults to --host value.
+    \\  --cdp-allow-timezone-override
+    \\          Let the CDP command Emulation.setTimezoneOverride change the
+    \\          time zone at runtime. The zone is one per process: an override
+    \\          set on one connection is also seen by the others Without this flag
+    \\          the command is accepted and ignored; see also --timezone.
+    \\          Defaults to false.
     \\  --cdp-max-connections <INT>
     \\          Maximum number of simultaneous CDP connections.
     \\          Defaults to 16.
@@ -113,8 +119,8 @@
     \\                                 which need the DOM.
     \\              pdf                Text-only rendering of the page as a
     \\                                 PDF file (base64 with --json).
-    \\              png                Text-only rendering of the page as a
-    \\                                 PNG image (base64 with --json).
+    \\              png                Rendering of the page as a PNG image
+    \\                                 (base64 with --json); see --png-mode.
     \\              semantic_tree      JSON-serialized semantic tree.
     \\              semantic_tree_text Pruned plain-text semantic tree.
     \\              structured_data    JSON-LD, OpenGraph, Twitter card, meta
@@ -160,6 +166,12 @@
     \\          Write metrics (Prometheus text format) to stdout on exit, after
     \\          any --dump output.
     \\          Defaults to false.
+    \\  --png-mode <MODE>
+    \\          How --dump png draws the page. Allowed values:
+    \\              layout    How the layout engine sees the page. Matching the
+    \\                        positions reported by getBoundingClientRect.
+    \\              reader    The page's text in one readable column.
+    \\          Defaults to layout.
     \\  --strip-mode <STRIP>
     \\          Tag group to remove from dump. Can be passed multiple times.
     \\          Defaults to stripping nothing.
@@ -246,13 +258,26 @@
     \\  --http-session-timeout <INT>
     \\          Seconds before an idle HTTP session (--port) is closed. A later
     \\          request with its Mcp-Session-Id gets 404, so the client starts
-    \\          a new session. The default session is never closed.
+    \\          a new session. The default session is never closed; only its
+    \\          pages are, and it keeps its cookies.
     \\          Defaults to 0, which disables it (sessions live until closed).
+    \\  --list-tools
+    \\          Print every tool name, comma-separated as --tools takes them,
+    \\          and exit.
     \\  --port <INT>
     \\          Serve MCP over HTTP on this port instead of stdio. Clients POST
     \\          JSON-RPC to /mcp; route requests to a session with the
     \\          Mcp-Session-Id header.
     \\          Defaults to stdio (no HTTP server).
+    \\  --tools <NAME>
+    \\          Expose only this tool. Can be passed multiple times, and each
+    \\          value can be a comma-separated list, e.g. --tools goto,tree,click.
+    \\          The others are neither listed nor callable, which keeps their
+    \\          definitions out of the client's context. It is not a sandbox:
+    \\          a listed tool keeps its full reach (run and waitForScript
+    \\          execute scripts, markdown takes a url), and resources are
+    \\          unaffected. See --list-tools for the names.
+    \\          Defaults to every tool.
     ,
     .agent =
     \\agent command
@@ -365,6 +390,10 @@
     \\           One-shot mode: run a single user turn, print the final answer
     \\           to stdout, and exit. Conflicts with the positional script. With
     \\           --save, the answer is suppressed and a script is written instead.
+    \\  --temperature <FLOAT>
+    \\          Sampling temperature for each model request (e.g. 0.1). Ignored
+    \\          by Anthropic; OpenAI reasoning models only accept 1. Without
+    \\          it, the provider's default applies.
     \\  --trace <PATH>
     \\          Write one JSON line per step to PATH: each model call (latency,
     \\          input, cached and output tokens) and each tool call (arguments,
@@ -506,6 +535,10 @@
     \\                           have different lifetimes and are shared
     \\                           differently, so a cached response without its
     \\                           Set-Cookie can make later requests fail.
+    \\             webgl         getContext returns a WebGL context that draws
+    \\                           nothing, instead of null. Renderers without a
+    \\                           fallback (Compose for Web) then run, and their
+    \\                           accessibility tree holds the page's content.
     \\  --load-resources <RESOURCE>
     \\          Sub-resource to actually request. Can be passed multiple times.
     \\          Defaults to stylesheet for mcp and agent, and to none of them
@@ -647,16 +680,29 @@
     \\          Unsupported escape hatch: V8 does not validate flags against the
     \\          prebuilt snapshot, so an incompatible flag can misbehave or
     \\          crash at any point.
-    \\  --v8-gc-hint-floor-mb <INT>
-    \\          Floor under which cleanup events (e.g. page teardown) does not
-    \\          notify V8 of memory pressure. Low numbers typically cost more
-    \\          CPU but can help keep memory usage down.
+    \\  --v8-gc-auto-min-mb <INT>
+    \\          V8 heap size, in megabytes, below which V8 does not start a full
+    \\          garbage collection on its own. When set to 0, V8 will base the
+    \\          value on what survived the last GC. Higher values typically cost
+    \\          more memory but less CPU.
+    \\          Defaults to 32, 0 keeps the V8 default.
+    \\  --v8-gc-request-min-mb <INT>
+    \\          Heap size, in megabytes, below which cleanup events (e.g.
+    \\          page teardown) do not notify V8 of memory pressure. Low numbers
+    \\          typically cost more CPU but can help keep memory usage down.
     \\          Defaults to 1 (1MiB) in serve (CDP), mcp and agent mode.
     \\          V8 GC hints are disabled by default with fetch.
     \\  --v8-max-heap-mb <INT>
     \\          Maximum V8 heap size in megabytes, per browser instance. Values
     \\          below ~16 are clamped by V8 and all behave the same.
     \\          Defaults to the V8 default (based on available memory).
+    \\  --v8-maglev-invocation-count <INT>
+    \\          Roughly equal to the number of calls after which V8 compiles a
+    \\          function with Maglev (its optimizing compiler). Chrome defaults
+    \\          to 400, but it expects free CPU cores and having tabs open for hours.
+    \\          For a short lived page, the cost of compiling generally adds more
+    \\          CPU cost than it saves.
+    \\          Defaults to 2000.
     \\  --watchdog-ms <INT>
     \\          Terminates JavaScript when the browser stalls — stays busy for
     \\          this long without returning to its network poll (e.g. a page

@@ -58,11 +58,20 @@ arena_account: lp.Arena.Account = .{},
 last_reported_js_bytes: usize = 0,
 last_js_heap_sample_ms: u64 = 0,
 
+// What navigator.clipboard.writeText last wrote, owned by `allocator`. Never
+// the system clipboard: each Browser (a CDP connection, an MCP session) has
+// its own, kept across navigations.
+clipboard: []const u8 = "",
+
 // Runtime viewport override
 viewport_override: ?Viewport = null,
 
 // Screenshot renderer (fonts, glyph cache); created on the first screenshot.
 renderer: ?*lp.screenshot.Renderer = null,
+
+// Set while Emulation.setTimezoneOverride has moved ICU's default time zone,
+// so closing the session knows to put the host's zone back.
+timezone_overridden: bool = false,
 
 // Every Document allocated in this browser session, allows nodes to refer to
 // documents by their index. (TODO: this will probably eventually be moved
@@ -162,6 +171,7 @@ pub fn deinit(self: *Browser) void {
     self.documents.deinit();
     self.http_client.deinit();
     if (self.renderer) |r| r.deinit();
+    allocator.free(self.clipboard);
     self.selector_cache.deinit();
 }
 
@@ -189,6 +199,12 @@ pub fn prepareForTeardown(self: *Browser) void {
     self.env.cancelTerminate();
 }
 
+pub fn setClipboard(self: *Browser, text: []const u8) !void {
+    const copy = try self.allocator.dupe(u8, text);
+    self.allocator.free(self.clipboard);
+    self.clipboard = copy;
+}
+
 // The viewport every consumer should read: the runtime override if set,
 // otherwise the compile-time default.
 pub fn setViewportOverride(self: *Browser, viewport: ?Viewport) void {
@@ -199,6 +215,31 @@ pub fn setViewportOverride(self: *Browser, viewport: ?Viewport) void {
 
 pub fn getViewport(self: *const Browser) Viewport {
     return self.viewport_override orelse Viewport.default;
+}
+
+// ICU has one default time zone per process, so the override reaches every
+// isolate; only this one is told to drop its cached offsets.
+pub fn setTimezoneOverride(self: *Browser, id: [:0]const u8) error{ UnknownTimeZone, AlreadyOverridden }!void {
+    const acquired = !self.timezone_overridden;
+    if (acquired and self.app.timezone_override_held.cmpxchgStrong(false, true, .acquire, .monotonic) != null) {
+        return error.AlreadyOverridden;
+    }
+    errdefer if (acquired) {
+        self.app.timezone_override_held.store(false, .release);
+    };
+
+    try js.Platform.setDefaultTimeZone(id);
+    self.timezone_overridden = true;
+    self.env.isolate.timeZoneChanged(.skip);
+}
+
+pub fn clearTimezoneOverride(self: *Browser) void {
+    if (!self.timezone_overridden) {
+        return;
+    }
+    self.timezone_overridden = false;
+    self.env.isolate.timeZoneChanged(.redetect);
+    self.app.timezone_override_held.store(false, .release);
 }
 
 pub fn newSession(self: *Browser, notification: *Notification) !*Session {
@@ -216,6 +257,7 @@ pub fn closeSession(self: *Browser) void {
         self.session = null;
         self.viewport_override = null;
     }
+    self.clearTimezoneOverride();
     self.flushArenaMemory();
 }
 

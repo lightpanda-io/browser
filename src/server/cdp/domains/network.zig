@@ -23,10 +23,12 @@ const id = @import("../id.zig");
 const CDP = @import("../CDP.zig");
 const SafeString = @import("../SafeString.zig");
 const Base64Writer = @import("../../../Base64Writer.zig");
+const net_error = @import("../../net_error.zig");
 
 const Config = @import("../../../Config.zig");
 const URL = @import("../../../browser/URL.zig");
 const Mime = @import("../../../browser/Mime.zig");
+const html5ever = @import("../../../browser/parser/html5ever.zig");
 const Notification = @import("../../../Notification.zig");
 
 const HttpClient = @import("../../../network/HttpClient.zig");
@@ -87,36 +89,18 @@ pub const ErrorReason = enum {
             inline else => |reason| @field(Failure, @tagName(reason)),
         };
     }
-
-    fn netError(self: ErrorReason) []const u8 {
-        return switch (self) {
-            .Failed => "net::ERR_FAILED",
-            .Aborted => "net::ERR_ABORTED",
-            .TimedOut => "net::ERR_TIMED_OUT",
-            .AccessDenied => "net::ERR_ACCESS_DENIED",
-            .ConnectionClosed => "net::ERR_CONNECTION_CLOSED",
-            .ConnectionReset => "net::ERR_CONNECTION_RESET",
-            .ConnectionRefused => "net::ERR_CONNECTION_REFUSED",
-            .ConnectionAborted => "net::ERR_CONNECTION_ABORTED",
-            .ConnectionFailed => "net::ERR_CONNECTION_FAILED",
-            .NameNotResolved => "net::ERR_NAME_NOT_RESOLVED",
-            .InternetDisconnected => "net::ERR_INTERNET_DISCONNECTED",
-            .AddressUnreachable => "net::ERR_ADDRESS_UNREACHABLE",
-            .BlockedByClient => "net::ERR_BLOCKED_BY_CLIENT",
-            .BlockedByResponse => "net::ERR_BLOCKED_BY_RESPONSE",
-        };
-    }
 };
 
-// Chrome's net error for an ErrorReason's error, else the error's name.
+// Chrome's net error for an ErrorReason's error or an unsafe port, else the
+// error's name.
 pub fn errorText(err: anyerror) []const u8 {
     if (err == error.UnsafePort) {
         // Not a Fetch.failRequest reason, so not in ErrorReason.
-        return "net::ERR_UNSAFE_PORT";
+        return net_error.netError(err);
     }
     inline for (comptime std.enums.values(ErrorReason)) |reason| {
         if (err == reason.toError()) {
-            return reason.netError();
+            return net_error.netError(err);
         }
     }
     return @errorName(err);
@@ -433,19 +417,46 @@ fn getResponseBody(cmd: *CDP.Command) !void {
         return cmd.sendError(-32000, "Request content was evicted from inspector cache", .{});
     };
 
-    // must_encode trusts the declared charset; a server can declare UTF-8 and
-    // still send invalid bytes.
-    if (!resp.must_encode and std.unicode.utf8ValidateSlice(data.items)) {
+    const raw = data.items;
+    const encoding: ?*anyopaque = switch (resp.body) {
+        .binary => return sendBase64Body(cmd, raw),
+        .utf8 => null,
+        .decode => |handle| handle,
+        .html_undeclared => blk: {
+            const info = html5ever.EncodingInfo.forLabel(Mime.prescanCharset(raw)) orelse break :blk null;
+            // A UTF-16 <meta> means UTF-8 (it was read as ASCII).
+            if (info.isUtf8() or info.isUtf16() or std.mem.eql(u8, info.name(), "replacement")) {
+                break :blk null;
+            }
+            break :blk info.handle;
+        },
+    };
+
+    // A BOM wins over the charset and isn't part of the text
+    if (encoding != null or Mime.bomCharset(raw) != null) {
+        const handle = encoding orelse html5ever.EncodingInfo.utf8().handle.?;
+        const text = try html5ever.decodeToUtf8(cmd.arena, handle, raw);
         return cmd.sendResult(.{
-            .body = data.items,
+            .body = text,
             .base64Encoded = false,
-        }, .{ .size_hint = data.items.len });
+        }, .{ .size_hint = text.len });
     }
 
+    // A server can declare UTF-8 and still send invalid bytes.
+    if (std.unicode.utf8ValidateSlice(raw)) {
+        return cmd.sendResult(.{
+            .body = raw,
+            .base64Encoded = false,
+        }, .{ .size_hint = raw.len });
+    }
+    return sendBase64Body(cmd, raw);
+}
+
+fn sendBase64Body(cmd: *CDP.Command, raw: []const u8) !void {
     return cmd.sendResult(.{
-        .body = Base64Body{ .data = data.items },
+        .body = Base64Body{ .data = raw },
         .base64Encoded = true,
-    }, .{ .size_hint = std.base64.standard.Encoder.calcSize(data.items.len) });
+    }, .{ .size_hint = std.base64.standard.Encoder.calcSize(raw.len) });
 }
 
 // Encodes straight into the outgoing message, no intermediate buffer.
@@ -1561,6 +1572,10 @@ const EchoDriver = struct {
     }
 
     fn run(bc: *CDP.BrowserContext, frame_id: u32, body: []const u8, partial: ?u32) ![14]u8 {
+        return runUrl(bc, frame_id, "http://127.0.0.1:9582/echo_body", body, partial);
+    }
+
+    fn runUrl(bc: *CDP.BrowserContext, frame_id: u32, url: [:0]const u8, body: []const u8, partial: ?u32) ![14]u8 {
         const client = bc.session.http_client;
         var request_id: [14]u8 = undefined;
         _ = std.mem.print(&request_id, "REQ-{d:0>10}", .{client.next_request_id +% 1}) catch unreachable;
@@ -1570,7 +1585,7 @@ const EchoDriver = struct {
             .frame_id = frame_id,
             .loader_id = 1,
             .method = .POST,
-            .url = "http://127.0.0.1:9582/echo_body",
+            .url = url,
             .body = body,
             .partial = partial,
             .origin = (try testing.firstTarget(bc)).security_origin,
@@ -1641,6 +1656,98 @@ test "cdp.Network: enable maxResourceBufferSize evicts oversized bodies" {
     });
     try ctx.expectSentError(-32000, "Request content was evicted from inspector cache", .{ .id = 5 });
     try testing.expectEqual(0, target.captured_responses_size);
+}
+
+test "cdp.Network: getResponseBody decodes a text body from its charset" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-CHS", .session_id = "SID-CHS" });
+    const page = try bc.session.createPage();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    const cases = [_]struct { url: [:0]const u8, sent: []const u8, body: []const u8, base64: bool }{
+        .{ .url = "/echo_body?charset=iso-8859-1", .sent = "caf\xe9", .body = "caf\u{e9}", .base64 = false },
+        .{ .url = "/echo_body?charset=shift_jis", .sent = "\x93\xfa\x96\x7b", .body = "\u{65e5}\u{672c}", .base64 = false },
+        // A BOM is not part of the text.
+        .{ .url = "/echo_body?charset=utf-8", .sent = "\xEF\xBB\xBF{}", .body = "{}", .base64 = false },
+        // A UTF-8 label other than "utf-8" with invalid bytes, as for "utf-8".
+        .{ .url = "/echo_body?charset=utf8", .sent = "caf\xe9", .body = "Y2Fm6Q==", .base64 = true },
+        // A charset we can't decode keeps the bytes.
+        .{ .url = "/echo_body?charset=x-bogus", .sent = "caf\xe9", .body = "Y2Fm6Q==", .base64 = true },
+        .{ .url = "/echo_body?charset=iso-2022-kr", .sent = "caf\xe9", .body = "Y2Fm6Q==", .base64 = true },
+    };
+    for (cases, 2..) |c, msg_id| {
+        var url_buf: [128]u8 = undefined;
+        const url = try std.fmt.bufPrintSentinel(&url_buf, "http://127.0.0.1:9582{s}", .{c.url}, 0);
+        const request_id = try EchoDriver.runUrl(bc, page.frame_id, url, c.sent, null);
+        try ctx.processMessage(.{
+            .id = msg_id,
+            .method = "Network.getResponseBody",
+            .params = .{ .requestId = &request_id },
+        });
+        try ctx.expectSentResult(.{ .body = c.body, .base64Encoded = c.base64 }, .{ .id = msg_id });
+    }
+}
+
+test "cdp.Network: getResponseBody decodes a document like the frame does" {
+    const cases = [_]struct { file: []const u8, body: []const u8, base64: bool }{
+        // The Content-Type charset.
+        .{ .file = "content_type.GB2312.html", .body = "<html>\n<head></head>\n<body><div id=\"test\">\u{4e2d}\u{6587}</div></body>\n</html>\n", .base64 = false },
+        // No charset in the Content-Type: the <meta>.
+        .{ .file = "shift_jis.html", .body = "<html>\n<head><meta charset=\"shift_jis\"></head>\n<body><div id=\"test\">\u{65e5}\u{672c}\u{8a9e}</div></body>\n</html>\n", .base64 = false },
+        // A BOM wins over the Content-Type charset.
+        .{ .file = "utf8_bom.GB2312.html", .body = "<html>\n<head></head>\n<body><div id=\"test\">\u{4e2d}\u{6587} caf\u{e9}</div></body>\n</html>\n", .base64 = false },
+        .{ .file = "utf16le_bom.html", .body = "<html>\n<head><title>Caf\u{e9}</title></head>\n<body><div id=\"test\">\u{4e2d}\u{6587} na\u{ef}ve</div></body>\n</html>\n", .base64 = false },
+    };
+
+    for (cases) |c| {
+        var ctx = try testing.context();
+        defer ctx.deinit();
+
+        const bc = try ctx.loadBrowserContext(.{ .id = "BID-DCS", .session_id = "SID-DCS" });
+        try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
+        try ctx.expectSentResult(null, .{ .id = 1 });
+
+        var url_buf: [128]u8 = undefined;
+        const url = try std.fmt.bufPrintSentinel(&url_buf, "http://127.0.0.1:9582/src/browser/tests/page/encoding/{s}", .{c.file}, 0);
+        const page = try bc.session.createPage();
+        try page.navigate(url, .{});
+        try testing.waitForPage(bc);
+
+        const loader_id = id.toLoaderId((try testing.firstTarget(bc)).mainFrame().?._loader_id);
+        try ctx.processMessage(.{
+            .id = 2,
+            .method = "Network.getResponseBody",
+            .params = .{ .requestId = &loader_id },
+        });
+        try ctx.expectSentResult(.{ .body = c.body, .base64Encoded = c.base64 }, .{ .id = 2 });
+    }
+}
+
+test "cdp.Network: getResponseBody keeps an undeclared non-UTF-8 document as bytes" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-UND", .session_id = "SID-UND" });
+    try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    // The frame guesses windows-1252 from the bytes; we don't guess.
+    const page = try bc.session.createPage();
+    try page.navigate("http://127.0.0.1:9582/src/browser/tests/page/encoding/latin1_no_charset.html", .{});
+    try testing.waitForPage(bc);
+
+    const loader_id = id.toLoaderId((try testing.firstTarget(bc)).mainFrame().?._loader_id);
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "Network.getResponseBody",
+        .params = .{ .requestId = &loader_id },
+    });
+    const result = try testing.sentResult(&ctx, 2);
+    try testing.expectEqual(true, result.get("base64Encoded").?.bool);
 }
 
 test "cdp.Network: getResponseBody omits a partial body" {

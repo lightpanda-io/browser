@@ -26,6 +26,7 @@ const CssParser = @import("../../css/Parser.zig");
 const Tokenizer = @import("../../css/Tokenizer.zig");
 const escape = @import("../../css/escape.zig");
 const properties = @import("../../css/properties.zig");
+const position_area = @import("../../css/position_area.zig");
 const DeclarationBlock = @import("../../css/DeclarationBlock.zig");
 const StyleManager = @import("../../StyleManager.zig");
 
@@ -95,7 +96,9 @@ pub fn item(self: *const CSSStyleDeclaration, index: u32, frame: *const Frame) [
 pub fn getPropertyValue(self: *const CSSStyleDeclaration, property_name: []const u8, frame: *Frame) []const u8 {
     const normalized = normalizePropertyName(frame.local_arena, property_name);
     if (lookupId(normalized, frame)) |id| {
-        return self.getKnownPropertyValue(id, frame);
+        const value = self.getKnownPropertyValue(id, frame);
+        // A custom property's empty value is stored as whitespace
+        return if (properties.knownName(id) == null) std.mem.trim(u8, value, &std.ascii.whitespace) else value;
     }
     if (self._owner != .computed or isCustomProperty(normalized) == false) {
         return "";
@@ -107,7 +110,7 @@ pub fn getPropertyValue(self: *const CSSStyleDeclaration, property_name: []const
     const owner = element.ownerFrame(frame) orelse return "";
     const style_manager = &owner._style_manager;
     const id = style_manager.customPropertyId(element, normalized) orelse return "";
-    return style_manager.customPropertyValue(element, id) orelse "";
+    return std.mem.trim(u8, style_manager.customPropertyValue(element, id) orelse "", &std.ascii.whitespace);
 }
 
 pub fn getKnownPropertyValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Frame) []const u8 {
@@ -126,6 +129,12 @@ pub fn getKnownPropertyValue(self: *const CSSStyleDeclaration, id: properties.Id
 
     if (isColorProperty(id)) {
         return computedColor(value, frame);
+    }
+
+    if (id == .@"position-area") {
+        var buf = std.Io.Writer.Allocating.init(frame.local_arena);
+        position_area.writeComputed(value, &buf.writer) catch return value;
+        return buf.written();
     }
 
     return value;
@@ -193,7 +202,7 @@ fn writeLowercase(writer: *std.Io.Writer, text: []const u8) !void {
 }
 
 fn computedColor(value: []const u8, frame: *Frame) []const u8 {
-    const parsed = switch (color.parse(value)) {
+    const parsed = switch (color.parse(frame.local_arena, value) catch return value) {
         .value => |v| v,
         .invalid, .unsupported => return value,
     };
@@ -214,14 +223,7 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
         const owner = element.ownerFrame(frame) orelse break :computed;
         const style_manager = &owner._style_manager;
         switch (id) {
-            .display => {
-                if (style_manager.hasDisplayNone(element)) {
-                    return "none";
-                }
-                if (style_manager.hasDisplayContents(element)) {
-                    return "contents";
-                }
-            },
+            .display => return computedDisplay(style_manager, element, owner),
             .visibility => if (style_manager.hasVisibilityHiddenInherited(element)) {
                 return "hidden";
             },
@@ -422,10 +424,10 @@ fn boxSides(self: *const CSSStyleDeclaration, shorthand: properties.BoxShorthand
 
 /// The side values of a four-side shorthand, or null if any is invalid: an
 /// invalid declaration writes none of them.
-fn boxSideValues(shorthand: properties.BoxShorthand, value: []const u8) ?[4][]const u8 {
+fn boxSideValues(arena: Allocator, shorthand: properties.BoxShorthand, value: []const u8) !?[4][]const u8 {
     const values = CssParser.splitBoxSides(value) orelse return null;
     for (shorthand.sides, values) |side, side_value| {
-        if (isColorProperty(side) and color.parse(side_value) == .invalid) {
+        if (isColorProperty(side) and try color.parse(arena, side_value) == .invalid) {
             return null;
         }
     }
@@ -549,8 +551,7 @@ fn resolvedDimension(element: *Element, dimension: enum { width, height }, frame
         return "auto";
     }
     const value = switch (dimension) {
-        .width => element.boxAxis(frame, .width),
-        .height => element.boxAxis(frame, .height),
+        inline else => |d| element.computedAxis(frame, @field(Element.Axis, @tagName(d))),
     };
     return frame.local_arena.print("{d}px", .{value}) catch "auto";
 }
@@ -620,7 +621,7 @@ fn applyParsed(self: *CSSStyleDeclaration, id: properties.Id, value: []const u8,
             // Its sides aren't known, so an !important side keeps it out whole
             if (!important and self.boxSideImportant(shorthand)) return;
         } else {
-            const values = boxSideValues(shorthand, value) orelse return;
+            const values = try boxSideValues(frame.local_arena, shorthand, value) orelse return;
             _ = try self.removeDeclared(shorthand.name, frame);
             for (shorthand.sides, values) |side, side_value| {
                 try self.applyParsed(side, side_value, important, frame);
@@ -654,7 +655,7 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
                 _ = try self.removeDeclared(side, frame);
             }
         } else {
-            const values = boxSideValues(shorthand, value) orelse return false;
+            const values = try boxSideValues(frame.local_arena, shorthand, value) orelse return false;
             var changed = (try self.removeDeclared(shorthand.name, frame)) != null;
             for (shorthand.sides, values) |side, side_value| {
                 changed = try self.setPropertyImpl(side, side_value, important, frame) or changed;
@@ -669,10 +670,18 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
         return x or y;
     }
 
+    if (id == .display and color.usesSubstitution(value) == false and StyleManager.DisplayKeyword.isValid(value) == false) {
+        // An invalid value leaves the declaration as it was
+        return false;
+    }
+    if ((id == .container or id == .@"container-type" or id == .@"container-name") and color.usesSubstitution(value) == false and StyleManager.Container.Declared.accepts(id, value) == false) {
+        return false;
+    }
+
     // Normalize the value for canonical serialization
     const normalized_value = blk: {
         if (isColorProperty(id)) {
-            switch (color.parse(value)) {
+            switch (try color.parse(frame.local_arena, value)) {
                 // An invalid value leaves the declaration as it was.
                 .invalid => return false,
                 .value => |parsed| {
@@ -682,6 +691,14 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
                 },
                 .unsupported => {},
             }
+        }
+        if (id == .@"position-area" and color.usesSubstitution(value) == false and CssWideKeyword.parse(std.mem.trim(u8, value, &std.ascii.whitespace)) == null) {
+            var buf = std.Io.Writer.Allocating.init(frame.local_arena);
+            if (try position_area.writeSpecified(value, &buf.writer) == false) {
+                // An invalid value leaves the declaration as it was.
+                return false;
+            }
+            break :blk buf.written();
         }
         break :blk try normalizePropertyValue(frame.local_arena, id, value);
     };
@@ -1449,6 +1466,28 @@ fn initialValue(id: properties.Id) []const u8 {
     };
 }
 
+// The cascade's `display`, resolved: `display` doesn't inherit, so only an
+// explicit `inherit` reads the parent's.
+fn computedDisplay(style_manager: *StyleManager, element: *Element, frame: *Frame) []const u8 {
+    var current = element;
+    while (true) {
+        // Also the UA's hidden elements, and an ancestor's none an inherit reaches
+        if (style_manager.hasDisplayNone(current)) {
+            return "none";
+        }
+        if (style_manager.hasDisplayContents(current)) {
+            return "contents";
+        }
+        switch (style_manager.displayKeyword(current)) {
+            .ua => return getDefaultDisplay(current),
+            .inherit => current = current.asNode().flatTreeParentElement(frame) orelse return initialValue(.display),
+            // Only the root gets here with contents: it computes to block there
+            .contents => return "block",
+            else => |keyword| return keyword.computed().?,
+        }
+    }
+}
+
 /// The UA stylesheet's value for `element`, when it isn't the initial value.
 fn uaDefaultValue(element: *const Element, id: properties.Id) ?[]const u8 {
     return switch (id) {
@@ -1463,7 +1502,8 @@ fn getDefaultDisplay(element: *const Element) []const u8 {
         .html => {
             return switch (element.subtype(Element.Html)._type) {
                 .anchor, .br, .span, .label, .time, .font, .mod, .quote, .source, .track => "inline",
-                .body, .div, .dl, .p, .heading, .form, .button, .canvas, .details, .dialog, .embed, .head, .html, .hr, .iframe, .img, .input, .li, .link, .meta, .ol, .option, .script, .select, .slot, .style, .template, .textarea, .title, .ul, .media, .area, .base, .datalist, .directory, .fieldset, .frame, .frameset, .legend, .map, .marquee, .meter, .object, .optgroup, .output, .param, .picture, .pre, .progress, .table, .table_caption, .table_cell, .table_col, .table_row, .table_section => "block",
+                .body, .div, .dl, .p, .heading, .form, .button, .canvas, .details, .dialog, .embed, .head, .html, .hr, .iframe, .img, .input, .li, .link, .meta, .ol, .option, .script, .select, .slot, .style, .template, .title, .ul, .media, .area, .base, .datalist, .directory, .fieldset, .frame, .frameset, .legend, .map, .marquee, .meter, .object, .optgroup, .output, .param, .picture, .pre, .progress, .table, .table_caption, .table_cell, .table_col, .table_row, .table_section => "block",
+                .textarea => "inline-block",
                 .generic, .custom, .unknown, .data => blk: {
                     const tag = element.getTagNameLower();
                     if (isInlineTag(tag)) break :blk "inline";
@@ -1507,7 +1547,8 @@ fn getDefaultColor(element: *const Element) ?[]const u8 {
 fn formatEntry(entry: *const Entry, writer: *std.Io.Writer, frame: *const Frame) !void {
     try writer.writeAll(entry.name(&frame.page.css_custom_names));
     try writer.writeAll(": ");
-    try writer.writeAll(entry.value());
+    // nothing for a custom property's empty value, stored as whitespace
+    try writer.writeAll(std.mem.trim(u8, entry.value(), &std.ascii.whitespace));
     try formatDeclarationEnd(entry._important, writer);
 }
 
@@ -1555,6 +1596,10 @@ test "WebApi: CSSStyleDeclaration computed transform" {
 
 test "WebApi: CSSStyleDeclaration computed content" {
     try testing.htmlRunner("css/computed_content.html", .{});
+}
+
+test "WebApi: CSSStyleDeclaration computed display" {
+    try testing.htmlRunner("css/computed_display.html", .{});
 }
 
 test "WebApi: CSSStyleDeclaration computed inheritance" {

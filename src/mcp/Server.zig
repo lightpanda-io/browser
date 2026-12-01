@@ -102,6 +102,8 @@ progress: u32 = 0,
 /// The tool call being dispatched; borrows its request arena.
 in_flight_id: ?RequestId = null,
 
+enabled_tools: tools.Enabled,
+
 pub fn init(allocator: std.mem.Allocator, app: *App, writer: *std.Io.Writer) !*Self {
     return initSession(allocator, app, .lines(writer), default_session_id);
 }
@@ -134,6 +136,7 @@ pub fn initSession(allocator: std.mem.Allocator, app: *App, sink: ?Transport.Sin
         .active_session = entry,
         .session_id = id,
         .transport = .init(allocator, sink),
+        .enabled_tools = app.config.mcpTools(),
     };
 
     entry.session.cancel_hook = .{ .context = self, .check = cancelledCheck };
@@ -174,6 +177,20 @@ pub fn idle(self: *Self) u31 {
     entry.enterIsolate();
     defer entry.exitIsolate();
     return entry.session.idleSlice();
+}
+
+/// False if the session had no page.
+pub fn closePages(self: *Self) bool {
+    const entry = self.active_session;
+    const session = entry.session;
+    if (!session.hasPage()) return false;
+    entry.enterIsolate();
+    defer entry.exitIsolate();
+    while (session.pages.items.len > 0) {
+        lp.tools.closePage(session, &entry.registry, session.pages.items[0].frame._frame_id);
+    }
+    session.processDestroyQueues();
+    return true;
 }
 
 pub fn sendError(self: *Self, id: std.json.Value, code: protocol.ErrorCode, message: []const u8) !void {
@@ -479,7 +496,7 @@ test "MCP.Server - notifications/cancelled aborts the in-flight tool call" {
             // message, like a real client, so the sleeps mean something.
             w.writeAll(goto_call ++ "\n") catch {};
             w.flush() catch {};
-            lp.io.sleep(.fromMilliseconds(500), .awake) catch {};
+            lp.io.sleep(.fromMilliseconds(50), .awake) catch {};
             w.writeAll(wait_call ++ "\n") catch {};
             w.flush() catch {};
 
@@ -488,7 +505,7 @@ test "MCP.Server - notifications/cancelled aborts the in-flight tool call" {
             // second, unrelated cancellation lands before the dispatcher
             // consumes the first — both must be recorded, so the abort
             // isn't lost (a single cancellation slot strands the wait).
-            lp.io.sleep(.fromMilliseconds(300), .awake) catch {};
+            lp.io.sleep(.fromMilliseconds(100), .awake) catch {};
             w.writeAll(cancel_call ++ "\n") catch {};
             w.writeAll(unrelated_cancel ++ "\n") catch {};
             w.writeAll(evaluate_call ++ "\n") catch {};
@@ -499,10 +516,10 @@ test "MCP.Server - notifications/cancelled aborts the in-flight tool call" {
             // is_error result reading "promise: cancelled") instead of
             // propagating error.Cancelled. Per the spec it still gets no
             // reply.
-            lp.io.sleep(.fromMilliseconds(300), .awake) catch {};
+            lp.io.sleep(.fromMilliseconds(50), .awake) catch {};
             w.writeAll(promise_call ++ "\n") catch {};
             w.flush() catch {};
-            lp.io.sleep(.fromMilliseconds(300), .awake) catch {};
+            lp.io.sleep(.fromMilliseconds(100), .awake) catch {};
             w.writeAll(cancel_promise ++ "\n") catch {};
             w.writeAll(evaluate_2_call ++ "\n") catch {};
             w.flush() catch {};
@@ -517,7 +534,7 @@ test "MCP.Server - notifications/cancelled aborts the in-flight tool call" {
     try router.processRequests(server, &stdin.interface);
     const elapsed_ms = lp.datetime.milliTimestamp(.boot) - started;
 
-    // The wait call was abandoned after ~800ms; a server that ignores the
+    // The wait call was abandoned after ~150ms; a server that ignores the
     // cancellation holds the session for the wait's full 30s timeout.
     try testing.expect(elapsed_ms < 20000);
 

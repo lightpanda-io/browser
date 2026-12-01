@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 <body></body>
 
@@ -9,17 +10,22 @@
   testing.expectEqual(window, window.self);
   testing.expectEqual(null, window.opener);
 
-  testing.expectEqual(1080, innerHeight);
-  testing.expectEqual(1920, innerWidth);
+  if (testing.IS_TEST_RUNNER) {
+    testing.expectEqual(1080, innerHeight);
+    testing.expectEqual(1920, innerWidth);
+  }
 </script>
 
 <script id=outer_size_and_screen_position>
-  testing.expectEqual(innerWidth, outerWidth);
-  testing.expectEqual(innerHeight, outerHeight);
-  testing.expectEqual(0, screenX);
-  testing.expectEqual(0, screenY);
-  testing.expectEqual(0, screenLeft);
-  testing.expectEqual(0, screenTop);
+  // Headless Chrome: outer 780x580 inside an 800x600 viewport, at 10,10.
+  if (testing.IS_TEST_RUNNER) {
+    testing.expectEqual(innerWidth, outerWidth);
+    testing.expectEqual(innerHeight, outerHeight);
+    testing.expectEqual(0, screenX);
+    testing.expectEqual(0, screenY);
+  }
+  testing.expectEqual(screenX, screenLeft);
+  testing.expectEqual(screenY, screenTop);
 </script>
 
 <script id=is_secure_context>
@@ -210,10 +216,12 @@
 </script>
 
 <script id=screen>
-  testing.expectEqual(1920, screen.width);
-  testing.expectEqual(1080, screen.height);
-  testing.expectEqual(1920, screen.availWidth);
-  testing.expectEqual(1040, screen.availHeight);
+  if (testing.IS_TEST_RUNNER) {
+    testing.expectEqual(1920, screen.width);
+    testing.expectEqual(1080, screen.height);
+    testing.expectEqual(1920, screen.availWidth);
+    testing.expectEqual(1040, screen.availHeight);
+  }
   testing.expectEqual(24, screen.colorDepth);
   testing.expectEqual(24, screen.pixelDepth);
   testing.expectEqual(screen, window.screen);
@@ -380,15 +388,18 @@
 
 <script id=array_buffer_max_length>
   // Past the cap; at 32GB+, V8 used to abort the process on a CHECK.
-  testing.expectError('RangeError', () => new ArrayBuffer(4 * 1024 ** 3 + 1));
-  testing.expectError('RangeError', () => new ArrayBuffer(8, { maxByteLength: 4 * 1024 ** 3 + 1 }));
+  testing.diverges("Lightpanda caps ArrayBuffers at 4GB, Chrome allocates them", () => {
+    testing.expectError('RangeError', () => new ArrayBuffer(4 * 1024 ** 3 + 1));
+    testing.expectError('RangeError', () => new ArrayBuffer(8, { maxByteLength: 4 * 1024 ** 3 + 1 }));
+  });
 </script>
 
 <script id=cached_getter_wrong_this>
   // Test that extracting a cached property getter and calling it with wrong `this`
   // doesn't crash (V8 internal field out of bounds). V8's Signature validation
   // should throw "Illegal invocation" for wrong receiver types.
-  const documentGetter = Object.getOwnPropertyDescriptor(Window.prototype, 'document').get;
+  // An own property of the global: [Global] flattening (Chrome has none on Window.prototype).
+  const documentGetter = Object.getOwnPropertyDescriptor(window, 'document').get;
 
   // Verify we get an error with wrong this values
   let errorCount = 0;
@@ -457,7 +468,9 @@
   testing.expectEqual(true, hop.call(globalThis, 'navigator'));   // Window attribute
   testing.expectEqual(true, hop.call(globalThis, 'document'));    // Window attribute
   testing.expectEqual(true, hop.call(globalThis, 'location'));    // Window attribute
-  testing.expectEqual(true, hop.call(globalThis, 'addEventListener')); // inherited EventTarget method
+  testing.diverges("we also flatten inherited EventTarget members, Chrome (and WebIDL) don't", () => {
+    testing.expectEqual(true, hop.call(globalThis, 'addEventListener'));
+  });
 
   // They still work when invoked on the global.
   testing.expectEqual(document, globalThis.document);

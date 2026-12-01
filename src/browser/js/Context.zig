@@ -32,6 +32,7 @@ const Origin = @import("Origin.zig");
 const Scheduler = @import("Scheduler.zig");
 const Attribution = @import("Attribution.zig");
 const Execution = @import("Execution.zig");
+const Anchor = @import("handle.zig").Anchor;
 const WasmStreaming = @import("WasmStreaming.zig");
 
 const v8 = js.v8;
@@ -69,8 +70,12 @@ heap_profiler: ?*v8.HeapProfiler = null,
 // references Env.templates
 templates: []*const v8.FunctionTemplate,
 
-// Arena for the lifetime of the context
+/// Arena for the lifetime of the `Context`.
 arena: *lp.Arena,
+
+/// What the handles to this realm point at (see `@handle.zig`).
+/// Outlives the `Context`.
+anchor: *Anchor,
 
 // The call_arena for this context. For main world contexts this is
 // frame.call_arena. For isolated world contexts this is a separate arena
@@ -100,8 +105,9 @@ origin: *Origin,
 // identity while isolated worlds have separate identity tracking.
 identity: *js.Identity,
 
-// Allocator to use for identity map operations. For main world contexts this is
-// page.arena, for isolated worlds it's the isolated world's arena.
+// For wrapper-side allocations that live as long as the identity map (e.g.
+// TaggedOpaque, by-value instances): page.arena for frames, else the worker's
+// or isolated world's arena.
 identity_arena: Allocator,
 
 // Unlike other v8 types, like functions or objects, modules are not shared
@@ -216,6 +222,8 @@ pub fn deinit(self: *Context) void {
         }
     }
 
+    self.anchor.context = null;
+
     const env = self.env;
     defer self.arena.release();
 
@@ -315,7 +323,7 @@ const IdentityResult = struct {
 };
 
 pub fn addIdentity(self: *Context, ptr: usize) !IdentityResult {
-    const gop = try self.identity.identity_map.getOrPut(self.identity_arena, ptr);
+    const gop = try self.identity.identity_map.getOrPut(self.identity.allocator, ptr);
     return .{
         .value_ptr = gop.value_ptr,
         .found_existing = gop.found_existing,
@@ -1408,44 +1416,11 @@ pub fn queueMutationDelivery(self: *Context) !void {
     }.run);
 }
 
-pub fn queueIntersectionChecks(self: *Context) !void {
-    self.enqueueMicrotask(struct {
-        fn run(ctx: *Context) void {
-            switch (ctx.global) {
-                .frame => |frame| Frame.observers.performScheduledIntersectionChecks(frame),
-                .worker => unreachable,
-            }
-        }
-    }.run);
-}
-
 pub fn queueIntersectionDelivery(self: *Context) !void {
     self.enqueueMicrotask(struct {
         fn run(ctx: *Context) void {
             switch (ctx.global) {
                 .frame => |frame| Frame.observers.deliverIntersections(frame),
-                .worker => unreachable,
-            }
-        }
-    }.run);
-}
-
-pub fn queueResizeChecks(self: *Context) !void {
-    self.enqueueMicrotask(struct {
-        fn run(ctx: *Context) void {
-            switch (ctx.global) {
-                .frame => |frame| Frame.observers.performScheduledResizeChecks(frame),
-                .worker => unreachable,
-            }
-        }
-    }.run);
-}
-
-pub fn queueResizeDelivery(self: *Context) !void {
-    self.enqueueMicrotask(struct {
-        fn run(ctx: *Context) void {
-            switch (ctx.global) {
-                .frame => |frame| Frame.observers.deliverResizes(frame),
                 .worker => unreachable,
             }
         }

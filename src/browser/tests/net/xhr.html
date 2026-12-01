@@ -473,6 +473,143 @@
   }
 </script>
 
+<script id=xhr_response_text_strips_utf8_bom type=module>
+  {
+    // Decoding drops a leading UTF-8 BOM, so JSON.parse(responseText) works
+    // the same as responseType = 'json' (jQuery and axios read responseText).
+    const state = await testing.async();
+
+    const json = new TextEncoder().encode('{"ok":true}');
+    const blob = new Blob([new Uint8Array([0xEF, 0xBB, 0xBF]), json], { type: 'application/json' });
+    const blobUrl = URL.createObjectURL(blob);
+
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', blobUrl);
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('{"ok":true}', req.responseText);
+      testing.expectEqual('{"ok":true}', req.response);
+      testing.expectEqual(true, JSON.parse(req.responseText).ok);
+      URL.revokeObjectURL(blobUrl);
+    });
+  }
+</script>
+
+<script id=xhr_text_charset type=module>
+  {
+    // https://xhr.spec.whatwg.org/#text-response: the bytes are decoded with
+    // the charset of the response's Content-Type, not read as UTF-8.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\u00e9', req.responseText);
+      testing.expectEqual('caf\u00e9', req.response);
+    });
+  }
+</script>
+
+<script id=xhr_text_shift_jis type=module>
+  {
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/shift_jis');
+    req.responseType = 'text';
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('\u3042\u65e5', req.response);
+    });
+  }
+</script>
+
+<script id=xhr_text_utf16_bom type=module>
+  {
+    // A BOM wins over the declared charset, and is not part of the text.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/utf16le_bom');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('hi', req.responseText);
+    });
+  }
+</script>
+
+<script id=xhr_text_override_charset type=module>
+  {
+    // The x-user-defined charset maps bytes 0x80-0xFF to U+F780-U+F7FF, which
+    // scripts use to read binary data through responseText.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1');
+    req.overrideMimeType('text/plain; charset=x-user-defined');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\uf7e9', req.responseText);
+    });
+  }
+</script>
+
+<script id=xhr_text_charset_loading type=module>
+  {
+    // Read while loading, then again once done.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    const loading = [];
+    req.onreadystatechange = () => {
+      if (req.readyState === 3) loading.push(req.responseText);
+    };
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/shift_jis');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual(true, loading.length > 0);
+      for (const text of loading) {
+        testing.expectEqual(true, '\u3042\u65e5'.startsWith(text));
+      }
+      testing.expectEqual('\u3042\u65e5', req.responseText);
+      testing.expectEqual('\u3042\u65e5', req.responseText);
+    });
+  }
+</script>
+
+<script id=xhr_text_charset_resend type=module>
+  {
+    // The text decoded for the first response isn't kept for the second.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    let first = null;
+    req.onload = () => {
+      if (first !== null) {
+        state.resolve();
+        return;
+      }
+      first = req.responseText;
+      req.open('GET', 'http://127.0.0.1:9582/xhr/shift_jis');
+      req.send();
+    };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\u00e9', first);
+      testing.expectEqual('\u3042\u65e5', req.responseText);
+    });
+  }
+</script>
+
 <script id=xhr_override_mime type=module>
   {
     // overrideMimeType is callable in state UNSENT (no open() yet)
@@ -1111,8 +1248,7 @@ handler runs, abort() cancels the re-send and no load is delivered.
 <script id=xhr_blob_type type=module>
   {
     // The blob's type is the final MIME type with its parameters, not the
-    // essence Mime.zig keeps. The spec re-serializes it ("text/html;charset=utf-8");
-    // we report the header text as-is, lowercased by Blob.
+    // essence Mime.zig keeps, re-serialized ("text/html;charset=utf-8").
     const state = await testing.async();
 
     const blobType = (path, override) => new Promise((resolve) => {
@@ -1136,7 +1272,7 @@ handler runs, abort() cancels the re-send and no load is delivered.
 
     await state.done(() => {
       testing.diverges('Chrome drops the MIME type parameters', () => {
-        testing.expectEqual('text/html; charset=utf-8', types[0]);
+        testing.expectEqual('text/html;charset=utf-8', types[0]);
         // overrideMimeType() wins over the response's own Content-Type.
         testing.expectEqual('text/plain;charset=iso-8859-1', types[2]);
       });

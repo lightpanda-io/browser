@@ -40,6 +40,7 @@ const DedicatedWorkerJsApis = bridge.DedicatedWorkerJsApis;
 const Snapshot = @This();
 
 const Caller = @import("Caller.zig");
+const Context = @import("Context.zig");
 
 const Realm = enum {
     window,
@@ -322,39 +323,51 @@ fn createSnapshotContext(
     const prototype_key = v8.v8__String__NewFromUtf8(isolate, "prototype", v8.kNormal, 9);
 
     inline for (ContextApis) |JsApi| {
-        @setEvalBranchQuota(10_000);
-        const template_index = comptime bridge.JsApiLookup.getId(JsApi);
-        const func = v8.v8__FunctionTemplate__GetFunction(templates[template_index], context);
-        if (@hasDecl(JsApi.Meta, "name") and comptime isNamespace(JsApi) == false) {
-            const name = JsApi.Meta.name;
-            const v8_class_name = v8.v8__String__NewFromUtf8(isolate, name.ptr, v8.kNormal, @intCast(name.len));
-            var maybe_result: v8.MaybeBool = undefined;
-            // Web IDL: interface objects on the global are non-enumerable.
-            v8.v8__Object__DefineOwnProperty(global_obj, context, v8_class_name, func, v8.DontEnum, &maybe_result);
-
-            if (@hasDecl(JsApi.Meta, "constructor_alias")) {
-                const alias = JsApi.Meta.constructor_alias;
-                const alias_func = generateLegacyFactoryFunction(JsApi, isolate, templates[template_index], func.?, context.?);
-                const v8_alias_name = v8.v8__String__NewFromUtf8(isolate, alias.ptr, v8.kNormal, @intCast(alias.len));
-                var maybe_alias_result: v8.MaybeBool = undefined;
-                v8.v8__Object__DefineOwnProperty(global_obj, context, v8_alias_name, @ptrCast(alias_func), v8.DontEnum, &maybe_alias_result);
+        install: {
+            @setEvalBranchQuota(10_000);
+            const template_index = comptime bridge.JsApiLookup.getId(JsApi);
+            // A lazy interface is only installed as a lazy data property: its
+            // function is built in a context on first read (lazyInterfaceGetter).
+            if (comptime isLazy(JsApi)) {
+                const name = JsApi.Meta.name;
+                const v8_class_name = v8.v8__String__NewFromUtf8(isolate, name.ptr, v8.kNormal, @intCast(name.len));
+                const data = v8.v8__Integer__NewFromUnsigned(isolate, template_index);
+                var maybe_result: v8.MaybeBool = undefined;
+                v8.v8__Object__SetLazyDataProperty(global_obj, context, v8_class_name, lazyInterfaceGetter, @ptrCast(data), v8.DontEnum, v8.kSideEffectType_HasNoSideEffect, &maybe_result);
+                break :install;
             }
-        }
+            const func = v8.v8__FunctionTemplate__GetFunction(templates[template_index], context);
+            if (@hasDecl(JsApi.Meta, "name") and comptime isNamespace(JsApi) == false and bridge.isCrossOrigin(JsApi) == false) {
+                const name = JsApi.Meta.name;
+                const v8_class_name = v8.v8__String__NewFromUtf8(isolate, name.ptr, v8.kNormal, @intCast(name.len));
+                var maybe_result: v8.MaybeBool = undefined;
+                // Web IDL: interface objects on the global are non-enumerable.
+                v8.v8__Object__DefineOwnProperty(global_obj, context, v8_class_name, func, v8.DontEnum, &maybe_result);
 
-        // WebIDL [Exposed=...] gating. Members are installed on the shared
-        // FunctionTemplate by attachClass; here we delete the ones that don't
-        // match this realm from the per-context Func.prototype.
-        if (comptime hasGatedMember(JsApi)) {
-            const func_obj: *const v8.Object = @ptrCast(func);
-            if (v8.v8__Object__Get(func_obj, context, prototype_key)) |proto_handle| {
-                const proto_obj: *const v8.Object = @ptrCast(proto_handle);
-                inline for (@typeInfo(JsApi).@"struct".decl_names) |decl_name| {
-                    const exposed = comptime memberExposed(@field(JsApi, decl_name));
-                    if (comptime exposed != .both and exposed != realm.asExposed()) {
-                        const name: [:0]const u8 = decl_name;
-                        const name_v8 = v8.v8__String__NewFromUtf8(isolate, name.ptr, v8.kNormal, @intCast(name.len));
-                        var maybe_deleted: v8.MaybeBool = undefined;
-                        v8.v8__Object__Delete(proto_obj, context, name_v8, &maybe_deleted);
+                if (@hasDecl(JsApi.Meta, "constructor_alias")) {
+                    const alias = JsApi.Meta.constructor_alias;
+                    const alias_func = generateLegacyFactoryFunction(JsApi, isolate, templates[template_index], func.?, context.?);
+                    const v8_alias_name = v8.v8__String__NewFromUtf8(isolate, alias.ptr, v8.kNormal, @intCast(alias.len));
+                    var maybe_alias_result: v8.MaybeBool = undefined;
+                    v8.v8__Object__DefineOwnProperty(global_obj, context, v8_alias_name, @ptrCast(alias_func), v8.DontEnum, &maybe_alias_result);
+                }
+            }
+
+            // WebIDL [Exposed=...] gating. Members are installed on the shared
+            // FunctionTemplate by attachClass; here we delete the ones that don't
+            // match this realm from the per-context Func.prototype.
+            if (comptime hasGatedMember(JsApi)) {
+                const func_obj: *const v8.Object = @ptrCast(func);
+                if (v8.v8__Object__Get(func_obj, context, prototype_key)) |proto_handle| {
+                    const proto_obj: *const v8.Object = @ptrCast(proto_handle);
+                    inline for (@typeInfo(JsApi).@"struct".decl_names) |decl_name| {
+                        const exposed = comptime memberExposed(@field(JsApi, decl_name));
+                        if (comptime exposed != .both and exposed != realm.asExposed()) {
+                            const name: [:0]const u8 = decl_name;
+                            const name_v8 = v8.v8__String__NewFromUtf8(isolate, name.ptr, v8.kNormal, @intCast(name.len));
+                            var maybe_deleted: v8.MaybeBool = undefined;
+                            v8.v8__Object__Delete(proto_obj, context, name_v8, &maybe_deleted);
+                        }
                     }
                 }
             }
@@ -375,14 +388,17 @@ fn createSnapshotContext(
     // https://groups.google.com/g/v8-users/c/qAQQBmbi--8
     inline for (JsApis, 0..) |JsApi, i| {
         if (comptime protoIndexLookup(JsApi)) |proto_index| {
-            const proto_func = v8.v8__FunctionTemplate__GetFunction(templates[proto_index], context);
-            const proto_obj: *const v8.Object = @ptrCast(proto_func);
+            // A lazy interface links itself in lazyInterfaceGetter
+            if (comptime isLazy(JsApi) == false) {
+                const proto_func = v8.v8__FunctionTemplate__GetFunction(templates[proto_index], context);
+                const proto_obj: *const v8.Object = @ptrCast(proto_func);
 
-            const self_func = v8.v8__FunctionTemplate__GetFunction(templates[i], context);
-            const self_obj: *const v8.Object = @ptrCast(self_func);
+                const self_func = v8.v8__FunctionTemplate__GetFunction(templates[i], context);
+                const self_obj: *const v8.Object = @ptrCast(self_func);
 
-            var maybe_result: v8.MaybeBool = undefined;
-            v8.v8__Object__SetPrototype(self_obj, context, proto_obj, &maybe_result);
+                var maybe_result: v8.MaybeBool = undefined;
+                v8.v8__Object__SetPrototype(self_obj, context, proto_obj, &maybe_result);
+            }
         }
     }
 
@@ -406,6 +422,57 @@ fn createSnapshotContext(
     }
 
     return v8.v8__SnapshotCreator__AddContext(snapshot_creator, context);
+}
+
+// A `Meta.lazy` interface is built in a context on first read, rather than
+// deserialized with every context: for ones most pages never read.
+fn isLazy(comptime JsApi: type) bool {
+    @setEvalBranchQuota(100_000);
+    comptime {
+        if (@hasDecl(JsApi.Meta, "lazy") == false) return false;
+        // The getter builds the bare function: no [Exposed] pruning, no
+        // legacy factory function.
+        if (hasGatedMember(JsApi)) @compileError("lazy interface with [Exposed]-gated members: " ++ JsApi.Meta.name);
+        if (@hasDecl(JsApi.Meta, "constructor_alias")) @compileError("lazy interface with a constructor_alias: " ++ JsApi.Meta.name);
+        if (isNamespace(JsApi)) @compileError("lazy interface not installed on the global: " ++ JsApi.Meta.name);
+        return true;
+    }
+}
+
+const lazy_proto_index = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var table: [JsApis.len]?u16 = undefined;
+    for (JsApis, 0..) |JsApi, i| {
+        table[i] = protoIndexLookup(JsApi);
+        // An eager subclass instantiates its parent anyway (Inherit), so the
+        // parent being lazy would save nothing.
+        if (table[i]) |proto_index| {
+            if (isLazy(JsApis[proto_index]) and isLazy(JsApi) == false) @compileError("eager interface extends a lazy one");
+        }
+    }
+    break :blk table;
+};
+
+fn lazyInterfaceGetter(c_name: ?*const v8.Name, handle: ?*const v8.PropertyCallbackInfo) callconv(.c) void {
+    _ = c_name;
+    // The window being read, which isn't the current context for
+    // `iframe.contentWindow.WebGLBuffer`.
+    const holder = v8.v8__PropertyCallbackInfo__This(handle).?;
+    const v8_context = v8.v8__Object__GetCreationContext(holder) orelse return;
+    const ctx: *Context = @ptrCast(@alignCast(v8.v8__Context__GetAlignedPointerFromEmbedderData(v8_context, 1) orelse return));
+    const index: usize = @intCast(v8.v8__Integer__Value(@ptrCast(v8.v8__PropertyCallbackInfo__Data(handle).?)));
+
+    const func = v8.v8__FunctionTemplate__GetFunction(ctx.templates[index], v8_context) orelse return;
+    if (lazy_proto_index[index]) |proto_index| {
+        // What the snapshot's prototype-chain loop does for eager interfaces
+        const proto_func = v8.v8__FunctionTemplate__GetFunction(ctx.templates[proto_index], v8_context) orelse return;
+        var maybe_result: v8.MaybeBool = undefined;
+        v8.v8__Object__SetPrototype(@ptrCast(func), v8_context, @ptrCast(proto_func), &maybe_result);
+    }
+
+    var rv: v8.ReturnValue = undefined;
+    v8.v8__PropertyCallbackInfo__GetReturnValue(handle, &rv);
+    v8.v8__ReturnValue__Set(rv, @ptrCast(func));
 }
 
 fn hasGatedMember(comptime JsApi: type) bool {
@@ -435,19 +502,23 @@ fn countExternalReferences() comptime_int {
     // +1 for the illegal constructor callback shared by various types
     count += 1;
 
-    // +1 for the upgrade constructor shared by built-in element interfaces
-    count += 1;
-
     // +1 for the noop function shared by various types
     count += 1;
 
     // +1 for unknownWindowPropertyCallback used on Window's global template
     count += 1;
 
+    // +1 for lazyInterfaceGetter
+    count += 1;
+
     const wpt_extensions_enabled = lp.build_config.wpt_extensions;
 
     inline for (JsApis) |JsApi| {
         if (@hasDecl(JsApi, "constructor")) {
+            count += 1;
+        }
+
+        if (comptime usesBuiltinConstructor(JsApi)) {
             count += 1;
         }
 
@@ -522,13 +593,13 @@ fn collectExternalReferences() *const ExternalReferences {
     references[idx] = @bitCast(@intFromPtr(&illegalConstructorCallback));
     idx += 1;
 
-    references[idx] = @bitCast(@intFromPtr(HtmlElement.JsApi.upgrade_constructor.func));
-    idx += 1;
-
     references[idx] = @bitCast(@intFromPtr(&bridge.Function.noopFunction));
     idx += 1;
 
     references[idx] = @bitCast(@intFromPtr(&bridge.unknownWindowPropertyCallback));
+    idx += 1;
+
+    references[idx] = @bitCast(@intFromPtr(&lazyInterfaceGetter));
     idx += 1;
 
     const wpt_extensions_enabled = lp.build_config.wpt_extensions;
@@ -536,6 +607,11 @@ fn collectExternalReferences() *const ExternalReferences {
     inline for (JsApis) |JsApi| {
         if (@hasDecl(JsApi, "constructor")) {
             references[idx] = @bitCast(@intFromPtr(JsApi.constructor.func));
+            idx += 1;
+        }
+
+        if (comptime usesBuiltinConstructor(JsApi)) {
+            references[idx] = @bitCast(@intFromPtr(HtmlElement.BuiltinConstructor(JsApi.bridge.type).constructor.func));
             idx += 1;
         }
 
@@ -742,8 +818,9 @@ fn generateConstructor(comptime JsApi: type, isolate: *v8.Isolate) *const v8.Fun
         if (@hasDecl(JsApi, "constructor") and !@hasDecl(JsApi.Meta, "constructor_alias")) {
             break :blk .{ JsApi.constructor.func, JsApi.constructor.arity };
         }
-        if (inheritsFromHtmlElement(JsApi)) {
-            break :blk .{ HtmlElement.JsApi.upgrade_constructor.func, @as(c_int, HtmlElement.JsApi.upgrade_constructor.arity) };
+        if (usesBuiltinConstructor(JsApi)) {
+            const builtin = HtmlElement.BuiltinConstructor(JsApi.bridge.type).constructor;
+            break :blk .{ builtin.func, builtin.arity };
         }
         break :blk .{ &illegalConstructorCallback, @as(c_int, 0) };
     };
@@ -799,9 +876,12 @@ fn generateLegacyFactoryFunction(comptime JsApi: type, isolate: *v8.Isolate, int
     return func;
 }
 
-// hard-coded special case for HtmlElement which can be extended but not
-// instantiated.
-fn inheritsFromHtmlElement(comptime JsApi: type) bool {
+// A builtin html element interface (HTMLDivElement) without a constructor of
+// its own: see HtmlElement.BuiltinConstructor. HTMLElement has its own.
+fn usesBuiltinConstructor(comptime JsApi: type) bool {
+    if (@hasDecl(JsApi, "constructor") and !@hasDecl(JsApi.Meta, "constructor_alias")) {
+        return false;
+    }
     if (JsApi.bridge.type == HtmlElement) {
         return false;
     }
@@ -816,7 +896,10 @@ fn isNamespace(comptime JsApi: type) bool {
 const Unforgeable = struct {
     Owner: type,
     name: [:0]const u8,
-    accessor: bridge.Accessor,
+    member: union(enum) {
+        accessor: bridge.Accessor,
+        function: bridge.Function,
+    },
 };
 
 fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolate, template: *const v8.FunctionTemplate, define_on: ?*const v8.ObjectTemplate) void {
@@ -827,7 +910,8 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
     // Namespace objects (e.g. console) expose their members as own properties
     // of each instance rather than via the prototype, so Object.entries(...)
     // returns them. See https://console.spec.whatwg.org/#console-namespace.
-    const own_properties = isNamespace(JsApi);
+    // Same with cross-origin objects as their prototype is null.
+    const own_properties = isNamespace(JsApi) or bridge.isCrossOrigin(JsApi);
     const member_template = if (own_properties) instance else prototype;
 
     const decl_names = @typeInfo(JsApi).@"struct".decl_names;
@@ -858,31 +942,23 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
                     // later in this function.
                     continue;
                 }
-                attachAccessorProperty(name, value, isolate, template, signature, define_on orelse prototype);
+                attachAccessorProperty(name, value, isolate, template, signature, define_on orelse member_template);
             },
             bridge.Function => {
                 if (value.wpt_only and wpt_extensions_enabled == false) {
                     continue;
                 }
 
-                // For non-static functions, use the signature to validate the
-                // receiver, unless the operation has to reject rather than throw.
-                const func_signature = if (value.static or value.rejects_bad_receiver) null else signature;
-                const function_template = v8.v8__FunctionTemplate__New__Config(isolate, &.{
-                    .callback = value.func,
-                    .length = value.arity,
-                    .signature = func_signature,
-                }).?;
-                // A member may override its JS-visible name (see Response.json_static)
-                const fn_name = value.js_name orelse name;
-                const js_name = v8.v8__String__NewFromUtf8(isolate, fn_name.ptr, v8.kNormal, @intCast(fn_name.len));
-                v8.v8__FunctionTemplate__SetClassName(function_template, js_name);
+                if (comptime value.unforgeable and !value.static) {
+                    // handled in the unforgeables loop later in this function.
+                    continue;
+                }
                 if (value.static and !own_properties) {
-                    v8.v8__Template__Set(@ptrCast(template), js_name, @ptrCast(function_template), v8.None);
+                    attachFunctionProperty(name, value, isolate, signature, template, v8.None);
                 } else {
                     // Web IDL: operations on the interface prototype object
                     // (and mirrored onto [Global] instances) are enumerable.
-                    v8.v8__Template__Set(@ptrCast(define_on orelse member_template), js_name, @ptrCast(function_template), v8.None);
+                    attachFunctionProperty(name, value, isolate, signature, define_on orelse member_template, v8.None);
                 }
             },
             bridge.Indexed => {
@@ -952,7 +1028,11 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
             if (comptime bridge.inheritsOrIs(JsApi, u.Owner)) {
                 // unforgeables attributes aren't only applied directly on the
                 // instance, they're also applied directly on every child instance
-                attachAccessorProperty(u.name, u.accessor, isolate, template, signature, instance);
+                switch (u.member) {
+                    .accessor => |a| attachAccessorProperty(u.name, a, isolate, template, signature, instance),
+                    // Web IDL: an unforgeable operation is { writable: false, configurable: false }
+                    .function => |f| attachFunctionProperty(u.name, f, isolate, signature, instance, v8.ReadOnly + v8.DontDelete),
+                }
             }
         }
     }
@@ -1019,8 +1099,14 @@ const unforgeables: []const Unforgeable = blk: {
     for (JsApis) |Api| {
         for (@typeInfo(Api).@"struct".decl_names) |decl_name| {
             const value = @field(Api, decl_name);
-            if (@TypeOf(value) == bridge.Accessor and value.unforgeable and !value.static) {
-                list = list ++ &[_]Unforgeable{.{ .Owner = Api, .name = decl_name, .accessor = value }};
+            switch (@TypeOf(value)) {
+                bridge.Accessor => if (value.unforgeable and !value.static) {
+                    list = list ++ &[_]Unforgeable{.{ .Owner = Api, .name = decl_name, .member = .{ .accessor = value } }};
+                },
+                bridge.Function => if (value.unforgeable and !value.static) {
+                    list = list ++ &[_]Unforgeable{.{ .Owner = Api, .name = decl_name, .member = .{ .function = value } }};
+                },
+                else => {},
             }
         }
     }
@@ -1033,6 +1119,22 @@ const unforgeables: []const Unforgeable = blk: {
 // and define_on != null. This is the "flattening" pass, and it defines all of
 // the functions/accessors on directly on the global instance. Thus, globals have
 // it defined on both their prototype (first pass) and their own instance (2nd pass).
+fn attachFunctionProperty(comptime name: [:0]const u8, value: bridge.Function, isolate: *v8.Isolate, signature: anytype, target: anytype, attribute: v8.PropertyAttribute) void {
+    // For non-static functions, use the signature to validate the
+    // receiver, unless the operation has to reject rather than throw.
+    const func_signature = if (value.static or value.rejects_bad_receiver) null else signature;
+    const function_template = v8.v8__FunctionTemplate__New__Config(isolate, &.{
+        .callback = value.func,
+        .length = @intCast(value.arity),
+        .signature = func_signature,
+    }).?;
+    // A member may override its JS-visible name (see Response.json_static)
+    const fn_name = value.js_name orelse name;
+    const js_name = v8.v8__String__NewFromUtf8(isolate, fn_name.ptr, v8.kNormal, @intCast(fn_name.len));
+    v8.v8__FunctionTemplate__SetClassName(function_template, js_name);
+    v8.v8__Template__Set(@ptrCast(target), js_name, @ptrCast(function_template), attribute);
+}
+
 fn attachAccessorProperty(comptime name: [:0]const u8, value: bridge.Accessor, isolate: *v8.Isolate, template: *const v8.FunctionTemplate, signature: anytype, target: anytype) void {
     const js_name = v8.v8__String__NewFromUtf8(isolate, name.ptr, v8.kNormal, @intCast(name.len));
     const getter_signature = if (value.static) null else signature;

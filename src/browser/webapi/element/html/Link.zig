@@ -177,7 +177,6 @@ pub const JsApi = struct {
     };
 
     const reflect = Element.Reflect(Link);
-    pub const nonce = reflect.string("nonce");
 
     pub const as = reflect.enumerated("as", &.{ "fetch", "audio", "document", "embed", "font", "image", "manifest", "object", "report", "script", "sharedworker", "style", "track", "video", "worker", "xslt" }, .{});
     pub const rel = bridge.accessor(Link.getRel, Link.setRel, .{ .ce_reactions = true });
@@ -232,6 +231,10 @@ test "WebApi: HTML.Link" {
 test "WebApi: HTML.Link external stylesheet" {
     testing.silenceLog(&.{.http});
     try testing.htmlRunner("css/external_stylesheet.html", .{ .load_resources = .{ .stylesheet = true } });
+}
+
+test "WebApi: HTML.Link stylesheet prescan" {
+    try testing.htmlRunner("css/stylesheet_prescan.html", .{ .load_resources = .{ .stylesheet = true } });
 }
 
 test "WebApi: HTML.Link external stylesheet charset" {

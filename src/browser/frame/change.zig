@@ -50,6 +50,9 @@ pub fn attributeSet(element: *Element, name: String, old: ?String, new: String, 
 
 /// A style attribute write no selector can see (see Attribute.List.putInertStyle).
 pub fn inertStyleSet(element: *Element, frame: *Frame) void {
+    if (element.ownerFrame(frame)) |owner| {
+        owner._style_manager.hitInputWritten();
+    }
     if (detachedHandled(element.asNode(), frame) == false) {
         layoutObserversChanged(frame);
     }
@@ -65,6 +68,8 @@ fn attributeChanged(element: *Element, name: String, old: ?[]const u8, new: ?[]c
     }
     // A frameless document (DOMParser, XHR) has no styles
     const owner = element.ownerFrame(frame) orelse return;
+    owner._style_manager.hitInputWritten();
+    owner._style_manager.ancestorTokensChanged(element, name, old, new);
     if (owner._style_manager.readsAttribute(name.str()) == false) {
         // no selector reads it, and neither does the engine
         return;
@@ -99,6 +104,13 @@ pub fn childRemoved(parent: *Node, child: *Node, previous_sibling: ?*Node, next_
 
 fn treeChanged(parent: *Node, child: *Node, previous: ?*Node, next: ?*Node, op: StyleManager.TreeChange, frame: *Frame) void {
     frame.page.dom_version += 1;
+    if (op == .inserted) {
+        // Attached or not: a subtree moved into a detached one is one more
+        // move away from being inserted back
+        if (parent.ownerFrame(frame)) |owner| {
+            owner._style_manager.ancestorsMoved(child);
+        }
+    }
     if (detachedHandled(parent, frame)) {
         // A removed child takes its entries along, out of parent's tree
         if (op == .inserted or detachedHandled(child, frame)) {
@@ -121,9 +133,15 @@ fn treeChanged(parent: *Node, child: *Node, previous: ?*Node, next: ?*Node, op: 
 /// parser's root memo stays valid (an insertion never changes an existing
 /// node's root).
 pub fn parserInserted(parent: *Node, child: *Node, frame: *Frame) void {
-    _ = child;
+    // The adoption agency moves elements the parser already inserted
+    frame._style_manager.ancestorsMoved(child);
     // During a parse insert, only a fragment can be detached.
-    if (frame._parse_mode == .fragment and detachedHandled(parent, frame)) {
+    if (frame._parse_mode == .fragment) {
+        if (detachedHandled(parent, frame)) {
+            return;
+        }
+        // fragmentParsed stamps the lot
+    } else if (frame._style_manager.parserInserted(parent, child)) {
         return;
     }
     styleChanged(frame);
@@ -143,12 +161,12 @@ pub fn fragmentParsed(parent: *Node, frame: *Frame) void {
 }
 
 /// Text data can flip `:empty` but never a live collection, so only the style
-/// stamp moves. Not renderingChanged: the layout observers only react to
-/// connectivity, which a text edit can't change.
+/// stamp moves. Its box can grow or shrink, which only ResizeObserver reads.
 pub fn textChanged(cdata: *CData, old: String, frame: *Frame) void {
     _ = old;
     if (detachedHandled(cdata.asNode(), frame) == false) {
         styleChanged(frame);
+        observers.layoutChanged(frame, .resize);
     }
 }
 
@@ -194,9 +212,13 @@ fn joinsFormControls(element: *Element) bool {
 }
 
 pub fn focusChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
-    _ = old;
-    _ = new;
-    styleChanged(frame);
+    // Both are in the document whose active element moved
+    const element = new orelse old orelse return;
+    // A frameless document (DOMParser, XHR) has no styles
+    const owner = element.ownerFrame(frame) orelse return;
+    if (owner._style_manager.focusChanged(old, new) == false) {
+        styleChanged(frame);
+    }
 }
 
 pub const DocumentState = enum {
@@ -215,7 +237,7 @@ pub fn documentStateChanged(state: DocumentState, frame: *Frame) void {
 /// rebuilt. An observed size can change without any element changing.
 pub fn rulesChanged(frame: *Frame) void {
     styleChanged(frame);
-    observers.scheduleResizeDelivery(frame);
+    observers.scheduleResizeChecks(frame);
 }
 
 /// The host's children leave the flat tree until a slot takes them.
@@ -277,8 +299,7 @@ fn renderingChanged(frame: *Frame) void {
 /// A change that can move a box without changing any selector match or
 /// cascaded value, like an inline transform: only the layout observers look.
 fn layoutObserversChanged(frame: *Frame) void {
-    observers.scheduleIntersectionChecks(frame);
-    observers.scheduleResizeChecks(frame);
+    observers.layoutChanged(frame, .all);
 }
 
 /// Stamps the cascade: any change that can alter a selector match or cascade

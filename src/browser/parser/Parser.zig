@@ -156,6 +156,11 @@ pub fn flushPendingText(self: *Parser) !void {
         self.buf.items,
         .{ .dupe = true },
     );
+    // The node grew since its insert: what read its first chunk is stale
+    const node = pt.text_node.asNode();
+    if (node._parent) |parent| {
+        Frame.change.parserInserted(parent, node, self.frame);
+    }
 }
 
 fn appendTextChunk(self: *Parser, parent: *Node, txt: []const u8) !void {
@@ -175,7 +180,7 @@ fn appendTextChunk(self: *Parser, parent: *Node, txt: []const u8) !void {
     }
 
     if (parent.lastChild()) |sibling| {
-        if (sibling.is(CData.Text)) |tn| {
+        if (sibling.exclusiveText()) |tn| {
             // Existing text sibling without a matching pending_text. Seed the
             // buf from its _data and register pending so subsequent chunks
             // accumulate cheaply.
@@ -209,6 +214,7 @@ const Error = struct {
         append,
         create_element,
         create_comment,
+        create_cdata,
         create_processing_instruction,
         append_doctype_to_document,
         add_attrs_if_missing,
@@ -299,6 +305,7 @@ pub fn parseXML(self: *Parser, xml: []const u8) void {
         xmlParseErrorCallback,
         popCallback,
         createCommentCallback,
+        createCDATASectionCallback,
         createProcessingInstruction,
         appendDoctypeToDocument,
         addAttrsIfMissingCallback,
@@ -640,6 +647,25 @@ fn _createCommentCallback(self: *Parser, str: []const u8) !*anyopaque {
     return pn;
 }
 
+fn createCDATASectionCallback(ctx: *anyopaque, str: h5e.StringSlice) callconv(.c) ?*anyopaque {
+    const self: *Parser = @ptrCast(@alignCast(ctx));
+    const cp = self.frame._ce_reactions.push();
+    defer self.frame._ce_reactions.popAndInvoke(cp, self.frame);
+    return self._createCDATASectionCallback(str.slice()) catch |err| {
+        self.err = .{ .err = err, .source = .create_cdata };
+        return null;
+    };
+}
+fn _createCDATASectionCallback(self: *Parser, str: []const u8) !*anyopaque {
+    const node = try Frame.node_factory.createCDATASection(self.creation_document, str);
+    const pn = try self.arena.create(ParsedNode);
+    pn.* = .{
+        .data = null,
+        .node = node,
+    };
+    return pn;
+}
+
 fn createProcessingInstruction(ctx: *anyopaque, target: h5e.StringSlice, data: h5e.StringSlice) callconv(.c) ?*anyopaque {
     const self: *Parser = @ptrCast(@alignCast(ctx));
     const cp = self.frame._ce_reactions.push();
@@ -936,6 +962,18 @@ fn _reparentChildrenCallback(self: *Parser, node_pn: *ParsedNode, new_parent_pn:
         }
         new_parent_pn.placed = true;
     }
+
+    // A custom element reaction on new_parent can have moved it under one of
+    // node's children. When this is detected, it is removed and left out.
+    // https://bugzilla.mozilla.org/show_bug.cgi?id=2055869
+    var ancestor = new_parent;
+    while (ancestor._parent) |parent| : (ancestor = parent) {
+        if (parent == node) {
+            self.frame.removeNode(node, ancestor, .{ .reconnect_to = null });
+            break;
+        }
+    }
+
     try self.frame.appendAllChildren(node, new_parent);
 }
 
@@ -1098,6 +1136,10 @@ fn pollTerminate(self: *Parser) bool {
 const testing = @import("../../testing.zig");
 const TreeWalker = @import("../webapi/TreeWalker.zig");
 test "Parser: isWellFormedXML" {
+    try testing.expectEqual(true, isWellFormedXML("<r xmlns=\"urn:a\"><![CDATA[x<y]]><![CDATA[]]></r>"));
+    try testing.expectEqual(false, isWellFormedXML("<![CDATA[]]><r/>"));
+    try testing.expectEqual(false, isWellFormedXML("<r/><![CDATA[ ]]>"));
+    try testing.expectEqual(false, isWellFormedXML("<r><![CDATA[unclosed</r>"));
     try testing.expectEqual(true, isWellFormedXML("<?xml version=\"1.0\"?><a><b/>&nbsp;&amp;</a>"));
     try testing.expectEqual(true, isWellFormedXML("<!DOCTYPE svg [ <!ENTITY x \"y\"> ]><svg/>"));
     try testing.expectEqual(false, isWellFormedXML("<a><b></a>"));

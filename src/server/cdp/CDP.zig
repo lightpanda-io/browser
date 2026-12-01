@@ -84,6 +84,7 @@ browser_session_id: ?[]const u8 = null,
 
 browser_context: ?*BrowserContext,
 browser_contexts: std.ArrayList(*BrowserContext) = .empty,
+timezone_override_context: ?*BrowserContext = null,
 retired_contexts: std.ArrayList(*BrowserContext) = .empty,
 next_group_id: js.Inspector.GroupId = 1,
 tick_depth: usize = 0,
@@ -311,7 +312,26 @@ fn dispatchStartupCommand(command: *Command, method: []const u8) !void {
     // The placeholder session has no page behind it: an empty
     // result would look like success while nothing happened.
     // Say so, and point at the way to get a real target.
-    if (std.mem.eql(u8, method, "Page.navigate")) {
+    const page_needed = blk: {
+        if (std.mem.eql(u8, method, "Page.navigate")) {
+            break :blk true;
+        }
+
+        const i = std.mem.findScalar(u8, method, '.') orelse break :blk false;
+        const action = method[i + 1 ..];
+        if (std.mem.eql(u8, action, "enable") or std.mem.eql(u8, action, "disable")) {
+            break :blk false;
+        }
+        const startup_page_domains = std.StaticStringMap(void).initComptime(.{
+            .{ "DOM", {} },
+            .{ "CSS", {} },
+            .{ "Accessibility", {} },
+            .{ "Input", {} },
+        });
+        break :blk startup_page_domains.has(method[0..i]);
+    };
+
+    if (page_needed) {
         return command.sendError(-32000, "No page on the STARTUP session; create a real target with Target.createTarget", .{});
     }
 
@@ -443,6 +463,12 @@ pub fn disposeBrowserContext(self: *CDP) void {
 }
 
 pub fn disposeContext(self: *CDP, bc: *BrowserContext) void {
+    if (self.timezone_override_context == bc or
+        (self.timezone_override_context == null and self.browser_context == bc))
+    {
+        self.browser.clearTimezoneOverride();
+        self.timezone_override_context = null;
+    }
     if (self.app.config.cookieJarFile()) |path| lp.cookies.saveToFile(&bc.session.cookie_jar, path);
     // Dispatch can occur inside this client's tick. Retain the session and
     // client until every runner has unwound, not just the context allocation.
@@ -998,7 +1024,7 @@ pub const IsolatedWorld = struct {
     // Identity tracking for this isolated world (separate from main world).
     // Shared by all of the world's frame contexts, like the main world shares
     // Page.identity across frames, and reset with them on root teardown.
-    identity: js.Identity = .{},
+    identity: js.Identity,
 
     const FrameContext = struct {
         frame: *const Frame,
@@ -1055,6 +1081,7 @@ pub const IsolatedWorld = struct {
             .call_arena = call_arena.allocator(),
             .local_arena = local_arena.allocator(),
             .debug_name = "IsolatedContext",
+            .main_world = frame.main_js,
         });
         errdefer browser.env.destroyContext(ctx);
         try ctx.setOrigin(frame.origin);
@@ -1087,7 +1114,6 @@ pub const IsolatedWorld = struct {
         // The page's objects are going away with the root frame; wrappers
         // keyed by their addresses must not survive to alias a new page's.
         self.identity.deinit();
-        self.identity = .{};
     }
 
     fn destroyFrameContext(self: *IsolatedWorld, fc: FrameContext) void {
@@ -1357,6 +1383,26 @@ test "cdp: Page.navigate on the STARTUP session returns -32000" {
         .params = .{ .url = "https://example.com" },
     });
     try ctx.expectSentError(-32000, "No page on the STARTUP session; create a real target with Target.createTarget", .{ .id = 1 });
+}
+
+test "cdp: page-only domains on the STARTUP session return -32000" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    // #4682: patchright dereferences DOM.getDocument's `root`; an error
+    // takes its `_sendMayFail` early return instead.
+    try ctx.processMessage(.{ .id = 1, .method = "DOM.getDocument", .sessionId = "STARTUP" });
+    try ctx.expectSentError(-32000, "No page on the STARTUP session; create a real target with Target.createTarget", .{ .id = 1 });
+
+    try ctx.processMessage(.{ .id = 2, .method = "Input.dispatchMouseEvent", .sessionId = "STARTUP" });
+    try ctx.expectSentError(-32000, "No page on the STARTUP session; create a real target with Target.createTarget", .{ .id = 2 });
+
+    // enable/disable still succeed so attaching to the placeholder works.
+    try ctx.processMessage(.{ .id = 3, .method = "DOM.enable", .sessionId = "STARTUP" });
+    try ctx.expectSentResult(null, .{ .id = 3, .session_id = "STARTUP" });
+
+    try ctx.processMessage(.{ .id = 4, .method = "Runtime.enable", .sessionId = "STARTUP" });
+    try ctx.expectSentResult(null, .{ .id = 4, .session_id = "STARTUP" });
 }
 
 test "cdp: disconnect latches so the worker keeps exiting" {

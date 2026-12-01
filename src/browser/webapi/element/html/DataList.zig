@@ -19,7 +19,9 @@
 const lp = @import("lightpanda");
 
 const js = @import("../../../js/js.zig");
+const Frame = @import("../../../Frame.zig");
 const Factory = @import("../../../Factory.zig");
+const collections = @import("../../collections.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
@@ -39,6 +41,15 @@ pub fn asNode(self: *DataList) *Node {
     return self.asElement().asNode();
 }
 
+// https://html.spec.whatwg.org/multipage/form-elements.html#dom-datalist-options
+// An HTMLCollection rooted at the datalist whose filter matches option elements.
+fn getOptions(self: *DataList, frame: *Frame) collections.NodeLive(.tag_name_ns) {
+    return collections.NodeLive(.tag_name_ns).init(self.asNode(), .{
+        .namespace = .html,
+        .local_name = comptime .wrap("option"),
+    }, frame);
+}
+
 pub const JsApi = struct {
     pub const bridge = js.Bridge(DataList);
 
@@ -46,4 +57,11 @@ pub const JsApi = struct {
         pub const name = "HTMLDataListElement";
         pub var class_id: bridge.ClassId = undefined;
     };
+
+    pub const options = bridge.accessor(DataList.getOptions, null, .{ .cache = .{ .internal = 1 } });
 };
+
+const testing = @import("../../../../testing.zig");
+test "WebApi: HTML.DataList" {
+    try testing.htmlRunner("element/html/datalist.html", .{});
+}

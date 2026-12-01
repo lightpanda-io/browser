@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
-<meta name=lp-mode content="skipped: asserts our approximate layout (5px default boxes, estimated text widths), not Chrome's real layout">
+<meta name=lp-mode content="skipped: asserts our approximate layout, not Chrome's real layout">
 <script src="../testing.js"></script>
 
 <div id="test1">Test Element</div>
@@ -141,12 +141,14 @@
   lane.innerHTML += lane.innerHTML;
   testing.expectEqual(before * 2, lane.scrollWidth);
 
+  // Each pass doubles the lane: a low guard keeps a regression from eating
+  // the memory.
   let guard = 0;
-  while (lane.scrollWidth < track.offsetWidth * 2 && guard < 50) {
+  while (lane.scrollWidth < track.offsetWidth * 2 && guard < 12) {
     lane.innerHTML += lane.innerHTML;
     guard++;
   }
-  testing.expectTrue(guard < 50);
+  testing.expectTrue(guard < 12);
 }
 </script>
 
@@ -281,7 +283,148 @@
   row.innerHTML = '<div style="width: 100px"></div><div style="width: 100px"></div>';
   document.body.appendChild(row);
   testing.expectEqual(100, row.lastElementChild.offsetLeft - row.firstElementChild.offsetLeft);
+
+  // A run of text is an item of its own, as wide as the same text in an
+  // element; whitespace between items is none (a blog index's
+  // <a>Title<b>date</b></a>)
+  row.innerHTML = '\n  <div style="width: 100px"></div>\n  <div style="width: 100px"></div>\n';
+  testing.expectEqual(100, row.lastElementChild.offsetLeft - row.firstElementChild.offsetLeft);
+  row.innerHTML = '<span>Some title</span><b>Jan 20 2011</b>';
+  const wrapped = row.lastElementChild.offsetLeft - row.offsetLeft;
+  testing.expectTrue(wrapped > 0);
+  row.innerHTML = 'Some title<b>Jan 20 2011</b>';
+  testing.expectEqual(wrapped, row.lastElementChild.offsetLeft - row.offsetLeft);
+  row.innerHTML = 'Some <i style="display: none"></i>title<b>Jan 20 2011</b>';
+  testing.expectEqual(wrapped, row.lastElementChild.offsetLeft - row.offsetLeft);
   row.remove();
+}
+</script>
+
+<script id="tablesStackRowsOfCells">
+{
+  // Rows stack like blocks and fill their table; cells sit side by side and
+  // the row is as tall as its tallest cell. width and height attributes size
+  // the table and its cells, and any CSS size beats them.
+  const wrap = document.createElement('div');
+  wrap.style.width = '600px';
+  wrap.innerHTML = `
+    <table id="tb-table" width="50%">
+      <tr id="tb-r1"><td id="tb-a" width="40">a</td><td id="tb-b">b</td></tr>
+      <tr id="tb-r2"><td id="tb-c" height="30"></td><td id="tb-d" width="0" style="width: 60px"></td></tr>
+    </table>`;
+  document.body.appendChild(wrap);
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+
+  const table = rect('tb-table');
+  const r1 = rect('tb-r1');
+  const r2 = rect('tb-r2');
+  testing.expectEqual(300, table.width);
+  testing.expectEqual(300, r1.width);
+  testing.expectEqual(table.left, r1.left);
+  testing.expectEqual(r1.left, r2.left);
+  testing.expectEqual(r1.top + r1.height, r2.top);
+  testing.expectEqual(r1.height + 30, table.height);
+
+  testing.expectEqual(40, rect('tb-a').width);
+  testing.expectEqual(rect('tb-a').left + 40, rect('tb-b').left);
+  testing.expectEqual(r1.top, rect('tb-b').top);
+  testing.expectEqual(r1.height, rect('tb-b').height);
+
+  testing.expectEqual(30, r2.height);
+  testing.expectEqual(60, rect('tb-d').width);
+  // The cells' widths aren't shared across rows (no columns yet)
+  testing.expectEqual(rect('tb-c').left + rect('tb-c').width, rect('tb-d').left);
+
+  // A CSS width replaces the attribute; removing it brings the attribute back
+  $('#tb-table').style.width = '200px';
+  testing.expectEqual(200, rect('tb-table').width);
+  $('#tb-table').style.width = '';
+  $('#tb-table').setAttribute('width', '120');
+  testing.expectEqual(120, rect('tb-table').width);
+
+  // The same boxes from display values
+  wrap.innerHTML = `
+    <div style="display: table-row-group">
+      <div id="tb-row" style="display: table-row">
+        <div id="tb-e" style="display: table-cell; width: 50px; height: 25px"></div>
+        <div id="tb-f" style="display: table-cell"></div>
+      </div>
+      <div id="tb-next" style="display: table-row"></div>
+    </div>`;
+  testing.expectEqual(600, rect('tb-row').width);
+  testing.expectEqual(rect('tb-e').left + 50, rect('tb-f').left);
+  testing.expectEqual(25, rect('tb-row').height);
+  testing.expectEqual(rect('tb-row').top + 25, rect('tb-next').top);
+
+  wrap.remove();
+}
+</script>
+
+<script id="positionedBoxes">
+{
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `
+    <div id="pb-track" style="position:relative;width:300px;height:20px">
+      <div id="pb-knob" style="position:absolute;left:10px;top:15px;width:20px;height:20px"></div>
+    </div>
+    <div id="pb-out" style="height:0"></div>
+    <div id="pb-a" style="height:10px"></div>
+    <div id="pb-rel" style="position:relative;top:7px;left:3px;height:10px"></div>
+    <div id="pb-after" style="height:10px"></div>
+    <div id="pb-cb" style="position:relative;width:300px;height:100px">
+      <div id="pb-bottom" style="position:absolute;bottom:10px;right:10px;width:50px;height:20px"></div>
+    </div>
+    <div id="pb-outer" style="position:relative">
+      <div style="height:200px"></div>
+      <div><div id="pb-up" style="position:absolute;top:0;left:0;width:30px;height:30px"></div></div>
+    </div>
+    <div id="pb-fixed" style="position:fixed;top:5px;left:6px;width:10px;height:10px"></div>
+    <div style="height:3000px"></div>`;
+  document.body.appendChild(wrap);
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+
+  // An absolute box sits against its positioned ancestor (the issue repro).
+  // It takes no room: the next block stacks below the track, not the knob.
+  const track = rect('pb-track');
+  testing.expectEqual(track.top + 15, rect('pb-knob').top);
+  testing.expectEqual(track.left + 10, rect('pb-knob').left);
+  testing.expectEqual(track.top + 20, rect('pb-out').top);
+
+  // Where the knob hangs below the track, the knob is hit. (Below pb-a's
+  // band: where they overlap, Chrome hits the knob, painted above in-flow
+  // boxes, and we hit the later one.)
+  testing.expectEqual($('#pb-knob'), document.elementFromPoint(track.left + 15, track.top + 32));
+
+  // A relative box moves from where the flow put it; what follows doesn't
+  const a = rect('pb-a');
+  testing.expectEqual(a.top + 17, rect('pb-rel').top);
+  testing.expectEqual(a.left + 3, rect('pb-rel').left);
+  testing.expectEqual(a.top + 20, rect('pb-after').top);
+
+  // bottom and right count from the containing block's far edges
+  const cb = rect('pb-cb');
+  testing.expectEqual(cb.top + 70, rect('pb-bottom').top);
+  testing.expectEqual(cb.left + 240, rect('pb-bottom').left);
+
+  // A positioned box can sit above its parent, and is still hit there
+  const outer = rect('pb-outer');
+  testing.expectEqual(outer.top, rect('pb-up').top);
+  testing.expectEqual($('#pb-up'), document.elementFromPoint(outer.left + 5, outer.top + 5));
+
+  // A fixed box stays put in the viewport, wherever the page is scrolled
+  testing.expectEqual(5, rect('pb-fixed').top);
+  testing.expectEqual(6, rect('pb-fixed').left);
+  window.scrollTo(0, 100);
+  testing.expectEqual(5, rect('pb-fixed').top);
+  window.scrollTo(0, 0);
+
+  // Moving a positioned box moves its subtree with it
+  $('#pb-track').style.top = '40px';
+  testing.expectEqual(track.top + 40, rect('pb-track').top);
+  testing.expectEqual(track.top + 55, rect('pb-knob').top);
+  testing.expectEqual(track.top + 20, rect('pb-out').top);
+
+  wrap.remove();
 }
 </script>
 
@@ -442,6 +585,158 @@
   custom.style.display = 'block';
   testing.expectEqual(700, custom.offsetWidth);
   section.remove();
+}
+</script>
+
+<script id="positionedBoxStretchesBetweenVerticalOffsets">
+{
+  // The height's twin of positionedBoxStretchesBetweenOffsets: with an auto
+  // height and both vertical insets, a positioned box spans its containing
+  // block less the insets (#4263: a `position: fixed; inset: 0` overlay
+  // over a form)
+  const outer = document.createElement('div');
+  outer.style.cssText = 'position: relative';
+  const tall = document.createElement('div');
+  tall.style.height = '200px';
+  const box = document.createElement('div');
+  const child = document.createElement('div');
+  child.style.height = '40px';
+  box.appendChild(child);
+  outer.append(tall, box);
+  document.body.appendChild(outer);
+
+  const height = (css) => { box.style.cssText = css; return box.offsetHeight; };
+  testing.expectEqual(200, height('position: absolute; inset: 0'));
+  testing.expectEqual(200, height('position: absolute; top: 0; bottom: 0'));
+  testing.expectEqual(170, height('position: absolute; top: 10px; bottom: 20px'));
+  testing.expectEqual(160, height('position: absolute; top: 10%; bottom: 10%'));
+  testing.expectEqual(200, height('position: absolute; inset-block: 0'));
+  // The padding is inside the stretched box, whatever box-sizing says
+  testing.expectEqual(200, height('position: absolute; inset: 0; padding: 10px'));
+  testing.expectEqual(200, height('position: absolute; inset: 0; padding: 10px; box-sizing: border-box'));
+  testing.expectEqual(50, height('position: absolute; inset: 0; height: 50px'));
+  testing.expectEqual(100, height('position: absolute; inset: 0; max-height: 100px'));
+  testing.expectEqual(500, height('position: absolute; inset: 0; min-height: 500px'));
+
+  // An auto side sizes to the content
+  testing.expectEqual(40, height('position: absolute; top: 0'));
+  testing.expectEqual(40, height('position: absolute; inset: 0; bottom: auto'));
+  // Offsets don't apply in flow
+  testing.expectEqual(40, height('top: 10px; bottom: 10px'));
+  testing.expectEqual(40, height('position: relative; top: 10px; bottom: 10px'));
+
+  // It follows its containing block as that grows
+  box.style.cssText = 'position: absolute; inset: 0';
+  testing.expectEqual(200, box.getBoundingClientRect().height);
+  tall.style.height = '300px';
+  testing.expectEqual(300, box.getBoundingClientRect().height);
+  const more = document.createElement('div');
+  more.style.height = '50px';
+  outer.appendChild(more);
+  testing.expectEqual(350, box.getBoundingClientRect().height);
+  more.remove();
+  testing.expectEqual(300, box.getBoundingClientRect().height);
+
+  // An inset or a class written after a read sizes it again
+  box.style.top = '100px';
+  testing.expectEqual(200, box.offsetHeight);
+  box.style.top = '0';
+  testing.expectEqual(300, box.offsetHeight);
+  const sheet = document.createElement('style');
+  sheet.textContent = '.pbsbvo-low { bottom: 50px !important }';
+  document.head.appendChild(sheet);
+  testing.expectEqual(300, box.offsetHeight);
+  box.classList.add('pbsbvo-low');
+  testing.expectEqual(250, box.offsetHeight);
+  box.classList.remove('pbsbvo-low');
+  testing.expectEqual(300, box.offsetHeight);
+
+  // The containing block grows through a class on a sibling of the box
+  sheet.textContent += '.pbsbvo-taller { height: 400px !important }';
+  tall.classList.add('pbsbvo-taller');
+  testing.expectEqual(400, box.offsetHeight);
+  tall.classList.remove('pbsbvo-taller');
+  testing.expectEqual(300, box.offsetHeight);
+
+  // A replaced box and a table keep their own height; a form control, like
+  // any other box, stretches
+  const kept = (html) => {
+    box.insertAdjacentHTML('afterend', html);
+    const el = box.nextElementSibling;
+    el.style.cssText += '; position: absolute; top: 0; bottom: 0; margin: 0';
+    const h = el.getBoundingClientRect().height;
+    el.remove();
+    return h;
+  };
+  testing.expectEqual(false, kept('<img>') === 300);
+  testing.expectEqual(false, kept('<progress></progress>') === 300);
+  testing.expectEqual(false, kept('<table><tr><td>x</td></tr></table>') === 300);
+  testing.expectEqual(false, kept('<div style="display: table">x</div>') === 300);
+  testing.expectEqual(300, kept('<button>b</button>'));
+  testing.expectEqual(300, kept('<textarea></textarea>'));
+  testing.expectEqual(300, kept('<div style="display: flex">x</div>'));
+  sheet.remove();
+
+  // A containing block with a declared height: what grows inside it doesn't
+  // move the box, a new declared height does
+  const fixedHeight = document.createElement('div');
+  fixedHeight.className = 'pbsbvo-cb';
+  fixedHeight.innerHTML = '<div><div style="height: 10px"></div></div><div style="position: absolute; inset: 0"></div>';
+  const fixedSheet = document.createElement('style');
+  fixedSheet.textContent = '.pbsbvo-cb { position: relative; height: 200px } .pbsbvo-cb.big { height: 250px }';
+  document.head.appendChild(fixedSheet);
+  document.body.appendChild(fixedHeight);
+  const pinned = fixedHeight.lastElementChild;
+  testing.expectEqual(200, pinned.offsetHeight);
+  fixedHeight.firstElementChild.firstElementChild.style.height = '500px';
+  testing.expectEqual(200, pinned.offsetHeight);
+  fixedHeight.classList.add('big');
+  testing.expectEqual(250, pinned.offsetHeight);
+  fixedHeight.remove();
+  fixedSheet.remove();
+
+  // A stretched box is the containing block of one inside it
+  child.style.cssText = 'position: absolute; top: 10px; bottom: 10px';
+  testing.expectEqual(280, child.offsetHeight);
+  child.style.cssText = 'height: 40px';
+
+  // A fixed box, or one with no positioned ancestor, sizes off the viewport
+  testing.expectEqual(window.innerHeight, height('position: fixed; inset: 0'));
+  testing.expectEqual(window.innerHeight - 30, height('position: fixed; top: 10px; bottom: 20px'));
+  outer.style.position = 'static';
+  testing.expectEqual(window.innerHeight, height('position: absolute; inset: 0'));
+  outer.remove();
+}
+</script>
+
+<script id="fixedInsetOverlayCoversWhatsBelow">
+{
+  // #4263: a busy overlay over a form. A control below the overlay's own
+  // text is covered too, as is one after the page scrolled.
+  const form = document.createElement('div');
+  form.innerHTML = '<div style="height: 120px"></div><button id="fio-submit">Submit</button><div style="height: 3000px"></div>';
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position: fixed; inset: 0; z-index: 99999; background: white';
+  overlay.textContent = 'Please wait';
+  document.body.append(form, overlay);
+
+  const submit = document.getElementById('fio-submit');
+  const center = () => {
+    const r = submit.getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  };
+  testing.expectEqual(overlay, document.elementFromPoint(...center()));
+  testing.expectEqual(overlay, document.elementFromPoint(window.innerWidth - 5, window.innerHeight - 5));
+
+  window.scrollTo(0, 100);
+  testing.expectEqual(0, overlay.getBoundingClientRect().top);
+  testing.expectEqual(window.innerHeight, overlay.getBoundingClientRect().height);
+  testing.expectEqual(overlay, document.elementFromPoint(...center()));
+  window.scrollTo(0, 0);
+
+  overlay.remove();
+  testing.expectEqual(submit, document.elementFromPoint(...center()));
+  form.remove();
 }
 </script>
 
@@ -616,6 +911,103 @@
 }
 </script>
 
+<script id="gridColumnsDecideTheRow">
+{
+  // A grid without column tracks has one implicit column: its items stack
+  // (a card's title, description and date). Two tracks or more put the
+  // first items side by side, as does grid-auto-flow: column.
+  const tops = (css) => {
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display: grid; ' + css;
+    grid.innerHTML = '<div style="height: 10px"></div><div style="height: 10px"></div><div style="height: 10px"></div>';
+    document.body.appendChild(grid);
+    const result = [...grid.children].map((c) => c.getBoundingClientRect().top - grid.getBoundingClientRect().top);
+    const height = grid.getBoundingClientRect().height;
+    grid.remove();
+    return [...result, height];
+  };
+  testing.expectEqual([0, 10, 20, 30], tops(''));
+  testing.expectEqual([0, 10, 20, 30], tops('grid-template-columns: 1fr'));
+  testing.expectEqual([0, 10, 20, 30], tops('grid-template-columns: [full] minmax(0, 1fr) [end]'));
+  testing.expectEqual([0, 0, 0, 10], tops('grid-template-columns: repeat(3, 1fr)'));
+  testing.expectEqual([0, 0, 0, 10], tops('grid-template-columns: 100px minmax(0, 1fr) 100px'));
+  testing.expectEqual([0, 0, 0, 10], tops('grid-template: auto / 1fr 1fr 1fr'));
+  testing.expectEqual([0, 10, 20, 30], tops('grid-template: auto / 1fr'));
+  testing.expectEqual([0, 0, 0, 10], tops('grid-auto-flow: column'));
+  testing.expectEqual([0, 0, 0, 10], tops('grid: auto / auto-flow'));
+}
+</script>
+
+<script id="gridItemsWrapOntoRows">
+{
+  // Items fill a grid's columns, then wrap onto the next row, as tall as its
+  // tallest item. A span takes that many columns; a start line behind the
+  // row's next free column goes on the next row.
+  const tops = (css, items) => {
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display: grid; width: 300px; ' + css;
+    for (const [height, item] of items) {
+      const child = document.createElement('div');
+      child.style.cssText = 'height: ' + height + 'px; ' + item;
+      grid.appendChild(child);
+    }
+    document.body.appendChild(grid);
+    const top = grid.getBoundingClientRect().top;
+    const result = [...grid.children].map((c) => c.getBoundingClientRect().top - top);
+    const height = grid.getBoundingClientRect().height;
+    grid.remove();
+    return [...result, height];
+  };
+  const plain = (...heights) => heights.map((h) => [h, '']);
+
+  testing.expectEqual([0, 0, 0, 20, 20, 20, 50, 60], tops('grid-template-columns: repeat(3, 1fr)', plain(10, 20, 10, 5, 5, 30, 10)));
+  // Every item spanning the columns: they stack (BBC's story lists)
+  const full = [[10, 'grid-column: 1 / span 6'], [10, 'grid-column: 1 / span 6'], [10, 'grid-column: 1 / span 6']];
+  testing.expectEqual([0, 10, 20, 30], tops('grid-template-columns: repeat(6, 1fr)', full));
+  const toEnd = [[10, 'grid-column: 1 / -1'], [10, 'grid-column: 1 / -1']];
+  testing.expectEqual([0, 10, 20], tops('grid-template-columns: repeat(4, 1fr)', toEnd));
+  const spans = [[10, 'grid-column: span 2'], [10, 'grid-column: span 2'], [10, 'grid-column: span 3'], [10, '']];
+  testing.expectEqual([0, 0, 10, 10, 20], tops('grid-template-columns: repeat(4, 1fr)', spans));
+  const back = [[10, ''], [10, 'grid-column-start: 1'], [10, '']];
+  testing.expectEqual([0, 10, 10, 20], tops('grid-template-columns: repeat(3, 1fr)', back));
+  const area = [[10, 'grid-area: auto / 1 / auto / -1'], [10, 'grid-area: auto / 1 / auto / -1']];
+  testing.expectEqual([0, 10, 20], tops('grid-template-columns: 1fr 1fr', area));
+  // As many 100px tracks as 300px holds
+  testing.expectEqual([0, 0, 0, 10, 20], tops('grid-template-columns: repeat(auto-fill, minmax(100px, 1fr))', plain(10, 10, 10, 10)));
+}
+</script>
+
+<script id="gridItemsTakeTheirColumns">
+{
+  // An item is as wide as the columns it spans, at its column's left.
+  const boxes = (css, items) => {
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display: grid; width: 300px; ' + css;
+    for (const item of items) {
+      const child = document.createElement('div');
+      child.style.cssText = 'height: 10px; ' + item;
+      grid.appendChild(child);
+    }
+    document.body.appendChild(grid);
+    const g = grid.getBoundingClientRect();
+    const result = [...grid.children].map((c) => {
+      const r = c.getBoundingClientRect();
+      return [r.left - g.left, r.top - g.top, r.width];
+    });
+    grid.remove();
+    return result;
+  };
+
+  testing.expectEqual([[0, 0, 100], [100, 0, 100], [200, 0, 100], [0, 10, 100]], boxes('grid-template-columns: repeat(3, 1fr)', ['', '', '', '']));
+  testing.expectEqual([[0, 0, 200], [200, 0, 100], [0, 10, 300]], boxes('grid-template-columns: repeat(3, 1fr)', ['grid-column: span 2', '', 'grid-column: 1 / -1']));
+  testing.expectEqual([[200, 0, 100], [0, 10, 100]], boxes('grid-template-columns: repeat(3, 1fr)', ['grid-column-start: 3', '']));
+  testing.expectEqual([[0, 0, 60], [60, 0, 60], [120, 0, 60], [180, 0, 60], [240, 0, 60]], boxes('grid-template-columns: repeat(5, 1fr)', ['', '', '', '', '']));
+  testing.expectEqual([[0, 0, 100], [100, 0, 100], [200, 0, 100], [0, 10, 100]], boxes('grid-template-columns: repeat(auto-fill, minmax(100px, 1fr))', ['', '', '', '']));
+  // An explicit width keeps it, at its column
+  testing.expectEqual([[0, 0, 50], [100, 0, 100]], boxes('grid-template-columns: 1fr 1fr 1fr', ['width: 50px', '']));
+}
+</script>
+
 <script id="displayContentsIsTransparent">
 {
   // display: contents generates no box: it reports no size, and its children
@@ -764,7 +1156,7 @@
     testing.expectEqual(200, second.offsetWidth, css);
     row.remove();
   }
-  for (const css of ['flex: 1', 'flex: 0 1 auto', 'flex: auto', 'flex-shrink: 2']) {
+  for (const css of ['flex: 0 1 auto', 'flex: auto', 'flex-shrink: 2']) {
     const { row, first } = pair(css, '');
     testing.expectEqual(300, first.offsetWidth, css);
     row.remove();
@@ -1091,8 +1483,12 @@
 <script id="scrollHeightMarqueeLoop">
 {
   // The vertical counterpart of scrollWidthMarqueeLoop: a ticker that grows
-  // its lane until it is twice the height of its container.
+  // its lane until it is twice the height of its container. The track needs
+  // its own height: an auto one grows with the lane, and the loop never ends
+  // (in Chrome too).
   const track = document.createElement('div');
+  track.style.height = '40px';
+  track.style.overflow = 'hidden';
   const lane = document.createElement('div');
   lane.innerHTML = '<div>item</div>';
   track.appendChild(lane);
@@ -1104,11 +1500,13 @@
   testing.expectEqual(before * 2, lane.scrollHeight);
 
   let guard = 0;
-  while (lane.scrollHeight < track.offsetHeight * 2 && guard < 50) {
+  // Each pass doubles the lane: a low guard keeps a regression from eating
+  // the memory.
+  while (lane.scrollHeight < track.offsetHeight * 2 && guard < 12) {
     lane.innerHTML += lane.innerHTML;
     guard++;
   }
-  testing.expectTrue(guard < 50);
+  testing.expectTrue(guard < 12);
 }
 </script>
 <script id="scrollPosition">
@@ -1428,8 +1826,8 @@
   testing.expectTrue(box.scrollTop > 0);
   testing.expectEqual(box.scrollHeight - box.clientHeight, box.scrollTop);
 
-  // Without one, it isn't measured
-  testing.expectEqual(5, $('#textFree').scrollHeight);
+  // Without one, text is one line tall
+  testing.expectEqual(20, $('#textFree').scrollHeight);
 
   const small = $('#textSmall');
   const before = small.clientHeight;
@@ -1438,9 +1836,46 @@
 }
 </script>
 
+<div id="lineHead">text<div style="height: 10px"></div></div>
+<div id="lineTail"><div style="height: 10px"></div>text</div>
+<div id="lineInline"><span></span>text</div>
+<div id="lineBlank">
+</div>
+
+<script id="textWithoutWidthIsOneLine">
+{
+  // Text before a block is a line above it
+  testing.expectEqual(30, $('#lineHead').scrollHeight);
+  // Text after a block is a line below it
+  testing.expectEqual(30, $('#lineTail').scrollHeight);
+  // Text after an inline shares its line
+  testing.expectEqual(20, $('#lineInline').scrollHeight);
+  // Whitespace adds nothing
+  testing.expectEqual(5, $('#lineBlank').scrollHeight);
+}
+</script>
+
 <div id="textWrapped" style="width: 100px">one two three four five six seven eight nine ten</div>
 <div id="textNowrap" style="width: 100px; white-space: nowrap">one two three four five six seven eight nine ten</div>
 <div id="textWrapModeNowrap" style="width: 100px; text-wrap: nowrap">one two three four five six seven eight nine ten</div>
+
+<div style="width: 100px"><div id="textWrappedByParent">one two three four five six seven eight nine ten</div></div>
+
+<script id="textWrapsAtItsBoxWidth">
+{
+  // Without a declared width, text wraps at the width layout gives its box
+  testing.expectEqual($('#textWrapped').clientHeight, $('#textWrappedByParent').clientHeight);
+  testing.expectTrue($('#textWrappedByParent').clientHeight > $('#lineInline').scrollHeight);
+
+  // ... and in a grid column
+  const grid = document.createElement('div');
+  grid.style.cssText = 'display: grid; grid-template-columns: repeat(3, 1fr); width: 300px';
+  grid.innerHTML = '<div>one two three four five six seven eight nine ten</div><div>one</div><div>one</div>';
+  document.body.appendChild(grid);
+  testing.expectEqual($('#textWrapped').clientHeight, grid.firstElementChild.getBoundingClientRect().height);
+  grid.remove();
+}
+</script>
 
 <script id="textNowrapIsOneLine">
 {
@@ -1449,5 +1884,198 @@
   const nowrap = $('#textNowrap').clientHeight;
   testing.expectTrue(nowrap < wrapped);
   testing.expectEqual(nowrap, $('#textWrapModeNowrap').clientHeight);
+}
+</script>
+
+<script id="textWidths">
+{
+  // Text is ~0.6em a glyph and 0.33em a collapsed space, at 16px by default
+  const close = (expected, actual) => testing.expectTrue(Math.abs(expected - actual) < 0.01, `${expected} ~ ${actual}`);
+  const wrap = document.createElement('div');
+  wrap.style.width = '600px';
+  document.body.appendChild(wrap);
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+
+  // An inline box is as wide as its text, its spaces collapsed, and the next
+  // one on the line starts after it and the text before it
+  wrap.innerHTML = '<span id="tw-a">Hello</span><span id="tw-b">\n   a    b  </span><div id="tw-line">abc <b id="tw-c">x</b></div>';
+  close(48, rect('tw-a').width);
+  close(9.6 + 5.28 + 9.6, rect('tw-b').width);
+  close(48, rect('tw-b').left - rect('tw-a').left);
+  close(3 * 9.6 + 5.28, rect('tw-c').left - rect('tw-line').left);
+
+  // A cell is as wide as its text
+  wrap.innerHTML = '<table><tr><td id="tw-cell">Hello</td><td id="tw-next"></td></tr></table>';
+  close(48, rect('tw-next').left - rect('tw-cell').left);
+
+  // Text wraps at its block's width, so it doesn't overflow it; unless it
+  // doesn't wrap, or a word is longer than the line
+  const words = 'word '.repeat(200);
+  wrap.innerHTML = `<div id="tw-wraps" style="width: 100px">${words}</div><div id="tw-nowrap" style="width: 100px; white-space: nowrap">${words}</div><div id="tw-long" style="width: 100px">${'x'.repeat(20)}</div>`;
+  testing.expectEqual(100, $('#tw-wraps').scrollWidth);
+  testing.expectTrue($('#tw-nowrap').scrollWidth > 1000);
+  close(20 * 9.6, $('#tw-long').scrollWidth);
+
+  // A flex item shrinks down to its longest word, not its whole text
+  wrap.innerHTML = `<div style="display: flex; width: 200px"><div id="tw-item">${words}</div></div>`;
+  testing.expectEqual(200, rect('tw-item').width);
+
+  // A shrink-to-fit box sized by wrapping text takes its widest line at the
+  // viewport's width
+  wrap.innerHTML = `<span id="tw-shrink" style="display: inline-block">${words}</span>`;
+  const shrink = rect('tw-shrink').width;
+  testing.expectTrue(shrink <= window.innerWidth && shrink > window.innerWidth - 100);
+
+  wrap.remove();
+}
+</script>
+
+<style>
+  .remBox { width: 10rem; height: 2rem; }
+</style>
+<script id="fontRelativeLengths">
+{
+  const wrap = document.createElement('div');
+  wrap.style.width = '600px';
+  document.body.appendChild(wrap);
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+
+  // A rem is the root's font size, from a sheet too
+  wrap.innerHTML = '<div id="fr-rem" class="remBox"></div>';
+  testing.expectEqual(160, rect('fr-rem').width);
+  testing.expectEqual(32, rect('fr-rem').height);
+
+  // An em is the box's own font size, inherited or not
+  wrap.innerHTML = '<div style="font-size: 20px"><div id="fr-inherited" style="width: 5em; height: 1em"></div><div id="fr-own" style="width: 5em; font-size: 10px"></div></div>';
+  testing.expectEqual(100, rect('fr-inherited').width);
+  testing.expectEqual(20, rect('fr-inherited').height);
+  testing.expectEqual(50, rect('fr-own').width);
+
+  // Limits, margins and insets take them too
+  wrap.innerHTML = '<div id="fr-max" style="max-width: 10em"></div><div id="fr-min" style="display: inline-block; min-width: 3rem"></div><div id="fr-margin" style="margin-left: 2rem; margin-right: 1em"></div><div style="position: relative; width: 300px; height: 10px"><div id="fr-inset" style="position: absolute; left: 1em; right: 1em"></div></div>';
+  testing.expectEqual(160, rect('fr-max').width);
+  testing.expectEqual(48, rect('fr-min').width);
+  testing.expectEqual(600 - 32 - 16, rect('fr-margin').width);
+  testing.expectEqual(300 - 32, rect('fr-inset').width);
+
+  // A font size change resizes them
+  wrap.innerHTML = '<div id="fr-parent" style="font-size: 10px"><div id="fr-child" style="width: 4em"></div></div><div id="fr-rem2" class="remBox"></div>';
+  testing.expectEqual(40, rect('fr-child').width);
+  $('#fr-parent').style.fontSize = '30px';
+  testing.expectEqual(120, rect('fr-child').width);
+  document.documentElement.style.fontSize = '20px';
+  testing.expectEqual(200, rect('fr-rem2').width);
+  document.documentElement.style.fontSize = '';
+  testing.expectEqual(160, rect('fr-rem2').width);
+
+  wrap.remove();
+}
+</script>
+
+<script id="calcLengths">
+{
+  const wrap = document.createElement('div');
+  wrap.style.width = '600px';
+  document.body.appendChild(wrap);
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+
+  // A percentage and a px (or rem) term together
+  wrap.innerHTML = '<div id="ca-width" style="width: calc(100% - 2rem)"></div><div id="ca-negative" style="width: calc(50% - 400px)"></div><div id="ca-max" style="max-width: calc(50% + 1rem)"></div><div id="ca-margin" style="margin: 0 calc(1rem + 4px)"></div>';
+  testing.expectEqual(568, rect('ca-width').width);
+  // A size never goes below 0
+  testing.expectEqual(0, rect('ca-negative').width);
+  wrap.insertAdjacentHTML('beforeend', '<div id="ca-negative-max" style="max-width: calc(10px - 50px)"></div><div id="ca-negative-min" style="width: 30px; min-width: calc(1vw - 5000px)"></div>');
+  testing.expectEqual(0, rect('ca-negative-max').width);
+  testing.expectEqual(30, rect('ca-negative-min').width);
+  testing.expectEqual(316, rect('ca-max').width);
+  testing.expectEqual(560, rect('ca-margin').width);
+
+  // A flex item's percentage is of its row
+  wrap.innerHTML = '<div style="display: flex"><div id="ca-item" style="width: calc(50% - 10px); flex-shrink: 0"></div></div>';
+  testing.expectEqual(290, rect('ca-item').width);
+
+  // Insets, and terms that resolve without a containing block
+  wrap.innerHTML = '<div style="position: relative; width: 300px; height: 10px"><div id="ca-inset" style="position: absolute; left: calc(10% + 5px); right: 0"></div></div><div id="ca-vh" style="height: calc(10vh + 4px); width: calc(2em * 3 + 2px)"></div>';
+  testing.expectEqual(265, rect('ca-inset').width);
+  // Chrome snaps it to 1/64px
+  testing.expectTrue(Math.abs(window.innerHeight / 10 + 4 - rect('ca-vh').height) < 0.1);
+  testing.expectEqual(98, rect('ca-vh').width);
+
+  // Thirds fit their row: the percentage rounds down
+  wrap.innerHTML = '<div id="ca-third" style="width: calc(33.3333% - 20px)"></div>';
+  testing.expectEqual(179.875, rect('ca-third').width);
+
+  // A rem on its own follows the root's font size
+  wrap.innerHTML = '<div id="ca-rem" style="width: calc(2rem + 4px)"></div>';
+  testing.expectEqual(36, rect('ca-rem').width);
+  document.documentElement.style.fontSize = '20px';
+  testing.expectEqual(44, rect('ca-rem').width);
+  document.documentElement.style.fontSize = '';
+  testing.expectEqual(36, rect('ca-rem').width);
+
+  wrap.remove();
+}
+</script>
+
+<style>
+  .mhTall { min-height: 80px; }
+</style>
+<script id="heightLimits">
+{
+  const wrap = document.createElement('div');
+  wrap.style.width = '600px';
+  document.body.appendChild(wrap);
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+  const block = '<div style="height: 100px"></div>';
+
+  // min-height raises an empty box, max-height caps its content, and the
+  // next box starts after the capped height
+  wrap.innerHTML = `<div id="mh-min" style="min-height: 50px"></div><div id="mh-max" style="max-height: 30px">${block}</div><div id="mh-after"></div>`;
+  testing.expectEqual(50, rect('mh-min').height);
+  testing.expectEqual(30, rect('mh-max').height);
+  testing.expectEqual(rect('mh-max').top + 30, rect('mh-after').top);
+
+  // max-height beats height, min-height beats both
+  wrap.innerHTML = '<div id="mh-height" style="height: 100px; max-height: 40px"></div><div id="mh-wins" style="max-height: 10px; min-height: 20px"></div>';
+  testing.expectEqual(40, rect('mh-height').height);
+  testing.expectEqual(20, rect('mh-wins').height);
+
+  // Font and viewport units; a percentage of an auto height doesn't limit
+  wrap.innerHTML = `<div id="mh-units" style="min-height: calc(10vh + 1rem)"></div><div id="mh-percent" style="max-height: 10%">${block}</div>`;
+  testing.expectTrue(Math.abs(window.innerHeight / 10 + 16 - rect('mh-units').height) < 0.1);
+  testing.expectEqual(100, rect('mh-percent').height);
+
+  // A collapsed box keeps its content's scroll height; a capped scroller
+  // scrolls no further than its content
+  wrap.innerHTML = `<div id="mh-collapsed" style="max-height: 0; overflow: hidden">${block}</div><div id="mh-scroller" style="max-height: 50px; overflow: auto"><div style="height: 200px"></div></div>`;
+  testing.expectEqual(0, rect('mh-collapsed').height);
+  testing.expectEqual(100, $('#mh-collapsed').scrollHeight);
+  const scroller = $('#mh-scroller');
+  testing.expectEqual(50, scroller.clientHeight);
+  scroller.scrollTop = 9999;
+  testing.expectEqual(150, scroller.scrollTop);
+
+  // The limits apply to a declared height's scroll height too
+  wrap.innerHTML = '<div id="mh-declared-max" style="height: 100px; max-height: 40px; overflow: auto"></div><div id="mh-declared-min" style="height: 10px; min-height: 50px"></div>';
+  const declared = $('#mh-declared-max');
+  testing.expectEqual(40, declared.clientHeight);
+  testing.expectEqual(40, declared.scrollHeight);
+  testing.expectEqual(50, $('#mh-declared-min').clientHeight);
+  testing.expectEqual(50, $('#mh-declared-min').scrollHeight);
+
+  // Inline writes and class changes move what comes after
+  wrap.innerHTML = `<div id="mh-dyn">${block}</div><div id="mh-next"></div>`;
+  const dyn = $('#mh-dyn');
+  dyn.style.maxHeight = '20px';
+  testing.expectEqual(20, rect('mh-dyn').height);
+  testing.expectEqual(rect('mh-dyn').top + 20, rect('mh-next').top);
+  dyn.style.maxHeight = '';
+  testing.expectEqual(rect('mh-dyn').top + 100, rect('mh-next').top);
+  dyn.innerHTML = '';
+  dyn.classList.add('mhTall');
+  testing.expectEqual(80, rect('mh-dyn').height);
+  testing.expectEqual(rect('mh-dyn').top + 80, rect('mh-next').top);
+
+  wrap.remove();
 }
 </script>

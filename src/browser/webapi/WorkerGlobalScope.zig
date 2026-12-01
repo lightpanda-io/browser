@@ -60,7 +60,9 @@ const WorkerGlobalScope = @This();
 pub const Proto = EventTarget;
 
 _type: Type,
-_frame: *Frame,
+/// The `Frame` that created the `Worker`. Dedicated worker goes away with it;
+/// a shared or `ServiceWorker` belongs to the `Page` and can outlive it.
+_frame: JS.FrameHandle,
 _is_module: bool,
 
 // Meant to follow the same field naming as Page so that an anytype of generic
@@ -69,7 +71,7 @@ _is_module: bool,
 page: *Page,
 _session: *Session,
 _factory: *Factory,
-_identity: JS.Identity = .{},
+_identity: JS.Identity,
 _http_owner: HttpClient.Owner,
 
 arena: Allocator,
@@ -91,6 +93,8 @@ js: *JS.Context,
 // HTTP attribution
 _frame_id: u32,
 _loader_id: u32,
+// The creating frame's, captured at creation since the worker can outlive it.
+_document_frame_id: u32,
 
 // Event management for non-DOM targets in worker context
 _event_manager: EventManagerBase,
@@ -161,16 +165,17 @@ pub fn init(
             ._local_arena = local_arena,
             .call_arena = call_arena.allocator(),
             .local_arena = local_arena.allocator(),
-            ._frame = frame,
+            ._frame = frame.handle(),
             .page = frame.page,
             ._session = session,
-            ._identity = .{},
+            ._identity = .{ .allocator = session.browser.app.allocator },
             ._type = undefined,
             ._proto = undefined,
             ._factory = factory,
             ._is_module = is_module,
             ._frame_id = frame_id,
             ._loader_id = loader_id,
+            ._document_frame_id = frame._frame_id,
             ._event_manager = .init(arena),
             ._script_manager = undefined,
             ._location = .{ ._url = url },
@@ -180,6 +185,7 @@ pub fn init(
         leaf_value,
     });
     const self = leaf._proto;
+    errdefer self._identity.deinit();
     self._type = @unionInit(Type, @tagName(tag), leaf);
 
     self._http_owner = GlobalScope.initHttpOwner(.{ .worker = self });
@@ -258,7 +264,8 @@ pub fn hasDirectListeners(self: *WorkerGlobalScope, target: *EventTarget, typ: [
 // Workers don't have their own Referer; per spec, dedicated worker requests
 // use the parent document's URL. Delegate to the owning frame.
 pub fn headersForRequest(self: *WorkerGlobalScope, transfer: *HttpClient.Transfer, opts: JS.Execution.HeadersForRequestOptions) !void {
-    return self._frame.headersForRequest(transfer, opts);
+    const frame = self._frame.get() orelse return;
+    return frame.headersForRequest(transfer, opts);
 }
 
 pub fn isSameOrigin(self: *const WorkerGlobalScope, url: [:0]const u8) bool {
@@ -294,6 +301,14 @@ pub fn getConsole(self: *WorkerGlobalScope) *Console {
 
 fn setConsole(self: *WorkerGlobalScope, value: JS.Value) void {
     self.replaceGlobalProperty(value, "console");
+}
+
+fn getOrigin(self: *const WorkerGlobalScope) []const u8 {
+    return self.origin orelse "null";
+}
+
+fn setOrigin(self: *WorkerGlobalScope, value: JS.Value) void {
+    self.replaceGlobalProperty(value, "origin");
 }
 
 fn getCrypto(self: *WorkerGlobalScope) *Crypto {
@@ -557,6 +572,7 @@ pub const JsApi = struct {
     }.wrap, null, .{});
     pub const self = bridge.accessor(WorkerGlobalScope.getSelf, WorkerGlobalScope.setSelf, .{});
     pub const location = bridge.accessor(WorkerGlobalScope.getLocation, null, .{});
+    pub const origin = bridge.accessor(WorkerGlobalScope.getOrigin, WorkerGlobalScope.setOrigin, .{});
     pub const indexedDB = bridge.accessor(WorkerGlobalScope.getIndexedDB, null, .{});
     pub const caches = bridge.accessor(WorkerGlobalScope.getCaches, null, .{});
 

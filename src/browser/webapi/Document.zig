@@ -28,7 +28,10 @@ const IdMap = @import("../IdMap.zig");
 const js = @import("../js/js.zig");
 const Page = @import("../Page.zig");
 const Frame = @import("../Frame.zig");
+const layout = @import("../layout.zig");
 const Parser = @import("../parser/Parser.zig");
+const StyleManager = @import("../StyleManager.zig");
+const exec_command = @import("../frame/exec_command.zig");
 
 const Node = @import("Node.zig");
 const Element = @import("Element.zig");
@@ -41,18 +44,19 @@ const DOMNodeIterator = @import("DOMNodeIterator.zig");
 const DOMImplementation = @import("DOMImplementation.zig");
 const StyleSheetList = @import("css/StyleSheetList.zig");
 const FontFaceSet = @import("css/FontFaceSet.zig");
+const DocumentTimeline = @import("animation/DocumentTimeline.zig");
 const Selection = @import("Selection.zig");
 const ModelContext = @import("ModelContext.zig");
 const Sanitizer = @import("Sanitizer.zig");
 const XPathResult = @import("XPathResult.zig");
 const XPathExpression = @import("XPathExpression.zig");
-const exec_command = @import("../frame/exec_command.zig");
 
 pub const XMLDocument = @import("XMLDocument.zig");
 pub const HTMLDocument = @import("HTMLDocument.zig");
 
 const log = lp.log;
 const String = lp.String;
+const Allocator = std.mem.Allocator;
 
 const Document = @This();
 
@@ -87,6 +91,7 @@ _active_element: ?*Element = null,
 _style_sheets: ?*StyleSheetList = null,
 _implementation: ?*DOMImplementation = null,
 _fonts: ?*FontFaceSet = null,
+_timeline: ?*DocumentTimeline = null,
 _script_created_parser: ?Parser.Streaming = null,
 _close_requested: bool = false,
 // an execCommand is running: a nested one is refused
@@ -95,11 +100,9 @@ _exec_command_settings: exec_command.Settings = .{},
 _design_mode: bool = false,
 _adopted_style_sheets: ?js.Object.Global = null,
 _selection: Selection = .{ ._rc = .init(1) },
-// extent() cache, keyed on layout version and viewport.
+// extent() cache, keyed on layout version.
 _extent: ?struct {
     version: usize,
-    viewport_width: u32,
-    viewport_height: u32,
     extent: Extent,
 } = null,
 // Ordered stack of currently-showing popovers
@@ -498,17 +501,14 @@ pub fn getDocumentElement(self: *Document) ?*Element {
 
 pub const Extent = struct { width: f64, height: f64 };
 
-/// The document's size. Height: enough for every synthetic position (5px per
-/// node), the bottom of every element with an inline height, and body's
-/// stacked children. Width: body's widest child. An inline size on body
-/// stretches both. A document without a frame isn't rendered, so it has no
-/// size.
+/// The document's size. Height is body's content (see layout.contentHeight).
+/// Width is the body's widest child. An inline size on body stretches both.
+/// A document without a frame has no size.
 pub fn extent(self: *Document) Extent {
     const frame = self._frame orelse return .{ .width = 0, .height = 0 };
-    const version = frame._style_manager.layoutVersion();
-    const viewport = frame.page.getViewport();
+    const version = frame._style_manager.extentVersion();
     if (self._extent) |cached| {
-        if (cached.version == version and cached.viewport_width == viewport.width and cached.viewport_height == viewport.height) {
+        if (cached.version == version) {
             return cached.extent;
         }
     }
@@ -516,49 +516,37 @@ pub fn extent(self: *Document) Extent {
     const style_manager = &frame._style_manager;
     var size: Extent = .{ .width = 0, .height = 0 };
 
-    // A nested spacer (virtualized lists) must extend the document even when
-    // its auto-height ancestors count as 5px each. Body's own children are
-    // stacked below instead. Only inline heights: virtualizers set theirs
-    // inline, and the cascade per element is too slow on every mutation.
-    // Walks the flat tree, the order Element positions are numbered in.
-    var index: f64 = 0;
-    var tw: TreeWalker.Flat = .init(self.asNode(), .{ .frame = frame });
-    while (tw.next()) |node| : (index += 1) {
-        const el = node.is(Element) orelse continue;
-        const parent = el.asNode().flatTreeParentElement(frame) orelse continue;
-        if (parent.isRootContainer()) {
-            continue;
-        }
-        if (style_manager.inlineSize(el, .height)) |height| {
-            size.height = @max(size.height, index * 5.0 + height);
-        }
-    }
-    size.height = @max(size.height, index * 5.0);
-
-    if (self.is(HTMLDocument) != null) {
-        if (self.getBody()) |html_body| {
-            const body = html_body.asElement();
-            size.height = @max(size.height, body.contentAxis(frame, .height), style_manager.inlineSize(body, .height) orelse 0);
-            size.width = style_manager.inlineSize(body, .width) orelse 0;
-            var children: TreeWalker.FlatChildren = .init(body.asNode(), .{ .frame = frame });
-            while (children.next()) |node| {
-                const el = node.is(Element) orelse continue;
-                if (!style_manager.hasDisplayNone(el)) {
-                    size.width = @max(size.width, el.getElementAxis(frame, .width).value);
-                }
+    const html_body = if (self.is(HTMLDocument) != null) self.getBody() else null;
+    if (html_body) |b| {
+        const body = b.asElement();
+        const html_declared = if (self.getDocumentElement()) |html| style_manager.rootHeight(html) orelse 0 else 0;
+        size.height = @max(self.bodyHeight(body), html_declared);
+        size.width = style_manager.inlineSize(body, .width) orelse 0;
+        var children: TreeWalker.FlatChildren = .init(body.asNode(), .{ .frame = frame });
+        while (children.next()) |node| {
+            const el = node.is(Element) orelse continue;
+            if (!style_manager.hasDisplayNone(el)) {
+                size.width = @max(size.width, el.getElementAxis(frame, .width).value);
             }
         }
+    } else if (self.getDocumentElement()) |root| {
+        size.height = @max(layout.contentHeight(root, frame), style_manager.rootHeight(root) orelse 0);
     }
 
     // Whole pixels, like scroll offsets
     size = .{ .width = @ceil(size.width), .height = @ceil(size.height) };
     self._extent = .{
         .version = version,
-        .viewport_width = viewport.width,
-        .viewport_height = viewport.height,
         .extent = size,
     };
     return size;
+}
+
+/// A declared height only grows it: positions laid out past it must still fit.
+pub fn bodyHeight(self: *Document, body: *Element) f64 {
+    const frame = self._frame orelse return 0;
+    const declared = frame._style_manager.rootHeight(body) orelse 0;
+    return @ceil(@max(layout.contentHeight(body, frame), declared));
 }
 
 /// What the viewport scrolls over: the document, at least viewport-sized.
@@ -589,6 +577,13 @@ fn getImplementation(self: *Document, frame: *Frame) !*DOMImplementation {
     const impl = try frame._factory.create(DOMImplementation{ ._document = self });
     self._implementation = impl;
     return impl;
+}
+
+pub fn getTimeline(self: *Document, frame: *Frame) !*DocumentTimeline {
+    if (self._timeline) |timeline| return timeline;
+    const timeline = try frame._factory.create(DocumentTimeline{ ._document = self });
+    self._timeline = timeline;
+    return timeline;
 }
 
 fn createDocumentFragment(self: *Document, frame: *Frame) !*Node.DocumentFragment {
@@ -1025,76 +1020,288 @@ pub fn hitTestVertical(self: *Document, y: f64, frame: *Frame) !?*Element {
 
 fn hitTestImpl(self: *Document, viewport_x: f64, viewport_y: f64, ignore_x: bool, frame: *Frame) !?*Element {
     // DFS in flat-tree order (shadow content inside its host, slotted nodes
-    // inside their slot, as Element.calculateDocumentPosition lays them out);
-    // topmost = last visited element whose rect contains (x, y).
+    // inside their slot, as layout.zig lays them out); topmost = last visited
+    // element whose rect contains (x, y) that paints over the others.
     //
-    // Faux-layout shortcut: rect.top is calculateDocumentPosition × 5, which is
-    // monotonically increasing in document order. So we maintain a running
-    // preorder counter instead of calling calculateDocumentPosition per node
-    // (which itself is O(N)). Once the counter's y passes the query y, no
-    // later element can contain the point, and we can return.
+    // Positioned boxes and their subtrees paint above the normal flow, in
+    // tree order (CSS 2.1 Appendix E, z-index: auto). So a hit there wins
+    // over one in the flow, even one that comes later in the tree. One with
+    // a z-index makes a stacking context, ordered by it among its siblings
+    // and above or below the flow: see StyleManager.Stacking.
     //
-    // Hidden and inert subtrees still count towards the index so positions
-    // agree with getBoundingClientRect; the exclusion rides down the stack.
-    var topmost: ?*Element = null;
+    // A display:none or inert subtree isn't walked: nothing in it opts out.
+    // Neither is one whose band the point is outside of (see
+    // StyleManager.HitBands), once a walk has recorded them: `recording`
+    // is that walk, which skips nothing but display:none.
+    var hit: ?*Element = null;
+    var hit_order: StyleManager.PaintOrder = undefined;
 
     const root = self.asNode();
     const owner = root.ownerFrame(frame) orelse return null;
     const style_manager = &owner._style_manager;
 
     // (x, y) is viewport-relative; the faux layout is in document coordinates.
-    const x = viewport_x + @as(f64, @floatFromInt(owner.window.getScrollX()));
-    const y = viewport_y + @as(f64, @floatFromInt(owner.window.getScrollY()));
+    const scroll_x = owner.window.getScrollX();
+    const x = viewport_x + @as(f64, @floatFromInt(scroll_x));
+    const scroll_y = owner.window.getScrollY();
+    const y = viewport_y + @as(f64, @floatFromInt(scroll_y));
+    const recording = style_manager.hasHitBands(scroll_y) == false;
+    const point: StyleManager.HitPoint = .{ .x = viewport_x, .y = viewport_y, .scroll_x = scroll_x, .ignore_x = ignore_x };
+    if (recording == false) {
+        if (style_manager.lastHit(point)) |element| {
+            return element;
+        }
+    }
+    if (comptime lp.IS_TEST) {
+        style_manager.hit_walks += 1;
+    }
 
-    const Entry = struct { node: *Node, excluded: bool };
+    // Each entry points at its nearest element ancestor's level (its
+    // flat-tree parent's), which its own box is placed from. Levels are a
+    // stack of their own: one is done once an entry of a shallower one pops.
+    const Entry = struct { node: *Node, level: u32 };
+    var levels: std.ArrayList(HitLevel) = .empty;
+    try levels.append(frame.local_arena, .{ .element = null, .facts = .{}, .row = false, .top = 0, .left = 0, .up = 0, .stacking = &.{} });
     var stack: std.ArrayList(Entry) = .empty;
-    try stack.append(frame.local_arena, .{ .node = root, .excluded = false });
-
-    var preorder_index: f64 = 0;
+    try stack.append(frame.local_arena, .{ .node = root, .level = 0 });
 
     while (stack.items.len > 0) {
         const entry = stack.pop() orelse break;
         const node = entry.node;
-        var excluded = entry.excluded;
-        const pos = preorder_index * 5.0;
-
-        if (pos > y) {
-            // Monotonic: no later element has top <= y, so none can contain (x, y).
-            return topmost;
-        }
-
-        preorder_index += 1;
+        HitLevel.close(&levels, entry.level + 1, recording, style_manager);
+        var level = entry.level;
         if (node.is(Element)) |element| {
-            excluded = excluded or style_manager.hasDisplayNone(element) or element.hasInertAttribute();
-            // Unlike display:none, a child can opt back in, so the subtree is
-            // still walked.
-            if (!excluded and style_manager.isHitTestable(element)) {
-                if (y >= pos and y <= pos + element.boxAxis(frame, .height)) {
-                    if (ignore_x) {
-                        topmost = element;
-                    } else {
-                        // only bother calculating the horiziontal position for
-                        // elements contained by the vertical band
-                        const left = element.horizontalPosition(frame);
-                        if (x >= left and x <= left + element.boxAxis(frame, .width)) {
-                            topmost = element;
-                        }
+            if (recording == false) {
+                if (style_manager.getHitBand(element)) |band| {
+                    if (band.holds(y) == false) {
+                        continue;
                     }
                 }
             }
+            const above = &levels.items[level];
+            if (comptime lp.IS_DEBUG) {
+                std.debug.assert(above.element == element.asNode().flatTreeParentElement(owner));
+            }
+            const facts = style_manager.hitFacts(element);
+            const top = layout.boxTopAt(element, facts.position, above.element, above.top, owner);
+            if (facts.display_none) {
+                if (recording) {
+                    style_manager.setHitBand(element, .none);
+                }
+                continue;
+            }
+            // The bands don't know about inert, an attribute nothing else
+            // here tracks: recording walks its subtree, for the boxes only.
+            const inert = above.inert or element.hasInertAttribute();
+            if (inert and recording == false) {
+                continue;
+            }
+            // Recording needs it for every box, a hit only once y is past the top
+            const recorded_height: ?f64 = if (recording) layout.boxHeight(element, owner) else null;
+            const band: StyleManager.HitBand = if (recorded_height) |height| .of(top, height) else .none;
+            // Unlike display:none, visibility and pointer-events let a child
+            // opt back in, so the subtree is still walked. So is a subtree
+            // that starts below y: a positioned box in it can sit higher.
+            var left: ?f64 = null;
+            var stacking: ?*const StyleManager.Stacking = null;
+            if (inert == false and facts.hittable and y >= top and y <= top + (recorded_height orelse layout.boxHeight(element, owner))) {
+                var inside = true;
+                if (ignore_x == false) {
+                    // only bother calculating the horiziontal position for
+                    // elements contained by the vertical band
+                    const l = HitLevel.leftOf(levels.items, element, facts, level, owner, frame);
+                    inside = x >= l and x <= l + element.boxAxis(frame, .width);
+                    left = l;
+                }
+                if (inside) {
+                    // Read for a hit only: most boxes the walk visits aren't
+                    const own = try HitLevel.stackingOf(frame.local_arena, levels.items, level, element, facts, style_manager);
+                    const order = own.order();
+                    if (hit == null or order.covers(hit_order)) {
+                        hit = element;
+                        hit_order = order;
+                    }
+                    stacking = own;
+                }
+            }
+            if (node.flatFirstChild(frame) == null) {
+                if (recording) {
+                    style_manager.setHitBand(element, band);
+                    above.band.add(band);
+                }
+                continue;
+            }
+            try levels.append(frame.local_arena, .{
+                .element = element,
+                .facts = facts,
+                .row = if (facts.contents) above.row else facts.row,
+                .top = top,
+                .left = left,
+                .up = level,
+                .band = band,
+                .inert = inert,
+                .stacking = stacking,
+            });
+            level = @intCast(levels.items.len - 1);
         }
 
         // Push the children, then reverse them so they pop in flat-tree order
         const first = stack.items.len;
         var children: TreeWalker.FlatChildren = .init(node, .{ .frame = frame });
         while (children.next()) |c| {
-            try stack.append(frame.local_arena, .{ .node = c, .excluded = excluded });
+            try stack.append(frame.local_arena, .{ .node = c, .level = level });
         }
         std.mem.reverse(Entry, stack.items[first..]);
     }
 
-    return topmost;
+    if (recording) {
+        HitLevel.close(&levels, 1, recording, style_manager);
+        style_manager.hitBandsRecorded();
+    }
+    style_manager.setLastHit(point, hit);
+    return hit;
 }
+
+// An element whose children hitTestImpl is walking: where they are placed
+// from. Element.horizontalPosition walks the siblings before a box at every
+// ancestor; here an ancestor's left is found once, and only when a box under
+// it is in the band, and its children's line offsets continue from one
+// another (see Element.LineCursor).
+const HitLevel = struct {
+    element: ?*Element, // null: the document
+    facts: StyleManager.HitFacts, // element's
+    // Its children's box parent is a flex row: element, or the nearest
+    // ancestor with a box when element is display: contents
+    row: bool,
+    top: f64,
+    left: ?f64,
+    // How far inside it its children start: its left padding
+    content_left: ?f64 = null,
+    up: u32, // the level of element's own parent
+    cursor: ?Element.LineCursor = null,
+    // When recording: element's box and those of its subtree walked so far
+    band: StyleManager.HitBand = .none,
+    inert: bool = false, // element or an ancestor
+    // element's, see stackingOf. Null: not read yet. A pointer, shared with
+    // the parent's when equal: most levels never read it, and a level is
+    // copied for each element with children the walk visits.
+    stacking: ?*const StyleManager.Stacking = null,
+
+    // Drops the levels from `keep` up: their subtrees are walked. When
+    // recording, each one's band is final, and part of its parent's.
+    fn close(levels: *std.ArrayList(HitLevel), keep: usize, recording: bool, style_manager: *StyleManager) void {
+        if (recording == false) {
+            levels.shrinkRetainingCapacity(keep);
+            return;
+        }
+        while (levels.items.len > keep) {
+            const done = levels.pop().?;
+            style_manager.setHitBand(done.element.?, done.band);
+            levels.items[done.up].band.add(done.band);
+        }
+    }
+
+    // `element`'s Stacking, `index` its parent's level. Fills in those of
+    // the levels above it, so each box's z-index is read once per walk, and
+    // only above a hit.
+    fn stackingOf(allocator: Allocator, levels: []HitLevel, index: u32, element: *Element, facts: StyleManager.HitFacts, style_manager: *StyleManager) !*const StyleManager.Stacking {
+        // The open levels are the chain from the document (whose stacking
+        // is set) down to `index`
+        var i = index;
+        while (levels[i].stacking == null) {
+            i -= 1;
+        }
+        while (i < index) {
+            i += 1;
+            if (comptime lp.IS_DEBUG) {
+                std.debug.assert(levels[i].up == i - 1);
+            }
+            levels[i].stacking = try stackingUnder(allocator, levels[i - 1].stacking.?, levels[i].element.?, levels[i].facts, style_manager);
+        }
+        return stackingUnder(allocator, levels[index].stacking.?, element, facts, style_manager);
+    }
+
+    fn stackingUnder(allocator: Allocator, above: *const StyleManager.Stacking, element: *Element, facts: StyleManager.HitFacts, style_manager: *StyleManager) !*const StyleManager.Stacking {
+        const own: StyleManager.Stacking = try .of(allocator, above.*, element, facts, style_manager);
+        if (std.meta.eql(own, above.*)) {
+            return above;
+        }
+        const stacking = try allocator.create(StyleManager.Stacking);
+        stacking.* = own;
+        return stacking;
+    }
+
+    // `element`'s left in document coordinates, as Element.horizontalPosition
+    // computes it. `index` is its parent's level.
+    fn leftOf(levels: []HitLevel, element: *Element, facts: StyleManager.HitFacts, index: u32, owner: *Frame, frame: *Frame) f64 {
+        var x = element.translateX(frame);
+        switch (facts.position) {
+            .static, .sticky => {},
+            .relative => x += layout.relativeShift(element, .horizontal, owner),
+            .absolute, .fixed => if (layout.Anchor.horizontal(element, owner)) |anchor| {
+                // Placed against its containing block, an ancestor
+                const base = anchor.base orelse return x + anchor.offset;
+                var i = index;
+                while (levels[i].element != base) : (i = levels[i].up) {
+                    if (i == 0) {
+                        return x + anchor.offset + base.horizontalPosition(frame);
+                    }
+                }
+                return x + anchor.offset + leftOfLevel(levels, i, owner, frame);
+            },
+        }
+
+        if (facts.contents == false) {
+            // The walk already knows it has a box
+            x += layout.marginOn(element, .left, owner);
+        }
+
+        const level = &levels[index];
+        const parent = level.element orelse return x;
+        x += level.content_left orelse blk: {
+            const start = layout.contentStart(parent, .width, owner);
+            level.content_left = start;
+            break :blk start;
+        };
+        if (level.facts.grid and facts.position != .absolute and facts.position != .fixed) {
+            // StyleManager.gridOf: in one of its parent's columns
+            return x + layout.gridItemLeft(element, parent, owner) + leftOfLevel(levels, index, owner, frame);
+        }
+        // Element.LineCursor.Mode.of, from what the walk already read
+        const line_mode: ?Element.LineCursor.Mode = switch (facts.position) {
+            .absolute, .fixed => .line,
+            .static, .sticky, .relative => if (level.row) .row else switch (facts.line) {
+                .cell => .row,
+                .block => null,
+                .line => .line,
+            },
+        };
+        if (line_mode) |mode| {
+            if (level.cursor == null) {
+                level.cursor = .init(parent.asNode(), mode, frame);
+            }
+            if (level.cursor.?.mode == mode) {
+                x += level.cursor.?.offsetOf(element.asNode(), owner);
+            } else {
+                // Siblings rarely differ (an out-of-flow box in a row): walk
+                // the line again for this one
+                var cursor: Element.LineCursor = .init(parent.asNode(), mode, frame);
+                x += cursor.offsetOf(element.asNode(), owner);
+            }
+        }
+        return x + leftOfLevel(levels, index, owner, frame);
+    }
+
+    fn leftOfLevel(levels: []HitLevel, index: u32, owner: *Frame, frame: *Frame) f64 {
+        const level = &levels[index];
+        if (level.left) |left| {
+            return left;
+        }
+        const left = leftOf(levels, level.element.?, level.facts, level.up, owner, frame);
+        level.left = left;
+        return left;
+    }
+};
 
 fn elementsFromPoint(self: *Document, x: f64, y: f64, frame: *Frame) ![]const *Element {
     return self.elementsFromPointIn(self.asNode(), x, y, frame);
@@ -1653,16 +1860,15 @@ fn queryCommandEnabled(self: *Document, command: []const u8) bool {
     return exec_command.isEnabled(self, command);
 }
 
-fn queryCommandIndeterm(_: *const Document, _: []const u8) bool {
-    // No supported command is ever indeterminate.
-    return false;
+fn queryCommandIndeterm(self: *Document, command: []const u8) bool {
+    return exec_command.queryIndeterm(self, command);
 }
 
-fn queryCommandState(self: *const Document, command: []const u8) bool {
+fn queryCommandState(self: *Document, command: []const u8) bool {
     return exec_command.queryState(self, command);
 }
 
-fn queryCommandValue(self: *const Document, command: []const u8) []const u8 {
+fn queryCommandValue(self: *Document, command: []const u8) []const u8 {
     return exec_command.queryValue(self, command);
 }
 
@@ -1680,7 +1886,7 @@ fn hasFocus(self: *Document) bool {
         const active = candidate.document._active_element orelse return false;
         const iframe = active.is(Element.Html.IFrame) orelse return false;
         const window = iframe._window orelse return false;
-        candidate = window._frame;
+        candidate = window._frame.get() orelse return false;
     }
 }
 
@@ -2060,6 +2266,7 @@ pub const JsApi = struct {
     pub const activeElement = bridge.accessor(Document.getActiveElement, null, .{});
     pub const styleSheets = bridge.accessor(Document.getStyleSheets, null, .{});
     pub const fonts = bridge.accessor(Document.getFonts, null, .{});
+    pub const timeline = bridge.accessor(Document.getTimeline, null, .{});
     pub const modelContext = bridge.accessor(Document.getModelContext, null, .{});
     pub const contentType = bridge.accessor(Document.getContentType, null, .{});
     pub const domain = bridge.accessor(Document.getDomain, Document.setDomain, .{});

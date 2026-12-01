@@ -38,6 +38,9 @@ _start_offset: u32,
 _frame_loader_id: u32,
 _end_container: *Node,
 _start_container: *Node,
+// On the selection's range, while its typing style is pending: setting a
+// boundary drops it. Fits in padding.
+_has_typing_style: bool = false,
 
 // Intrusive linked list node for tracking live ranges on the Page.
 _range_link: std.DoublyLinkedList.Node = .{},

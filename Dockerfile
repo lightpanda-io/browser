@@ -4,7 +4,7 @@ FROM debian:stable-slim
 ARG MINISIG=0.12
 ARG ZIG_MINISIG=RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U
 ARG V8=15.5.35.13
-ARG ZIG_V8=v0.6.2
+ARG ZIG_V8=v0.6.4
 ARG TARGETPLATFORM
 
 RUN apt-get update -yq && \
@@ -75,6 +75,12 @@ COPY --from=0 /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.
 
 COPY --from=0 /browser/zig-out/bin/lightpanda /bin/lightpanda
 COPY --from=1 /usr/bin/tini /usr/bin/tini
+
+# Run as a non-root user. The serve endpoint currently has no authentication
+# (see lightpanda-io/browser#3452), so the process user should not be root.
+# If you mount a volume for downloads or caches, chown it to this uid.
+RUN useradd --create-home --uid 1000 lightpanda
+USER lightpanda
 
 EXPOSE 9222/tcp
 

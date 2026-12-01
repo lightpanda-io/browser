@@ -524,7 +524,7 @@ fn getPageSource(cmd: *BiDi.Command) !void {
 // GET /session/{id}/screenshot.
 fn takeScreenshot(cmd: *BiDi.Command) !void {
     const frame = (try currentFrame(cmd)) orelse return;
-    const opts: lp.screenshot.Opts = .fromViewport(cmd.bidi.browser.getViewport(), false);
+    const opts: lp.screenshot.Opts = .fromViewport(cmd.bidi.browser.getViewport(), false, .layout);
     const shot = try lp.screenshot.preparePng(cmd.arena, .{ .root = frame.window._document.asNode() }, opts, frame);
     return cmd.sendResult(shot);
 }
@@ -635,10 +635,11 @@ fn getElementText(cmd: *BiDi.Command, p: ElementId) !void {
     }
 
     var aw: std.Io.Writer.Allocating = .init(cmd.arena);
-    element.getInnerText(&aw.writer, frame) catch |err| switch (err) {
-        error.NotHtmlElement => try element.asNode().getTextContent(&aw.writer),
-        else => return err,
-    };
+    if (element.is(Html)) |html| {
+        try html.getRenderedText(&aw.writer, frame, .webdriver);
+    } else {
+        try element.asNode().getTextContent(&aw.writer);
+    }
     return cmd.sendResult(aw.written());
 }
 
@@ -706,13 +707,13 @@ fn getElementCssValue(cmd: *BiDi.Command, p: ElementName) !void {
 fn getElementRect(cmd: *BiDi.Command, p: ElementId) !void {
     const frame = (try currentFrame(cmd)) orelse return;
     const element = (try requireElement(cmd, p.id, frame)) orelse return;
-    const rect = try element.getBoundingClientRect(frame);
+    const rect = element.boundingClientRectValues(frame);
     const window = frame.window;
     return cmd.sendResult(.{
-        .x = rect.getX() + @as(f64, @floatFromInt(window.getScrollX())),
-        .y = rect.getY() + @as(f64, @floatFromInt(window.getScrollY())),
-        .width = rect.getWidth(),
-        .height = rect.getHeight(),
+        .x = rect.x + @as(f64, @floatFromInt(window.getScrollX())),
+        .y = rect.y + @as(f64, @floatFromInt(window.getScrollY())),
+        .width = rect.width,
+        .height = rect.height,
     });
 }
 
@@ -827,8 +828,10 @@ fn elementClear(cmd: *BiDi.Command, p: ElementId) !void {
     }
 
     if (element.is(Html.Input)) |input_element| {
+        if (input_element.getValue().len == 0) return cmd.sendDone();
         try clearControl(input_element, frame);
     } else if (element.is(Html.TextArea)) |textarea| {
+        if ((try textarea.getValue(frame.local_arena)).len == 0) return cmd.sendDone();
         try clearControl(textarea, frame);
     } else {
         try element.asNode().setTextContent("", frame);
@@ -837,10 +840,6 @@ fn elementClear(cmd: *BiDi.Command, p: ElementId) !void {
 }
 
 fn clearControl(ctl: anytype, frame: *Frame) !void {
-    if (ctl.getValue().len == 0) {
-        return;
-    }
-
     const element = ctl.asElement();
     // give it focus
     try element.focus(frame);

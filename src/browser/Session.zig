@@ -780,9 +780,9 @@ fn processPageQueuedNavigation(self: *Session, page: *Page) !void {
     // First pass: process async navigations (non-about:blank)
     for (navigations.items) |frame| {
         const qn = frame._queued_navigation orelse {
-            // Was previously an assert; downgraded so prod can recover, but
-            // kept at warn so the invariant violation isn't silently lost.
-            log.warn(.frame, "skipped null queued nav", .{});
+            // Dropped since it was queued: a navigation processed before it
+            // tore the frame down with its parent, or cancelled it.
+            log.debug(.frame, "skipped null queued nav", .{});
             continue;
         };
 
@@ -807,9 +807,8 @@ fn processPageQueuedNavigation(self: *Session, page: *Page) !void {
     // siblings whose _queued_navigation stays set).
     for (about_blank_queue.items) |frame| {
         const qn = frame._queued_navigation orelse {
-            // Was previously an assert; downgraded so prod can recover, but
-            // kept at warn so the invariant violation isn't silently lost.
-            log.warn(.frame, "skipped null queued nav", .{});
+            // Dropped since the first pass, as above.
+            log.debug(.frame, "skipped null queued nav", .{});
             continue;
         };
         self.processFrameNavigation(frame, qn) catch |err| {
@@ -887,6 +886,9 @@ fn _processFrameNavigation(self: *Session, frame: *Frame, qn: *QueuedNavigation)
 
     const frame_id = frame._frame_id;
     const reuse_window = frame.window;
+    // The browsing context's name survives a navigation (it lives in the Page
+    // arena), but Frame.init resets the window.
+    const saved_name = reuse_window._name;
     const page = frame.page;
     frame.deinit();
     frame.* = undefined;
@@ -912,6 +914,7 @@ fn _processFrameNavigation(self: *Session, frame: *Frame, qn: *QueuedNavigation)
     }
 
     frame.iframe = iframe;
+    frame.window._name = saved_name;
     // If we transition from was_delaying to !starts_delaying, we could potentially
     // call `parent._pending_loads -= 1;` but it's hard to reason through the
     // edge cases. So instead we carry it over, at worse delaying the parent's load

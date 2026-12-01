@@ -155,7 +155,7 @@ fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCa
     if (id_node == root or !root.contains(id_node)) {
         // When the id is in the rightmost compound, the only possible match
         // is id_node itself, and it isn't a descendant of root.
-        const id_is_subject = if (segment_index) |i| i + 1 == selector.segments.len else selector.segments.len == 0;
+        const id_is_subject = if (segment_index) |i| i + 1 == selector.segments().len else selector.segments().len == 0;
         if (id_is_subject) {
             return null;
         }
@@ -171,20 +171,17 @@ fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCa
     // If the ID is in the first compound
     if (segment_index == null) {
         // Check if there are any segments after the ID
-        if (selector.segments.len == 0) {
+        if (selector.segments().len == 0) {
             // Just '#id', return the node itself
             return .{
                 .root = id_node,
-                .selector = .{
-                    .first = selector.first,
-                    .segments = selector.segments,
-                },
+                .selector = selector.*,
                 .exclude_root = false,
             };
         }
 
         // Check the combinator of the first segment
-        const first_combinator = selector.segments[0].combinator;
+        const first_combinator = selector.segments()[0].combinator;
         if (first_combinator == .next_sibling or first_combinator == .subsequent_sibling) {
             // Cannot optimize: matches are siblings, not descendants of the ID node
             // Fall back to searching the entire tree
@@ -198,10 +195,7 @@ fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCa
         // Safe to optimize for descendant/child combinators
         return .{
             .root = id_node,
-            .selector = .{
-                .first = selector.first,
-                .segments = selector.segments,
-            },
+            .selector = selector.*,
             .exclude_root = true,
         };
     }
@@ -210,9 +204,9 @@ fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCa
     const seg_idx = segment_index.?;
 
     // Check if there are segments after the ID
-    if (seg_idx + 1 < selector.segments.len) {
+    if (seg_idx + 1 < selector.segments().len) {
         // Check the combinator of the segment after the ID
-        const next_combinator = selector.segments[seg_idx + 1].combinator;
+        const next_combinator = selector.segments()[seg_idx + 1].combinator;
         if (next_combinator == .next_sibling or next_combinator == .subsequent_sibling) {
             // Cannot optimize: matches are siblings, not descendants
             return .{
@@ -225,10 +219,7 @@ fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCa
 
     // If there's a prefix selector, we need to verify that the id_node's
     // ancestors match it. We construct a selector up to and including the ID segment.
-    const prefix_selector = Selector.Selector{
-        .first = selector.first,
-        .segments = selector.segments[0 .. seg_idx + 1],
-    };
+    const prefix_selector: Selector.Selector = .init(selector.first(), selector.segments()[0 .. seg_idx + 1]);
 
     if (!matches(id_node, prefix_selector, id_node, nth, frame)) {
         return null;
@@ -237,10 +228,7 @@ fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCa
     // Return a selector starting from the segments after the ID
     return .{
         .root = id_node,
-        .selector = .{
-            .first = selector.segments[seg_idx].compound,
-            .segments = selector.segments[seg_idx + 1 ..],
-        },
+        .selector = .init(selector.segments()[seg_idx].compound(), selector.segments()[seg_idx + 1 ..]),
         .exclude_root = false,
     };
 }
@@ -261,7 +249,7 @@ pub fn entries(self: *List, frame: *Frame) !*EntryIterator {
     return .init(.{ .list = self }, frame);
 }
 
-pub fn getAtIndex(self: *const List, index: usize) !?*Node {
+pub fn getAtIndex(self: *const List, index: usize) ?*Node {
     if (index >= self._nodes.len) {
         return null;
     }
@@ -285,10 +273,10 @@ const IdAnchor = struct {
 // Rightmost (last) is best because it minimizes the subtree we need to search
 fn findIdSelector(selector: *const Selector.Selector) ?IdAnchor {
     // Check segments from right to left
-    var i = selector.segments.len;
+    var i = selector.segments().len;
     while (i > 0) {
         i -= 1;
-        const compound = selector.segments[i].compound.parts;
+        const compound = selector.segments()[i].compound().parts;
         if (compound.len != 1) {
             continue;
         }
@@ -299,8 +287,8 @@ fn findIdSelector(selector: *const Selector.Selector) ?IdAnchor {
     }
 
     // Check the first compound
-    if (selector.first.parts.len == 1) {
-        const part = selector.first.parts[0];
+    if (selector.first().parts.len == 1) {
+        const part = selector.first().parts[0];
         if (part == .id) {
             return .{ .id = part.id, .segment_index = null };
         }
@@ -311,24 +299,33 @@ fn findIdSelector(selector: *const Selector.Selector) ?IdAnchor {
 
 pub fn matches(node: *Node, selector: Selector.Selector, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
     const el = node.is(Node.Element) orelse return false;
+    return matchSides(el, selector, scope, nth, frame) == .both;
+}
 
+/// `matches`, telling where it failed: the rightmost compound, or what's
+/// left of it, which depends on the element alone and not on that compound.
+pub const Sides = enum { both, subject_failed, left_failed };
+
+pub fn matchSides(el: *Node.Element, selector: Selector.Selector, scope: *Node, nth: ?*NthCache, frame: *Frame) Sides {
     if (!matchesCompound(el, selector.rightmost(), scope, nth, frame)) {
-        return false;
+        return .subject_failed;
     }
-    if (selector.segments.len == 0) {
-        return true;
+    if (selector.segments().len == 0) {
+        return .both;
     }
-
-    return matchSegments(node, selector, selector.segments.len - 1, null, scope, nth, frame);
+    if (matchSegments(el.asNode(), selector, selector.segments().len - 1, null, scope, nth, frame)) {
+        return .both;
+    }
+    return .left_failed;
 }
 
 // Match segments backward, with support for backtracking on subsequent_sibling
 fn matchSegments(node: *Node, selector: Selector.Selector, segment_index: usize, root: ?*Node, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
-    const segment = selector.segments[segment_index];
+    const segment = selector.segments()[segment_index];
     const target_compound = if (segment_index == 0)
-        selector.first
+        selector.first()
     else
-        selector.segments[segment_index - 1].compound;
+        selector.segments()[segment_index - 1].compound();
 
     const matched: ?*Node = switch (segment.combinator) {
         .descendant => matchDescendant(node, target_compound, root, scope, nth, frame),
@@ -346,7 +343,7 @@ fn matchSegments(node: *Node, selector: Selector.Selector, segment_index: usize,
                 if (segment_index == 0) {
                     break :blk true;
                 }
-                break :blk selector.segments[segment_index - 1].combinator != .next_sibling;
+                break :blk selector.segments()[segment_index - 1].combinator != .next_sibling;
             };
             var sibling = node.previousSibling();
             while (sibling) |s| {
@@ -458,7 +455,7 @@ fn matchNextSibling(node: *Node, compound: Selector.Compound, scope: *Node, nth:
 
 fn matchesCompound(el: *Node.Element, compound: Selector.Compound, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
     // For compound selectors, ALL parts must match
-    for (compound.parts) |part| {
+    for (compound.parts) |*part| {
         if (!matchesPart(el, part, scope, nth, frame)) {
             return false;
         }
@@ -466,8 +463,9 @@ fn matchesCompound(el: *Node.Element, compound: Selector.Compound, scope: *Node,
     return true;
 }
 
-fn matchesPart(el: *Node.Element, part: Part, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
-    switch (part) {
+/// As this changes, we need to review Parser.neverMatches to make sure it's still in sync.
+fn matchesPart(el: *Node.Element, part: *const Part, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
+    switch (part.*) {
         .id => |id| {
             const element_id = el.getAttributeInterned("id") orelse return false;
             return std.mem.eql(u8, element_id, id);
@@ -507,7 +505,7 @@ fn matchesTagName(el: *Node.Element, lower: []const u8) bool {
     return std.ascii.eqlIgnoreCase(el.getLocalName(), lower);
 }
 
-fn matchesAttribute(el: *Node.Element, attr: Selector.Attribute) bool {
+fn matchesAttribute(el: *Node.Element, attr: *const Selector.Attribute) bool {
     // Attribute names match ASCII case-insensitively on HTML elements (both
     // sides lowercased) and case-sensitively on foreign elements, whose
     // attributes are stored as written.
@@ -515,11 +513,35 @@ fn matchesAttribute(el: *Node.Element, attr: Selector.Attribute) bool {
     const value = el.getAttributeSafe(name) orelse {
         return false;
     };
+    return matchesAttributeValue(value, attr, el._namespace == .html);
+}
 
+// std.mem.find compares the needle at every position. Attribute values and
+// needles are short, and most values hold no byte the needle starts with.
+fn contains(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) {
+        return true;
+    }
+    if (needle.len > haystack.len) {
+        return false;
+    }
+    const starts = haystack[0 .. haystack.len - needle.len + 1];
+    var from: usize = 0;
+    while (std.mem.findScalarPos(u8, starts, from, needle[0])) |at| : (from = at + 1) {
+        if (std.mem.eql(u8, haystack[at + 1 ..][0 .. needle.len - 1], needle[1..])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether an attribute holding `value` matches `attr`, on an HTML element
+/// or a foreign one.
+pub fn matchesAttributeValue(value: []const u8, attr: *const Selector.Attribute, html: bool) bool {
     const case_insensitive = switch (attr.value_case) {
         .sensitive => false,
         .insensitive => true,
-        .html_legacy => el._namespace == .html,
+        .html_legacy => html,
     };
 
     switch (attr.matcher) {
@@ -534,7 +556,7 @@ fn matchesAttribute(el: *Node.Element, attr: Selector.Attribute) bool {
             return if (case_insensitive)
                 std.ascii.findIgnoreCase(value, expected) != null
             else
-                std.mem.find(u8, value, expected) != null;
+                contains(value, expected);
         },
         .starts_with => |expected| {
             return if (case_insensitive)
@@ -663,7 +685,10 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
     const node = el.asNode();
     switch (pseudo) {
         // State pseudo-classes
-        .modal => return false,
+        .modal => {
+            const dialog = el.is(Node.Element.Html.Dialog) orelse return false;
+            return dialog.isModal(frame);
+        },
         .popover_open => return @import("../element/popover.zig").isOpen(el, frame),
         .checked => {
             if (el.is(Node.Element.Html.Input)) |input| {
@@ -733,7 +758,7 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
             if (tag != .a and tag != .area) return false;
             return el.hasAttributeInterned("href");
         },
-        .visited => return false,
+        .visited, .host => return false,
         .target => {
             const element_id = el.getAttributeInterned("id") orelse return false;
             const doc = node.ownerDocument(frame) orelse return false;
@@ -856,7 +881,7 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
             // live: sibling combinators anchor them in the parent's subtree,
             // descendant/child in this element's own subtree.
             for (selectors) |selector| {
-                const search_root = switch (selector.segments[0].combinator) {
+                const search_root = switch (selector.segments()[0].combinator) {
                     .next_sibling, .subsequent_sibling => node.parentNode() orelse continue,
                     .descendant, .child => node,
                 };
@@ -1029,6 +1054,11 @@ fn indexedOrdinals(el: *Node.Element, nth: ?*NthCache) ?NthCache.Ordinals {
 }
 
 fn getChildIndex(el: *Node.Element, nth: ?*NthCache) usize {
+    if (nth) |cache| {
+        if (cache.walkedIndex(el, .child)) |index| {
+            return index;
+        }
+    }
     if (cachedOrdinals(el, nth)) |o| {
         return o.child;
     }
@@ -1049,10 +1079,18 @@ fn getChildIndex(el: *Node.Element, nth: ?*NthCache) usize {
         sibling = s.previousSibling();
     }
 
+    if (nth) |cache| {
+        cache.setWalked(el, .child, index);
+    }
     return index;
 }
 
 fn getChildIndexFromEnd(el: *Node.Element, nth: ?*NthCache) usize {
+    if (nth) |cache| {
+        if (cache.walkedIndex(el, .child_from_end)) |index| {
+            return index;
+        }
+    }
     if (cachedOrdinals(el, nth)) |o| {
         return o.child_from_end;
     }
@@ -1073,10 +1111,18 @@ fn getChildIndexFromEnd(el: *Node.Element, nth: ?*NthCache) usize {
         sibling = s.nextSibling();
     }
 
+    if (nth) |cache| {
+        cache.setWalked(el, .child_from_end, index);
+    }
     return index;
 }
 
 fn getTypeIndex(el: *Node.Element, nth: ?*NthCache) usize {
+    if (nth) |cache| {
+        if (cache.walkedIndex(el, .of_type)) |index| {
+            return index;
+        }
+    }
     if (cachedOrdinals(el, nth)) |o| {
         return o.of_type;
     }
@@ -1109,10 +1155,18 @@ fn getTypeIndex(el: *Node.Element, nth: ?*NthCache) usize {
         sibling = s.previousSibling();
     }
 
+    if (nth) |cache| {
+        cache.setWalked(el, .of_type, index);
+    }
     return index;
 }
 
 fn getTypeIndexFromEnd(el: *Node.Element, nth: ?*NthCache) usize {
+    if (nth) |cache| {
+        if (cache.walkedIndex(el, .of_type_from_end)) |index| {
+            return index;
+        }
+    }
     if (cachedOrdinals(el, nth)) |o| {
         return o.of_type_from_end;
     }
@@ -1145,22 +1199,33 @@ fn getTypeIndexFromEnd(el: *Node.Element, nth: ?*NthCache) usize {
         sibling = s.nextSibling();
     }
 
+    if (nth) |cache| {
+        cache.setWalked(el, .of_type_from_end, index);
+    }
     return index;
 }
 
 fn matchesNthPattern(index: usize, pattern: Selector.NthPattern) bool {
-    const a = pattern.a;
-    const b = pattern.b;
+    // An index or a coefficient beyond half the i32 range never matches.
+    const max = std.math.maxInt(i32) / 2;
+    const min = @divTrunc(std.math.minInt(i32), 2);
+    if (index > max or pattern.a > max or pattern.a < min or pattern.b > max or pattern.b < min) {
+        return false;
+    }
+
+    // Enlarge to make sure subtraction below won't overflow.
+    const a: i64 = pattern.a;
+    const b: i64 = pattern.b;
+    const index_i: i64 = @intCast(index);
 
     // Special case: a=0 means we're matching a specific index
     if (a == 0) {
-        return @as(i32, @intCast(index)) == b;
+        return index_i == b;
     }
 
     // For an+b pattern, we need to find if there's an integer n >= 0
     // such that an + b = index
     // Rearranging: n = (index - b) / a
-    const index_i = @as(i32, @intCast(index));
     const diff = index_i - b;
 
     // Check if (index - b) is divisible by a
@@ -1198,6 +1263,17 @@ pub const NthCache = struct {
     allocator: std.mem.Allocator,
     entries: std.AutoHashMapUnmanaged(*const Node, Ordinals) = .empty,
 
+    // The last element counted by walking its siblings, under WALK_LIMIT: a
+    // cascade asks for the same element's index once per rule. 0: not counted.
+    walked_el: ?*const Node.Element = null,
+    walked: std.EnumArray(Ordinal, u32) = .initFill(0),
+
+    // Never index a parent's children: for a cache that's cleared too often
+    // (every tree change, for the cascade's) to get that work back.
+    walk_only: bool = false,
+
+    const Ordinal = enum { child, child_from_end, of_type, of_type_from_end };
+
     const WALK_LIMIT = 32;
     const Ordinals = struct {
         child: u32,
@@ -1224,11 +1300,41 @@ pub const NthCache = struct {
         self.entries.deinit(self.allocator);
     }
 
+    /// The tree changed: nothing counted holds
+    pub fn clear(self: *NthCache) void {
+        if (self.walk_only == false) {
+            self.entries.clearRetainingCapacity();
+        }
+        self.walked_el = null;
+    }
+
+    fn walkedIndex(self: *const NthCache, el: *const Node.Element, ordinal: Ordinal) ?usize {
+        if (self.walked_el != el) {
+            return null;
+        }
+        const count = self.walked.get(ordinal);
+        return if (count == 0) null else count;
+    }
+
+    fn setWalked(self: *NthCache, el: *const Node.Element, ordinal: Ordinal, count: usize) void {
+        if (self.walked_el != el) {
+            self.walked_el = el;
+            self.walked = .initFill(0);
+        }
+        self.walked.set(ordinal, std.math.lossyCast(u32, count));
+    }
+
     fn lookup(self: *NthCache, el: *Node.Element) ?Ordinals {
+        if (self.walk_only) {
+            return null;
+        }
         return self.entries.get(el.asNode());
     }
 
     fn indexAndLookup(self: *NthCache, el: *Node.Element) ?Ordinals {
+        if (self.walk_only) {
+            return null;
+        }
         const node = el.asNode();
         const parent = node._parent orelse return null;
         self.index(parent) catch return null; // OOM, it'll just fallback to walk
@@ -1266,3 +1372,51 @@ pub const NthCache = struct {
         }
     }
 };
+
+const testing = @import("../../../testing.zig");
+test "Selector.List: contains" {
+    try testing.expectEqual(true, contains("item c12", "c1"));
+    try testing.expectEqual(true, contains("c1", "c1"));
+    try testing.expectEqual(true, contains("ccc1", "cc1"));
+    try testing.expectEqual(true, contains("abc", "c"));
+    try testing.expectEqual(true, contains("abc", ""));
+    try testing.expectEqual(false, contains("item c", "c1"));
+    try testing.expectEqual(false, contains("c", "c1"));
+    try testing.expectEqual(false, contains("", "c"));
+    try testing.expectEqual(false, contains("scrolled", "c1"));
+}
+
+test "Selector.List: matchesNthPattern" {
+    try testing.expectEqual(true, matchesNthPattern(3, .{ .a = 2, .b = 1 }));
+    try testing.expectEqual(false, matchesNthPattern(4, .{ .a = 2, .b = 1 }));
+    try testing.expectEqual(true, matchesNthPattern(2, .{ .a = -1, .b = 3 }));
+    try testing.expectEqual(false, matchesNthPattern(4, .{ .a = -1, .b = 3 }));
+    try testing.expectEqual(true, matchesNthPattern(5, .{ .a = 0, .b = 5 }));
+    try testing.expectEqual(true, matchesNthPattern(1, .{ .a = 1, .b = -5 }));
+
+    // The edges of the i32 range, and of the half of it that can match
+    const max = std.math.maxInt(i32);
+    const min = std.math.minInt(i32);
+    const half_max = max / 2;
+    const half_min = @divTrunc(min, 2);
+    const coefficients = [_]i32{ min, min + 1, half_min - 1, half_min, half_min + 1, -3, -2, -1, 0, 1, 2, 3, half_max - 1, half_max, half_max + 1, max - 1, max };
+    const indexes = [_]usize{ 0, 1, 2, 3, half_max - 1, half_max, half_max + 1, max, @as(usize, max) + 1, std.math.maxInt(usize) };
+
+    for (coefficients) |a| {
+        for (coefficients) |b| {
+            for (indexes) |index| {
+                const in_range = index <= half_max and a >= half_min and a <= half_max and b >= half_min and b <= half_max;
+                // Is there an n >= 0 with a*n + b == index?
+                const expected = in_range and blk: {
+                    const offset = @as(i128, index) - b;
+                    if (a == 0) {
+                        break :blk offset == 0;
+                    }
+                    const n = @divFloor(offset, a);
+                    break :blk n >= 0 and n * a == offset;
+                };
+                try testing.expectEqual(expected, matchesNthPattern(index, .{ .a = a, .b = b }));
+            }
+        }
+    }
+}

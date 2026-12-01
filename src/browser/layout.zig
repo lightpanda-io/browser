@@ -17,18 +17,22 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const lp = @import("lightpanda");
 
 const Frame = @import("Frame.zig");
 const StyleManager = @import("StyleManager.zig");
 
+const Node = @import("webapi/Node.zig");
 const Element = @import("webapi/Element.zig");
 const TreeWalker = @import("webapi/TreeWalker.zig");
+const text_measure = @import("text_measure.zig");
+const isAllWhitespace = @import("../string.zig").isAllWhitespace;
 
 // Width flows down (height flows up): a block in normal flow is as wide as
 // its containing block.
 pub fn boxWidth(self: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
-    if (style_manager.cachedWidth(self, .box)) |width| {
+    if (style_manager.getCachedLayout(self, .box_width)) |width| {
         return width;
     }
     const fill = StyleManager.fill_check.enter(style_manager);
@@ -44,36 +48,217 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
         if (sizing == .contents) {
             break :blk 0;
         }
+        const edges: Edges = .of(self, .width, true, owner);
+        if (style_manager.gridOf(self)) |grid| {
+            const width = if (own.explicit) edges.outer(own.value) else gridItemWidth(self, grid, owner);
+            break :blk clampWidth(self, width, .box, edges, owner);
+        }
         if (style_manager.isFlexRowItem(self)) {
             const row = style_manager.boxParent(self).?;
-            const item = flexBase(self, boxWidth(row, owner), owner);
+            // The row's items size each other
+            style_manager.setSizesOthers(row);
+            const item = flexBase(self, innerWidth(row, owner), owner);
             // Snapped to Chrome's 1/64px layout unit, past the float error
             const shrunk = @round(item.base * (1 - rowShrinkRatio(row, owner)) * 64) / 64;
             var width = @max(item.floor, shrunk);
-            if (sizing == .grow and own.explicit == false) {
+            if ((sizing == .grow and !own.explicit) or style_manager.growsFromZero(self)) {
                 width = @max(width, growShare(self, owner));
             }
-            break :blk clampWidth(self, width, .box, owner);
+            break :blk clampWidth(self, width, .box, edges, owner);
         }
-        const width = if (own.explicit) own.value else switch (sizing) {
-            .fixed => |width| width,
-            .percent => |fraction| fraction * containingBlockWidth(self, owner),
+        const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
+            .fixed => |width| edges.outer(width),
+            .percent => |percent| edges.outer(@max(0, percent.of(containingBlockWidth(self, owner)))),
             .fill => fillWidth(self, owner),
-            .grow, .shrink => @max(own.value, contentWidth(self, .clipped, owner)),
+            .grow, .shrink => shrunk: {
+                // The boxes inside it take their width from its content's
+                style_manager.setSizesOthers(self);
+                break :shrunk @max(own.value, contentWidth(self, .clipped, owner) + edges.padding);
+            },
             .contents => unreachable,
         };
-        break :blk clampWidth(self, width, .box, owner);
+        break :blk clampWidth(self, width, .box, edges, owner);
     };
-    style_manager.cacheWidth(self, .box, width);
+    style_manager.setCacheLayout(self, .box_width, width);
     return width;
+}
+
+// The padding on an axis's two sides together, and the box a declared size
+// is. Borders aren't modelled, so the padding is all there is between a
+// content box and its border box. Every size here is a border box's: the
+// content sits inside it at contentStart.
+const Edges = struct {
+    padding: f64,
+    border_box: bool,
+
+    // A percentage is of the containing block's width. A box's contribution
+    // to that width can't read it: the percentage is 0 there.
+    fn of(el: *Element, comptime axis: Element.Axis, resolve_percent: bool, owner: *Frame) Edges {
+        const style_manager = &owner._style_manager;
+        const edges = style_manager.boxEdges(el, axis);
+        var padding = edges.padding.px;
+        if (resolve_percent and edges.padding.fraction != 0) {
+            if (axis == .height) {
+                style_manager.setHeightReadsWidth(el);
+            }
+            padding = edges.padding.of(containingBlockWidth(el, owner));
+        }
+        return .{ .padding = @max(0, padding), .border_box = edges.border_box };
+    }
+
+    // A declared size, as the border box's: one narrower than its padding
+    // is all padding
+    fn outer(self: Edges, size: f64) f64 {
+        return if (self.border_box) @max(size, self.padding) else size + self.padding;
+    }
+
+    // A border box's size, as the content box's
+    fn inner(self: Edges, size: f64) f64 {
+        return @max(0, size - self.padding);
+    }
+};
+
+/// The width of the box's content box: what its children fill, and where
+/// its text wraps.
+pub fn innerWidth(self: *Element, owner: *Frame) f64 {
+    return Edges.of(self, .width, true, owner).inner(boxWidth(self, owner));
+}
+
+/// The height of the box's content box
+pub fn innerHeight(self: *Element, owner: *Frame) f64 {
+    return Edges.of(self, .height, true, owner).inner(boxHeight(self, owner));
+}
+
+/// The content box height a size container's queries see. Never its
+/// content's, which they style: a height boxHeight takes from the content is
+/// an empty box's here.
+pub fn queryHeight(self: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const edges: Edges = .of(self, .height, true, owner);
+    if (self.isRootContainer() or
+        self.getElementAxis(owner, .height).explicit or
+        style_manager.heightInsets(self) != null or
+        style_manager.aspectRatio(self) != null)
+    {
+        return edges.inner(boxHeight(self, owner));
+    }
+    return edges.inner(clampHeight(self, edges.padding, edges, owner));
+}
+
+/// How far the box's children start from its left (.width) or top (.height)
+/// edge: its padding on that side. One with no box (display: contents) has
+/// no padding to put them in.
+pub fn contentStart(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const padding = style_manager.paddingStart(self, axis);
+    if (padding.fraction == 0 and padding.px == 0) {
+        return 0;
+    }
+    if (style_manager.boxElement(self) != self) {
+        return 0;
+    }
+    if (padding.fraction == 0) {
+        return padding.px;
+    }
+    return @max(0, padding.of(containingBlockWidth(self, owner)));
+}
+
+/// The box's margin on one side: its left one moves it from where the flow
+/// puts it. One with no box (display: contents) has no margins, and neither
+/// does a table's cell or row.
+pub fn marginOn(self: *Element, comptime side: StyleManager.Side, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    switch (style_manager.margin(self, side)) {
+        .auto => {
+            if (side == .right or style_manager.takesMargins(self) == false) {
+                return 0;
+            }
+            return autoMarginLeft(self, owner);
+        },
+        .length => |margin| {
+            if (margin.fraction == 0 and margin.px == 0) {
+                return 0;
+            }
+            if (style_manager.takesMargins(self) == false) {
+                return 0;
+            }
+            return resolveMargin(self, margin, owner);
+        },
+    }
+}
+
+/// The box's left and right margins together, an auto one 0: with its width,
+/// the room it takes on its line.
+pub fn inlineMargins(self: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const margin = style_manager.inlineMarginSum(self);
+    if (margin.fraction == 0 and margin.px == 0) {
+        return 0;
+    }
+    if (style_manager.takesMargins(self) == false) {
+        return 0;
+    }
+    return resolveMargin(self, margin, owner);
+}
+
+fn resolveMargin(self: *Element, margin: StyleManager.Percent, owner: *Frame) f64 {
+    if (margin.fraction == 0) {
+        return margin.px;
+    }
+    return margin.of(containingBlockWidth(self, owner));
+}
+
+/// The box's top and bottom margins (see StyleManager.blockMargins). Like a
+/// left or right one, a percentage is of the containing block's width.
+pub fn blockMargins(self: *Element, owner: *Frame) [2]f64 {
+    const top, const bottom = owner._style_manager.blockMargins(self);
+    return .{ resolveMargin(self, top, owner), resolveMargin(self, bottom, owner) };
+}
+
+// A block narrower than its containing block: an auto left margin takes the
+// room left over, or half of it when the right one is auto too (centred). A
+// flex row shares its free space among its items' auto margins instead (see
+// rowSpace); on a line, and for a box the flow doesn't place, auto is 0.
+fn autoMarginLeft(self: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    if (style_manager.alongside(self) != .block) {
+        return 0;
+    }
+    const containing = containingBlockWidth(self, owner);
+    return autoMarginShare(self, containing - boxWidth(self, owner), containing, owner);
+}
+
+// What an auto left margin takes of `free`, the room its box leaves before
+// its right margin.
+fn autoMarginShare(self: *Element, free: f64, containing: f64, owner: *Frame) f64 {
+    return switch (owner._style_manager.margin(self, .right)) {
+        .auto => @max(0, free) / 2,
+        .length => |right| @max(0, free - right.of(containing)),
+    };
+}
+
+/// The box's size as getComputedStyle resolves it: the box `box-sizing` names.
+pub fn declaredBoxSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
+    const size = switch (axis) {
+        .width => boxWidth(self, owner),
+        .height => boxHeight(self, owner),
+    };
+    if (self.isRootContainer()) {
+        return size;
+    }
+    const edges: Edges = .of(self, axis, true, owner);
+    return if (edges.border_box) size else edges.inner(size);
 }
 
 // How a box that clips its overflow counts toward its ancestors' content.
 // Out-of-flow boxes take no room in their parent's flow, so they don't size
 // it, but they still extend a scroller's scrollable area.
+// Text that wraps is as wide as the line it wraps at (see textLineWidth).
 pub const ContentMode = enum {
     full,
     clipped,
+    // clipped, with wrapping text at its longest word: the least it takes
+    min,
     // clipped, with out-of-flow boxes counted
     scrollable,
 };
@@ -82,13 +267,24 @@ pub const ContentMode = enum {
 fn widthContribution(self: *Element, comptime mode: ContentMode, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     const own = self.getElementAxis(owner, .width);
-    const width = if (own.explicit) own.value else switch (style_manager.widthSizing(self)) {
-        .fixed => |width| width,
-        .shrink, .grow => @max(own.value, contentWidth(self, mode, owner)),
-        .percent, .fill => if (mode != .full and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
-        .contents => return contentWidth(self, mode, owner),
+    const sizing = style_manager.widthSizing(self);
+    if (own.explicit == false and sizing == .contents) {
+        return contentWidth(self, mode, owner);
+    }
+    const edges: Edges = .of(self, .width, false, owner);
+    const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
+        .fixed => |width| edges.outer(width),
+        .shrink, .grow => @max(own.value, contentWidth(self, mode, owner) + edges.padding),
+        .percent, .fill => edges.padding + if (mode != .full and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
+        .contents => unreachable,
     };
-    return clampWidth(self, width, .contribution, owner) + style_manager.inlineMargins(self, null);
+    return clampWidth(self, width, .contribution, edges, owner) + style_manager.inlineMargins(self, null);
+}
+
+/// What a display: contents item of a flex row takes on it: its children
+/// with their margins, unshrunk, as rowFit counts it.
+pub fn contentsItemWidth(self: *Element, owner: *Frame) f64 {
+    return widthContribution(self, .full, owner);
 }
 
 const FlexBase = struct {
@@ -97,102 +293,252 @@ const FlexBase = struct {
 };
 
 // Get a flex row's item hypothetical width and how far it can shrink.
-// No flex-basis (yet?)/
 fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
     const style_manager = &owner._style_manager;
+    // Its content decides how the row's other items shrink and grow
+    style_manager.setSizesOthers(self);
     const own = self.getElementAxis(owner, .width);
-    const width = if (own.explicit) own.value else switch (style_manager.widthSizing(self)) {
-        .fixed => |width| width,
-        .percent => |fraction| fraction * row_width,
-        .shrink, .grow, .fill => @max(own.value, contentWidth(self, .full, owner)),
-        .contents => return .{
+    const sizing = style_manager.widthSizing(self);
+    if (own.explicit == false and sizing == .contents) {
+        return .{
             .base = widthContribution(self, .full, owner),
-            .floor = widthContribution(self, .clipped, owner),
-        },
+            .floor = widthContribution(self, .min, owner),
+        };
+    }
+    const edges: Edges = .of(self, .width, true, owner);
+    if (style_manager.flexZeroBasis(self)) {
+        // A zero basis is its padding, clamped by its minimum: that's the
+        // least it takes, so it doesn't shrink (CSS Flexbox §9.2). Its
+        // width only caps the automatic minimum (§4.5).
+        const limit = if (own.explicit) edges.outer(own.value) else switch (sizing) {
+            .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
+            .fixed => |width| edges.outer(width),
+            else => if (self.getTag().isReplacedOrControl()) edges.outer(own.value) else std.math.inf(f64),
+        };
+        const min = flexMinWidth(self, limit, edges.padding, owner);
+        const width = clampWidth(self, @max(edges.padding, min), .box, edges, owner);
+        return .{ .base = width, .floor = width };
+    }
+    const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
+        .fixed => |width| edges.outer(width),
+        .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
+        .shrink, .grow, .fill => @max(own.value, contentWidth(self, .full, owner) + edges.padding),
+        .contents => unreachable,
     };
-    const base = clampWidth(self, width, .box, owner);
+    const base = clampWidth(self, width, .box, edges, owner);
     if (style_manager.flexShrinks(self) == false) {
         return .{ .base = base, .floor = base };
     }
-    return .{ .base = base, .floor = flexMinWidth(self, base, owner) };
+    return .{ .base = base, .floor = flexMinWidth(self, base, edges.padding, owner) };
 }
 
 // min-width: auto on a flex item: no narrower than its content, or than its
 // width if that's narrower; 0 if it clips its overflow (CSS Flexbox §4.5).
 // Content its descendants clip doesn't count. A declared min-width replaces
-// it, and clampWidth applies that one.
-fn flexMinWidth(self: *Element, base: f64, owner: *Frame) f64 {
+// it, and clampWidth applies that one. Its padding never shrinks.
+fn flexMinWidth(self: *Element, base: f64, padding: f64, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     if (style_manager.widthLimits(self).min != null or style_manager.clipsOverflowX(self)) {
-        return 0;
+        return @min(base, padding);
     }
     if (self.getTag().isReplacedOrControl()) {
         // Its intrinsic width is unknown
         return base;
     }
     const own = self.getElementAxis(owner, .width);
-    const content = contentWidth(self, .clipped, owner);
-    // An auto width's fallback stands in for its text
+    const content = contentWidth(self, .min, owner) + padding;
+    // An auto width's fallback stands in for an empty box
     return @min(base, if (own.explicit) content else @max(own.value, content));
 }
 
 // The fraction of its base each shrinking item of an overflowing flex row
-// gives up: the overflow split in proportion to the bases (a flex-shrink is
-// 0 or 1 here). Items that would drop below their floor freeze there and the
-// rest share what they couldn't give (CSS Flexbox §9.7). A wrapping row moves
+// gives up: the overflow, gaps included, split in proportion to the bases
+// (a flex-shrink is 0 or 1 here). Items that would drop below their floor
+// freeze there and the rest share what they couldn't give (CSS Flexbox §9.7). A wrapping row moves
 // items to a new line instead, so it shrinks nothing.
 fn rowShrinkRatio(self: *Element, owner: *Frame) f64 {
+    const fit = rowFit(self, owner);
+    return if (fit >= 0 and fit <= 1) fit else 0;
+}
+
+/// Where a flex row's free space goes: before its first item, between each
+/// two, and into each auto margin.
+pub const RowSpace = struct {
+    lead: f64 = 0,
+    between: f64 = 0,
+    auto: f64 = 0,
+};
+
+/// A row with room left over gives it to its items' auto margins, in equal
+/// shares; without any, justify-content places it (CSS Flexbox §9.5). Null
+/// when there's none to place, and for a parent that isn't a flex row. A
+/// wrapping row's lines aren't modelled: it places its space only when
+/// justify-content asks, and its items fit on one line.
+pub fn rowSpace(self: *Element, owner: *Frame) ?RowSpace {
     const style_manager = &owner._style_manager;
-    if (style_manager.flexWraps(self)) {
-        return 0;
+    const row = style_manager.flexRow(self) orelse return null;
+    if (row.wraps and row.justify == .start) {
+        return null;
     }
-    if (style_manager.cachedWidth(self, .row_shrink)) |ratio| {
-        return ratio;
+    const fit = rowFit(self, owner);
+    if (fit >= 0 and fit <= 1) {
+        return null;
+    }
+    if (fit < 0) {
+        return .{ .auto = -fit };
+    }
+    const space = fit - 1;
+    return switch (row.justify) {
+        .start => null,
+        .center, .end => .{ .lead = space },
+        .space_between => .{ .between = space },
+        .space_around => .{ .lead = space / 2, .between = space },
+        .space_evenly => .{ .lead = space, .between = space },
+    };
+}
+
+// How a flex row's items fit its width, as the one number its cache slot
+// holds. They overflow: rowShrinkRatio's fraction, 0 to 1. They leave room
+// (and none grows into it): below 0, the share of each auto margin, negated;
+// above 1, 1 more than what justify-content puts before the first item
+// (center, end) or between two (space-*). 0 when there's nothing to do.
+fn rowFit(self: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    style_manager.setSizesOthers(self);
+    if (style_manager.getCachedLayout(self, .row_fit)) |fit| {
+        return fit;
+    }
+    const row = style_manager.flexRow(self) orelse return 0;
+    const wraps = row.wraps;
+    if (wraps and row.justify == .start) {
+        // Nothing to shrink, and measuring its items (often many) would
+        // only find their auto margins
+        style_manager.setCacheLayout(self, .row_fit, 0);
+        return 0;
     }
     const fill = StyleManager.fill_check.enter(style_manager);
     defer StyleManager.fill_check.exit(fill);
 
-    const row_width = boxWidth(self, owner);
+    const row_width = innerWidth(self, owner);
     var total: f64 = 0;
-    var items: TreeWalker.FlatChildren = .init(self.asNode(), .{ .frame = owner });
-    while (nextFlexItem(&items, style_manager)) |el| {
+    var count: f64 = 0;
+    var autos: f64 = 0;
+    var grows = false;
+    var row_items: RowItems = .init(self, owner);
+    while (row_items.next(owner)) |el| {
+        if (row_items.text_width > 0) {
+            total += row_items.text_width;
+            count += 1;
+        }
         total += flexBase(el, row_width, owner).base + flexItemMargins(el, row_width, style_manager);
+        count += 1;
+        const sizing = style_manager.widthSizing(el);
+        if (sizing == .grow or style_manager.growsFromZero(el)) {
+            grows = true;
+        }
+        autos += @floatFromInt(style_manager.autoMargins(el));
+    }
+    if (row_items.text_width > 0) {
+        total += row_items.text_width;
+        count += 1;
+    }
+    // The gaps between the items never shrink
+    if (count > 1) {
+        total += style_manager.gap(self, .width) * (count - 1);
     }
 
-    var ratio: f64 = 0;
-    const overflow = total - row_width;
-    if (overflow > 0) {
-        // Freezing an item leaves more for the others to give, so the ratio
-        // only grows between passes and a frozen item stays frozen: each pass
-        // freezes at least one more item, or the count holds and it's settled.
-        var frozen_before: ?usize = null;
-        while (true) {
-            var frozen: usize = 0;
-            var given: f64 = 0;
-            var shrinkable: f64 = 0;
-            items = .init(self.asNode(), .{ .frame = owner });
-            while (nextFlexItem(&items, style_manager)) |el| {
-                const item = flexBase(el, row_width, owner);
-                if (item.base <= item.floor) {
-                    continue;
-                }
-                if (item.base * (1 - ratio) < item.floor) {
-                    frozen += 1;
-                    given += item.base - item.floor;
-                } else {
-                    shrinkable += item.base;
-                }
-            }
-            ratio = if (shrinkable == 0) 1 else std.math.clamp((overflow - given) / shrinkable, 0, 1);
-            if (frozen_before) |previous| {
-                if (frozen <= previous) break;
-            }
-            frozen_before = frozen;
+    const fit = blk: {
+        const overflow = total - row_width;
+        if (overflow > 0) {
+            break :blk if (wraps) 0 else shrinkRatio(self, overflow, row_width, owner);
         }
+        if (overflow == 0 or grows) {
+            break :blk 0;
+        }
+        const free = -overflow;
+        if (autos > 0) {
+            break :blk -(free / autos);
+        }
+        const space = switch (row.justify) {
+            .start => break :blk 0,
+            .center => free / 2,
+            .end => free,
+            .space_between => if (count > 1) free / (count - 1) else break :blk 0,
+            .space_around => free / count,
+            .space_evenly => free / (count + 1),
+        };
+        break :blk 1 + space;
+    };
+    style_manager.setCacheLayout(self, .row_fit, fit);
+    return fit;
+}
+
+fn shrinkRatio(self: *Element, overflow: f64, row_width: f64, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    var ratio: f64 = 0;
+    // Freezing an item leaves more for the others to give, so the ratio
+    // only grows between passes and a frozen item stays frozen: each pass
+    // freezes at least one more item, or the count holds and it's settled.
+    var frozen_before: ?usize = null;
+    while (true) {
+        var frozen: usize = 0;
+        var given: f64 = 0;
+        var shrinkable: f64 = 0;
+        var items: TreeWalker.FlatChildren = .init(self.asNode(), .{ .frame = owner });
+        while (nextFlexItem(&items, style_manager)) |el| {
+            const item = flexBase(el, row_width, owner);
+            if (item.base <= item.floor) {
+                continue;
+            }
+            if (item.base * (1 - ratio) < item.floor) {
+                frozen += 1;
+                given += item.base - item.floor;
+            } else {
+                shrinkable += item.base;
+            }
+        }
+        ratio = if (shrinkable == 0) 1 else std.math.clamp((overflow - given) / shrinkable, 0, 1);
+        if (frozen_before) |previous| {
+            if (frozen <= previous) break;
+        }
+        frozen_before = frozen;
     }
-    style_manager.cacheWidth(self, .row_shrink, ratio);
     return ratio;
 }
+
+// A flex row's items in order: its rendered, in-flow element children, and
+// the text between them, each run of it an anonymous item (what
+// Element.LineCursor places).
+const RowItems = struct {
+    children: TreeWalker.FlatChildren,
+    text: LineText(.full),
+    // The run before the item next() last returned; after the last one,
+    // the run that ends the row. Never shrunk: 0 for none.
+    text_width: f64 = 0,
+
+    fn init(row: *Element, owner: *Frame) RowItems {
+        return .{ .children = .init(row.asNode(), .{ .frame = owner }), .text = .{ .parent = row } };
+    }
+
+    fn next(self: *RowItems, owner: *Frame) ?*Element {
+        const style_manager = &owner._style_manager;
+        const el = while (self.children.next()) |node| {
+            const el = node.is(Element) orelse {
+                if (node.is(Node.CData.Text)) |data| {
+                    self.text.add(data.ownData(), owner);
+                }
+                continue;
+            };
+            if (style_manager.hasDisplayNone(el) or style_manager.isFlexRowItem(el) == false) {
+                continue;
+            }
+            break el;
+        } else null;
+        // Snapped to Chrome's 1/64px layout unit, like an element item
+        self.text_width = @round(self.text.end() * 64) / 64;
+        return el;
+    }
+};
 
 // The next child of a flex row that is one of its items: rendered and in flow.
 fn nextFlexItem(children: *TreeWalker.FlatChildren, style_manager: *StyleManager) ?*Element {
@@ -214,24 +560,26 @@ fn flexItemMargins(el: *Element, row_width: f64, style_manager: *StyleManager) f
     return style_manager.inlineMargins(el, row_width);
 }
 
-// max-width caps the width, min-width wins over both.
-fn clampWidth(self: *Element, width: f64, comptime of: enum { box, contribution }, owner: *Frame) f64 {
+// max-width caps the width, min-width wins over both. Like the width, they
+// limit the box `box-sizing` names.
+fn clampWidth(self: *Element, width: f64, comptime of: enum { box, contribution }, edges: Edges, owner: *Frame) f64 {
     const limits = owner._style_manager.widthLimits(self);
     var clamped = width;
     if (limits.max) |max| {
-        clamped = @min(clamped, resolveWidthLimit(self, max, of == .box, owner) orelse clamped);
+        clamped = @min(clamped, resolveWidthLimit(self, max, of == .box, edges, owner) orelse clamped);
     }
     if (limits.min) |min| {
-        clamped = @max(clamped, resolveWidthLimit(self, min, of == .box, owner) orelse clamped);
+        clamped = @max(clamped, resolveWidthLimit(self, min, of == .box, edges, owner) orelse clamped);
     }
     return clamped;
 }
 
-fn resolveWidthLimit(self: *Element, limit: StyleManager.WidthLimit, resolve_percent: bool, owner: *Frame) ?f64 {
-    return switch (limit) {
-        .px => |px| px,
-        .percent => |fraction| if (resolve_percent) fraction * containingBlockWidth(self, owner) else null,
-    };
+fn resolveWidthLimit(self: *Element, limit: StyleManager.BoxLength, resolve_percent: bool, edges: Edges, owner: *Frame) ?f64 {
+    return edges.outer(switch (limit) {
+        // a calc() can go below 0, a limit can't
+        .px => |px| @max(0, px),
+        .percent => |percent| if (resolve_percent) @max(0, percent.of(containingBlockWidth(self, owner))) else return null,
+    });
 }
 
 // A block in normal flow fills its containing block, less its margins; a
@@ -244,23 +592,61 @@ fn fillWidth(self: *Element, owner: *Frame) f64 {
 
 /// The width of the containing block; the viewport above the root.
 fn containingBlockWidth(self: *Element, owner: *Frame) f64 {
-    const parent = owner._style_manager.containingBlock(self) orelse {
+    const style_manager = &owner._style_manager;
+    const parent = style_manager.containingBlock(self) orelse {
         return @floatFromInt(owner.page.getViewport().width);
     };
-    return boxWidth(parent, owner);
+    if (style_manager.position(self) == .absolute) {
+        // Its padding box, which without borders is the whole box
+        return boxWidth(parent, owner);
+    }
+    return innerWidth(parent, owner);
 }
 
-/// A growing flex item's share: the row's free space, after the siblings
-/// that don't grow and everyone's margins, split evenly among those that do.
+/// A growing flex item's width from its row: its share of the free space,
+/// on top of its padding for a zero basis.
 fn growShare(self: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     const parent = style_manager.boxParent(self) orelse return 0;
-    const row_width = boxWidth(parent, owner);
+    const share = rowGrowShare(parent, owner);
+    if (style_manager.flexZeroBasis(self) == false) {
+        return share;
+    }
+    return Edges.of(self, .width, true, owner).padding + share;
+}
+
+// The row's free space, after the siblings that don't grow, everyone's
+// margins and the gaps, split evenly among those that do. Every growing
+// item reads it, so it's cached on the row. A zero-basis item that its
+// minimum keeps wider than its share takes that space from the others.
+fn rowGrowShare(row: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    style_manager.setSizesOthers(row);
+    if (style_manager.getCachedLayout(row, .grow_share)) |share| {
+        return share;
+    }
+    const fill = StyleManager.fill_check.enter(style_manager);
+    defer StyleManager.fill_check.exit(fill);
+
+    const row_width = innerWidth(row, owner);
     var taken: f64 = 0;
+    var count: f64 = 0;
     var growers: f64 = 0;
-    var items: TreeWalker.FlatChildren = .init(parent.asNode(), .{ .frame = owner });
-    while (nextFlexItem(&items, style_manager)) |el| {
-        switch (style_manager.widthSizing(el)) {
+    var largest_min_share: f64 = 0;
+    var items: RowItems = .init(row, owner);
+    while (items.next(owner)) |el| {
+        if (items.text_width > 0) {
+            taken += items.text_width;
+            count += 1;
+        }
+        count += 1;
+        const sizing = style_manager.widthSizing(el);
+        if (style_manager.growsFromZero(el)) {
+            growers += 1;
+            const padding = Edges.of(el, .width, true, owner).padding;
+            taken += padding;
+            largest_min_share = @max(largest_min_share, flexBase(el, row_width, owner).base - padding);
+        } else switch (sizing) {
             .grow => growers += 1,
             // Its children are the row's items
             .contents => taken += widthContribution(el, .clipped, owner),
@@ -269,49 +655,1129 @@ fn growShare(self: *Element, owner: *Frame) f64 {
         }
         taken += flexItemMargins(el, row_width, style_manager);
     }
-    return @max(0, row_width - taken) / @max(1, growers);
+    if (items.text_width > 0) {
+        taken += items.text_width;
+        count += 1;
+    }
+    if (count > 1) {
+        taken += style_manager.gap(row, .width) * (count - 1);
+    }
+    const free = @max(0, row_width - taken);
+    var share = free / @max(1, growers);
+    // Most rows fit on the first pass (including rows with no minimum)
+    while (share > 0 and largest_min_share > share) {
+        var frozen: f64 = 0;
+        var reserved: f64 = 0;
+        var children: TreeWalker.FlatChildren = .init(row.asNode(), .{ .frame = owner });
+        while (nextFlexItem(&children, style_manager)) |el| {
+            if (style_manager.growsFromZero(el) == false) continue;
+            const min_share = flexBase(el, row_width, owner).base - Edges.of(el, .width, true, owner).padding;
+            if (min_share <= share) continue;
+            reserved += min_share;
+            frozen += 1;
+        }
+        const remaining = @max(0, free - reserved) / @max(1, growers - frozen);
+        if (remaining >= share) break;
+        share = remaining;
+    }
+    style_manager.setCacheLayout(row, .grow_share, share);
+    return share;
 }
 
 // The width the children would take unconstrained: the sum of their
-// contributions. In a flex row or grid they sit side by side; elsewhere
+// contributions. In a flex row or grid they sit side by side, a row's with
+// its gaps between them; elsewhere
 // block-level children stack, so the widest counts, and inline-level ones
-// share one line that never wraps (the dummy layout has no line breaking,
-// which keeps the "append until the lane outgrows its shell" idiom
-// terminating).
+// and text share one line. Boxes on a line never wrap (the dummy layout has
+// no line breaking, which keeps the "append until the lane outgrows its
+// shell" idiom terminating); only text does.
 pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f64 {
-    const kind: StyleManager.WidthKind = switch (mode) {
-        .full => .full_content,
-        .clipped => .content,
-        .scrollable => .scrollable_content,
+    const kind: StyleManager.LayoutKind = switch (mode) {
+        .full => .full_content_width,
+        .clipped => .content_width,
+        .min => .min_content_width,
+        .scrollable => .scrollable_content_width,
     };
     const style_manager = &owner._style_manager;
-    if (style_manager.cachedWidth(self, kind)) |width| {
+    if (style_manager.getCachedLayout(self, kind)) |width| {
         return width;
+    }
+    // Sized as if empty, so its descendants' container queries can't size it
+    if (mode != .scrollable and style_manager.sizeContainment(self) != .normal) {
+        style_manager.setCacheLayout(self, kind, 0);
+        return 0;
     }
     const fill = StyleManager.fill_check.enter(style_manager);
     defer StyleManager.fill_check.exit(fill);
 
-    const in_row = style_manager.laysOutInRow(self);
+    const child_flow = style_manager.childFlow(self);
+    const in_row = child_flow != .block;
+    // A wrapping grid's columns aren't counted: its items are summed as one
+    // line, already more than it takes
+    const gap = if (child_flow == .row) style_manager.gap(self, .width) else 0;
     var widest: f64 = 0;
     var line: f64 = 0;
+    var text: LineText(mode) = .{ .parent = self };
+    var keeps_newlines: ?bool = null;
     var children: TreeWalker.FlatChildren = .init(self.asNode(), .{ .frame = owner });
     while (children.next()) |node| {
-        const el = node.is(Element) orelse continue;
-        if (style_manager.hasDisplayNone(el)) {
+        const el = node.is(Element) orelse {
+            if (node.is(Node.CData.Text)) |t| {
+                // A row's text is one item, whatever its newlines
+                var lines: ForcedLines = if (in_row) .whole(t.ownData()) else .init(t.ownData(), self, &keeps_newlines, owner);
+                var first = true;
+                while (lines.next()) |segment| : (first = false) {
+                    if (first == false) {
+                        widest = @max(widest, line + text.end());
+                        line = 0;
+                    }
+                    text.add(segment, owner);
+                }
+            }
+            continue;
+        };
+        const role = style_manager.flowRole(el);
+        if (role == .none) {
             continue;
         }
-        if (mode != .scrollable and style_manager.isOutOfFlow(el)) {
+        if (mode != .scrollable and role == .out_of_flow) {
             continue;
         }
         const width = widthContribution(el, mode, owner);
-        if (in_row or style_manager.isBlockLevel(el) == false) {
+        if (in_row or role != .block) {
+            if (line > 0) {
+                line += gap;
+            }
             line += width;
         } else {
-            widest = @max(widest, line, width);
+            widest = @max(widest, line + text.end(), width);
             line = 0;
         }
     }
-    const width = @max(widest, line);
-    style_manager.cacheWidth(self, kind, width);
+    const width = @max(widest, line + text.end());
+    style_manager.setCacheLayout(self, kind, width);
     return width;
+}
+
+// Where el's text wraps, for each mode: never for its full width, at the
+// viewport to size a box by it (its containing block's width may be sized by
+// this box), between every word for the least it takes, and at its block's
+// width for what overflows.
+fn textLineWidth(self: *Element, comptime mode: ContentMode, white_space: text_measure.WhiteSpace, owner: *Frame) f64 {
+    if (white_space.wrap == false) {
+        return std.math.inf(f64);
+    }
+    return switch (mode) {
+        .full => std.math.inf(f64),
+        .clipped => @floatFromInt(owner.page.getViewport().width),
+        .min => 0,
+        .scrollable => {
+            const block = owner._style_manager.blockContainer(self) orelse {
+                return @floatFromInt(owner.page.getViewport().width);
+            };
+            return innerWidth(block, owner);
+        },
+    };
+}
+
+/// A text node's data, split at the line breaks it forces: at each newline
+/// when its parent keeps them (white-space: pre and the like), else whole.
+/// `keeps` holds the parent's white-space for the walk: read at the first
+/// newline, which most text has.
+pub const ForcedLines = struct {
+    rest: ?[]const u8,
+    breaks: bool,
+
+    pub fn init(data: []const u8, parent: *Element, keeps: *?bool, owner: *Frame) ForcedLines {
+        const known = keeps.* orelse blk: {
+            if (std.mem.findScalar(u8, data, '\n') == null) {
+                return .whole(data);
+            }
+            const newlines = owner._style_manager.whiteSpace(parent).newlines;
+            keeps.* = newlines;
+            break :blk newlines;
+        };
+        // Once known, next() finds the newlines, if they break
+        return .{ .rest = data, .breaks = known };
+    }
+
+    pub fn whole(data: []const u8) ForcedLines {
+        return .{ .rest = data, .breaks = false };
+    }
+
+    /// The next line's text: each after the first starts a new line.
+    pub fn next(self: *ForcedLines) ?[]const u8 {
+        const rest = self.rest orelse return null;
+        if (self.breaks) {
+            if (std.mem.findScalar(u8, rest, '\n')) |i| {
+                self.rest = rest[i + 1 ..];
+                return rest[0..i];
+            }
+        }
+        self.rest = null;
+        return rest;
+    }
+};
+
+/// The text of parent's children on one line, measured as it's added.
+pub fn LineText(comptime mode: ContentMode) type {
+    return struct {
+        parent: *Element,
+        // Set up at the first text with content
+        wrap: ?text_measure.LineWrap = null,
+
+        const Self = @This();
+
+        pub fn add(self: *Self, data: []const u8, owner: *Frame) void {
+            if (self.wrap) |*w| {
+                w.add(data);
+                return;
+            }
+            if (isAllWhitespace(data)) {
+                return;
+            }
+            const style_manager = &owner._style_manager;
+            const white_space = style_manager.whiteSpace(self.parent);
+            self.wrap = .{
+                .line_width = textLineWidth(self.parent, mode, white_space, owner),
+                .font_size = style_manager.computedFontSize(self.parent),
+                .white_space = white_space,
+            };
+            self.wrap.?.add(data);
+        }
+
+        /// The text's width; the next line's text starts afresh.
+        pub fn end(self: *Self) f64 {
+            const w = self.wrap orelse return 0;
+            self.wrap = .{ .line_width = w.line_width, .font_size = w.font_size, .white_space = w.white_space };
+            return w.lines().width;
+        }
+
+        /// The text's width so far, with the space before what comes next.
+        /// The line goes on: more text can follow.
+        pub fn widthBefore(self: *const Self) f64 {
+            const w = self.wrap orelse return 0;
+            return w.lines().width + w.space;
+        }
+    };
+}
+
+/// Height flows up, top flows down. In the flow, a box is never above its
+/// parent, nor above an earlier sibling. Offsets are cached from the parent's
+/// top, so a height write moves only the siblings below it (see
+/// StyleManager.heightWritten). A positioned box then moves from there (see
+/// Anchor), along with its subtree.
+pub fn boxTop(self: *Element, owner: *Frame) f64 {
+    var top: f64 = 0;
+    var el = self;
+    while (true) {
+        if (Anchor.vertical(el, owner)) |anchor| {
+            top += anchor.offset;
+            el = anchor.base orelse return top;
+            continue;
+        }
+        const parent = el.asNode().flatTreeParentElement(owner) orelse return top;
+        top += boxOffset(el, parent, owner) + relativeShift(el, .vertical, owner);
+        el = parent;
+    }
+}
+
+/// The box's top, given its flat-tree parent and the parent's top (for walks
+/// that already have them).
+pub fn boxTopFrom(self: *Element, parent: ?*Element, parent_top: f64, owner: *Frame) f64 {
+    if (Anchor.vertical(self, owner)) |anchor| {
+        const base = anchor.base orelse return anchor.offset;
+        return boxTop(base, owner) + anchor.offset;
+    }
+    const p = parent orelse return 0;
+    return parent_top + boxOffset(self, p, owner) + relativeShift(self, .vertical, owner);
+}
+
+/// boxTopFrom, for a walk that already read the box's position: one in the
+/// flow has no anchor and no shift to look for.
+pub fn boxTopAt(self: *Element, position: StyleManager.Position, parent: ?*Element, parent_top: f64, owner: *Frame) f64 {
+    switch (position) {
+        .static, .sticky => {
+            const p = parent orelse return 0;
+            return parent_top + boxOffset(self, p, owner);
+        },
+        .relative, .absolute, .fixed => return boxTopFrom(self, parent, parent_top, owner),
+    }
+}
+
+pub const Origin = struct {
+    x: f64 = 0,
+    y: f64 = 0,
+
+    fn plus(self: Origin, other: Origin) Origin {
+        return .{ .x = self.x + other.x, .y = self.y + other.y };
+    }
+};
+
+/// The box's top-left in document coordinates: boxTop and
+/// Element.horizontalPosition in one walk up, reading each box's style once.
+/// Its parent's origin is kept (StyleManager.originMemo), so reading every
+/// child of one parent walks the ancestors once.
+pub fn boxOrigin(self: *Element, owner: *Frame, frame: *Frame) Origin {
+    const style_manager = &owner._style_manager;
+    const own = originStep(self, self, owner, frame);
+    var next = own.up orelse return own.delta;
+    if (style_manager.originMemo(next)) |memo| {
+        return own.delta.plus(.{ .x = memo.x, .y = memo.y });
+    }
+    const memo_el = next;
+    var rest: Origin = .{};
+    while (true) {
+        const step = originStep(next, self, owner, frame);
+        rest = rest.plus(step.delta);
+        next = step.up orelse break;
+    }
+    style_manager.setOriginMemo(memo_el, rest.x, rest.y);
+    return own.delta.plus(rest);
+}
+
+const OriginStep = struct {
+    delta: Origin,
+    // where the walk goes on, both axes; null when delta is the rest of it
+    up: ?*Element,
+};
+
+// el's top-left from the box the walk goes on to: its parent's, or its
+// containing block's for a box positioned on both axes. A box positioned on
+// one axis only goes on to a different box on each: the rest of the walk is
+// then each axis' own.
+fn originStep(el: *Element, self: *Element, owner: *Frame, frame: *Frame) OriginStep {
+    const style_manager = &owner._style_manager;
+    var delta: Origin = .{};
+    switch (style_manager.position(el)) {
+        .static, .sticky => {},
+        .relative => {
+            delta.x = relativeShift(el, .horizontal, owner);
+            delta.y = relativeShift(el, .vertical, owner);
+        },
+        .absolute, .fixed => {
+            const vertical = Anchor.vertical(el, owner);
+            const horizontal = Anchor.horizontal(el, owner);
+            if (vertical != null and horizontal != null) {
+                // Both against its containing block
+                return .{
+                    .delta = .{ .x = el.translateX(frame) + horizontal.?.offset, .y = vertical.?.offset },
+                    .up = vertical.?.base,
+                };
+            }
+            if (vertical != null or horizontal != null) {
+                return .{ .delta = .{ .x = el.horizontalPosition(frame), .y = boxTop(el, owner) }, .up = null };
+            }
+        },
+    }
+    delta.x += el.translateX(frame) + marginOn(el, .left, owner);
+
+    const parent = el.asNode().flatTreeParentElement(owner) orelse return .{ .delta = delta, .up = null };
+    delta.y += boxOffset(el, parent, owner);
+    delta.x += contentStart(parent, .width, owner);
+    const alongside = style_manager.alongside(el);
+    if (alongside == .grid) {
+        delta.x += gridItemLeft(el, parent, owner);
+    } else if (Element.LineCursor.Mode.from(alongside)) |mode| {
+        if (el == self) {
+            // Its own line is the one a caller reads child after child; an
+            // ancestor's would take the one slot from it
+            delta.x += Element.LineCursor.resumed(parent.asNode(), mode, el.asNode(), owner, frame);
+        } else {
+            var cursor: Element.LineCursor = .init(parent.asNode(), mode, frame);
+            delta.x += cursor.offsetOf(el.asNode(), owner);
+        }
+    }
+    return .{ .delta = delta, .up = parent };
+}
+
+pub const Axis = enum { vertical, horizontal };
+
+/// Where an absolutely positioned or fixed box with an inset on the axis
+/// sits: offset from its containing block's edge (base), or from the
+/// document's when base is null. It takes no room in the flow, so nothing
+/// else moves with it but its subtree. Without an inset it stays where the
+/// flow put it.
+pub const Anchor = struct {
+    offset: f64,
+    base: ?*Element,
+
+    pub fn vertical(el: *Element, owner: *Frame) ?Anchor {
+        return anchor(el, .vertical, owner);
+    }
+
+    pub fn horizontal(el: *Element, owner: *Frame) ?Anchor {
+        return anchor(el, .horizontal, owner);
+    }
+
+    fn anchor(el: *Element, comptime axis: Axis, owner: *Frame) ?Anchor {
+        const style_manager = &owner._style_manager;
+        const position = style_manager.position(el);
+        if (position != .absolute and position != .fixed) {
+            return null;
+        }
+        const start, const end = switch (axis) {
+            .vertical => style_manager.insets(el, .top, .bottom),
+            .horizontal => style_manager.insets(el, .left, .right),
+        };
+        if (start == null and end == null) {
+            return null;
+        }
+
+        const base = style_manager.containingBlock(el);
+        var offset = if (start) |s|
+            resolveInset(s, base, axis, owner)
+        else
+            containingSize(base, axis, owner) - resolveInset(end.?, base, axis, owner) - boxSize(el, axis, owner);
+        if (axis == .vertical) {
+            // Its margin box is what the inset places. An auto margin is 0:
+            // it doesn't centre between both insets.
+            const top, const bottom = blockMargins(el, owner);
+            offset += if (start == null) -bottom else top;
+        } else {
+            // Its margin box is what the inset places
+            if (start == null) {
+                offset -= marginOn(el, .right, owner);
+            } else if (end != null and style_manager.margin(el, .left) == .auto) {
+                // Pinned on both sides: an auto margin takes what its width
+                // leaves between them
+                const containing = containingSize(base, axis, owner);
+                const free = containing - offset - resolveInset(end.?, base, axis, owner) - boxSize(el, axis, owner);
+                offset += autoMarginShare(el, free, containing, owner);
+            } else {
+                offset += marginOn(el, .left, owner);
+            }
+        }
+
+        if (position == .fixed) {
+            // against the viewport, wherever it's scrolled to
+            const window = owner.window;
+            offset += @floatFromInt(if (axis == .vertical) window.getScrollY() else window.getScrollX());
+        }
+        return .{ .offset = offset, .base = base };
+    }
+};
+
+/// How far a relatively positioned box moves from where the flow put it
+pub fn relativeShift(el: *Element, comptime axis: Axis, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    if (style_manager.position(el) != .relative) {
+        return 0;
+    }
+    const start, const end = switch (axis) {
+        .vertical => style_manager.insets(el, .top, .bottom),
+        .horizontal => style_manager.insets(el, .left, .right),
+    };
+    const base = style_manager.containingBlock(el);
+    if (start) |s| {
+        return resolveInset(s, base, axis, owner);
+    }
+    if (end) |e| {
+        return -resolveInset(e, base, axis, owner);
+    }
+    return 0;
+}
+
+fn resolveInset(length: StyleManager.BoxLength, base: ?*Element, comptime axis: Axis, owner: *Frame) f64 {
+    return switch (length) {
+        .px => |px| px,
+        .percent => |percent| percent.of(containingSize(base, axis, owner)),
+    };
+}
+
+// The containing block's size on the axis; the viewport's for null
+fn containingSize(base: ?*Element, comptime axis: Axis, owner: *Frame) f64 {
+    if (base) |b| {
+        return boxSize(b, axis, owner);
+    }
+    const viewport = owner.page.getViewport();
+    return @floatFromInt(if (axis == .vertical) viewport.height else viewport.width);
+}
+
+fn boxSize(el: *Element, comptime axis: Axis, owner: *Frame) f64 {
+    return switch (axis) {
+        .vertical => boxHeight(el, owner),
+        .horizontal => boxWidth(el, owner),
+    };
+}
+
+// The box's top, from its parent's top: inside the parent's padding, where
+// the flow puts it. Caches every sibling's up to it: an offset needs only the
+// heights before it, and going on would measure self's subtree and everything
+// after it (for body, the whole document). What's cached includes the
+// padding, which a padding change drops along with the offsets.
+fn boxOffset(self: *Element, parent: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    if (style_manager.getCachedOffset(self, parent)) |offset| {
+        return offset;
+    }
+    const fill = StyleManager.fill_check.enter(style_manager);
+    defer StyleManager.fill_check.exit(fill);
+
+    const start = contentStart(parent, .height, owner);
+    var flow: Flow = .of(parent, owner);
+    if (flow.mode == .row) {
+        // A row's children all sit at its content's top, below their own
+        // top margin (see Flow.at): nothing to stack, so nothing to cache.
+        return start + blockMargins(self, owner)[0];
+    }
+
+    var next = parent.asNode().flatFirstChild(owner);
+    // How many children, from the first, have their offset cached. A failed
+    // cache ends it, so a cached prefix never has a hole.
+    var position: u32 = 0;
+    var placed: u32 = 0;
+    const resume_point = switch (flow.mode) {
+        .grid => gridResumePoint(self, parent, owner),
+        else => resumePoint(self, parent, flow.gap, owner),
+    };
+    if (resume_point) |point| {
+        // From cached offsets, which include the padding
+        flow.offset = point.offset - start;
+        flow.pend(point.margin);
+        next = point.next;
+        position = point.position;
+        // The siblings replayed up to there keep the offsets they have
+        placed = style_manager.getCachedPlaced(parent);
+    }
+    defer style_manager.setCachePlaced(parent, placed);
+
+    var keeps_newlines: ?bool = null;
+    var line_height: ?f64 = null;
+    while (next) |node| : (next = node.flatNextSibling(owner)) {
+        const el = node.is(Element) orelse {
+            if (flow.mode == .block) {
+                if (node.is(Node.CData.Text)) |text| {
+                    var lines: ForcedLines = .init(text.ownData(), parent, &keeps_newlines, owner);
+                    _ = lines.next();
+                    while (lines.next()) |_| {
+                        const h = line_height orelse textLineHeight(parent, owner);
+                        line_height = h;
+                        flow.breakLine(h);
+                    }
+                }
+            }
+            continue;
+        };
+        if (comptime lp.IS_TEST) {
+            style_manager.offset_steps += 1;
+        }
+        const role = style_manager.flowRole(el);
+        const offset = start + flow.at(el, role, owner);
+        if (placed == position) {
+            const cached = style_manager.setCacheOffset(el, position, offset, flow.columnOf(el));
+            if (cached) {
+                placed += 1;
+            }
+        }
+        position += 1;
+        if (el == self) {
+            return offset;
+        }
+        flow.advance(el, role, owner);
+    }
+    return 0;
+}
+
+// Where boxOffset's walk can start instead of at the parent's first child.
+const ResumePoint = struct {
+    next: ?*Node, // the first sibling to place
+    position: u32, // its index among the parent's element children
+    offset: f64, // Flow.offset there, the line empty
+    margin: f64 = 0, // the bottom margin of the block it's below (see Flow.pend)
+};
+
+// The nearest sibling before self whose cached offset gives the flow's state
+// after it, so reading a parent's children in order, or one just appended,
+// doesn't stack them all again. Null to start from the first child. `gap` is
+// the flow's (see Flow.gap).
+fn resumePoint(self: *Element, parent: *Element, gap: f64, owner: *Frame) ?ResumePoint {
+    const style_manager = &owner._style_manager;
+    if (style_manager.getCachedPlaced(parent) == 0) {
+        return null;
+    }
+    const self_node = self.asNode();
+    if (self_node._flags.assigned_slot or self_node.isOutsideFlatTree()) {
+        // Slotted nodes aren't DOM siblings, the others aren't laid out
+        return null;
+    }
+
+    // A line-level box sits at its line's top whatever the line's height, so
+    // the line-level sibling right before it is enough: Flow.at puts that one
+    // at the line's top too, below its top margin. One the flow doesn't place
+    // isn't: it sits above the margin the block before it left (Flow.at).
+    // A preserved newline between them puts them on different lines.
+    var adjacent = style_manager.flowRole(self) != .block;
+    var keeps_newlines: ?bool = null;
+    var previous = self_node.previousSibling();
+    while (previous) |node| : (previous = node.previousSibling()) {
+        const el = node.is(Element) orelse {
+            if (adjacent) {
+                if (node.is(Node.CData.Text)) |text| {
+                    var lines: ForcedLines = .init(text.ownData(), parent, &keeps_newlines, owner);
+                    _ = lines.next();
+                    adjacent = lines.next() == null;
+                }
+            }
+            continue;
+        };
+        switch (style_manager.flowRole(el)) {
+            .none, .out_of_flow => continue,
+            .line => {
+                if (adjacent) {
+                    if (style_manager.getCachedPlacement(el, parent)) |placement| {
+                        return .{ .next = node.nextSibling(), .position = placement.position + 1, .offset = placement.offset - blockMargins(el, owner)[0] };
+                    }
+                    adjacent = false;
+                }
+                continue;
+            },
+            .block => {},
+        }
+        adjacent = false;
+        // A block ends its line: the next box goes right below it, and its
+        // bottom margin
+        const placement = style_manager.getCachedPlacement(el, parent) orelse continue;
+        return .{ .next = node.nextSibling(), .position = placement.position + 1, .offset = placement.offset + boxHeight(el, owner) + gap, .margin = blockMargins(el, owner)[1] };
+    }
+    return null;
+}
+
+// A grid's items share their row's top, whatever their heights: the walk
+// resumes at the first item of the row the nearest placed sibling before self
+// is on, with the row empty (see Flow.grid). An item starts a row when the
+// placed item before it has another top, or there's none.
+fn gridResumePoint(self: *Element, parent: *Element, owner: *Frame) ?ResumePoint {
+    const style_manager = &owner._style_manager;
+    if (style_manager.getCachedPlaced(parent) == 0) {
+        return null;
+    }
+    const self_node = self.asNode();
+    if (self_node._flags.assigned_slot or self_node.isOutsideFlatTree()) {
+        // Slotted nodes aren't DOM siblings, the others aren't laid out
+        return null;
+    }
+
+    // A hidden or out-of-flow child is placed at the top of the row the walk
+    // is on (Flow.at), so it never splits one
+    var row_start: ?ResumePoint = null;
+    var previous = self_node.previousSibling();
+    while (previous) |node| : (previous = node.previousSibling()) {
+        const el = node.is(Element) orelse continue;
+        const placement = style_manager.getCachedPlacement(el, parent) orelse {
+            if (row_start != null) {
+                // The cached prefix ends nowhere but at its start
+                break;
+            }
+            continue;
+        };
+        if (row_start) |start| {
+            if (placement.offset != start.offset) {
+                break;
+            }
+        }
+        row_start = .{ .next = node, .position = placement.position, .offset = placement.offset };
+    }
+    return row_start;
+}
+
+/// The declared height, else the content's (within min-height and max-height)
+pub fn boxHeight(self: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    // Both in one read: a box without its height usually lacks its content's
+    const cached = style_manager.getCachedHeights(self);
+    if (cached.box) |height| {
+        return height;
+    }
+    const fill = StyleManager.fill_check.enter(style_manager);
+    defer StyleManager.fill_check.exit(fill);
+
+    const own = self.getElementAxis(owner, .height);
+    if (self.isRootContainer()) {
+        style_manager.setCacheLayout(self, .box_height, own.value);
+        return own.value;
+    }
+    const edges: Edges = .of(self, .height, true, owner);
+    if (own.explicit) {
+        const height = clampHeight(self, edges.outer(own.value), edges, owner);
+        style_manager.setCacheLayout(self, .box_height, height);
+        return height;
+    }
+    if (insetHeight(self, edges, owner)) |height| {
+        // Not cached: it follows its containing block's height, which no
+        // write to that block reaches
+        return height;
+    }
+    if (style_manager.aspectRatio(self)) |aspect| {
+        return ratioHeight(self, aspect, edges, cached, owner);
+    }
+    // A size container lands here when its height comes from around it (a
+    // percentage, a stretch), which isn't resolved: its content's stands in,
+    // as for any other box. Its queries don't read it, see queryHeight.
+    const content = cached.content orelse measureContentHeight(self, owner);
+    // The fallback stands in for an empty box, padding included
+    const height = clampHeight(self, @max(own.value, content + edges.padding), edges, owner);
+    style_manager.setCacheHeights(self, content, height);
+    return height;
+}
+
+// The height its aspect ratio gives the box's used width. A box with
+// content is no shorter than it (min-height: auto); a replaced box has none.
+fn ratioHeight(self: *Element, aspect: StyleManager.UsedAspectRatio, edges: Edges, cached: StyleManager.CachedHeights, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    style_manager.setHeightReadsWidth(self);
+    const height = if (aspect.border_box)
+        @max(edges.padding, aspect.ratio.heightOf(boxWidth(self, owner)))
+    else
+        aspect.ratio.heightOf(innerWidth(self, owner)) + edges.padding;
+    if (self.getTag().isReplacedOrControl() or style_manager.sizeContainment(self) == .size) {
+        const clamped = clampHeight(self, height, edges, owner);
+        style_manager.setCacheLayout(self, .box_height, clamped);
+        return clamped;
+    }
+    const content = cached.content orelse measureContentHeight(self, owner);
+    const clamped = clampHeight(self, @max(height, content + edges.padding), edges, owner);
+    style_manager.setCacheHeights(self, content, clamped);
+    return clamped;
+}
+
+// The height of a box that spans between its vertical insets (see
+// StyleManager.heightInsets): what they leave of its containing block.
+// Its margins are taken out: Anchor places its margin box.
+fn insetHeight(self: *Element, edges: Edges, owner: *Frame) ?f64 {
+    const style_manager = &owner._style_manager;
+    const top, const bottom = style_manager.heightInsets(self) orelse return null;
+    const base = style_manager.containingBlock(self);
+    const margin_top, const margin_bottom = blockMargins(self, owner);
+    const spanned = containingSize(base, .vertical, owner) - resolveInset(top, base, .vertical, owner) - resolveInset(bottom, base, .vertical, owner) - margin_top - margin_bottom;
+    return clampHeight(self, @max(spanned, edges.padding), edges, owner);
+}
+
+// Like the height, the limits are of the box `box-sizing` names
+fn clampHeight(self: *Element, height: f64, edges: Edges, owner: *Frame) f64 {
+    const limits = owner._style_manager.heightLimits(self);
+    var clamped = height;
+    if (limits.max) |max| {
+        // max-height clamps the height
+        clamped = @min(clamped, edges.outer(max));
+    }
+    if (limits.min) |min| {
+        // min-height has the final say
+        clamped = @max(clamped, edges.outer(min));
+    }
+    return clamped;
+}
+
+/// The height the children take
+pub fn contentHeight(self: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    if (style_manager.getCachedLayout(self, .content_height)) |height| {
+        return height;
+    }
+    const fill = StyleManager.fill_check.enter(style_manager);
+    defer StyleManager.fill_check.exit(fill);
+
+    const height = measureContentHeight(self, owner);
+    style_manager.setCacheLayout(self, .content_height, height);
+    return height;
+}
+
+// contentHeight, without the memo: the caller caches it
+fn measureContentHeight(self: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+
+    // Text wraps at a declared width. An inline box's text wraps with its
+    // line's, which isn't modelled: each text node with content is one line
+    // tall, placed like an inline box. Any other box's text wraps at the
+    // width layout gives it. All read at the first text: a box without text
+    // needs no width.
+    var wrap: ?text_measure.LineWrap = null;
+    var declared_read = false;
+    var wraps_at_box: ?bool = null;
+    var line_height: ?f64 = null;
+    var keeps_newlines: ?bool = null;
+
+    var flow: Flow = .of(self, owner);
+    var children: TreeWalker.FlatChildren = .init(self.asNode(), .{ .frame = owner });
+    while (children.next()) |node| {
+        if (node.is(Element)) |el| {
+            const role = style_manager.flowRole(el);
+            if (wrap) |*w| {
+                // The text so far is the lines above a block
+                if (flow.mode == .block and role == .block) {
+                    flow.line = @max(flow.line, w.wrappedHeight());
+                    w.* = .{ .line_width = w.line_width, .font_size = w.font_size, .white_space = w.white_space };
+                }
+            }
+            flow.advance(el, role, owner);
+            continue;
+        }
+        const text = node.is(Node.CData.Text) orelse continue;
+        if (declared_read == false) {
+            declared_read = true;
+            const width = self.getElementAxis(owner, .width);
+            if (width.explicit) {
+                // A percentage padding isn't read: the height would follow
+                // the containing block's width
+                const edges: Edges = .of(self, .width, false, owner);
+                wrap = .{
+                    .line_width = if (edges.border_box) edges.inner(width.value) else width.value,
+                    .font_size = style_manager.computedFontSize(self),
+                    .white_space = style_manager.whiteSpace(self),
+                };
+            }
+        }
+        var lines: ForcedLines = if (flow.mode == .block) .init(text.ownData(), self, &keeps_newlines, owner) else .whole(text.ownData());
+        var first = true;
+        while (lines.next()) |data| : (first = false) {
+            if (first == false) {
+                if (wrap) |*w| {
+                    flow.line = @max(flow.line, w.wrappedHeight());
+                    w.* = .{ .line_width = w.line_width, .font_size = w.font_size, .white_space = w.white_space };
+                }
+                const h = line_height orelse textLineHeight(self, owner);
+                line_height = h;
+                flow.breakLine(h);
+            }
+            if (wrap) |*w| {
+                if (flow.margin.size() != 0 and isAllWhitespace(data) == false) {
+                    // A line below a block: past its bottom margin
+                    flow.settle();
+                }
+                w.add(data);
+                continue;
+            }
+            if (wraps_at_box == false) {
+                // Skip the scan once the line is already this tall
+                if (line_height) |h| {
+                    if (flow.line >= h) continue;
+                }
+            }
+            if (isAllWhitespace(data)) {
+                continue;
+            }
+            flow.settle();
+            const at_box = wraps_at_box orelse blk: {
+                const wraps = style_manager.wrapsOwnText(self);
+                wraps_at_box = wraps;
+                break :blk wraps;
+            };
+            if (at_box) {
+                style_manager.setHeightReadsWidth(self);
+                wrap = .{
+                    .line_width = innerWidth(self, owner),
+                    .font_size = style_manager.computedFontSize(self),
+                    .white_space = style_manager.whiteSpace(self),
+                };
+                wrap.?.add(data);
+                continue;
+            }
+            const h = line_height orelse textLineHeight(self, owner);
+            line_height = h;
+            flow.line = @max(flow.line, h);
+        }
+    }
+
+    if (wrap) |w| {
+        // Its lines share the last line's height with the inline boxes there
+        flow.line = @max(flow.line, w.wrappedHeight());
+    }
+    return flow.height();
+}
+
+// A line of el's own text: whole pixels, like the wrapped height
+fn textLineHeight(el: *Element, owner: *Frame) f64 {
+    return @ceil(owner._style_manager.computedFontSize(el) * text_measure.LINE_HEIGHT);
+}
+
+// A parent's children, laid out top to bottom.
+const Flow = struct {
+    mode: Mode,
+    line: f64 = 0, // The current line's height
+    offset: f64 = 0, // The current line's top, from the parent's
+    column: u32 = 0, // A grid's next free column on the current row
+    // A flex column's or a grid's gap between its rows. A stacked block
+    // leaves it below itself for the next one: offset is past it.
+    gap: f64 = 0,
+    // Whether the last box stacked left its gap, with nothing after it yet
+    trailing_gap: bool = false,
+    // The bottom margin of the block stacked last, not yet below it: it
+    // collapses with the margin that meets it next. Always empty while the
+    // line has something on it.
+    margin: Collapsed = .{},
+    // Whether stacked boxes' margins collapse: not in a flex column or a grid
+    collapses: bool = true,
+    // The grid cell at() found, for advance() past the same item
+    cell: ?struct { el: *Element, cell: GridCell } = null,
+    // The margins at() read, for advance() past the same box
+    margins: ?struct { el: *Element, top: f64, bottom: f64 } = null,
+
+    // Margins that meet collapse into one: the largest positive one less the
+    // largest negative one's size (CSS 2 §8.3.1). Parent and child margins
+    // don't: a child's stay inside its parent, as if it had padding.
+    const Collapsed = struct {
+        positive: f64 = 0,
+        negative: f64 = 0,
+
+        fn with(self: Collapsed, margin: f64) Collapsed {
+            return .{ .positive = @max(self.positive, margin), .negative = @min(self.negative, margin) };
+        }
+
+        fn size(self: Collapsed) f64 {
+            return self.positive + self.negative;
+        }
+    };
+
+    // StyleManager.ChildFlow, with a wrapping grid's column count
+    const Mode = union(enum) {
+        block,
+        row,
+        grid: u32,
+    };
+
+    fn of(parent: *Element, owner: *Frame) Flow {
+        const style_manager = &owner._style_manager;
+        return switch (style_manager.childFlow(parent)) {
+            .block => .{ .mode = .block, .gap = style_manager.gap(parent, .height), .collapses = style_manager.collapsesMargins(parent) },
+            .row => .{ .mode = .row },
+            .grid => .{ .mode = .{ .grid = gridTrackCount(parent, owner) }, .gap = style_manager.gap(parent, .height) },
+        };
+    }
+
+    // The content's height so far: the last box's gap has nothing below it,
+    // its margin does
+    fn height(self: *const Flow) f64 {
+        const total = self.offset + self.line + self.margin.size();
+        return @max(0, if (self.trailing_gap and self.line == 0) total - self.gap else total);
+    }
+
+    // A bottom margin left below a box the walk resumes after (see
+    // ResumePoint)
+    fn pend(self: *Flow, margin: f64) void {
+        if (self.collapses) {
+            self.margin = self.margin.with(margin);
+        } else {
+            self.offset += margin;
+        }
+    }
+
+    // Something on a line: the margin left above it no longer collapses
+    fn settle(self: *Flow) void {
+        self.offset += self.margin.size();
+        self.margin = .{};
+    }
+
+    // A preserved newline ends the line: the next starts below it. A line
+    // is at least a line of text tall, even an empty one.
+    fn breakLine(self: *Flow, text_height: f64) void {
+        self.settle();
+        self.offset += @max(self.line, text_height);
+        self.line = 0;
+        self.trailing_gap = false;
+    }
+
+    fn marginsOf(self: *Flow, el: *Element, owner: *Frame) [2]f64 {
+        if (self.margins) |m| {
+            if (m.el == el) {
+                return .{ m.top, m.bottom };
+            }
+        }
+        const top, const bottom = blockMargins(el, owner);
+        self.margins = .{ .el = el, .top = top, .bottom = bottom };
+        return .{ top, bottom };
+    }
+
+    // Where el goes, from the parent's top: below its top margin. Its own
+    // height only moves what comes after it.
+    fn at(self: *Flow, el: *Element, role: StyleManager.FlowRole, owner: *Frame) f64 {
+        if (role == .none) {
+            return self.offset;
+        }
+        switch (self.mode) {
+            .row => return self.offset + self.marginsOf(el, owner)[0],
+            .block => switch (role) {
+                .none => unreachable,
+                // Where it would be, without moving anything
+                .out_of_flow => return self.offset + self.margin.with(self.marginsOf(el, owner)[0]).size(),
+                .line => {
+                    self.settle();
+                    return self.offset + self.marginsOf(el, owner)[0];
+                },
+                // A block ends the line and starts below it, its top margin
+                // collapsed with the one left above it
+                .block => return self.offset + self.line + self.margin.with(self.marginsOf(el, owner)[0]).size(),
+            },
+            .grid => |tracks| {
+                if (role == .none or role == .out_of_flow) {
+                    return self.offset;
+                }
+                const cell = self.gridCell(el, tracks, owner);
+                self.cell = .{ .el = el, .cell = cell };
+                return if (cell.wraps) self.offset + self.line + self.gap else self.offset;
+            },
+        }
+    }
+
+    // Moves past el, to where the next box goes
+    fn advance(self: *Flow, el: *Element, role: StyleManager.FlowRole, owner: *Frame) void {
+        if (role == .none or role == .out_of_flow) {
+            return;
+        }
+        const box_height = boxHeight(el, owner);
+        switch (self.mode) {
+            .row => {
+                const top, const bottom = self.marginsOf(el, owner);
+                self.line = @max(self.line, top + box_height + bottom);
+                return;
+            },
+            .block => {
+                const top, const bottom = self.marginsOf(el, owner);
+                if (role == .block) {
+                    self.offset += self.line + self.margin.with(top).size() + box_height + self.gap;
+                    self.margin = .{};
+                    self.pend(bottom);
+                    self.line = 0;
+                    self.trailing_gap = true;
+                    return;
+                }
+                self.settle();
+                self.line = @max(self.line, top + box_height + bottom);
+                return;
+            },
+            .grid => |tracks| {
+                const cell = if (self.cell) |c| (if (c.el == el) c.cell else self.gridCell(el, tracks, owner)) else self.gridCell(el, tracks, owner);
+                if (cell.wraps) {
+                    self.offset += self.line + self.gap;
+                    self.line = 0;
+                }
+                self.column = cell.column + cell.span;
+            },
+        }
+        self.line = @max(self.line, box_height);
+    }
+
+    // The column at() put el at, in a grid; 0 otherwise
+    fn columnOf(self: *const Flow, el: *Element) u16 {
+        const c = self.cell orelse return 0;
+        return if (c.el == el) @intCast(@min(c.cell.column, std.math.maxInt(u16))) else 0;
+    }
+
+    const GridCell = struct {
+        wraps: bool, // it starts the next row
+        column: u32,
+        span: u32,
+    };
+
+    // Where a grid item goes on the current row, or whether it wraps:
+    // auto-placed items fill the columns in order, an item with a start
+    // line goes at it, on the next row if the row is past it. Sparse, as
+    // grid-auto-flow: row is; rows themselves aren't modelled.
+    fn gridCell(self: *const Flow, el: *Element, tracks: u32, owner: *Frame) GridCell {
+        const placement = owner._style_manager.gridColumn(el);
+        // Lines are 1 to tracks + 1, negative ones counted from the end
+        const start = gridLine(placement.start, tracks);
+        const end = gridLine(placement.end, tracks);
+        const span = gridSpan(placement, tracks);
+
+        const column = if (start) |s| s else if (end) |e| (if (e >= span) e - span else 0) else null;
+        if (column) |c| {
+            const at_column = @min(c, tracks - 1);
+            return .{ .wraps = at_column < self.column, .column = at_column, .span = span };
+        }
+        if (self.column > 0 and self.column + span > tracks) {
+            return .{ .wraps = true, .column = 0, .span = span };
+        }
+        return .{ .wraps = false, .column = self.column, .span = span };
+    }
+
+    // How many columns an item takes
+    fn gridSpan(placement: StyleManager.GridColumn, tracks: u32) u32 {
+        const span: u32 = if (placement.span != 0) placement.span else blk: {
+            const s = gridLine(placement.start, tracks) orelse break :blk 1;
+            const e = gridLine(placement.end, tracks) orelse break :blk 1;
+            break :blk if (e > s) e - s else 1;
+        };
+        return std.math.clamp(span, 1, tracks);
+    }
+
+    // A line's column index, null for auto
+    fn gridLine(line: i8, tracks: u32) ?u32 {
+        if (line > 0) {
+            return @as(u32, @intCast(line)) - 1;
+        }
+        if (line < 0) {
+            const from_end: u32 = @intCast(-@as(i32, line));
+            return (tracks + 1) -| from_end;
+        }
+        return null;
+    }
+};
+
+// A wrapping grid's item is as wide as the columns it spans and the gaps
+// between them, less its margins.
+fn gridItemWidth(item: *Element, grid: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const tracks = gridTrackCount(grid, owner);
+    const gap = style_manager.gap(grid, .width);
+    const span: f64 = @floatFromInt(Flow.gridSpan(style_manager.gridColumn(item), tracks));
+    const area = gridTrackWidth(grid, tracks, gap, owner) * span + gap * (span - 1);
+    return @max(0, area - style_manager.inlineMargins(item, area));
+}
+
+// The columns share the grid's width, less the gaps between them, evenly: fr
+// tracks; a px or auto track among them isn't sized.
+fn gridTrackWidth(grid: *Element, tracks: u32, gap: f64, owner: *Frame) f64 {
+    const count: f64 = @floatFromInt(tracks);
+    return @max(0, innerWidth(grid, owner) - gap * (count - 1)) / count;
+}
+
+/// A wrapping grid's item: its left from the grid's, at its column, which
+/// boxOffset caches with its offset.
+pub fn gridItemLeft(item: *Element, grid: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const tracks = switch (Flow.of(grid, owner).mode) {
+        .grid => |tracks| tracks,
+        .block, .row => return 0,
+    };
+    _ = boxOffset(item, grid, owner);
+    const column = if (style_manager.getCachedPlacement(item, grid)) |placement| placement.column else gridColumnByWalk(item, grid, tracks, owner);
+    const gap = style_manager.gap(grid, .width);
+    return (gridTrackWidth(grid, tracks, gap, owner) + gap) * @as(f64, @floatFromInt(column));
+}
+
+// The item's column without the cache: the row replayed from its first item
+fn gridColumnByWalk(item: *Element, grid: *Element, tracks: u32, owner: *Frame) u32 {
+    const style_manager = &owner._style_manager;
+    var flow: Flow = .{ .mode = .{ .grid = tracks } };
+    var next = grid.asNode().flatFirstChild(owner);
+    if (gridResumePoint(item, grid, owner)) |point| {
+        next = point.next;
+    }
+    while (next) |node| : (next = node.flatNextSibling(owner)) {
+        const el = node.is(Element) orelse continue;
+        switch (style_manager.flowRole(el)) {
+            .none, .out_of_flow => continue,
+            .block, .line => {},
+        }
+        const cell = flow.gridCell(el, tracks, owner);
+        if (el == item) {
+            return cell.column;
+        }
+        flow.column = cell.column + cell.span;
+    }
+    return 0;
+}
+
+// A wrapping grid's columns: its fixed tracks, and as many repeat(auto-fill)
+// ones as its width holds with a gap between each.
+fn gridTrackCount(grid: *Element, owner: *Frame) u32 {
+    const style_manager = &owner._style_manager;
+    const tracks = style_manager.gridTracks(grid);
+    var count: u32 = tracks.tracks;
+    if (tracks.fill_px > 0) {
+        const fill: f64 = @floatFromInt(tracks.fill_px);
+        const gap = style_manager.gap(grid, .width);
+        count += @intFromFloat(@max(1, @floor((innerWidth(grid, owner) + gap) / (fill + gap))));
+    }
+    return @max(count, 1);
 }
