@@ -64,6 +64,10 @@ ordered_scripts: std.DoublyLinkedList,
 // When an async script is ready, it's queued here.
 ready_scripts: std.DoublyLinkedList,
 
+// Async module scripts that are fetched but whose static imports are still
+// loading. Run, in any order, as their graphs complete.
+graph_scripts: std.DoublyLinkedList,
+
 shutdown: bool = false,
 
 client: *HttpClient,
@@ -87,6 +91,7 @@ pub fn init(allocator: Allocator, http_client: *HttpClient, owner: GlobalScope) 
         .defer_scripts = .{},
         .ordered_scripts = .{},
         .ready_scripts = .{},
+        .graph_scripts = .{},
         .importmap = .empty,
         .is_evaluating = false,
         .allocator = allocator,
@@ -122,6 +127,7 @@ pub fn reset(self: *ScriptManagerBase) void {
     clearList(&self.ordered_scripts);
     clearList(&self.async_scripts);
     clearList(&self.ready_scripts);
+    clearList(&self.graph_scripts);
     self.static_scripts_done = false;
     self.evaluate_pending = false;
 }
@@ -532,6 +538,11 @@ pub fn evaluate(self: *ScriptManagerBase) void {
                 .frame => {
                     // Only .async mode reaches ready_scripts (defer and ordered
                     // stay in their lists, normal is sync and never queued).
+                    const graph_loaded = script.loadGraph();
+                    if (graph_loaded == false) {
+                        self.graph_scripts.append(&script.node);
+                        continue;
+                    }
                     defer script.deinit();
                     script.eval();
                 },
@@ -552,10 +563,16 @@ pub fn evaluate(self: *ScriptManagerBase) void {
             }
         }
 
+        self.evaluateGraphScripts();
+
         // Ordered scripts don't wait for parsing, but they are executed in order
         while (self.ordered_scripts.first) |n| {
             var script: *Script = @fieldParentPtr("node", n);
             if (script.complete == false) {
+                break;
+            }
+            const graph_loaded = script.loadGraph();
+            if (graph_loaded == false) {
                 break;
             }
             defer {
@@ -569,7 +586,8 @@ pub fn evaluate(self: *ScriptManagerBase) void {
             while (self.defer_scripts.first) |n| {
                 var script: *Script = @fieldParentPtr("node", n);
                 if (script.complete == false) break;
-                if (!script.deferredGraphReady()) break;
+                const graph_loaded = script.loadGraph();
+                if (graph_loaded == false) break;
                 defer {
                     _ = self.defer_scripts.popFirst();
                     script.deinit();
@@ -613,6 +631,26 @@ pub fn evaluate(self: *ScriptManagerBase) void {
     }
 }
 
+// Runs the async module scripts whose graph completed. Restarts from the head
+// after each one: its eval can change the list.
+fn evaluateGraphScripts(self: *ScriptManagerBase) void {
+    blk: while (true) {
+        var it = self.graph_scripts.first;
+        while (it) |n| : (it = n.next) {
+            const script: *Script = @fieldParentPtr("node", n);
+            const graph_loaded = script.loadGraph();
+            if (graph_loaded == false) {
+                continue;
+            }
+            self.graph_scripts.remove(n);
+            defer script.deinit();
+            script.eval();
+            continue :blk;
+        }
+        return;
+    }
+}
+
 pub fn endEvaluationWindow(self: *ScriptManagerBase, was_evaluating: bool) void {
     self.is_evaluating = was_evaluating;
     if (was_evaluating == false and self.evaluate_pending) {
@@ -621,12 +659,16 @@ pub fn endEvaluationWindow(self: *ScriptManagerBase, was_evaluating: bool) void 
     }
 }
 
-pub const Script = struct {
-    import_graph: std.StringArrayHashMapUnmanaged(void) = .empty,
-    prepared_module: ?js.Module.Global = null,
-    graph_started: bool = false,
-    graph_cursor: usize = 0,
+// The static imports of a module script, fetched before it is linked so the
+// event loop keeps running while they load (V8 linking can only block).
+pub const ModuleGraph = struct {
+    // modules of the graph that weren't in module_cache when discovered
+    urls: std.StringArrayHashMapUnmanaged(void) = .empty,
+    // urls before this one are fetched and their own imports discovered
+    cursor: usize = 0,
+};
 
+pub const Script = struct {
     complete: bool,
     status: u16 = 0,
     source: Source,
@@ -638,6 +680,12 @@ pub const Script = struct {
     // one for the cache bytes, when we know their size. This avoids
     // eager-usage of our limited .large arena pool.
     source_arena: ?*lp.Arena = null,
+
+    // A module script's graph, from its first loadGraph.
+    graph: ?*ModuleGraph = null,
+
+    // Compiled while discovering a graph, linked later.
+    prepared_module: ?js.Context.PreparedModule = null,
 
     // The encoding a remote script's Content-Type charset names.
     encoding: ?h5e.EncodingInfo = null,
@@ -916,35 +964,36 @@ pub const Script = struct {
         }
     }
 
-    // Frame-only. Asserts extra == .frame; callers from the worker path never
-    // reach here (workers only produce .import / .import_async).
-    fn deferredGraphReady(self: *Script) bool {
+    // Frame-only (defer, ordered and async scripts). Fetches and compiles,
+    // one step per call, the static imports of a module script, so they load
+    // on the event loop rather than in V8's blocking link. True once they all
+    // have, or when the walk fails: eval's linking then reports the error.
+    fn loadGraph(self: *Script) bool {
         const fe = self.extra.frame;
-        if (fe.kind != .module or fe.frame.isGoingAway()) return true;
-        if (self.source == .remote and (self.status < 200 or self.status > 299)) return true;
+        if (fe.kind != .module or fe.frame.isGoingAway()) {
+            return true;
+        }
+        if (self.source == .remote and (self.status < 200 or self.status > 299)) {
+            return true;
+        }
+
         const ctx = fe.frame.main_js;
         var scope: js.Local.Scope = undefined;
         ctx.localScope(&scope);
         defer scope.deinit();
-        // The normal evaluation path reports syntax and resolution errors.
-        var caught: js.TryCatch = undefined;
-        caught.init(&scope.local);
-        defer caught.deinit();
-        if (!self.graph_started) {
-            self.graph_started = true;
-            ctx.discoverDeferredImports(&scope.local, self, self.url, self) catch return true;
-        }
-        while (self.graph_cursor < self.import_graph.count()) {
-            const url = self.import_graph.keys()[self.graph_cursor];
-            if (self.manager.imported_modules.get(url)) |entry| {
-                if (entry.state == .loading) return false;
-                if (entry.state == .done) {
-                    ctx.discoverDeferredImports(&scope.local, entry.state.done, url, self) catch return true;
-                }
-            }
-            self.graph_cursor += 1;
-        }
-        return true;
+
+        var try_catch: js.TryCatch = undefined;
+        try_catch.init(&scope.local);
+        defer try_catch.deinit();
+
+        return ctx.loadModuleGraph(&scope.local, self) catch true;
+    }
+
+    // A second consumer of a shared import compiles its own module, as each
+    // compiled module is linked (and registered in module_identifier) once.
+    pub fn takePreparedModule(self: *Script) ?js.Context.PreparedModule {
+        defer self.prepared_module = null;
+        return self.prepared_module;
     }
 
     pub fn eval(self: *Script) void {
@@ -1039,7 +1088,7 @@ pub const Script = struct {
                 },
                 .module => {
                     // We don't care about waiting for the evaluation here.
-                    frame.main_js.runModule(false, local, self.source.content(), url, self.text_position, cacheable, self.script_cache, self.prepared_module) catch break :blk false;
+                    frame.main_js.module(false, local, self.source.content(), url, self.text_position, cacheable, self.script_cache, self.takePreparedModule()) catch break :blk false;
                 },
                 .importmap => unreachable, // handled before the try/catch.
             }
