@@ -86,12 +86,7 @@ fn setDownloadBehavior(cmd: *CDP.Command) !void {
         eventsEnabled: ?bool = null,
     })) orelse return error.InvalidParams;
 
-    if (params.browserContextId) |browser_context_id| {
-        const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
-        if (std.mem.eql(u8, browser_context_id, bc.id) == false) {
-            return error.UnknownBrowserContextId;
-        }
-    }
+    try validBrowserContext(cmd, params.browserContextId);
 
     const events_enabled = params.eventsEnabled orelse false;
 
@@ -205,7 +200,7 @@ fn grantPermissions(cmd: *CDP.Command) !void {
     if (params.origin) |v| {
         log.debug(.not_implemented, "Browser.grantPermissions", .{ .param = "origin", .value = v });
     }
-    try validatePermissionContext(cmd, params.browserContextId);
+    try validBrowserContext(cmd, params.browserContextId);
 
     const browser = &cmd.cdp.browser;
     for (params.permissions) |name| {
@@ -239,7 +234,7 @@ fn setPermission(cmd: *CDP.Command) !void {
     if (params.origin) |v| {
         log.debug(.not_implemented, "Browser.setPermission", .{ .param = "origin", .value = v });
     }
-    try validatePermissionContext(cmd, params.browserContextId);
+    try validBrowserContext(cmd, params.browserContextId);
 
     const state = std.meta.stringToEnum(PermissionState, params.setting) orelse {
         return error.InvalidPermissionSetting;
@@ -252,16 +247,16 @@ fn setPermission(cmd: *CDP.Command) !void {
 // the default "prompt".
 fn resetPermissions(cmd: *CDP.Command) !void {
     if (try cmd.params(struct { browserContextId: ?[]const u8 = null })) |params| {
-        try validatePermissionContext(cmd, params.browserContextId);
+        try validBrowserContext(cmd, params.browserContextId);
     }
     cmd.cdp.browser.clearPermissions();
     return cmd.sendResult(null, .{});
 }
 
-fn validatePermissionContext(cmd: *const CDP.Command, context_id: ?[]const u8) !void {
+fn validBrowserContext(cmd: *const CDP.Command, context_id: ?[]const u8) !void {
     const browser_context_id = context_id orelse return;
     const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
-    if (!std.mem.eql(u8, browser_context_id, bc.id)) return error.UnknownBrowserContextId;
+    if (std.mem.eql(u8, browser_context_id, bc.id) == false) return error.UnknownBrowserContextId;
 }
 
 const testing = @import("../testing.zig");
