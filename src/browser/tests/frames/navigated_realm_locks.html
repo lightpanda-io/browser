@@ -12,10 +12,17 @@ callbacks can't run, and the manager's document is not fully active anymore.
 -->
 
 <script>
-  // 'pending' when the promise hasn't settled after a few tasks.
+  // For a promise that settles in every browser. No timer: Chrome grants a
+  // lock from another process, which can take longer than any short one.
+  function settled(promise) {
+    return promise.then((v) => 'fulfilled ' + v, (e) => 'rejected ' + e.name);
+  }
+
+  // 'pending' when the promise hasn't settled after a few tasks. Only for a
+  // promise that a browser leaves pending.
   function outcome(promise) {
     return Promise.race([
-      promise.then((v) => 'fulfilled ' + v, (e) => 'rejected ' + e.name),
+      settled(promise),
       new Promise((r) => setTimeout(() => r('pending'), 30)),
     ]);
   }
@@ -62,9 +69,9 @@ callbacks can't run, and the manager's document is not fully active anymore.
     return `${count(snapshot.held)} held, ${count(snapshot.pending)} pending`;
   }
 
-  // A realm is granted a lock of our LockManager, requested with its own
-  // realm's `request`, and goes before its callback ran.
-  async function grantedToGoneRealm(name, goneRealm) {
+  // A realm queues a request on our LockManager, with its own realm's
+  // `request`, and goes before the request's turn comes.
+  async function queuedByGoneRealm(name, goneRealm) {
     let release = null;
     await new Promise((granted) => {
       navigator.locks.request(name, () => {
@@ -74,33 +81,26 @@ callbacks can't run, and the manager's document is not fully active anymore.
     });
 
     const calls = [];
-    let queued = null;
-    await goneRealm('iframe', (w) => new Promise((taken) => {
-      w.navigator.locks.request.call(navigator.locks, name, () => { calls.push('granted'); });
-      queued = navigator.locks.request(name, () => 'granted');
-      // Released from a task of the realm: the task that would run the realm's
-      // callback is then queued behind this one, and the realm goes first.
-      w.setTimeout(() => {
-        release();
-        taken();
-      }, 0);
-    }));
+    let theirs = null;
+    await goneRealm('iframe', (w) => {
+      theirs = w.navigator.locks.request.call(navigator.locks, name, () => {
+        calls.push('queued');
+        return 'theirs';
+      });
+    });
 
+    release();
     return {
+      theirs: await settled(theirs),
       calls,
-      ours: {
-        queued: await outcome(queued),
-        counts: await lockCounts(name),
-        steal: await outcome(navigator.locks.request(name, { steal: true }, () => 'stolen')),
-      },
+      own: await settled(navigator.locks.request(name, () => 'granted')),
     };
   }
 
   // A realm holds a lock of our LockManager, requested with its own realm's
-  // `request`, for as long as it lives. Then it goes.
+  // `request`, and goes without releasing it.
   async function heldByGoneRealm(name, goneRealm) {
     let held = null;
-    let queued = null;
     await goneRealm('iframe', async (w) => {
       await new Promise((granted) => {
         held = w.navigator.locks.request.call(navigator.locks, name, () => {
@@ -109,21 +109,15 @@ callbacks can't run, and the manager's document is not fully active anymore.
         });
       });
       held.catch(() => {});
-      queued = navigator.locks.request(name, () => 'granted');
     });
 
     return {
-      released: {
-        own: await outcome(navigator.locks.request(name, () => 'granted')),
-        queued: await outcome(queued),
-        counts: await lockCounts(name),
-      },
-      steal: await outcome(navigator.locks.request(name, { steal: true }, () => 'stolen')),
-      held: await outcome(held),
+      queued: await outcome(navigator.locks.request(name, () => 'granted')),
+      counts: await lockCounts(name),
+      steal: await settled(navigator.locks.request(name, { steal: true }, () => 'stolen')),
+      held: await settled(held),
     };
   }
-
-  const REQUEST_REALM = "Chrome's request belongs to the manager's realm, whichever realm's function made it";
 </script>
 
 <script id=web_locks type=module>
@@ -159,7 +153,7 @@ callbacks can't run, and the manager's document is not fully active anymore.
     if_available: await outcome(kept.locks.request('navigated_realm', { ifAvailable: true }, (lock) => lock === null)),
   };
   // A request of ours isn't stuck behind what the realm held.
-  const own = await outcome(navigator.locks.request('navigated_realm', () => 'granted'));
+  const own = await settled(navigator.locks.request('navigated_realm', () => 'granted'));
 
   state.resolve();
   await state.done(() => {
@@ -176,60 +170,24 @@ callbacks can't run, and the manager's document is not fully active anymore.
 </script>
 
 <!--
-A request that an iframe queued on our LockManager, with its own realm's
-`request`, before it navigated. Its turn comes once that realm is gone: it
-can't be granted, and must not be left holding the lock.
+A request belongs to the realm of its LockManager, whichever realm's `request`
+function made it. That realm going changes nothing for the request: its callback
+runs when its turn comes, and its promise settles.
 -->
-<script id=web_locks_queued_by_navigated_realm type=module>
+<script id=web_locks_queued_by_gone_realm type=module>
   const state = await testing.async();
 
-  const name = 'navigated_realm_queued';
-  let release = null;
-  await new Promise((granted) => {
-    navigator.locks.request(name, () => {
-      granted();
-      return new Promise((r) => { release = r; });
-    });
-  });
-
-  const calls = [];
-  await navigatedRealm('iframe', (w) => {
-    w.navigator.locks.request.call(navigator.locks, name, () => { calls.push('queued'); });
-  });
-
-  release();
-  const own = await outcome(navigator.locks.request(name, () => 'granted'));
+  const navigated = await queuedByGoneRealm('navigated_realm_queued', navigatedRealm);
+  const removed = await queuedByGoneRealm('removed_realm_queued', discardedRealm);
 
   state.resolve();
   await state.done(() => {
-    testing.expectEqual('fulfilled granted', own);
-    testing.diverges("Chrome's request belongs to the manager's realm, whichever realm's function made it", () => {
-      testing.expectEqual([], calls);
-    });
+    const ran = { theirs: 'fulfilled theirs', calls: ['queued'], own: 'fulfilled granted' };
+    testing.expectEqual({ navigated: ran, removed: ran }, { navigated, removed });
   });
 </script>
 
-<!--
-What a realm that is gone had on our LockManager goes with it: nothing can run
-its callbacks, which is what releases a lock. What we queued behind it is
-granted.
--->
-<script id=web_locks_granted_to_gone_realm type=module>
-  const state = await testing.async();
-
-  const navigated = await grantedToGoneRealm('navigated_realm_granted', navigatedRealm);
-  const removed = await grantedToGoneRealm('removed_realm_granted', discardedRealm);
-
-  state.resolve();
-  await state.done(() => {
-    const ours = { queued: 'fulfilled granted', counts: '0 held, 0 pending', steal: 'fulfilled stolen' };
-    testing.expectEqual({ navigated: ours, removed: ours }, { navigated: navigated.ours, removed: removed.ours });
-    testing.diverges(REQUEST_REALM, () => {
-      testing.expectEqual({ navigated: [], removed: [] }, { navigated: navigated.calls, removed: removed.calls });
-    });
-  });
-</script>
-
+<!-- It keeps a lock that it doesn't release, until the lock is stolen. -->
 <script id=web_locks_held_by_gone_realm type=module>
   const state = await testing.async();
 
@@ -238,13 +196,8 @@ granted.
 
   state.resolve();
   await state.done(() => {
-    testing.expectEqual({ navigated: 'fulfilled stolen', removed: 'fulfilled stolen' }, { navigated: navigated.steal, removed: removed.steal });
-    testing.diverges(REQUEST_REALM + ', and holds the lock until it is stolen', () => {
-      const released = { own: 'fulfilled granted', queued: 'fulfilled granted', counts: '0 held, 0 pending' };
-      testing.expectEqual({ navigated: released, removed: released }, { navigated: navigated.released, removed: removed.released });
-      // Nothing settles the promise of a realm that is gone.
-      testing.expectEqual({ navigated: 'pending', removed: 'pending' }, { navigated: navigated.held, removed: removed.held });
-    });
+    const stolen = { queued: 'pending', counts: '1 held, 1 pending', steal: 'fulfilled stolen', held: 'rejected AbortError' };
+    testing.expectEqual({ navigated: stolen, removed: stolen }, { navigated, removed });
   });
 </script>
 
@@ -272,9 +225,9 @@ behind it.
   }
 
   const results = {
-    steal: await outcome(locks.request(name, { steal: true }, () => 'stolen')),
-    query: await outcome(locks.query()),
-    request: await outcome(locks.request(name, () => 'granted')),
+    steal: await settled(locks.request(name, { steal: true }, () => 'stolen')),
+    query: await settled(locks.query()),
+    request: await settled(locks.request(name, () => 'granted')),
   };
 
   state.resolve();
@@ -285,19 +238,17 @@ behind it.
 
 <!--
 A request made on our LockManager with the `request` of an iframe that was
-removed: its realm couldn't run the callback.
+already removed.
 -->
 <script id=web_locks_requested_by_removed_realm type=module>
   const state = await testing.async();
 
   const request = await discardedRealm('iframe', (w) => w.navigator.locks.request);
-  const result = await outcome(request.call(navigator.locks, 'removed_realm_request', () => 'granted'));
+  const result = await settled(request.call(navigator.locks, 'removed_realm_request', () => 'granted'));
 
   state.resolve();
   await state.done(() => {
-    testing.diverges(REQUEST_REALM, () => {
-      testing.expectEqual('rejected InvalidStateError', result);
-    });
+    testing.expectEqual('fulfilled granted', result);
   });
 </script>
 </body>
