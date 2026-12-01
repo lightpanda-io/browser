@@ -157,7 +157,7 @@ pub fn noteError(self: *PageStatus, what: Loaded, err: anyerror) void {
         return;
     }
     switch (http.errorReason(err)) {
-        .aborted, .robots_blocked => return,
+        .aborted, .robots_blocked, .robots_unreachable => return,
         else => _ = self.failed.incr(what),
     }
 }
