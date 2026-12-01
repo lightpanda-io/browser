@@ -4617,7 +4617,7 @@ fn evaluateQuery(self: *StyleManager, container: *Element, query: *const Contain
     const viewport = self.frame.page.getViewport();
     const holds = query.matches(.{
         .width = if (query.axes.width) layout.innerWidth(container, self.frame) else 0,
-        .height = if (query.axes.height) layout.innerHeight(container, self.frame) else 0,
+        .height = if (query.axes.height) layout.queryHeight(container, self.frame) else 0,
         .viewport_width = @floatFromInt(viewport.width),
         .viewport_height = @floatFromInt(viewport.height),
         .font_size = if (query.font_needs.em) self.computedFontSize(container) else 0,

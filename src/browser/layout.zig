@@ -129,6 +129,22 @@ pub fn innerHeight(self: *Element, owner: *Frame) f64 {
     return Edges.of(self, .height, true, owner).inner(boxHeight(self, owner));
 }
 
+/// The content box height a size container's queries see. Never its
+/// content's, which they style: a height boxHeight takes from the content is
+/// an empty box's here.
+pub fn queryHeight(self: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const edges: Edges = .of(self, .height, true, owner);
+    if (self.isRootContainer() or
+        self.getElementAxis(owner, .height).explicit or
+        style_manager.heightInsets(self) != null or
+        style_manager.aspectRatio(self) != null)
+    {
+        return edges.inner(boxHeight(self, owner));
+    }
+    return edges.inner(clampHeight(self, edges.padding, edges, owner));
+}
+
 /// How far the box's children start from its left (.width) or top (.height)
 /// edge: its padding on that side. One with no box (display: contents) has
 /// no padding to put them in.
@@ -1239,12 +1255,9 @@ pub fn boxHeight(self: *Element, owner: *Frame) f64 {
     if (style_manager.aspectRatio(self)) |aspect| {
         return ratioHeight(self, aspect, edges, cached, owner);
     }
-    if (style_manager.sizeContainment(self) == .size) {
-        // Not cached as the content's height: scrollHeight reads that
-        const height = clampHeight(self, @max(own.value, edges.padding), edges, owner);
-        style_manager.setCacheLayout(self, .box_height, height);
-        return height;
-    }
+    // A size container lands here when its height comes from around it (a
+    // percentage, a stretch), which isn't resolved: its content's stands in,
+    // as for any other box. Its queries don't read it, see queryHeight.
     const content = cached.content orelse measureContentHeight(self, owner);
     // The fallback stands in for an empty box, padding included
     const height = clampHeight(self, @max(own.value, content + edges.padding), edges, owner);

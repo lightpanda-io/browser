@@ -166,6 +166,16 @@
   /* container-type: size with aspect-ratio doesn't expand for content */
   #ar-size { container-type: size; width: 200px; aspect-ratio: 2 / 1; }
   #ar-size-child { height: 500px; }
+
+  /* container-type: size whose height comes from around it keeps a height */
+  #pct-parent { height: 120px; }
+  #pct-size { container-type: size; height: 100%; }
+  #stretch-parent { display: flex; height: 120px; width: 300px; }
+  #stretch-size { container-type: size; width: 200px; }
+  .fills { height: 120px; }
+  @container (max-height: 1000px) {
+    #stretch-child { width: 50px; }
+  }
 </style>
 <body>
   <div class="card" id="narrow">
@@ -224,6 +234,8 @@
     <div class="wide-only" id="dynamic-wide-only">wide only</div>
   </div>
   <div id="ar-size"><div id="ar-size-child">x</div></div>
+  <div id="pct-parent"><div id="pct-size"><div class="fills">x</div></div></div>
+  <div id="stretch-parent"><div id="stretch-size"><div class="fills" id="stretch-child">x</div></div></div>
   <div id="outer" style="width: 300px">
     <div class="card" id="outer-card"><div class="wide-only" id="outer-child">x</div></div>
   </div>
@@ -352,6 +364,16 @@
   testing.expectFalse($('#var-in-cq').checkVisibility());
   testing.expectFalse($('#cq-sets-var').checkVisibility());
   testing.expectEqual(100, $('#ar-size').getBoundingClientRect().height);
+}
+</script>
+
+<script id=size_from_outside>
+{
+  testing.expectEqual(120, $('#pct-size').getBoundingClientRect().height);
+  testing.expectEqual(120, $('#stretch-size').getBoundingClientRect().height);
+  // Its own height query doesn't read the content it styles
+  testing.expectEqual(50, $('#stretch-child').getBoundingClientRect().width);
+  testing.expectEqual(120, $('#stretch-child').getBoundingClientRect().height);
 }
 </script>
 
