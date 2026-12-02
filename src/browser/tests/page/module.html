@@ -83,7 +83,8 @@
     await import("./modules/nonexistent.js");
     testing.expectFail("error expected");
   } catch(e) {
-    testing.expectEqual(true, e.toString().includes("TypeError"), {script_id: 'import-404'});
+    testing.expectEqual(true, e instanceof TypeError, {script_id: 'import-404'});
+    testing.expectEqual('Failed to fetch dynamically imported module: ' + new URL('./modules/nonexistent.js', location.href), e.message, {script_id: 'import-404'});
   }
 </script>
 

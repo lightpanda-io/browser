@@ -1270,12 +1270,9 @@ fn dynamicModuleSourceCallback(ctx: *anyopaque, module_source_: anyerror!ScriptM
 
     const local = &ls.local;
 
-    var ms = module_source_ catch |err| {
-        const resolver = local.toLocal(state.resolver);
-        switch (err) {
-            error.UrlMalformat, error.Abort, error.TransferCanceled => resolver.rejectError("dynamic module source", .{ .type_error = @errorName(err) }),
-            else => _ = resolver.reject("dynamic module source", @errorName(err)),
-        }
+    var ms = module_source_ catch {
+        const msg = std.fmt.allocPrint(self.local_arena, "Failed to fetch dynamically imported module: {s}", .{state.specifier}) catch "Failed to fetch dynamically imported module";
+        local.toLocal(state.resolver).rejectError("dynamic module source", .{ .type_error = msg });
         return;
     };
 

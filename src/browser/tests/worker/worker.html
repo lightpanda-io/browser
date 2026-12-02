@@ -1,5 +1,8 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
 <body><script id="worker_transfer_port" type=module>
   {
     const state = await testing.async();
@@ -43,7 +46,6 @@
   }
 </script>
 </body>
-<script src="../testing.js"></script>
 
 <script id="worker_creation">
   {
@@ -228,8 +230,8 @@
       testing.expectTrue(data.ok, 'worker replaceable error: ' + data.err);
       testing.expectEqual(true, data.results.console_replaced);
       testing.expectEqual(true, data.results.console_restored);
-      testing.expectEqual(true, data.results.self_replaced);
-      testing.expectEqual(true, data.results.self_restored);
+      testing.expectEqual(true, data.results.self_threw);
+      testing.expectEqual(true, data.results.self_kept);
       testing.expectEqual(location.origin, data.results.origin);
       testing.expectEqual(true, data.results.origin_replaced);
     });
@@ -643,6 +645,9 @@
   {
     const state = await testing.async();
     const worker = new Worker('./report-error-worker.js');
+    // Unhandled in the worker, so they reach the Worker object; cancel them
+    // there so they aren't reported to this page.
+    worker.onerror = (e) => e.preventDefault();
     worker.onmessage = (e) => state.resolve(e.data);
     worker.postMessage('throw');
 
@@ -656,7 +661,8 @@
 
 <script id="worker_missing_script_fires_error" type=module>
   // A non-2xx script response is a load failure, and must keep firing the
-  // error event: it travels the same error callback as a cancellation.
+  // error event: it travels the same error callback as a cancellation. It's a
+  // plain Event, not an ErrorEvent (Chrome).
   {
     const state = await testing.async();
     const worker = new Worker('./does-not-exist.js');
@@ -666,7 +672,8 @@
     };
 
     await state.done((e) => {
-      testing.expectTrue(e instanceof ErrorEvent);
+      testing.expectEqual('Event', e.constructor.name);
+      testing.expectEqual('error', e.type);
     });
   }
 </script>

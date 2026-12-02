@@ -291,10 +291,6 @@ fn getSelf(self: *WorkerGlobalScope) *WorkerGlobalScope {
     return self;
 }
 
-fn setSelf(self: *WorkerGlobalScope, value: JS.Value) void {
-    self.replaceGlobalProperty(value, "self");
-}
-
 pub fn getConsole(self: *WorkerGlobalScope) *Console {
     return &self._console;
 }
@@ -566,7 +562,8 @@ pub const JsApi = struct {
             return wgs.performance();
         }
     }.wrap, null, .{});
-    pub const self = bridge.accessor(WorkerGlobalScope.getSelf, WorkerGlobalScope.setSelf, .{});
+    // Not [Replaceable], unlike Window.self.
+    pub const self = bridge.accessor(WorkerGlobalScope.getSelf, null, .{});
     pub const location = bridge.accessor(WorkerGlobalScope.getLocation, null, .{});
     pub const origin = bridge.accessor(WorkerGlobalScope.getOrigin, WorkerGlobalScope.setOrigin, .{});
     pub const indexedDB = bridge.accessor(WorkerGlobalScope.getIndexedDB, null, .{});
