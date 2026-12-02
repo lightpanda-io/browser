@@ -7,6 +7,8 @@
   <div id="cta" style="height:40px;width:100px">Buy</div>
 </div>
 <div id="over" style="position:absolute;top:60px;left:0;width:100px;height:20px"></div>
+<div id="popup" style="--top:20;position:fixed;top:300px;left:0;width:100px;height:20px;z-index:calc(var(--top) + 0)"></div>
+<div id="panel" style="position:absolute;top:300px;left:0;width:100px;height:20px;z-index:10"></div>
 </body>
 <script id="negative_z_paints_below_flow">
 {
@@ -31,5 +33,29 @@
   testing.expectEqual('deco', document.elementFromPoint(r.left + 5, r.top + 5)?.id);
   bg.style.zIndex = '-1';
   testing.expectEqual('cta', document.elementFromPoint(r.left + 5, r.top + 5)?.id);
+}
+</script>
+
+<script id="calc_z_index">
+{
+  const popup = document.getElementById('popup');
+  const r = popup.getBoundingClientRect();
+  const hit = () => document.elementFromPoint(r.left + 5, r.top + 5)?.id;
+  // The popup comes first in the tree: only its z-index puts it on top
+  testing.expectEqual('popup', hit());
+  // Rounded to the nearest integer, a tie up
+  popup.style.zIndex = 'calc(19 / 2)';
+  testing.expectEqual('panel', hit());
+  popup.style.zIndex = 'calc(21 / 2)';
+  testing.expectEqual('popup', hit());
+  popup.style.zIndex = 'calc(10.4)';
+  testing.expectEqual('panel', hit());
+  popup.style.zIndex = 'calc((var(--top) - 8) / 2)';
+  testing.expectEqual('panel', hit());
+  popup.style.zIndex = 'calc(var(--top) / 2 + 1)';
+  testing.expectEqual('popup', hit());
+  // A length isn't a z-index: invalid once var() is substituted, so auto
+  popup.style.zIndex = 'calc(var(--top) * 1px)';
+  testing.expectEqual('panel', hit());
 }
 </script>
