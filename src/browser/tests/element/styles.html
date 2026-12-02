@@ -374,10 +374,9 @@
   testing.expectFalse(window.getComputedStyle(div) === window.getComputedStyle(plainDiv));
   testing.expectFalse(window.getComputedStyle(div, '::before') === window.getComputedStyle(div, '::before'));
   testing.expectTrue(window.getComputedStyle(div) instanceof CSSStyleDeclaration);
-  const expando = Symbol('expando');
-  cs[expando] = 1;
-  testing.expectEqual(undefined, window.getComputedStyle(div)[expando]);
-  testing.expectEqual(1, cs[expando]);
+  cs.expando = 1;
+  testing.expectEqual(undefined, window.getComputedStyle(div).expando);
+  testing.expectEqual(1, cs.expando);
 
   // Each object stays a live view.
   div.style.setProperty('text-transform', 'lowercase');
@@ -531,5 +530,35 @@
   d.style.cssText = 'margin-top: 5px !important; margin: 1px 2px';
   testing.expectEqual('5px', d.style.marginTop);
   testing.expectEqual('2px', d.style.marginLeft);
+}
+</script>
+
+<script id="namedSetterExpando">
+{
+  // Only CSS properties are attributes; any other name is an ordinary property.
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  el.style.expando = 1;
+  testing.expectEqual(1, el.style.expando);
+  testing.expectEqual(null, el.getAttribute('style'));
+  testing.expectEqual(0, el.style.length);
+
+  // A custom property isn't an attribute either.
+  el.style['--x'] = 'red';
+  testing.expectEqual('red', el.style['--x']);
+  testing.expectEqual('', el.style.getPropertyValue('--x'));
+  testing.expectEqual(null, el.getAttribute('style'));
+
+  el.style.backgroundColor = 'red';
+  testing.expectEqual('red', el.style.getPropertyValue('background-color'));
+  el.style['margin-top'] = '1px';
+  testing.expectEqual('1px', el.style.marginTop);
+
+  // A computed style is read-only for CSS properties only.
+  const cs = getComputedStyle(el);
+  cs.expando = 2;
+  testing.expectEqual(2, cs.expando);
+  testing.expectError('NoModificationAllowedError', () => { cs.color = 'blue'; });
+  testing.expectEqual('rgb(255, 0, 0)', cs.backgroundColor);
 }
 </script>
