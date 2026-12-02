@@ -175,6 +175,10 @@ pub const JsApi = struct {
     pub const Meta = struct {
         pub const name = "CSSStyleProperties";
         pub var class_id: bridge.ClassId = undefined;
+        // getComputedStyle hands out a new wrapper per call over the
+        // page-lived object cached per (element, pseudo).
+        pub const optional_identity = true;
+        pub const shared_instance = true;
     };
 
     pub const @"[]" = bridge.namedIndexed(CSSStyleProperties.getNamed, CSSStyleProperties.setNamed, null, null, null, .{ .ce_reactions = true });

@@ -535,6 +535,8 @@ pub const Undefined = struct {};
 // identity_map and isn't turned into a v8.Global.
 // An `empty_with_no_proto` type has no Zig instance at all: the JS object has
 // no internal field to point at one. Return `.fresh` instead of `wrap(ptr)`.
+// A type flagged `shared_instance` may wrap the same pointer more than once,
+// each call getting its own JS object.
 pub fn NoIdentity(comptime T: type) type {
     return struct {
         ptr: if (@hasDecl(T.JsApi.Meta, "empty_with_no_proto")) void else *T,

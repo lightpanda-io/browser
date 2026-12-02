@@ -1414,7 +1414,7 @@ fn wrapNoIdentity(self: *const Local, comptime T: type, value: @FieldType(js.NoI
         const key = js.Identity.keyOf(value);
         std.debug.assert(identity.identity_map.contains(key) == false);
         const gop = try identity.no_identity.getOrPut(identity.allocator, key);
-        std.debug.assert(gop.found_existing == false);
+        std.debug.assert(gop.found_existing == false or @hasDecl(T.JsApi.Meta, "shared_instance"));
     }
     const resolved = resolveT(T, value);
     const store_tagged = comptime !@hasDecl(T.JsApi.Meta, "empty_with_no_proto");
