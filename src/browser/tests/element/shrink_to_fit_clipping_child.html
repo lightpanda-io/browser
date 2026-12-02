@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body style="margin:0">
+<div id="menu" style="position:fixed; left:0; top:0">
+  <div style="width:100%; overflow-x:scroll"><span style="display:inline-block; width:120px; height:10px"></span></div>
+</div>
+<div id="hidden" style="position:fixed; left:0; top:50px">
+  <div style="width:100%; overflow:hidden"><span style="display:inline-block; width:80px; height:10px"></span></div>
+</div>
+<div id="scroller" style="width:100px; overflow:auto">
+  <div style="width:100%; overflow:hidden"><span style="display:inline-block; width:300px; height:10px"></span></div>
+</div>
+</body>
+
+<script id="a_clipping_child_sizes_a_shrink_to_fit_box">
+  // As wide as the clipping box's content, as in Chrome
+  testing.expectEqual(120, document.getElementById('menu').getBoundingClientRect().width);
+  testing.expectEqual(80, document.getElementById('hidden').getBoundingClientRect().width);
+</script>
+
+<script id="its_overflow_stays_clipped">
+  // Clipped inside its 100px box: nothing overflows the scroller
+  testing.expectEqual(100, document.getElementById('scroller').scrollWidth);
+</script>

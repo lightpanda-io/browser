@@ -281,8 +281,12 @@ fn widthContribution(self: *Element, comptime mode: ContentMode, owner: *Frame) 
         .percent => if (mode != .min and self.getTag().isReplacedOrControl())
             @max(own.value, contentWidth(self, mode, owner) + edges.padding)
         else
-            edges.padding + if (mode != .full and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
-        .fill => edges.padding + if (mode != .full and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
+            edges.padding + if (mode != .full and mode != .clipped and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
+        // A box that clips its overflow keeps it out of what overflows, and
+        // lets a flex item shrink past it (no min-content model for its
+        // lines here), but a box sized by its content counts it (CSS Sizing
+        // 3 §5.1)
+        .fill => edges.padding + if (mode != .full and mode != .clipped and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
         .contents => unreachable,
     };
     return clampWidth(self, width, .contribution, edges, owner) + style_manager.inlineMargins(self, null);
