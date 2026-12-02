@@ -1162,8 +1162,8 @@ fn hitTestImpl(self: *Document, viewport_x: f64, viewport_y: f64, ignore_x: bool
                     inside = x >= l and x <= l + element.boxAxis(frame, .width);
                     left = l;
                 }
-                if (inside) {
-                    // Read for a hit only: most boxes the walk visits aren't
+                // Read for a hit only: most boxes the walk visits aren't
+                if (inside and HitLevel.clippedAt(levels.items, level, element, facts, .{ .x = x, .y = y, .ignore_x = ignore_x }, owner, frame) == false) {
                     const own = try HitLevel.stackingOf(frame.local_arena, levels.items, level, element, facts, style_manager);
                     const order = own.order();
                     if (hit == null or order.covers(hit_order)) {
@@ -1235,6 +1235,64 @@ const HitLevel = struct {
     // the parent's when equal: most levels never read it, and a level is
     // copied for each element with children the walk visits.
     stacking: ?*const StyleManager.Stacking = null,
+    // childrenClipped's answer. Null: not read yet, like stacking.
+    clipped: ?bool = null,
+
+    const Point = struct { x: f64, y: f64, ignore_x: bool };
+
+    // Whether `element`, `index` its parent's level, is cut off at `point` by
+    // an ancestor that clips its overflow (overflow other than visible). A
+    // fixed box escapes every ancestor's clip, an absolute one those below
+    // its containing block (CSS Overflow 3 §3).
+    fn clippedAt(levels: []HitLevel, index: u32, element: *Element, facts: StyleManager.HitFacts, point: Point, owner: *Frame, frame: *Frame) bool {
+        const clipping = switch (facts.position) {
+            .fixed => return false,
+            .absolute => blk: {
+                const base = owner._style_manager.containingBlock(element) orelse return false;
+                var i = index;
+                while (levels[i].element != base) : (i = levels[i].up) {
+                    if (i == 0) {
+                        return false;
+                    }
+                }
+                break :blk i;
+            },
+            .static, .relative, .sticky => index,
+        };
+        return childrenClipped(levels, clipping, point, owner, frame);
+    }
+
+    // Whether the in-flow children of the element at `index` are cut off at
+    // `point`: by it, or by what cuts it off.
+    fn childrenClipped(levels: []HitLevel, index: u32, point: Point, owner: *Frame, frame: *Frame) bool {
+        const level = &levels[index];
+        const element = level.element orelse return false;
+        if (level.clipped) |clipped| {
+            return clipped;
+        }
+        const clipped = clippedAt(levels, level.up, element, level.facts, point, owner, frame) or
+            (level.facts.contents == false and element.isRootContainer() == false and clipsOut(levels, index, point, owner, frame));
+        level.clipped = clipped;
+        return clipped;
+    }
+
+    // The point is outside the box at `index`, on an axis it clips. A box
+    // holding the point clips nothing away from it, and most do: their
+    // overflow isn't read.
+    fn clipsOut(levels: []HitLevel, index: u32, point: Point, owner: *Frame, frame: *Frame) bool {
+        const level = &levels[index];
+        const element = level.element.?;
+        const y_out = point.y < level.top or point.y > level.top + layout.boxHeight(element, owner);
+        const x_out = if (point.ignore_x) false else blk: {
+            const left = leftOfLevel(levels, index, owner, frame);
+            break :blk point.x < left or point.x > left + element.boxAxis(frame, .width);
+        };
+        if (y_out == false and x_out == false) {
+            return false;
+        }
+        const axes = owner._style_manager.overflowClipAxes(element);
+        return (axes.y and y_out) or (axes.x and x_out);
+    }
 
     // Drops the levels from `keep` up: their subtrees are walked. When
     // recording, each one's band is final, and part of its parent's.
