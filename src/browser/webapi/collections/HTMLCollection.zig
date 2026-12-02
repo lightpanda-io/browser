@@ -79,6 +79,10 @@ _rc: lp.RC = .{},
 _chained: enum(u8) { standalone, form_controls, options } = .standalone,
 
 pub fn deinit(self: *HTMLCollection, page: *Page) void {
+    switch (self._data) {
+        .empty => {},
+        inline else => |*impl| impl.deinit(),
+    }
     switch (self._chained) {
         .standalone => page.factory.destroyStandalone(self),
         .form_controls => page.factory.destroy(self.chainLeaf(@import("HTMLFormControlsCollection.zig"))),
