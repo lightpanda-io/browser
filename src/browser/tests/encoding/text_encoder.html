@@ -331,3 +331,21 @@
     testing.expectEqual(0, dest[100000]);
   }
 </script>
+
+<script id=identity>
+  {
+    const a = new TextEncoder();
+    testing.expectFalse(a === new TextEncoder());
+    testing.expectTrue(a instanceof TextEncoder);
+    testing.expectEqual('utf-8', a.encoding);
+
+    class Sub extends TextEncoder {
+      hello() { return 'sub'; }
+    }
+    const s = new Sub();
+    testing.expectTrue(s instanceof Sub);
+    testing.expectTrue(s instanceof TextEncoder);
+    testing.expectEqual('sub', s.hello());
+    testing.expectEqual([104, 105], Array.from(s.encode('hi')));
+  }
+</script>

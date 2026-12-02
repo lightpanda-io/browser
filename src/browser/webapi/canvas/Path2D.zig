@@ -27,11 +27,13 @@ const Source = union(enum) {
     svg: []const u8,
 };
 
-// Padding to avoid zero-size struct, which causes identity_map pointer collisions.
+// Not zero-sized: each instance needs its own address.
+// Not `empty_with_no_proto`, which would take any object as a `*Path2D`
+// (addPath({}) must throw).
 _pad: bool = false,
 
-fn init(_: ?Source, exec: *const Execution) !*Path2D {
-    return exec._factory.create(Path2D{});
+fn init(_: ?Source, exec: *const Execution) !js.NoIdentity(Path2D) {
+    return .wrap(try exec._factory.create(Path2D{}));
 }
 
 fn addPath(_: *Path2D, _: *Path2D, _: ?js.Value) void {}
@@ -52,6 +54,7 @@ pub const JsApi = struct {
     pub const Meta = struct {
         pub const name = "Path2D";
         pub var class_id: bridge.ClassId = undefined;
+        pub const optional_identity = true;
     };
 
     pub const constructor = bridge.constructor(Path2D.init, .{});
