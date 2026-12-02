@@ -1248,6 +1248,87 @@ test "opensocketCallback: block_private=false allows private IP" {
     try testing.expect(fd >= 0);
 }
 
+test "Connection.secretHeaders: the proxy bearer token only goes on the proxy-only list, and only when a proxy is configured" {
+    const network = &testing.test_app.network;
+    var conn = try Connection.init(network.certificates, network.config, null);
+    defer conn.deinit();
+
+    const headers = Config.HttpHeaders{
+        .user_agent = "x",
+        .proxy_bearer_header = "Proxy-Authorization: Bearer secret-token",
+        .accept_language = network.config.http_headers.accept_language,
+    };
+
+    try conn.secretHeaders(&headers, true);
+    try testing.expect(conn._header_list == null);
+    try testing.expect(conn._proxy_header_list != null);
+    try testing.expect(std.mem.indexOf(
+        u8,
+        std.mem.span(conn._proxy_header_list.?.data),
+        "Proxy-Authorization: Bearer secret-token",
+    ) != null);
+
+    conn.clearHeaders();
+    try conn.secretHeaders(&headers, false);
+    try testing.expect(conn._header_list == null);
+    try testing.expect(conn._proxy_header_list == null);
+}
+
+test "Connection: a proxy bearer header is sent in CONNECT, never merged into the server header list" {
+    const network = &testing.test_app.network;
+
+    const listen_sock = try sys_net.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
+    defer sys_net.close(listen_sock);
+
+    var addr: posix.sockaddr.in = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    try sys_net.bind(listen_sock, @ptrCast(&addr), @sizeOf(posix.sockaddr.in));
+    try sys_net.listen(listen_sock, 1);
+
+    const bound = try sys_net.boundAddress(listen_sock);
+    const proxy_port = bound.ip4.port;
+
+    const Capture = struct {
+        bytes: [1024]u8 = undefined,
+        len: usize = 0,
+    };
+    var capture: Capture = .{};
+
+    const thread = try std.Thread.spawn(.{}, struct {
+        fn run(sock: sys_net.socket_t, cap: *Capture) void {
+            const client_sock = sys_net.accept(sock, null, null, 0) catch return;
+            defer sys_net.close(client_sock);
+            cap.len = posix.read(client_sock, &cap.bytes) catch 0;
+            // Enough for curl to consider the tunnel established; the test
+            // only inspects the CONNECT request, so the tunnel is never used.
+            _ = sys_net.write(client_sock, "HTTP/1.1 200 Connection Established\r\n\r\n") catch {};
+        }
+    }.run, .{ listen_sock, &capture });
+
+    var conn = try Connection.init(network.certificates, network.config, null);
+    defer conn.deinit();
+
+    var proxy_buf: [32]u8 = undefined;
+    const proxy_url = try std.fmt.bufPrintSentinel(&proxy_buf, "http://127.0.0.1:{d}", .{proxy_port}, 0);
+    try conn.setProxy(proxy_url);
+    try conn.setConnectOnly(true);
+
+    const headers = Config.HttpHeaders{
+        .user_agent = "x",
+        .proxy_bearer_header = "Proxy-Authorization: Bearer secret-token",
+        .accept_language = network.config.http_headers.accept_language,
+    };
+    try conn.secretHeaders(&headers, true);
+    try conn.commitHeaders();
+
+    try conn.setURL("https://example.invalid/");
+    _ = conn.perform() catch {};
+
+    thread.join();
+    const received = capture.bytes[0..capture.len];
+    try testing.expect(std.mem.startsWith(u8, received, "CONNECT example.invalid:443"));
+    try testing.expect(std.mem.indexOf(u8, received, "Proxy-Authorization: Bearer secret-token") != null);
+}
+
 test "Connection.inHttpRange: only a real status survives" {
     const kept = [_]c_long{ 100, 200, 404, 503, 599, 600, 999 };
     for (kept) |status| {
