@@ -130,7 +130,13 @@ pub fn init(allocator: Allocator, config: *const Config) !*App {
     app.telemetry = try Telemetry.init(app);
     errdefer app.telemetry.deinit(allocator);
 
-    app.arena_pool = ArenaPool.init(allocator, .{});
+    var arena_config: ArenaPool.Config = .{};
+    // Undocumented, for experimentation on remove the pool
+    if (std.c.getenv("LIGHTPANDA_DISABLE_ARENA_POOL") != null) {
+        arena_config.enabled = false;
+        log.info(.app, "arena pool disabled", .{});
+    }
+    app.arena_pool = ArenaPool.init(allocator, arena_config);
     errdefer app.arena_pool.deinit();
 
     app.default_sanitizer = try .initDefault(&app.arena_pool);
