@@ -751,6 +751,11 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
             continue;
         }
         const width = widthContribution(el, mode, owner);
+        if (child_flow == .row) {
+            // The text before an item is an item of its own, gaps included,
+            // as rowFit counts it
+            line = addRowText(line, &text, gap);
+        }
         if (in_row or role != .block) {
             if (line > 0) {
                 line += gap;
@@ -761,9 +766,22 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
             line = 0;
         }
     }
+    if (child_flow == .row) {
+        line = addRowText(line, &text, gap);
+    }
     const width = @max(widest, line + text.end());
     style_manager.setCacheLayout(self, kind, width);
     return width;
+}
+
+// Ends a flex row's text run and adds it to the line as an item, snapped as
+// RowItems does
+fn addRowText(line: f64, text: anytype, gap: f64) f64 {
+    const width = @round(text.end() * 64) / 64;
+    if (width == 0) {
+        return line;
+    }
+    return if (line > 0) line + gap + width else width;
 }
 
 // Where el's text wraps, for each mode: never for its full width, at the

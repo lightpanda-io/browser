@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<div style="display:flex; width:800px">
+  <div id=row style="display:flex; gap:12px">
+    <div id=box style="width:40px; min-width:0"></div>
+    more rows
+  </div>
+</div>
+<script id=a_text_run_takes_its_gap>
+  // The row is as wide as its items and the gap between them, text runs
+  // included, so nothing in it shrinks
+  const box = document.getElementById('box');
+  testing.expectEqual(40, box.getBoundingClientRect().width);
+  box.insertAdjacentText('beforebegin', 'add');
+  testing.expectEqual(40, box.getBoundingClientRect().width);
+</script>
