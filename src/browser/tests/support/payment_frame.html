@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<script>
+  // Reports whether this document may construct a PaymentRequest, then frames
+  // itself again when asked to.
+  const params = new URLSearchParams(location.search);
+  let result = 'allowed';
+  try {
+    new PaymentRequest([{ supportedMethods: 'https://example.com/pay' }], { total: { label: 'Total', amount: { currency: 'USD', value: '1.00' } } });
+  } catch (e) {
+    result = e.name;
+  }
+  top.postMessage({ tag: params.get('tag'), result }, '*');
+  const nested = params.get('nested');
+  if (nested) {
+    const f = document.createElement('iframe');
+    f.src = nested;
+    if (params.has('nested_allow')) f.allow = params.get('nested_allow');
+    document.documentElement.appendChild(f);
+  }
+</script>
