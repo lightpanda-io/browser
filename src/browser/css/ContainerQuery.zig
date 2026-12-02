@@ -23,8 +23,9 @@
 
 const std = @import("std");
 
-const Tokenizer = @import("Tokenizer.zig");
+const range = @import("range.zig");
 const units = @import("units.zig");
+const Tokenizer = @import("Tokenizer.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -241,13 +242,7 @@ const Parser = struct {
     }
 
     fn nextSignificant(self: *Parser) ?Tokenizer.Token {
-        while (self.tokenizer.next()) |token| {
-            switch (token) {
-                .white_space, .comment => continue,
-                else => return token,
-            }
-        }
-        return null;
+        return range.nextSignificant(&self.tokenizer);
     }
 
     fn peekSignificant(self: *Parser) ?Tokenizer.Token {
@@ -363,8 +358,7 @@ const Parser = struct {
             return left;
         }
         const right_op = self.operator() orelse return null;
-        // Both point the same way: `a < x <= b`, never `a < x > b`
-        if (left_op.isLess() != right_op.isLess() or left_op == .eq or right_op == .eq) {
+        if (left_op.chains(right_op) == false) {
             return null;
         }
         const right = try self.emitCompare(f, right_op, self.featureValue(f) orelse return null) orelse return null;
@@ -417,26 +411,7 @@ const Parser = struct {
     }
 
     fn operator(self: *Parser) ?Op {
-        const token = self.nextSignificant() orelse return null;
-        if (token != .delim) {
-            return null;
-        }
-        const c = token.delim;
-        if (c == '=') {
-            return .eq;
-        }
-        if (c != '<' and c != '>') {
-            return null;
-        }
-        // `<=` is two tokens, with nothing between them
-        var probe = self.tokenizer;
-        if (probe.next()) |after| {
-            if (after == .delim and after.delim == '=') {
-                self.tokenizer = probe;
-                return if (c == '<') .le else .ge;
-            }
-        }
-        return if (c == '<') .lt else .gt;
+        return range.operator(&self.tokenizer);
     }
 
     fn featureValue(self: *Parser, f: Feature) ?Value {
@@ -494,37 +469,7 @@ const Parser = struct {
     }
 };
 
-const Op = enum(u3) {
-    eq,
-    lt,
-    le,
-    gt,
-    ge,
-
-    fn isLess(self: Op) bool {
-        return self == .lt or self == .le;
-    }
-
-    fn flip(self: Op) Op {
-        return switch (self) {
-            .lt => .gt,
-            .le => .ge,
-            .gt => .lt,
-            .ge => .le,
-            .eq => .eq,
-        };
-    }
-
-    inline fn compare(self: Op, a: f64, b: f64) bool {
-        return switch (self) {
-            .eq => a == b,
-            .lt => a < b,
-            .le => a <= b,
-            .gt => a > b,
-            .ge => a >= b,
-        };
-    }
-};
+const Op = range.Op;
 
 const Value = union(enum) {
     dimension: struct { value: f64, unit: units.Unit },
