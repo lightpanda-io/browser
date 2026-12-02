@@ -44,6 +44,8 @@
 const std = @import("std");
 
 const Viewport = @import("../Viewport.zig");
+
+const range = @import("range.zig");
 const Tokenizer = @import("Tokenizer.zig");
 
 /// Returns true if `query` matches the given viewport. Comma-separated
@@ -306,95 +308,35 @@ fn evalFeature(text: []const u8, viewport: Viewport) bool {
     return evalBoolean(trimmed, viewport);
 }
 
-const Op = enum {
-    eq,
-    lt,
-    le,
-    gt,
-    ge,
-
-    fn isLess(self: Op) bool {
-        return self == .lt or self == .le;
-    }
-
-    fn flip(self: Op) Op {
-        return switch (self) {
-            .eq => .eq,
-            .lt => .gt,
-            .le => .ge,
-            .gt => .lt,
-            .ge => .le,
-        };
-    }
-
-    fn compare(self: Op, a: f64, b: f64) bool {
-        return switch (self) {
-            .eq => a == b,
-            .lt => a < b,
-            .le => a <= b,
-            .gt => a > b,
-            .ge => a >= b,
-        };
-    }
-};
-
 /// The range form of Media Queries 4: `(width >= 600px)`, `(600px < width)`
 /// or `(400px <= width < 800px)`. Tailwind 4 emits its breakpoints this way.
 fn evalRange(text: []const u8, viewport: Viewport) bool {
     var tokenizer: Tokenizer = .{ .input = text };
-    const first = nextSignificant(&tokenizer) orelse return false;
+    const first = range.nextSignificant(&tokenizer) orelse return false;
     if (first == .ident) {
         const size = viewportSize(first.ident, viewport) orelse return false;
-        const op = nextOp(&tokenizer) orelse return false;
-        const px = lengthPx(nextSignificant(&tokenizer) orelse return false) orelse return false;
-        if (nextSignificant(&tokenizer) != null) return false;
+        const op = range.operator(&tokenizer) orelse return false;
+        const px = lengthPx(range.nextSignificant(&tokenizer) orelse return false) orelse return false;
+        if (range.nextSignificant(&tokenizer) != null) return false;
         return op.compare(size, px);
     }
 
     const left_px = lengthPx(first) orelse return false;
-    const left_op = nextOp(&tokenizer) orelse return false;
-    const name = nextSignificant(&tokenizer) orelse return false;
+    const left_op = range.operator(&tokenizer) orelse return false;
+    const name = range.nextSignificant(&tokenizer) orelse return false;
     if (name != .ident) return false;
     const size = viewportSize(name.ident, viewport) orelse return false;
     const left = left_op.flip().compare(size, left_px);
     var probe = tokenizer;
-    if (nextSignificant(&probe) == null) {
+    if (range.nextSignificant(&probe) == null) {
         return left;
     }
 
-    // `a < width <= b`: both operators point the same way and neither is `=`
-    const right_op = nextOp(&tokenizer) orelse return false;
-    if (left_op == .eq or right_op == .eq or left_op.isLess() != right_op.isLess()) return false;
-    const right_px = lengthPx(nextSignificant(&tokenizer) orelse return false) orelse return false;
-    if (nextSignificant(&tokenizer) != null) return false;
+    const right_op = range.operator(&tokenizer) orelse return false;
+    if (left_op.chains(right_op) == false) return false;
+    const right_px = lengthPx(range.nextSignificant(&tokenizer) orelse return false) orelse return false;
+    if (range.nextSignificant(&tokenizer) != null) return false;
     return left and right_op.compare(size, right_px);
-}
-
-fn nextSignificant(tokenizer: *Tokenizer) ?Tokenizer.Token {
-    while (tokenizer.next()) |token| {
-        switch (token) {
-            .white_space, .comment => {},
-            else => return token,
-        }
-    }
-    return null;
-}
-
-fn nextOp(tokenizer: *Tokenizer) ?Op {
-    const token = nextSignificant(tokenizer) orelse return null;
-    if (token != .delim) return null;
-    const c = token.delim;
-    if (c == '=') return .eq;
-    if (c != '<' and c != '>') return null;
-    // `<=` and `>=` are two tokens with nothing between them
-    var probe = tokenizer.*;
-    if (probe.next()) |after| {
-        if (after == .delim and after.delim == '=') {
-            tokenizer.* = probe;
-            return if (c == '<') .le else .ge;
-        }
-    }
-    return if (c == '<') .lt else .gt;
 }
 
 fn viewportSize(name: []const u8, viewport: Viewport) ?f64 {
