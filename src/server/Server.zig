@@ -36,7 +36,6 @@ const Driver = @import("Driver.zig");
 const Inbox = @import("../Inbox.zig");
 const http_command = @import("bidi/http_command.zig");
 const repeat = @import("../string.zig").repeat;
-const uuidv4 = @import("../id.zig").uuidv4;
 
 const log = lp.log;
 const posix = std.posix;
@@ -128,7 +127,7 @@ request_arena: std.heap.ArenaAllocator,
 // ws://host:port/session/ — what POST /session advertises, the id goes on the end
 bidi_session_url: []const u8,
 
-// ws://host:port/page/ — /json/list's page urls, {browser_id}/{page_id} goes on the end
+// ws://host:port/devtools/page/ — /json/list's page urls, {page_id} goes on the end
 page_url: []const u8,
 
 json_version_response: []const u8,
@@ -172,7 +171,7 @@ pub fn init(app: *App, address: Address) !*Server {
     const bidi_session_url = try allocator.print("{s}session/", .{ws_url});
     errdefer allocator.free(bidi_session_url);
 
-    const page_url = try allocator.print("{s}page/", .{ws_url});
+    const page_url = try allocator.print("{s}devtools/page/", .{ws_url});
     errdefer allocator.free(page_url);
 
     switch (address) {
@@ -551,13 +550,13 @@ pub fn upgradeConnection(self: *Server, conn: *Connection, protocol: Driver.Prot
     };
 }
 
-/// The CDP browser `id` names, if a connection can still join it (not when
-/// it's ending with the connection that started it).
-pub fn findBrowser(self: *Server, id: []const u8) ?*Worker {
+/// The CDP browser owning `target_id`, if a connection can still join it (not
+/// when it's ending with the connection that started it).
+pub fn findPageOwner(self: *Server, target_id: []const u8) ?*Worker {
     var node = self.workers.first;
     while (node) |n| : (node = n.next) {
         const worker: *Worker = @fieldParentPtr("node", n);
-        if (worker.joinable() and std.mem.eql(u8, &worker.browser_id, id)) {
+        if (worker.joinable() and worker.pages.contains(target_id)) {
             return worker;
         }
     }
@@ -700,7 +699,6 @@ pub fn spawnWorker(self: *Server, protocol: Driver.Protocol, origin: Worker.Orig
         },
         .pages = .init(self.app.allocator),
     };
-    uuidv4(&worker.browser_id);
     self.workers.append(&worker.node);
     if (origin == .session) {
         lp.assert(self.protocols.webdriver, "spawnWorker session without webdriver", .{});
@@ -1464,10 +1462,8 @@ pub const Worker = struct {
     // CDP connections that joined one of this worker's pages (Guest.node)
     guests: DoublyLinkedList = .{},
 
-    // The id /page/{browser_id}/{page_id} names this browser by (CDP only),
-    // and its pages, which /json/list and /page/... use. The worker
-    // publishes the pages (see target.publishPages).
-    browser_id: [36]u8 = undefined,
+    // Pages this CDP browser exposes, which /json/list and /devtools/page/...
+    // use. The worker publishes them (see target.publishPages).
     pages: Pages,
 
     // HTTP WebDriver session id, null for cdp and bidi-only workers.
@@ -1641,7 +1637,7 @@ pub const Worker = struct {
 };
 
 // The loop's side of a CDP connection that joined a page of another
-// connection's worker (/page/{browser_id}/{page_id}). The loop reads its
+// connection's worker (/devtools/page/{page_id}). The loop reads its
 // socket into the worker's inbox; the worker owns the link (CDP.Guest),
 // answers on it and destroys it.
 pub const Guest = struct {
@@ -3551,6 +3547,39 @@ test "server: cdp join a page" {
     _ = try cdpCommand(&g, 1, "Runtime.evaluate", "{\"expression\":\"1\"}", null, null);
     _ = try cdpCommand(&a, 5, "Target.closeTarget", try testing.arena_allocator.print("{{\"targetId\":\"{s}\"}}", .{page.target_id}), null, null);
     try expectClose(&g);
+}
+
+test "server: cdp page ids are unique across browsers" {
+    const arena = testing.arena_allocator;
+    var b1 = try createTestClient();
+    defer b1.deinit();
+    const p1 = try startPage(&b1);
+    _ = try cdpCommand(&b1, 3, "Runtime.evaluate", "{\"expression\":\"window.which = 1\"}", p1.session_id, null);
+
+    var b2 = try createTestClient();
+    defer b2.deinit();
+    const p2 = try startPage(&b2);
+    _ = try cdpCommand(&b2, 3, "Runtime.evaluate", "{\"expression\":\"window.which = 2\"}", p2.session_id, null);
+
+    // Same page in two browsers gets distinct target ids, so each joins directly
+    // by /devtools/page/{target_id} without a browser id.
+    try testing.expect(!std.mem.eql(u8, p1.target_id, p2.target_id));
+    const expected1 = try arena.print("/devtools/page/{s}", .{p1.target_id});
+    const expected2 = try arena.print("/devtools/page/{s}", .{p2.target_id});
+    try testing.expectString(expected1, try pagePath(p1.target_id));
+    try testing.expectString(expected2, try pagePath(p2.target_id));
+
+    var g1 = try createTestClient();
+    defer g1.deinit();
+    try g1.handshake(expected1);
+    const v1 = try cdpCommand(&g1, 1, "Runtime.evaluate", "{\"expression\":\"window.which\",\"returnByValue\":true}", null, null);
+    try testing.expectEqual(1, v1.get("result").?.object.get("value").?.integer);
+
+    var g2 = try createTestClient();
+    defer g2.deinit();
+    try g2.handshake(expected2);
+    const v2 = try cdpCommand(&g2, 1, "Runtime.evaluate", "{\"expression\":\"window.which\",\"returnByValue\":true}", null, null);
+    try testing.expectEqual(2, v2.get("result").?.object.get("value").?.integer);
 }
 
 test "server: cdp several guests on one page" {

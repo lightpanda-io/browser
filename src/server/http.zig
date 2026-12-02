@@ -594,7 +594,7 @@ const SESSION_PREFIX = "/session/";
 
 const SESSION_ID_LEN = 36;
 
-const PAGE_PREFIX = "/page/";
+const PAGE_PREFIX = "/devtools/page/";
 
 fn serveHTTP(server: *Server, conn: *Connection, req: *Connection.Request) !Served {
     if (server.unix_path == null) {
@@ -761,9 +761,7 @@ fn upgradeCDP(server: *Server, conn: *Connection, req: *Connection.Request) !Ser
     return upgradeSpawn(server, conn, req, .cdp);
 }
 
-// GET /page/{browser_id}/{page_id} (cdp): join a page of a running browser.
-// Chrome's endpoint sits under /devtools/ and names a page by its id alone;
-// target ids here are per browser, so a page url carries its browser's.
+// GET /devtools/page/{page_id} (cdp): join a page of a running browser, as in Chrome.
 fn upgradeJoin(server: *Server, conn: *Connection, req: *Connection.Request, path: []const u8) !Served {
     if (req.method != .GET) {
         return serveMethodNotAllowed(server, conn, req);
@@ -779,14 +777,11 @@ fn upgradeJoin(server: *Server, conn: *Connection, req: *Connection.Request, pat
     return upgrade(server, conn, req, .{ .guest = join });
 }
 
-// `rest` is {browser_id}/{page_id}.
-fn pageOf(server: *Server, rest: []const u8) ?Join {
-    const slash = std.mem.findScalar(u8, rest, '/') orelse return null;
-    const worker = server.findBrowser(rest[0..slash]) orelse return null;
-    const target_id = rest[slash + 1 ..];
-    if (target_id.len != 14 or worker.pages.contains(target_id) == false) {
+fn pageOf(server: *Server, target_id: []const u8) ?Join {
+    if (target_id.len != 14) {
         return null;
     }
+    const worker = server.findPageOwner(target_id) orelse return null;
     return .{ .worker = worker, .target_id = target_id[0..14].* };
 }
 
@@ -796,8 +791,7 @@ fn serveJSONVersion(server: *Server, conn: *Connection, req: *Connection.Request
 }
 
 // GET /json/list or GET /json (cdp): the pages of every browser a connection
-// can join, each with the /page/{browser_id}/{page_id} url that does. Two
-// browsers' pages can share an id; their urls differ.
+// can join, each with the /devtools/page/{page_id} url that does.
 fn serveJSONList(server: *Server, conn: *Connection, req: *Connection.Request) !Served {
     const writer = try beginBody(server);
     var stringify: std.json.Stringify = .{ .writer = writer };
@@ -806,7 +800,7 @@ fn serveJSONList(server: *Server, conn: *Connection, req: *Connection.Request) !
     while (node) |n| : (node = n.next) {
         const worker: *Server.Worker = @fieldParentPtr("node", n);
         if (worker.joinable()) {
-            try worker.pages.writeJSON(&stringify, server.page_url, &worker.browser_id);
+            try worker.pages.writeJSON(&stringify, server.page_url);
         }
     }
     try stringify.endArray();

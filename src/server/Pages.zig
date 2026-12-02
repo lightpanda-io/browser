@@ -22,7 +22,7 @@ const lp = @import("lightpanda");
 const Allocator = std.mem.Allocator;
 
 // A CDP browser's page targets as the server loop sees them, for /json/list
-// and /page/{browser_id}/{page_id}. The worker publishes; the loop reads.
+// and /devtools/page/{page_id}. The worker publishes; the loop reads.
 const Pages = @This();
 
 pub const Page = struct {
@@ -101,8 +101,8 @@ pub fn contains(self: *Pages, id: []const u8) bool {
 }
 
 /// Server loop. Writes each page as a /json/list entry; `page_url` is
-/// ws://host:port/page/.
-pub fn writeJSON(self: *Pages, stringify: *std.json.Stringify, page_url: []const u8, browser_id: []const u8) !void {
+/// ws://host:port/devtools/page/.
+pub fn writeJSON(self: *Pages, stringify: *std.json.Stringify, page_url: []const u8) !void {
     self.mutex.lockUncancelable(lp.io);
     defer self.mutex.unlock(lp.io);
     for (self.list.items) |*page| {
@@ -113,7 +113,7 @@ pub fn writeJSON(self: *Pages, stringify: *std.json.Stringify, page_url: []const
             .title = page.title,
             .type = "page",
             .url = page.url,
-            .webSocketDebuggerUrl = try std.mem.print(&url_buf, "{s}{s}/{s}", .{ page_url, browser_id, &page.id }),
+            .webSocketDebuggerUrl = try std.mem.print(&url_buf, "{s}{s}", .{ page_url, &page.id }),
         });
     }
 }

@@ -104,7 +104,7 @@ streams: @import("domains/io.zig").Streams,
 guests: std.DoublyLinkedList = .{},
 
 // serve only: where this browser's pages are published for the server loop
-// (/json/list, /page/{browser_id}/{page_id}).
+// (/json/list, /devtools/page/{page_id}).
 pages: ?*Pages = null,
 
 pub fn init(self: *CDP, app: *App, socket: posix.socket_t, inbox: *Inbox, pages: ?*Pages) !void {
@@ -159,7 +159,7 @@ pub fn deinit(self: *CDP) void {
 }
 
 /// A connection that joined one of this browser's pages
-/// (/page/{browser_id}/{page_id}). As on Chrome's page socket, its messages
+/// (/devtools/page/{page_id}). As on Chrome's page socket, its messages
 /// carry no sessionId: they go through a session of its own, which it lives
 /// and dies with, and whatever that session gets goes to it alone. It also
 /// gets a copy of the page's events (see isPageEvent). The Target domain

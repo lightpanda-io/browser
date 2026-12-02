@@ -174,7 +174,7 @@ pub const Message = struct {
         bidi_http: http_command.Command,
 
         // A CDP connection joining one page of the worker's running browser
-        // (/page/{browser_id}/{page_id}). The worker's own link stays; this
+        // (/devtools/page/{page_id}). The worker's own link stays; this
         // one is extra, and leaving doesn't end the worker.
         // Owns its link; the consumer adopts it.
         guest: *CDP.Guest,

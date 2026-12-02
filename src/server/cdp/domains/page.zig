@@ -2843,6 +2843,7 @@ test "cdp.frame: navigate answers with errorText when the navigation fails" {
     defer ctx.deinit();
 
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-NAVF", .url = "hi.html", .target_id = "FID-000000NAVF".* });
+    const frame_id = id.toFrameId(((try testing.firstTarget(bc)).mainFrame() orelse unreachable)._frame_id);
 
     try ctx.processMessage(.{
         .id = 52,
@@ -2852,7 +2853,7 @@ test "cdp.frame: navigate answers with errorText when the navigation fails" {
     try testing.waitForPage(bc);
 
     try ctx.expectSentResult(.{
-        .frameId = "FID-0000000001",
+        .frameId = &frame_id,
         .loaderId = "LID-0000000002",
         .errorText = "CouldntConnect",
     }, .{ .id = 52 });
@@ -3392,6 +3393,7 @@ test "cdp.frame: history.pushState emits Page.navigatedWithinDocument" {
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-9", .url = "hi.html", .target_id = "FID-000000000X".* });
 
     const frame = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    const frame_id = id.toFrameId(frame._frame_id);
 
     {
         var ls: js.Local.Scope = undefined;
@@ -3402,10 +3404,9 @@ test "cdp.frame: history.pushState emits Page.navigatedWithinDocument" {
 
     // Same-document navigation must surface as Page.navigatedWithinDocument
     // (not a full Page.frameNavigated), carrying the new URL and the
-    // history-API navigation type. The main frame is assigned the internal
-    // id FID-0000000001.
+    // history-API navigation type.
     try ctx.expectSentEvent("Page.navigatedWithinDocument", .{
-        .frameId = "FID-0000000001",
+        .frameId = &frame_id,
         .navigationType = "historyApi",
         .url = "http://127.0.0.1:9582/next",
     }, .{});
@@ -3418,6 +3419,7 @@ test "cdp.frame: a fragment navigation emits Page.navigatedWithinDocument" {
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-9", .url = "hi.html", .target_id = "FID-000000000X".* });
 
     const frame = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    const frame_id = id.toFrameId(frame._frame_id);
 
     {
         var ls: js.Local.Scope = undefined;
@@ -3429,7 +3431,7 @@ test "cdp.frame: a fragment navigation emits Page.navigatedWithinDocument" {
     // Chrome reports location.hash (and same-document anchor clicks) as a
     // "fragment" navigation.
     try ctx.expectSentEvent("Page.navigatedWithinDocument", .{
-        .frameId = "FID-0000000001",
+        .frameId = &frame_id,
         .navigationType = "fragment",
         .url = "http://127.0.0.1:9582/src/browser/tests/hi.html#a",
     }, .{});
@@ -3442,6 +3444,7 @@ test "cdp.frame: a same-document history traversal emits Page.navigatedWithinDoc
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-9", .url = "hi.html", .target_id = "FID-000000000X".* });
 
     const frame = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    const frame_id = id.toFrameId(frame._frame_id);
 
     {
         var ls: js.Local.Scope = undefined;
@@ -3451,14 +3454,14 @@ test "cdp.frame: a same-document history traversal emits Page.navigatedWithinDoc
     }
 
     try ctx.expectSentEvent("Page.navigatedWithinDocument", .{
-        .frameId = "FID-0000000001",
+        .frameId = &frame_id,
         .navigationType = "historyApi",
         .url = "http://127.0.0.1:9582/next",
     }, .{});
     // Going back to the pushState entry stays in the document. Chrome reports
     // a traversal as "fragment" whatever the entry's URL.
     try ctx.expectSentEvent("Page.navigatedWithinDocument", .{
-        .frameId = "FID-0000000001",
+        .frameId = &frame_id,
         .navigationType = "fragment",
         .url = "http://127.0.0.1:9582/src/browser/tests/hi.html",
     }, .{});

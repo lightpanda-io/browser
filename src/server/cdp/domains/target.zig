@@ -108,7 +108,7 @@ pub fn sendTargetInfoChanged(target: *const CDP.Target, frame_id: u32) !void {
 }
 
 /// serve: tells the server loop which pages this browser has, for /json/list
-/// and /page/{browser_id}/{page_id}. Called when a target gets its id or
+/// and /devtools/page/{page_id}. Called when a target gets its id or
 /// closes; sendTargetInfoChanged updates a page's URL and title.
 pub fn publishPages(cdp: *CDP) void {
     const pages = cdp.pages orelse return;
@@ -812,8 +812,8 @@ test "cdp.target: disposeBrowserContext after closeTarget does not repeat events
 // reset to 0 on `tearDownActivePage` AND fresh sessions also started
 // from 0, so the second `Target.createTarget` after a dispose re-issued
 // the same `FID-0000000001` and Playwright clients tripped on
-// `Duplicate target FID-...`. The counter now lives on `Browser` and is
-// monotonic across BrowserContexts.
+// `Duplicate target FID-...`. The counter now lives on `App` and is
+// monotonic across BrowserContexts and across concurrent browsers.
 test "cdp.target: createTarget assigns unique IDs across BrowserContexts (issue #2472)" {
     var ctx = try testing.context();
     defer ctx.deinit();

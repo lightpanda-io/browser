@@ -56,6 +56,14 @@ render_fonts: screenshot.Fonts,
 // Set while a Browser holds Emulation.setTimezoneOverride. Only 1 per process
 timezone_override_held: std.atomic.Value(bool) = .init(false),
 
+// Monotonic frame-ID generator shared across all Browsers in this process.
+// Lives on App so CDP target IDs (`FID-{d:0>10}`) are unique both across
+// BrowserContexts on a single connection (issue #2472) and across concurrent
+// browsers on `serve`, allowing `/devtools/page/{page_id}` to name a page
+// without a separate browser id. Wraps at 2^32; ids can repeat only after
+// 2^32 frames process-wide.
+frame_id_gen: std.atomic.Value(u32) = .init(0),
+
 /// One connection pool and CA bundle for the API clients outside the page
 /// network stack (decisions, search, the agent's model), so a call to a host
 /// already reached skips the handshakes. Shared across threads, which its
@@ -173,6 +181,10 @@ fn cloudDecisions(context: *anyopaque) error{OutOfMemory}!?zenai.decisions.Pool.
     // An unknown provider is the env path's error to report.
     const forced = zenai.decisions.envForcedProvider(lp.environ(), decision_provider_env_var_name) catch return null;
     return cloud.decisionsFor(forced);
+}
+
+pub fn nextFrameId(self: *App) u32 {
+    return self.frame_id_gen.fetchAdd(1, .monotonic) +% 1;
 }
 
 pub fn deinit(self: *App) void {
