@@ -530,8 +530,11 @@ pub fn show(self: *PaymentRequest, _: ?js.Value, exec: *const Execution) !js.Pro
     const resolver = exec.js.local.?.createPromiseResolver();
     try self._pending.begin(resolver, hook, exec);
     if (!hook.show(hook.context, &self._request, &self._pending)) {
-        self._pending.end().?.release();
-        self.releaseRef(exec.page);
+        // Unless the host already settled it, against the contract.
+        if (self._pending.end()) |unsettled| {
+            unsettled.release();
+            self.releaseRef(exec.page);
+        }
         return error.NotSupported;
     }
     return resolver.promise();
