@@ -299,7 +299,7 @@ pub fn init(allocator: std.mem.Allocator, app: *App, opts: Config.Agent) !*Agent
     const banner_before = will_repl and (!resolve or settings.hasDetectableKey(opts, remembered));
     if (banner_before) welcome.print(resolve);
 
-    var resolved: ?settings.ResolvedProvider = if (resolve) try settings.resolveCredentials(allocator, app.loadedCloud(), opts, remembered, will_repl) else null;
+    var resolved: ?settings.ResolvedProvider = if (resolve) try settings.resolveCredentials(allocator, try app.loadedCloud(), opts, remembered, will_repl) else null;
     // Before the ai_client errdefer, so on unwind the client goes first.
     errdefer if (resolved) |*r| r.credential.deinit(allocator);
 
@@ -1102,7 +1102,11 @@ fn handleProvider(self: *Agent, _: std.mem.Allocator, rest: []const u8) void {
         self.terminal.printError("no {s} server with a loaded model at {s}", .{ @tagName(provider), self.model_base_url orelse zenai.provider.defaultBaseUrl(tag).? });
         return;
     };
-    var credential = (settings.credentialFor(self.allocator, self.ts.browser.app.loadedCloud(), provider) catch |err| {
+    const cloud = self.ts.browser.app.loadedCloud() catch {
+        self.terminal.printError("{s} unavailable: out of memory", .{@tagName(provider)});
+        return;
+    };
+    var credential = (settings.credentialFor(self.allocator, cloud, provider) catch |err| {
         self.terminal.printError("{s} unavailable: {s} (details above)", .{ @tagName(provider), @errorName(err) });
         return;
     }) orelse {
