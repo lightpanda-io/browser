@@ -311,10 +311,25 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
     const own = self.getElementAxis(owner, .width);
     const sizing = style_manager.widthSizing(self);
     if (own.explicit == false and sizing == .contents) {
-        return .{
-            .base = widthContribution(self, .full, owner),
-            .floor = widthContribution(self, .min, owner),
-        };
+        // Its children are the row's items, side by side with their gaps:
+        // their bases, not their content's width (a zero basis stays 0)
+        const row = style_manager.boxParent(self) orelse return .{ .base = 0, .floor = 0 };
+        var total: FlexBase = .{ .base = 0, .floor = 0 };
+        var count: f64 = 0;
+        var children: TreeWalker.FlatChildren = .init(self.asNode(), .{ .frame = owner });
+        while (nextFlexItem(&children, style_manager)) |child| {
+            const item = flexBase(child, row_width, owner);
+            const margins = flexItemMargins(child, row_width, style_manager);
+            total.base += item.base + margins;
+            total.floor += item.floor + margins;
+            count += 1;
+        }
+        if (count > 1) {
+            const gaps = style_manager.gap(row, .width) * (count - 1);
+            total.base += gaps;
+            total.floor += gaps;
+        }
+        return total;
     }
     const edges: Edges = .of(self, .width, true, owner);
     if (style_manager.flexZeroBasis(self)) {
@@ -630,6 +645,40 @@ fn growShare(self: *Element, owner: *Frame) f64 {
 // margins and the gaps, split evenly among those that do. Every growing
 // item reads it, so it's cached on the row. A zero-basis item that its
 // minimum keeps wider than its share takes that space from the others.
+// What a flex row's items take before its growing items share the rest
+const GrowTally = struct {
+    row_width: f64,
+    taken: f64 = 0,
+    count: f64 = 0,
+    growers: f64 = 0,
+    largest_min_share: f64 = 0,
+
+    fn add(self: *GrowTally, el: *Element, owner: *Frame) void {
+        const style_manager = &owner._style_manager;
+        const sizing = style_manager.widthSizing(el);
+        if (sizing == .contents and el.getElementAxis(owner, .width).explicit == false) {
+            // Its children are the row's items
+            var children: TreeWalker.FlatChildren = .init(el.asNode(), .{ .frame = owner });
+            while (nextFlexItem(&children, style_manager)) |child| {
+                self.add(child, owner);
+            }
+            return;
+        }
+        self.count += 1;
+        if (style_manager.growsFromZero(el)) {
+            self.growers += 1;
+            const padding = Edges.of(el, .width, true, owner).padding;
+            self.taken += padding;
+            self.largest_min_share = @max(self.largest_min_share, flexBase(el, self.row_width, owner).base - padding);
+        } else switch (sizing) {
+            .grow => self.growers += 1,
+            // Only walks up, and the row's width never reads a child's box
+            else => self.taken += boxWidth(el, owner),
+        }
+        self.taken += flexItemMargins(el, self.row_width, style_manager);
+    }
+};
+
 fn rowGrowShare(row: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     style_manager.setSizesOthers(row);
@@ -640,36 +689,23 @@ fn rowGrowShare(row: *Element, owner: *Frame) f64 {
     defer StyleManager.fill_check.exit(fill);
 
     const row_width = innerWidth(row, owner);
-    var taken: f64 = 0;
-    var count: f64 = 0;
-    var growers: f64 = 0;
-    var largest_min_share: f64 = 0;
+    var tally: GrowTally = .{ .row_width = row_width };
     var items: RowItems = .init(row, owner);
     while (items.next(owner)) |el| {
         if (items.text_width > 0) {
-            taken += items.text_width;
-            count += 1;
+            tally.taken += items.text_width;
+            tally.count += 1;
         }
-        count += 1;
-        const sizing = style_manager.widthSizing(el);
-        if (style_manager.growsFromZero(el)) {
-            growers += 1;
-            const padding = Edges.of(el, .width, true, owner).padding;
-            taken += padding;
-            largest_min_share = @max(largest_min_share, flexBase(el, row_width, owner).base - padding);
-        } else switch (sizing) {
-            .grow => growers += 1,
-            // Its children are the row's items
-            .contents => taken += widthContribution(el, .clipped, owner),
-            // Only walks up, and the row's width never reads a child's box
-            else => taken += boxWidth(el, owner),
-        }
-        taken += flexItemMargins(el, row_width, style_manager);
+        tally.add(el, owner);
     }
     if (items.text_width > 0) {
-        taken += items.text_width;
-        count += 1;
+        tally.taken += items.text_width;
+        tally.count += 1;
     }
+    var taken = tally.taken;
+    const count = tally.count;
+    const growers = tally.growers;
+    const largest_min_share = tally.largest_min_share;
     if (count > 1) {
         taken += style_manager.gap(row, .width) * (count - 1);
     }

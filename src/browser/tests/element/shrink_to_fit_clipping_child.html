@@ -23,3 +23,18 @@
   // Clipped inside its 100px box: nothing overflows the scroller
   testing.expectEqual(100, document.getElementById('scroller').scrollWidth);
 </script>
+
+<div id="row" style="display:flex; width:1000px; gap:10px">
+  <div style="width:300px; flex:none"></div>
+  <div style="display:contents">
+    <div id="panel" style="flex:1; min-width:0; overflow:hidden">
+      <div style="width:100%; overflow:auto"><span style="display:inline-block; width:2000px; height:10px"></span></div>
+    </div>
+  </div>
+</div>
+
+<script id="a_display_contents_item_takes_its_childrens_bases">
+  // The panel grows from its zero basis into what the row leaves, as it
+  // would without the wrapper: the wide content it clips doesn't count
+  testing.expectEqual(690, document.getElementById('panel').getBoundingClientRect().width);
+</script>
