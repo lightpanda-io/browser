@@ -422,12 +422,20 @@ fn continueResponse(cmd: *BiDi.Command) !void {
             return cmd.sendError("unsupported operation", "continueResponse is only supported in responseStarted");
         },
     }
-    if (p.cookies != null or p.credentials != null or p.headers != null or p.reasonPhrase != null or p.statusCode != null) {
-        return cmd.sendError("unsupported operation", "continueResponse can't change the response yet");
+    // The spec sets credentials on the response whatever the phase, but
+    // they're only used to answer an auth challenge, and a response past
+    // responseStarted won't get one: they're ignored.
+    const transfer = blocked.transfer;
+    if (p.cookies != null or p.headers != null or p.reasonPhrase != null or p.statusCode != null) {
+        return updateResponse(cmd, transfer, .responseStarted, .{
+            .statusCode = p.statusCode,
+            .reasonPhrase = p.reasonPhrase,
+            .headers = p.headers,
+            .cookies = p.cookies,
+        });
     }
 
     // Delivers the response unchanged, follows the redirect.
-    const transfer = blocked.transfer;
     _ = cmd.bidi.blocked_requests.remove(transfer.id);
     try cmd.bidi.browser.http_client.continueInterceptedResponse(transfer);
     return cmd.sendResult(struct {}{});
@@ -508,31 +516,68 @@ fn provideResponse(cmd: *BiDi.Command) !void {
 
     const blocked = (try blockedRequest(cmd, p.request)) orelse return;
     switch (blocked.phase) {
-        .beforeRequestSent => {},
-        // Not supported yet: in responseStarted, the provided response is
-        // merged with the server's. Nothing blocks a request in
-        // authRequired yet.
-        .responseStarted, .authRequired => {
-            return cmd.sendError("unsupported operation", "provideResponse is only supported in beforeRequestSent");
+        .beforeRequestSent, .responseStarted => {},
+        // Nothing blocks a request in authRequired yet.
+        .authRequired => {
+            return cmd.sendError("unsupported operation", "provideResponse is not supported in authRequired");
         },
     }
-    const transfer = blocked.transfer;
-    // fulfillIntercepted already copies everything it keeps.
+    return updateResponse(cmd, blocked.transfer, blocked.phase, .{
+        .statusCode = p.statusCode,
+        .reasonPhrase = p.reasonPhrase,
+        .headers = p.headers,
+        .cookies = p.cookies,
+        .body = p.body,
+    });
+}
+
+// The fields of the spec's "update the response".
+const ResponseUpdate = struct {
+    statusCode: ?u16 = null,
+    reasonPhrase: ?[]const u8 = null,
+    headers: ?[]const HeaderInput = null,
+    cookies: ?[]const SetCookieHeader = null,
+    body: ?storage.BytesValue = null,
+};
+
+// The spec's "update the response", then answers the blocked request with
+// it. In beforeRequestSent, the response is new: a 200 with no header and
+// no body. In responseStarted, it's the server's: what isn't given keeps the
+// server's value, the body included.
+//
+// Everything is checked before the request is answered: on an error, it
+// stays blocked as it was.
+fn updateResponse(cmd: *BiDi.Command, transfer: *Transfer, phase: InterceptPhase, update: ResponseUpdate) !void {
+    // fulfillIntercepted copies everything it keeps.
     // So using cmd.arena to prepare values is long enough.
     const arena = cmd.arena;
+    const server = phase == .responseStarted;
 
-    // Everything is checked before the request is answered: on an error, it
-    // stays blocked as it was.
-
-    // The spec's "update the response", on the new response of a request
-    // blocked before it was sent: a 200 with no header.
-    const status = p.statusCode orelse 200;
+    const default_status: u16 = if (server) transfer.responseStatus() orelse 200 else 200;
+    const status = update.statusCode orelse default_status;
     if (status < 100 or status > 999) {
         return cmd.sendError("invalid argument", "invalid status code");
     }
 
-    const cookies = p.cookies orelse &.{};
-    var headers = (try createHeadersList(cmd, arena, p.headers orelse &.{}, cookies.len)) orelse return;
+    // headers replace all the response's headers. Without them, cookies
+    // replace only the server's Set-Cookie headers.
+    const cookies = update.cookies orelse &.{};
+    var headers: std.ArrayList(http.Header) = undefined;
+    if (update.headers) |inputs| {
+        headers = (try createHeadersList(cmd, arena, inputs, cookies.len)) orelse return;
+    } else if (server) {
+        const current = transfer.responseHeaders();
+        headers = try .initCapacity(arena, current.len + cookies.len);
+        for (current) |header| {
+            // The names are lowercase.
+            if (update.cookies != null and std.mem.eql(u8, header.name, "set-cookie")) {
+                continue;
+            }
+            headers.appendAssumeCapacity(header);
+        }
+    } else {
+        headers = try .initCapacity(arena, cookies.len);
+    }
     for (cookies) |cookie| {
         const value = (try serializeSetCookie(arena, cookie)) orelse {
             return cmd.sendError("invalid argument", "invalid cookie");
@@ -540,22 +585,29 @@ fn provideResponse(cmd: *BiDi.Command) !void {
         headers.appendAssumeCapacity(.{ .name = "Set-Cookie", .value = value });
     }
 
-    var body: ?[]const u8 = null;
-    if (p.body) |b| {
+    // fulfillIntercepted copies the body before it frees res.buffer.
+    var body: ?[]const u8 = if (server) transfer.res.buffer.items() else null;
+    if (update.body) |b| {
         body = b.decode(arena) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => return cmd.sendError("invalid argument", "invalid body"),
         };
     }
 
-    // Always set: after a redirect, the transfer still has the 3xx's phrase.
-    // Without a phrase, the page gets the status code's standard one, as
-    // Chrome does.
-    transfer.res.status_text = if (p.reasonPhrase) |phrase| .init(phrase) else .{};
+    if (update.reasonPhrase) |phrase| {
+        transfer.res.status_text = .init(phrase);
+    } else if (!server) {
+        // After a redirect, the transfer still has the 3xx's phrase.
+        // Without a phrase, the page gets the status code's standard one,
+        // as Chrome does.
+        transfer.res.status_text = .{};
+    }
 
     _ = cmd.bidi.blocked_requests.remove(transfer.id);
     // Like a response from the network: the Set-Cookie headers go to the
-    // jar, and a 3xx with a Location is followed.
+    // jar, and a 3xx with a Location is followed. The server's own
+    // Set-Cookie headers already went to the jar when its response came in:
+    // cookies can't take them back.
     try cmd.bidi.browser.http_client.fulfillIntercepted(transfer, status, headers.items, body);
     return cmd.sendResult(struct {}{});
 }
@@ -668,7 +720,7 @@ fn onHttpResponseIntercept(ptr: *anyopaque, msg: *const Notification.ResponseInt
         .response = .{ .transfer = transfer, .phase = .started },
     });
 
-    // Waits for continueResponse or failRequest.
+    // Waits for continueResponse, failRequest or provideResponse.
     msg.wait_for_interception.* = true;
 }
 
@@ -2021,19 +2073,25 @@ test "bidi.network: continueResponse errors" {
 
     try ctx.processMessage(.{ .id = 10, .method = "network.continueResponse", .params = .{ .request = "999999" } });
     try ctx.expectSentError("no such request", "unknown request", .{ .id = 10 });
-    try ctx.processMessage(.{ .id = 11, .method = "network.continueResponse", .params = .{ .request = request, .statusCode = 404 } });
-    try ctx.expectSentError("unsupported operation", null, .{ .id = 11 });
-    try ctx.processMessage(.{ .id = 12, .method = "network.continueResponse", .params = .{ .request = request, .reasonPhrase = "Nope" } });
-    try ctx.expectSentError("unsupported operation", null, .{ .id = 12 });
+    try ctx.processMessage(.{ .id = 11, .method = "network.continueResponse", .params = .{ .request = request, .statusCode = 42 } });
+    try ctx.expectSentError("invalid argument", "invalid status code", .{ .id = 11 });
+    try ctx.processMessage(.{ .id = 12, .method = "network.continueResponse", .params = .{
+        .request = request,
+        .headers = .{.{ .name = "a", .value = .{ .type = "string", .value = "1\r\nb: 2" } }},
+    } });
+    try ctx.expectSentError("invalid argument", "invalid header", .{ .id = 12 });
     try ctx.processMessage(.{ .id = 13, .method = "network.continueResponse", .params = .{
         .request = request,
-        .headers = .{.{ .name = "a", .value = .{ .type = "string", .value = "1" } }},
+        .cookies = .{.{ .name = "a", .value = .{ .type = "string", .value = "1; admin=true" } }},
     } });
-    try ctx.expectSentError("unsupported operation", null, .{ .id = 13 });
+    try ctx.expectSentError("invalid argument", "invalid cookie", .{ .id = 13 });
     try ctx.processMessage(.{ .id = 14, .method = "network.continueRequest", .params = .{ .request = request } });
     try ctx.expectSentError("invalid argument", null, .{ .id = 14 });
-    try ctx.processMessage(.{ .id = 15, .method = "network.provideResponse", .params = .{ .request = request } });
-    try ctx.expectSentError("unsupported operation", null, .{ .id = 15 });
+    try ctx.processMessage(.{ .id = 15, .method = "network.provideResponse", .params = .{
+        .request = request,
+        .body = .{ .type = "base64", .value = "!!" },
+    } });
+    try ctx.expectSentError("invalid argument", "invalid body", .{ .id = 15 });
     try ctx.processMessage(.{ .id = 16, .method = "network.continueResponse", .params = .{} });
     try ctx.expectSentError("invalid argument", null, .{ .id = 16 });
 
@@ -2043,6 +2101,123 @@ test "bidi.network: continueResponse errors" {
     try ctx.expectSentResult(null, .{ .id = 19 });
     try ctx.wait();
     try expectResult(&ctx, context_id, "NONE");
+}
+
+test "bidi.network: continueResponse changes the response" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startResponseIntercepted(&ctx, context_id, .{"network"});
+
+    const request = try blockedResponseId(&ctx, "/echo-x-hop");
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueResponse", .params = .{
+        .request = request,
+        .statusCode = 203,
+        .reasonPhrase = "Changed",
+        .headers = .{
+            .{ .name = "Content-Type", .value = .{ .type = "string", .value = "text/plain" } },
+            .{ .name = "X-Changed", .value = .{ .type = "string", .value = "yes" } },
+        },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    // Everything is copied: free the message's memory, as the end of a
+    // dispatch can.
+    _ = ctx.bidi().message_arena.reset(.free_all);
+    try ctx.wait();
+
+    // The server's body, with the new status and headers.
+    try expectResult(&ctx, context_id, "NONE");
+    try expectStatusText(&ctx, context_id, "Changed");
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .request = .{ .request = request, .url = echo_url },
+        .response = .{ .status = 203, .statusText = "Changed", .mimeType = "text/plain" },
+    });
+    const headers = try completedHeaders(&ctx, "/echo-x-hop");
+    try std.testing.expectEqualStrings("yes", headerValue(headers, "x-changed").?);
+    // headers replace all the server's headers.
+    try testing.expectEqual(2, headers.len);
+    try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
+}
+
+test "bidi.network: continueResponse cookies replace only the Set-Cookie headers" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    const url = "http://127.0.0.1:9582/set_cookie";
+    _ = try startInterceptedAt(&ctx, context_id, .{"network"}, "responseStarted", url, "/set_cookie");
+
+    const request = try blockedResponseId(&ctx, "/set_cookie");
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueResponse", .params = .{
+        .request = request,
+        .cookies = .{.{ .name = "a", .value = .{ .type = "string", .value = "1" } }},
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try ctx.wait();
+
+    const headers = try completedHeaders(&ctx, "/set_cookie");
+    try std.testing.expectEqualStrings("yes", headerValue(headers, "x-visible").?);
+    var set_cookies: usize = 0;
+    for (headers) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, "set-cookie")) continue;
+        set_cookies += 1;
+        try std.testing.expectEqualStrings("a=1", header.value);
+    }
+    try testing.expectEqual(1, set_cookies);
+}
+
+test "bidi.network: provideResponse in responseStarted keeps what isn't given" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startResponseIntercepted(&ctx, context_id, .{"network"});
+
+    const request = try blockedResponseId(&ctx, "/echo-x-hop");
+    try ctx.processMessage(.{ .id = 3, .method = "network.provideResponse", .params = .{
+        .request = request,
+        .body = .{ .type = "string", .value = "provided" },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    _ = ctx.bidi().message_arena.reset(.free_all);
+    try ctx.wait();
+
+    // The new body, with the server's status, phrase and headers.
+    try expectResult(&ctx, context_id, "provided");
+    try expectStatusText(&ctx, context_id, "OK");
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .request = .{ .request = request, .url = echo_url },
+        .response = .{ .status = 200, .mimeType = "text/plain" },
+    });
+    const completed = (try findEvent(&ctx, "network.responseCompleted", "/echo-x-hop")).object;
+    // bodySize stays what the server sent; content is what the page got.
+    const response = completed.get("response").?.object;
+    try testing.expectEqual(8, response.get("content").?.object.get("size").?.integer);
+}
+
+test "bidi.network: continueResponse status stops a redirect" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    const from = "http://127.0.0.1:9582/redirect-no-fragment";
+    _ = try startInterceptedAt(&ctx, context_id, .{"network"}, "responseStarted", from, "/redirect-no-fragment");
+
+    const request = try blockedResponseId(&ctx, "/redirect-no-fragment");
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueResponse", .params = .{ .request = request, .statusCode = 200 } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try ctx.wait();
+
+    // A 200 isn't followed: the request ends on the first hop.
+    const events = try networkEvents(&ctx, "");
+    try testing.expectEqual(3, events.len);
+    try std.testing.expectEqualStrings("network.responseCompleted", events[2].method);
+    try std.testing.expectEqualStrings(from, events[2].url);
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .request = .{ .url = from },
+        .response = .{ .url = from, .status = 200 },
+    });
 }
 
 test "bidi.network: continueResponse in beforeRequestSent" {
@@ -2106,6 +2281,28 @@ const echo_url = "http://127.0.0.1:9582/echo-x-hop";
 // startIntercepted, with the intercept in responseStarted.
 fn startResponseIntercepted(ctx: *testing.TestContext, context_id: []const u8, events: anytype) ![]const u8 {
     return startInterceptedAt(ctx, context_id, events, "responseStarted", testing.test_server ++ "bidi/network_intercept.html", "/echo-x-hop");
+}
+
+// The response headers of the responseCompleted event whose request url
+// ends with `suffix`.
+fn completedHeaders(ctx: *testing.TestContext, suffix: []const u8) ![]const http.Header {
+    const completed = (try findEvent(ctx, "network.responseCompleted", suffix)).object;
+    const items = completed.get("response").?.object.get("headers").?.array.items;
+    const headers = try testing.arena.alloc(http.Header, items.len);
+    for (items, headers) |item, *header| {
+        header.* = .{
+            .name = item.object.get("name").?.string,
+            .value = item.object.get("value").?.object.get("value").?.string,
+        };
+    }
+    return headers;
+}
+
+fn headerValue(headers: []const http.Header, name: []const u8) ?[]const u8 {
+    for (headers) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, name)) return header.value;
+    }
+    return null;
 }
 
 // The request id of the blocked responseStarted event.
