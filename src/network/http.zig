@@ -278,6 +278,11 @@ pub const Connection = struct {
     // perform; freed on reset/deinit or by the next clearHeaders.
     _header_list: ?*libcurl.CurlSList = null,
 
+    // Headers destined for the proxy only (e.g. Proxy-Authorization), never
+    // the origin. Non-null here switches CURLOPT_HEADEROPT to
+    // CURLHEADER_SEPARATE so _header_list stops being sent to the proxy too.
+    _proxy_header_list: ?*libcurl.CurlSList = null,
+
     pub const Transport = union(enum) {
         none, // used for cases that manage their own connection, e.g. telemetry
         http: *@import("HttpClient.zig").Transfer,
@@ -388,14 +393,34 @@ pub const Connection = struct {
         self._header_list = updated;
     }
 
+    // `header` is raw curl header syntax; sent to the proxy (CONNECT and
+    // plain-HTTP-via-proxy requests) only, never to the origin.
+    pub fn addRawProxyHeader(self: *Connection, header: [*c]const u8) !void {
+        const updated = libcurl.curl_slist_append(self._proxy_header_list, header);
+        if (updated == null) {
+            return error.OutOfMemory;
+        }
+        self._proxy_header_list = updated;
+    }
+
     pub fn commitHeaders(self: *const Connection) !void {
         try libcurl.curl_easy_setopt(self._easy, .http_header, self._header_list);
+        try libcurl.curl_easy_setopt(
+            self._easy,
+            .header_opt,
+            if (self._proxy_header_list != null) libcurl.CURLHEADER_SEPARATE else 0,
+        );
+        try libcurl.curl_easy_setopt(self._easy, .proxy_header, self._proxy_header_list);
     }
 
     pub fn clearHeaders(self: *Connection) void {
         if (self._header_list) |list| {
             libcurl.curl_slist_free_all(list);
             self._header_list = null;
+        }
+        if (self._proxy_header_list) |list| {
+            libcurl.curl_slist_free_all(list);
+            self._proxy_header_list = null;
         }
     }
 
@@ -734,9 +759,14 @@ pub const Connection = struct {
     }
 
     // These are headers that may not be send to the users for inteception.
-    pub fn secretHeaders(self: *Connection, http_headers: *const Config.HttpHeaders) !void {
-        if (http_headers.proxy_bearer_header) |hdr| {
-            try self.addRawHeader(hdr);
+    // The proxy bearer token is proxy-only: use_proxy must be true, and it's
+    // sent via addRawProxyHeader so it never reaches the origin (see
+    // commitHeaders/CURLHEADER_SEPARATE).
+    pub fn secretHeaders(self: *Connection, http_headers: *const Config.HttpHeaders, use_proxy: bool) !void {
+        if (use_proxy) {
+            if (http_headers.proxy_bearer_header) |hdr| {
+                try self.addRawProxyHeader(hdr);
+            }
         }
     }
 

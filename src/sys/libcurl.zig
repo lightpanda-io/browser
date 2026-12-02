@@ -32,6 +32,11 @@ pub const CurlHeader = c.curl_header;
 pub const CurlSocket = c.curl_socket_t;
 const CurlOffT = c.curl_off_t;
 
+// CURLOPT_HEADEROPT: route CURLOPT_HTTPHEADER to the server only and
+// CURLOPT_PROXYHEADER to the proxy (CONNECT and plain-HTTP-via-proxy
+// requests) instead of sending both lists to both destinations.
+pub const CURLHEADER_SEPARATE: c_long = c.CURLHEADER_SEPARATE;
+
 pub const CURLE = struct {
     pub const OK = c.CURLE_OK;
     pub const ABORTED_BY_CALLBACK = c.CURLE_ABORTED_BY_CALLBACK;
@@ -215,6 +220,8 @@ const CurlOption = enum(c.CURLoption) {
     http_get = c.CURLOPT_HTTPGET,
     no_body = c.CURLOPT_NOBODY,
     http_header = c.CURLOPT_HTTPHEADER,
+    proxy_header = c.CURLOPT_PROXYHEADER,
+    header_opt = c.CURLOPT_HEADEROPT,
     cookie = c.CURLOPT_COOKIE,
     private = c.CURLOPT_PRIVATE,
     proxy_user_pwd = c.CURLOPT_PROXYUSERPWD,
@@ -659,9 +666,12 @@ pub fn curl_easy_setopt(easy: *Curl, comptime option: CurlOption, value: anytype
         => @as(?[*]const u8, value),
 
         .http_header,
+        .proxy_header,
         .connect_to,
         .resolve,
         => @as(?*CurlSList, value),
+
+        .header_opt => @as(c_long, @intCast(value)),
 
         .private,
         .header_data,
