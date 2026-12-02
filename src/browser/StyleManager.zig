@@ -4829,6 +4829,19 @@ pub fn clipsOverflowX(self: *StyleManager, el: *Element) bool {
     return self.geometry.ownProp(self.arena.allocator(), el, "overflow_x_clips", self.frame);
 }
 
+/// Axes on which a box prevents overflow from reaching its containing blocks.
+pub fn overflowClipAxes(self: *StyleManager, el: *Element) Element.ScrollAxes {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .{};
+    const geometry = self.geometry.ownProps(self.arena.allocator(), el, self.frame);
+    // Visible computes to auto when the other axis is neither visible nor
+    // clip (CSS Overflow 3). That axis then also contains the overflow.
+    return .{
+        .x = geometry.overflow_x_clips or geometry.overflow_y_couples,
+        .y = geometry.overflow_y_clips or geometry.overflow_x_couples,
+    };
+}
+
 /// A length that may depend on the containing block's size.
 pub const BoxLength = union(enum) {
     px: f64,
@@ -7724,6 +7737,9 @@ const Geometry = struct {
 
         overflow_x_scrolls: ?bool = null,
         overflow_x_clips: ?bool = null,
+        overflow_y_clips: ?bool = null,
+        overflow_x_couples: ?bool = null,
+        overflow_y_couples: ?bool = null,
         flex_grow: ?bool = null,
         flex_zero_basis: ?bool = null,
         flex_no_shrink: ?bool = null,
@@ -7758,6 +7774,7 @@ const Geometry = struct {
                 .@"overflow-x" => {
                     self.overflow_x_scrolls = overflowScrolls(value);
                     self.overflow_x_clips = overflowClips(value);
+                    self.overflow_x_couples = overflowCouples(value);
                 },
                 .@"flex-basis" => self.flex_zero_basis = isZeroBasis(value),
                 .@"flex-grow" => {
@@ -7833,6 +7850,8 @@ const Geometry = struct {
                 },
                 .@"overflow-y" => {
                     self.overflow_y_scrolls = overflowScrolls(value);
+                    self.overflow_y_clips = overflowClips(value);
+                    self.overflow_y_couples = overflowCouples(value);
                 },
                 .@"overscroll-behavior-x" => {
                     self.overscroll_x_contains = overscrollContains(value);
@@ -7978,9 +7997,11 @@ const Geometry = struct {
 
         // Clipped or scrolled within the box: hidden, clip and the scrolling values.
         fn overflowClips(value: []const u8) bool {
-            return overflowScrolls(value) or
-                std.ascii.eqlIgnoreCase(value, "hidden") or
-                std.ascii.eqlIgnoreCase(value, "clip");
+            return overflowCouples(value) or std.ascii.eqlIgnoreCase(value, "clip");
+        }
+
+        fn overflowCouples(value: []const u8) bool {
+            return overflowScrolls(value) or std.ascii.eqlIgnoreCase(value, "hidden");
         }
 
         fn flexGrows(value: []const u8) bool {
@@ -8156,9 +8177,12 @@ const Geometry = struct {
         return .{ .value = value, .unit = if (percent) .percent else .px };
     }
 
-    const Computed = packed struct(u754) {
+    const Computed = packed struct(u757) {
         overflow_x_scrolls: bool = false,
         overflow_x_clips: bool = false,
+        overflow_y_clips: bool = false,
+        overflow_x_couples: bool = false,
+        overflow_y_couples: bool = false,
         flex_grow: bool = false,
         flex_zero_basis: bool = false,
         flex_no_shrink: bool = false,
@@ -10463,12 +10487,12 @@ test "StyleManager: inlineDeclared: scan matches the parsed style object" {
         .{ .visibility = .{ .visibility_hidden = true } },
         .{},
         .{},
-        .{ .geometry = .{ .overflow_x_scrolls = true, .overflow_x_clips = true, .overflow_y_scrolls = true } },
-        .{ .geometry = .{ .overflow_x_scrolls = false, .overflow_x_clips = true, .overflow_y_scrolls = true } },
-        .{ .geometry = .{ .overflow_x_scrolls = false, .overflow_x_clips = true, .overflow_y_scrolls = true } },
-        .{ .geometry = .{ .overflow_x_scrolls = false, .overflow_x_clips = true, .overflow_y_scrolls = false } },
-        .{ .geometry = .{ .overflow_x_scrolls = false, .overflow_x_clips = true, .overflow_y_scrolls = true } },
-        .{ .geometry = .{ .overflow_x_scrolls = true, .overflow_x_clips = true } },
+        .{ .geometry = .{ .overflow_x_scrolls = true, .overflow_x_clips = true, .overflow_y_scrolls = true, .overflow_y_clips = true, .overflow_x_couples = true, .overflow_y_couples = true } },
+        .{ .geometry = .{ .overflow_x_scrolls = false, .overflow_x_clips = true, .overflow_y_scrolls = true, .overflow_y_clips = true, .overflow_x_couples = true, .overflow_y_couples = true } },
+        .{ .geometry = .{ .overflow_x_scrolls = false, .overflow_x_clips = true, .overflow_y_scrolls = true, .overflow_y_clips = true, .overflow_x_couples = true, .overflow_y_couples = true } },
+        .{ .geometry = .{ .overflow_x_scrolls = false, .overflow_x_clips = true, .overflow_y_scrolls = false, .overflow_y_clips = true, .overflow_x_couples = true, .overflow_y_couples = true } },
+        .{ .geometry = .{ .overflow_x_scrolls = false, .overflow_x_clips = true, .overflow_y_scrolls = true, .overflow_y_clips = true, .overflow_x_couples = true, .overflow_y_couples = true } },
+        .{ .geometry = .{ .overflow_x_scrolls = true, .overflow_x_clips = true, .overflow_x_couples = true } },
         .{},
         .{ .geometry = .{ .width = .{ .value = 100, .unit = .px }, .height = .{ .value = 96, .unit = .px } } },
         .{ .geometry = .{ .height = .{} } },

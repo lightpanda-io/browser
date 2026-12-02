@@ -105,6 +105,11 @@ _extent: ?struct {
     version: usize,
     extent: Extent,
 } = null,
+// Absolute boxes can move without changing the in-flow extent.
+_positioned_scroll_extent: ?struct {
+    version: usize,
+    extent: Extent,
+} = null,
 // Ordered stack of currently-showing popovers
 _open_popovers: std.ArrayList(*Element) = .empty,
 // Ordered stack of dialogs opened with showModal(), topmost last. Stands in
@@ -553,11 +558,57 @@ pub fn bodyHeight(self: *Document, body: *Element) f64 {
 pub fn scrollSize(self: *Document) Extent {
     const frame = self._frame orelse return .{ .width = 0, .height = 0 };
     const size = self.extent();
+    const positioned = self.positionedScrollExtent(frame);
     const viewport = frame.page.getViewport();
     return .{
-        .width = @max(size.width, @as(f64, @floatFromInt(viewport.width))),
-        .height = @max(size.height, @as(f64, @floatFromInt(viewport.height))),
+        .width = @max(size.width, positioned.width, @as(f64, @floatFromInt(viewport.width))),
+        .height = @max(size.height, positioned.height, @as(f64, @floatFromInt(viewport.height))),
     };
+}
+
+// Out-of-flow boxes shouldn't size the body, but their border boxes can
+// extend the document's scroll range. Read them only on demand, and don't
+// repeat the walk when scroll offsets change but the geometry hasn't.
+fn positionedScrollExtent(self: *Document, frame: *Frame) Extent {
+    const style_manager = &frame._style_manager;
+    const version = style_manager.geometryVersion();
+    if (self._positioned_scroll_extent) |cached| {
+        if (cached.version == version) return cached.extent;
+    }
+
+    var size: Extent = .{ .width = 0, .height = 0 };
+    var walker: TreeWalker.FlatExcludeSelf = .init(self.asNode(), .{ .frame = frame });
+    while (walker.next()) |node| {
+        const el = node.is(Element) orelse continue;
+        const facts = style_manager.hitFacts(el);
+        if (facts.display_none or (facts.position == .fixed and !facts.contents)) {
+            walker.skipChildren();
+            continue;
+        }
+        if (facts.position != .absolute or facts.contents) continue;
+
+        const origin = layout.boxOrigin(el, frame, frame);
+        var right = origin.x + layout.boxWidth(el, frame);
+        var bottom = origin.y + layout.boxHeight(el, frame);
+
+        // An intermediate DOM box doesn't clip an absolute box that escapes
+        // it to a containing block above it. Follow the containing blocks.
+        var ancestor = style_manager.containingBlock(el);
+        while (ancestor) |box| : (ancestor = style_manager.containingBlock(box)) {
+            if (box.isRootContainer()) break;
+            const clips = style_manager.overflowClipAxes(box);
+            if (!clips.x and !clips.y) continue;
+            const clip = layout.boxOrigin(box, frame, frame);
+            // A clip on one axis must not hide overflow on the other.
+            if (clips.x) right = std.math.clamp(right, clip.x, clip.x + layout.boxWidth(box, frame));
+            if (clips.y) bottom = std.math.clamp(bottom, clip.y, clip.y + layout.boxHeight(box, frame));
+        }
+        if (right <= 0 or bottom <= 0) continue;
+        size.width = @max(size.width, @ceil(right));
+        size.height = @max(size.height, @ceil(bottom));
+    }
+    self._positioned_scroll_extent = .{ .version = version, .extent = size };
+    return size;
 }
 
 fn getSelection(self: *Document) *Selection {
