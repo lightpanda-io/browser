@@ -451,12 +451,8 @@ pub fn NodeLive(comptime mode: Mode) type {
         }
 
         const HTMLCollection = @import("HTMLCollection.zig");
-        const NodeList = @import("NodeList.zig");
 
-        pub fn runtimeGenericWrap(self: Self, frame: *Frame) !if (mode == .name) *NodeList else *HTMLCollection {
-            if (comptime mode == .name) {
-                return frame._factory.create(NodeList{ ._data = .{ .name = self } });
-            }
+        pub fn runtimeGenericWrap(self: Self, frame: *Frame) !*HTMLCollection {
             return frame._factory.create(self.htmlCollectionValue());
         }
 

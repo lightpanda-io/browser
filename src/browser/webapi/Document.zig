@@ -483,10 +483,8 @@ pub fn getElementsByClassName(self: *Document, class_name: []const u8, frame: *F
     return self.asNode().getElementsByClassName(class_name, frame);
 }
 
-fn getElementsByName(self: *Document, name: []const u8, frame: *Frame) !collections.NodeLive(.name) {
-    const arena = frame.page_arena;
-    const filter = try arena.dupe(u8, name);
-    return collections.NodeLive(.name).init(self.asNode(), filter, frame);
+fn getElementsByName(self: *Document, name: []const u8, frame: *Frame) !*collections.NodeList {
+    return collections.NodeList.initByName(self.asNode(), name, frame);
 }
 
 fn getChildren(self: *Document, frame: *Frame) !collections.NodeLive(.child_elements) {
