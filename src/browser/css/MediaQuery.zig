@@ -28,6 +28,8 @@
 //!               `device-width` / `min-device-width` / `max-device-width`,
 //!               `device-height` / `min-device-height` / `max-device-height`,
 //!               `orientation` (portrait | landscape).
+//!   - Range form for `width` / `height` / `device-*`: `(width >= 600px)`,
+//!     `(600px < width)`, `(400px <= width < 800px)`.
 //!   - Length values: `<number>px`, `<number>em` (1em = 16px),
 //!     `<number>rem`, and bare `0`.
 //!   - Operators: `,` (OR), `and`, `not`, `only`.
@@ -42,6 +44,8 @@
 const std = @import("std");
 
 const Viewport = @import("../Viewport.zig");
+
+const range = @import("range.zig");
 const Tokenizer = @import("Tokenizer.zig");
 
 /// Returns true if `query` matches the given viewport. Comma-separated
@@ -296,7 +300,54 @@ fn evalFeature(text: []const u8, viewport: Viewport) bool {
         return evalNameValue(name, value, viewport);
     }
 
+    for (trimmed) |c| {
+        if (!isIdentChar(c)) {
+            return evalRange(trimmed, viewport);
+        }
+    }
     return evalBoolean(trimmed, viewport);
+}
+
+/// The range form of Media Queries 4: `(width >= 600px)`, `(600px < width)`
+/// or `(400px <= width < 800px)`. Tailwind 4 emits its breakpoints this way.
+fn evalRange(text: []const u8, viewport: Viewport) bool {
+    var tokenizer: Tokenizer = .{ .input = text };
+    const first = range.nextSignificant(&tokenizer) orelse return false;
+    if (first == .ident) {
+        const size = viewportSize(first.ident, viewport) orelse return false;
+        const op = range.operator(&tokenizer) orelse return false;
+        const px = lengthPx(range.nextSignificant(&tokenizer) orelse return false) orelse return false;
+        if (range.nextSignificant(&tokenizer) != null) return false;
+        return op.compare(size, px);
+    }
+
+    const left_px = lengthPx(first) orelse return false;
+    const left_op = range.operator(&tokenizer) orelse return false;
+    const name = range.nextSignificant(&tokenizer) orelse return false;
+    if (name != .ident) return false;
+    const size = viewportSize(name.ident, viewport) orelse return false;
+    const left = left_op.flip().compare(size, left_px);
+    var probe = tokenizer;
+    if (range.nextSignificant(&probe) == null) {
+        return left;
+    }
+
+    const right_op = range.operator(&tokenizer) orelse return false;
+    if (left_op.chains(right_op) == false) return false;
+    const right_px = lengthPx(range.nextSignificant(&tokenizer) orelse return false) orelse return false;
+    if (range.nextSignificant(&tokenizer) != null) return false;
+    return left and right_op.compare(size, right_px);
+}
+
+fn viewportSize(name: []const u8, viewport: Viewport) ?f64 {
+    if (name.len > max_feature_name_len) {
+        return null;
+    }
+    var buf: [max_feature_name_len]u8 = undefined;
+    const lname = stripDevice(std.ascii.lowerString(&buf, name));
+    if (std.mem.eql(u8, lname, "width")) return @floatFromInt(viewport.width);
+    if (std.mem.eql(u8, lname, "height")) return @floatFromInt(viewport.height);
+    return null;
 }
 
 const max_feature_name_len = 17;
@@ -376,8 +427,14 @@ fn evalBoolean(name: []const u8, viewport: Viewport) bool {
 fn parseLengthPx(value: []const u8) ?f64 {
     const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
     var tokenizer: Tokenizer = .{ .input = trimmed };
-    const px: f64 = switch (tokenizer.next() orelse return null) {
-        .number => |n| if (n.value == 0) 0 else return null,
+    const px = lengthPx(tokenizer.next() orelse return null) orelse return null;
+    if (tokenizer.next() != null) return null;
+    return px;
+}
+
+fn lengthPx(token: Tokenizer.Token) ?f64 {
+    return switch (token) {
+        .number => |n| if (n.value == 0) 0 else null,
         .dimension => |d| blk: {
             if (d.value < 0) return null;
             const v: f64 = d.value;
@@ -386,10 +443,8 @@ fn parseLengthPx(value: []const u8) ?f64 {
             if (std.ascii.eqlIgnoreCase(d.unit, "rem")) break :blk v * 16;
             return null;
         },
-        else => return null,
+        else => null,
     };
-    if (tokenizer.next() != null) return null;
-    return px;
 }
 
 const testing = std.testing;
@@ -649,14 +704,59 @@ test "MediaQuery: unimplemented units fail closed" {
     try testing.expect(!matches("(min-width: 50vw)", v));
 }
 
-test "MediaQuery: range syntax is unsupported (fails closed)" {
+test "MediaQuery: range syntax" {
     const v = Viewport.default;
-    // MQ4 range form is not implemented — should evaluate false rather than
-    // accidentally matching via the `width` boolean form.
-    try testing.expect(!matches("(width >= 600px)", v));
+    try testing.expect(matches("(width >= 600px)", v));
+    try testing.expect(matches("(width >= 1920px)", v));
+    try testing.expect(!matches("(width > 1920px)", v));
     try testing.expect(!matches("(width <= 600px)", v));
-    try testing.expect(!matches("(width < 100px)", v));
-    try testing.expect(!matches("(600px <= width <= 1200px)", v));
+    try testing.expect(matches("(width <= 1920px)", v));
+    try testing.expect(!matches("(width < 1920px)", v));
+    try testing.expect(matches("(width = 1920px)", v));
+    try testing.expect(matches("(height < 1081px)", v));
+    try testing.expect(matches("(device-width > 100px)", v));
+
+    // value on the left
+    try testing.expect(matches("(600px <= width)", v));
+    try testing.expect(!matches("(600px >= width)", v));
+    try testing.expect(matches("(1920px = width)", v));
+
+    // two-sided
+    try testing.expect(matches("(600px <= width <= 1920px)", v));
+    try testing.expect(!matches("(600px <= width < 1920px)", v));
+    try testing.expect(matches("(2000px > width > 1000px)", v));
+    try testing.expect(!matches("(1000px > width > 600px)", v));
+
+    // Tailwind 4 breakpoints, whitespace, case, comments, combined
+    try testing.expect(matches("(width >= 40rem)", v));
+    try testing.expect(!matches("(width < 40rem)", v));
+    try testing.expect(matches("(width>=40rem)", v));
+    try testing.expect(matches("(WIDTH >= 40REM)", v));
+    try testing.expect(matches("(width /* c */ >= 40rem)", v));
+    try testing.expect(matches("screen and (width >= 40rem) and (orientation: landscape)", v));
+    try testing.expect(!matches("not all and (width >= 40rem)", v));
+
+    const small = Viewport{ .width = 375, .height = 667 };
+    try testing.expect(!matches("(width >= 40rem)", small));
+    try testing.expect(matches("(width < 40rem)", small));
+    try testing.expect(matches("(320px <= width < 40rem)", small));
+}
+
+test "MediaQuery: malformed range syntax is false" {
+    const v = Viewport.default;
+    try testing.expect(!matches("(width >= )", v));
+    try testing.expect(!matches("(width => 10px)", v));
+    try testing.expect(!matches("(width == 1920px)", v));
+    try testing.expect(!matches("(width > = 10px)", v));
+    try testing.expect(!matches("(width >= 10px 20px)", v));
+    try testing.expect(!matches("(width >= 10)", v));
+    try testing.expect(!matches("(10px <= width >= 5px)", v));
+    try testing.expect(!matches("(10px = width < 5000px)", v));
+    try testing.expect(!matches("(10px <= width <= )", v));
+    try testing.expect(!matches("(10px <= 20px)", v));
+    try testing.expect(!matches("(10px <= color)", v));
+    try testing.expect(!matches("(color >= 1px)", v));
+    try testing.expect(!matches("(orientation = landscape)", v));
 }
 
 test "MediaQuery: decimal lengths" {

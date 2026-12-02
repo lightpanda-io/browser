@@ -18,16 +18,16 @@
 
 const std = @import("std");
 const lp = @import("lightpanda");
-const js = @import("../../js/js.zig");
 
 const http = @import("../../../network/http.zig");
 const HttpClient = @import("../../../network/HttpClient.zig");
-const Transfer = HttpClient.Transfer;
 
 const URL = @import("../../URL.zig");
+const js = @import("../../js/js.zig");
 const Mime = @import("../../Mime.zig");
 const Page = @import("../../Page.zig");
 const Frame = @import("../../Frame.zig");
+const html5ever = @import("../../parser/html5ever.zig");
 
 const Blob = @import("../Blob.zig");
 const Node = @import("../Node.zig");
@@ -36,12 +36,13 @@ const EventTarget = @import("../EventTarget.zig");
 
 const Headers = @import("Headers.zig");
 const body_init = @import("body_init.zig");
-const BodyInit = body_init.BodyInit;
 const XMLHttpRequestEventTarget = @import("XMLHttpRequestEventTarget.zig");
 const XMLHttpRequestUpload = @import("XMLHttpRequestUpload.zig");
 
 const log = lp.log;
 const Execution = js.Execution;
+const BodyInit = body_init.BodyInit;
+const Transfer = HttpClient.Transfer;
 
 const XMLHttpRequest = @This();
 
@@ -84,6 +85,9 @@ _response_mime: ?Mime = null,
 _override_mime_raw: ?[]const u8 = null,
 _response_mime_raw: ?[]const u8 = null,
 _response_xml: ?*Node.Document = null,
+// responseText decoded from a non-UTF-8 charset, once the body is complete.
+// Lives with _response_data and is reported with it.
+_response_text: ?HttpClient.Body = null,
 _response_headers: std.ArrayList(http.Header) = .empty,
 _response_type: ResponseType = .default,
 
@@ -177,7 +181,10 @@ fn releaseSelfRef(self: *XMLHttpRequest) void {
 // Like _arena.report(), for the body we hold outside the arena.
 fn reportResponseData(self: *XMLHttpRequest) void {
     const account = self._arena.account orelse return;
-    const cap = self._response_data.capacity();
+    var cap = self._response_data.capacity();
+    if (self._response_text) |*text| {
+        cap += text.capacity();
+    }
     account.pending += @as(i64, @intCast(cap)) - @as(i64, @intCast(self._response_data_reported));
     self._response_data_reported = cap;
 }
@@ -189,6 +196,10 @@ fn freeResponseData(self: *XMLHttpRequest) void {
     }
     self._response_data_reported = 0;
     self._response_data.deinit();
+    if (self._response_text) |*text| {
+        text.deinit();
+        self._response_text = null;
+    }
 }
 
 pub fn releaseRef(self: *XMLHttpRequest, page: *Page) void {
@@ -203,19 +214,11 @@ pub fn asEventTarget(self: *XMLHttpRequest) *EventTarget {
     return self._proto._proto;
 }
 
-fn getWithCredentials(self: *const XMLHttpRequest) bool {
-    return self._with_credentials;
-}
-
 fn setWithCredentials(self: *XMLHttpRequest, value: bool) !void {
     if (self._ready_state != .unsent and self._ready_state != .opened) {
         return error.InvalidStateError;
     }
     self._with_credentials = value;
-}
-
-fn getTimeout(self: *const XMLHttpRequest) u32 {
-    return self._timeout;
 }
 
 pub fn setTimeout(self: *XMLHttpRequest, value: u32, exec: *const Execution) !void {
@@ -597,12 +600,42 @@ fn setResponseType(self: *XMLHttpRequest, value: []const u8, exec: *const Execut
     }
 }
 
-fn getResponseText(self: *const XMLHttpRequest) []const u8 {
-    // TODO: per WHATWG XHR "get a text response", the bytes must be decoded
-    // using the final encoding derived from the final MIME type
-    // (_override_mime ?? _response_mime). Currently the raw bytes are
-    // returned and V8 treats them as UTF-8, minus a leading UTF-8 BOM.
-    return body_init.stripUtf8Bom(self._response_data.items());
+// https://xhr.spec.whatwg.org/#text-response
+fn getResponseText(self: *XMLHttpRequest, exec: *const Execution) ![]const u8 {
+    if (self._response_text) |*text| {
+        return text.items();
+    }
+
+    const data = self._response_data.items();
+    const encoding = self.finalEncoding() orelse html5ever.EncodingInfo.utf8();
+
+    // A BOM wins over the charset. UTF-8 is handed to V8 as it is, minus the
+    // BOM: V8 replaces invalid bytes.
+    const utf8 = if (Mime.bomCharset(data)) |bom| std.mem.eql(u8, bom, "UTF-8") else encoding.isUtf8();
+    if (utf8) {
+        return body_init.stripUtf8Bom(data);
+    }
+
+    // V8 copies the string, so it only has to outlive this call.
+    const text = try html5ever.decodeToUtf8(exec.local_arena, encoding.handle.?, data);
+    if (self._ready_state != .done) {
+        // more bytes may arrive, decoded again on the next read
+        return text;
+    }
+    self._response_text = try .dupe(exec.session.browser.allocator, text);
+    self.reportResponseData();
+    return text;
+}
+
+// https://xhr.spec.whatwg.org/#final-charset
+fn finalEncoding(self: *const XMLHttpRequest) ?html5ever.EncodingInfo {
+    // The override's charset wins, but an override without one keeps the
+    // response's charset.
+    if (self._override_mime) |*m| {
+        if (m.explicitCharset()) |charset| return .forLabel(charset);
+    }
+    const mime: *const Mime = if (self._response_mime) |*m| m else return null;
+    return .forLabel(mime.explicitCharset());
 }
 
 pub fn getStatus(self: *const XMLHttpRequest) u16 {
@@ -626,7 +659,7 @@ fn getResponse(self: *XMLHttpRequest, exec: *const Execution) !?Response {
     // current bytes directly instead of caching a value that would go
     // stale as more data arrives.
     if (self._response_type == .default or self._response_type == .text) {
-        return .{ .text = self.getResponseText() };
+        return .{ .text = try self.getResponseText(exec) };
     }
 
     if (self._ready_state != .done) {
@@ -999,8 +1032,8 @@ pub const JsApi = struct {
 
     pub const onreadystatechange = EventTarget.handlerAccessor(XMLHttpRequest, "readystatechange");
     pub const upload = bridge.accessor(XMLHttpRequest.getUpload, null, .{});
-    pub const timeout = bridge.accessor(XMLHttpRequest.getTimeout, XMLHttpRequest.setTimeout, .{});
-    pub const withCredentials = bridge.accessor(XMLHttpRequest.getWithCredentials, XMLHttpRequest.setWithCredentials, .{});
+    pub const timeout = bridge.fastAccessor("_timeout", XMLHttpRequest.setTimeout);
+    pub const withCredentials = bridge.fastAccessor("_with_credentials", XMLHttpRequest.setWithCredentials);
     pub const open = bridge.function(XMLHttpRequest.open, .{});
     pub const send = bridge.function(XMLHttpRequest.send, .{});
     pub const responseType = bridge.accessor(XMLHttpRequest.getResponseType, XMLHttpRequest.setResponseType, .{});
@@ -1072,6 +1105,38 @@ test "WebApi: XHR reports its response body to V8 and gives it back" {
     // capacity, so at least its length.
     _ = try ls.local.exec("req.open('GET', 'http://localhost:9582/xhr', false);", null);
     try testing.expect(reported - browser.arena_account.pending >= @as(i64, @intFromFloat(len)));
+}
+
+test "WebApi: XHR reports decoded responseText to V8 and gives it back" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    try frame.navigate("http://localhost:9582/", .{});
+    try testing.waitForFrame();
+
+    const browser = frame.page.session.browser;
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.exec(
+        \\globalThis.req = new XMLHttpRequest();
+        \\req.open('GET', 'http://localhost:9582/xhr/latin1', false);
+        \\req.send();
+    , null);
+    const before = browser.arena_account.pending;
+
+    // "café": 4 bytes in latin1, 5 decoded.
+    try testing.expectEqual(4, try (try ls.local.exec("req.responseText.length", null)).toF64());
+    try testing.expectEqual(before + 5, browser.arena_account.pending);
+
+    // Read from the cache, not decoded and reported again.
+    _ = try ls.local.exec("req.responseText", null);
+    try testing.expectEqual(before + 5, browser.arena_account.pending);
+
+    _ = try ls.local.exec("req.open('GET', 'http://localhost:9582/xhr', false);", null);
+    try testing.expect(before + 5 - browser.arena_account.pending >= 4 + 5);
 }
 
 test "WebApi: XHR listeners are dropped when the XHR is freed" {

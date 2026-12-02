@@ -376,7 +376,8 @@ pub fn getIncumbent(self: *Context) ?*Frame {
 
 // `cacheable` is about our module map. `script_cache` is the HTTP cache entry
 // the source came from, see compileModule.
-pub fn module(self: *Context, comptime want_result: bool, local: *const js.Local, src: []const u8, url: []const u8, position: js.Local.SourcePosition, cacheable: bool, script_cache: ?HttpClient.ScriptCache) !(if (want_result) ModuleEntry else void) {
+// `prepared` is the module loadModuleGraph compiled, if it did.
+pub fn module(self: *Context, comptime want_result: bool, local: *const js.Local, src: []const u8, url: []const u8, position: js.Local.SourcePosition, cacheable: bool, script_cache: ?HttpClient.ScriptCache, prepared: ?PreparedModule) !(if (want_result) ModuleEntry else void) {
     // Evaluating this module evaluates its static imports, which
     // compileModule queued along with it.
     defer self.flushModuleCodeCaches(local);
@@ -420,12 +421,12 @@ pub fn module(self: *Context, comptime want_result: bool, local: *const js.Local
         if (cacheable and !gop.found_existing) {
             gop.key_ptr.* = owned_url;
         }
-        const m = try self.compileModule(local, src, owned_url, position, script_cache);
+        const m = if (prepared) |p| self.usePreparedModule(local, p, src, owned_url, script_cache) else try self.compileModule(local, src, owned_url, position, script_cache);
 
         if (cacheable) {
             // compileModule is synchronous - nothing can modify the cache during compilation
             lp.assert(gop.value_ptr.module == null, "Context.module has module", .{});
-            gop.value_ptr.module = try m.persist();
+            gop.value_ptr.module = if (prepared) |p| p.module else try m.persist();
         }
 
         break :blk .{ m, owned_url };
@@ -525,31 +526,57 @@ fn evaluateModule(self: *Context, comptime want_result: bool, mod: js.Module, ur
 // Compiles a module, consuming the cached bytes of `script_cache` if it has
 // any, and queuing fresh ones if it doesn't (or if V8 rejected them).
 fn compileModule(self: *Context, local: *const js.Local, src: []const u8, name: []const u8, position: js.Local.SourcePosition, script_cache: ?HttpClient.ScriptCache) !js.Module {
+    const compiled = try compileModuleNoQueue(local, src, name, position, script_cache);
+    if (compiled.queue_code_cache) {
+        self.queueModuleCodeCache(name, script_cache.?, src) catch |err| {
+            log.debug(.browser, "queue module script cache", .{ .url = name, .err = err });
+        };
+    }
+    return compiled.module;
+}
+
+const CompiledModule = struct {
+    module: js.Module,
+    // script_cache had no bytes, or V8 rejected them: fresh ones should be
+    // queued once the module is linked.
+    queue_code_cache: bool,
+};
+
+fn compileModuleNoQueue(local: *const js.Local, src: []const u8, name: []const u8, position: js.Local.SourcePosition, script_cache: ?HttpClient.ScriptCache) !CompiledModule {
     const sc = script_cache orelse {
         const result = try compileModuleSource(local, src, name, position, null);
-        return result.module;
+        return .{ .module = result.module, .queue_code_cache = false };
     };
 
     const result = try compileModuleSource(local, src, name, position, sc.bytes);
-    const mod = result.module;
-
     if (sc.bytes != null) {
         log.debug(.browser, "module script cache", .{ .url = name, .rejected = result.cache_rejected });
-        if (result.cache_rejected == false) {
-            return mod;
-        }
     }
-
-    // we queue, rather than cache immediately so that the snapshot we take
-    // has, hopefully, compiled more of the code by having been run.
-    // (We _could_ cache here, and it would work, but most of win comes from
-    // waiting after the run).
-    self.queueModuleCodeCache(name, sc, src) catch |err| {
-        log.debug(.browser, "queue module script cache", .{ .url = name, .err = err });
-    };
-    return mod;
+    return .{ .module = result.module, .queue_code_cache = sc.bytes == null or result.cache_rejected };
 }
 
+// A module compiled by discoverImports, ahead of linking.
+pub const PreparedModule = struct {
+    module: js.Module.Global,
+    queue_code_cache: bool,
+};
+
+// The code cache of a prepared module is queued here, when it gets linked,
+// not when it was compiled: a flush between the two (any other module()
+// while the graph fetches) would find it missing from module_cache and drop it.
+fn usePreparedModule(self: *Context, local: *const js.Local, prepared: PreparedModule, src: []const u8, url: []const u8, script_cache: ?HttpClient.ScriptCache) js.Module {
+    if (prepared.queue_code_cache) {
+        self.queueModuleCodeCache(url, script_cache.?, src) catch |err| {
+            log.debug(.browser, "queue module script cache", .{ .url = url, .err = err });
+        };
+    }
+    return local.toLocal(prepared.module);
+}
+
+// we queue, rather than cache immediately so that the snapshot we take
+// has, hopefully, compiled more of the code by having been run.
+// (We _could_ cache here, and it would work, but most of win comes from
+// waiting after the run).
 fn queueModuleCodeCache(self: *Context, url: []const u8, sc: HttpClient.ScriptCache, src: []const u8) !void {
     const allocator = self.env.allocator;
 
@@ -644,6 +671,84 @@ fn compileModuleSource(local: *const js.Local, src: []const u8, name: []const u8
         .module = .{ .local = local, .handle = module_handle },
         .cache_rejected = if (cached) |c| c.*.rejected else false,
     };
+}
+
+// One step of root's graph walk (see Script.loadGraph): discovers the imports
+// of each module that finished loading. False while one is still loading.
+pub fn loadModuleGraph(self: *Context, local: *const js.Local, root: *ScriptManagerBase.Script) !bool {
+    const graph = root.graph orelse blk: {
+        const graph = try root.arena.create(ScriptManagerBase.ModuleGraph);
+        graph.* = .{};
+        root.graph = graph;
+        if (root.source == .remote and self.isCompiledModule(root.url)) {
+            // module() links the cached module; its graph is already linked.
+            return true;
+        }
+        try self.discoverImports(local, root, root.url, root);
+        break :blk graph;
+    };
+
+    const script_manager = self.script_manager;
+    while (graph.cursor < graph.urls.count()) {
+        const url = graph.urls.keys()[graph.cursor];
+        if (self.isCompiledModule(url)) {
+            // Compiled since it was discovered (an import() of it, or another
+            // graph's link): its imports were handled there. A fetch of ours
+            // still in flight just goes unused.
+        } else if (script_manager.imported_modules.get(url)) |entry| {
+            switch (entry.state) {
+                .loading => return false,
+                .done => |dep| try self.discoverImports(local, dep, url, root),
+                .err => {},
+            }
+        } else {
+            // An import() took the fetch over (getAsyncImport adopts hints).
+            // Fetch it again rather than leave it to a blocking link.
+            // Keys were stored via dupeSentinel.
+            const url_z: [:0]const u8 = url.ptr[0..url.len :0];
+            _ = try script_manager.preloadModuleHint(null, url_z, root.url);
+            return false;
+        }
+        graph.cursor += 1;
+    }
+    return true;
+}
+
+fn isCompiledModule(self: *const Context, url: []const u8) bool {
+    const entry = self.module_cache.get(url) orelse return false;
+    return entry.module != null;
+}
+
+// Adds the static imports of `script` (`root` itself, or a module of its
+// graph) to root's graph and starts fetching them. Compiles without linking;
+// the compiled module is kept for when V8 links the graph.
+fn discoverImports(self: *Context, local: *const js.Local, script: *ScriptManagerBase.Script, url: []const u8, root: *ScriptManagerBase.Script) !void {
+    const graph = root.graph.?;
+    const mod = if (script.prepared_module) |p| local.toLocal(p.module) else blk: {
+        const compiled = try compileModuleNoQueue(local, script.source.content(), url, script.text_position, script.script_cache);
+        script.prepared_module = .{
+            .module = try compiled.module.persist(),
+            .queue_code_cache = compiled.queue_code_cache,
+        };
+        break :blk compiled.module;
+    };
+    const referrer = try self.call_arena.dupeSentinel(u8, url, 0);
+    const requests = mod.getModuleRequests();
+    for (0..requests.len()) |i| {
+        const spec = try requests.get(i).specifier(local).toSliceZ();
+        const resolved = try self.script_manager.resolveSpecifier(self.call_arena, referrer, spec);
+        if (self.isCompiledModule(resolved) or graph.urls.contains(resolved)) {
+            continue;
+        }
+        if (root.source == .remote and std.mem.eql(u8, resolved, root.url)) {
+            // A cycle back to the root: module() compiles and caches it
+            // before linking, fetching it again would be wasted.
+            continue;
+        }
+        const key = try self.arena.dupeSentinel(u8, resolved, 0);
+        try graph.urls.put(root.arena.allocator(), key, {});
+        _ = try self.script_manager.preloadModuleHint(null, key, url);
+    }
 }
 
 // After we compile a module, whether it's a top-level one, or a nested one,
@@ -932,12 +1037,13 @@ fn _resolveModuleCallback(self: *Context, referrer: js.Module, specifier: [:0]co
     try_catch.init(local);
     defer try_catch.deinit();
 
-    const mod = try self.compileModule(local, source.src(), normalized_specifier, .{}, source.script.script_cache);
+    const prepared = source.script.takePreparedModule();
+    const mod = if (prepared) |p| self.usePreparedModule(local, p, source.src(), normalized_specifier, source.script.script_cache) else try self.compileModule(local, source.src(), normalized_specifier, .{}, source.script.script_cache);
     try self.postCompileModule(mod, normalized_specifier, local);
     // waitForImport can cause module_cache to be mutated (via HttpClient.tick),
     // so we need to refetch this incase the hashmap changed
     const entry = self.module_cache.getPtr(normalized_specifier).?;
-    entry.module = try mod.persist();
+    entry.module = if (prepared) |p| p.module else try mod.persist();
     // Note: We don't instantiate/evaluate here - V8 will handle instantiation
     // as part of the parent module's dependency chain. If there's a resolver
     // waiting, it will be handled when the module is eventually evaluated
@@ -1180,7 +1286,7 @@ fn dynamicModuleSourceCallback(ctx: *anyopaque, module_source_: anyerror!ScriptM
         try_catch.init(local);
         defer try_catch.deinit();
 
-        break :blk self.module(true, local, ms.src(), state.specifier, .{}, true, ms.script.script_cache) catch |err| {
+        break :blk self.module(true, local, ms.src(), state.specifier, .{}, true, ms.script.script_cache, ms.script.takePreparedModule()) catch |err| {
             const caught = try_catch.caughtOrError(self.local_arena, err);
             log.debug(.js, "module compilation failed", .{
                 .caught = caught,

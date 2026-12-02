@@ -137,10 +137,10 @@ fn deleteBounds(self: *IDBObjectStore, bounds: Engine.Bounds) !void {
 pub fn clear(self: *IDBObjectStore, exec: *Execution) !*IDBRequest {
     try self.assertLive();
     const txn = self._txn;
+    try txn.assertActive();
     if (txn._mode == .readonly) {
         return error.ReadOnlyError;
     }
-    try txn.assertActive();
     const request = try txn.newRequest();
     return request.submit(.{ .store_clear = self }, exec);
 }
@@ -301,10 +301,6 @@ fn getKeyPath(self: *IDBObjectStore, exec: *Execution) !js.Value {
     return idb.cachedKeyPathJs(&self._key_path_js, self._txn, self._key_path, exec);
 }
 
-fn getAutoIncrement(self: *const IDBObjectStore) bool {
-    return self._auto_increment;
-}
-
 fn getTransaction(self: *IDBObjectStore) *IDBTransaction {
     return self._txn;
 }
@@ -327,10 +323,10 @@ pub const PreparedKey = union(enum) {
 fn write(self: *IDBObjectStore, value: js.Value, key_arg: ?js.Value, kind: WriteKind, exec: *Execution) !*IDBRequest {
     try self.assertLive();
     const txn = self._txn;
+    try txn.assertActive();
     if (txn._mode == .readonly) {
         return error.ReadOnlyError;
     }
-    try txn.assertActive();
 
     if (self._key_path != null and key_arg != null) {
         // can't have an explicit key if we're configured for in-line keys
@@ -666,7 +662,7 @@ pub const JsApi = struct {
 
     pub const name = bridge.accessor(IDBObjectStore.getName, IDBObjectStore.setName, .{});
     pub const keyPath = bridge.accessor(IDBObjectStore.getKeyPath, null, .{});
-    pub const autoIncrement = bridge.accessor(IDBObjectStore.getAutoIncrement, null, .{});
+    pub const autoIncrement = bridge.fastAccessor("_auto_increment", null);
     pub const transaction = bridge.accessor(IDBObjectStore.getTransaction, null, .{ .null_as_undefined = true });
     pub const add = bridge.function(IDBObjectStore.add, .{});
     pub const put = bridge.function(IDBObjectStore.put, .{});

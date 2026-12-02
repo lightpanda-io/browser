@@ -72,7 +72,7 @@ pub const JsApi = struct {
     pub const ch = reflect.string("char");
     pub const @"align" = reflect.string("align");
 
-    pub const rows = bridge.accessor(TableSection.getRows, null, .{});
+    pub const rows = bridge.accessor(TableSection.getRows, null, .{ .cache = .{ .internal = 1 } });
     pub const insertRow = bridge.function(TableSection.insertRow, .{ .ce_reactions = true });
     pub const deleteRow = bridge.function(TableSection.deleteRow, .{ .ce_reactions = true });
 };

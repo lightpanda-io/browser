@@ -16,6 +16,11 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+//! Reused metaprogramming routines.
+
+const js = @import("js/js.zig");
+const Page = @import("Page.zig");
+
 // The prototype ("parent") type of T, as declared by its `pub const Proto`.
 // This decl is the single source of truth for prototype-chain discovery.
 pub fn Proto(comptime T: type) ?type {
@@ -43,4 +48,58 @@ pub fn Struct(comptime T: type) type {
         .void => T,
         else => unreachable,
     };
+}
+
+pub const RefOp = enum { acquire, release };
+
+// Calls acquireRef/releaseRef on the most specific type in value's _type chain
+// that declares one.
+pub fn refMostSpecific(value: anytype, comptime op: RefOp, page: *Page) bool {
+    const T = Struct(@TypeOf(value));
+    if (comptime @hasField(T, "_type")) {
+        switch (@typeInfo(@TypeOf(value._type))) {
+            // A bare-tag _type: the type maps each tag to a chain member.
+            .@"enum" => if (comptime @hasDecl(T, "Subtype")) {
+                switch (value._type) {
+                    inline else => |tag| {
+                        const S = T.Subtype(tag);
+                        if (S != T and refMostSpecific(value.subtype(S), op, page)) {
+                            return true;
+                        }
+                    },
+                }
+            },
+            .@"union" => switch (value._type) {
+                inline else => |*child| switch (@typeInfo(@TypeOf(child.*))) {
+                    .pointer => if (refMostSpecific(child.*, op, page)) {
+                        return true;
+                    },
+                    .@"struct" => if (refMostSpecific(child, op, page)) {
+                        return true;
+                    },
+                    else => {},
+                },
+            },
+            else => {},
+        }
+    }
+    if (comptime !@hasDecl(T, "acquireRef")) {
+        return false;
+    }
+    switch (op) {
+        .acquire => value.acquireRef(),
+        .release => _ = value.releaseRef(page),
+    }
+    return true;
+}
+
+/// Returns whether function type `F` returns a `js.Promise`, possibly wrapped
+/// in an error union.
+pub fn returnsPromise(comptime F: type) bool {
+    const R = @typeInfo(F).@"fn".return_type orelse return false;
+    const payload = switch (@typeInfo(R)) {
+        .error_union => |eu| eu.payload,
+        else => R,
+    };
+    return payload == js.Promise;
 }

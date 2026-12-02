@@ -2408,6 +2408,16 @@ test "server: HTTP element commands" {
     try testing.expectEqual("{\"value\":\"rgb(1, 2, 3)\"}", try elementCommand(&c, &session_id, msg, "/css/color"));
     try testing.expectEqual("{\"value\":null}", try elementCommand(&c, &session_id, msg, "/attribute/nope"));
 
+    // The textarea's default text remains in the element tree after editing.
+    {
+        const row = try findElement(&c, &session_id, "css selector", "#memo-row");
+        const memo = try findElement(&c, &session_id, "css selector", "#memo");
+        try testing.expectEqual("{\"value\":\"Memo Lottery Won\"}", try elementCommand(&c, &session_id, row, "/text"));
+        try testing.expectEqual("{\"value\":\"Lottery Won\"}", try elementCommand(&c, &session_id, memo, "/text"));
+        try testing.expectEqual("{\"value\":\"Lottery Won Twice\"}", try elementCommand(&c, &session_id, memo, "/property/value"));
+        try testing.expectEqual("{\"value\":\"\"}", try elementCommand(&c, &session_id, memo, "/property/innerText"));
+    }
+
     // the same node keeps its reference
     try testing.expectEqual(msg, try findElement(&c, &session_id, "css selector", "#msg"));
 

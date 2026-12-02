@@ -18,13 +18,6 @@
 
 const IdleDeadline = @This();
 
-// Padding to avoid zero-size struct, which causes identity_map pointer collisions.
-_pad: bool = false,
-
-pub fn init() IdleDeadline {
-    return .{};
-}
-
 fn timeRemaining(_: *const IdleDeadline) f64 {
     // Return a fixed 50ms.
     // This allows idle callbacks to perform work without complex
@@ -40,6 +33,7 @@ pub const JsApi = struct {
         pub const name = "IdleDeadline";
         pub var class_id: bridge.ClassId = undefined;
         pub const empty_with_no_proto = true;
+        pub const optional_identity = true;
     };
 
     pub const timeRemaining = bridge.function(IdleDeadline.timeRemaining, .{});

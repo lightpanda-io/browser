@@ -984,9 +984,9 @@ pub fn scrollTo(self: *Window, opts: Element.ScrollToOpts, y: ?i32, frame: *Fram
                     return null;
                 }
 
+                pos.state = .end;
                 const event = try Event.initTrusted(comptime .wrap("scroll"), .{ .bubbles = true }, f.page);
                 try f._event_manager.dispatch(f.document.asEventTarget(), event);
-                pos.state = .end;
 
                 return null;
             }
@@ -1010,9 +1010,9 @@ pub fn scrollTo(self: *Window, opts: Element.ScrollToOpts, y: ?i32, frame: *Fram
                     .end => {},
                     .done => return null,
                 }
+                pos.state = .done;
                 const event = try Event.initTrusted(comptime .wrap("scrollend"), .{ .bubbles = true }, f.page);
                 try f._event_manager.dispatch(f.document.asEventTarget(), event);
-                pos.state = .done;
 
                 return null;
             }
@@ -1385,7 +1385,7 @@ pub const JsApi = struct {
     pub const screenTop = bridge.accessor(Window.getScreenPosition, Window.setScreenTop, .{});
 
     pub const opener = bridge.accessor(Window.getOpener, Window.setOpener, .{});
-    pub const closed = bridge.accessor(Window.getClosed, null, .{});
+    pub const closed = bridge.fastAccessor("_closed", null);
     pub const name = bridge.accessor(Window.getName, Window.setName, .{});
     pub const open = bridge.function(Window.open, .{});
     pub const close = bridge.function(Window.close, .{});

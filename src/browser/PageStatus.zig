@@ -69,8 +69,6 @@ missing_globals: MissingGlobals = .{},
 const global_features = std.StaticStringMap(Unsupported).initComptime(.{
     .{ "ImageBitmap", .canvas2d },
     .{ "createImageBitmap", .canvas2d },
-    .{ "WebGLRenderingContext", .webgl },
-    .{ "WebGL2RenderingContext", .webgl },
 });
 
 // A bit of a hack. Say we want to report that canvas was used, but some sites
@@ -159,7 +157,7 @@ pub fn noteError(self: *PageStatus, what: Loaded, err: anyerror) void {
         return;
     }
     switch (http.errorReason(err)) {
-        .aborted, .robots_blocked => return,
+        .aborted, .robots_blocked, .robots_unreachable => return,
         else => _ = self.failed.incr(what),
     }
 }
@@ -251,12 +249,11 @@ test "PageStatus: missing globals from uncaught ReferenceErrors" {
 
     const status = &page.frame().?.page.status;
     try testing.expectEqual(5, status.js_errors);
-    try testing.expectEqual(1, status.unsupported.get(.canvas2d));
-    try testing.expectEqual(1, status.unsupported.get(.webgl));
+    try testing.expectEqual(2, status.unsupported.get(.canvas2d));
 
     const json = try std.json.Stringify.valueAlloc(testing.allocator, status.missing_globals, .{});
     defer testing.allocator.free(json);
-    try testing.expectEqual("[\"createImageBitmap\",\"someUndefinedThing\",\"WebGL2RenderingContext\"]", json);
+    try testing.expectEqual("[\"createImageBitmap\",\"someUndefinedThing\",\"ImageBitmap\"]", json);
 }
 
 test "PageStatus: failed and blocked sub-resources" {

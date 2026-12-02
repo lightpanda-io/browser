@@ -387,7 +387,7 @@ pub const JsApi = struct {
     pub const acceptCharset = bridge.accessor(Form.getAcceptCharset, Form.setAcceptCharset, .{ .ce_reactions = true });
     pub const enctype = bridge.accessor(Form.getEnctype, Form.setEnctype, .{ .ce_reactions = true });
     pub const noValidate = reflect.boolean("novalidate");
-    pub const elements = bridge.accessor(Form.getElements, null, .{});
+    pub const elements = bridge.accessor(Form.getElements, null, .{ .cache = .{ .internal = 1 } });
     pub const length = bridge.accessor(Form.getLength, null, .{});
     pub const submit = bridge.function(Form.submit, .{});
     pub const requestSubmit = bridge.function(Form.requestSubmit, .{});

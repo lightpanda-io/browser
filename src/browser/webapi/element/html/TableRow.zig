@@ -96,7 +96,7 @@ pub const JsApi = struct {
     pub const bgColor = reflect.stringNullToEmpty("bgcolor");
     pub const @"align" = reflect.string("align");
 
-    pub const cells = bridge.accessor(TableRow.getCells, null, .{});
+    pub const cells = bridge.accessor(TableRow.getCells, null, .{ .cache = .{ .internal = 1 } });
     pub const insertCell = bridge.function(TableRow.insertCell, .{ .ce_reactions = true });
     pub const deleteCell = bridge.function(TableRow.deleteCell, .{ .ce_reactions = true });
     pub const rowIndex = bridge.accessor(TableRow.getRowIndex, null, .{});

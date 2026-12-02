@@ -754,6 +754,31 @@ test "cdp.Emulation: setGeolocationOverride and clear" {
     try testing.expect(browser.geolocation_override == null);
 }
 
+test "cdp.Emulation: context disposal clears the geolocation override" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const browser = &ctx.cdp().browser;
+
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "Emulation.setGeolocationOverride",
+        .params = .{ .latitude = 12.0, .longitude = 34.0, .accuracy = 5 },
+    });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-GEO-OLD" });
+    try testing.expectEqual(12.0, browser.geolocation_override.?.latitude);
+    try testing.expectEqual(34.0, browser.geolocation_override.?.longitude);
+    try testing.expectEqual(5.0, browser.geolocation_override.?.accuracy);
+
+    try ctx.processMessage(.{ .id = 2, .method = "Target.disposeBrowserContext", .params = .{ .browserContextId = "BID-GEO-OLD" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try testing.expectEqual(null, browser.geolocation_override);
+
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-GEO-NEW" });
+    try testing.expectEqual(null, browser.geolocation_override);
+}
+
 test "cdp.Emulation: navigator.geolocation reads the override" {
     var ctx = try testing.context();
     defer ctx.deinit();

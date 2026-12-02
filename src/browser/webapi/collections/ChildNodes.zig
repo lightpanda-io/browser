@@ -38,7 +38,7 @@ pub fn init(node: *Node, frame: *const Frame) ChildNodes {
         ._last_index = 0,
         ._last_node = null,
         ._last_length = null,
-        ._cached_version = frame.page.dom_version,
+        ._cached_version = frame.page.collectionVersion(),
     };
 }
 
@@ -88,7 +88,7 @@ pub fn first(self: *const ChildNodes) ?*Node {
 }
 
 fn versionCheck(self: *ChildNodes, frame: *const Frame) bool {
-    const current = frame.page.dom_version;
+    const current = frame.page.collectionVersion();
     if (current == self._cached_version) {
         return true;
     }

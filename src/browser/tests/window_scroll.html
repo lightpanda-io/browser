@@ -165,3 +165,79 @@
   testing.expectTrue(document.documentElement.scrollHeight >= 20000);
   spacer_root.remove();
 </script>
+
+<script id=document_scrolls_to_absolute_boxes>
+  window.scrollTo(0, 0);
+  const root = document.documentElement;
+  const holder = document.body.appendChild(document.createElement('div'));
+  holder.style.cssText = 'width: 100px; height: 100px';
+  const beforeWidth = root.scrollWidth;
+  const beforeHeight = root.scrollHeight;
+  const box = holder.appendChild(document.createElement('div'));
+  box.style.cssText = 'position: absolute; left: 20000px; top: 21000px; width: 100px; height: 100px';
+
+  testing.expectEqual(20100, root.scrollWidth);
+  testing.expectEqual(21100, root.scrollHeight);
+  window.scrollTo(50000, 50000);
+  testing.expectEqual(20100 - window.innerWidth, window.scrollX);
+  testing.expectEqual(21100 - window.innerHeight, window.scrollY);
+  window.scrollTo(0, 0);
+
+  // The positioned overflow must be refreshed even when only an inset moved.
+  box.style.left = '23000px';
+  box.style.top = '24000px';
+  testing.expectEqual(23100, root.scrollWidth);
+  testing.expectEqual(24100, root.scrollHeight);
+
+  // Invisible boxes take up space; boxes which don't render do not.
+  box.style.visibility = 'hidden';
+  testing.expectEqual(24100, root.scrollHeight);
+  box.style.display = 'none';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  testing.expectEqual(beforeHeight, root.scrollHeight);
+  box.style.display = 'block';
+
+  // A static overflow clip doesn't trap an abspos box rooted at the viewport.
+  holder.style.overflow = 'hidden';
+  testing.expectEqual(23100, root.scrollWidth);
+  testing.expectEqual(24100, root.scrollHeight);
+
+  // Once the ancestor becomes the containing block, clipping takes effect.
+  holder.style.position = 'relative';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  testing.expectEqual(beforeHeight, root.scrollHeight);
+  // A visible axis computes to auto alongside hidden, but not alongside clip.
+  box.style.left = '20px';
+  holder.style.overflow = 'hidden visible';
+  testing.expectEqual(beforeHeight, root.scrollHeight);
+  holder.style.overflow = 'clip visible';
+  testing.expectEqual(Math.ceil(box.getBoundingClientRect().bottom), root.scrollHeight);
+  box.style.left = '23000px';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  testing.expectEqual(Math.ceil(box.getBoundingClientRect().bottom), root.scrollHeight);
+  box.style.top = '20px';
+  box.style.left = '23000px';
+  holder.style.overflow = 'visible hidden';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  holder.style.overflow = 'visible clip';
+  testing.expectEqual(Math.ceil(box.getBoundingClientRect().right), root.scrollWidth);
+  box.style.top = '24000px';
+
+  holder.style.overflow = 'visible';
+  testing.expectEqual(Math.ceil(box.getBoundingClientRect().right), root.scrollWidth);
+  testing.expectEqual(Math.ceil(box.getBoundingClientRect().bottom), root.scrollHeight);
+
+  holder.style.position = 'fixed';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  testing.expectTrue(root.scrollHeight <= beforeHeight);
+
+  holder.style.position = 'static';
+  box.style.visibility = 'visible';
+  box.style.left = '-500px';
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+  testing.expectEqual(beforeHeight, root.scrollHeight);
+  box.style.left = '23000px';
+  testing.expectEqual(23100, root.scrollWidth);
+  holder.remove();
+  testing.expectEqual(beforeWidth, root.scrollWidth);
+</script>

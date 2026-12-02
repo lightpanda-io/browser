@@ -575,8 +575,8 @@ pub const JsApi = struct {
     pub const disabled = reflect.boolean("disabled");
     pub const name = reflect.string("name");
     pub const required = reflect.boolean("required");
-    pub const options = bridge.accessor(Select.getOptions, null, .{});
-    pub const selectedOptions = bridge.accessor(Select.getSelectedOptions, null, .{});
+    pub const options = bridge.accessor(Select.getOptions, null, .{ .cache = .{ .internal = 1 } });
+    pub const selectedOptions = bridge.accessor(Select.getSelectedOptions, null, .{ .cache = .{ .internal = 2 } });
     pub const form = bridge.accessor(Select.getForm, null, .{});
     pub const size = reflect.unsignedLong("size", .{});
     pub const length = bridge.accessor(Select.getLength, Select.setLength, .{ .ce_reactions = true });

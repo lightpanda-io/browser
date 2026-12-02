@@ -40,7 +40,7 @@ const RobotsGate = @This();
 network: *Network,
 single_flight: SingleFlight,
 
-pub const Result = enum { allowed, blocked, pending };
+pub const Result = enum { allowed, blocked, robots_unreachable, pending };
 
 pub fn deinit(self: *RobotsGate) void {
     self.single_flight.deinit();
@@ -56,6 +56,10 @@ pub fn check(self: *RobotsGate, transfer: *Transfer) !Result {
             .blocked => {
                 log.debug(.http, "blocked by robots", .{ .url = url });
                 return .blocked;
+            },
+            .robots_unreachable => {
+                log.debug(.http, "robots.txt unreachable", .{ .url = url });
+                return .robots_unreachable;
             },
         }
     }
@@ -126,7 +130,8 @@ fn fetchThenResume(self: *RobotsGate, robots_url: [:0]const u8, transfer: *Trans
 }
 
 const Outcome = union(enum) {
-    decision: Robots.RobotStore.Decision,
+    allowed,
+    robots_unreachable,
     robots: Robots.Robots,
     challenged,
 };
@@ -142,7 +147,8 @@ fn flushPending(self: *RobotsGate, robots_url: []const u8, outcome: Outcome) voi
         transfer.unpark();
 
         const decision: Robots.RobotStore.Decision = switch (outcome) {
-            .decision => |d| d,
+            .allowed => .allowed,
+            .robots_unreachable => .robots_unreachable,
             .robots => |r| if (r.isAllowed(URL.getPathname(transfer.req.url))) .allowed else .blocked,
             .challenged => {
                 lp.metrics.robots_access.incr(.deny);
@@ -151,11 +157,20 @@ fn flushPending(self: *RobotsGate, robots_url: []const u8, outcome: Outcome) voi
             },
         };
 
-        if (decision == .blocked) {
-            lp.metrics.robots_access.incr(.deny);
-            log.debug(.http, "blocked by robots", .{ .url = transfer.req.url });
-            transfer.failAsync(error.RobotsBlocked);
-            continue;
+        switch (decision) {
+            .allowed => {},
+            .blocked => {
+                lp.metrics.robots_access.incr(.deny);
+                log.debug(.http, "blocked by robots", .{ .url = transfer.req.url });
+                transfer.failAsync(error.RobotsBlocked);
+                continue;
+            },
+            .robots_unreachable => {
+                lp.metrics.robots_access.incr(.deny);
+                log.debug(.http, "robots.txt unreachable", .{ .url = transfer.req.url });
+                transfer.failAsync(error.RobotsUnreachable);
+                continue;
+            },
         }
         // Hand back to the pipeline; the robots gate is the last step
         // before the network. If it fails while we still own the transfer,
@@ -207,7 +222,7 @@ const RobotsContext = struct {
                 const body = transfer.responseBody();
                 if (body.len == 0) {
                     // Empty robots.txt means we can short-circuit the allowed path.
-                    self.settle(.{ .outcome = .{ .decision = .allowed } });
+                    self.settle(.{ .outcome = .allowed });
                     return;
                 }
 
@@ -217,27 +232,31 @@ const RobotsContext = struct {
                 ) catch |err| {
                     // We only return an error if an allocation or something fails.
                     // Our parser does already leniently handle malformed input and takes whichever rules it can parse.
-                    // On this case of an allocation failure, it is our fault so we put it as disallowed.
+                    // On this case of an allocation failure, it is our fault so we treat robots.txt as unreachable.
                     log.debug(.browser, "error while parsing robots.txt", .{ .robots_url = robots_url, .err = err });
-                    self.settle(.{ .outcome = .{ .decision = .blocked } });
+                    self.settle(.{ .outcome = .robots_unreachable });
                     return;
                 };
 
                 // BE CAREFUL: robots can be invalidated after this call
                 self.settle(.{ .outcome = .{ .robots = robots } });
             },
-            // Unauthorized/Forbidden: treat as fully disallowed since we can't verify permissions.
+            // Unauthorized/Forbidden: keep blocking since we can't verify permissions,
+            // but distinguish from explicit robots.txt rules via RobotsUnreachable.
             401, 403 => {
                 log.debug(.http, "robots.txt access denied", .{
                     .url = robots_url,
                     .status = self.status,
                 });
-                self.settle(.{ .outcome = .{ .decision = .blocked } });
+                self.settle(.{ .outcome = .robots_unreachable });
             },
-            // RFC9309: Unavailable (400-499) means that we may access any resources on the server.
+            // RFC9309: Unavailable (400-499, excluding 401/403) means that we may access any resources on the server.
             400, 402, 404...499 => {
-                log.debug(.http, "robots.txt unavailable", .{ .url = robots_url });
-                self.settle(.{ .outcome = .{ .decision = .allowed } });
+                log.debug(.http, "robots.txt unavailable", .{
+                    .url = robots_url,
+                    .status = self.status,
+                });
+                self.settle(.{ .outcome = .allowed });
             },
             // RFC9309: Unreachable (500-599) means that we are completely disallowed.
             500...599 => {
@@ -245,14 +264,14 @@ const RobotsContext = struct {
                     .url = robots_url,
                     .status = self.status,
                 });
-                self.settle(.{ .outcome = .{ .decision = .blocked } });
+                self.settle(.{ .outcome = .robots_unreachable });
             },
             else => {
                 log.debug(.http, "unexpected status on robots", .{
                     .url = robots_url,
                     .status = self.status,
                 });
-                self.settle(.{ .outcome = .{ .decision = .blocked } });
+                self.settle(.{ .outcome = .robots_unreachable });
             },
         }
     }
@@ -262,7 +281,7 @@ const RobotsContext = struct {
 
         log.debug(.http, "robots fetch failed", .{ .err = err });
         self.settle(.{
-            .outcome = .{ .decision = .allowed },
+            .outcome = .allowed,
             .cache = false,
         });
     }
@@ -293,13 +312,11 @@ const RobotsContext = struct {
 
         if (options.cache) {
             switch (options.outcome) {
-                .decision => |d| switch (d) {
-                    .allowed => network.robot_store.putAllowed(self.robots_url) catch |err| {
-                        log.warn(.browser, "cache robots decision", .{ .url = self.robots_url, .err = err });
-                    },
-                    .blocked => network.robot_store.putDisallowed(self.robots_url) catch |err| {
-                        log.warn(.browser, "cache robots decision", .{ .url = self.robots_url, .err = err });
-                    },
+                .allowed => network.robot_store.putAllowed(self.robots_url) catch |err| {
+                    log.warn(.browser, "cache robots decision", .{ .url = self.robots_url, .err = err });
+                },
+                .robots_unreachable => network.robot_store.putUnreachable(self.robots_url) catch |err| {
+                    log.warn(.browser, "cache robots decision", .{ .url = self.robots_url, .err = err });
                 },
                 .robots => |r| network.robot_store.put(self.robots_url, r) catch |err| {
                     log.warn(.browser, "cache robots rules", .{ .url = self.robots_url, .err = err });
@@ -309,3 +326,203 @@ const RobotsContext = struct {
         }
     }
 };
+
+const testing = @import("../testing.zig");
+const ArenaPool = @import("../ArenaPool.zig");
+
+const robots_test_url = "http://example.com/robots.txt";
+
+// Drives the RobotsContext callbacks by hand. There's no connection available,
+// so an allowed transfer ends up .queued.
+const TestGate = struct {
+    pool: ArenaPool,
+    arena: *lp.Arena,
+    network: Network,
+    client: HttpClient,
+
+    fn init(self: *TestGate) !void {
+        self.pool = .init(testing.allocator, .{});
+        errdefer self.pool.deinit();
+        self.arena = try self.pool.acquire(.small, "test");
+
+        self.network = undefined;
+        self.network.config = &testing.test_config;
+        self.network.robot_store = .init(testing.allocator, 32);
+        self.network.available = .{};
+        self.network.conn_mutex = .init;
+
+        self.client = undefined;
+        self.client.network = &self.network;
+        self.client.pending_queue = .{};
+        self.client.dispatch_queue = .{};
+        self.client.dispatch_count = 0;
+        self.client.robots = .{
+            .network = &self.network,
+            .single_flight = .init(testing.allocator),
+        };
+    }
+
+    fn deinit(self: *TestGate) void {
+        self.client.robots.deinit();
+        self.network.robot_store.deinit();
+        self.arena.release();
+        self.pool.deinit();
+    }
+
+    fn newTransfer(self: *TestGate, url: [:0]const u8) !*Transfer {
+        const transfer = try self.arena.create(Transfer);
+        transfer.* = .{
+            .arena = self.arena,
+            .owner = null,
+            .req = .{
+                .method = .GET,
+                .url = url,
+                .origin = null,
+                .credentials_mode = .omit,
+                .request_mode = .no_cors,
+                .resource_type = .document,
+                .shutdown_callback = HttpClient.noopShutdown,
+            },
+            .client = &self.client,
+            .id = 1,
+            .start_time = 0,
+        };
+        return transfer;
+    }
+
+    fn park(self: *TestGate, url: [:0]const u8) !*Transfer {
+        const transfer = try self.newTransfer(url);
+        _ = try self.client.robots.single_flight.enter(robots_test_url, transfer, .robots);
+        return transfer;
+    }
+
+    // Released by whichever callback settles it.
+    fn newContext(self: *TestGate) !*RobotsContext {
+        const arena = try self.pool.acquire(.small, "test.RobotsContext");
+        errdefer arena.release();
+
+        const ctx = try arena.create(RobotsContext);
+        ctx.* = .{
+            .gate = &self.client.robots,
+            .arena = arena,
+            .robots_url = robots_test_url,
+        };
+        return ctx;
+    }
+
+    fn respond(self: *TestGate, status: u16, headers: []const http.Header, body: []const u8) !void {
+        const fetch = try self.newTransfer(robots_test_url);
+        fetch.res.header = .{ .url = robots_test_url, .status = status, .redirect_count = 0 };
+        fetch.res.headers = headers;
+        fetch.res.buffer = .init(self.arena.allocator());
+        try fetch.res.buffer._list.appendSlice(self.arena.allocator(), body);
+
+        fetch.req.ctx = try self.newContext();
+        _ = try RobotsContext.headerCallback(fetch);
+        try RobotsContext.doneCallback(fetch);
+    }
+
+    // A null `err` means the transfer was allowed.
+    fn expectSettled(self: *TestGate, transfer: *const Transfer, err: ?anyerror) !void {
+        try testing.expectEqual(0, self.client.robots.single_flight.count());
+        if (err) |e| {
+            try testing.expect(transfer.state == .buffered);
+            try testing.expectEqual(1, transfer._events.items.len);
+            try testing.expectEqual(e, transfer._events.items[0].err);
+        } else {
+            try testing.expect(transfer.state == .queued);
+            try testing.expectEqual(0, transfer._events.items.len);
+        }
+    }
+};
+
+test "RobotsGate: robots.txt status" {
+    // the bot challenges
+    testing.expectLog(&.{ .http, .http, .http });
+
+    const Case = struct {
+        status: u16,
+        headers: []const http.Header = &.{},
+        err: ?anyerror = null,
+        // null when the outcome isn't cached
+        cached: ?Robots.RobotStore.Decision,
+    };
+    const cases = [_]Case{
+        // an empty body
+        .{ .status = 200, .cached = .allowed },
+
+        .{ .status = 401, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+        .{ .status = 403, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+        // cloudflare, but not a challenge
+        .{ .status = 403, .headers = &.{.{ .name = "server", .value = "cloudflare" }}, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+
+        .{ .status = 400, .cached = .allowed },
+        .{ .status = 402, .cached = .allowed },
+        .{ .status = 404, .cached = .allowed },
+        // a WAF action other than a challenge
+        .{ .status = 405, .headers = &.{.{ .name = "x-amzn-waf-action", .value = "block" }}, .cached = .allowed },
+        .{ .status = 429, .cached = .allowed },
+        .{ .status = 499, .cached = .allowed },
+
+        .{ .status = 500, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+        .{ .status = 599, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+        .{ .status = 300, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+        .{ .status = 999, .err = error.RobotsUnreachable, .cached = .robots_unreachable },
+
+        .{ .status = 403, .headers = &.{.{ .name = "cf-mitigated", .value = "challenge" }}, .err = error.BotChallenge, .cached = null },
+        .{ .status = 429, .headers = &.{.{ .name = "x-vercel-mitigated", .value = "challenge" }}, .err = error.BotChallenge, .cached = null },
+        .{ .status = 405, .headers = &.{.{ .name = "x-amzn-waf-action", .value = "challenge" }}, .err = error.BotChallenge, .cached = null },
+    };
+
+    for (cases) |case| {
+        errdefer std.debug.print("robots.txt status: {d}\n", .{case.status});
+
+        var gate: TestGate = undefined;
+        try gate.init();
+        defer gate.deinit();
+
+        const transfer = try gate.park("http://example.com/page");
+        try gate.respond(case.status, case.headers, "");
+
+        try gate.expectSettled(transfer, case.err);
+        try testing.expectEqual(case.cached, gate.network.robot_store.checkPath(robots_test_url, "/page"));
+    }
+}
+
+test "RobotsGate: cached unreachable robots.txt" {
+    var gate: TestGate = undefined;
+    try gate.init();
+    defer gate.deinit();
+
+    try gate.network.robot_store.putUnreachable(robots_test_url);
+    const transfer = try gate.newTransfer("http://example.com/page");
+    try testing.expectEqual(.robots_unreachable, try gate.client.robots.check(transfer));
+}
+
+test "RobotsGate: each waiter is judged against its own path" {
+    var gate: TestGate = undefined;
+    try gate.init();
+    defer gate.deinit();
+
+    const blocked = try gate.park("http://example.com/private/secret");
+    const allowed = try gate.park("http://example.com/public/page");
+    try gate.respond(200, &.{}, "User-Agent: *\nDisallow: /private/\n");
+
+    try gate.expectSettled(blocked, error.RobotsBlocked);
+    try gate.expectSettled(allowed, null);
+
+    const cached = try gate.newTransfer("http://example.com/private/other");
+    try testing.expectEqual(.blocked, try gate.client.robots.check(cached));
+}
+
+test "RobotsGate: failed robots.txt fetch allows without caching" {
+    var gate: TestGate = undefined;
+    try gate.init();
+    defer gate.deinit();
+
+    const transfer = try gate.park("http://example.com/page");
+    RobotsContext.errorCallback(try gate.newContext(), error.CouldntConnect);
+
+    try gate.expectSettled(transfer, null);
+    try testing.expectEqual(null, gate.network.robot_store.checkPath(robots_test_url, "/page"));
+}

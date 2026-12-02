@@ -202,7 +202,7 @@ fn writeLowercase(writer: *std.Io.Writer, text: []const u8) !void {
 }
 
 fn computedColor(value: []const u8, frame: *Frame) []const u8 {
-    const parsed = switch (color.parse(value)) {
+    const parsed = switch (color.parse(frame.local_arena, value) catch return value) {
         .value => |v| v,
         .invalid, .unsupported => return value,
     };
@@ -424,10 +424,10 @@ fn boxSides(self: *const CSSStyleDeclaration, shorthand: properties.BoxShorthand
 
 /// The side values of a four-side shorthand, or null if any is invalid: an
 /// invalid declaration writes none of them.
-fn boxSideValues(shorthand: properties.BoxShorthand, value: []const u8) ?[4][]const u8 {
+fn boxSideValues(arena: Allocator, shorthand: properties.BoxShorthand, value: []const u8) !?[4][]const u8 {
     const values = CssParser.splitBoxSides(value) orelse return null;
     for (shorthand.sides, values) |side, side_value| {
-        if (isColorProperty(side) and color.parse(side_value) == .invalid) {
+        if (isColorProperty(side) and try color.parse(arena, side_value) == .invalid) {
             return null;
         }
     }
@@ -621,7 +621,7 @@ fn applyParsed(self: *CSSStyleDeclaration, id: properties.Id, value: []const u8,
             // Its sides aren't known, so an !important side keeps it out whole
             if (!important and self.boxSideImportant(shorthand)) return;
         } else {
-            const values = boxSideValues(shorthand, value) orelse return;
+            const values = try boxSideValues(frame.local_arena, shorthand, value) orelse return;
             _ = try self.removeDeclared(shorthand.name, frame);
             for (shorthand.sides, values) |side, side_value| {
                 try self.applyParsed(side, side_value, important, frame);
@@ -655,7 +655,7 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
                 _ = try self.removeDeclared(side, frame);
             }
         } else {
-            const values = boxSideValues(shorthand, value) orelse return false;
+            const values = try boxSideValues(frame.local_arena, shorthand, value) orelse return false;
             var changed = (try self.removeDeclared(shorthand.name, frame)) != null;
             for (shorthand.sides, values) |side, side_value| {
                 changed = try self.setPropertyImpl(side, side_value, important, frame) or changed;
@@ -674,11 +674,14 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
         // An invalid value leaves the declaration as it was
         return false;
     }
+    if ((id == .container or id == .@"container-type" or id == .@"container-name") and color.usesSubstitution(value) == false and StyleManager.Container.Declared.accepts(id, value) == false) {
+        return false;
+    }
 
     // Normalize the value for canonical serialization
     const normalized_value = blk: {
         if (isColorProperty(id)) {
-            switch (color.parse(value)) {
+            switch (try color.parse(frame.local_arena, value)) {
                 // An invalid value leaves the declaration as it was.
                 .invalid => return false,
                 .value => |parsed| {
@@ -1499,7 +1502,8 @@ fn getDefaultDisplay(element: *const Element) []const u8 {
         .html => {
             return switch (element.subtype(Element.Html)._type) {
                 .anchor, .br, .span, .label, .time, .font, .mod, .quote, .source, .track => "inline",
-                .body, .div, .dl, .p, .heading, .form, .button, .canvas, .details, .dialog, .embed, .head, .html, .hr, .iframe, .img, .input, .li, .link, .meta, .ol, .option, .script, .select, .slot, .style, .template, .textarea, .title, .ul, .media, .area, .base, .datalist, .directory, .fieldset, .frame, .frameset, .legend, .map, .marquee, .meter, .object, .optgroup, .output, .param, .picture, .pre, .progress, .table, .table_caption, .table_cell, .table_col, .table_row, .table_section => "block",
+                .body, .div, .dl, .p, .heading, .form, .button, .canvas, .details, .dialog, .embed, .head, .html, .hr, .iframe, .img, .input, .li, .link, .meta, .ol, .option, .script, .select, .slot, .style, .template, .title, .ul, .media, .area, .base, .datalist, .directory, .fieldset, .frame, .frameset, .legend, .map, .marquee, .meter, .object, .optgroup, .output, .param, .picture, .pre, .progress, .table, .table_caption, .table_cell, .table_col, .table_row, .table_section => "block",
+                .textarea => "inline-block",
                 .generic, .custom, .unknown, .data => blk: {
                     const tag = element.getTagNameLower();
                     if (isInlineTag(tag)) break :blk "inline";

@@ -22,15 +22,19 @@ const lp = @import("lightpanda");
 const js = @import("../../js/js.zig");
 const URL = @import("../../URL.zig");
 const Page = @import("../../Page.zig");
+const Frame = @import("../../Frame.zig");
 
 const EventTarget = @import("../EventTarget.zig");
+const IFrame = @import("../element/html/IFrame.zig");
+const DOMException = @import("../DOMException.zig");
+const PaymentResponse = @import("PaymentResponse.zig");
 
 const Execution = js.Execution;
 
 // https://w3c.github.io/payment-request/#paymentrequest-interface
 //
-// Behaves like Chrome with no payment app installed, which sends checkout
-// pages to their card-form fallback.
+// Without a Session.payment_hook, behaves like Chrome with no payment app
+// installed, which sends checkout pages to their card-form fallback.
 const PaymentRequest = @This();
 
 pub const Proto = EventTarget;
@@ -38,9 +42,9 @@ pub const Proto = EventTarget;
 _rc: lp.RC = .{},
 _arena: *lp.Arena,
 _proto: *EventTarget,
-_id: []const u8,
-// The spec's "interactive" state is never entered: show() closes at once.
+_request: Hook.Request,
 _closed: bool = false,
+_pending: Pending = .{},
 _shipping_option: ?[]const u8 = null,
 _shipping_type: ?ShippingType = null,
 
@@ -51,12 +55,135 @@ const ShippingType = enum {
     pub const js_enum_from_string = true;
 };
 
-const PaymentCurrencyAmount = struct {
+/// Host handler for show() and canMakePayment(), e.g. Google Pay on Android.
+/// Installed as `Session.payment_hook`.
+/// Every callback runs on the browser thread and must return without waiting
+/// on the user.
+pub const Hook = struct {
+    context: *anyopaque,
+    can_make_payment: *const fn (ctx: *anyopaque, request: *const Request) bool,
+    /// Opens the payment UI. The host reports its outcome later with
+    /// `pending.settle`; `request` stays valid until then. Returns false when
+    /// it opens none: `show()` then rejects with NotSupportedError.
+    show: *const fn (ctx: *anyopaque, request: *const Request, pending: *Pending) bool,
+    /// Closes the UI of a shown request: the page aborted it or went away.
+    /// `pending` must not be settled afterwards.
+    abort: *const fn (ctx: *anyopaque, pending: *Pending) void,
+    /// The page called `PaymentResponse.complete()`, or `.fail` when a settled
+    /// payment could not be handed to the page.
+    complete: *const fn (ctx: *anyopaque, request: *const Request, result: Completion) void,
+
+    pub const Request = struct {
+        /// Origin of the realm that constructed the request.
+        origin: []const u8,
+        id: []const u8,
+        methods: []const Method,
+        total: PaymentItem,
+    };
+
+    pub const Method = struct {
+        name: []const u8,
+        /// The method's `data` as JSON, `{}` when absent.
+        data_json: []const u8,
+    };
+
+    pub const ShowResult = union(enum) {
+        ok: struct {
+            method_name: []const u8,
+            details_json: []const u8,
+        },
+        abort,
+        not_supported,
+    };
+
+    pub const Completion = enum {
+        fail,
+        success,
+        unknown,
+        pub const js_enum_from_string = true;
+    };
+};
+
+/// A shown request, until the host settles it, or it is aborted or its frame
+/// goes away. Holds a reference to the request meanwhile.
+pub const Pending = struct {
+    _resolver: ?js.PromiseResolver.Global = null,
+    _exec: js.ExecutionHandle = undefined,
+    _hook: Hook = undefined,
+
+    /// Settles the promise `show()` returned. Called once, on the browser
+    /// thread, outside any hook callback; the result is copied.
+    pub fn settle(self: *Pending, result: Hook.ShowResult) void {
+        const resolver = self.end() orelse return;
+        const request = self.owner();
+        defer request.releaseRef(self._exec.page());
+        defer resolver.release();
+        const exec = self._exec.get() orelse return;
+
+        var ls: js.Local.Scope = undefined;
+        exec.js.localScope(&ls);
+        defer ls.deinit();
+        const local = &ls.local;
+        const promise = resolver.local(local);
+        const err = switch (result) {
+            .ok => |ok| blk: {
+                var try_catch: js.TryCatch = undefined;
+                try_catch.init(local);
+                defer try_catch.deinit();
+                const response = PaymentResponse.create(exec, local, request, ok.method_name, ok.details_json) catch {
+                    self._hook.complete(self._hook.context, &request._request, .fail);
+                    break :blk error.OperationError;
+                };
+                return promise.resolve("PaymentRequest.show", response);
+            },
+            .abort => error.AbortError,
+            .not_supported => error.NotSupported,
+        };
+        promise.rejectError("PaymentRequest.show", .{ .dom_exception = .{ .err = err } });
+    }
+
+    fn owner(self: *Pending) *PaymentRequest {
+        return @fieldParentPtr("_pending", self);
+    }
+
+    fn begin(self: *Pending, resolver: js.PromiseResolver, hook: Hook, exec: *const Execution) !void {
+        const session = exec.page.session;
+        try session.notification.register(.frame_destroyed, self.owner(), PaymentRequest.onFrameDestroyed);
+        errdefer session.notification.unregister(.frame_destroyed, self.owner());
+        self.* = .{
+            ._resolver = try resolver.persist(),
+            ._exec = exec.handle(),
+            ._hook = hook,
+        };
+        session.payment_showing = true;
+        self.owner().acquireRef();
+    }
+
+    /// Leaves the shown state; null once it was left. The caller releases the
+    /// resolver, then the request.
+    fn end(self: *Pending) ?js.PromiseResolver.Global {
+        const resolver = self._resolver orelse return null;
+        self._resolver = null;
+        const session = self._exec.page().session;
+        session.payment_showing = false;
+        session.notification.unregister(.frame_destroyed, self.owner());
+        return resolver;
+    }
+
+    /// Ends it on the page's side and tells the host to close its UI.
+    fn dismiss(self: *Pending) ?js.PromiseResolver.Global {
+        const resolver = self.end() orelse return null;
+        self._hook.abort(self._hook.context, self);
+        return resolver;
+    }
+};
+
+pub const PaymentCurrencyAmount = struct {
     currency: []const u8,
     value: []const u8,
 };
 
-const PaymentItem = struct {
+pub const PaymentItem = struct {
     amount: PaymentCurrencyAmount,
     label: []const u8,
 };
@@ -69,6 +196,7 @@ const PaymentShippingOption = struct {
 };
 
 const PaymentMethodData = struct {
+    data: ?js.Value = null,
     supportedMethods: []const u8,
 };
 
@@ -97,6 +225,21 @@ pub fn init(
     options_: ?PaymentOptions,
     exec: *const Execution,
 ) !*PaymentRequest {
+    for (method_data) |md| {
+        const data = md.data orelse continue;
+        if (!data.isUndefined() and !data.isObject()) {
+            return exec.js.typeError("PaymentMethodData.data is not an object");
+        }
+    }
+
+    const allowed = switch (exec.js.global) {
+        .frame => |frame| try allowedToUsePayment(frame, exec.call_arena),
+        .worker => false,
+    };
+    if (!allowed) {
+        return error.SecurityError;
+    }
+
     // Chrome's order decides which error a multiply-invalid request throws.
     if (details.id) |id| {
         try validateLength(id, exec);
@@ -147,7 +290,7 @@ pub fn init(
         try validateMethod(modifier.supportedMethods, exec);
     }
 
-    const arena = try exec.getArena(.tiny, "PaymentRequest");
+    const arena = try exec.getArena(.small, "PaymentRequest");
     errdefer arena.release();
 
     const id = if (details.id) |id| try arena.dupe(u8, id) else blk: {
@@ -156,10 +299,30 @@ pub fn init(
         break :blk uuid;
     };
 
+    const methods = try arena.alloc(Hook.Method, method_data.len);
+    for (methods, method_data) |*m, md| {
+        const data_json = (if (md.data) |v| try v.toJson(exec.call_arena) else null) orelse "{}";
+        m.* = .{
+            .name = try arena.dupe(u8, md.supportedMethods),
+            .data_json = try arena.dupe(u8, data_json),
+        };
+    }
+
     return exec._factory.eventTargetWithAllocator(arena.allocator(), PaymentRequest{
         ._arena = arena,
         ._proto = undefined,
-        ._id = id,
+        ._request = .{
+            .origin = try arena.dupe(u8, exec.origin() orelse ""),
+            .id = id,
+            .methods = methods,
+            .total = .{
+                .label = try arena.dupe(u8, details.total.label),
+                .amount = .{
+                    .currency = try arena.dupe(u8, details.total.amount.currency),
+                    .value = try arena.dupe(u8, details.total.amount.value),
+                },
+            },
+        },
         ._shipping_option = if (selected_shipping) |s| try arena.dupe(u8, s) else null,
         ._shipping_type = if (options.requestShipping) options.shippingType else null,
     });
@@ -180,6 +343,73 @@ pub fn acquireRef(self: *PaymentRequest) void {
 
 pub fn asEventTarget(self: *PaymentRequest) *EventTarget {
     return self._proto;
+}
+
+/// Whether `frame`'s document may use the "payment" permissions-policy feature,
+/// whose default allowlist is 'self'. Reads each `allow` attribute as it is
+/// now, where Chrome takes it when the frame navigates.
+fn allowedToUsePayment(frame: *Frame, arena: std.mem.Allocator) !bool {
+    const parent = frame.parent orelse return true;
+    if (!try allowedToUsePayment(parent, arena)) {
+        return false;
+    }
+    const origin = frame.origin orelse return false;
+    const iframe = frame.iframe orelse return sameOrigin(origin, parent.origin);
+    const allow = iframe.asElement().getAttributeSafe(comptime .wrap("allow")) orelse "";
+    const allowlist = paymentAllowlist(allow) orelse return sameOrigin(origin, parent.origin);
+
+    var tokens = std.mem.tokenizeAny(u8, allowlist, policy_whitespace);
+    if (tokens.peek() == null) {
+        return sameOrigin(origin, try srcOrigin(iframe, parent, arena));
+    }
+    while (tokens.next()) |token| {
+        const listed: ?[]const u8 = if (std.mem.eql(u8, token, "*"))
+            return true
+        else if (std.mem.eql(u8, token, "'self'"))
+            parent.origin
+        else if (std.mem.eql(u8, token, "'src'"))
+            try srcOrigin(iframe, parent, arena)
+        else if (std.mem.eql(u8, token, "'none'"))
+            null
+        else
+            try URL.getOrigin(arena, try arena.dupeSentinel(u8, token, 0));
+        if (sameOrigin(origin, listed)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const policy_whitespace = " \t\n\r\x0c";
+
+/// The allowlist of the first "payment" directive in an `allow` attribute.
+fn paymentAllowlist(allow: []const u8) ?[]const u8 {
+    var directives = std.mem.splitScalar(u8, allow, ';');
+    while (directives.next()) |raw| {
+        const directive = std.mem.trim(u8, raw, policy_whitespace);
+        const name_end = std.mem.findAny(u8, directive, policy_whitespace) orelse directive.len;
+        if (std.mem.eql(u8, directive[0..name_end], "payment")) {
+            return directive[name_end..];
+        }
+    }
+    return null;
+}
+
+/// The origin 'src' stands for: the iframe's URL's, or its parent's when the
+/// document inherits it (no URL, about:blank, srcdoc).
+fn srcOrigin(iframe: *IFrame, parent: *Frame, arena: std.mem.Allocator) !?[]const u8 {
+    if (iframe.hasSrcdoc()) {
+        return parent.origin;
+    }
+    const src = try iframe.getSrc(parent);
+    if (src.len == 0 or std.mem.startsWith(u8, src, "about:")) {
+        return parent.origin;
+    }
+    return URL.getOrigin(arena, try arena.dupeSentinel(u8, src, 0));
+}
+
+fn sameOrigin(origin: []const u8, other: ?[]const u8) bool {
+    return std.mem.eql(u8, origin, other orelse return false);
 }
 
 // Chrome's caps.
@@ -287,24 +517,60 @@ fn isDigits(s: []const u8) bool {
     return true;
 }
 
-pub fn show(self: *PaymentRequest, _: ?js.Value) !js.Promise {
+pub fn show(self: *PaymentRequest, _: ?js.Value, exec: *const Execution) !js.Promise {
     if (self._closed) {
         return error.InvalidStateError;
     }
     self._closed = true;
-    return error.NotSupported;
+    const session = exec.page.session;
+    const hook = session.payment_hook orelse return error.NotSupported;
+    if (session.payment_showing) {
+        return error.AbortError;
+    }
+    const resolver = exec.js.local.?.createPromiseResolver();
+    try self._pending.begin(resolver, hook, exec);
+    if (!hook.show(hook.context, &self._request, &self._pending)) {
+        // Unless the host already settled it, against the contract.
+        if (self._pending.end()) |unsettled| {
+            unsettled.release();
+            self.releaseRef(exec.page);
+        }
+        return error.NotSupported;
+    }
+    return resolver.promise();
 }
 
-// Only an interactive request can be aborted, and none ever is.
-pub fn abort(_: *PaymentRequest) !js.Promise {
-    return error.InvalidStateError;
+pub fn abort(self: *PaymentRequest, exec: *const Execution) !js.Promise {
+    const resolver = self._pending.dismiss() orelse return error.InvalidStateError;
+    defer self.releaseRef(exec.page);
+    defer resolver.release();
+    const local = exec.js.local.?;
+    // Settled without a microtask checkpoint: the caller is still running.
+    try resolver.local(local).rejectValue(try local.zigValueToJs(DOMException.fromError(error.AbortError).?, .{}));
+    return local.resolvePromise({});
+}
+
+// Like Chrome, a frame that goes away drops its shown request unsettled.
+fn onFrameDestroyed(ctx: *anyopaque, frame: *const Frame) !void {
+    const self: *PaymentRequest = @ptrCast(@alignCast(ctx));
+    const global = self._pending._exec.global() orelse return;
+    if (global != .frame or global.frame != frame) {
+        return;
+    }
+    const resolver = self._pending.dismiss() orelse return;
+    resolver.release();
+    self.releaseRef(frame.page);
 }
 
 fn canMakePayment(self: *PaymentRequest, exec: *const Execution) !js.Promise {
     if (self._closed) {
         return error.InvalidStateError;
     }
-    return exec.js.local.?.resolvePromise(false);
+    const ready = if (exec.page.session.payment_hook) |hook|
+        hook.can_make_payment(hook.context, &self._request)
+    else
+        false;
+    return exec.js.local.?.resolvePromise(ready);
 }
 
 // Dropped from the spec; Chrome still ships it.
@@ -313,7 +579,7 @@ fn hasEnrolledInstrument(self: *PaymentRequest, exec: *const Execution) !js.Prom
 }
 
 fn getId(self: *const PaymentRequest) []const u8 {
-    return self._id;
+    return self._request.id;
 }
 
 fn getShippingAddress(_: *const PaymentRequest) ?js.Object {
@@ -355,6 +621,113 @@ pub const JsApi = struct {
 };
 
 const testing = @import("../../../testing.zig");
+
 test "WebApi: PaymentRequest" {
     try testing.htmlRunner("payment_request.html", .{});
+}
+
+test "WebApi: PaymentRequest permissions policy" {
+    try testing.htmlRunner("payment_request_allow.html", .{});
+}
+
+test "WebApi: PaymentRequest with Session.payment_hook" {
+    const Mock = struct {
+        can_make_calls: usize = 0,
+        show_calls: usize = 0,
+        abort_calls: usize = 0,
+        saw_google_pay: bool = false,
+        saw_data: bool = false,
+        saw_total: bool = false,
+        completions: [4]Hook.Completion = undefined,
+        completion_count: usize = 0,
+        settles: [8]Settle = undefined,
+        settle_count: usize = 0,
+
+        const Settle = struct {
+            pending: *Pending,
+            result: Hook.ShowResult,
+            aborted: bool = false,
+
+            fn run(ctx: *anyopaque) anyerror!?u32 {
+                const self: *Settle = @ptrCast(@alignCast(ctx));
+                if (!self.aborted) {
+                    self.pending.settle(self.result);
+                }
+                return null;
+            }
+        };
+
+        fn canMakePayment(ctx: *anyopaque, request: *const Hook.Request) bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.can_make_calls += 1;
+            const method = request.methods[0];
+            self.saw_google_pay = request.methods.len == 1 and std.mem.eql(u8, method.name, "https://google.com/pay");
+            self.saw_data = std.mem.indexOf(u8, method.data_json, "exampleGatewayMerchantId") != null;
+            return self.saw_google_pay;
+        }
+
+        // The request id picks the outcome; "decline" opens no UI, "wait" is
+        // never settled, and "late" would settle after its frame navigated.
+        fn show(ctx: *anyopaque, request: *const Hook.Request, pending: *Pending) bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.show_calls += 1;
+            const id = request.id;
+            if (std.mem.eql(u8, id, "decline")) return false;
+            if (std.mem.eql(u8, id, "wait")) return true;
+            const result: Hook.ShowResult = if (std.mem.eql(u8, id, "abort"))
+                .abort
+            else if (std.mem.eql(u8, id, "not-supported"))
+                .not_supported
+            else
+                .{ .ok = .{
+                    .method_name = "https://google.com/pay",
+                    .details_json = if (std.mem.eql(u8, id, "bad-details")) "tok_123" else "{\"token\":\"tok_123\",\"card\":\"1111\"}",
+                } };
+            if (std.mem.eql(u8, id, "order-42")) {
+                self.saw_total = std.mem.eql(u8, request.total.label, "Total") and
+                    std.mem.eql(u8, request.total.amount.currency, "USD") and
+                    std.mem.eql(u8, request.total.amount.value, "12.50");
+            }
+            const s = &self.settles[self.settle_count];
+            self.settle_count += 1;
+            s.* = .{ .pending = pending, .result = result };
+            const delay: u32 = if (std.mem.eql(u8, id, "late")) 50 else 0;
+            pending._exec.page().frame.js.scheduler.add(s, Settle.run, delay, .{ .name = "payment settle" }) catch unreachable;
+            return true;
+        }
+
+        fn abort(ctx: *anyopaque, pending: *Pending) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.abort_calls += 1;
+            for (self.settles[0..self.settle_count]) |*s| {
+                if (s.pending == pending) s.aborted = true;
+            }
+        }
+
+        fn complete(ctx: *anyopaque, _: *const Hook.Request, result: Hook.Completion) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.completions[self.completion_count] = result;
+            self.completion_count += 1;
+        }
+    };
+
+    var mock: Mock = .{};
+    testing.test_session.payment_hook = .{
+        .context = &mock,
+        .can_make_payment = Mock.canMakePayment,
+        .show = Mock.show,
+        .abort = Mock.abort,
+        .complete = Mock.complete,
+    };
+    defer testing.test_session.payment_hook = null;
+
+    try testing.htmlRunner("payment_request_hook.html", .{});
+
+    try testing.expectEqual(1, mock.can_make_calls);
+    try testing.expectEqual(8, mock.show_calls);
+    try testing.expect(mock.saw_google_pay);
+    try testing.expect(mock.saw_data);
+    try testing.expect(mock.saw_total);
+    try testing.expectEqual(2, mock.abort_calls);
+    try testing.expectEqualSlices(Hook.Completion, &.{ .success, .fail }, mock.completions[0..mock.completion_count]);
 }

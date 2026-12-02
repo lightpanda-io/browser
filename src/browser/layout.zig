@@ -61,7 +61,7 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
             // Snapped to Chrome's 1/64px layout unit, past the float error
             const shrunk = @round(item.base * (1 - rowShrinkRatio(row, owner)) * 64) / 64;
             var width = @max(item.floor, shrunk);
-            if (sizing == .grow and own.explicit == false) {
+            if ((sizing == .grow and !own.explicit) or style_manager.growsFromZero(self)) {
                 width = @max(width, growShare(self, owner));
             }
             break :blk clampWidth(self, width, .box, edges, owner);
@@ -127,6 +127,22 @@ pub fn innerWidth(self: *Element, owner: *Frame) f64 {
 /// The height of the box's content box
 pub fn innerHeight(self: *Element, owner: *Frame) f64 {
     return Edges.of(self, .height, true, owner).inner(boxHeight(self, owner));
+}
+
+/// The content box height a size container's queries see. Never its
+/// content's, which they style: a height boxHeight takes from the content is
+/// an empty box's here.
+pub fn queryHeight(self: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const edges: Edges = .of(self, .height, true, owner);
+    if (self.isRootContainer() or
+        self.getElementAxis(owner, .height).explicit or
+        style_manager.heightInsets(self) != null or
+        style_manager.aspectRatio(self) != null)
+    {
+        return edges.inner(boxHeight(self, owner));
+    }
+    return edges.inner(clampHeight(self, edges.padding, edges, owner));
 }
 
 /// How far the box's children start from its left (.width) or top (.height)
@@ -277,7 +293,6 @@ const FlexBase = struct {
 };
 
 // Get a flex row's item hypothetical width and how far it can shrink.
-// No flex-basis (yet?)/
 fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
     const style_manager = &owner._style_manager;
     // Its content decides how the row's other items shrink and grow
@@ -291,6 +306,19 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
         };
     }
     const edges: Edges = .of(self, .width, true, owner);
+    if (style_manager.flexZeroBasis(self)) {
+        // A zero basis is its padding, clamped by its minimum: that's the
+        // least it takes, so it doesn't shrink (CSS Flexbox §9.2). Its
+        // width only caps the automatic minimum (§4.5).
+        const limit = if (own.explicit) edges.outer(own.value) else switch (sizing) {
+            .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
+            .fixed => |width| edges.outer(width),
+            else => if (self.getTag().isReplacedOrControl()) edges.outer(own.value) else std.math.inf(f64),
+        };
+        const min = flexMinWidth(self, limit, edges.padding, owner);
+        const width = clampWidth(self, @max(edges.padding, min), .box, edges, owner);
+        return .{ .base = width, .floor = width };
+    }
     const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
         .fixed => |width| edges.outer(width),
         .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
@@ -404,7 +432,7 @@ fn rowFit(self: *Element, owner: *Frame) f64 {
         total += flexBase(el, row_width, owner).base + flexItemMargins(el, row_width, style_manager);
         count += 1;
         const sizing = style_manager.widthSizing(el);
-        if (sizing == .grow) {
+        if (sizing == .grow or style_manager.growsFromZero(el)) {
             grows = true;
         }
         autos += @floatFromInt(style_manager.autoMargins(el));
@@ -645,25 +673,50 @@ fn containingBlockWidth(self: *Element, owner: *Frame) f64 {
     return innerWidth(parent, owner);
 }
 
-/// A growing flex item's share: the row's free space, after the siblings
-/// that don't grow, everyone's margins and the gaps, split evenly among those
-/// that do.
+/// A growing flex item's width from its row: its share of the free space,
+/// on top of its padding for a zero basis.
 fn growShare(self: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     const parent = style_manager.boxParent(self) orelse return 0;
-    style_manager.setSizesOthers(parent);
-    const row_width = innerWidth(parent, owner);
+    const share = rowGrowShare(parent, owner);
+    if (style_manager.flexZeroBasis(self) == false) {
+        return share;
+    }
+    return Edges.of(self, .width, true, owner).padding + share;
+}
+
+// The row's free space, after the siblings that don't grow, everyone's
+// margins and the gaps, split evenly among those that do. Every growing
+// item reads it, so it's cached on the row. A zero-basis item that its
+// minimum keeps wider than its share takes that space from the others.
+fn rowGrowShare(row: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    style_manager.setSizesOthers(row);
+    if (style_manager.getCachedLayout(row, .grow_share)) |share| {
+        return share;
+    }
+    const fill = StyleManager.fill_check.enter(style_manager);
+    defer StyleManager.fill_check.exit(fill);
+
+    const row_width = innerWidth(row, owner);
     var taken: f64 = 0;
     var count: f64 = 0;
     var growers: f64 = 0;
-    var items: RowItems = .init(parent, owner);
+    var largest_min_share: f64 = 0;
+    var items: RowItems = .init(row, owner);
     while (items.next(owner)) |el| {
         if (items.text_width > 0) {
             taken += items.text_width;
             count += 1;
         }
         count += 1;
-        switch (style_manager.widthSizing(el)) {
+        const sizing = style_manager.widthSizing(el);
+        if (style_manager.growsFromZero(el)) {
+            growers += 1;
+            const padding = Edges.of(el, .width, true, owner).padding;
+            taken += padding;
+            largest_min_share = @max(largest_min_share, flexBase(el, row_width, owner).base - padding);
+        } else switch (sizing) {
             .grow => growers += 1,
             // Its children are the row's items
             .contents => taken += widthContribution(el, .clipped, owner),
@@ -677,9 +730,28 @@ fn growShare(self: *Element, owner: *Frame) f64 {
         count += 1;
     }
     if (count > 1) {
-        taken += style_manager.gap(parent, .width) * (count - 1);
+        taken += style_manager.gap(row, .width) * (count - 1);
     }
-    return @max(0, row_width - taken) / @max(1, growers);
+    const free = @max(0, row_width - taken);
+    var share = free / @max(1, growers);
+    // Most rows fit on the first pass (including rows with no minimum)
+    while (share > 0 and largest_min_share > share) {
+        var frozen: f64 = 0;
+        var reserved: f64 = 0;
+        var children: TreeWalker.FlatChildren = .init(row.asNode(), .{ .frame = owner });
+        while (nextFlexItem(&children, style_manager)) |el| {
+            if (style_manager.growsFromZero(el) == false) continue;
+            const min_share = flexBase(el, row_width, owner).base - Edges.of(el, .width, true, owner).padding;
+            if (min_share <= share) continue;
+            reserved += min_share;
+            frozen += 1;
+        }
+        const remaining = @max(0, free - reserved) / @max(1, growers - frozen);
+        if (remaining >= share) break;
+        share = remaining;
+    }
+    style_manager.setCacheLayout(row, .grow_share, share);
+    return share;
 }
 
 // The width the children would take unconstrained: the sum of their
@@ -699,6 +771,11 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     const style_manager = &owner._style_manager;
     if (style_manager.getCachedLayout(self, kind)) |width| {
         return width;
+    }
+    // Sized as if empty, so its descendants' container queries can't size it
+    if (mode != .scrollable and style_manager.sizeContainment(self) != .normal) {
+        style_manager.setCacheLayout(self, kind, 0);
+        return 0;
     }
     const fill = StyleManager.fill_check.enter(style_manager);
     defer StyleManager.fill_check.exit(fill);
@@ -1314,6 +1391,9 @@ fn naturalBoxHeight(self: *Element, owner: *Frame) f64 {
     if (style_manager.aspectRatio(self)) |aspect| {
         return ratioHeight(self, aspect, edges, cached, owner);
     }
+    // A size container lands here when its height comes from around it (a
+    // percentage, a stretch), which isn't resolved: its content's stands in,
+    // as for any other box. Its queries don't read it, see queryHeight.
     const content = cached.content orelse measureContentHeight(self, owner);
     // The fallback stands in for an empty box, padding included
     const height = clampHeight(self, @max(own.value, content + edges.padding), edges, owner);
@@ -1330,7 +1410,7 @@ fn ratioHeight(self: *Element, aspect: StyleManager.UsedAspectRatio, edges: Edge
         @max(edges.padding, aspect.ratio.heightOf(boxWidth(self, owner)))
     else
         aspect.ratio.heightOf(innerWidth(self, owner)) + edges.padding;
-    if (self.getTag().isReplacedOrControl()) {
+    if (self.getTag().isReplacedOrControl() or style_manager.sizeContainment(self) == .size) {
         const clamped = clampHeight(self, height, edges, owner);
         style_manager.setCacheLayout(self, .box_height, clamped);
         return clamped;

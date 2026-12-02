@@ -51,6 +51,7 @@ fn dispatchKeyEvent(cmd: *CDP.Command) !void {
         code: ?[]const u8 = null,
         modifiers: u4 = 0,
         text: []const u8 = "",
+        autoRepeat: bool = false,
         // Reported as keyCode and which by keydown and keyup, as in Chrome.
         windowsVirtualKeyCode: u32 = 0,
         // Many optional parameters are not implemented yet, see documentation url.
@@ -80,6 +81,7 @@ fn dispatchKeyEvent(cmd: *CDP.Command) !void {
         .key = if (params.key.len > 0) params.key else params.text,
         .code = params.code,
         .keyCode = params.windowsVirtualKeyCode,
+        .repeat = params.autoRepeat,
         .altKey = modifiers.alt,
         .ctrlKey = modifiers.ctrl,
         .metaKey = modifiers.meta,
@@ -117,6 +119,8 @@ fn dispatchMouseEvent(cmd: *CDP.Command) !void {
         type: Type,
         button: Button = .none,
         clickCount: i32 = 0,
+        // Alt=1, Ctrl=2, Meta=4, Shift=8, as for dispatchKeyEvent.
+        modifiers: u4 = 0,
         deltaX: f64 = 0,
         deltaY: f64 = 0,
         // Many optional parameters are not implemented yet, see documentation url.
@@ -154,11 +158,12 @@ fn dispatchMouseEvent(cmd: *CDP.Command) !void {
         .forward => dom_button.fifth,
     };
 
+    const modifiers = cdpModifiers(params.modifiers);
     switch (params.type) {
-        .mousePressed => try Frame.user_input.triggerMousePress(frame, params.x, params.y, button, params.clickCount),
-        .mouseReleased => try Frame.user_input.triggerMouseRelease(frame, params.x, params.y, button, params.clickCount),
-        .mouseMoved => try Frame.user_input.triggerMouseMove(frame, params.x, params.y),
-        .mouseWheel => try Frame.user_input.triggerMouseWheel(frame, params.x, params.y, params.deltaX, params.deltaY),
+        .mousePressed => try Frame.user_input.triggerMousePress(frame, params.x, params.y, button, params.clickCount, modifiers),
+        .mouseReleased => try Frame.user_input.triggerMouseRelease(frame, params.x, params.y, button, params.clickCount, modifiers),
+        .mouseMoved => try Frame.user_input.triggerMouseMove(frame, params.x, params.y, modifiers),
+        .mouseWheel => try Frame.user_input.triggerMouseWheel(frame, params.x, params.y, params.deltaX, params.deltaY, modifiers),
     }
     // result already sent
 }
@@ -359,6 +364,58 @@ test "cdp.input: rawKeyDown dispatches keydown for keys without text" {
     try testing.expect((try ls.local.compileAndRun("keys.join() === 'Backspace' && inp.value === 'ab'", null)).isTrue());
 }
 
+test "cdp.input: dispatchKeyEvent exposes autoRepeat on keyboard events" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .url = "mcp_actions.html" });
+    const frame = (try testing.firstTarget(bc)).mainFrame().?;
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.getElementById('inp').focus();
+        \\window.keys = [];
+        \\for (const type of ['keydown', 'keypress', 'keyup']) {
+        \\  document.addEventListener(type, (e) => keys.push(e.type + ':' + e.key + ':' + e.repeat));
+        \\}
+    , null);
+
+    const Step = struct {
+        type: []const u8,
+        key: []const u8 = "Backspace",
+        text: []const u8 = "",
+        autoRepeat: ?bool = null,
+    };
+    const steps = [_]Step{
+        .{ .type = "keyDown" },
+        .{ .type = "keyDown", .autoRepeat = true },
+        .{ .type = "keyUp" },
+        .{ .type = "rawKeyDown", .autoRepeat = false },
+        .{ .type = "rawKeyDown", .autoRepeat = true },
+        .{ .type = "keyUp" },
+        .{ .type = "keyDown", .key = "a", .text = "a", .autoRepeat = true },
+        .{ .type = "keyUp", .key = "a", .autoRepeat = true },
+        .{ .type = "char", .key = "a", .text = "a", .autoRepeat = true },
+    };
+    for (steps, 1..) |step, id| {
+        const message = try std.json.Stringify.valueAlloc(testing.arena_allocator, .{
+            .id = id,
+            .method = "Input.dispatchKeyEvent",
+            .params = step,
+        }, .{ .emit_null_optional_fields = false });
+        try ctx.processMessage(message);
+        try ctx.expectSentResult(null, .{ .id = id });
+    }
+
+    const actual = try (try ls.local.compileAndRun("keys.join(',')", null)).toStringSlice();
+    const expected = "keydown:Backspace:false,keydown:Backspace:true,keyup:Backspace:false," ++
+        "keydown:Backspace:false,keydown:Backspace:true,keyup:Backspace:false,keydown:a:true,keypress:a:true,keyup:a:true,keypress:a:true";
+    try testing.expectEqualSlices(u8, expected, actual);
+}
+
 test "cdp.input: insertText replaces select()ed value of email and number inputs" {
     var ctx = try testing.context();
     defer ctx.deinit();
@@ -515,6 +572,51 @@ test "cdp.input: dispatchMouseEvent mouseReleased fires mouseup" {
     });
 
     const result = try ls.local.compileAndRun("window.released === true", null);
+    try testing.expect(result.isTrue());
+}
+
+test "cdp.input: dispatchMouseEvent modifiers reach the mouse events" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{});
+    const page = try bc.session.createPage();
+    const frame = page.frame().?;
+
+    const url = "http://localhost:9582/src/browser/tests/mcp_actions.html";
+    try frame.navigate(url, .{ .reason = .address_bar, .kind = .{ .push = null } });
+    try testing.waitForPage(bc);
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    var try_catch: lp.js.TryCatch = undefined;
+    try_catch.init(&ls.local);
+    defer try_catch.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\window.seen = [];
+        \\for (const t of ['mousemove', 'mousedown', 'mouseup', 'click', 'wheel']) {
+        \\  document.getElementById('hoverTarget').addEventListener(t, (e) => {
+        \\    window.seen.push(t + ':' + [e.altKey, e.ctrlKey, e.metaKey, e.shiftKey].map(Number).join(''));
+        \\  });
+        \\}
+    , null);
+
+    const rect_x = try (try ls.local.compileAndRun("document.getElementById('hoverTarget').getBoundingClientRect().x", null)).toF64();
+    const rect_y = try (try ls.local.compileAndRun("document.getElementById('hoverTarget').getBoundingClientRect().y", null)).toF64();
+
+    // Shift (8) on the move, Alt+Ctrl (1|2) on the press, Meta (4) on the release:
+    // each event reports the modifiers its own message carried.
+    try ctx.processMessage(.{ .id = 1, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mouseMoved", .x = rect_x, .y = rect_y, .modifiers = 8 } });
+    try ctx.processMessage(.{ .id = 2, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mousePressed", .x = rect_x, .y = rect_y, .button = "left", .clickCount = 1, .modifiers = 3 } });
+    try ctx.processMessage(.{ .id = 3, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mouseReleased", .x = rect_x, .y = rect_y, .button = "left", .clickCount = 1, .modifiers = 4 } });
+
+    try ctx.processMessage(.{ .id = 4, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mouseWheel", .x = rect_x, .y = rect_y, .deltaY = 1, .modifiers = 15 } });
+    try ctx.processMessage(.{ .id = 5, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mouseWheel", .x = rect_x, .y = rect_y, .deltaY = 1 } });
+
+    const result = try ls.local.compileAndRun("window.seen.join(' ') === 'mousemove:0001 mousedown:1100 mouseup:0010 click:0010 wheel:1111 wheel:0000'", null);
     try testing.expect(result.isTrue());
 }
 

@@ -152,6 +152,21 @@ pub const JsApi = struct {
     pub const sheet = bridge.accessor(Style.getSheet, null, .{});
 };
 
+pub const Build = struct {
+    pub fn attributeChange(element: *Element, name: String, _: String, frame: *Frame) !void {
+        if (!name.eql(comptime .wrap("media"))) {
+            return;
+        }
+        if (element.as(Style)._sheet) |sheet| {
+            sheet.rulesModified(frame);
+        }
+    }
+
+    pub fn attributeRemove(element: *Element, name: String, frame: *Frame) !void {
+        return attributeChange(element, name, .wrap(""), frame);
+    }
+};
+
 const testing = @import("../../../../testing.zig");
 test "WebApi: Style" {
     try testing.htmlRunner("element/html/style.html", .{});

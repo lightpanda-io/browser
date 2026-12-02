@@ -175,3 +175,20 @@
     testing.expectEqual(3, list.length);
   }
 </script>
+
+<script id=long_custom_tag_name>
+  {
+    // Longer than a String keeps inline, so the filter is copied.
+    const el = document.createElement('my-long-custom-element');
+    el.id = 'long';
+    document.body.appendChild(el);
+    const upper = document.getElementsByTagName('MY-LONG-CUSTOM-ELEMENT');
+    const list = document.getElementsByTagName('my-long-custom-element');
+    testing.expectEqual(1, list.length);
+    testing.expectEqual('long', list[0].id);
+    testing.expectEqual(1, upper.length);
+    testing.expectEqual(0, document.getElementsByTagName('my-long-custom-elements').length);
+    el.remove();
+    testing.expectEqual(0, list.length);
+  }
+</script>

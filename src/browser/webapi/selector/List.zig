@@ -455,7 +455,7 @@ fn matchNextSibling(node: *Node, compound: Selector.Compound, scope: *Node, nth:
 
 fn matchesCompound(el: *Node.Element, compound: Selector.Compound, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
     // For compound selectors, ALL parts must match
-    for (compound.parts) |part| {
+    for (compound.parts) |*part| {
         if (!matchesPart(el, part, scope, nth, frame)) {
             return false;
         }
@@ -464,8 +464,8 @@ fn matchesCompound(el: *Node.Element, compound: Selector.Compound, scope: *Node,
 }
 
 /// As this changes, we need to review Parser.neverMatches to make sure it's still in sync.
-fn matchesPart(el: *Node.Element, part: Part, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
-    switch (part) {
+fn matchesPart(el: *Node.Element, part: *const Part, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
+    switch (part.*) {
         .id => |id| {
             const element_id = el.getAttributeInterned("id") orelse return false;
             return std.mem.eql(u8, element_id, id);
@@ -505,7 +505,7 @@ fn matchesTagName(el: *Node.Element, lower: []const u8) bool {
     return std.ascii.eqlIgnoreCase(el.getLocalName(), lower);
 }
 
-fn matchesAttribute(el: *Node.Element, attr: Selector.Attribute) bool {
+fn matchesAttribute(el: *Node.Element, attr: *const Selector.Attribute) bool {
     // Attribute names match ASCII case-insensitively on HTML elements (both
     // sides lowercased) and case-sensitively on foreign elements, whose
     // attributes are stored as written.
@@ -537,7 +537,7 @@ fn contains(haystack: []const u8, needle: []const u8) bool {
 
 /// Whether an attribute holding `value` matches `attr`, on an HTML element
 /// or a foreign one.
-pub fn matchesAttributeValue(value: []const u8, attr: Selector.Attribute, html: bool) bool {
+pub fn matchesAttributeValue(value: []const u8, attr: *const Selector.Attribute, html: bool) bool {
     const case_insensitive = switch (attr.value_case) {
         .sensitive => false,
         .insensitive => true,

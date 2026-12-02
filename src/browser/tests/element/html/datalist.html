@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+
+<input id="car" list="cars">
+<datalist id="cars">
+  <option value="Audi">
+  <option value="BMW" label="Bavarian">
+  <div><option value="Citroen" disabled></option></div>
+</datalist>
+
+<script id="options">
+  {
+    const list = document.getElementById('cars');
+    testing.expectEqual(true, list.options instanceof HTMLCollection);
+    testing.expectEqual(3, list.options.length);
+    testing.expectEqual('Audi', list.options[0].value);
+    testing.expectEqual('Bavarian', list.options[1].label);
+    // Options nested deeper than a child still count (descendants, not children).
+    testing.expectEqual('Citroen', list.options[2].value);
+    testing.expectEqual(true, list.options[2].disabled);
+  }
+</script>
+
+<script id="via_input_list">
+  {
+    const input = document.getElementById('car');
+    testing.expectEqual(document.getElementById('cars'), input.list);
+    testing.expectEqual(3, input.list.options.length);
+  }
+</script>
+
+<script id="live">
+  {
+    const list = document.getElementById('cars');
+    const options = list.options;
+    const extra = document.createElement('option');
+    extra.value = 'Dacia';
+    list.appendChild(extra);
+    testing.expectEqual(4, options.length);
+    testing.expectEqual('Dacia', options[3].value);
+    testing.expectEqual(true, options === list.options);
+    extra.remove();
+    testing.expectEqual(3, options.length);
+  }
+</script>
+
+<script id="namespace">
+  {
+    const list = document.createElement('datalist');
+    list.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'option'));
+    const option = document.createElement('option');
+    list.appendChild(option);
+    testing.expectEqual(1, list.options.length);
+    testing.expectEqual(option, list.options[0]);
+  }
+</script>
+
+<script id="empty">
+  {
+    testing.expectEqual(0, document.createElement('datalist').options.length);
+  }
+</script>

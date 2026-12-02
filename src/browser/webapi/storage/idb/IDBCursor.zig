@@ -210,11 +210,14 @@ pub fn @"continue"(self: *IDBCursor, key_arg: ?js.Value, exec: *Execution) !void
 }
 
 fn continuePrimaryKey(self: *IDBCursor, key_arg: js.Value, primary_key_arg: js.Value, exec: *Execution) !void {
+    try self.assertActiveAndLive();
     // Only meaningful on an index cursor with a directed (non-unique) direction.
     if (self._index_id == null or self._direction.unique()) {
         return error.InvalidAccessError;
     }
-    try self.assertIterable();
+    if (self._got_value == false) {
+        return error.InvalidStateError;
+    }
 
     const reverse = self._direction.reverse();
     // Key conversion (DataError) precedes clearing the got-value flag; see continue().
@@ -420,12 +423,21 @@ pub fn getValueJs(self: *IDBCursor, exec: *Execution) !?js.Value {
     return value;
 }
 
+// Spec order: transaction active, then source deleted, then got value.
 fn assertIterable(self: *IDBCursor) !void {
-    if (self._txn._settled == true) {
-        return error.TransactionInactiveError;
-    }
-
+    try self.assertActiveAndLive();
     if (self._got_value == false) {
+        return error.InvalidStateError;
+    }
+}
+
+fn assertActiveAndLive(self: *IDBCursor) !void {
+    try self._txn.assertActive();
+    const deleted = switch (self._source) {
+        .store => |store| store._deleted,
+        .index => |idx| idx._deleted or idx._store._deleted,
+    };
+    if (deleted) {
         return error.InvalidStateError;
     }
 }

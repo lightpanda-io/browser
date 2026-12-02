@@ -1108,3 +1108,30 @@ test "WebApi: WebSocket send owns its message arena once when the unpause fails"
     // queued with its arena already released.
     try testing.expectEqual(0, ws._send_queue.items.len);
 }
+
+// Production crash: an error event a promise was rejected with outlived its
+// WebSocket. Once the socket's wrapper was collected, reading event.target
+// returned freed memory.
+test "WebApi: an event keeps its WebSocket target alive" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    const ws = try WebSocket.init("ws://127.0.0.1:9584/", null, &frame.js.execution);
+    const refs = ws._rc._refs.load(.monotonic);
+
+    const event = try Event.initTrusted(comptime .wrap("error"), .{}, frame.page);
+    event.acquireRef();
+    try frame.js.execution.dispatch(ws.asEventTarget(), event, .{ .context = "test" });
+    try testing.expectEqual(refs + 1, ws._rc._refs.load(.monotonic));
+
+    // Dispatching it again doesn't take a second reference.
+    try frame.js.execution.dispatch(ws.asEventTarget(), event, .{ .context = "test" });
+    try testing.expectEqual(refs + 1, ws._rc._refs.load(.monotonic));
+
+    event.releaseRef(frame.page);
+    try testing.expectEqual(refs, ws._rc._refs.load(.monotonic));
+}

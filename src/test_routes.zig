@@ -313,6 +313,21 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    if (std.mem.eql(u8, path, "/307-echo-body")) {
+        // A 307 keeps the method and the body: /echo_body shows the body
+        // that was sent again.
+        var body_buf: [4096]u8 = undefined;
+        if (req.head.method.requestHasBody()) {
+            _ = try req.readerExpectNone(&body_buf).allocRemaining(req_allocator, .limited(body_buf.len));
+        }
+        return req.respond("", .{
+            .status = .temporary_redirect,
+            .extra_headers = &.{
+                .{ .name = "Location", .value = "/echo_body" },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/redirect-bad-port")) {
         return req.respond("", .{
             .status = .found,
@@ -445,6 +460,23 @@ pub fn handle(req: *std.http.Server.Request) !void {
     if (std.mem.eql(u8, path, "/xhr/404")) {
         return req.respond("Not Found", .{
             .status = .not_found,
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain" },
+            },
+        });
+    }
+
+    // Plain text documents in a legacy encoding and in UTF-16 (BOM only).
+    if (std.mem.eql(u8, path, "/src/browser/tests/latin1.txt")) {
+        return req.respond("caf\xe9 & <b>", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain; charset=iso-8859-1" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/src/browser/tests/utf16le.txt")) {
+        return req.respond("\xff\xfec\x00a\x00f\x00\xe9\x00<\x00", .{
             .extra_headers = &.{
                 .{ .name = "Content-Type", .value = "text/plain" },
             },
@@ -643,6 +675,30 @@ pub fn handle(req: *std.http.Server.Request) !void {
 
     if (std.mem.eql(u8, path, "/xhr/no_content_type")) {
         return req.respond("untyped", .{});
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/latin1")) {
+        return req.respond("caf\xe9", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain; charset=iso-8859-1" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/shift_jis")) {
+        return req.respond("\x82\xa0\x93\xfa", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain; charset=Shift_JIS" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/utf16le_bom")) {
+        return req.respond("\xFF\xFEh\x00i\x00", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain" },
+            },
+        });
     }
 
     if (std.mem.eql(u8, path, "/xhr/binary")) {
@@ -1061,17 +1117,19 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
-    if (std.mem.eql(u8, path, "/echo_body")) {
+    if (std.mem.eql(u8, path, "/echo_body") or std.mem.startsWith(u8, path, "/echo_body?charset=")) {
         // Echo the request body back verbatim, so tests can assert on the bytes
-        // a request actually sent rather than just on its status.
+        // a request actually sent rather than just on its status. `?charset=`
+        // sets the charset the response declares.
         var body_buf: [4096]u8 = undefined;
         const body = if (req.head.method.requestHasBody())
             try req.readerExpectNone(&body_buf).allocRemaining(req_allocator, .limited(body_buf.len))
         else
             "";
+        const charset = if (std.mem.findScalar(u8, path, '=')) |i| path[i + 1 ..] else "utf-8";
         return req.respond(body, .{
             .extra_headers = &.{
-                .{ .name = "Content-Type", .value = "text/plain; charset=utf-8" },
+                .{ .name = "Content-Type", .value = try std.fmt.allocPrint(req_allocator, "text/plain; charset={s}", .{charset}) },
             },
         });
     }

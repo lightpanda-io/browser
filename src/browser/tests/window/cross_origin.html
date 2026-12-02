@@ -10,20 +10,22 @@
 {
   const ALT_BASE = testing.BASE_URL.replace('127.0.0.1', 'localhost');
 
-  {
-    let iframe2 = document.createElement('iframe');
-    iframe2.src = ALT_BASE + 'window/support/frame1.html';
-    document.documentElement.appendChild(iframe2);
-  }
+  let iframe2 = document.createElement('iframe');
+  iframe2.src = ALT_BASE + 'window/support/frame1.html';
+  document.documentElement.appendChild(iframe2);
 
-  {
-    let iframe3 = document.createElement('iframe');
-    iframe3.src = ALT_BASE + 'window/support/frame2.html';
-    document.documentElement.appendChild(iframe3);
-  }
+  let iframe3 = document.createElement('iframe');
+  iframe3.src = ALT_BASE + 'window/support/frame2.html';
+  document.documentElement.appendChild(iframe3);
+
+  // cross_origin_window's iframe also loads frame1.html, which posts here too.
+  const frames = [document.querySelector('iframe'), iframe2, iframe3];
 
   let captures = [];
   window.addEventListener('message', (e) => {
+    if (!frames.some((f) => f.contentWindow === e.source)) {
+      return;
+    }
     captures.push(e.data);
     if (captures.length == 3) {
       state.resolve();

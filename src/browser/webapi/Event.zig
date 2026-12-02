@@ -45,6 +45,10 @@ _target: ?*EventTarget = null,
 _current_target: ?*EventTarget = null,
 _dispatch_target: ?*EventTarget = null, // Original target for composedPath()
 _dispatch_related_target: ?*EventTarget = null,
+// The dispatch target, when it is reference-counted (e.g. a WebSocket): the
+// event keeps it alive, since `target` can be read after the target's own JS
+// wrapper is collected (e.g. an error event a promise was rejected with).
+_held_target: ?*EventTarget = null,
 _prevent_default: bool = false,
 _stop_propagation: bool = false,
 _stop_immediate_propagation: bool = false,
@@ -174,11 +178,25 @@ fn initEvent(
     self._prevent_default = false;
 }
 
+pub fn holdTarget(self: *Event, target: *EventTarget, page: *Page) void {
+    if (self._held_target == target) {
+        return;
+    }
+    const held = target.retain(page);
+    if (self._held_target) |previous| {
+        previous.releaseRetained(page);
+    }
+    self._held_target = if (held) target else null;
+}
+
 pub fn acquireRef(self: *Event) void {
     self._rc.acquire();
 }
 
 pub fn deinit(self: *Event, page: *Page) void {
+    if (self._held_target) |target| {
+        target.releaseRetained(page);
+    }
     deinitSubtypes(self, page);
     self._arena.release();
 }
@@ -289,18 +307,6 @@ pub fn getType(self: *const Event) []const u8 {
     return self._type_string.str();
 }
 
-fn getBubbles(self: *const Event) bool {
-    return self._bubbles;
-}
-
-fn getCancelable(self: *const Event) bool {
-    return self._cancelable;
-}
-
-fn getComposed(self: *const Event) bool {
-    return self._composed;
-}
-
 pub fn getTarget(self: *const Event) ?*EventTarget {
     return self._target;
 }
@@ -339,10 +345,6 @@ pub fn setReturnValue(self: *Event, v: bool) void {
             self._prevent_default = true;
         }
     }
-}
-
-fn getCancelBubble(self: *const Event) bool {
-    return self._stop_propagation;
 }
 
 fn setCancelBubble(self: *Event) void {
@@ -515,14 +517,14 @@ pub const JsApi = struct {
         }
     }.wrap, .{});
     pub const @"type" = bridge.accessor(Event.getType, null, .{});
-    pub const bubbles = bridge.accessor(Event.getBubbles, null, .{});
-    pub const cancelable = bridge.accessor(Event.getCancelable, null, .{});
-    pub const composed = bridge.accessor(Event.getComposed, null, .{});
+    pub const bubbles = bridge.fastAccessor("_bubbles", null);
+    pub const cancelable = bridge.fastAccessor("_cancelable", null);
+    pub const composed = bridge.fastAccessor("_composed", null);
     pub const target = bridge.accessor(Event.getTarget, null, .{});
     pub const srcElement = bridge.accessor(Event.getTarget, null, .{});
     pub const currentTarget = bridge.accessor(Event.getCurrentTarget, null, .{});
     pub const eventPhase = bridge.accessor(Event.getEventPhase, null, .{});
-    pub const defaultPrevented = bridge.accessor(Event.getDefaultPrevented, null, .{});
+    pub const defaultPrevented = bridge.fastAccessor("_prevent_default", null);
     pub const timeStamp = bridge.accessor(Event.getTimeStamp, null, .{});
     pub const isTrusted = bridge.accessor(Event.getIsTrusted, null, .{ .unforgeable = true, .deletable = false });
     pub const preventDefault = bridge.function(Event.preventDefault, .{});
@@ -533,7 +535,7 @@ pub const JsApi = struct {
     // deprecated
     pub const returnValue = bridge.accessor(Event.getReturnValue, Event.setReturnValue, .{});
     // deprecated
-    pub const cancelBubble = bridge.accessor(Event.getCancelBubble, Event.setCancelBubble, .{});
+    pub const cancelBubble = bridge.fastAccessor("_stop_propagation", Event.setCancelBubble);
 
     // Event phase constants
     pub const NONE = bridge.property(@backingInt(EventPhase.none), .{ .template = true });
