@@ -58,6 +58,9 @@ _result: Result = .{ .none = js.Undefined{} },
 // whether or not we own th result value, if we do, we can free it once we know
 // it cannot be used
 _result_owned: bool = false,
+// acquireRef calls not yet released. The result is released early once there
+// are no more.
+_holders: u32 = 0,
 // A strong handle on our JS object while an event is pending. The identity map
 // only holds JS objects weakly, so without it a request that JS stopped
 // referencing can be collected before its event fires, and the event would
@@ -118,11 +121,12 @@ pub fn asEventTarget(self: *IDBRequest) *EventTarget {
     return self._proto;
 }
 
-// The FC machinery calls these when a JS wrapper is created/collected. A
-// request created through a transaction lives on that transaction's arena and
-// forwards its wrapper pins there; open/delete requests are page-scoped and
-// pin nothing.
+// Called when a JS wrapper is created/collected, and by an event targeting the
+// request (Event.holdTarget). A request created through a transaction lives
+// on that transaction's arena and forwards its pins there; open/delete
+// requests are page-scoped and pin nothing.
 pub fn acquireRef(self: *IDBRequest) void {
+    self._holders += 1;
     switch (self._txn) {
         .owned => |txn| txn.acquireRef(),
         .none, .borrowed => {},
@@ -130,9 +134,10 @@ pub fn acquireRef(self: *IDBRequest) void {
 }
 
 pub fn releaseRef(self: *IDBRequest, page: *Page) void {
-    if (self._op == .none and self._ready_state == .done) {
-        // v8 is done with this request and we're done with it. Eagerly release
-        // our value
+    self._holders -= 1;
+    if (self._holders == 0 and self._op == .none and self._ready_state == .done) {
+        // Nothing can read this request anymore and we're done with it.
+        // Eagerly release our value
         self.clearOwnedResult();
     }
     switch (self._txn) {
@@ -314,6 +319,7 @@ fn fireError(self: *IDBRequest, exec: *Execution) !void {
     const et = self.asEventTarget();
     event._target = et;
     event._dispatch_target = et;
+    event.holdTarget(et, exec.page);
 
     try exec.dispatch(et, event, .{ .context = "IDBRequest.error", .inject_target = false });
     if (txn) |tx| {

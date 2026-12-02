@@ -23,6 +23,7 @@ const js = @import("../js/js.zig");
 const Page = @import("../Page.zig");
 const Frame = @import("../Frame.zig");
 const Factory = @import("../Factory.zig");
+const reflect = @import("../reflect.zig");
 const EventManager = @import("../EventManager.zig");
 
 const Node = @import("Node.zig");
@@ -198,56 +199,25 @@ pub fn subtype(self: *const EventTarget, comptime T: type) *T {
     return sub;
 }
 
-// Takes a reference on the most specific type in the target's chain that owns
-// an lp.RC (e.g. a WebSocket or an XMLHttpRequest), so the target outlives its
-// JS wrapper. Returns false if none does, as for nodes and windows, which live
-// as long as their frame. Uses the RC directly: some types' acquireRef and
-// releaseRef track their JS wrapper instead (IDBRequest's releaseRef drops its
-// result).
-pub fn retain(self: *EventTarget) bool {
-    return refChain(self, .acquire, null);
+// Takes the reference a JS wrapper of this target would (see
+// reflect.refMostSpecific), so the target outlives its wrapper. Returns false
+// for nodes and windows, which live as long as their frame, and for types
+// that aren't reference-counted. Not named acquireRef: Local.findFinalizerType
+// would make EventTarget the finalizer type of every target.
+pub fn retain(self: *EventTarget, page: *Page) bool {
+    return self.refMostSpecific(.acquire, page);
 }
 
 // Undoes a retain that returned true.
 pub fn releaseRetained(self: *EventTarget, page: *Page) void {
-    _ = refChain(self, .release, page);
+    _ = self.refMostSpecific(.release, page);
 }
 
-fn refChain(value: anytype, comptime op: enum { acquire, release }, page: ?*Page) bool {
-    const T = @typeInfo(@TypeOf(value)).pointer.child;
-    if (comptime T == Node or T == Window) {
-        return false;
-    }
-    if (comptime @hasField(T, "_type")) {
-        switch (@typeInfo(@TypeOf(value._type))) {
-            .@"enum" => if (comptime @hasDecl(T, "Subtype")) {
-                switch (value._type) {
-                    inline else => |tag| {
-                        const S = T.Subtype(tag);
-                        if (S != T and refChain(value.subtype(S), op, page)) {
-                            return true;
-                        }
-                    },
-                }
-            },
-            .@"union" => switch (value._type) {
-                inline else => |child| if (@typeInfo(@TypeOf(child)) == .pointer) {
-                    if (refChain(child, op, page)) {
-                        return true;
-                    }
-                },
-            },
-            else => {},
-        }
-    }
-    if (comptime @hasField(T, "_rc") and @FieldType(T, "_rc") == lp.RC) {
-        switch (op) {
-            .acquire => value._rc.acquire(),
-            .release => value._rc.release(value, page.?),
-        }
-        return true;
-    }
-    return false;
+fn refMostSpecific(self: *EventTarget, comptime op: reflect.RefOp, page: *Page) bool {
+    return switch (self._type) {
+        .generic, .node, .window => false,
+        inline else => |tag| reflect.refMostSpecific(self.subtype(Subtype(tag)), op, page),
+    };
 }
 
 // Returns the target as a more specific type, or null if it isn't a `T`.

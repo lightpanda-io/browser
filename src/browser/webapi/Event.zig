@@ -182,7 +182,7 @@ pub fn holdTarget(self: *Event, target: *EventTarget, page: *Page) void {
     if (self._held_target == target) {
         return;
     }
-    const held = target.retain();
+    const held = target.retain(page);
     if (self._held_target) |previous| {
         previous.releaseRetained(page);
     }
