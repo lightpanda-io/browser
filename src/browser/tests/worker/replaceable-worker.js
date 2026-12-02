@@ -1,7 +1,7 @@
-// `console`, `self` and `origin` are [Replaceable] on WorkerGlobalScope: assignment must
+// `console` and `origin` are replaceable on WorkerGlobalScope: assignment must
 // replace the value even in strict mode, rather than throwing through the
-// getter-only accessor. Capture the global in a local binding first, since
-// `self` is itself replaceable (reassigning it would break global lookups).
+// getter-only accessor. `self` is not [Replaceable] there (unlike Window.self):
+// strict-mode assignment throws and the value is kept.
 (function () {
   "use strict";
   const g = self;
@@ -14,11 +14,13 @@
     g.console = prevConsole;
     results.console_restored = g.console === prevConsole;
 
-    const prevSelf = g.self;
-    g.self = "REPLACED";
-    results.self_replaced = g.self === "REPLACED";
-    g.self = prevSelf;
-    results.self_restored = g.self === prevSelf;
+    try {
+      g.self = "REPLACED";
+      results.self_threw = false;
+    } catch (e) {
+      results.self_threw = e instanceof TypeError;
+    }
+    results.self_kept = g.self === g;
 
     results.origin = g.origin;
     g.origin = "REPLACED";

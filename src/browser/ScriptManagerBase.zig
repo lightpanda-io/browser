@@ -1356,7 +1356,7 @@ test "ScriptManagerBase: dynamic import whose submit fails synchronously rejects
     ls.local.runMicrotasks();
 
     try testing.expect(sm.async_scripts.first == null);
-    try testing.expectEqual(true, (try ls.local.exec("globalThis.__dyn === 'TestSubmitFailure'", null)).toBool());
+    try testing.expectEqual(true, (try ls.local.exec("globalThis.__dyn === 'TypeError: Failed to fetch dynamically imported module: http://127.0.0.1:9582/fails-at-submit.js'", null)).toBool());
 }
 
 test "ScriptManagerBase: waitForImport stops when teardown is pending" {

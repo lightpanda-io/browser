@@ -38,7 +38,8 @@
     try {
       await import('./modules/nonexistent.js');
     } catch (e) {
-      import_404_threw = e.toString().includes('Abort');
+      import_404_threw = e instanceof TypeError &&
+        e.message === 'Failed to fetch dynamically imported module: ' + new URL('./modules/nonexistent.js', self.location.href);
     }
     results.import_404_threw = import_404_threw;
 
