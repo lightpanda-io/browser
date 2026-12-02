@@ -312,7 +312,7 @@ fn _tick(self: *Runner, comptime is_cdp: bool, timeout_ms: u32, conditions: []Wa
         const frame = &page.frame;
         switch (frame._parse_state) {
             .err => |err| {
-                frame._parse_state = .{ .raw_done = @errorName(err) };
+                frame._parse_state = .raw_done;
                 condition.status = .{ .err = err };
             },
             .raw_done => {
