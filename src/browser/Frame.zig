@@ -2059,7 +2059,7 @@ fn processBody(self: *Frame, transfer: *HttpClient.Transfer, body: []const u8) !
                 // once the body is complete.
                 const label = Mime.bomCharset(body) orelse mime.explicitCharset();
                 self.charset = if (h5e.EncodingInfo.forLabel(label)) |info| info.name() else "UTF-8";
-                self._parse_state = .{ .text = .empty };
+                self._parse_state = .text;
             },
             .image_jpeg, .image_gif, .image_png, .image_webp => {
                 self._parse_state = .{ .image = .empty };
@@ -2069,8 +2069,8 @@ fn processBody(self: *Frame, transfer: *HttpClient.Transfer, body: []const u8) !
     }
 
     switch (self._parse_state) {
-        .html => {},
-        .text, .raw, .image => |*buf| try buf.appendSlice(self.page_arena, body),
+        .html, .text => {},
+        .raw, .image => |*buf| try buf.appendSlice(self.page_arena, body),
         .download => |*download| download.feed(body) catch {
             // Like Chrome, a failed download doesn't fail the navigation:
             // report it canceled, then let `done` commit the same empty
@@ -2161,10 +2161,10 @@ fn frameDone(self: *Frame, body: []const u8) !void {
                 self._script_manager.staticScriptsDone();
             }
         },
-        .text => |buf| {
+        .text => {
             const allocator = parse_arena.allocator();
             const encoding = h5e.EncodingInfo.forLabel(self.charset) orelse h5e.EncodingInfo.utf8();
-            const text = try h5e.validUtf8(allocator, encoding, buf.items);
+            const text = try h5e.validUtf8(allocator, encoding, body);
 
             var html: std.ArrayList(u8) = .empty;
             // The parser drops a newline right after <pre>; this one
@@ -3936,11 +3936,11 @@ fn nodeIsReady(self: *Frame, comptime from_parser: bool, node: *Node) !void {
 const ParseState = union(enum) {
     pre,
     complete,
+    text,
     err: anyerror,
     html: struct {
         xml: bool = false,
     },
-    text: std.ArrayList(u8),
     image: std.ArrayList(u8),
     raw: std.ArrayList(u8),
     raw_done: []const u8,
