@@ -99,7 +99,7 @@ pub const Conn = struct {
         return .{ .stmt = stmt };
     }
 
-    fn prepare(self: Conn, sql: []const u8) !Statement {
+    pub fn prepare(self: Conn, sql: []const u8) !Statement {
         var stmt: ?*c.sqlite3_stmt = null;
         var pz_tail: [*:0]const u8 = undefined;
 
@@ -109,16 +109,6 @@ pub const Conn = struct {
         }
 
         return .{ .stmt = stmt.?, .conn = self.conn };
-    }
-
-    pub fn prepareCached(self: Conn, cache: *StmtCache, allocator: std.mem.Allocator, sql: []const u8) !Statement {
-        if (cache.get(sql)) |stmt| {
-            return .{ .stmt = stmt, .conn = self.conn };
-        }
-
-        const statement = try self.prepare(sql);
-        try cache.put(allocator, sql, statement.stmt);
-        return statement;
     }
 
     const BeginKind = enum { deferred, immediate, exclusive };
@@ -151,28 +141,6 @@ pub const Conn = struct {
 
     pub fn lastError(self: Conn) [:0]const u8 {
         return std.mem.span(c.sqlite3_errmsg(self.conn));
-    }
-};
-
-// Prepared statements keyed by their SQL text, for a single connection.
-pub const StmtCache = struct {
-    map: std.StringHashMapUnmanaged(*c.sqlite3_stmt) = .empty,
-
-    pub fn get(self: StmtCache, sql: []const u8) ?*c.sqlite3_stmt {
-        return self.map.get(sql);
-    }
-
-    pub fn put(self: *StmtCache, allocator: std.mem.Allocator, sql: []const u8, stmt: *c.sqlite3_stmt) !void {
-        try self.map.put(allocator, sql, stmt);
-    }
-
-    // Finalizes every statement it's holding and frees the map itself.
-    pub fn deinit(self: *StmtCache, allocator: std.mem.Allocator) void {
-        var it = self.map.valueIterator();
-        while (it.next()) |stmt| {
-            _ = c.sqlite3_finalize(stmt.*);
-        }
-        self.map.deinit(allocator);
     }
 };
 
@@ -256,6 +224,13 @@ pub const Statement = struct {
                 c.SQLITE_ROW => continue,
                 else => |rc| return errorFromCode(rc),
             }
+        }
+    }
+
+    pub fn clearBindings(self: Statement) !void {
+        switch (c.sqlite3_clear_bindings(self.stmt)) {
+            c.SQLITE_OK => return,
+            else => |rc| return errorFromCode(rc),
         }
     }
 

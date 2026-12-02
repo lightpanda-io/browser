@@ -23,93 +23,188 @@ const Sqlite = @import("Sqlite.zig");
 const Thread = std.Thread;
 const Allocator = std.mem.Allocator;
 
-const Pool = @This();
+// `queries` is a comptime struct literal mapping names to SQL text, e.g.
+// `.{ .purge = "delete from ...", .get = "select ... where url = $1" }`.
+// Each pooled connection gets its own slot per name, so a prepared
+// statement is reused across calls without a hash lookup or an allocator:
+// the name is resolved to an array index at comptime.
+pub fn Pool(comptime queries: anytype) type {
+    const N = @typeInfo(@TypeOf(queries)).@"struct".field_names.len;
 
-available: usize,
-mutex: std.Io.Mutex,
-cond: std.Io.Condition,
-conns: []Sqlite.Conn,
-starve_timeout: std.Io.Duration = .fromSeconds(2),
+    return struct {
+        const Self = @This();
 
-pub fn init(allocator: Allocator, path: [:0]const u8) !Pool {
-    // can't have a pool of connections to in-memory database, so, to keep the
-    // API simple, we create a pool of 1.
-    const count: usize = if (std.mem.eql(u8, path, ":memory:")) 1 else 5;
+        pub const Query = std.meta.FieldEnum(@TypeOf(queries));
 
-    var conns = try allocator.alloc(Sqlite.Conn, count);
-    errdefer allocator.free(conns);
+        const Slot = struct {
+            conn: Sqlite.Conn,
+            cache: [N]?Sqlite.Statement = @splat(null),
+        };
 
-    var initialized: usize = 0;
-    errdefer {
-        for (0..initialized) |i| {
-            conns[i].close();
+        available: usize,
+        mutex: std.Io.Mutex,
+        cond: std.Io.Condition,
+        slots: []Slot,
+        starve_timeout: std.Io.Duration = .fromSeconds(2),
+
+        pub fn init(allocator: Allocator, path: [:0]const u8) !Self {
+            // can't have a pool of connections to in-memory database, so, to keep the
+            // API simple, we create a pool of 1.
+            const count: usize = if (std.mem.eql(u8, path, ":memory:")) 1 else 5;
+
+            var slots = try allocator.alloc(Slot, count);
+            errdefer allocator.free(slots);
+
+            var initialized: usize = 0;
+            errdefer {
+                for (0..initialized) |i| {
+                    slots[i].conn.close();
+                }
+            }
+
+            for (0..count) |i| {
+                slots[i] = .{ .conn = try Sqlite.Conn.open(path) };
+                initialized += 1;
+                try slots[i].conn.busyTimeout(1000);
+            }
+
+            return .{
+                .cond = .init,
+                .mutex = .init,
+                .slots = slots,
+                .available = count,
+            };
         }
-    }
 
-    for (0..count) |i| {
-        conns[i] = try Sqlite.Conn.open(path);
-        initialized += 1;
-        try conns[i].busyTimeout(1000);
-    }
+        pub fn deinit(self: *Self, allocator: Allocator) void {
+            for (self.slots) |*slot| {
+                finalizeAll(slot);
+                slot.conn.close();
+            }
+            allocator.free(self.slots);
+        }
 
-    return .{
-        .cond = .init,
-        .mutex = .init,
-        .conns = conns,
-        .available = count,
+        fn finalizeAll(slot: *Slot) void {
+            for (&slot.cache) |*cached| {
+                if (cached.*) |stmt| {
+                    stmt.deinit();
+                    cached.* = null;
+                }
+            }
+        }
+
+        pub fn acquire(self: *Self) !Conn {
+            const slots = self.slots;
+
+            self.mutex.lockUncancelable(lp.io);
+            // Set on the first wait, so the fast path doesn't read the clock.
+            var deadline: ?std.Io.Timeout = null;
+            while (true) {
+                const available = self.available;
+                if (available == 0) {
+                    const timeout = deadline orelse blk: {
+                        const d = (std.Io.Timeout{ .duration = .{
+                            .raw = self.starve_timeout,
+                            .clock = .awake,
+                        } }).toDeadline(lp.io);
+                        deadline = d;
+                        break :blk d;
+                    };
+                    self.cond.waitTimeout(lp.io, &self.mutex, timeout) catch |err| {
+                        self.mutex.unlock(lp.io);
+                        return err;
+                    };
+                    continue;
+                }
+                const index = available - 1;
+                const slot = slots[index];
+                self.available = index;
+                self.mutex.unlock(lp.io);
+                return .{ .slot = slot };
+            }
+        }
+
+        pub fn release(self: *Self, conn: Conn) void {
+            var slots = self.slots;
+
+            self.mutex.lockUncancelable(lp.io);
+            const available = self.available;
+            slots[available] = conn.slot;
+            self.available = available + 1;
+            self.mutex.unlock(lp.io);
+            self.cond.signal(lp.io);
+        }
+
+        pub const Row = struct {
+            stmt: Sqlite.Statement,
+
+            pub fn get(self: Row, comptime T: type, index: usize) T {
+                return self.stmt.get(T, index);
+            }
+
+            // Resets the (still cached) statement rather than finalizing it.
+            pub fn deinit(self: Row) void {
+                self.stmt.reset() catch {};
+            }
+        };
+
+        pub const Conn = struct {
+            slot: Slot,
+
+            // Escape hatch for one-off SQL that doesn't belong in `queries`
+            // (schema setup, migrations, pragmas, tests).
+            pub fn raw(self: Conn) Sqlite.Conn {
+                return self.slot.conn;
+            }
+
+            pub fn changes(self: Conn) i64 {
+                return self.slot.conn.changes();
+            }
+
+            pub fn exec(self: *Conn, comptime name: Query, values: anytype) !void {
+                const stmt = try self.prepared(name);
+                defer stmt.reset() catch {};
+
+                try stmt.clearBindings();
+                try stmt.bind(values);
+                try stmt.stepToCompletion();
+            }
+
+            pub fn row(self: *Conn, comptime name: Query, values: anytype) !?Row {
+                const stmt = try self.prepared(name);
+                errdefer stmt.reset() catch {};
+
+                try stmt.clearBindings();
+                try stmt.bind(values);
+                if (try stmt.step() == false) {
+                    try stmt.reset();
+                    return null;
+                }
+                return .{ .stmt = stmt };
+            }
+
+            fn prepared(self: *Conn, comptime name: Query) !Sqlite.Statement {
+                const idx = @backingInt(name);
+                if (self.slot.cache[idx]) |stmt| {
+                    return stmt;
+                }
+                const sql = @field(queries, @tagName(name));
+                const stmt = try self.slot.conn.prepare(sql);
+                self.slot.cache[idx] = stmt;
+                return stmt;
+            }
+        };
     };
 }
 
-pub fn deinit(self: *Pool, allocator: Allocator) void {
-    for (self.conns) |conn| {
-        conn.close();
-    }
-    allocator.free(self.conns);
-}
-
-pub fn acquire(self: *Pool) !Sqlite.Conn {
-    const conns = self.conns;
-
-    self.mutex.lockUncancelable(lp.io);
-    // Set on the first wait, so the fast path doesn't read the clock.
-    var deadline: ?std.Io.Timeout = null;
-    while (true) {
-        const available = self.available;
-        if (available == 0) {
-            const timeout = deadline orelse blk: {
-                const d = (std.Io.Timeout{ .duration = .{
-                    .raw = self.starve_timeout,
-                    .clock = .awake,
-                } }).toDeadline(lp.io);
-                deadline = d;
-                break :blk d;
-            };
-            self.cond.waitTimeout(lp.io, &self.mutex, timeout) catch |err| {
-                self.mutex.unlock(lp.io);
-                return err;
-            };
-            continue;
-        }
-        const index = available - 1;
-        const conn = conns[index];
-        self.available = index;
-        self.mutex.unlock(lp.io);
-        return conn;
-    }
-}
-
-pub fn release(self: *Pool, conn: Sqlite.Conn) void {
-    var conns = self.conns;
-
-    self.mutex.lockUncancelable(lp.io);
-    const available = self.available;
-    conns[available] = conn;
-    self.available = available + 1;
-    self.mutex.unlock(lp.io);
-    self.cond.signal(lp.io);
-}
-
 const testing = @import("../../testing.zig");
+
+const TestPool = Pool(.{
+    .insert = "insert into pool_test (cnt) values (0)",
+    .incr = "update pool_test set cnt = cnt + 1",
+    .select = "select cnt from pool_test",
+});
+
 test "Sqlite: Pool" {
     // :memory: _has_ to run with a single connection in the pool, which isn't
     // that useful for testing. So we create a temp file.
@@ -117,26 +212,26 @@ test "Sqlite: Pool" {
     defer tmp.cleanup();
     const path = try testing.tmpPath(&tmp, "pool.sqlite");
 
-    var pool = try Pool.init(testing.allocator, path);
+    var pool = try TestPool.init(testing.allocator, path);
     defer pool.deinit(testing.allocator);
 
     {
-        const conn = try pool.acquire();
+        var conn = try pool.acquire();
         defer pool.release(conn);
 
-        try conn.exec("create table pool_test (cnt int not null)", .{});
-        try conn.exec("insert into pool_test (cnt) values (0)", .{});
+        try conn.raw().exec("create table pool_test (cnt int not null)", .{});
+        try conn.exec(.insert, .{});
     }
 
-    for (pool.conns) |conn| {
+    for (pool.slots) |slot| {
         // This is not safe and can result in corruption. This is only set
         // because the tests might be run on really slow hardware and we
         // want to avoid having a busy timeout.
-        try conn.exec("pragma synchronous=off", .{});
+        try slot.conn.exec("pragma synchronous=off", .{});
 
         // Also not safe, but we're trying to avoid busy timeouts without using
         // WAL mode, which can trigger false positives in thread-sanitizer
-        try conn.exec("pragma journal_mode=memory", .{});
+        try slot.conn.exec("pragma journal_mode=memory", .{});
     }
 
     const t1 = try Thread.spawn(.{}, testPool, .{&pool});
@@ -153,36 +248,37 @@ test "Sqlite: Pool" {
     t5.join();
     t6.join();
 
-    const c1 = try pool.acquire();
+    var c1 = try pool.acquire();
     defer pool.release(c1);
 
-    const row = (try c1.row("select cnt from pool_test", .{})).?;
+    const row = (try c1.row(.select, .{})).?;
     try testing.expectEqual(600, row.get(i64, 0));
     row.deinit();
 
-    try c1.exec("drop table pool_test", .{});
+    try c1.raw().exec("drop table pool_test", .{});
+}
+
+fn testPool(p: *TestPool) !void {
+    for (0..100) |_| {
+        var conn = try p.acquire();
+        conn.raw().exec("begin immediate", .{}) catch unreachable;
+        conn.exec(.incr, .{}) catch |err| {
+            std.debug.print("update err: {any}\n", .{err});
+            unreachable;
+        };
+        conn.raw().exec("commit", .{}) catch unreachable;
+        p.release(conn);
+        lp.io.sleep(.fromMicroseconds(100), .awake) catch {};
+    }
 }
 
 test "Sqlite: Pool starved acquire times out" {
-    var pool = try Pool.init(testing.allocator, ":memory:");
+    const TestPool2 = Pool(.{});
+    var pool = try TestPool2.init(testing.allocator, ":memory:");
     defer pool.deinit(testing.allocator);
     pool.starve_timeout = .fromMilliseconds(10);
 
     const conn = try pool.acquire();
     defer pool.release(conn);
     try testing.expectError(error.Timeout, pool.acquire());
-}
-
-fn testPool(p: *Pool) !void {
-    for (0..100) |_| {
-        const conn = try p.acquire();
-        conn.exec("begin immediate", .{}) catch unreachable;
-        conn.exec("update pool_test set cnt = cnt + 1", .{}) catch |err| {
-            std.debug.print("update err: {any}\n", .{err});
-            unreachable;
-        };
-        conn.exec("commit", .{}) catch unreachable;
-        p.release(conn);
-        lp.io.sleep(.fromMicroseconds(100), .awake) catch {};
-    }
 }
