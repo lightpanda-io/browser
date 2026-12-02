@@ -52,20 +52,28 @@ const Mode = enum {
 };
 
 const ClassNameFilter = struct {
+    arena: *lp.Arena,
     names: [][]const u8,
     // getElementsByClassName matches class names ASCII case-insensitively
     // when the document is in quirks mode.
     case_insensitive: bool = false,
 };
 
+const TagNameFilter = struct {
+    name: String,
+    arena: *lp.Arena,
+};
+
 const TagNameNsFilter = struct {
     namespace: ?Element.Namespace, // null means wildcard "*"
     local_name: String,
+    // null for a comptime local name (DataList's options), which owns nothing.
+    arena: ?*lp.Arena = null,
 };
 
 const Filters = union(Mode) {
     tag: Element.Tag,
-    tag_name: String,
+    tag_name: TagNameFilter,
     tag_name_ns: TagNameNsFilter,
     class_name: ClassNameFilter,
     name: []const u8,
@@ -145,6 +153,14 @@ pub fn NodeLive(comptime mode: Mode) type {
                 ._tw = TW.init(root, .{}),
                 ._cached_version = frame.page.collectionVersion(),
             };
+        }
+
+        pub fn deinit(self: *const Self) void {
+            switch (comptime mode) {
+                .tag_name, .class_name => self._filter.arena.release(),
+                .tag_name_ns => if (self._filter.arena) |arena| arena.release(),
+                else => {},
+            }
         }
 
         pub fn length(self: *Self, frame: *const Frame) u32 {
@@ -286,9 +302,9 @@ pub fn NodeLive(comptime mode: Mode) type {
                     const el = node.is(Element) orelse return false;
                     const element_tag = el.getTagNameLower();
                     if (el._namespace == .html) {
-                        return std.ascii.eqlIgnoreCase(element_tag, self._filter.str());
+                        return std.ascii.eqlIgnoreCase(element_tag, self._filter.name.str());
                     }
-                    return std.mem.eql(u8, element_tag, self._filter.str());
+                    return std.mem.eql(u8, element_tag, self._filter.name.str());
                 },
                 .tag_name_ns => {
                     const el = node.is(Element) orelse return false;

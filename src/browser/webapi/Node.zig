@@ -1406,6 +1406,12 @@ pub const GetElementsByTagNameResult = union(enum) {
     tag: collections.NodeLive(.tag),
     tag_name: collections.NodeLive(.tag_name),
     all_elements: collections.NodeLive(.all_elements),
+
+    pub fn deinit(self: *const GetElementsByTagNameResult) void {
+        switch (self.*) {
+            inline else => |*list| list.deinit(),
+        }
+    }
 };
 // Not exposed in the WebAPI, but used by both Element and Document
 pub fn getElementsByTagName(self: *Node, tag_name: []const u8, frame: *Frame) !GetElementsByTagNameResult {
@@ -1431,9 +1437,12 @@ pub fn getElementsByTagName(self: *Node, tag_name: []const u8, frame: *Frame) !G
         };
     }
 
-    const arena = frame.page_arena;
-    const filter = try String.init(arena, tag_name, .{});
-    return .{ .tag_name = collections.NodeLive(.tag_name).init(self, filter, frame) };
+    const arena = try frame.getArena(.tiny, "getElementsByTagName");
+    errdefer arena.release();
+    return .{ .tag_name = collections.NodeLive(.tag_name).init(self, .{
+        .name = try String.init(arena.allocator(), tag_name, .{}),
+        .arena = arena,
+    }, frame) };
 }
 
 // Not exposed in the WebAPI, but used by both Element and Document
@@ -1448,27 +1457,33 @@ pub fn getElementsByTagNameNS(self: *Node, namespace: ?[]const u8, local_name: [
     else
         Element.Namespace.null;
 
+    const arena = try frame.getArena(.tiny, "getElementsByTagNameNS");
+    errdefer arena.release();
     return collections.NodeLive(.tag_name_ns).init(self, .{
         .namespace = ns,
-        .local_name = try String.init(frame.page_arena, local_name, .{}),
+        .local_name = try String.init(arena.allocator(), local_name, .{}),
+        .arena = arena,
     }, frame);
 }
 
 // Not exposed in the WebAPI, but used by both Element and Document
 pub fn getElementsByClassName(self: *Node, class_name: []const u8, frame: *Frame) !collections.NodeLive(.class_name) {
-    const arena = frame.page_arena;
+    const arena = try frame.getArena(.tiny, "getElementsByClassName");
+    errdefer arena.release();
+    const allocator = arena.allocator();
 
     // Parse space-separated class names
     var class_names: std.ArrayList([]const u8) = .empty;
     var it = std.mem.tokenizeAny(u8, class_name, "\t\n\x0C\r ");
     while (it.next()) |name| {
-        try class_names.append(arena, try frame.dupeString(name));
+        try class_names.append(allocator, String.intern(name) orelse try allocator.dupe(u8, name));
     }
 
     const quirks = self.getDocument(frame).isQuirksMode();
     return collections.NodeLive(.class_name).init(self, .{
         .names = class_names.items,
         .case_insensitive = quirks,
+        .arena = arena,
     }, frame);
 }
 

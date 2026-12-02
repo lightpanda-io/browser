@@ -47,3 +47,10 @@
     testing.expectEqual(4, withSpaces.length);
   }
 </script>
+
+<script id=no_class_names>
+  {
+    testing.expectEqual(0, document.getElementsByClassName('').length);
+    testing.expectEqual(0, document.getElementsByClassName(' \t\n').length);
+  }
+</script>
