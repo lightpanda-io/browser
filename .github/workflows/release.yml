@@ -366,20 +366,17 @@ jobs:
       - name: Start the node-packages release train
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          VERSION: ${{ github.ref_name }}
+          NODE_REPO: lightpanda-io/node-packages
         run: |
-          if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "tag $VERSION is not a stable X.Y.Z; not releasing to npm"
+          if ! echo "$RELEASE" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "tag $RELEASE is not a stable X.Y.Z; not releasing to npm"
             exit 0
           fi
-          pinned=$(gh api -H 'Accept: application/vnd.github.raw' \
-            repos/lightpanda-io/node-packages/contents/npm/linux-x64/package.json \
-            | jq -r .version)
-          if test "$pinned" = "$VERSION"; then
-            echo "node-packages already pins $VERSION; nothing to do"
+          if gh release view "$RELEASE" --repo "$NODE_REPO" >/dev/null 2>&1; then
+            echo "release $RELEASE already exists on $NODE_REPO; nothing to do"
             exit 0
           fi
-          gh workflow run browser-release.yml --repo lightpanda-io/node-packages \
-            --field version="$VERSION" \
+          gh workflow run browser-release.yml --repo "$NODE_REPO" \
+            --field version="$RELEASE" \
             --field publish=true
           echo "dispatched; follow the train at https://github.com/lightpanda-io/node-packages/actions/workflows/browser-release.yml"
