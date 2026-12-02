@@ -726,6 +726,15 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    // A UTF-8 BOM that contradicts the Content-Type charset.
+    if (std.mem.eql(u8, path, "/xhr/utf8_bom.html")) {
+        return req.respond("\xEF\xBB\xBF<p>caf\xC3\xA9</p>", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/html; charset=windows-1252" },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/xhr/utf16le_bom")) {
         return req.respond("\xFF\xFEh\x00i\x00", .{
             .extra_headers = &.{

@@ -630,12 +630,20 @@ fn getResponseText(self: *XMLHttpRequest, exec: *const Execution) ![]const u8 {
 // https://xhr.spec.whatwg.org/#document-response: the body is decoded with
 // the final charset, else the encoding an HTML <meta> or the XML declaration
 // names, else UTF-8. A BOM wins over all of them.
+//
+// Two choices differ from the spec, and match what a navigation does (see
+// Frame.frameDone):
+// - Bytes invalid in the encoding become U+FFFD, for XML too. The spec feeds
+//   the bytes to the XML parser, where an encoding error returns null.
+// - The XML document's characterSet is the encoding used. The spec only
+//   computes a charset for HTML, so an XML document would report UTF-8.
 fn documentText(self: *const XMLHttpRequest, exec: *const Execution, xml: bool) !struct { text: []const u8, charset: []const u8 } {
     const data = self._response_data.items();
-    var encoding = self.finalEncoding() orelse
+    const final_encoding = self.finalEncoding();
+    var encoding = final_encoding orelse
         html5ever.EncodingInfo.forLabel(if (xml) Mime.xmlDeclarationEncoding(data) else Mime.prescanCharset(data)) orelse
         html5ever.EncodingInfo.utf8();
-    if (!xml and encoding.isUtf16() and self.finalEncoding() == null) {
+    if (final_encoding == null and !xml and encoding.isUtf16()) {
         // A <meta> naming UTF-16 means UTF-8.
         encoding = html5ever.EncodingInfo.utf8();
     }
