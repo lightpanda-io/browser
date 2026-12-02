@@ -2057,29 +2057,27 @@ fn processBody(self: *Frame, transfer: *HttpClient.Transfer, body: []const u8) !
             },
             .application_json, .text_javascript, .text_css, .text_plain, .text_markdown => {
                 // Plain text decodes with its BOM, else the Content-Type
-                // charset, else UTF-8. The bytes are buffered and decoded
-                // once the body is complete.
+                // charset, else UTF-8.
                 const label = Mime.bomCharset(body) orelse mime.explicitCharset();
                 self.charset = if (h5e.EncodingInfo.forLabel(label)) |info| info.name() else "UTF-8";
                 self._parse_state = .text;
             },
             .image_jpeg, .image_gif, .image_png, .image_webp => {
-                self._parse_state = .{ .image = .empty };
+                self._parse_state = .image;
             },
-            else => self._parse_state = .{ .raw = .empty },
+            else => self._parse_state = .raw,
         }
     }
 
     switch (self._parse_state) {
-        .html, .text => {},
-        .raw, .image => |*buf| try buf.appendSlice(self.page_arena, body),
+        .html, .text, .raw, .image => {},
         .download => |*download| download.feed(body) catch {
             // Like Chrome, a failed download doesn't fail the navigation:
             // report it canceled, then let `done` commit the same empty
             // document a finished download gets (see `.raw`). The partial
             // file stays on disk for now.
             download.cancel();
-            self._parse_state = .{ .raw = .empty };
+            self._parse_state = .raw;
         },
         .pre => unreachable,
         .complete => unreachable,
@@ -2191,8 +2189,8 @@ fn frameDone(self: *Frame, body: []const u8) !void {
             self._parse_state = .complete;
             self.documentIsComplete();
         },
-        .image => |buf| {
-            self._parse_state = .{ .raw_done = buf.items };
+        .image => {
+            self._parse_state = .raw_done;
 
             // Use empty an HTML containing the image.
             const html = try std.mem.concat(parse_arena.allocator(), u8, &.{
@@ -2203,8 +2201,8 @@ fn frameDone(self: *Frame, body: []const u8) !void {
             parser.parse(html);
             self.documentIsComplete();
         },
-        .raw => |buf| {
-            self._parse_state = .{ .raw_done = buf.items };
+        .raw => {
+            self._parse_state = .raw_done;
 
             // Use empty an empty HTML document.
             parser.parse("<html><head><meta charset=\"utf-8\"></head><body></body></html>");
@@ -2214,7 +2212,7 @@ fn frameDone(self: *Frame, body: []const u8) !void {
             // Received a response without a body like: https://httpbin.io/status/200
             // We assume we have received an OK status (checked in Client.headerCallback)
             // so we load a blank document to navigate away from any prior frame.
-            self._parse_state = .{ .complete = {} };
+            self._parse_state = .complete;
 
             // Use empty an empty HTML document.
             parser.parse("<html><head><meta charset=\"utf-8\"></head><body></body></html>");
@@ -3939,13 +3937,15 @@ const ParseState = union(enum) {
     pre,
     complete,
     text,
+    // image, raw and raw_done used to buffer the data, but we didn't use it.
+    // It could be re-introduced later.
+    image,
+    raw,
+    raw_done,
     err: anyerror,
     html: struct {
         xml: bool = false,
     },
-    image: std.ArrayList(u8),
-    raw: std.ArrayList(u8),
-    raw_done: []const u8,
     download: Download,
 
     fn deinit(self: *ParseState, _: *Frame) void {
