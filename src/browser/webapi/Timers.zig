@@ -288,7 +288,7 @@ const ScheduleCallback = struct {
         switch (self.mode) {
             .idle => {
                 const IdleDeadline = @import("IdleDeadline.zig");
-                self.invoke(&ls.local, .{IdleDeadline{}}, "idleCallback");
+                self.invoke(&ls.local, .{js.NoIdentity(IdleDeadline).fresh}, "idleCallback");
             },
             .animation_frame => {
                 const now = switch (self.exec.js.global) {

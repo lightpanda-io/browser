@@ -9,6 +9,17 @@
   // An invalid SVG path builds an empty path rather than throwing.
   testing.expectEqual(true, new Path2D("not a path") instanceof Path2D);
   testing.expectError('TypeError', () => Path2D());
+  testing.expectFalse(new Path2D() === new Path2D());
+
+  class Sub extends Path2D {
+    hello() { return 'sub'; }
+  }
+  const s = new Sub();
+  testing.expectTrue(s instanceof Sub);
+  testing.expectTrue(s instanceof Path2D);
+  testing.expectEqual('sub', s.hello());
+  s.addPath(new Path2D());
+  new Path2D().addPath(s);
 }
 </script>
 

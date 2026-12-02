@@ -278,6 +278,9 @@ pub fn mapZigInstanceToJs(self: *const Local, js_obj_handle: ?*const v8.Object, 
     const T = @TypeOf(value);
     switch (@typeInfo(T)) {
         .@"struct" => {
+            if (@hasDecl(T, "NoIdentityOf")) {
+                return .{ .local = self, .handle = try self.wrapNoIdentity(js_obj_handle, T.NoIdentityOf, value.ptr) };
+            }
             // Struct, has to be placed on the heap. It lives as long as its identity map
             // entry and strong v8.Global, which can outlive this context (e.g. an iframe
             // or popup re-navigated in place).
@@ -368,7 +371,7 @@ pub fn zigValueToJs(self: *const Local, value: anytype, comptime opts: CallOpts)
         },
         .@"struct" => |s| {
             if (@hasDecl(T, "NoIdentityOf")) {
-                return .{ .local = self, .handle = @ptrCast(try self.wrapNoIdentity(T.NoIdentityOf, value.ptr)) };
+                return .{ .local = self, .handle = @ptrCast(try self.wrapNoIdentity(null, T.NoIdentityOf, value.ptr)) };
             }
             if (@hasDecl(T, "JsApi")) {
                 if (bridge.JsApiLookup.has(T.JsApi)) {
@@ -1397,9 +1400,13 @@ fn wrapLeaf(self: *const Local, js_obj_handle: ?*const v8.Object, comptime T: ty
     return handle;
 }
 
-fn wrapNoIdentity(self: *const Local, comptime T: type, value: @FieldType(js.NoIdentity(T), "ptr")) !*const v8.Object {
+// `js_obj_handle` is the constructor's `this`, null otherwise.
+fn wrapNoIdentity(self: *const Local, js_obj_handle: ?*const v8.Object, comptime T: type, value: @FieldType(js.NoIdentity(T), "ptr")) !*const v8.Object {
     if (comptime @hasDecl(T.JsApi.Meta, "empty_with_no_proto")) {
         // Nothing to link to: just an instance of the class.
+        if (js_obj_handle) |handle| {
+            return handle;
+        }
         const template = v8.v8__FunctionTemplate__InstanceTemplate(self.ctx.templates[T.JsApi.Meta.class_id]).?;
         return v8.v8__ObjectTemplate__NewInstance(template, self.handle).?;
     }
@@ -1418,7 +1425,7 @@ fn wrapNoIdentity(self: *const Local, comptime T: type, value: @FieldType(js.NoI
     }
     const resolved = resolveT(T, value);
     const store_tagged = comptime !@hasDecl(T.JsApi.Meta, "empty_with_no_proto");
-    return self.wrapNew(null, &resolved, null, store_tagged);
+    return self.wrapNew(js_obj_handle, &resolved, null, store_tagged);
 }
 
 const IdentityLookup = union(enum) {
