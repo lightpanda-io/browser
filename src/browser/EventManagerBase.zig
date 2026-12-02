@@ -362,6 +362,7 @@ pub fn dispatchDirect(
     if (comptime opts.inject_target) {
         event._target = target;
         event._dispatch_target = target;
+        event.holdTarget(target, page);
     }
 
     var ls: js.Local.Scope = undefined;

@@ -45,6 +45,10 @@ _target: ?*EventTarget = null,
 _current_target: ?*EventTarget = null,
 _dispatch_target: ?*EventTarget = null, // Original target for composedPath()
 _dispatch_related_target: ?*EventTarget = null,
+// The dispatch target, when it is reference-counted (e.g. a WebSocket): the
+// event keeps it alive, since `target` can be read after the target's own JS
+// wrapper is collected (e.g. an error event a promise was rejected with).
+_held_target: ?*EventTarget = null,
 _prevent_default: bool = false,
 _stop_propagation: bool = false,
 _stop_immediate_propagation: bool = false,
@@ -174,11 +178,25 @@ fn initEvent(
     self._prevent_default = false;
 }
 
+pub fn holdTarget(self: *Event, target: *EventTarget, page: *Page) void {
+    if (self._held_target == target) {
+        return;
+    }
+    const held = target.retain(page);
+    if (self._held_target) |previous| {
+        previous.releaseRetained(page);
+    }
+    self._held_target = if (held) target else null;
+}
+
 pub fn acquireRef(self: *Event) void {
     self._rc.acquire();
 }
 
 pub fn deinit(self: *Event, page: *Page) void {
+    if (self._held_target) |target| {
+        target.releaseRetained(page);
+    }
     deinitSubtypes(self, page);
     self._arena.release();
 }

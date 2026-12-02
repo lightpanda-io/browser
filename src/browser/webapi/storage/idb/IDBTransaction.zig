@@ -404,6 +404,7 @@ fn fireAbort(self: *IDBTransaction, exec: *Execution) void {
     const et = self.asEventTarget();
     event._target = et;
     event._dispatch_target = et;
+    event.holdTarget(et, exec.page);
     exec.dispatch(et, event, .{ .context = "IDBTransaction.abort", .inject_target = false }) catch |err| {
         log.debug(.storage, "idb abort dispatch", .{ .err = err });
     };
