@@ -8093,7 +8093,7 @@ const Geometry = struct {
             if (parser.nextToken() != null or calc.number == false) {
                 return null;
             }
-            const z = @floor(calc.terms[0] + 0.5);
+            const z = @floor(calc.terms[@backingInt(Calc.Term.px)] + 0.5);
             if (std.math.isNan(z)) {
                 return null;
             }
