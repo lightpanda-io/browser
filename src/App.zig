@@ -72,7 +72,7 @@ decisions: zenai.decisions.Pool,
 /// Lightpanda Cloud as its gateway describes it, loaded on first use: modes
 /// that never ask a model never reach the gateway. Read through `loadedCloud`.
 cloud: ?Cloud = null,
-cloud_loaded: std.atomic.Value(bool) = .init(false),
+cloud_loaded: bool = false,
 cloud_mutex: std.Io.Mutex = .init,
 
 /// Picks the decision model's provider, "gemini" or "typesafe". Unset,
@@ -125,6 +125,7 @@ pub fn init(allocator: Allocator, config: *const Config) !*App {
             .request_timeout_ms = 10_000,
             .provider_env_var_name = decision_provider_env_var_name,
             .http_client = &app.http_client,
+            .source = .{ .context = app, .credentials = cloudDecisions },
         }),
     };
     errdefer app.decisions.deinit();
@@ -151,32 +152,22 @@ pub fn init(allocator: Allocator, config: *const Config) !*App {
 /// Null without LIGHTPANDA_TOKEN or when the gateway can't be reached. The
 /// first call fetches the gateway's config and routes `decisions` through it.
 pub fn loadedCloud(self: *App) error{OutOfMemory}!?*const Cloud {
-    if (!self.cloud_loaded.load(.acquire)) {
-        self.cloud_mutex.lockUncancelable(lp.io);
-        defer self.cloud_mutex.unlock(lp.io);
-        if (!self.cloud_loaded.load(.monotonic)) {
-            try self.loadCloud();
-            self.cloud_loaded.store(true, .release);
-        }
+    self.cloud_mutex.lockUncancelable(lp.io);
+    defer self.cloud_mutex.unlock(lp.io);
+    if (!self.cloud_loaded and !lp.IS_TEST) {
+        self.cloud = try Cloud.load(self.allocator, self.app_dir_path, &self.http_client);
     }
+    self.cloud_loaded = true;
     return if (self.cloud) |*c| c else null;
 }
 
-fn loadCloud(self: *App) error{OutOfMemory}!void {
-    if (lp.IS_TEST) return;
-    var cloud = Cloud.load(self.allocator, self.app_dir_path) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.GatewayUnavailable => return,
-    } orelse return;
-    errdefer cloud.deinit();
-    try cloud.routeDecisions(&self.decisions, decision_provider_env_var_name);
-    self.cloud = cloud;
-}
-
-/// `decisions`, routed through Lightpanda Cloud when it's available.
-pub fn decisionPool(self: *App) error{OutOfMemory}!*zenai.decisions.Pool {
-    _ = try self.loadedCloud();
-    return &self.decisions;
+/// `decisions`' source: Lightpanda Cloud, loaded by the first ask.
+fn cloudDecisions(context: *anyopaque) error{OutOfMemory}!?zenai.decisions.Pool.Credentials {
+    const self: *App = @ptrCast(@alignCast(context));
+    const cloud = try self.loadedCloud() orelse return null;
+    // An unknown provider is the env path's error to report.
+    const forced = zenai.decisions.envForcedProvider(lp.environ(), decision_provider_env_var_name) catch return null;
+    return cloud.decisionsFor(forced);
 }
 
 pub fn deinit(self: *App) void {
@@ -205,7 +196,7 @@ pub fn deinit(self: *App) void {
     allocator.destroy(self);
 }
 
-fn getAndMakeAppDir(allocator: Allocator) ?[]const u8 {
+pub fn getAndMakeAppDir(allocator: Allocator) ?[]const u8 {
     if (lp.IS_TEST) {
         return allocator.dupe(u8, "/tmp") catch unreachable;
     }
@@ -216,8 +207,8 @@ fn getAndMakeAppDir(allocator: Allocator) ?[]const u8 {
 
     std.Io.Dir.cwd().createDirPath(lp.io, app_dir_path) catch |err| switch (err) {
         else => {
-            allocator.free(app_dir_path);
             log.warn(.app, "create data dir", .{ .err = err, .path = app_dir_path });
+            allocator.free(app_dir_path);
             return null;
         },
     };

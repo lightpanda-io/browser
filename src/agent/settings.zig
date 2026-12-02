@@ -42,12 +42,10 @@ pub const ResolvedProvider = struct {
 };
 
 /// The provider credential in effect: the key lives in exactly one place —
-/// inside the variant that owns it. The AI client borrows `keySlice()`, so
-/// deinit only after that client is gone.
+/// inside the variant that owns it. The AI client borrows it through
+/// `endpoint()`, so deinit only after that client is gone.
 pub const Credential = struct {
     provider: Config.AiProvider,
-    /// The zenai client it runs on: the gateway's for `lightpanda`.
-    tag: zenai.provider.Tag,
     key: union(enum) {
         /// Unowned env-var pointer.
         env: [:0]const u8,
@@ -65,30 +63,24 @@ pub const Credential = struct {
     /// env's for the provider with `base_url` (`--base-url`) over the env's
     /// and the subscription's account id.
     pub fn endpoint(self: *const Credential, base_url: ?[:0]const u8) zenai.provider.Endpoint {
-        if (self.key == .lightpanda) return self.key.lightpanda;
-        var ep = zenai.provider.fromEnv(lp.environ(), self.tag).endpoint(self.keySlice());
-        if (ep.backend == .codex) ep.backend.codex.account_id = self.accountId();
+        const key: [:0]const u8, const account_id: ?[]const u8 = switch (self.key) {
+            .lightpanda => |ep| return ep,
+            .env, .owned => |k| .{ k, null },
+            .session => |*s| .{ s.tokens.access_token, s.tokens.account_id },
+        };
+        var ep = zenai.provider.fromEnv(lp.environ(), self.tag()).endpoint(key);
+        if (ep.backend == .codex) ep.backend.codex.account_id = account_id;
         if (base_url) |u| ep.base_url = u;
         return ep;
     }
 
+    /// The zenai client it runs on: the gateway's for `lightpanda`.
+    pub fn tag(self: *const Credential) zenai.provider.Tag {
+        return Config.zenaiProvider(self.provider) orelse self.key.lightpanda.tag();
+    }
+
     pub fn defaultModel(self: *const Credential) []const u8 {
-        return if (self.key == .lightpanda) self.key.lightpanda.defaultModel() else zenai.provider.defaultModel(self.tag);
-    }
-
-    pub fn keySlice(self: *const Credential) [:0]const u8 {
-        return switch (self.key) {
-            .env, .owned => |k| k,
-            .session => |*s| s.tokens.access_token,
-            .lightpanda => |l| l.key,
-        };
-    }
-
-    pub fn accountId(self: *const Credential) ?[]const u8 {
-        return switch (self.key) {
-            .session => |*s| s.tokens.account_id,
-            else => null,
-        };
+        return self.endpoint(null).defaultModel();
     }
 
     pub fn deinit(self: *Credential, allocator: std.mem.Allocator) void {
@@ -162,14 +154,14 @@ pub fn hasDetectableKey(opts: Config.Agent, remembered: ?Remembered) bool {
     if (opts.provider) |p| return available(p);
     if (remembered) |r| if (r.provider) |p| if (available(p)) return true;
     var buf: ProviderBuf = undefined;
-    return availableProviders(&buf).len > 0;
+    return availableProviders(&buf, null).len > 0;
 }
 
 /// Precedence: `--provider` > remembered (if its credential is still there) >
 /// first detected. Null means nothing to use (the reason is already printed).
 pub fn resolveCredentials(allocator: std.mem.Allocator, cloud: ?*const Cloud, opts: Config.Agent, remembered: ?Remembered, allow_pick: bool) !?ResolvedProvider {
     if (opts.provider) |p| {
-        const credential = try credentialFor(allocator, cloud, p) orelse {
+        const credential = try credentialFor(allocator, cloud, p, opts.base_url) orelse {
             std.debug.print("Missing credentials for --provider {s}: set {s}, or pass --no-llm for the basic REPL.\n", .{ @tagName(p), keyHint(p) });
             return error.MissingApiKey;
         };
@@ -180,7 +172,7 @@ pub fn resolveCredentials(allocator: std.mem.Allocator, cloud: ?*const Cloud, op
     // to detection, which then skips it.
     var failed: ?Config.AiProvider = null;
     if (remembered) |r| if (r.provider) |p| {
-        const credential = credentialFor(allocator, cloud, p) catch |err| switch (err) {
+        const credential = credentialFor(allocator, cloud, p, opts.base_url) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => blk: {
                 failed = p;
@@ -191,14 +183,10 @@ pub fn resolveCredentials(allocator: std.mem.Allocator, cloud: ?*const Cloud, op
     };
 
     var buf: ProviderBuf = undefined;
-    var found = availableProviders(&buf);
-    if (failed) |f| if (std.mem.indexOfScalar(Config.AiProvider, found, f)) |i| {
-        std.mem.copyForwards(Config.AiProvider, found[i..], found[i + 1 ..]);
-        found.len -= 1;
-    };
+    const found = availableProviders(&buf, failed);
     if (found.len == 0) {
         for (zenai.provider.local_providers) |local| if (detectLocalProvider(allocator, local, opts.base_url)) |key| {
-            return .{ .credential = .{ .provider = Config.aiProvider(local), .tag = local, .key = .{ .env = key } }, .source = .detected };
+            return .{ .credential = .{ .provider = Config.aiProvider(local), .key = .{ .env = key } }, .source = .detected };
         };
         std.debug.print(
             \\No API key detected. Set {s}, or run a local Ollama, llama.cpp or LLMD server with a loaded model.
@@ -207,19 +195,13 @@ pub fn resolveCredentials(allocator: std.mem.Allocator, cloud: ?*const Cloud, op
         , .{api_keys_hint});
         return null;
     }
-    // A Lightpanda login wins over keys set for other reasons.
-    if (found[0] == .lightpanda) {
-        if (found.len > 1) {
-            std.debug.print("Using Lightpanda Cloud over {s}; pass --provider {s} to use it instead.\n", .{ @tagName(found[1]), @tagName(found[1]) });
-        } else {
-            std.debug.print("Using Lightpanda Cloud.\n", .{});
-        }
-        return try detected(allocator, cloud, found[0], .detected);
-    }
     // Non-interactive callers (--list-models, one-shot tasks, pipes) must not
-    // block on a prompt.
-    if (!allow_pick or found.len == 1 or !picker.interactiveTty()) {
-        return try detected(allocator, cloud, found[0], .detected);
+    // block on a prompt, and a Lightpanda login wins over keys set for other
+    // reasons.
+    if (!allow_pick or found.len == 1 or found[0] == .lightpanda or !picker.interactiveTty()) {
+        const resolved = try detected(allocator, cloud, found[0], .detected);
+        if (found[0] == .lightpanda) printCloudOver(found[1..]);
+        return resolved;
     }
 
     var names: [detection_order.len][:0]const u8 = undefined;
@@ -232,22 +214,41 @@ pub fn resolveCredentials(allocator: std.mem.Allocator, cloud: ?*const Cloud, op
 }
 
 fn detected(allocator: std.mem.Allocator, cloud: ?*const Cloud, p: Config.AiProvider, source: @FieldType(ResolvedProvider, "source")) !ResolvedProvider {
-    const credential = try credentialFor(allocator, cloud, p) orelse return error.MissingApiKey;
+    const credential = try credentialFor(allocator, cloud, p, null) orelse return error.MissingApiKey;
     return .{ .credential = credential, .source = source };
+}
+
+fn printCloudOver(others: []const Config.AiProvider) void {
+    if (others.len == 0) return std.debug.print("Using Lightpanda Cloud.\n", .{});
+    std.debug.print("Using Lightpanda Cloud over", .{});
+    for (others, 0..) |p, i| std.debug.print("{s} {s}", .{ if (i == 0) "" else ",", @tagName(p) });
+    if (others.len == 1) {
+        std.debug.print("; pass --provider {s} to use it instead.\n", .{@tagName(others[0])});
+    } else {
+        std.debug.print("; pass --provider to use one of them instead.\n", .{});
+    }
 }
 
 /// The credential for `p` without prompting: the Lightpanda gateway, a gcloud
 /// token for Vertex project mode, a stored subscription (over an API key),
 /// else the env key. Null when there is none; on error the reason is printed.
-/// Local servers get their placeholder key unprobed.
-pub fn credentialFor(allocator: std.mem.Allocator, cloud: ?*const Cloud, p: Config.AiProvider) !?Credential {
+/// A local server's key is a placeholder, so the server at `base_url` (or its
+/// default) is probed instead.
+pub fn credentialFor(allocator: std.mem.Allocator, cloud: ?*const Cloud, p: Config.AiProvider, base_url: ?[:0]const u8) !?Credential {
     const tag = Config.zenaiProvider(p) orelse return gatewayCredential(cloud);
+    if (zenai.provider.info(tag).local) {
+        const key = detectLocalProvider(allocator, tag, base_url) orelse {
+            std.debug.print("No {s} server with a loaded model at {s}.\n", .{ @tagName(p), base_url orelse zenai.provider.defaultBaseUrl(tag).? });
+            return error.LocalServerUnavailable;
+        };
+        return .{ .provider = p, .key = .{ .env = key } };
+    }
     if (tag == .vertex and vertexProjectMode()) {
-        return .{ .provider = p, .tag = tag, .key = .{ .owned = try gcloudAccessToken(allocator) } };
+        return .{ .provider = p, .key = .{ .owned = try gcloudAccessToken(allocator) } };
     }
     if (try subscriptionCredential(allocator, p, tag)) |c| return c;
     const key = zenai.provider.envApiKey(lp.environ(), tag) orelse return null;
-    return .{ .provider = p, .tag = tag, .key = .{ .env = key } };
+    return .{ .provider = p, .key = .{ .env = key } };
 }
 
 /// What to set up for `p` when `credentialFor` finds nothing.
@@ -281,10 +282,10 @@ const detection_order = blk: {
 
 pub const ProviderBuf = [detection_order.len]Config.AiProvider;
 
-/// The `available` providers, in detection order.
-pub fn availableProviders(buf: *ProviderBuf) []Config.AiProvider {
+/// The `available` providers but `skip`, in detection order.
+pub fn availableProviders(buf: *ProviderBuf, skip: ?Config.AiProvider) []Config.AiProvider {
     var n: usize = 0;
-    for (detection_order) |p| if (available(p)) {
+    for (detection_order) |p| if (p != skip and available(p)) {
         buf[n] = p;
         n += 1;
     };
@@ -302,7 +303,7 @@ fn subscriptionCredential(allocator: std.mem.Allocator, provider: Config.AiProvi
     } else {
         std.debug.print("{s}: using your {s}.\n", .{ @tagName(provider), session.descriptor.label });
     }
-    return .{ .provider = provider, .tag = tag, .key = .{ .session = session } };
+    return .{ .provider = provider, .key = .{ .session = session } };
 }
 
 /// The agent endpoint `cloud` names; null without LIGHTPANDA_TOKEN.
@@ -316,7 +317,7 @@ fn gatewayCredential(cloud: ?*const Cloud) !?Credential {
         std.debug.print("Lightpanda Cloud serves the agent over '{s}', which this version can't speak; update lightpanda.\n", .{c.config.agent.protocol});
         return err;
     };
-    return .{ .provider = .lightpanda, .tag = endpoint.tag(), .key = .{ .lightpanda = endpoint } };
+    return .{ .provider = .lightpanda, .key = .{ .lightpanda = endpoint } };
 }
 
 pub const remembered_path = ".lp-agent.zon";
@@ -425,7 +426,7 @@ pub fn reconcileModel(
 ) ![]u8 {
     // A subscription provider can't list models via the provider API; trust the
     // desired model as-is rather than error against `/models`.
-    if (auth.descriptorFor(credential.tag) != null) return try allocator.dupe(u8, desired);
+    if (auth.descriptorFor(credential.tag()) != null) return try allocator.dupe(u8, desired);
 
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();

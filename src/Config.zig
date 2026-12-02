@@ -379,19 +379,13 @@ pub const AiProvider = blk: {
     break :blk @Enum(Int, .exhaustive, &names, &std.simd.iota(Int, len));
 };
 
-comptime {
-    for (std.enums.values(zenai.provider.Tag)) |tag| {
-        if (@backingInt(tag) != @backingInt(@field(AiProvider, @tagName(tag)))) {
-            @compileError("AiProvider must list zenai's tags first, in order");
-        }
-    }
-}
-
 /// The zenai client for `provider`; null for `lightpanda`, whose client the
 /// gateway names.
 pub fn zenaiProvider(provider: AiProvider) ?zenai.provider.Tag {
-    // AiProvider is zenai's tags, in order, then `lightpanda`.
-    return if (provider == .lightpanda) null else @fromBackingInt(@intCast(@backingInt(provider)));
+    return switch (provider) {
+        .lightpanda => null,
+        inline else => |p| @field(zenai.provider.Tag, @tagName(p)),
+    };
 }
 
 pub fn aiProvider(tag: zenai.provider.Tag) AiProvider {

@@ -211,7 +211,8 @@ pub fn askPage(
     // On a helper thread, pumping here until it answers: a blocking read on
     // this thread stops the page's timers and leaves its transfers
     // unserviced while curl's own timeout keeps counting against them.
-    const pool = session.browser.app.decisionPool() catch return ToolError.OutOfMemory;
+    // The first ask in a process also loads Lightpanda Cloud.
+    const pool = &session.browser.app.decisions;
     const options: zenai.decisions.AskOptions = .{};
     var response = session.runPumped(zenai.decisions.Pool.ask, .{ pool, arena, state, ask.questions, options, &detail }) catch |err| switch (err) {
         error.MissingApiKey => return .{ .failed = .{

@@ -35,6 +35,10 @@ config: Config,
 /// The agent model's endpoint, or `error.UnsupportedProtocol` when this
 /// version can't speak the agent route's protocol.
 agent: error{UnsupportedProtocol}!zenai.provider.Endpoint,
+/// The decisions route; null when this version can't speak it.
+decisions: ?zenai.decisions.Pool.Credentials,
+/// A route that speaks Gemini, for when the decision provider is forced to it.
+gemini_decisions: ?zenai.decisions.Pool.Credentials,
 
 pub const token_env_var_name = "LIGHTPANDA_TOKEN";
 const gateway_url_env_var_name = "LIGHTPANDA_GATEWAY_URL";
@@ -68,10 +72,10 @@ pub const Config = struct {
     } = null,
 };
 
-/// Null without LIGHTPANDA_TOKEN; `error.GatewayUnavailable` when neither the
-/// gateway nor the cache in `app_dir` has a config (the cause is logged).
-/// Warns when the gateway marks this version deprecated.
-pub fn load(allocator: std.mem.Allocator, app_dir: ?[]const u8) zenai.gateway.ConfigError!?Cloud {
+/// Null without LIGHTPANDA_TOKEN, or when neither the gateway nor the cache in
+/// `app_dir` has a config (the cause is logged). Warns when the gateway marks
+/// this version deprecated.
+pub fn load(allocator: std.mem.Allocator, app_dir: ?[]const u8, http_client: ?*std.http.Client) error{OutOfMemory}!?Cloud {
     const api_token = token() orelse return null;
     var arena: std.heap.ArenaAllocator = .init(allocator);
     errdefer arena.deinit();
@@ -82,10 +86,17 @@ pub fn load(allocator: std.mem.Allocator, app_dir: ?[]const u8) zenai.gateway.Co
         .extra_headers = &version_headers,
         .capture_headers = &capture_headers,
     };
-    const config = try gateway.config(Config, lp.io, a, .{
+    const config = gateway.config(Config, lp.io, a, .{
         .path = "/v1/config",
         .cache_path = if (app_dir) |dir| try std.fs.path.join(a, &.{ dir, "lightpanda-gateway.json" }) else null,
-    });
+        .http_client = http_client,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.GatewayUnavailable => {
+            arena.deinit();
+            return null;
+        },
+    };
     if (config.deprecation) |d| {
         log.warn(.app, "lightpanda version deprecated", .{ .sunset = d.sunset orelse "soon", .hint = "update lightpanda" });
     }
@@ -93,27 +104,36 @@ pub fn load(allocator: std.mem.Allocator, app_dir: ?[]const u8) zenai.gateway.Co
         error.OutOfMemory => return error.OutOfMemory,
         error.UnsupportedProtocol => error.UnsupportedProtocol,
     };
-    return .{ .arena = arena, .gateway = gateway, .config = config, .agent = agent };
+    return .{
+        .arena = arena,
+        .gateway = gateway,
+        .config = config,
+        .agent = agent,
+        .decisions = try decisionCredentials(a, gateway, decisionRoute(config, null)),
+        .gemini_decisions = try decisionCredentials(a, gateway, decisionRoute(config, .gemini)),
+    };
 }
 
 pub fn deinit(self: *Cloud) void {
     self.arena.deinit();
 }
 
-/// Points `pool` at the gateway, over TYPESAFE_API_KEY too: the decisions
-/// route, or with the provider forced to Gemini, whichever route speaks it.
-/// Keeps the env keys when this version can't speak that route.
-pub fn routeDecisions(self: *Cloud, pool: *zenai.decisions.Pool, provider_env_var_name: []const u8) !void {
-    const forced = zenai.decisions.envForcedProvider(lp.environ(), provider_env_var_name) catch null;
-    const route = decisionRoute(self.config, forced) orelse return;
-    const credentials = self.gateway.decisionCredentials(self.arena.allocator(), route) catch |err| switch (err) {
+/// What decision asks use over TYPESAFE_API_KEY too, for the provider the
+/// environment `forced`: the decisions route, or with Gemini forced, whichever
+/// route speaks it. Null leaves the env keys to answer.
+pub fn decisionsFor(self: *const Cloud, forced: ?zenai.decisions.Provider) ?zenai.decisions.Pool.Credentials {
+    return if (forced == .gemini) self.gemini_decisions else self.decisions;
+}
+
+fn decisionCredentials(arena: std.mem.Allocator, gateway: zenai.gateway.Gateway, route: ?Route) !?zenai.decisions.Pool.Credentials {
+    const r = route orelse return null;
+    return gateway.decisionCredentials(arena, r) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.UnsupportedProtocol => {
-            log.warn(.app, "gateway decisions unsupported", .{ .protocol = route.protocol, .hint = "update lightpanda" });
-            return;
+            log.warn(.app, "gateway decisions unsupported", .{ .protocol = r.protocol, .hint = "update lightpanda" });
+            return null;
         },
     };
-    try pool.setCredentials(credentials);
 }
 
 /// The gateway serves its `default` alias unless the config names a model.
