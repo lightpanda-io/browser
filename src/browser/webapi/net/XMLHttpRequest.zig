@@ -629,7 +629,12 @@ fn getResponseText(self: *XMLHttpRequest, exec: *const Execution) ![]const u8 {
 
 // https://xhr.spec.whatwg.org/#final-charset
 fn finalEncoding(self: *const XMLHttpRequest) ?html5ever.EncodingInfo {
-    const mime: *const Mime = if (self._override_mime) |*m| m else if (self._response_mime) |*m| m else return null;
+    // The override's charset wins, but an override without one keeps the
+    // response's charset.
+    if (self._override_mime) |*m| {
+        if (m.explicitCharset()) |charset| return .forLabel(charset);
+    }
+    const mime: *const Mime = if (self._response_mime) |*m| m else return null;
     return .forLabel(mime.explicitCharset());
 }
 
