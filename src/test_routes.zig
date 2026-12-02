@@ -466,6 +466,23 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    // Plain text documents in a legacy encoding and in UTF-16 (BOM only).
+    if (std.mem.eql(u8, path, "/src/browser/tests/latin1.txt")) {
+        return req.respond("caf\xe9 & <b>", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain; charset=iso-8859-1" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/src/browser/tests/utf16le.txt")) {
+        return req.respond("\xff\xfec\x00a\x00f\x00\xe9\x00<\x00", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain" },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/src/browser/tests/401")) {
         return req.respond("No", .{
             .status = .unauthorized,

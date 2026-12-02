@@ -2054,11 +2054,12 @@ fn processBody(self: *Frame, transfer: *HttpClient.Transfer, body: []const u8) !
                 self._parse_state = .{ .html = .{ .xml = true } };
             },
             .application_json, .text_javascript, .text_css, .text_plain, .text_markdown => {
-                var arr: std.ArrayList(u8) = .empty;
-                // The parser drops a newline right after <pre>; this one
-                // keeps a body that starts with a newline intact.
-                try arr.appendSlice(self.page_arena, "<html><head><meta charset=\"utf-8\"></head><body><pre>\n");
-                self._parse_state = .{ .text = arr };
+                // Plain text decodes with its BOM, else the Content-Type
+                // charset, else UTF-8. The bytes are buffered and decoded
+                // once the body is complete.
+                const label = Mime.bomCharset(body) orelse mime.explicitCharset();
+                self.charset = if (h5e.EncodingInfo.forLabel(label)) |info| info.name() else "UTF-8";
+                self._parse_state = .text;
             },
             .image_jpeg, .image_gif, .image_png, .image_webp => {
                 self._parse_state = .{ .image = .empty };
@@ -2068,25 +2069,7 @@ fn processBody(self: *Frame, transfer: *HttpClient.Transfer, body: []const u8) !
     }
 
     switch (self._parse_state) {
-        .html => {},
-        .text => |*buf| {
-            // The payload is text, not markup: `&` has to be escaped too, or
-            // the parser turns a literal "&#9733;" in the body into a star.
-            var v = body;
-            while (v.len > 0) {
-                const index = std.mem.findAnyPos(u8, v, 0, &.{ '<', '>', '&' }) orelse {
-                    return buf.appendSlice(self.page_arena, v);
-                };
-                try buf.appendSlice(self.page_arena, v[0..index]);
-                switch (v[index]) {
-                    '<' => try buf.appendSlice(self.page_arena, "&lt;"),
-                    '>' => try buf.appendSlice(self.page_arena, "&gt;"),
-                    '&' => try buf.appendSlice(self.page_arena, "&amp;"),
-                    else => unreachable,
-                }
-                v = v[index + 1 ..];
-            }
-        },
+        .html, .text => {},
         .raw, .image => |*buf| try buf.appendSlice(self.page_arena, body),
         .download => |*download| download.feed(body) catch {
             // Like Chrome, a failed download doesn't fail the navigation:
@@ -2178,9 +2161,31 @@ fn frameDone(self: *Frame, body: []const u8) !void {
                 self._script_manager.staticScriptsDone();
             }
         },
-        .text => |*buf| {
-            try buf.appendSlice(self.page_arena, "</pre></body></html>");
-            parser.parse(buf.items);
+        .text => {
+            const allocator = parse_arena.allocator();
+            const encoding = h5e.EncodingInfo.forLabel(self.charset) orelse h5e.EncodingInfo.utf8();
+            const text = try h5e.validUtf8(allocator, encoding, body);
+
+            var html: std.ArrayList(u8) = .empty;
+            // The parser drops a newline right after <pre>; this one
+            // keeps a body that starts with a newline intact.
+            try html.appendSlice(allocator, "<html><head><meta charset=\"utf-8\"></head><body><pre>\n");
+            // The payload is text, not markup: `&` has to be escaped too, or
+            // the parser turns a literal "&#9733;" in the body into a star.
+            var v = text;
+            while (std.mem.findAny(u8, v, "<>&")) |index| {
+                try html.appendSlice(allocator, v[0..index]);
+                try html.appendSlice(allocator, switch (v[index]) {
+                    '<' => "&lt;",
+                    '>' => "&gt;",
+                    '&' => "&amp;",
+                    else => unreachable,
+                });
+                v = v[index + 1 ..];
+            }
+            try html.appendSlice(allocator, v);
+            try html.appendSlice(allocator, "</pre></body></html>");
+            parser.parse(html.items);
             self._parse_state = .complete;
             self.documentIsComplete();
         },
@@ -3931,11 +3936,11 @@ fn nodeIsReady(self: *Frame, comptime from_parser: bool, node: *Node) !void {
 const ParseState = union(enum) {
     pre,
     complete,
+    text,
     err: anyerror,
     html: struct {
         xml: bool = false,
     },
-    text: std.ArrayList(u8),
     image: std.ArrayList(u8),
     raw: std.ArrayList(u8),
     raw_done: []const u8,
@@ -4862,6 +4867,30 @@ test "Frame: 401" {
     defer buf.deinit();
     try @import("dump.zig").root(frame.document, .{}, &buf.writer, frame);
     try testing.expectEqual("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><pre>No</pre></body></html>", buf.written());
+}
+
+test "Frame: plain text decodes with the Content-Type charset" {
+    var page = try testing.pageTest("latin1.txt", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    var buf = std.Io.Writer.Allocating.init(testing.allocator);
+    defer buf.deinit();
+    try @import("dump.zig").root(frame.document, .{}, &buf.writer, frame);
+    try testing.expectEqual("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><pre>café &amp; &lt;b&gt;</pre></body></html>", buf.written());
+    try testing.expectEqual("windows-1252", frame.charset);
+}
+
+test "Frame: plain text decodes with its BOM" {
+    var page = try testing.pageTest("utf16le.txt", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    var buf = std.Io.Writer.Allocating.init(testing.allocator);
+    defer buf.deinit();
+    try @import("dump.zig").root(frame.document, .{}, &buf.writer, frame);
+    try testing.expectEqual("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><pre>café&lt;</pre></body></html>", buf.written());
+    try testing.expectEqual("UTF-16LE", frame.charset);
 }
 
 test "Frame: scriptAddedCallback does not run a module when termination is pending" {
