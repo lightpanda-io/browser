@@ -14,17 +14,42 @@
   const outcome = (promise) => promise.then(() => 'fulfilled', (e) => 'rejected ' + e.name);
 </script>
 
-<script id=show_ok type=module>
+<!-- One module: a single request can be shown at a time. -->
+<script id=hook type=module>
   {
     const state = await testing.async();
+
     const req = new PaymentRequest(METHODS, details('order-42'));
     const canMake = await req.canMakePayment();
     const resp = await req.show();
     const json = JSON.parse(JSON.stringify(resp));
     await resp.complete('success');
     const second = await outcome(resp.complete('success'));
+
+    const errors = [];
+    for (const id of ['decline', 'abort', 'not-supported', 'bad-details']) {
+      errors.push(await outcome(new PaymentRequest(METHODS, details(id)).show()));
+    }
+
+    // Shown and never settled: a second show() fails until it is aborted.
+    const waiting = new PaymentRequest(METHODS, details('wait'));
+    const shown = outcome(waiting.show());
+    const concurrent = await outcome(new PaymentRequest(METHODS, details('order-43')).show());
+    const aborted = await outcome(waiting.abort());
+    const again = await outcome(waiting.abort());
+
+    // Its frame navigates away: the host is told and the promise never settles.
+    const settled = await navigatedRealm('iframe', (w) => {
+      const settled = [];
+      const late = new w.PaymentRequest(METHODS, details('late'));
+      late.show().then(() => settled.push('fulfilled'), () => settled.push('rejected'));
+      return settled;
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    const after = await outcome(new PaymentRequest(METHODS, details('decline')).show());
+
     state.resolve();
-    await state.done(() => {
+    await state.done(async () => {
       testing.expectEqual(true, canMake);
       testing.expectTrue(resp instanceof PaymentResponse);
       testing.expectEqual('order-42', resp.requestId);
@@ -35,54 +60,13 @@
       testing.expectEqual('order-42', json.requestId);
       testing.expectEqual('tok_123', json.details.token);
       testing.expectEqual('rejected InvalidStateError', second);
-    });
-  }
-</script>
-
-<script id=show_errors type=module>
-  {
-    const state = await testing.async();
-    const results = [];
-    for (const id of ['decline', 'abort', 'not-supported', 'bad-details']) {
-      results.push(await outcome(new PaymentRequest(METHODS, details(id)).show()));
-    }
-    state.resolve();
-    await state.done(() => {
-      testing.expectEqual(['rejected NotSupportedError', 'rejected AbortError', 'rejected NotSupportedError', 'rejected OperationError'], results);
-    });
-  }
-</script>
-
-<script id=abort type=module>
-  {
-    const state = await testing.async();
-    const req = new PaymentRequest(METHODS, details('wait'));
-    const shown = outcome(req.show());
-    const aborted = await outcome(req.abort());
-    const again = await outcome(req.abort());
-    state.resolve();
-    await state.done(async () => {
+      testing.expectEqual(['rejected NotSupportedError', 'rejected AbortError', 'rejected NotSupportedError', 'rejected OperationError'], errors);
+      testing.expectEqual('rejected AbortError', concurrent);
       testing.expectEqual('fulfilled', aborted);
       testing.expectEqual('rejected InvalidStateError', again);
       testing.expectEqual('rejected AbortError', await shown);
-    });
-  }
-</script>
-
-<script id=navigated_realm type=module>
-  {
-    const state = await testing.async();
-    const kept = await navigatedRealm('iframe', (w) => {
-      const settled = [];
-      const req = new w.PaymentRequest(METHODS, details('late'));
-      req.show().then(() => settled.push('fulfilled'), () => settled.push('rejected'));
-      return settled;
-    });
-    await new Promise((r) => setTimeout(r, 100));
-    state.resolve();
-    await state.done(() => {
-      // The host settles after the realm is gone: nothing is delivered.
-      testing.expectEqual([], kept);
+      testing.expectEqual([], settled);
+      testing.expectEqual('rejected NotSupportedError', after);
     });
   }
 </script>

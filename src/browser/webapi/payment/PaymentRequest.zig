@@ -104,7 +104,8 @@ pub const Hook = struct {
     };
 };
 
-/// A shown request, until the host settles it or it is aborted.
+/// A shown request, until the host settles it, or it is aborted or its frame
+/// goes away. Holds a reference to the request meanwhile.
 pub const Pending = struct {
     _resolver: ?js.PromiseResolver.Global = null,
     _exec: js.ExecutionHandle = undefined,
@@ -113,9 +114,10 @@ pub const Pending = struct {
     /// Settles the promise `show()` returned. Called once, on the browser
     /// thread, outside any hook callback; the result is copied.
     pub fn settle(self: *Pending, result: Hook.ShowResult) void {
-        const resolver = self.take() orelse return;
+        const resolver = self.end() orelse return;
+        const request = self.owner();
+        defer request.releaseRef(self._exec.page());
         defer resolver.release();
-        // Its realm is gone, so is the page's interest in the result.
         const exec = self._exec.get() orelse return;
 
         var ls: js.Local.Scope = undefined;
@@ -125,7 +127,6 @@ pub const Pending = struct {
         const promise = resolver.local(local);
         const err = switch (result) {
             .ok => |ok| blk: {
-                const request: *PaymentRequest = @fieldParentPtr("_pending", self);
                 var try_catch: js.TryCatch = undefined;
                 try_catch.init(local);
                 defer try_catch.deinit();
@@ -141,13 +142,37 @@ pub const Pending = struct {
         promise.rejectError("PaymentRequest.show", .{ .dom_exception = .{ .err = err } });
     }
 
-    fn take(self: *Pending) ?js.PromiseResolver.Global {
-        defer self._resolver = null;
-        return self._resolver;
+    fn owner(self: *Pending) *PaymentRequest {
+        return @fieldParentPtr("_pending", self);
     }
 
+    fn begin(self: *Pending, resolver: js.PromiseResolver, hook: Hook, exec: *const Execution) !void {
+        const session = exec.page.session;
+        try session.notification.register(.frame_destroyed, self.owner(), PaymentRequest.onFrameDestroyed);
+        errdefer session.notification.unregister(.frame_destroyed, self.owner());
+        self.* = .{
+            ._resolver = try resolver.persist(),
+            ._exec = exec.handle(),
+            ._hook = hook,
+        };
+        session.payment_showing = true;
+        self.owner().acquireRef();
+    }
+
+    /// Leaves the shown state; null once it was left. The caller releases the
+    /// resolver, then the request.
+    fn end(self: *Pending) ?js.PromiseResolver.Global {
+        const resolver = self._resolver orelse return null;
+        self._resolver = null;
+        const session = self._exec.page().session;
+        session.payment_showing = false;
+        session.notification.unregister(.frame_destroyed, self.owner());
+        return resolver;
+    }
+
+    /// Ends it on the page's side and tells the host to close its UI.
     fn dismiss(self: *Pending) ?js.PromiseResolver.Global {
-        const resolver = self.take() orelse return null;
+        const resolver = self.end() orelse return null;
         self._hook.abort(self._hook.context, self);
         return resolver;
     }
@@ -304,9 +329,6 @@ pub fn init(
 }
 
 pub fn deinit(self: *PaymentRequest, page: *Page) void {
-    if (self._pending.dismiss()) |resolver| {
-        resolver.release();
-    }
     page.removeTarget(self._proto);
     self._arena.release();
 }
@@ -500,15 +522,16 @@ pub fn show(self: *PaymentRequest, _: ?js.Value, exec: *const Execution) !js.Pro
         return error.InvalidStateError;
     }
     self._closed = true;
-    const hook = exec.page.session.payment_hook orelse return error.NotSupported;
+    const session = exec.page.session;
+    const hook = session.payment_hook orelse return error.NotSupported;
+    if (session.payment_showing) {
+        return error.AbortError;
+    }
     const resolver = exec.js.local.?.createPromiseResolver();
-    self._pending = .{
-        ._resolver = try resolver.persist(),
-        ._exec = exec.handle(),
-        ._hook = hook,
-    };
+    try self._pending.begin(resolver, hook, exec);
     if (!hook.show(hook.context, &self._request, &self._pending)) {
-        self._pending.take().?.release();
+        self._pending.end().?.release();
+        self.releaseRef(exec.page);
         return error.NotSupported;
     }
     return resolver.promise();
@@ -516,11 +539,24 @@ pub fn show(self: *PaymentRequest, _: ?js.Value, exec: *const Execution) !js.Pro
 
 pub fn abort(self: *PaymentRequest, exec: *const Execution) !js.Promise {
     const resolver = self._pending.dismiss() orelse return error.InvalidStateError;
+    defer self.releaseRef(exec.page);
     defer resolver.release();
     const local = exec.js.local.?;
     // Settled without a microtask checkpoint: the caller is still running.
     try resolver.local(local).rejectValue(try local.zigValueToJs(DOMException.fromError(error.AbortError).?, .{}));
     return local.resolvePromise({});
+}
+
+// Like Chrome, a frame that goes away drops its shown request unsettled.
+fn onFrameDestroyed(ctx: *anyopaque, frame: *const Frame) !void {
+    const self: *PaymentRequest = @ptrCast(@alignCast(ctx));
+    const global = self._pending._exec.global() orelse return;
+    if (global != .frame or global.frame != frame) {
+        return;
+    }
+    const resolver = self._pending.dismiss() orelse return;
+    resolver.release();
+    self.releaseRef(frame.page);
 }
 
 fn canMakePayment(self: *PaymentRequest, exec: *const Execution) !js.Promise {
@@ -607,10 +643,13 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
         const Settle = struct {
             pending: *Pending,
             result: Hook.ShowResult,
+            aborted: bool = false,
 
             fn run(ctx: *anyopaque) anyerror!?u32 {
                 const self: *Settle = @ptrCast(@alignCast(ctx));
-                self.pending.settle(self.result);
+                if (!self.aborted) {
+                    self.pending.settle(self.result);
+                }
                 return null;
             }
         };
@@ -625,8 +664,7 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
         }
 
         // The request id picks the outcome; "decline" opens no UI, "wait" is
-        // never settled, and
-        // "late" settles after its realm has navigated away.
+        // never settled, and "late" would settle after its frame navigated.
         fn show(ctx: *anyopaque, request: *const Hook.Request, pending: *Pending) bool {
             const self: *@This() = @ptrCast(@alignCast(ctx));
             self.show_calls += 1;
@@ -655,9 +693,12 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
             return true;
         }
 
-        fn abort(ctx: *anyopaque, _: *Pending) void {
+        fn abort(ctx: *anyopaque, pending: *Pending) void {
             const self: *@This() = @ptrCast(@alignCast(ctx));
             self.abort_calls += 1;
+            for (self.settles[0..self.settle_count]) |*s| {
+                if (s.pending == pending) s.aborted = true;
+            }
         }
 
         fn complete(ctx: *anyopaque, _: *const Hook.Request, result: Hook.Completion) void {
@@ -680,10 +721,10 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
     try testing.htmlRunner("payment_request_hook.html", .{});
 
     try testing.expectEqual(1, mock.can_make_calls);
-    try testing.expectEqual(7, mock.show_calls);
+    try testing.expectEqual(8, mock.show_calls);
     try testing.expect(mock.saw_google_pay);
     try testing.expect(mock.saw_data);
     try testing.expect(mock.saw_total);
-    try testing.expectEqual(1, mock.abort_calls);
+    try testing.expectEqual(2, mock.abort_calls);
     try testing.expectEqualSlices(Hook.Completion, &.{ .success, .fail }, mock.completions[0..mock.completion_count]);
 }

@@ -126,6 +126,8 @@ experimental_features: Config.ExperimentalFeatures,
 cancel_hook: ?CancelHook = null,
 /// Host handler for `PaymentRequest`; see `PaymentRequest.Hook`.
 payment_hook: ?@import("webapi/payment/PaymentRequest.zig").Hook = null,
+// Like Chrome, one PaymentRequest is shown at a time.
+payment_showing: bool = false,
 tool_observer: ?@import("tools.zig").Observer = null,
 
 // Download handling configured via the `Browser.setDownloadBehavior` CDP
