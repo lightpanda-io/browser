@@ -1763,7 +1763,8 @@ fn drainInbox(self: *Client, mode: DrainMode) !void {
 // Predicate for Inbox.popIf during sync_wait drains. Always allows
 // ping/close/disconnect (control frames must be observed). CDP and BiDi
 // data messages are filtered: only the Fetch interception methods, and
-// BiDi's network.continueRequest / failRequest / provideResponse, are safe to
+// BiDi's network.continueRequest / continueResponse / failRequest /
+// provideResponse, are safe to
 // dispatch from inside a JS callback (they mutate transfer state via the
 // interception gate; they don't touch page / session / V8 state). The
 // check is exact on the parsed `method` field — no substring matching
@@ -1804,7 +1805,8 @@ fn isBidiInterceptionMethod(method_: ?[]const u8) bool {
     const method = method_ orelse return false;
     return std.mem.eql(u8, method, "network.continueRequest") or
         std.mem.eql(u8, method, "network.failRequest") or
-        std.mem.eql(u8, method, "network.provideResponse");
+        std.mem.eql(u8, method, "network.provideResponse") or
+        std.mem.eql(u8, method, "network.continueResponse");
 }
 
 // True for inbox messages that mean "this page/connection is going away".
@@ -5318,6 +5320,7 @@ test "HttpClient: allowDuringSyncWait allows only the BiDi interception methods"
         .{ "network.continueRequest", true },
         .{ "network.failRequest", true },
         .{ "network.provideResponse", true },
+        .{ "network.continueResponse", true },
         .{ "network.addIntercept", false },
         .{ "script.evaluate", false },
         .{ null, false },
