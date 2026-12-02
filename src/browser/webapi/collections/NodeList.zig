@@ -37,16 +37,39 @@ _data: union(enum) {
     child_nodes: ChildNodes,
     selector_list: *SelectorList,
     radio_node_list: *RadioNodeList,
-    name: NodeLive(.name),
+    name: *ByName,
 },
 _rc: lp.RC = .{},
+
+// Done this way to keep NodeList small, else every querySelectorAll() is
+// @sizeOf(NodeLive(.name))
+const ByName = struct {
+    arena: *lp.Arena, // holds ByName, the name value and the NodeList
+    live: NodeLive(.name),
+};
+
+pub fn initByName(root: *Node, name: []const u8, frame: *Frame) !*NodeList {
+    const arena = try frame.getArena(.tiny, "getElementsByName");
+    errdefer arena.release();
+    const allocator = arena.allocator();
+
+    const by_name = try allocator.create(ByName);
+    by_name.* = .{
+        .arena = arena,
+        .live = .init(root, try allocator.dupe(u8, name), frame),
+    };
+
+    const list = try allocator.create(NodeList);
+    list.* = .{ ._data = .{ .name = by_name } };
+    return list;
+}
 
 pub fn deinit(self: *NodeList, page: *Page) void {
     switch (self._data) {
         .child_nodes => page.factory.destroy(self),
         .selector_list => |list| list.deinit(page),
         .radio_node_list => |rnl| rnl._form_collection.releaseRef(page),
-        .name => {},
+        .name => |by_name| by_name.arena.release(),
     }
 }
 
@@ -63,7 +86,7 @@ pub fn length(self: *NodeList, frame: *Frame) u32 {
         .child_nodes => |*impl| impl.length(frame),
         .selector_list => |impl| @intCast(impl.getLength()),
         .radio_node_list => |impl| impl.getLength(),
-        .name => |*impl| impl.length(frame),
+        .name => |by_name| by_name.live.length(frame),
     };
 }
 
@@ -76,7 +99,7 @@ pub fn getAtIndex(self: *NodeList, index: usize, frame: *Frame) ?*Node {
         .child_nodes => |*impl| impl.getAtIndex(index, frame),
         .selector_list => |impl| impl.getAtIndex(index),
         .radio_node_list => |impl| impl.getAtIndex(index),
-        .name => |*impl| if (impl.getAtIndex(index, frame)) |el| el.asNode() else null,
+        .name => |by_name| if (by_name.live.getAtIndex(index, frame)) |el| el.asNode() else null,
     };
 }
 
