@@ -69,8 +69,8 @@ http_client: std.http.Client,
 /// from any thread: it touches no browser state.
 decisions: zenai.decisions.Pool,
 
-/// Lightpanda Cloud as its gateway describes it, loaded on first use: modes
-/// that never ask a model never reach the gateway. Read through `loadedCloud`.
+/// Loaded on first use, so modes that never ask a model never reach the
+/// gateway. Read through `loadedCloud`.
 cloud: ?Cloud = null,
 cloud_loaded: bool = false,
 cloud_mutex: std.Io.Mutex = .init,
@@ -149,8 +149,7 @@ pub fn init(allocator: Allocator, config: *const Config) !*App {
     return app;
 }
 
-/// Null without LIGHTPANDA_TOKEN or when the gateway can't be reached. The
-/// first call fetches the gateway's config and routes `decisions` through it.
+/// Null without LIGHTPANDA_TOKEN or when the gateway can't be reached.
 pub fn loadedCloud(self: *App) error{OutOfMemory}!?*const Cloud {
     self.cloud_mutex.lockUncancelable(lp.io);
     defer self.cloud_mutex.unlock(lp.io);

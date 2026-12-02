@@ -48,7 +48,6 @@ const default_gateway_url = "https://llm.lightpanda.io";
 /// deprecation per version.
 const version_headers = [_]std.http.Header{.{ .name = "X-Lightpanda-Version", .value = lp.build_config.version }};
 
-/// Read by `describeError`.
 const capture_headers = [_][]const u8{ "x-lightpanda-error", "x-lightpanda-resets-at" };
 
 pub fn token() ?[:0]const u8 {
@@ -118,9 +117,8 @@ pub fn deinit(self: *Cloud) void {
     self.arena.deinit();
 }
 
-/// What decision asks use over TYPESAFE_API_KEY too, for the provider the
-/// environment `forced`: the decisions route, or with Gemini forced, whichever
-/// route speaks it. Null leaves the env keys to answer.
+/// The decisions route, or with Gemini `forced`, a route that speaks it. Wins
+/// over TYPESAFE_API_KEY; null leaves the env keys to answer.
 pub fn decisionsFor(self: *const Cloud, forced: ?zenai.decisions.Provider) ?zenai.decisions.Pool.Credentials {
     return if (forced == .gemini) self.gemini_decisions else self.decisions;
 }
