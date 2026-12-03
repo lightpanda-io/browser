@@ -24,6 +24,8 @@ const Config = @import("../../../Config.zig");
 const Mime = @import("../../../browser/Mime.zig");
 const js = @import("../../../browser/js/js.zig");
 
+const log_domain = @import("log.zig");
+
 const log = lp.log;
 
 pub fn processMessage(cmd: *CDP.Command) !void {
@@ -170,6 +172,7 @@ pub fn setUserAgentOverride(cmd: *CDP.Command) !void {
 
     if (reserved) {
         log.warn(.cdp, "Emulation.setUserAgentOverride", .{ .param = "userAgent", .value = ua, .info = "User agent must not contain Mozilla. The `userAgent` parameter was ignored." });
+        try log_domain.sendWarning(cmd, "User agent override ignored: it must not contain Mozilla.");
         return cmd.sendResult(null, .{});
     }
 
@@ -235,6 +238,7 @@ fn setTimezoneOverride(cmd: *CDP.Command) !void {
     if (!cmd.cdp.app.config.cdpAllowTimezoneOverride()) {
         if (id.len > 0) {
             log.warn(.cdp, "Emulation.setTimezoneOverride", .{ .timezoneId = id, .info = "Ignored: start with --cdp-allow-timezone-override to change the time zone at runtime, or with --timezone to set it for the process." });
+            try log_domain.sendWarning(cmd, "Time zone override ignored: the browser was not started with --cdp-allow-timezone-override.");
         }
         return cmd.sendResult(null, .{});
     }
