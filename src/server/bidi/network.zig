@@ -2196,6 +2196,67 @@ test "bidi.network: provideResponse in responseStarted keeps what isn't given" {
     try testing.expectEqual(8, response.get("content").?.object.get("size").?.integer);
 }
 
+test "bidi.network: continueResponse headers on every response keep the redirect events" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"network"} } });
+    // Every url.
+    try ctx.processMessage(.{ .id = 2, .method = "network.addIntercept", .params = .{ .phases = .{"responseStarted"} } });
+    const from = "http://127.0.0.1:9582/redirect-no-fragment";
+    const to = "http://127.0.0.1:9582/redirect-target";
+    try ctx.processMessage(.{
+        .id = 100,
+        .method = "browsingContext.navigate",
+        .params = .{ .context = context_id, .url = from, .wait = "none" },
+    });
+
+    // Adds a header to each blocked response, as it gets blocked. headers
+    // replace all the server's headers: the 302 keeps its Location, and a
+    // 200 ignores it.
+    const bidi = ctx.bidi();
+    const frame_id = bidi.browsing_context.?.frame_id;
+    var runner = bidi.user_context.session.runner(.{});
+    var continued: usize = 0;
+    for (0..100) |_| {
+        var it = bidi.blocked_requests.keyIterator();
+        if (it.next()) |id| {
+            continued += 1;
+            try ctx.processMessage(.{ .id = 3, .method = "network.continueResponse", .params = .{
+                .request = try testing.arena.print("{d}", .{id.*}),
+                .headers = .{
+                    .{ .name = "Location", .value = .{ .type = "string", .value = "/redirect-target" } },
+                    .{ .name = "X-Added", .value = .{ .type = "string", .value = "yes" } },
+                },
+            } });
+            try ctx.expectSentResult(null, .{ .id = 3 });
+            continue;
+        }
+        _ = try runner.tickForFrame(frame_id, 20, .{});
+    }
+
+    // The 302 and its target were both blocked.
+    try testing.expectEqual(2, continued);
+
+    // Both hops have all their events, with one request id.
+    const events = try networkEvents(&ctx, "");
+    const expected = [_]struct { []const u8, []const u8 }{
+        .{ "network.beforeRequestSent", from },
+        .{ "network.responseStarted", from },
+        .{ "network.responseCompleted", from },
+        .{ "network.beforeRequestSent", to },
+        .{ "network.responseStarted", to },
+        .{ "network.responseCompleted", to },
+    };
+    try testing.expectEqual(expected.len, events.len);
+    for (expected, events) |exp, e| {
+        try std.testing.expectEqualStrings(exp[0], e.method);
+        try std.testing.expectEqualStrings(exp[1], e.url);
+        try std.testing.expectEqualStrings(events[0].request_id, e.request_id);
+    }
+}
+
 test "bidi.network: continueResponse status stops a redirect" {
     var ctx = try testing.context();
     defer ctx.deinit();

@@ -2566,12 +2566,20 @@ fn fulfillRedirectInner(
     headers: []const http.Header,
     location: []const u8,
 ) !void {
+    // The fulfilled response replaces the one the transfer holds, if any: the
+    // redirect notifications report it. Set before applyRedirectTarget
+    // changes the url and the redirect count.
+    transfer.setResponseHead(status, findHeader(headers, "content-type"));
+    transfer.setResponseHeaders(headers);
+
     // retrieve cookies from the fulfilled response's headers.
     try transfer.applySetCookies(headers);
 
     transfer.redirectTiming(headers);
     try transfer.applyRedirectTarget(transfer.req.url, location, status);
-    try self.pipeline(transfer, .after_intercept);
+    // Like a redirect from the network: the next hop is reported, and can be
+    // intercepted.
+    try self.pipeline(transfer, .redirect);
 }
 
 // The explicit opt-out for Request.shutdown_callback, for callers that hold
@@ -6622,10 +6630,12 @@ test "HttpClient: fulfillIntercepted follows a 3xx redirect" {
     defer pool.deinit();
 
     // Only network.config (httpMaxRedirects, which ignores its config),
-    // network.cache and the (empty) connection pool are read on this path.
+    // network.cache, network.web_bot_auth and the (empty) connection pool are
+    // read on this path.
     var net: Network = undefined;
     net.cache = Cache.noop;
     net.adblocker = null;
+    net.web_bot_auth = null;
     // An empty pool makes processTransfer queue the re-issued request
     // instead of putting it on the wire — the queue IS the capture.
     net.available = .{};
