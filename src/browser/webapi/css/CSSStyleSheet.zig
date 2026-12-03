@@ -31,6 +31,7 @@ const CSSRuleList = @import("CSSRuleList.zig");
 const CSSRule = @import("CSSRule.zig");
 const GenericRule = @import("GenericRule.zig");
 const CSSStyleRule = @import("CSSStyleRule.zig");
+const CSSMediaRule = @import("CSSMediaRule.zig");
 const CSSStyleDeclaration = @import("CSSStyleDeclaration.zig");
 
 const log = lp.log;
@@ -168,6 +169,7 @@ pub fn ruleView(self: *CSSStyleSheet, store: *RuleStore, index: u32, frame: *Fra
     errdefer self._rule_views.removeByPtr(gop.key_ptr);
     const view = switch (entry._kind) {
         .style => (try CSSStyleRule.init(store, entry._id, index, frame)).asCSSRule(),
+        .media => (try CSSMediaRule.init(store, entry._id, index, frame)).asCSSRule(),
         else => (try GenericRule.init(store, entry._id, index, frame)).asCSSRule(),
     };
     gop.value_ptr.* = view;
@@ -201,6 +203,39 @@ pub fn insertRule(self: *CSSStyleSheet, rule: []const u8, maybe_index: ?u32, fra
     }
 
     return index;
+}
+
+/// insertRule into a grouping rule's child store (a CSSGroupingRule's list):
+/// unlike the sheet's own list, an out-of-range index throws.
+pub fn insertRuleInto(self: *CSSStyleSheet, store: *RuleStore, rule: []const u8, index: u32, frame: *Frame) CSSError!u32 {
+    var it = Parser.parseStylesheet(rule);
+    const parsed_rule = it.next() orelse return error.SyntaxError;
+    if (it.next() != null) return error.SyntaxError;
+
+    try self.ensureParsed(frame);
+
+    var entry = try self.parseRule(parsed_rule, frame);
+    errdefer self.freeEntry(&entry, frame);
+
+    if (index > store.length()) {
+        return error.IndexSizeError;
+    }
+    try store.insert(frame.page.recycling, index, entry);
+    self.rulesModified(frame);
+    return index;
+}
+
+/// deleteRule from a grouping rule's child store.
+pub fn removeRuleAt(self: *CSSStyleSheet, store: *RuleStore, index: u32, frame: *Frame) CSSError!void {
+    try self.ensureParsed(frame);
+    if (index >= store.length()) {
+        return error.IndexSizeError;
+    }
+    const reads = StyleManager.readsRule(&store.entries()[index]);
+    try self.removeRule(store, index, frame);
+    if (reads) {
+        self.rulesModified(frame);
+    }
 }
 
 fn deleteRule(self: *CSSStyleSheet, index: u32, frame: *Frame) !void {
