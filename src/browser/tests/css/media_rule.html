@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<script src="../testing.js"></script>
+<style id="media-fixture">@media (min-width: 100px) { .x { color: red; } }</style>
+
+<script id="CSSMediaRule_grouping">
+{
+    // The #4936 repro: a dynamically inserted @media rule gets the
+    // CSSGroupingRule face (cssRules, insertRule, deleteRule).
+    const style = document.createElement('style');
+    document.head.appendChild(style);
+    const sheet = style.sheet;
+
+    sheet.insertRule('@media{}', 0);
+    const rule = sheet.cssRules[0];
+    testing.expectEqual('CSSMediaRule', rule.constructor.name);
+    testing.expectEqual(4, rule.type);
+    testing.expectEqual('object', typeof rule.cssRules);
+    testing.expectEqual('function', typeof rule.insertRule);
+    testing.expectEqual(0, rule.cssRules.length);
+
+    // The Stitches path: nested rules into an initially empty @media.
+    rule.insertRule('.a { color: red; }', 0);
+    testing.expectEqual(1, rule.cssRules.length);
+    const nested = rule.cssRules[0];
+    testing.expectEqual('CSSStyleRule', nested.constructor.name);
+    testing.expectEqual('.a', nested.selectorText);
+
+    rule.insertRule('.b { color: blue; }', 1);
+    testing.expectEqual(2, rule.cssRules.length);
+
+    // A nested @media keeps its own grouping face.
+    rule.insertRule('@media screen { .c { color: green; } }', 2);
+    const inner = rule.cssRules[2];
+    testing.expectEqual('CSSMediaRule', inner.constructor.name);
+    testing.expectEqual(1, inner.cssRules.length);
+    testing.expectEqual('.c', inner.cssRules[0].selectorText);
+
+    // Out-of-range indexes throw; the list is unchanged.
+    testing.expectError('IndexSizeError', () => rule.insertRule('.d { color: black; }', 10));
+    testing.expectEqual(3, rule.cssRules.length);
+
+    // The sheet keeps handing out the same view.
+    testing.expectTrue(sheet.cssRules[0] === rule);
+
+    rule.deleteRule(0);
+    testing.expectEqual(2, rule.cssRules.length);
+    testing.expectEqual('.b', rule.cssRules[0].selectorText);
+    testing.expectError('IndexSizeError', () => rule.deleteRule(5));
+
+    document.head.removeChild(style);
+}
+</script>
+
+<script id="CSSMediaRule_from_stylesheet">
+{
+    // A parsed (not inserted) @media rule exposes the same face.
+    const rule = document.getElementById('media-fixture').sheet.cssRules[0];
+    testing.expectEqual('CSSMediaRule', rule.constructor.name);
+    testing.expectEqual(1, rule.cssRules.length);
+    testing.expectEqual('.x', rule.cssRules[0].selectorText);
+}
+</script>
