@@ -2024,6 +2024,110 @@ test "cdp.Network: redirect hop precedes Fetch pause and carries redirectRespons
     try testing.expectEqualSlices(u8, "localhost:9582", callback_context.body[0..callback_context.body_len]);
 }
 
+test "cdp.Network: a fulfilled 3xx reports the redirect hop and pauses its target" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-FULFILL", .session_id = "SID-FULFILL" });
+    const page = try bc.session.createPage();
+    const client = &bc.cdp.browser.http_client;
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.enable" });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+
+    const CallbackContext = struct {
+        body: [64]u8 = undefined,
+        body_len: usize = 0,
+        done: bool = false,
+        err: ?anyerror = null,
+
+        fn doneCallback(transfer: *Transfer) !void {
+            const self: *@This() = @ptrCast(@alignCast(transfer.req.ctx));
+            const data = transfer.responseBody();
+            @memcpy(self.body[0..data.len], data);
+            self.body_len = data.len;
+            self.done = true;
+        }
+
+        fn errorCallback(raw: *anyopaque, err: anyerror) void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.err = err;
+        }
+    };
+    var callback_context: CallbackContext = .{};
+
+    // fulfillRequest answers it: it never reaches the network.
+    const start_url = "http://127.0.0.1:9582/fulfilled-redirect";
+    const target_url = "http://127.0.0.1:9582/echo-x-hop";
+    var request_id: [14]u8 = undefined;
+    _ = std.mem.print(&request_id, "REQ-{d:0>10}", .{client.next_request_id +% 1}) catch unreachable;
+
+    try client.request(.{
+        .frame_id = page.frame_id,
+        .loader_id = 7,
+        .method = .GET,
+        .url = start_url,
+        .origin = (try testing.firstTarget(bc)).security_origin,
+        .credentials_mode = .omit,
+        .request_mode = .no_cors,
+        .resource_type = .script,
+        .notification = bc.session.notification,
+        .ctx = &callback_context,
+        .done_callback = CallbackContext.doneCallback,
+        .error_callback = CallbackContext.errorCallback,
+        .shutdown_callback = HttpClient.noopShutdown,
+    }, null);
+
+    try ctx.expectSentEvent("Fetch.requestPaused", .{
+        .requestId = "INT-0000000001",
+        .networkId = &request_id,
+        .request = .{ .url = start_url },
+    }, .{ .index = 3, .session_id = "SID-FULFILL" });
+
+    try ctx.processMessage(.{
+        .id = 3,
+        .method = "Fetch.fulfillRequest",
+        .params = .{
+            .requestId = "INT-0000000001",
+            .responseCode = 302,
+            .responseHeaders = &[_]HttpClient.Header{.{ .name = "Location", .value = target_url }},
+        },
+    });
+
+    // Like a redirect from the network: the hop is reported with the
+    // fulfilled response, and the target can be paused.
+    try ctx.expectSentEvent("Network.requestWillBeSent", .{
+        .requestId = &request_id,
+        .loaderId = &id.toLoaderId(7),
+        .type = "Script",
+        .request = .{ .url = target_url },
+        .redirectResponse = .{
+            .url = start_url,
+            .status = 302,
+        },
+    }, .{ .session_id = "SID-FULFILL" });
+    try ctx.expectSentEvent("Fetch.requestPaused", .{
+        .requestId = "INT-0000000002",
+        .networkId = &request_id,
+        .request = .{ .url = target_url },
+    }, .{ .session_id = "SID-FULFILL" });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+
+    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000002" } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+
+    for (0..50) |_| {
+        if (callback_context.done or callback_context.err != null) break;
+        _ = try client.tick(20);
+    }
+    try testing.expectEqual(null, callback_context.err);
+    try testing.expect(callback_context.done);
+    try testing.expectEqualSlices(u8, "NONE", callback_context.body[0..callback_context.body_len]);
+    try testing.expectEqual(0, client.intercepted);
+}
+
 test "cdp.Network: worker requests emit network events" {
     var ctx = try testing.context();
     defer ctx.deinit();
