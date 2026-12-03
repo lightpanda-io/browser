@@ -99,7 +99,7 @@ observers of this document alone.
   const state = await testing.async();
 
   const own = ownObserver();
-  const kept = await navigatedRealm('iframe', (w) => {
+  const kept = await navigatedRealm('iframe', async (w) => {
     const calls = [];
     const target = w.document.createElement('div');
     w.document.body.appendChild(target);
@@ -107,6 +107,10 @@ observers of this document alone.
     intersection.observe(target);
     const resize = new w.ResizeObserver(() => calls.push('resize'));
     resize.observe(target);
+    // Chrome queues the first intersection entry while rendering and delivers
+    // it in a later task. A navigation in between would leave it to
+    // takeRecords(), so it navigates once both are delivered.
+    await testing.nextFrame();
     return { calls, target, intersection, resize };
   });
 
