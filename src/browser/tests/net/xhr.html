@@ -639,7 +639,7 @@
     req.send();
 
     await state.done(() => {
-      testing.expectEqual('café', req.response.querySelector('p').textContent);
+      testing.expectEqual('caf\u00e9', req.response.querySelector('p').textContent);
       testing.expectEqual('windows-1252', req.response.characterSet);
     });
   }
@@ -656,7 +656,7 @@
     req.send();
 
     await state.done(() => {
-      testing.expectEqual('café', req.response.querySelector('p').textContent);
+      testing.expectEqual('caf\u00e9', req.response.querySelector('p').textContent);
       testing.expectEqual('windows-1252', req.response.characterSet);
     });
   }
@@ -673,7 +673,7 @@
     req.send();
 
     await state.done(() => {
-      testing.expectEqual('café', req.responseXML.documentElement.textContent);
+      testing.expectEqual('caf\u00e9', req.responseXML.documentElement.textContent);
     });
   }
 </script>
@@ -688,7 +688,7 @@
     req.send();
 
     await state.done(() => {
-      testing.expectEqual('café', req.responseXML.documentElement.textContent);
+      testing.expectEqual('caf\u00e9', req.responseXML.documentElement.textContent);
     });
   }
 </script>
@@ -705,7 +705,7 @@
     req.send();
 
     await state.done(() => {
-      testing.expectEqual('café', req.response.querySelector('p').textContent);
+      testing.expectEqual('caf\u00e9', req.response.querySelector('p').textContent);
       testing.expectEqual('UTF-8', req.response.characterSet);
     });
   }
@@ -724,7 +724,7 @@
     req.send();
 
     await state.done(() => {
-      testing.expectEqual('café', req.response.querySelector('p').textContent);
+      testing.expectEqual('caf\u00e9', req.response.querySelector('p').textContent);
       testing.expectEqual('windows-1252', req.response.characterSet);
     });
   }
@@ -741,7 +741,7 @@
     req.send();
 
     await state.done(() => {
-      testing.expectEqual('café', req.responseXML.documentElement.textContent);
+      testing.expectEqual('caf\u00e9', req.responseXML.documentElement.textContent);
     });
   }
 </script>
@@ -758,7 +758,7 @@
     req.send();
 
     await state.done(() => {
-      testing.expectEqual('<p>caf�</p>', req.responseText);
+      testing.expectEqual('<p>caf\ufffd</p>', req.responseText);
     });
   }
 </script>
