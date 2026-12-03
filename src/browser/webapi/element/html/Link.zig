@@ -171,17 +171,18 @@ pub fn linkAddedCallback(self: *Link, frame: *Frame) !void {
 // `rel` is a set of case-insensitive keywords: VitePress writes
 // `rel="preload stylesheet"`. An alternate style sheet is not applied.
 fn isStylesheet(rel: []const u8) bool {
-    var stylesheet = false;
-    var it = std.mem.tokenizeAny(u8, rel, &std.ascii.whitespace);
-    while (it.next()) |keyword| {
-        if (std.ascii.eqlIgnoreCase(keyword, "alternate")) {
-            return false;
-        }
-        if (std.ascii.eqlIgnoreCase(keyword, "stylesheet")) {
-            stylesheet = true;
+    return hasRelKeyword(rel, "stylesheet") and !hasRelKeyword(rel, "alternate");
+}
+
+pub fn hasRelKeyword(rel: []const u8, keyword: []const u8) bool {
+    // HTML whitespace: unlike std.ascii.whitespace, no vertical tab
+    var it = std.mem.tokenizeAny(u8, rel, "\t\n\x0C\r ");
+    while (it.next()) |k| {
+        if (std.ascii.eqlIgnoreCase(k, keyword)) {
+            return true;
         }
     }
-    return stylesheet;
+    return false;
 }
 
 pub const JsApi = struct {
