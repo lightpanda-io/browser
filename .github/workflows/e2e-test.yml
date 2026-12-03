@@ -41,7 +41,7 @@ jobs:
   zig-build-release:
     name: zig build release
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest-16
     timeout-minutes: 30
 
     # Don't run the CI with draft PR.
@@ -62,7 +62,7 @@ jobs:
   zig-build-base:
     name: zig build base
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest-16
     timeout-minutes: 30
 
     # Don't run the CI with draft PR.
@@ -98,7 +98,7 @@ jobs:
     needs:
       - zig-build-release
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 15
 
     steps:
@@ -157,7 +157,7 @@ jobs:
     needs:
       - zig-build-release
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 15
 
     steps:
@@ -220,7 +220,7 @@ jobs:
     name: wba-test
     needs: zig-build-release
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 5
 
     # Don't execute on PR
@@ -498,7 +498,7 @@ jobs:
     # Don't execute on PR
     if: github.event_name != 'pull_request'
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 15
 
     container:
@@ -532,7 +532,7 @@ jobs:
     # Don't execute on PR
     if: github.event_name != 'pull_request' && !cancelled() && needs.perf-scenarios.result != 'skipped'
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 15
 
     container:
@@ -554,7 +554,7 @@ jobs:
     name: browser fetch
     needs: zig-build-release
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
 
     steps:
       - name: download artifact
@@ -570,7 +570,7 @@ jobs:
     name: agent deterministic replay
     needs: zig-build-release
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 5
 
     steps:
@@ -601,7 +601,7 @@ jobs:
     name: mcp smoke
     needs: zig-build-release
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 5
 
     steps:
