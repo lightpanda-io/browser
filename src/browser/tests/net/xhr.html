@@ -627,6 +627,142 @@
   }
 </script>
 
+<script id=xhr_document_charset type=module>
+  {
+    // https://xhr.spec.whatwg.org/#document-response: an HTML response is
+    // decoded with its Content-Type charset, not read as UTF-8.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1.html');
+    req.responseType = 'document';
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\u00e9', req.response.querySelector('p').textContent);
+      testing.expectEqual('windows-1252', req.response.characterSet);
+    });
+  }
+</script>
+
+<script id=xhr_document_meta_charset type=module>
+  {
+    // Without a Content-Type charset, a <meta> charset decides.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1_meta.html');
+    req.responseType = 'document';
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\u00e9', req.response.querySelector('p').textContent);
+      testing.expectEqual('windows-1252', req.response.characterSet);
+    });
+  }
+</script>
+
+<script id=xhr_response_xml_declaration type=module>
+  {
+    // An XML response is decoded with the encoding its XML declaration names.
+    // Read as UTF-8 it is not well-formed, and responseXML was null.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1.xml');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\u00e9', req.responseXML.documentElement.textContent);
+    });
+  }
+</script>
+
+<script id=xhr_response_xml_charset type=module>
+  {
+    // The Content-Type charset wins for XML too.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1_header.xml');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\u00e9', req.responseXML.documentElement.textContent);
+    });
+  }
+</script>
+
+<script id=xhr_document_bom type=module>
+  {
+    // A BOM wins over the Content-Type charset, and the document reports
+    // the encoding it names.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/utf8_bom.html');
+    req.responseType = 'document';
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\u00e9', req.response.querySelector('p').textContent);
+      testing.expectEqual('UTF-8', req.response.characterSet);
+    });
+  }
+</script>
+
+<script id=xhr_document_override_keeps_charset type=module>
+  {
+    // https://xhr.spec.whatwg.org/#final-charset: an override MIME type
+    // without a charset keeps the response's charset.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1.html');
+    req.overrideMimeType('text/html');
+    req.responseType = 'document';
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\u00e9', req.response.querySelector('p').textContent);
+      testing.expectEqual('windows-1252', req.response.characterSet);
+    });
+  }
+</script>
+
+<script id=xhr_response_xml_override_keeps_charset type=module>
+  {
+    // Same for responseXML: the Content-Type charset still decodes it.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1_header.xml');
+    req.overrideMimeType('application/xml');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('caf\u00e9', req.responseXML.documentElement.textContent);
+    });
+  }
+</script>
+
+<script id=xhr_response_text_override_bogus_charset type=module>
+  {
+    // An override charset that names no encoding still replaces the
+    // response's: the final charset is null and the body reads as UTF-8.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/latin1.html');
+    req.overrideMimeType('text/plain;charset=342');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('<p>caf\ufffd</p>', req.responseText);
+    });
+  }
+</script>
+
 <script id=xhr_override_mime type=module>
   {
     // overrideMimeType is callable in state UNSENT (no open() yet)
