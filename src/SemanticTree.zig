@@ -510,7 +510,7 @@ fn walk(self: @This(), ctx: *WalkContext, visitor: anytype) !void {
         // Everything read from `top` is read before visitNode, which can grow (move) the stack.
         const top = &stack.items[stack.items.len - 1];
         if (top.next_child) |child| {
-            top.next_child = child._next;
+            top.next_child = child.flatNextSibling(self.frame);
 
             var tag: []const u8 = "text()";
             if (child.is(Element)) |el| {
@@ -561,9 +561,8 @@ fn visitNode(
         if (tag == .datalist or tag == .option or tag == .optgroup) return;
 
         // Not just the element's own display: a slotted element inherits
-        // from its slot, which this light-tree walk never visits. The
-        // cascade applies the UA `[hidden]` fallback, so an author
-        // `display` rule wins over the attribute.
+        // from its slot. The cascade applies the UA `[hidden]` fallback, so
+        // an author `display` rule wins over the attribute.
         switch (self.frame._style_manager.rendering(el)) {
             .none => return,
             .invisible => invisible = true,
@@ -721,7 +720,10 @@ fn visitNode(
         try ctx.tag_counts.append(self.arena, .empty);
     }
     try stack.append(self.arena, .{
-        .next_child = if (children != .none) node._first_child else null,
+        // The flat tree, as a reader sees it: a shadow host's shadow tree
+        // (closed roots too) in place of its light children, which show
+        // only through their <slot>.
+        .next_child = if (children != .none) node.flatFirstChild(self.frame) else null,
         .name = name_range,
         .names_len = names_len,
         .invisible = invisible,
@@ -1447,6 +1449,27 @@ test "SemanticTree: a slotted element inherits its slot's display" {
 
     try testing.expect(std.mem.find(u8, aw.written(), "slotted-shown") != null);
     try testing.expect(std.mem.find(u8, aw.written(), "slotted-hidden") == null);
+}
+
+test "SemanticTree: walks the flat tree" {
+    var registry: NodeRegistry = .init(testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("cdp/shadow_dom.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const st: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .persisted = &registry }, frame, .{ .prune = false });
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try st.textStringify(&aw.writer);
+
+    const text = aw.written();
+    for ([_][]const u8{ "button 'Apply'", "button 'in-closed'", "link 'in-closed-link'", "slotted-text" }) |want| {
+        try testing.expect(std.mem.find(u8, text, want) != null);
+    }
+    try testing.expect(std.mem.find(u8, text, "unslotted-text") == null);
 }
 
 test "SemanticTree: visibility:hidden drops the element, not a visible descendant" {

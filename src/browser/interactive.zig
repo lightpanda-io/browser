@@ -219,7 +219,8 @@ fn walkInteractive(
         }
     }
 
-    var tw = TreeWalker.Full.init(root, .{});
+    // The flat tree, as the semantic tree walks it: shadow content counts.
+    var tw = TreeWalker.Flat.init(root, .{ .frame = frame });
     while (tw.next()) |node| {
         const el = node.is(Element) orelse continue;
 
@@ -234,7 +235,7 @@ fn walkInteractive(
         }
 
         // Not just the element's own display: a slotted element inherits
-        // from its slot, which this light-tree walk never visits.
+        // from its slot.
         const owner = el.ownerFrame(frame) orelse {
             tw.skipChildren();
             continue;
@@ -582,6 +583,17 @@ test "browser.interactive: a name regex filters the walk" {
     const found_cart = try findInteractiveElements(div.asNode(), frame.call_arena, frame, .{ .name = .{ .regex = only_cart } });
     try testing.expectEqual(1, found_cart.len);
     try testing.expectEqual("Cart", found_cart[0].name.?);
+}
+
+test "browser.interactive: walks the flat tree" {
+    var page = try testing.pageTest("cdp/shadow_dom.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const elements = try collectInteractiveElements(frame.window._document.asNode(), frame.call_arena, frame);
+    const expected = [_][]const u8{ "Coupon code", "Apply", "in-closed", "in-closed-link" };
+    try testing.expectEqual(expected.len, elements.len);
+    for (expected, elements) |name, el| try testing.expectEqual(name, el.name.?);
 }
 
 test "browser.interactive: names come from labels, like the tree" {
