@@ -312,16 +312,28 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
     const sizing = style_manager.widthSizing(self);
     if (own.explicit == false and sizing == .contents) {
         // Its children are the row's items, side by side with their gaps:
-        // their bases, not their content's width (a zero basis stays 0)
+        // their bases, not their content's width (a zero basis stays 0).
+        // Its text runs are items too, and don't shrink, as rowFit counts
+        // the row's own.
         const row = style_manager.boxParent(self) orelse return .{ .base = 0, .floor = 0 };
         var total: FlexBase = .{ .base = 0, .floor = 0 };
         var count: f64 = 0;
-        var children: TreeWalker.FlatChildren = .init(self.asNode(), .{ .frame = owner });
-        while (nextFlexItem(&children, style_manager)) |child| {
+        var items: RowItems = .init(self, owner);
+        while (items.next(owner)) |child| {
+            if (items.text_width > 0) {
+                total.base += items.text_width;
+                total.floor += items.text_width;
+                count += 1;
+            }
             const item = flexBase(child, row_width, owner);
             const margins = flexItemMargins(child, row_width, style_manager);
             total.base += item.base + margins;
             total.floor += item.floor + margins;
+            count += 1;
+        }
+        if (items.text_width > 0) {
+            total.base += items.text_width;
+            total.floor += items.text_width;
             count += 1;
         }
         if (count > 1) {
@@ -641,11 +653,9 @@ fn growShare(self: *Element, owner: *Frame) f64 {
     return Edges.of(self, .width, true, owner).padding + share;
 }
 
-// The row's free space, after the siblings that don't grow, everyone's
-// margins and the gaps, split evenly among those that do. Every growing
-// item reads it, so it's cached on the row. A zero-basis item that its
-// minimum keeps wider than its share takes that space from the others.
-// What a flex row's items take before its growing items share the rest
+// What a flex row's items take before its growing items share the rest.
+// A display: contents item's children, and its text runs, are the row's
+// items.
 const GrowTally = struct {
     row_width: f64,
     taken: f64 = 0,
@@ -657,11 +667,12 @@ const GrowTally = struct {
         const style_manager = &owner._style_manager;
         const sizing = style_manager.widthSizing(el);
         if (sizing == .contents and el.getElementAxis(owner, .width).explicit == false) {
-            // Its children are the row's items
-            var children: TreeWalker.FlatChildren = .init(el.asNode(), .{ .frame = owner });
-            while (nextFlexItem(&children, style_manager)) |child| {
+            var items: RowItems = .init(el, owner);
+            while (items.next(owner)) |child| {
+                self.addText(items.text_width);
                 self.add(child, owner);
             }
+            self.addText(items.text_width);
             return;
         }
         self.count += 1;
@@ -677,8 +688,38 @@ const GrowTally = struct {
         }
         self.taken += flexItemMargins(el, self.row_width, style_manager);
     }
+
+    // A text run before an item, or the one that ends the row
+    fn addText(self: *GrowTally, width: f64) void {
+        if (width > 0) {
+            self.taken += width;
+            self.count += 1;
+        }
+    }
+
+    // What the zero-basis growers that their minimum keeps wider than share
+    // reserve, and how many they are
+    fn reserve(el: *Element, share: f64, reserved: *f64, frozen: *f64, row_width: f64, owner: *Frame) void {
+        const style_manager = &owner._style_manager;
+        if (style_manager.widthSizing(el) == .contents and el.getElementAxis(owner, .width).explicit == false) {
+            var children: TreeWalker.FlatChildren = .init(el.asNode(), .{ .frame = owner });
+            while (nextFlexItem(&children, style_manager)) |child| {
+                reserve(child, share, reserved, frozen, row_width, owner);
+            }
+            return;
+        }
+        if (style_manager.growsFromZero(el) == false) return;
+        const min_share = flexBase(el, row_width, owner).base - Edges.of(el, .width, true, owner).padding;
+        if (min_share <= share) return;
+        reserved.* += min_share;
+        frozen.* += 1;
+    }
 };
 
+// The row's free space, after the siblings that don't grow, everyone's
+// margins and the gaps, split evenly among those that do. Every growing
+// item reads it, so it's cached on the row. A zero-basis item that its
+// minimum keeps wider than its share takes that space from the others.
 fn rowGrowShare(row: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     style_manager.setSizesOthers(row);
@@ -692,16 +733,10 @@ fn rowGrowShare(row: *Element, owner: *Frame) f64 {
     var tally: GrowTally = .{ .row_width = row_width };
     var items: RowItems = .init(row, owner);
     while (items.next(owner)) |el| {
-        if (items.text_width > 0) {
-            tally.taken += items.text_width;
-            tally.count += 1;
-        }
+        tally.addText(items.text_width);
         tally.add(el, owner);
     }
-    if (items.text_width > 0) {
-        tally.taken += items.text_width;
-        tally.count += 1;
-    }
+    tally.addText(items.text_width);
     var taken = tally.taken;
     const count = tally.count;
     const growers = tally.growers;
@@ -717,11 +752,7 @@ fn rowGrowShare(row: *Element, owner: *Frame) f64 {
         var reserved: f64 = 0;
         var children: TreeWalker.FlatChildren = .init(row.asNode(), .{ .frame = owner });
         while (nextFlexItem(&children, style_manager)) |el| {
-            if (style_manager.growsFromZero(el) == false) continue;
-            const min_share = flexBase(el, row_width, owner).base - Edges.of(el, .width, true, owner).padding;
-            if (min_share <= share) continue;
-            reserved += min_share;
-            frozen += 1;
+            GrowTally.reserve(el, share, &reserved, &frozen, row_width, owner);
         }
         const remaining = @max(0, free - reserved) / @max(1, growers - frozen);
         if (remaining >= share) break;

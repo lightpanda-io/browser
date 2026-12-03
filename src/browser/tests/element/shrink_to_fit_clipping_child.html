@@ -38,3 +38,31 @@
   // would without the wrapper: the wide content it clips doesn't count
   testing.expectEqual(690, document.getElementById('panel').getBoundingClientRect().width);
 </script>
+
+<div style="display:flex; width:1000px; gap:10px">
+  <div style="display:contents">Some text<div id="after_text" style="flex:1; height:5px"></div>tail</div>
+</div>
+<div style="display:flex; width:1000px; gap:10px">Some text<div id="unwrapped" style="flex:1; height:5px"></div>tail</div>
+
+<script id="a_display_contents_items_text_runs_are_items">
+  // The text before the grower, and after it, are items of their own: the
+  // grower takes what they and the gaps leave, as it would without the
+  // wrapper
+  const unwrapped = document.getElementById('unwrapped').getBoundingClientRect().width;
+  testing.expectTrue(unwrapped < 980);
+  testing.expectEqual(unwrapped, document.getElementById('after_text').getBoundingClientRect().width);
+</script>
+
+<div style="display:flex; width:1000px">
+  <div style="display:contents">
+    <div id="held" style="flex:1 1 0; min-width:700px"></div>
+    <div id="rest" style="flex:1 1 0"></div>
+  </div>
+</div>
+
+<script id="a_display_contents_items_minimum_holds_its_share">
+  // The 700px minimum takes its space from the other grower, as it would
+  // without the wrapper
+  testing.expectEqual(700, document.getElementById('held').getBoundingClientRect().width);
+  testing.expectEqual(300, document.getElementById('rest').getBoundingClientRect().width);
+</script>
