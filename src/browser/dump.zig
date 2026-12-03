@@ -24,6 +24,7 @@ const LimitedWriter = @import("../LimitedWriter.zig");
 const Node = @import("webapi/Node.zig");
 const Slot = @import("webapi/element/html/Slot.zig");
 const IFrame = @import("webapi/element/html/IFrame.zig");
+const Link = @import("webapi/element/html/Link.zig");
 const Template = @import("webapi/element/html/Template.zig");
 
 pub const Opts = struct {
@@ -475,14 +476,7 @@ pub fn shouldStripElement(el: *Node.Element, strip: Opts.Strip, pruned: ?*const 
 
         if (std.mem.eql(u8, tag_name, "link")) {
             if (el.getAttributeSafe(comptime .wrap("as"))) |as| {
-                if (std.mem.eql(u8, as, "script")) return true;
-            }
-            if (el.getAttributeInterned("rel")) |rel| {
-                if (std.mem.eql(u8, rel, "modulepreload") or std.mem.eql(u8, rel, "preload")) {
-                    if (el.getAttributeSafe(comptime .wrap("as"))) |as| {
-                        if (std.mem.eql(u8, as, "script")) return true;
-                    }
-                }
+                if (std.ascii.eqlIgnoreCase(as, "script")) return true;
             }
         }
     }
@@ -492,7 +486,8 @@ pub fn shouldStripElement(el: *Node.Element, strip: Opts.Strip, pruned: ?*const 
 
         if (std.mem.eql(u8, tag_name, "link")) {
             if (el.getAttributeInterned("rel")) |rel| {
-                if (std.mem.eql(u8, rel, "stylesheet")) return true;
+                // alternate style sheets are CSS too
+                if (Link.hasRelKeyword(rel, "stylesheet")) return true;
             }
         }
     }
@@ -758,6 +753,44 @@ test "dump: strip.css removes style and stylesheet links" {
         \\<!DOCTYPE html>
         \\<html><head><script>var a=1;</script></head><body><h1>Title</h1><p class="hidden">secret</p><img><svg></svg><noscript>nojs</noscript><p>visible &amp; well</p></body></html>
     );
+}
+
+test "dump: strip.css matches rel keywords without case" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const doc = frame.window._document;
+    const div = try doc.createElement("div", null, frame);
+    try Frame.parse.htmlAsChildren(frame, div.asNode(),
+        \\<link rel="preload stylesheet" as="style" href="a.css"><link rel=" STYLESHEET " href="b.css"><link rel="alternate stylesheet" href="c.css"><link rel="preload" as="style" href="d.css"><link rel="icon" href="e.ico">
+    );
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try deep(div.asNode(), .{ .strip = .{ .css = true } }, &aw.writer, frame);
+
+    try testing.expectString(
+        \\<div><link rel="preload" as="style" href="d.css"><link rel="icon" href="e.ico"></div>
+    , aw.written());
+}
+
+test "dump: strip.js matches as=script without case" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const doc = frame.window._document;
+    const div = try doc.createElement("div", null, frame);
+    try Frame.parse.htmlAsChildren(frame, div.asNode(),
+        \\<link rel="modulepreload" as="Script" href="a.js"><link rel="preload" as="style" href="b.css">
+    );
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try deep(div.asNode(), .{ .strip = .{ .js = true } }, &aw.writer, frame);
+
+    try testing.expectString(
+        \\<div><link rel="preload" as="style" href="b.css"></div>
+    , aw.written());
 }
 
 test "dump: strip.ui removes css plus visual elements" {

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+  <link rel="preload stylesheet" as="style" href="/styles/visibility.css">
+  <link rel=" STYLESHEET " href="/styles/visibility2.css">
+  <link rel="alternate stylesheet" href="/styles/important-cascade.css">
+</head>
+<body>
+  <div id="preload" class="ext-hide">preload stylesheet</div>
+  <div id="upper" class="ext-hide-2">STYLESHEET</div>
+  <div id="alternate" class="no-js-flex">alternate stylesheet</div>
+
+  <script id="rel_keywords">
+  {
+    // rel is a set of case-insensitive keywords: VitePress writes
+    // `rel="preload stylesheet"`. An alternate style sheet is not applied.
+    testing.expectFalse($('#preload').checkVisibility());
+    testing.expectFalse($('#upper').checkVisibility());
+    testing.expectTrue($('#alternate').checkVisibility());
+  }
+  </script>
+</body>

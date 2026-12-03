@@ -138,7 +138,7 @@ pub fn linkAddedCallback(self: *Link, frame: *Frame) !void {
 
     // Opt-in fetch for `rel="stylesheet"` — drives `frame.loadExternalStylesheet`,
     // which fires the load/error event itself.
-    if (std.mem.eql(u8, rel, "stylesheet")) {
+    if (isStylesheet(rel)) {
         return frame.loadExternalStylesheet(self, href);
     }
 
@@ -166,6 +166,23 @@ pub fn linkAddedCallback(self: *Link, frame: *Frame) !void {
         // synthetic load, fires next tick
         return frame.queueLoad(self.asHtml());
     }
+}
+
+// `rel` is a set of case-insensitive keywords: VitePress writes
+// `rel="preload stylesheet"`. An alternate style sheet is not applied.
+fn isStylesheet(rel: []const u8) bool {
+    return hasRelKeyword(rel, "stylesheet") and !hasRelKeyword(rel, "alternate");
+}
+
+pub fn hasRelKeyword(rel: []const u8, keyword: []const u8) bool {
+    // HTML whitespace: unlike std.ascii.whitespace, no vertical tab
+    var it = std.mem.tokenizeAny(u8, rel, "\t\n\x0C\r ");
+    while (it.next()) |k| {
+        if (std.ascii.eqlIgnoreCase(k, keyword)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 pub const JsApi = struct {
@@ -243,6 +260,10 @@ test "WebApi: HTML.Link external stylesheet" {
 
 test "WebApi: HTML.Link stylesheet prescan" {
     try testing.htmlRunner("css/stylesheet_prescan.html", .{ .load_resources = .{ .stylesheet = true } });
+}
+
+test "WebApi: HTML.Link stylesheet rel keywords" {
+    try testing.htmlRunner("css/stylesheet_rel.html", .{ .load_resources = .{ .stylesheet = true } });
 }
 
 test "WebApi: HTML.Link external stylesheet charset" {

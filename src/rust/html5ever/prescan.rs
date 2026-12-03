@@ -97,11 +97,20 @@ impl PrescanSink {
     }
 
     fn scan_link(&self, tag: &Tag) {
-        // Mirrors Link.linkAddedCallback: rel has to be exactly "stylesheet".
+        // Mirrors Link.isStylesheet: the "stylesheet" keyword, not "alternate".
         let Some(rel) = Self::attr(tag, &local_name!("rel")) else {
             return;
         };
-        if &*rel.value != "stylesheet" {
+        let mut stylesheet = false;
+        for keyword in rel.value.split_ascii_whitespace() {
+            if keyword.eq_ignore_ascii_case("alternate") {
+                return;
+            }
+            if keyword.eq_ignore_ascii_case("stylesheet") {
+                stylesheet = true;
+            }
+        }
+        if !stylesheet {
             return;
         }
         let Some(href) = Self::attr(tag, &local_name!("href")) else {
