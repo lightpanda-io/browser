@@ -1537,7 +1537,7 @@ fn expectAuthDeclinedDeliversResponse(response: []const u8) !void {
     try ctx.expectSentEvent("Fetch.authRequired", .{
         .requestId = "INT-0000000002",
         .request = .{ .url = "http://127.0.0.1:9582/xhr/401" },
-        .authChallenge = .{ .source = "Server", .scheme = "basic" },
+        .authChallenge = .{ .source = "Server", .scheme = "basic", .realm = "test" },
     }, .{ .session_id = "SID-AU" });
     try testing.expectEqual(false, probe.done);
 
@@ -1626,7 +1626,7 @@ fn expectAuthThenRedirect(url: [:0]const u8, source: []const u8, expected: []con
     try ResponseStageProbe.tickUntilPaused(bc, 1);
     try ctx.expectSentEvent("Fetch.authRequired", .{
         .requestId = "INT-0000000002",
-        .authChallenge = .{ .source = source },
+        .authChallenge = .{ .source = source, .realm = "test" },
     }, .{ .session_id = "SID-AU" });
 
     try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{

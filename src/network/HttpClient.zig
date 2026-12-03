@@ -4292,6 +4292,14 @@ pub const Transfer = struct {
             // an auth challenge (e.g. a JSON API with session auth).
             transfer._auth_challenge = null;
         }
+
+        // The realm points into the connection's headers, and the connection
+        // goes back to the pool when the transfer is parked: keep a copy.
+        if (transfer._auth_challenge) |*challenge| {
+            if (challenge.realm) |realm| {
+                challenge.realm = transfer.arena.allocator().dupe(u8, realm) catch null;
+            }
+        }
     }
 
     pub fn updateCredentials(self: *Transfer, userpwd: [:0]const u8) void {
