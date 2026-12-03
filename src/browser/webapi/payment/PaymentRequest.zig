@@ -28,6 +28,7 @@ const EventTarget = @import("../EventTarget.zig");
 const IFrame = @import("../element/html/IFrame.zig");
 const DOMException = @import("../DOMException.zig");
 const PaymentResponse = @import("PaymentResponse.zig");
+const PaymentMethodChangeEvent = @import("PaymentMethodChangeEvent.zig");
 
 const Execution = js.Execution;
 
@@ -72,6 +73,11 @@ pub const Hook = struct {
     /// The page called `PaymentResponse.complete()`, or `.fail` when a settled
     /// payment could not be handed to the page.
     complete: *const fn (ctx: *anyopaque, request: *const Request, result: Completion) void,
+    /// The page's answer to a `pending.changeMethod`: the PaymentDetailsUpdate
+    /// it passed to updateWith(), as JSON, or null when it updated nothing.
+    /// Called once per change the host made, on the browser thread; the JSON
+    /// lives for the call.
+    details_update: ?*const fn (ctx: *anyopaque, pending: *Pending, details_json: ?[]const u8) void = null,
 
     pub const Request = struct {
         /// Origin of the realm that constructed the request.
@@ -110,6 +116,89 @@ pub const Pending = struct {
     _resolver: ?js.PromiseResolver.Global = null,
     _exec: js.ExecutionHandle = undefined,
     _hook: Hook = undefined,
+    // A change whose answer the host is waiting for.
+    _changing: bool = false,
+
+    /// Fires `paymentmethodchange` at the request with `details_json` as its
+    /// methodDetails; the page's answer reaches `Hook.details_update`. On the
+    /// browser thread, outside any hook callback; false when there is no shown
+    /// request, a change is already waiting, or the hook has no details_update.
+    pub fn changeMethod(self: *Pending, method_name: []const u8, details_json: []const u8) bool {
+        if (self._resolver == null or self._changing or self._hook.details_update == null) {
+            return false;
+        }
+        const exec = self._exec.get() orelse return false;
+        const frame = switch (exec.js.global) {
+            .frame => |f| f,
+            .worker => return false,
+        };
+        const request = self.owner();
+
+        var ls: js.Local.Scope = undefined;
+        exec.js.localScope(&ls);
+        defer ls.deinit();
+        const local = &ls.local;
+
+        const details: ?js.Object.Global = blk: {
+            var try_catch: js.TryCatch = undefined;
+            try_catch.init(local);
+            defer try_catch.deinit();
+            const value = local.parseJSON(details_json) catch break :blk null;
+            if (!value.isObject()) break :blk null;
+            break :blk value.toObject().persist() catch null;
+        };
+        const event = PaymentMethodChangeEvent.initTrusted(method_name, details, exec.page) catch {
+            if (details) |d| d.release();
+            return false;
+        };
+        const update_event = event._proto;
+        const base = event.asEvent();
+        // dispatchDirect drops its reference before returning.
+        base.acquireRef();
+        defer base.releaseRef(exec.page);
+
+        self._changing = true;
+        frame._event_manager.dispatchDirect(request.asEventTarget(), base, .{ .context = "payment.methodchange" }) catch {};
+        const update = update_event._update orelse {
+            self.answerChange(null);
+            return true;
+        };
+        update_event._update = null;
+        defer update.release();
+
+        // Until the page's promise settles.
+        request.acquireRef();
+        const on_fulfilled = local.newCallback(Pending.onUpdate, self);
+        const on_rejected = local.newCallback(Pending.onUpdateRejected, self);
+        _ = update.local(local).thenAndCatch(on_fulfilled, on_rejected) catch self.finishUpdate(null);
+        return true;
+    }
+
+    fn onUpdate(self: *Pending, value: ?js.Value) void {
+        const exec = self._exec.get();
+        const json = if (value != null and exec != null) value.?.toJson(exec.?.call_arena) catch null else null;
+        self.finishUpdate(json);
+    }
+
+    fn onUpdateRejected(self: *Pending, _: ?js.Value) void {
+        // Like Chrome, a rejected update leaves the details as they were.
+        self.finishUpdate(null);
+    }
+
+    // Answers the change and drops the reference changeMethod took.
+    fn finishUpdate(self: *Pending, details_json: ?[]const u8) void {
+        defer self.owner().releaseRef(self._exec.page());
+        self.answerChange(details_json);
+    }
+
+    fn answerChange(self: *Pending, details_json: ?[]const u8) void {
+        std.debug.assert(self._changing);
+        self._changing = false;
+        // Nothing to answer once the request was settled or dropped.
+        if (self._resolver == null) return;
+        const update = self._hook.details_update orelse return;
+        update(self._hook.context, self, details_json);
+    }
 
     /// Settles the promise `show()` returned. Called once, on the browser
     /// thread, outside any hook callback; the result is copied.
@@ -632,6 +721,7 @@ test "WebApi: PaymentRequest permissions policy" {
 
 test "WebApi: PaymentRequest with Session.payment_hook" {
     const Mock = struct {
+        const MockSelf = @This();
         can_make_calls: usize = 0,
         show_calls: usize = 0,
         abort_calls: usize = 0,
@@ -642,6 +732,43 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
         completion_count: usize = 0,
         settles: [8]Settle = undefined,
         settle_count: usize = 0,
+        // The 'change' request: a change, a second one while the first
+        // waits, a third after its answer, then the payment.
+        change_pending: *Pending = undefined,
+        change_json: []const u8 = "{\"callbackTrigger\":\"INITIALIZE\"}",
+        changed: [3]bool = undefined,
+        change_count: usize = 0,
+        updates: [2]?[]const u8 = undefined,
+        update_count: usize = 0,
+
+        fn change(ctx: *anyopaque) anyerror!?u32 {
+            const self: *MockSelf = @ptrCast(@alignCast(ctx));
+            const tries: usize = if (self.change_count == 0) 2 else 1;
+            for (0..tries) |_| {
+                self.changed[self.change_count] = self.change_pending.changeMethod("https://google.com/pay", self.change_json);
+                self.change_count += 1;
+            }
+            return null;
+        }
+
+        fn detailsUpdate(ctx: *anyopaque, pending: *Pending, details_json: ?[]const u8) void {
+            const self: *MockSelf = @ptrCast(@alignCast(ctx));
+            self.updates[self.update_count] = if (details_json) |j| testing.arena_allocator.dupe(u8, j) catch unreachable else null;
+            self.update_count += 1;
+            if (self.update_count == 1) {
+                self.change_json = "{\"callbackTrigger\":\"SHIPPING_ADDRESS\"}";
+                pending._exec.page().frame.js.scheduler.add(self, change, 0, .{ .name = "payment change" }) catch unreachable;
+                return;
+            }
+            self.scheduleSettle(pending, .{ .ok = .{ .method_name = "https://google.com/pay", .details_json = "{}" } }, 0);
+        }
+
+        fn scheduleSettle(self: *MockSelf, pending: *Pending, result: Hook.ShowResult, delay: u32) void {
+            const s = &self.settles[self.settle_count];
+            self.settle_count += 1;
+            s.* = .{ .pending = pending, .result = result };
+            pending._exec.page().frame.js.scheduler.add(s, Settle.run, delay, .{ .name = "payment settle" }) catch unreachable;
+        }
 
         const Settle = struct {
             pending: *Pending,
@@ -674,6 +801,11 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
             const id = request.id;
             if (std.mem.eql(u8, id, "decline")) return false;
             if (std.mem.eql(u8, id, "wait")) return true;
+            if (std.mem.eql(u8, id, "change")) {
+                self.change_pending = pending;
+                pending._exec.page().frame.js.scheduler.add(self, change, 0, .{ .name = "payment change" }) catch unreachable;
+                return true;
+            }
             const result: Hook.ShowResult = if (std.mem.eql(u8, id, "abort"))
                 .abort
             else if (std.mem.eql(u8, id, "not-supported"))
@@ -688,11 +820,7 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
                     std.mem.eql(u8, request.total.amount.currency, "USD") and
                     std.mem.eql(u8, request.total.amount.value, "12.50");
             }
-            const s = &self.settles[self.settle_count];
-            self.settle_count += 1;
-            s.* = .{ .pending = pending, .result = result };
-            const delay: u32 = if (std.mem.eql(u8, id, "late")) 50 else 0;
-            pending._exec.page().frame.js.scheduler.add(s, Settle.run, delay, .{ .name = "payment settle" }) catch unreachable;
+            self.scheduleSettle(pending, result, if (std.mem.eql(u8, id, "late")) 50 else 0);
             return true;
         }
 
@@ -718,13 +846,21 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
         .show = Mock.show,
         .abort = Mock.abort,
         .complete = Mock.complete,
+        .details_update = Mock.detailsUpdate,
     };
     defer testing.test_session.payment_hook = null;
 
     try testing.htmlRunner("payment_request_hook.html", .{});
 
     try testing.expectEqual(1, mock.can_make_calls);
-    try testing.expectEqual(8, mock.show_calls);
+    try testing.expectEqual(9, mock.show_calls);
+    try testing.expectEqual(3, mock.change_count);
+    try testing.expectEqual([3]bool{ true, false, true }, mock.changed);
+    try testing.expectEqual(2, mock.update_count);
+    try testing.expectString(
+        \\{"total":{"label":"Total","amount":{"currency":"EUR","value":"35.57"}},"modifiers":[{"supportedMethods":"https://google.com/pay","data":{"trigger":"INITIALIZE"}}]}
+    , mock.updates[0].?);
+    try testing.expect(mock.updates[1] == null);
     try testing.expect(mock.saw_google_pay);
     try testing.expect(mock.saw_data);
     try testing.expect(mock.saw_total);

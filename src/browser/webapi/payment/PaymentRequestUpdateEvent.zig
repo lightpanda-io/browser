@@ -32,6 +32,9 @@ pub const Proto = Event;
 
 _type: Type,
 _proto: *Event,
+/// What the page passed to updateWith() during a trusted dispatch, as a
+/// promise. The dispatcher takes it once the dispatch is over.
+_update: ?js.Promise.Global = null,
 
 pub const Type = union(enum) {
     generic,
@@ -69,9 +72,19 @@ pub fn asEvent(self: *PaymentRequestUpdateEvent) *Event {
     return self._proto;
 }
 
-// Only a trusted event can; there's no payment UI to dispatch one.
-fn updateWith(_: *PaymentRequestUpdateEvent, _: js.Value) !void {
-    return error.InvalidStateError;
+// https://w3c.github.io/payment-request/#updatewith-method
+// Only while the browser dispatches it, and once.
+fn updateWith(self: *PaymentRequestUpdateEvent, details: js.Value, exec: *const js.Execution) !void {
+    const event = self._proto;
+    if (!event._is_trusted or event._event_phase == .none or self._update != null) {
+        return error.InvalidStateError;
+    }
+    event._stop_propagation = true;
+    event._stop_immediate_propagation = true;
+    // Resolving with a promise adopts it, so a plain update and a promise of
+    // one are handled alike.
+    const promise = try exec.js.local.?.resolvePromise(details);
+    self._update = try promise.persist();
 }
 
 pub const JsApi = struct {

@@ -48,8 +48,29 @@
     await new Promise((r) => setTimeout(r, 100));
     const after = await outcome(new PaymentRequest(METHODS, details('decline')).show());
 
+    // The payment UI reports two changes ('change'): the page answers the
+    // first with a promise of an update, and the second not at all.
+    const changes = [];
+    const changing = new PaymentRequest(METHODS, details('change'));
+    changing.onpaymentmethodchange = (e) => {
+      const trigger = e.methodDetails.callbackTrigger;
+      changes.push([e.isTrusted, e.methodName, trigger]);
+      if (trigger !== 'INITIALIZE') return;
+      e.updateWith(Promise.resolve({
+        total: { label: 'Total', amount: { currency: 'EUR', value: '35.57' } },
+        modifiers: [{ supportedMethods: 'https://google.com/pay', data: { trigger } }],
+      }));
+      try { e.updateWith({}); } catch (err) { changes.push(err.name); }
+    };
+    const changed = await outcome(changing.show());
+    let untrusted;
+    try { new PaymentMethodChangeEvent('paymentmethodchange').updateWith({}); } catch (err) { untrusted = err.name; }
+
     state.resolve();
     await state.done(async () => {
+      testing.expectEqual('fulfilled', changed);
+      testing.expectEqual([[true, 'https://google.com/pay', 'INITIALIZE'], 'InvalidStateError', [true, 'https://google.com/pay', 'SHIPPING_ADDRESS']], changes);
+      testing.expectEqual('InvalidStateError', untrusted);
       testing.expectEqual(true, canMake);
       testing.expectTrue(resp instanceof PaymentResponse);
       testing.expectEqual('order-42', resp.requestId);
