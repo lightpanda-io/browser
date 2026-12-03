@@ -61,7 +61,7 @@ jobs:
     name: zig test using v8 in debug mode
     needs: zig-fmt
 
-    runs-on: depot-ubuntu-latest-16
+    runs-on: depot-ubuntu-latest-8
     timeout-minutes: 25
 
     if: github.event.pull_request.draft == false
@@ -83,7 +83,7 @@ jobs:
     name: zig test
     needs: zig-fmt
 
-    runs-on: depot-ubuntu-latest-16
+    runs-on: depot-ubuntu-latest-8
     timeout-minutes: 15
 
     if: github.event.pull_request.draft == false
@@ -116,7 +116,7 @@ jobs:
     name: html tests in chrome
     needs: zig-fmt
 
-    runs-on: depot-ubuntu-latest-16
+    runs-on: depot-ubuntu-latest-8
     timeout-minutes: 15
 
     if: github.event.pull_request.draft == false

@@ -44,12 +44,12 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: depot-ubuntu-22.04-16
+            runner: depot-ubuntu-22.04-8
             cpu_flag: -Dcpu=x86_64
           - arch: aarch64
             # apt.llvm.org no longer publishes an LLVM 23 repo for 22.04
             # see https://github.com/lightpanda-io/zig-v8-fork/pull/199
-            runner: depot-ubuntu-24.04-arm
+            runner: depot-ubuntu-24.04-arm-8
             cpu_flag: -Dcpu=generic
 
     env:
