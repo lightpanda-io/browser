@@ -120,26 +120,36 @@ pub fn deinit(frame: *Frame, page: *Page) void {
     while (node) |n| {
         node = n.next; // capture before we potentially delete observer
         const observer: *MutationObserver = @fieldParentPtr("node", n);
+        // Another realm can keep the observer, and disconnect it later.
+        observer._frame = null;
         observer.releaseRef(page);
     }
+    frame._mutation.observers = .{};
 
     for (frame._intersection.observers.items) |observer| {
         observer.releaseRef(page);
     }
+    frame._intersection.observers.clearRetainingCapacity();
 
     for (frame._resize.observers.items) |observer| {
         observer.releaseRef(page);
     }
+    frame._resize.observers.clearRetainingCapacity();
 }
 
 pub fn registerMutationObserver(frame: *Frame, observer: *MutationObserver) !void {
     observer.acquireRef();
+    observer._frame = frame.handle();
     frame._mutation.observers.append(&observer.node);
 }
 
-pub fn unregisterMutationObserver(frame: *Frame, observer: *MutationObserver) void {
-    observer.releaseRef(frame.page);
+/// Unregisters the observer from the frame it's registered with, if any.
+pub fn unregisterMutationObserver(observer: *MutationObserver, page: *Page) void {
+    const handle = observer._frame orelse return;
+    observer._frame = null;
+    const frame = handle.get() orelse return;
     frame._mutation.observers.remove(&observer.node);
+    observer.releaseRef(page);
 }
 
 pub fn registerIntersectionObserver(frame: *Frame, observer: *IntersectionObserver) !void {

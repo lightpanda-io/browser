@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<head></head>
+<body>
+  <meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<script src="support/navigated_realm.js"></script>
+
+<!--
+Observers of an iframe that has since navigated, kept by its parent. The frame
+they were registered with is gone, and with it its side of the registration:
+disconnecting them from here has nothing left to undo, and must leave the
+observers of this document alone.
+-->
+
+<script>
+  // A MutationObserver of this document, to see that it's still delivered to.
+  function ownObserver() {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const records = [];
+    const observer = new MutationObserver((list) => records.push(...list));
+    observer.observe(target, { childList: true });
+    return {
+      records,
+      async mutate() {
+        target.appendChild(document.createElement('p'));
+        await new Promise((r) => setTimeout(r, 0));
+      },
+    };
+  }
+</script>
+
+<script id=mutation_observer type=module>
+  const state = await testing.async();
+
+  const own = ownObserver();
+  const kept = await navigatedRealm('iframe', (w) => {
+    const calls = [];
+    const observer = new w.MutationObserver(() => calls.push('mutation'));
+    observer.observe(w.document.body, { childList: true });
+    return { calls, observer, body: w.document.body };
+  });
+
+  const records = kept.observer.takeRecords().length;
+  kept.observer.disconnect();
+  kept.observer.disconnect();
+  await own.mutate();
+
+  // Observing again from here registers it like any observer of ours.
+  kept.observer.observe(kept.body, { childList: true });
+  kept.observer.disconnect();
+  await own.mutate();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(0, records);
+    testing.expectEqual([], kept.calls);
+    testing.expectEqual(2, own.records.length);
+  });
+</script>
+
+<script id=mutation_observer_disconnected_from_another_realm type=module>
+  // No navigation here: the observer is registered through the iframe's
+  // realm, and disconnected through ours.
+  const state = await testing.async();
+
+  const own = ownObserver();
+  const iframe = document.createElement('iframe');
+  document.body.appendChild(iframe);
+  const w = iframe.contentWindow;
+
+  const calls = [];
+  const observer = new w.MutationObserver(() => calls.push('mutation'));
+  observer.observe(w.document.body, { childList: true });
+  MutationObserver.prototype.disconnect.call(observer);
+
+  w.document.body.appendChild(w.document.createElement('p'));
+  await own.mutate();
+
+  // And the other way around.
+  observer.observe(w.document.body, { childList: true });
+  w.document.body.appendChild(w.document.createElement('p'));
+  await own.mutate();
+  const delivered = calls.length;
+  MutationObserver.prototype.observe.call(observer, w.document.body, { childList: true });
+  observer.disconnect();
+  w.document.body.appendChild(w.document.createElement('p'));
+  await own.mutate();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(1, delivered);
+    testing.expectEqual(1, calls.length);
+    testing.expectEqual(3, own.records.length);
+  });
+</script>
+
+<script id=intersection_and_resize_observers type=module>
+  const state = await testing.async();
+
+  const own = ownObserver();
+  const kept = await navigatedRealm('iframe', async (w) => {
+    const calls = [];
+    const target = w.document.createElement('div');
+    w.document.body.appendChild(target);
+    const intersection = new w.IntersectionObserver(() => calls.push('intersection'));
+    intersection.observe(target);
+    const resize = new w.ResizeObserver(() => calls.push('resize'));
+    resize.observe(target);
+    // Chrome queues the first intersection entry while rendering and delivers
+    // it in a later task. A navigation in between would leave it to
+    // takeRecords(), so it navigates once both are delivered.
+    await testing.nextFrame();
+    return { calls, target, intersection, resize };
+  });
+
+  const calls_before = kept.calls.length;
+  const records = kept.intersection.takeRecords().length;
+  kept.intersection.unobserve(kept.target);
+  kept.intersection.disconnect();
+  kept.resize.unobserve(kept.target);
+  kept.resize.disconnect();
+  await own.mutate();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(0, records);
+    testing.expectEqual(calls_before, kept.calls.length);
+    testing.expectEqual(1, own.records.length);
+  });
+</script>
+</body>
