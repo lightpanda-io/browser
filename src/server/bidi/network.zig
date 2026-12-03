@@ -469,27 +469,15 @@ fn continueWithAuth(cmd: *BiDi.Command) !void {
     return answerAuthChallenge(cmd, blocked.transfer, credentials);
 }
 
-// Releases a request blocked in authRequired. With credentials, the request
-// is sent again with them, and a new challenge blocks it again. Without,
-// the page gets the 401 or 407 response that raised the challenge.
+// Releases a request blocked in authRequired. With credentials, a new
+// challenge blocks it again.
 fn answerAuthChallenge(cmd: *BiDi.Command, transfer: *Transfer, credentials: ?AuthCredentials) !void {
-    const client = &cmd.bidi.browser.http_client;
     _ = cmd.bidi.blocked_requests.remove(transfer.id);
-
-    const c = credentials orelse {
-        try client.cancelAuthChallenge(transfer);
-        return cmd.sendResult(struct {}{});
-    };
-    {
-        // The transfer is still parked: if the credentials can't be built,
-        // release it. Scoped so the errdefer doesn't cover
-        // continueTransfer, which handles its own failures.
-        errdefer transfer.abortAuthChallenge();
-        // curl splits the pair at the first ":". A ":" in the username
-        // would move it: Basic auth doesn't allow one there anyway.
-        transfer.updateCredentials(try transfer.arena.allocator().printSentinel("{s}:{s}", .{ c.username, c.password }, 0));
-    }
-    try client.continueTransfer(transfer);
+    const answer: ?http.AuthCredentials = if (credentials) |c|
+        .{ .username = c.username, .password = c.password }
+    else
+        null;
+    try cmd.bidi.browser.http_client.answerAuthChallenge(transfer, answer);
     return cmd.sendResult(struct {}{});
 }
 

@@ -147,6 +147,12 @@ const HeaderValue = struct {
     amount: usize,
 };
 
+// The answer to an AuthChallenge.
+pub const AuthCredentials = struct {
+    username: []const u8,
+    password: []const u8,
+};
+
 pub const AuthChallenge = struct {
     const Source = enum { server, proxy };
     const Scheme = enum { basic, digest };
