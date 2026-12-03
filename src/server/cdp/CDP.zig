@@ -425,6 +425,7 @@ pub const BrowserContext = struct {
         parent_id: ?[]const u8,
         target: *Target,
         inspector_session: js.Inspector.Session,
+        log_enabled: bool = false,
 
         /// V8 -> this session. Stamp OUR id on responses and events.
         pub fn onInspectorResponse(ctx: *anyopaque, _: u32, msg: []const u8) void {
