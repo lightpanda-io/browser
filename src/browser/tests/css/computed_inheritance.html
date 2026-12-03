@@ -99,6 +99,33 @@
 }
 </script>
 
+<div style="width: 400px; height: 200px">
+  <div id=sized style="width: 50%; height: 3em"></div>
+  <div id=pushed style="width: 100px; margin-left: auto; margin-top: 25%"></div>
+  <div id=unsized-hidden style="display: none"></div>
+  <div id=sized-hidden style="display: none; width: 50%; height: 30px"></div>
+</div>
+
+<script id=sizes>
+{
+  // a laid out element's are resolved
+  testing.expectEqual('200px', getComputedStyle($('#sized')).width);
+  testing.expectEqual('48px', getComputedStyle($('#sized')).height);
+
+  // and so are its margins
+  testing.expectEqual('300px', getComputedStyle($('#pushed')).marginLeft);
+  testing.expectEqual('100px', getComputedStyle($('#pushed')).marginTop);
+  testing.expectEqual('0px', getComputedStyle($('#pushed')).marginBottom);
+
+  // one that isn't keeps them as declared
+  testing.expectEqual('auto', getComputedStyle($('#unsized-hidden')).width);
+  testing.expectEqual('50%', getComputedStyle($('#sized-hidden')).width);
+  testing.expectEqual('30px', getComputedStyle($('#sized-hidden')).height);
+  $('#sized-hidden').style.marginLeft = 'auto';
+  testing.expectEqual('auto', getComputedStyle($('#sized-hidden')).marginLeft);
+}
+</script>
+
 <script id=ua_default_color>
 {
   testing.expectEqual('rgb(0, 0, 238)', getComputedStyle($('#link')).color);

@@ -24,6 +24,7 @@ const Viewport = @import("Viewport.zig");
 const text_measure = @import("text_measure.zig");
 
 const units = @import("css/units.zig");
+const Cascade = @import("css/Cascade.zig");
 const CssParser = @import("css/Parser.zig");
 const Tokenizer = @import("css/Tokenizer.zig");
 const MediaQuery = @import("css/MediaQuery.zig");
@@ -126,6 +127,10 @@ var_blocks: std.ArrayList([]const Var.Declaration) = .empty,
 // The rules declaring each animation property, the shorthand apart from the
 // longhands. frame/css_animations.zig reads them to fire the animation events.
 animation_rules: std.enums.EnumArray(Animation.Property, LazyRules) = .initFill(.{}),
+
+// Every rule's declarations. For `--experimental-features computedstyle`
+// (empty when not enabled).
+cascade: Cascade = .{},
 
 // The @keyframes names. An animation-name without keyframes runs nothing.
 keyframes: std.StringHashMapUnmanaged(void) = .empty,
@@ -750,6 +755,12 @@ fn finalizeLayerRanks(self: *StyleManager, build_arena: Allocator) Allocator.Err
 
     inline for (group_fields) |field| {
         @field(self, field).stampRules(self);
+    }
+
+    for (self.cascade.sources.items) |*source| {
+        if (source.layer) |id| {
+            source.rank = @intCast(layers[id].rank);
+        }
     }
 
     // Lazy rules parse their selectors on first lookup, but the layer ranks
@@ -3662,6 +3673,7 @@ fn rebuild(self: *StyleManager) !void {
     self.var_reach = .empty;
     self.var_blocks = .empty;
     self.animation_rules = .initFill(.{});
+    self.cascade = .{};
     self.keyframes = .empty;
     self.container_rules = .empty;
     self.current_container = 0;
@@ -4773,7 +4785,7 @@ pub fn sizeContainment(self: *StyleManager, el: *Element) Container.Kind {
 }
 
 /// Callers have run rebuildIfDirty.
-fn containerRuleMatches(self: *StyleManager, el: *Element, index: u16) bool {
+pub fn containerRuleMatches(self: *StyleManager, el: *Element, index: u16) bool {
     const parent = el.asNode().flatTreeParentElement(self.frame) orelse return false;
     const version = self.frame.page.style_version;
     if (self.last_container_match) |last| {
@@ -6333,6 +6345,9 @@ fn addStoredRule(self: *StyleManager, entry: *const RuleStore.Entry, selector_te
     if (selector_text.len == 0) {
         return false;
     }
+    if (self.frame._session.experimental_features.computedstyle) {
+        try self.cascade.addRule(self.arena.allocator(), selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container);
+    }
     const folded = extractDeclared(Declarations, &entry._block, self.frame);
     const lazy = try self.extractLazyDeclarations(&entry._block);
 
@@ -6445,7 +6460,7 @@ fn extractLazyDeclarations(self: *StyleManager, block: *const DeclarationBlock) 
     return .{ .declared = declared.items, .animation = lazy_animation };
 }
 
-const BucketKey = union(enum) {
+pub const BucketKey = union(enum) {
     other,
     tag: Tag,
     id: []const u8,
@@ -6789,7 +6804,7 @@ const KeyBits = struct {
 /// optimization for :where(...), but unwrapping simple cases provides even
 /// greater optimization benefits, e.g. `:where(.gap > :not(:last-child))` is
 /// keyed by its parent.
-fn unwrapWhere(selector: Selector.Selector) Selector.Selector {
+pub fn unwrapWhere(selector: Selector.Selector) Selector.Selector {
     if (selector.segments().len != 0 or selector.first().parts.len != 1) {
         return selector;
     }
@@ -6811,7 +6826,7 @@ fn unwrapWhere(selector: Selector.Selector) Selector.Selector {
 /// a dynamic pseudo-class we should skip (focus, target, etc.). The parser
 /// already dropped the ones that can never match (hover, active, etc.)
 /// Priority: id > class > tag > other
-fn getBucketKey(compound: Selector.Compound) ?BucketKey {
+pub fn getBucketKey(compound: Selector.Compound) ?BucketKey {
     var best_key: BucketKey = .other;
 
     for (compound.parts) |part| {
@@ -7013,7 +7028,7 @@ fn matchesSelector(el: *Element, selector: Selector.Selector, nth: *SelectorList
 
 // Valid while no element enters or leaves a tree: a parser insert only stamps
 // the style version.
-fn nthCache(self: *StyleManager) *SelectorList.NthCache {
+pub fn nthCache(self: *StyleManager) *SelectorList.NthCache {
     const page = self.frame.page;
     const version = page.dom_version +% page.style_version;
     if (self.nth_version != version) {
@@ -9923,6 +9938,31 @@ pub fn inlineStyleValue(self: *StyleManager, el: *Element, id: properties.Id) ?[
     return value;
 }
 
+/// The value `el` itself declares for `id`, null when nothing does: its
+/// inline style's, like inlineStyleValue, or with
+/// `--experimental-features computedstyle` the one that wins the cascade of
+/// every sheet, its var() substituted.
+pub fn cascadedValue(self: *StyleManager, allocator: Allocator, el: *Element, id: properties.Id) ?[]const u8 {
+    // A shorthand stored as its longhands is read back from them, which only
+    // the inline style does so far.
+    if (self.frame._session.experimental_features.computedstyle == false or properties.boxShorthand(id) != null or properties.axisShorthand(id) != null) {
+        return self.inlineStyleValue(el, id);
+    }
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return null;
+    const value = self.cascade.declared(el, id, self) orelse return null;
+    if (Var.in(value) == false) {
+        return value;
+    }
+    var buf: Var.Buffer = undefined;
+    var out: Var.Out = .{ .buf = &buf };
+    // No memo keeps the result: the variables it reads reach nothing
+    if (self.expandVars(el, .empty, value, &out, 0) == false) {
+        return Var.invalid;
+    }
+    return allocator.dupe(u8, std.mem.trim(u8, buf[0..out.len], &std.ascii.whitespace)) catch null;
+}
+
 // Folds the one declaration the way the inline style is folded for layout, so
 // a shorthand checks its longhands and a value we don't parse checks nothing.
 fn importantRuleWins(self: *StyleManager, el: *Element, id: properties.Id, value: []const u8) bool {
@@ -10094,6 +10134,10 @@ fn varDeclared(self: *StyleManager, el: *Element, id: properties.Id, name: []con
 // declare: from here on a change to its value on an element reaches those
 // memos, for everything under the element.
 fn varRead(self: *StyleManager, id: properties.Id, reach: Memos, rules: []const ParsedRule) void {
+    if (reach.count() == 0) {
+        // Read for getComputedStyle only: a change to it invalidates nothing
+        return;
+    }
     const index = @backingInt(id) - properties.known_count;
     if (index < self.var_reach.items.len and reach.subsetOf(self.var_reach.items[index])) {
         return;
