@@ -27,6 +27,7 @@ const BiDi = @import("BiDi.zig");
 const remote_value = @import("remote_value.zig");
 const http_command = @import("http_command.zig");
 const browsing_context = @import("browsing_context.zig");
+const file_input = @import("../file_input.zig");
 
 const log = lp.log;
 const user_input = Frame.user_input;
@@ -36,11 +37,13 @@ pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
     const command = std.meta.stringToEnum(enum {
         performActions,
         releaseActions,
+        setFiles,
     }, action) orelse return error.UnknownCommand;
 
     switch (command) {
         .performActions => return performActions(cmd),
         .releaseActions => return releaseActions(cmd),
+        .setFiles => return setFiles(cmd),
     }
 }
 
@@ -122,6 +125,64 @@ pub fn release(cmd: *BiDi.Command) !void {
         }
     }
 
+    return cmd.sendDone();
+}
+
+// Spec: input.setFiles. Like the user picking files in the file dialog.
+fn setFiles(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        context: []const u8,
+        // script.SharedReference: anything else is an invalid argument
+        element: struct { sharedId: []const u8 },
+        files: []const []const u8,
+    });
+
+    if ((try browsing_context.requireContext(cmd, p.context)) == null) {
+        return;
+    }
+
+    const bidi = cmd.bidi;
+    const root = bidi.user_context.session.currentFrame() orelse {
+        return cmd.sendError("no such frame", "no frame");
+    };
+
+    const node = remote_value.nodeFromSharedId(&bidi.node_registry, .{ .string = p.element.sharedId }) catch {
+        return cmd.sendError("no such node", "unknown element");
+    };
+    const element = node.is(Node.Element) orelse {
+        return cmd.sendError("no such element", "node is not an element");
+    };
+    const input_element = element.is(Node.Element.Html.Input) orelse {
+        return cmd.sendError("unable to set file input", "element is not a file input");
+    };
+    if (input_element._input_type != .file) {
+        return cmd.sendError("unable to set file input", "element is not a file input");
+    }
+    if (element.isDisabled()) {
+        return cmd.sendError("unable to set file input", "element is disabled");
+    }
+    if (p.files.len > 1 and element.getAttributeSafe(comptime .wrap("multiple")) == null) {
+        return cmd.sendError("unable to set file input", "element doesn't accept multiple files");
+    }
+
+    // input/change fire through the owner frame, which differs from the root
+    // when the input is in an iframe. A document without a frame (one built by
+    // script, or a removed iframe's) is refused, like CDP does.
+    const frame = element.ownerFrame(root) orelse {
+        return cmd.sendError("no such element", "element is not in a frame");
+    };
+
+    const files = file_input.loadFromDisk(cmd.arena, frame.page, p.files) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => {
+            log.debug(.bidi, "setFiles load", .{ .err = err });
+            return cmd.sendError("unsupported operation", "a file can't be read");
+        },
+    };
+
+    // TODO: the spec fires `cancel`, not input/change, when the selection is
+    // the same as before. Chrome's BiDi mapper always fires input/change.
+    try input_element.selectFiles(files, frame);
     return cmd.sendDone();
 }
 
@@ -1176,6 +1237,146 @@ test "bidi.input: teardown while actions are parked" {
         }} },
     });
     try ctx.expectNotAnswered(1);
+}
+
+fn writeTmpFile(tmp: *std.testing.TmpDir, name: []const u8, data: []const u8) ![]const u8 {
+    const f = try tmp.dir.createFile(lp.io, name, .{ .truncate = true });
+    defer f.close(lp.io);
+    try f.writeStreamingAll(lp.io, data);
+    return testing.tmpPath(tmp, name);
+}
+
+fn setFilesMsg(ctx: *testing.TestContext, id: u64, context_id: []const u8, shared_id: []const u8, files: []const []const u8) !void {
+    return ctx.processMessage(.{
+        .id = id,
+        .method = "input.setFiles",
+        .params = .{ .context = context_id, .element = .{ .sharedId = shared_id }, .files = files },
+    });
+}
+
+test "bidi.input: setFiles" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{ .url = "bidi/input_file.html" });
+
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "browsingContext.locateNodes",
+        .params = .{ .context = context_id, .locator = .{ .type = "css", .value = "input" } },
+    });
+    // one, many, off, txt
+    try ctx.expectSentResult(.{ .nodes = .{
+        .{ .sharedId = "1" }, .{ .sharedId = "2" }, .{ .sharedId = "3" }, .{ .sharedId = "4" },
+    } }, .{ .id = 1 });
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const a = try writeTmpFile(&tmp, "a.txt", "aaa");
+    const b = try writeTmpFile(&tmp, "b.png", "bbbb");
+
+    try setFilesMsg(&ctx, 2, context_id, "1", &.{a});
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try evaluate(&ctx, 3, context_id,
+        \\const f = document.getElementById('one').files[0];
+        \\[f.name, f.size, f.type, window.events.join(' ')].join('|')
+    );
+    try ctx.expectSentResult(.{ .type = "success", .result = .{
+        .type = "string",
+        .value = "a.txt|3|text/plain|input@one change@one",
+    } }, .{ .id = 3 });
+
+    try setFilesMsg(&ctx, 4, context_id, "2", &.{ b, a });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try evaluate(&ctx, 5, context_id,
+        \\Array.from(document.getElementById('many').files, (f) => f.name + ':' + f.type).join(' ')
+    );
+    try ctx.expectSentResult(.{ .type = "success", .result = .{
+        .type = "string",
+        .value = "b.png:image/png a.txt:text/plain",
+    } }, .{ .id = 5 });
+
+    // an empty list clears the selection
+    try setFilesMsg(&ctx, 6, context_id, "1", &.{});
+    try ctx.expectSentResult(null, .{ .id = 6 });
+    try evaluate(&ctx, 7, context_id, "document.getElementById('one').files.length");
+    try ctx.expectSentResult(.{ .type = "success", .result = .{ .type = "number", .value = 0 } }, .{ .id = 7 });
+}
+
+test "bidi.input: setFiles errors" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{ .url = "bidi/input_file.html" });
+
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "browsingContext.locateNodes",
+        .params = .{ .context = context_id, .locator = .{ .type = "css", .value = "input" } },
+    });
+    try ctx.expectSentResult(.{ .nodes = .{
+        .{ .sharedId = "1" }, .{ .sharedId = "2" }, .{ .sharedId = "3" }, .{ .sharedId = "4" },
+    } }, .{ .id = 1 });
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const a = try writeTmpFile(&tmp, "a.txt", "aaa");
+    const missing = try testing.tmpPath(&tmp, "missing.txt");
+
+    // an unknown sharedId is "no such node", one that isn't an element is
+    // "no such element"
+    try setFilesMsg(&ctx, 2, context_id, "999", &.{a});
+    try ctx.expectSentError("no such node", null, .{ .id = 2 });
+
+    try evaluate(&ctx, 20, context_id, "document.querySelector('title').firstChild");
+    try ctx.expectSentResult(.{ .type = "success", .result = .{ .type = "node", .sharedId = "5" } }, .{ .id = 20 });
+    try setFilesMsg(&ctx, 21, context_id, "5", &.{a});
+    try ctx.expectSentError("no such element", null, .{ .id = 21 });
+
+    try setFilesMsg(&ctx, 22, context_id, "invalid", &.{a});
+    try ctx.expectSentError("no such node", null, .{ .id = 22 });
+
+    // an element that isn't a SharedReference
+    // (an empty `.{}` is a tuple: it's sent as `[]`)
+    inline for (.{ null, true, 42, .{}, .{ .handle = "h" }, .{ .sharedId = 5 } }, 23..) |element, id| {
+        try ctx.processMessage(.{
+            .id = id,
+            .method = "input.setFiles",
+            .params = .{ .context = context_id, .element = element, .files = .{a} },
+        });
+        try ctx.expectSentError("invalid argument", null, .{ .id = id });
+    }
+
+    // not a file input
+    try setFilesMsg(&ctx, 3, context_id, "4", &.{a});
+    try ctx.expectSentError("unable to set file input", null, .{ .id = 3 });
+
+    // disabled
+    try setFilesMsg(&ctx, 4, context_id, "3", &.{a});
+    try ctx.expectSentError("unable to set file input", null, .{ .id = 4 });
+
+    // two files without `multiple`
+    try setFilesMsg(&ctx, 5, context_id, "1", &.{ a, a });
+    try ctx.expectSentError("unable to set file input", null, .{ .id = 5 });
+
+    // the first file loads, then the second fails: the first is released
+    try setFilesMsg(&ctx, 6, context_id, "2", &.{ a, missing });
+    try ctx.expectSentError("unsupported operation", null, .{ .id = 6 });
+
+    try evaluate(&ctx, 7, context_id, "document.getElementById('many').files.length + ':' + window.events.length");
+    try ctx.expectSentResult(.{ .type = "success", .result = .{ .type = "string", .value = "0:0" } }, .{ .id = 7 });
+
+    // a file input in a document without a frame
+    try evaluate(&ctx, 8, context_id,
+        \\window.frameless = document.implementation.createHTMLDocument();
+        \\const i = frameless.createElement('input');
+        \\i.type = 'file';
+        \\frameless.body.append(i);
+        \\i
+    );
+    try ctx.expectSentResult(.{ .type = "success", .result = .{ .type = "node", .sharedId = "6" } }, .{ .id = 8 });
+    try setFilesMsg(&ctx, 9, context_id, "6", &.{a});
+    try ctx.expectSentError("no such element", null, .{ .id = 9 });
+    try evaluate(&ctx, 10, context_id, "frameless.querySelector('input').files.length");
+    try ctx.expectSentResult(.{ .type = "success", .result = .{ .type = "number", .value = 0 } }, .{ .id = 10 });
 }
 
 fn evaluate(ctx: *testing.TestContext, id: u64, context_id: []const u8, expression: []const u8) !void {
