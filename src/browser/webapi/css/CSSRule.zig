@@ -27,6 +27,7 @@ const properties = @import("../../css/properties.zig");
 const StyleManager = @import("../../StyleManager.zig");
 
 const GenericRule = @import("GenericRule.zig");
+const CSSMediaRule = @import("CSSMediaRule.zig");
 const CSSStyleRule = @import("CSSStyleRule.zig");
 const CSSStyleDeclaration = @import("CSSStyleDeclaration.zig");
 const CSSStyleSheet = @import("CSSStyleSheet.zig");
@@ -38,6 +39,7 @@ const CSSRule = @This();
 pub const Type = enum(u8) {
     style,
     generic,
+    media,
 };
 
 _type: Type,
@@ -53,6 +55,7 @@ pub fn Subtype(comptime tag: Type) type {
     return switch (tag) {
         .style => CSSStyleRule,
         .generic => GenericRule,
+        .media => CSSMediaRule,
     };
 }
 
@@ -62,6 +65,9 @@ fn tagOf(comptime T: type) Type {
     }
     if (T == GenericRule) {
         return .generic;
+    }
+    if (T == CSSMediaRule) {
+        return .media;
     }
     @compileError(@typeName(T) ++ " is not a CSSRule subtype");
 }
