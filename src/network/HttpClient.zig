@@ -1806,7 +1806,8 @@ fn isBidiInterceptionMethod(method_: ?[]const u8) bool {
     return std.mem.eql(u8, method, "network.continueRequest") or
         std.mem.eql(u8, method, "network.failRequest") or
         std.mem.eql(u8, method, "network.provideResponse") or
-        std.mem.eql(u8, method, "network.continueResponse");
+        std.mem.eql(u8, method, "network.continueResponse") or
+        std.mem.eql(u8, method, "network.continueWithAuth");
 }
 
 // True for inbox messages that mean "this page/connection is going away".
@@ -5329,6 +5330,7 @@ test "HttpClient: allowDuringSyncWait allows only the BiDi interception methods"
         .{ "network.failRequest", true },
         .{ "network.provideResponse", true },
         .{ "network.continueResponse", true },
+        .{ "network.continueWithAuth", true },
         .{ "network.addIntercept", false },
         .{ "script.evaluate", false },
         .{ null, false },
