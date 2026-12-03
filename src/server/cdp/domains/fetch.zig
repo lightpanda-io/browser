@@ -422,29 +422,14 @@ fn continueWithAuth(cmd: *CDP.Command) !void {
         .response = params.authChallengeResponse.response,
     });
 
-    if (params.authChallengeResponse.response != .ProvideCredentials) {
-        // Like Chrome: give up on the challenge and let the page see the
-        // 401/407 that raised it.
-        try client.cancelAuthChallenge(transfer);
-        return cmd.sendResult(null, .{});
-    }
-
-    {
-        // The transfer is still parked here; if building the credentials
-        // fails, release it. Scoped so the errdefer does NOT cover
-        // continueTransfer (which owns its failures).
-        errdefer transfer.abortAuthChallenge();
-        transfer.updateCredentials(try transfer.arena.allocator().printSentinel(
-            "{s}:{s}",
-            .{
-                params.authChallengeResponse.username,
-                params.authChallengeResponse.password,
-            },
-            0,
-        ));
-    }
-
-    try client.continueTransfer(transfer);
+    // Like Chrome, Default and CancelAuth give up on the challenge and let
+    // the page see the 401/407 that raised it.
+    const response = params.authChallengeResponse;
+    const credentials: ?http.AuthCredentials = if (response.response == .ProvideCredentials)
+        .{ .username = response.username, .password = response.password }
+    else
+        null;
+    try client.answerAuthChallenge(transfer, credentials);
     return cmd.sendResult(null, .{});
 }
 
