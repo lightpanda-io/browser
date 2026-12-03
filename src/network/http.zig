@@ -151,31 +151,78 @@ pub const AuthChallenge = struct {
     const Source = enum { server, proxy };
     const Scheme = enum { basic, digest };
 
+    // The scheme and realm of a WWW-Authenticate or Proxy-Authenticate
+    // value, whatever the scheme. Both point into the value.
+    pub const Parsed = struct {
+        scheme: []const u8,
+        realm: []const u8,
+
+        // Null without a scheme. Only the first challenge of the value is
+        // read, and a quoted realm ends at the next quote, even an escaped
+        // one.
+        pub fn parse(value: []const u8) ?Parsed {
+            const challenge = std.mem.trim(u8, value, " \t");
+            // A comma ends a challenge with no parameters:
+            // `Negotiate, Basic ...`.
+            const scheme_end = std.mem.findAny(u8, challenge, " \t,") orelse challenge.len;
+            if (scheme_end == 0) {
+                return null;
+            }
+            const scheme = challenge[0..scheme_end];
+
+            // The auth-params: `name=token` or `name="quoted"`, comma
+            // separated.
+            var rest = challenge[scheme_end..];
+            while (true) {
+                rest = std.mem.trimStart(u8, rest, " \t,");
+                const eq = std.mem.findScalar(u8, rest, '=') orelse break;
+                const param = std.mem.trim(u8, rest[0..eq], " \t");
+                // A name with a space in it is the start of the next
+                // challenge (`Basic realm`): its realm isn't this one's.
+                if (std.mem.findAny(u8, param, " \t") != null) {
+                    break;
+                }
+                rest = std.mem.trimStart(u8, rest[eq + 1 ..], " \t");
+
+                var param_value: []const u8 = undefined;
+                if (rest.len > 0 and rest[0] == '"') {
+                    const close = std.mem.findScalarPos(u8, rest, 1, '"') orelse rest.len;
+                    param_value = rest[1..close];
+                    rest = rest[@min(close + 1, rest.len)..];
+                } else {
+                    const comma = std.mem.findScalar(u8, rest, ',') orelse rest.len;
+                    param_value = std.mem.trim(u8, rest[0..comma], " \t");
+                    rest = rest[comma..];
+                }
+                if (std.ascii.eqlIgnoreCase(param, "realm")) {
+                    return .{ .scheme = scheme, .realm = param_value };
+                }
+            }
+            return .{ .scheme = scheme, .realm = "" };
+        }
+    };
+
     status: u16,
     source: ?Source,
     scheme: ?Scheme,
+    // Points into `value`.
     realm: ?[]const u8,
 
     pub fn parse(status: u16, source: Source, value: []const u8) !AuthChallenge {
-        var ac: AuthChallenge = .{
+        const challenge = Parsed.parse(value) orelse return error.UnknownAuthChallengeScheme;
+        const scheme: Scheme = if (std.ascii.eqlIgnoreCase(challenge.scheme, "basic"))
+            .basic
+        else if (std.ascii.eqlIgnoreCase(challenge.scheme, "digest"))
+            .digest
+        else
+            return error.UnknownAuthChallengeScheme;
+
+        return .{
             .status = status,
             .source = source,
-            .realm = null,
-            .scheme = null,
+            .scheme = scheme,
+            .realm = challenge.realm,
         };
-
-        const challenge_value = std.mem.trim(u8, value, std.ascii.whitespace[0..]);
-        const pos = std.mem.findPos(u8, challenge_value, 0, " ") orelse challenge_value.len;
-        const _scheme = challenge_value[0..pos];
-        if (std.ascii.eqlIgnoreCase(_scheme, "basic")) {
-            ac.scheme = .basic;
-        } else if (std.ascii.eqlIgnoreCase(_scheme, "digest")) {
-            ac.scheme = .digest;
-        } else {
-            return error.UnknownAuthChallengeScheme;
-        }
-
-        return ac;
     }
 };
 
@@ -1159,6 +1206,42 @@ test "Header.param" {
     try testing.expect((Header{ .name = "Content-Disposition", .value = "attachment" }).param("filename") == null);
     // Empty values are skipped.
     try testing.expect((Header{ .name = "Content-Disposition", .value = "attachment; filename=\"\"" }).param("filename") == null);
+}
+
+test "AuthChallenge.Parsed.parse" {
+    const cases = [_]struct { []const u8, ?AuthChallenge.Parsed }{
+        .{ "Basic realm=\"test\"", .{ .scheme = "Basic", .realm = "test" } },
+        .{ "  Digest  nonce=\"a, b\", realm=\"r 1\", qop=auth ", .{ .scheme = "Digest", .realm = "r 1" } },
+        .{ "Basic charset=UTF-8, REALM=plain", .{ .scheme = "Basic", .realm = "plain" } },
+        .{ "Negotiate", .{ .scheme = "Negotiate", .realm = "" } },
+        .{ "Bearer abc==", .{ .scheme = "Bearer", .realm = "" } },
+        .{ "Basic realm=\"open", .{ .scheme = "Basic", .realm = "open" } },
+        // Only the first challenge is read.
+        .{ "Negotiate, Basic realm=\"x\"", .{ .scheme = "Negotiate", .realm = "" } },
+        .{ "Negotiate,Basic realm=\"x\"", .{ .scheme = "Negotiate", .realm = "" } },
+        .{ "Newauth abc=, Basic realm=\"x\"", .{ .scheme = "Newauth", .realm = "" } },
+        .{ "Newauth, Basic charset=UTF-8, realm=\"x\"", .{ .scheme = "Newauth", .realm = "" } },
+        .{ "Basic realm=\"a\", Digest realm=\"b\"", .{ .scheme = "Basic", .realm = "a" } },
+        .{ "  ", null },
+    };
+    for (cases) |case| {
+        const got = AuthChallenge.Parsed.parse(case[0]);
+        if (case[1]) |expected| {
+            try testing.expectEqualSlices(u8, expected.scheme, got.?.scheme);
+            try testing.expectEqualSlices(u8, expected.realm, got.?.realm);
+        } else {
+            try testing.expectEqual(null, got);
+        }
+    }
+}
+
+test "AuthChallenge.parse" {
+    const ac = try AuthChallenge.parse(401, .server, "Digest qop=auth, realm=\"r\"");
+    try testing.expectEqual(.digest, ac.scheme.?);
+    try testing.expectEqualSlices(u8, "r", ac.realm.?);
+    try testing.expectEqual(.basic, (try AuthChallenge.parse(407, .proxy, "basic,")).scheme.?);
+    try testing.expectError(error.UnknownAuthChallengeScheme, AuthChallenge.parse(401, .server, "Bearer realm=\"r\""));
+    try testing.expectError(error.UnknownAuthChallengeScheme, AuthChallenge.parse(401, .server, ""));
 }
 
 test "StatusText.fromStatusLine" {

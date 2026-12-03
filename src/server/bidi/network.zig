@@ -1135,12 +1135,6 @@ const ResponseData = struct {
     }
 };
 
-// network.AuthChallenge
-const AuthChallenge = struct {
-    scheme: []const u8,
-    realm: []const u8,
-};
-
 // The spec's "extract challenges": the challenges of a 401's
 // WWW-Authenticate headers, or of a 407's Proxy-Authenticate headers.
 fn writeAuthChallenges(jws: anytype, transfer: *const Transfer) !void {
@@ -1154,52 +1148,12 @@ fn writeAuthChallenges(jws: anytype, transfer: *const Transfer) !void {
     for (transfer.responseHeaders()) |hdr| {
         // The names are lowercase.
         if (!std.mem.eql(u8, hdr.name, name)) continue;
-        if (parseAuthChallenge(hdr.value)) |challenge| {
+        // network.AuthChallenge has the same fields.
+        if (http.AuthChallenge.Parsed.parse(hdr.value)) |challenge| {
             try jws.write(challenge);
         }
     }
     try jws.endArray();
-}
-
-// The scheme and realm of a challenge header. Null without a scheme. Only
-// the first challenge of the header is read, and a quoted realm ends at the
-// next quote, even an escaped one.
-fn parseAuthChallenge(value: []const u8) ?AuthChallenge {
-    const challenge = std.mem.trim(u8, value, &Mime.HTTP_WHITESPACE);
-    // A comma ends a challenge with no parameters: `Negotiate, Basic ...`.
-    const scheme_end = std.mem.findAny(u8, challenge, Mime.HTTP_WHITESPACE ++ ",") orelse challenge.len;
-    if (scheme_end == 0) {
-        return null;
-    }
-
-    // The auth-params: `name=token` or `name="quoted"`, comma separated.
-    var rest = challenge[scheme_end..];
-    while (true) {
-        rest = std.mem.trimStart(u8, rest, " \t,");
-        const eq = std.mem.findScalar(u8, rest, '=') orelse break;
-        const param = std.mem.trim(u8, rest[0..eq], &Mime.HTTP_WHITESPACE);
-        // A name with a space in it is the start of the next challenge
-        // (`Basic realm`): its realm isn't this one's.
-        if (std.mem.findAny(u8, param, &Mime.HTTP_WHITESPACE) != null) {
-            break;
-        }
-        rest = std.mem.trimStart(u8, rest[eq + 1 ..], &Mime.HTTP_WHITESPACE);
-
-        var param_value: []const u8 = undefined;
-        if (rest.len > 0 and rest[0] == '"') {
-            const close = std.mem.findScalarPos(u8, rest, 1, '"') orelse rest.len;
-            param_value = rest[1..close];
-            rest = rest[@min(close + 1, rest.len)..];
-        } else {
-            const comma = std.mem.findScalar(u8, rest, ',') orelse rest.len;
-            param_value = std.mem.trim(u8, rest[0..comma], &Mime.HTTP_WHITESPACE);
-            rest = rest[comma..];
-        }
-        if (std.ascii.eqlIgnoreCase(param, "realm")) {
-            return .{ .scheme = challenge[0..scheme_end], .realm = param_value };
-        }
-    }
-    return .{ .scheme = challenge[0..scheme_end], .realm = "" };
 }
 
 // The spec's "get the protocol": the ALPN protocol, else the url's scheme.
@@ -2688,33 +2642,6 @@ test "bidi.network: continueWithAuth in beforeRequestSent" {
     try ctx.expectSentResult(null, .{ .id = 4 });
     try ctx.wait();
     try expectResult(&ctx, context_id, "NONE");
-}
-
-test "bidi.network: parseAuthChallenge" {
-    const cases = [_]struct { []const u8, ?AuthChallenge }{
-        .{ "Basic realm=\"test\"", .{ .scheme = "Basic", .realm = "test" } },
-        .{ "  Digest  nonce=\"a, b\", realm=\"r 1\", qop=auth ", .{ .scheme = "Digest", .realm = "r 1" } },
-        .{ "Basic charset=UTF-8, REALM=plain", .{ .scheme = "Basic", .realm = "plain" } },
-        .{ "Negotiate", .{ .scheme = "Negotiate", .realm = "" } },
-        .{ "Bearer abc==", .{ .scheme = "Bearer", .realm = "" } },
-        .{ "Basic realm=\"open", .{ .scheme = "Basic", .realm = "open" } },
-        // Only the first challenge is read.
-        .{ "Negotiate, Basic realm=\"x\"", .{ .scheme = "Negotiate", .realm = "" } },
-        .{ "Negotiate,Basic realm=\"x\"", .{ .scheme = "Negotiate", .realm = "" } },
-        .{ "Newauth abc=, Basic realm=\"x\"", .{ .scheme = "Newauth", .realm = "" } },
-        .{ "Newauth, Basic charset=UTF-8, realm=\"x\"", .{ .scheme = "Newauth", .realm = "" } },
-        .{ "Basic realm=\"a\", Digest realm=\"b\"", .{ .scheme = "Basic", .realm = "a" } },
-        .{ "  ", null },
-    };
-    for (cases) |case| {
-        const got = parseAuthChallenge(case[0]);
-        if (case[1]) |expected| {
-            try std.testing.expectEqualStrings(expected.scheme, got.?.scheme);
-            try std.testing.expectEqualStrings(expected.realm, got.?.realm);
-        } else {
-            try testing.expectEqual(null, got);
-        }
-    }
 }
 
 const echo_url = "http://127.0.0.1:9582/echo-x-hop";
