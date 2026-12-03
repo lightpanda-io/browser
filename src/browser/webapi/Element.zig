@@ -2183,7 +2183,11 @@ pub const LineCursor = struct {
         if (self.mode == .row) {
             if (self.text) |t| {
                 if (style_manager.flexWraps(t.parent)) {
-                    if (node.is(Element)) |el| return layout.wrappedRowMetric(t.parent, el, .left, owner);
+                    if (node.is(Element)) |el| {
+                        if (layout.wrappedLeft(el, t.parent, owner)) |x| {
+                            return x;
+                        }
+                    }
                 }
             }
         }

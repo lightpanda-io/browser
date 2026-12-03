@@ -91,6 +91,8 @@ ancestors: AncestorFilter = .{},
 
 // Where Element.horizontalPosition stopped on a line, see LineResume
 line_resume: ?LineResume = null,
+// The last wrapping row's line layout.zig measured whole, see WrapLine
+wrap_line: ?WrapLine = null,
 origin_memo: ?OriginMemo = null,
 
 // Inline writes the memos take without a bump: a top only drops the
@@ -1479,6 +1481,7 @@ const HasKeys = struct {
 pub fn detachedChanged(self: *StyleManager, node: *Node) bool {
     // Nothing here bumps a version it could be checked against
     self.line_resume = null;
+    self.wrap_line = null;
     self.origin_memo = null;
     self.markQueriesStale();
     if (self.dirty) {
@@ -2429,7 +2432,22 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
                 }
             }
         }
-        el = el.asNode().flatTreeParentElement(self.frame) orelse break;
+        const up = el.asNode().flatTreeParentElement(self.frame) orelse break;
+        if (memo.map.getPtr(up)) |row| {
+            if (row.wraps_items) {
+                // In a wrapping row an item's line follows its width, and the
+                // row's height its lines: el moves too, and the row can grow
+                // or shrink, whatever el's own height
+                if (entry_) |entry| {
+                    if (entry.get(.offset) != null) {
+                        from = entry.position;
+                        first = el.asNode();
+                    }
+                }
+                heights = true;
+            }
+        }
+        el = up;
     }
     if (sizing) |root| {
         const rewraps = self.heightsReadWidths(root.asNode());
@@ -3508,6 +3526,7 @@ fn rebuild(self: *StyleManager) !void {
     self.hit_bands = .{};
     self.ancestors = .{};
     self.line_resume = null;
+    self.wrap_line = null;
     self.origin_memo = null;
 
     self.next_doc_order = 1;
@@ -4252,11 +4271,31 @@ const SelfAlignment = enum(u2) {
     }
 };
 
-pub fn stretchesRowItem(self: *StyleManager, el: *Element, parent: *Element) bool {
-    return switch (self.visibilityProps(el).align_self) {
-        .auto => self.visibilityProps(parent).stretch_items,
-        .stretch => true,
-        .other => false,
+/// The wrapping flex row el is an item of, when el stretches to its line's
+/// height (align-self); null otherwise. Every boxHeight asks: the parent's
+/// props come first, and el's only for a wrapping row's child.
+pub fn stretchingWrapRow(self: *StyleManager, el: *Element) ?*Element {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return null;
+    // boxParent, keeping the props it reads
+    var next = el.asNode().flatTreeParentElement(self.frame);
+    const row, const row_props = while (next) |p| : (next = p.asNode().flatTreeParentElement(self.frame)) {
+        const props = self.visibilityProps(p);
+        if (boxGenerated(p, props)) {
+            break .{ p, props };
+        }
+    } else return null;
+    if (row_props.display != .flex or row_props.flex_column or row_props.flex_wrap == false) {
+        return null;
+    }
+    const own = self.visibilityProps(el);
+    if (own.position.outOfFlow()) {
+        return null;
+    }
+    return switch (own.align_self) {
+        .auto => if (row_props.stretch_items) row else null,
+        .stretch => row,
+        .other => null,
     };
 }
 
@@ -4967,6 +5006,14 @@ const LayoutMemo = struct {
         // Its content height wraps text at its computed width: dropping that
         // width drops the heights too (see dropWidths)
         height_reads_width: bool = false,
+        // A wrapping flex row whose items' offsets layout.zig placed on
+        // lines: a change under one moves it and the items after it (see
+        // boxesMoved)
+        wraps_items: bool = false,
+        // Whether it stretches to its line in a wrapping flex row (see
+        // stretchingWrapRow): what it depends on moves or restyles the
+        // element, which drops the entry
+        wrap_stretch: WrapStretch = .unknown,
 
         fn get(self: *const Entry, slot: Measure) ?f64 {
             return if (self.cached.contains(slot)) self.values.get(slot) else null;
@@ -5009,16 +5056,28 @@ pub fn setCacheLayout(self: *StyleManager, el: *Element, comptime kind: LayoutKi
     entry.put(@field(LayoutMemo.Measure, @tagName(kind)), value);
 }
 
+pub const WrapStretch = enum(u8) { unknown, none, stretches };
+
 pub const CachedHeights = struct {
     box: ?f64 = null,
     content: ?f64 = null,
+    wrap_stretch: WrapStretch = .unknown,
 };
 
-/// getCachedLayout of box_height and content_height, in one read
+/// getCachedLayout of box_height and content_height, in one read, with what
+/// setWrapStretch saved
 pub fn getCachedHeights(self: *StyleManager, el: *Element) CachedHeights {
     const memo = self.freshLayoutMemo() orelse return .{};
     const entry = memo.map.getPtr(el) orelse return .{};
-    return .{ .box = entry.get(.box_height), .content = entry.get(.content_height) };
+    return .{ .box = entry.get(.box_height), .content = entry.get(.content_height), .wrap_stretch = entry.wrap_stretch };
+}
+
+/// Whether el stretches to its line in a wrapping flex row, as
+/// stretchingWrapRow found
+pub fn setWrapStretch(self: *StyleManager, el: *Element, stretches: bool) void {
+    _ = self.freshLayoutMemo() orelse return;
+    const entry = self.layoutEntry(el) orelse return;
+    entry.wrap_stretch = if (stretches) .stretches else .none;
 }
 
 /// setCacheLayout of content_height and box_height, in one write
@@ -5035,6 +5094,18 @@ pub fn setHeightReadsWidth(self: *StyleManager, el: *Element) void {
     _ = self.freshLayoutMemo() orelse return;
     if (self.layoutEntry(el)) |entry| {
         entry.height_reads_width = true;
+    } else {
+        // Can't be remembered: the next change drops everything
+        self.unscoped_sizing = true;
+    }
+}
+
+/// el is a wrapping flex row whose items' offsets are being cached (see
+/// Entry.wraps_items).
+pub fn setWrapsItems(self: *StyleManager, el: *Element) void {
+    _ = self.freshLayoutMemo() orelse return;
+    if (self.layoutEntry(el)) |entry| {
+        entry.wraps_items = true;
     } else {
         // Can't be remembered: the next change drops everything
         self.unscoped_sizing = true;
@@ -5193,6 +5264,32 @@ const LineResume = struct {
     parent: *Node,
     cursor: Element.LineCursor,
 };
+
+/// The height of the last line of a wrapping flex row that layout.zig
+/// measured to its end: its stretched items, read in order, share it. Like
+/// LineResume, one line only.
+const WrapLine = struct {
+    version: usize, // hitVersion: no box moved, no text changed
+    row: *Element,
+    // The line's children, by index among the row's element children
+    first: u32,
+    end: u32,
+    height: f64,
+};
+
+/// The height of the line row's index-th element child is on, when it's the
+/// line last measured and no box moved since.
+pub fn wrapLineHeight(self: *StyleManager, row: *Element, index: u32) ?f64 {
+    const saved = self.wrap_line orelse return null;
+    if (saved.row != row or index < saved.first or index >= saved.end or saved.version != self.hitVersion()) {
+        return null;
+    }
+    return saved.height;
+}
+
+pub fn setWrapLine(self: *StyleManager, row: *Element, first: u32, end: u32, height: f64) void {
+    self.wrap_line = .{ .version = self.hitVersion(), .row = row, .first = first, .end = end, .height = height };
+}
 
 /// The document origin of the last parent layout.boxOrigin walked up from:
 /// reading every child of one parent then walks its ancestors once. Like
