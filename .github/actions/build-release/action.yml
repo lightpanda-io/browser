@@ -1,0 +1,110 @@
+name: "Build release"
+description: "Build the linux x86_64 release binary (snapshot + orderfile) and upload it as an artifact"
+
+# Every workflow that tests a release build uses this action, so they all
+# test the same binary: snapshot, orderfile, -Dcpu=x86_64.
+#
+# With reuse-main, the action first looks for a release build of the same
+# commit uploaded by a run on main (e2e-test's push run). It downloads that
+# build instead of building again. The job needs the `actions: read`
+# permission for it.
+#
+# Call it after actions/checkout with fetch-depth: 0.
+
+inputs:
+  ref:
+    description: 'Commit to build. When it is not HEAD, the action checks it out before building.'
+    required: false
+    default: 'HEAD'
+  reuse-main:
+    description: 'Reuse the release build of the same commit from a run on main, if there is one'
+    required: false
+    default: 'false'
+  artifact-name:
+    description: 'Name of the uploaded artifact'
+    required: false
+    default: 'lightpanda-linux-x86-build-release'
+  retention-days:
+    description: 'Retention of the uploaded artifact'
+    required: false
+    default: '1'
+
+outputs:
+  reused-run-id:
+    description: 'Run id the build was downloaded from, empty when it was built'
+    value: ${{ steps.main.outputs.run_id }}
+
+runs:
+  using: "composite"
+
+  steps:
+    # Only take artifacts from runs of this repo, not from forks. Only
+    # release builds are uploaded under this name, so any match is the
+    # same binary.
+    - name: find release build on main
+      id: main
+      if: inputs.reuse-main == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        REF: ${{ inputs.ref }}
+      run: |
+        sha=$(git rev-parse "$REF")
+        run_id=$(gh api "repos/$REPO/actions/artifacts?name=lightpanda-linux-x86-build-release&per_page=100" \
+          --jq "[.artifacts[]
+                 | select(.expired == false
+                          and .workflow_run.head_sha == \"$sha\"
+                          and .workflow_run.head_branch == \"main\"
+                          and .workflow_run.head_repository_id == .workflow_run.repository_id)
+                ][0].workflow_run.id // empty")
+        echo "commit $sha, run: ${run_id:-none}"
+        echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+    - name: download release build
+      if: steps.main.outputs.run_id != ''
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      with:
+        name: lightpanda-linux-x86-build-release
+        path: zig-out/bin
+        run-id: ${{ steps.main.outputs.run_id }}
+        github-token: ${{ github.token }}
+
+    - name: checkout the commit to build
+      id: checkout
+      if: steps.main.outputs.run_id == '' && inputs.ref != 'HEAD'
+      shell: bash
+      env:
+        REF: ${{ inputs.ref }}
+      run: |
+        echo "orig=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        git checkout --detach "$REF"
+
+    - if: steps.main.outputs.run_id == ''
+      uses: ./.github/actions/install
+    - if: steps.main.outputs.run_id == ''
+      uses: ./.github/actions/v8-snapshot
+
+    - name: zig build release
+      if: steps.main.outputs.run_id == ''
+      shell: bash
+      run: zig build -Dsnapshot_path=../../snapshot.bin -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast -Dorderfile=orderfile/lightpanda.ld -Dcpu=x86_64
+
+    - name: upload artifact
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          zig-out/bin/lightpanda
+        retention-days: ${{ inputs.retention-days }}
+
+    # The post steps of this action (cache saves of the nested actions) read
+    # .github/actions/build-release/action.yml from the workspace again at
+    # the end of the job. Put the original commit back: `ref` may not have
+    # this action at all. zig-out and the caches are untracked, they stay.
+    - name: restore the original commit
+      if: always() && steps.checkout.outputs.orig != ''
+      shell: bash
+      env:
+        ORIG: ${{ steps.checkout.outputs.orig }}
+      run: git checkout --force --detach "$ORIG"
