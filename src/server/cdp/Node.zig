@@ -622,7 +622,10 @@ test "cdp Node: Writer shadowRoots" {
 
         try testing.expectJson(.{ .shadowRoots = &.{.{
             .shadowRootType = "closed",
-            .children = &.{.{ .localName = "button", .attributes = &.{ "id", "in-closed" } }},
+            .children = &.{
+                .{ .localName = "button", .attributes = &.{ "id", "in-closed" } },
+                .{ .localName = "a", .attributes = &.{ "href", "/in-closed" } },
+            },
         }} }, json);
     }
 }
