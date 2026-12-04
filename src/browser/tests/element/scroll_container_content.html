@@ -149,13 +149,17 @@
   const $ = (id) => document.getElementById(id);
   const hitAt = (el) => { const r = el.getBoundingClientRect(); return document.elementFromPoint(r.left + 5, r.top + 5)?.id; };
 
+  // elementFromPoint finds nothing outside the viewport: bring each box in
+  // first, the fixtures above run past the window's height
   // One inset, against the scroller it's in
+  $('offsets').scrollIntoView();
   $('offsets').scrollTop = 100;
   testing.expectEqual(50, $('one-inset').getBoundingClientRect().top - $('offsets').getBoundingClientRect().top);
   testing.expectEqual('one-inset', hitAt($('one-inset')));
   $('offsets').scrollTop = 0;
 
   // No inset, its containing block above the scroller: it doesn't move
+  $('escapes').scrollIntoView();
   const before = $('static-abs').getBoundingClientRect().top;
   $('escapes').scrollTop = 30;
   testing.expectEqual(before, $('static-abs').getBoundingClientRect().top);
