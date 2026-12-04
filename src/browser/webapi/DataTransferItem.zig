@@ -41,9 +41,12 @@ _kind: Kind,
 _type: []const u8,
 _payload: Payload,
 
-pub const Payload = union(Kind) {
+pub const Payload = union(enum) {
     string: []const u8,
     file: *File,
+    /// The item's entry was removed from the `DataTransfer`. A script can
+    /// still hold the item but w/o kind, type and data.
+    removed,
 };
 
 pub fn acquireRef(self: *DataTransferItem) void {
@@ -55,20 +58,24 @@ pub fn releaseRef(self: *DataTransferItem, page: *Page) void {
 }
 
 fn getKind(self: *const DataTransferItem) []const u8 {
-    return switch (self._kind) {
+    return switch (self._payload) {
         .string => "string",
         .file => "file",
+        .removed => "",
     };
 }
 
 pub fn getType(self: *const DataTransferItem) []const u8 {
+    if (self._payload == .removed) {
+        return "";
+    }
     return self._type;
 }
 
 fn getAsFile(self: *const DataTransferItem) ?*File {
     return switch (self._payload) {
         .file => |f| f,
-        .string => null,
+        .string, .removed => null,
     };
 }
 
@@ -84,7 +91,7 @@ pub fn getAsString(self: *DataTransferItem, cb_: ?js.Function.Global, exec: *js.
 
     const value = switch (self._payload) {
         .string => |str| str,
-        .file => {
+        .file, .removed => {
             // noop
             cb.release();
             return;
