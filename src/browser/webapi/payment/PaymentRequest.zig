@@ -28,6 +28,7 @@ const EventTarget = @import("../EventTarget.zig");
 const IFrame = @import("../element/html/IFrame.zig");
 const DOMException = @import("../DOMException.zig");
 const PaymentResponse = @import("PaymentResponse.zig");
+const PaymentMethodChangeEvent = @import("PaymentMethodChangeEvent.zig");
 
 const Execution = js.Execution;
 
@@ -66,12 +67,18 @@ pub const Hook = struct {
     /// `pending.settle`; `request` stays valid until then. Returns false when
     /// it opens none: `show()` then rejects with NotSupportedError.
     show: *const fn (ctx: *anyopaque, request: *const Request, pending: *Pending) bool,
-    /// Closes the UI of a shown request: the page aborted it or went away.
+    /// Closes the UI of a shown request: the page aborted it, went away, or
+    /// failed the update a `pending.changeMethod` asked for.
     /// `pending` must not be settled afterwards.
     abort: *const fn (ctx: *anyopaque, pending: *Pending) void,
     /// The page called `PaymentResponse.complete()`, or `.fail` when a settled
     /// payment could not be handed to the page.
     complete: *const fn (ctx: *anyopaque, request: *const Request, result: Completion) void,
+    /// The page's answer to a `pending.changeMethod`: the PaymentDetailsUpdate
+    /// it passed to updateWith(), as JSON, or null when it updated nothing.
+    /// Called once per change the host made, on the browser thread; the JSON
+    /// lives for the call.
+    details_update: ?*const fn (ctx: *anyopaque, pending: *Pending, details_json: ?[]const u8) void = null,
 
     pub const Request = struct {
         /// Origin of the realm that constructed the request.
@@ -110,6 +117,141 @@ pub const Pending = struct {
     _resolver: ?js.PromiseResolver.Global = null,
     _exec: js.ExecutionHandle = undefined,
     _hook: Hook = undefined,
+    // A change whose answer the host is waiting for; holds a request reference.
+    _changing: bool = false,
+
+    /// Fires `paymentmethodchange` at the request with `details_json` as its
+    /// methodDetails; the page's answer reaches `Hook.details_update`. On the
+    /// browser thread, outside any hook callback; false when there is no shown
+    /// request, a change is already waiting, or the hook has no details_update.
+    pub fn changeMethod(self: *Pending, method_name: []const u8, details_json: []const u8) bool {
+        if (self._resolver == null or self._changing or self._hook.details_update == null) {
+            return false;
+        }
+        const exec = self._exec.get() orelse return false;
+        const frame = switch (exec.js.global) {
+            .frame => |f| f,
+            .worker => return false,
+        };
+        const request = self.owner();
+
+        var ls: js.Local.Scope = undefined;
+        exec.js.localScope(&ls);
+        defer ls.deinit();
+        const local = &ls.local;
+
+        const details: ?js.Object.Global = blk: {
+            var try_catch: js.TryCatch = undefined;
+            try_catch.init(local);
+            defer try_catch.deinit();
+            const value = local.parseJSON(details_json) catch break :blk null;
+            if (!value.isObject()) break :blk null;
+            break :blk value.toObject().persist() catch null;
+        };
+        const event = PaymentMethodChangeEvent.initTrusted(method_name, details, exec.page) catch {
+            if (details) |d| d.release();
+            return false;
+        };
+        const update_event = event._proto;
+        const base = event.asEvent();
+        // dispatchDirect drops its reference before returning.
+        base.acquireRef();
+        defer base.releaseRef(exec.page);
+        request.acquireRef();
+        self._changing = true;
+        frame._event_manager.dispatchDirect(request.asEventTarget(), base, .{ .context = "payment.methodchange" }) catch {};
+        const update = update_event._update orelse {
+            self.finishUpdate(null);
+            return true;
+        };
+        update_event._update = null;
+        defer update.release();
+
+        // The callbacks live in the request's realm: once its frame is gone
+        // they never run, and onFrameDestroyed drops the reference.
+        const on_fulfilled = local.newCallback(Pending.onUpdate, self);
+        const on_rejected = local.newCallback(Pending.onUpdateRejected, self);
+        _ = update.local(local).thenAndCatch(on_fulfilled, on_rejected) catch self.finishUpdate(null);
+        return true;
+    }
+
+    fn onUpdate(self: *Pending, value: ?js.Value) void {
+        if (self._resolver == null) return self.finishUpdate(null);
+        const update = value orelse return self.finishUpdate(null);
+        const exec = self._exec.get() orelse return self.finishUpdate(null);
+
+        var ls: js.Local.Scope = undefined;
+        exec.js.localScope(&ls);
+        defer ls.deinit();
+        var try_catch: js.TryCatch = undefined;
+        try_catch.init(&ls.local);
+        defer try_catch.deinit();
+
+        const json = validatedUpdateJson(update, self.owner(), exec) catch |err| {
+            if (try_catch.exceptionValue()) |exception| {
+                return self.failUpdate(&ls.local, .{ .value = exception });
+            }
+            const message = exec.js.env.error_message orelse "";
+            exec.js.env.error_message = null;
+            return self.failUpdate(&ls.local, .{ .err = switch (err) {
+                error.TypeError => .{ .type_error = message },
+                error.RangeError => .{ .range_error = "" },
+                else => .{ .type_error = "Invalid PaymentDetailsUpdate" },
+            } });
+        };
+        self.finishUpdate(json);
+    }
+
+    fn onUpdateRejected(self: *Pending, _: ?js.Value) void {
+        const exec = self._exec.get() orelse return self.finishUpdate(null);
+        var ls: js.Local.Scope = undefined;
+        exec.js.localScope(&ls);
+        defer ls.deinit();
+        self.failUpdate(&ls.local, .{ .err = .{ .dom_exception = .{ .err = error.AbortError } } });
+    }
+
+    // Answers the change and drops the reference changeMethod took.
+    fn finishUpdate(self: *Pending, details_json: ?[]const u8) void {
+        defer self.owner().releaseRef(self._exec.page());
+        self.answerChange(details_json);
+    }
+
+    const Failure = union(enum) {
+        err: js.PromiseResolver.RejectError,
+        value: js.Value,
+    };
+
+    /// Like Chrome, a rejected or invalid update ends the payment.
+    fn failUpdate(self: *Pending, local: *const js.Local, failure: Failure) void {
+        const request = self.owner();
+        defer request.releaseRef(self._exec.page());
+        std.debug.assert(self._changing);
+        self._changing = false;
+        const resolver = self.dismiss() orelse return self.unwatchWhenIdle();
+        defer request.releaseRef(self._exec.page());
+        defer resolver.release();
+        const promise = resolver.local(local);
+        switch (failure) {
+            .err => |err| promise.rejectError("PaymentRequest.updateWith", err),
+            .value => |value| promise.rejectValue(value) catch {},
+        }
+    }
+
+    // A pending update whose frame goes away never settles.
+    fn unwatchWhenIdle(self: *Pending) void {
+        if (self._resolver != null or self._changing) return;
+        self._exec.page().session.notification.unregister(.frame_destroyed, self.owner());
+    }
+
+    fn answerChange(self: *Pending, details_json: ?[]const u8) void {
+        std.debug.assert(self._changing);
+        self._changing = false;
+        defer self.unwatchWhenIdle();
+        // Nothing to answer once the request was settled or dropped.
+        if (self._resolver == null) return;
+        const update = self._hook.details_update orelse return;
+        update(self._hook.context, self, details_json);
+    }
 
     /// Settles the promise `show()` returned. Called once, on the browser
     /// thread, outside any hook callback; the result is copied.
@@ -164,9 +306,8 @@ pub const Pending = struct {
     fn end(self: *Pending) ?js.PromiseResolver.Global {
         const resolver = self._resolver orelse return null;
         self._resolver = null;
-        const session = self._exec.page().session;
-        session.payment_showing = false;
-        session.notification.unregister(.frame_destroyed, self.owner());
+        self._exec.page().session.payment_showing = false;
+        self.unwatchWhenIdle();
         return resolver;
     }
 
@@ -214,6 +355,14 @@ const PaymentDetailsInit = struct {
     total: PaymentItem,
 };
 
+const PaymentDetailsUpdate = struct {
+    displayItems: ?[]const PaymentItem = null,
+    @"error": ?[]const u8 = null,
+    modifiers: ?[]const PaymentDetailsModifier = null,
+    shippingOptions: ?[]const PaymentShippingOption = null,
+    total: ?PaymentItem = null,
+};
+
 const PaymentOptions = struct {
     requestShipping: bool = false,
     shippingType: ShippingType = .shipping,
@@ -259,36 +408,8 @@ pub fn init(
     }
 
     try validateTotal(details.total, exec);
-    try validateItems(details.displayItems orelse &.{}, exec);
-
     const options = options_ orelse PaymentOptions{};
-    var selected_shipping: ?[]const u8 = null;
-    if (options.requestShipping) {
-        const shipping_options = details.shippingOptions orelse &.{};
-        try validateListLength(shipping_options.len, exec);
-        for (shipping_options, 0..) |opt, i| {
-            try validateItem(opt.label, opt.amount, exec);
-            try validateLength(opt.id, exec);
-            for (shipping_options[0..i]) |prev| {
-                if (std.mem.eql(u8, prev.id, opt.id)) {
-                    return exec.js.typeError("Cannot have duplicate shipping option identifiers");
-                }
-            }
-            if (opt.selected) {
-                selected_shipping = opt.id;
-            }
-        }
-    }
-
-    const modifiers = details.modifiers orelse &.{};
-    try validateListLength(modifiers.len, exec);
-    for (modifiers) |modifier| {
-        if (modifier.total) |total| {
-            try validateTotal(total, exec);
-        }
-        try validateItems(modifier.additionalDisplayItems orelse &.{}, exec);
-        try validateMethod(modifier.supportedMethods, exec);
-    }
+    const selected_shipping = try validateDetailsBase(details.displayItems, details.shippingOptions, details.modifiers, options.requestShipping, exec);
 
     const arena = try exec.getArena(.small, "PaymentRequest");
     errdefer arena.release();
@@ -328,7 +449,12 @@ pub fn init(
     });
 }
 
+pub fn isInteractive(self: *const PaymentRequest) bool {
+    return self._pending._resolver != null;
+}
+
 pub fn deinit(self: *PaymentRequest, page: *Page) void {
+    page.session.notification.unregister(.frame_destroyed, self);
     page.removeTarget(self._proto);
     self._arena.release();
 }
@@ -415,6 +541,60 @@ fn sameOrigin(origin: []const u8, other: ?[]const u8) bool {
 // Chrome's caps.
 const max_string_length = 1024;
 const max_list_length = 1024;
+
+/// Chrome's ValidateAndConvertPaymentDetailsBase.
+fn validateDetailsBase(
+    display_items: ?[]const PaymentItem,
+    shipping_options_: ?[]const PaymentShippingOption,
+    modifiers_: ?[]const PaymentDetailsModifier,
+    request_shipping: bool,
+    exec: *const Execution,
+) !?[]const u8 {
+    try validateItems(display_items orelse &.{}, exec);
+
+    var selected_shipping: ?[]const u8 = null;
+    if (request_shipping) {
+        const shipping_options = shipping_options_ orelse &.{};
+        try validateListLength(shipping_options.len, exec);
+        for (shipping_options, 0..) |opt, i| {
+            try validateItem(opt.label, opt.amount, exec);
+            try validateLength(opt.id, exec);
+            for (shipping_options[0..i]) |prev| {
+                if (std.mem.eql(u8, prev.id, opt.id)) {
+                    return exec.js.typeError("Cannot have duplicate shipping option identifiers");
+                }
+            }
+            if (opt.selected) {
+                selected_shipping = opt.id;
+            }
+        }
+    }
+
+    const modifiers = modifiers_ orelse &.{};
+    try validateListLength(modifiers.len, exec);
+    for (modifiers) |modifier| {
+        if (modifier.total) |total| {
+            try validateTotal(total, exec);
+        }
+        try validateItems(modifier.additionalDisplayItems orelse &.{}, exec);
+        try validateMethod(modifier.supportedMethods, exec);
+    }
+
+    return selected_shipping;
+}
+
+/// Chrome's ValidateAndConvertPaymentDetailsUpdate.
+fn validatedUpdateJson(value: js.Value, request: *const PaymentRequest, exec: *const Execution) !?[]const u8 {
+    const update = try value.toZig(PaymentDetailsUpdate);
+    _ = try validateDetailsBase(update.displayItems, update.shippingOptions, update.modifiers, request._shipping_type != null, exec);
+    if (update.total) |total| {
+        try validateTotal(total, exec);
+    }
+    if (update.@"error") |message| {
+        try validateLength(message, exec);
+    }
+    return value.toJson(exec.call_arena);
+}
 
 fn validateLength(s: []const u8, exec: *const Execution) !void {
     if (s.len > max_string_length) {
@@ -553,13 +733,20 @@ pub fn abort(self: *PaymentRequest, exec: *const Execution) !js.Promise {
 // Like Chrome, a frame that goes away drops its shown request unsettled.
 fn onFrameDestroyed(ctx: *anyopaque, frame: *const Frame) !void {
     const self: *PaymentRequest = @ptrCast(@alignCast(ctx));
-    const global = self._pending._exec.global() orelse return;
+    const pending = &self._pending;
+    const global = pending._exec.global() orelse return;
     if (global != .frame or global.frame != frame) {
         return;
     }
-    const resolver = self._pending.dismiss() orelse return;
-    resolver.release();
-    self.releaseRef(frame.page);
+    const changing = pending._changing;
+    pending._changing = false;
+    defer if (changing) self.releaseRef(frame.page);
+    if (pending.dismiss()) |resolver| {
+        resolver.release();
+        self.releaseRef(frame.page);
+    } else {
+        pending.unwatchWhenIdle();
+    }
 }
 
 fn canMakePayment(self: *PaymentRequest, exec: *const Execution) !js.Promise {
@@ -632,6 +819,7 @@ test "WebApi: PaymentRequest permissions policy" {
 
 test "WebApi: PaymentRequest with Session.payment_hook" {
     const Mock = struct {
+        const MockSelf = @This();
         can_make_calls: usize = 0,
         show_calls: usize = 0,
         abort_calls: usize = 0,
@@ -642,6 +830,61 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
         completion_count: usize = 0,
         settles: [8]Settle = undefined,
         settle_count: usize = 0,
+        // The 'change' request: a change, a second one while the first
+        // waits, a third after its answer, then the payment.
+        change_pending: *Pending = undefined,
+        change_json: []const u8 = "{\"callbackTrigger\":\"INITIALIZE\"}",
+        changed: [3]bool = undefined,
+        change_count: usize = 0,
+        updates: [2]?[]const u8 = undefined,
+        update_count: usize = 0,
+        // The other 'change-' requests get one change each, in this order:
+        // hang, abort, reject, invalid, unserializable, navigate, remove.
+        once: [7]Once = undefined,
+        once_count: usize = 0,
+
+        const Once = struct {
+            pending: *Pending,
+            changed: bool = false,
+            // Still registered for frame_destroyed once the change returned.
+            watched: bool = false,
+
+            fn run(ctx: *anyopaque) anyerror!?u32 {
+                const self: *Once = @ptrCast(@alignCast(ctx));
+                self.changed = self.pending.changeMethod("https://google.com/pay", "{}");
+                self.watched = testing.test_session.notification.listeners.contains(@intFromPtr(self.pending.owner()));
+                return null;
+            }
+        };
+
+        fn change(ctx: *anyopaque) anyerror!?u32 {
+            const self: *MockSelf = @ptrCast(@alignCast(ctx));
+            const tries: usize = if (self.change_count == 0) 2 else 1;
+            for (0..tries) |_| {
+                self.changed[self.change_count] = self.change_pending.changeMethod("https://google.com/pay", self.change_json);
+                self.change_count += 1;
+            }
+            return null;
+        }
+
+        fn detailsUpdate(ctx: *anyopaque, pending: *Pending, details_json: ?[]const u8) void {
+            const self: *MockSelf = @ptrCast(@alignCast(ctx));
+            self.updates[self.update_count] = if (details_json) |j| testing.arena_allocator.dupe(u8, j) catch unreachable else null;
+            self.update_count += 1;
+            if (self.update_count == 1) {
+                self.change_json = "{\"callbackTrigger\":\"SHIPPING_ADDRESS\"}";
+                pending._exec.page().frame.js.scheduler.add(self, change, 0, .{ .name = "payment change" }) catch unreachable;
+                return;
+            }
+            self.scheduleSettle(pending, .{ .ok = .{ .method_name = "https://google.com/pay", .details_json = "{}" } }, 0);
+        }
+
+        fn scheduleSettle(self: *MockSelf, pending: *Pending, result: Hook.ShowResult, delay: u32) void {
+            const s = &self.settles[self.settle_count];
+            self.settle_count += 1;
+            s.* = .{ .pending = pending, .result = result };
+            pending._exec.page().frame.js.scheduler.add(s, Settle.run, delay, .{ .name = "payment settle" }) catch unreachable;
+        }
 
         const Settle = struct {
             pending: *Pending,
@@ -674,6 +917,18 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
             const id = request.id;
             if (std.mem.eql(u8, id, "decline")) return false;
             if (std.mem.eql(u8, id, "wait")) return true;
+            if (std.mem.eql(u8, id, "change")) {
+                self.change_pending = pending;
+                pending._exec.page().frame.js.scheduler.add(self, change, 0, .{ .name = "payment change" }) catch unreachable;
+                return true;
+            }
+            if (std.mem.startsWith(u8, id, "change-")) {
+                const once = &self.once[self.once_count];
+                self.once_count += 1;
+                once.* = .{ .pending = pending };
+                pending._exec.page().frame.js.scheduler.add(once, Once.run, 0, .{ .name = "payment change" }) catch unreachable;
+                return true;
+            }
             const result: Hook.ShowResult = if (std.mem.eql(u8, id, "abort"))
                 .abort
             else if (std.mem.eql(u8, id, "not-supported"))
@@ -688,11 +943,7 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
                     std.mem.eql(u8, request.total.amount.currency, "USD") and
                     std.mem.eql(u8, request.total.amount.value, "12.50");
             }
-            const s = &self.settles[self.settle_count];
-            self.settle_count += 1;
-            s.* = .{ .pending = pending, .result = result };
-            const delay: u32 = if (std.mem.eql(u8, id, "late")) 50 else 0;
-            pending._exec.page().frame.js.scheduler.add(s, Settle.run, delay, .{ .name = "payment settle" }) catch unreachable;
+            self.scheduleSettle(pending, result, if (std.mem.eql(u8, id, "late")) 50 else 0);
             return true;
         }
 
@@ -718,16 +969,30 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
         .show = Mock.show,
         .abort = Mock.abort,
         .complete = Mock.complete,
+        .details_update = Mock.detailsUpdate,
     };
     defer testing.test_session.payment_hook = null;
+    // A request still shown (its iframe was removed) goes with the page, and
+    // tells the mock.
+    defer testing.test_session.closeAllPages();
 
     try testing.htmlRunner("payment_request_hook.html", .{});
 
     try testing.expectEqual(1, mock.can_make_calls);
-    try testing.expectEqual(8, mock.show_calls);
+    try testing.expectEqual(16, mock.show_calls);
+    try testing.expectEqual(7, mock.once_count);
+    for (mock.once) |once| try testing.expect(once.changed);
+    for (mock.once, [7]bool{ true, false, true, true, true, true, true }) |once, watched| try testing.expectEqual(watched, once.watched);
+    try testing.expectEqual(3, mock.change_count);
+    try testing.expectEqual([3]bool{ true, false, true }, mock.changed);
+    try testing.expectEqual(2, mock.update_count);
+    try testing.expectString(
+        \\{"total":{"label":"Total","amount":{"currency":"EUR","value":"35.57"}},"modifiers":[{"supportedMethods":"https://google.com/pay","data":{"trigger":"INITIALIZE"}}]}
+    , mock.updates[0].?);
+    try testing.expect(mock.updates[1] == null);
     try testing.expect(mock.saw_google_pay);
     try testing.expect(mock.saw_data);
     try testing.expect(mock.saw_total);
-    try testing.expectEqual(2, mock.abort_calls);
+    try testing.expectEqual(8, mock.abort_calls);
     try testing.expectEqualSlices(Hook.Completion, &.{ .success, .fail }, mock.completions[0..mock.completion_count]);
 }

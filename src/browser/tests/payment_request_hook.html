@@ -48,8 +48,105 @@
     await new Promise((r) => setTimeout(r, 100));
     const after = await outcome(new PaymentRequest(METHODS, details('decline')).show());
 
+    // The payment UI reports two changes ('change'): the page answers the
+    // first with a promise of an update, and the second not at all.
+    const changes = [];
+    const changing = new PaymentRequest(METHODS, details('change'));
+    changing.onpaymentmethodchange = (e) => {
+      const trigger = e.methodDetails.callbackTrigger;
+      changes.push([e.isTrusted, e.methodName, trigger]);
+      if (trigger !== 'INITIALIZE') return;
+      e.updateWith(Promise.resolve({
+        total: { label: 'Total', amount: { currency: 'EUR', value: '35.57' } },
+        modifiers: [{ supportedMethods: 'https://google.com/pay', data: { trigger } }],
+      }));
+      try { e.updateWith({}); } catch (err) { changes.push(err.name); }
+    };
+    const changed = await outcome(changing.show());
+    let untrusted;
+    try { new PaymentMethodChangeEvent('paymentmethodchange').updateWith({}); } catch (err) { untrusted = err.name; }
+
+    // The page's update never settles, and the request is aborted meanwhile.
+    const hanging = new PaymentRequest(METHODS, details('change-hang'));
+    const hangChanged = new Promise((r) => {
+      hanging.onpaymentmethodchange = (e) => { e.updateWith(new Promise(() => {})); r(); };
+    });
+    const hung = outcome(hanging.show());
+    await hangChanged;
+    await hanging.abort();
+
+    // The page aborts it from the handler and gives no update.
+    const aborting = new PaymentRequest(METHODS, details('change-abort'));
+    let updateAfterAbort;
+    aborting.onpaymentmethodchange = (e) => {
+      e.target.abort();
+      try { e.updateWith({}); } catch (err) { updateAfterAbort = err.name; }
+    };
+    const abortedInChange = await outcome(aborting.show());
+
+    // A rejected update, or an invalid one, ends the payment.
+    const rejecting = new PaymentRequest(METHODS, details('change-reject'));
+    rejecting.onpaymentmethodchange = (e) => e.updateWith(Promise.reject(new Error('no update')));
+    const rejected = await outcome(rejecting.show());
+    const invalid = new PaymentRequest(METHODS, details('change-invalid'));
+    invalid.onpaymentmethodchange = (e) => e.updateWith({ total: { label: 'Total', amount: { currency: 'EUR', value: 'free' } } });
+    const invalidated = await outcome(invalid.show());
+    const unserializable = new PaymentRequest(METHODS, details('change-unserializable'));
+    unserializable.onpaymentmethodchange = (e) => e.updateWith({
+      modifiers: [{ supportedMethods: 'https://google.com/pay', data: { n: 1n } }],
+    });
+    const unserialized = await outcome(unserializable.show());
+
+    // Its frame navigates away while the update, a promise of this realm, is
+    // pending; the promise then settles.
+    let lateUpdate;
+    const navigatedShow = await navigatedRealm('iframe', async (w) => {
+      const settled = [];
+      const req = new w.PaymentRequest(METHODS, details('change-navigate'));
+      const changed = new Promise((r) => {
+        req.onpaymentmethodchange = (e) => {
+          e.updateWith(new Promise((resolve) => { lateUpdate = resolve; }));
+          r();
+        };
+      });
+      req.show().then(() => settled.push('fulfilled'), () => settled.push('rejected'));
+      await changed;
+      return settled;
+    });
+    lateUpdate({ total: { label: 'Total', amount: { currency: 'EUR', value: '1.00' } } });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // The handler removes its own iframe: the frame is discarded, not
+    // destroyed, so the request stays shown until the page goes. Last, as
+    // nothing else can be shown meanwhile.
+    const removed = document.createElement('iframe');
+    document.body.appendChild(removed);
+    const removedWindow = removed.contentWindow;
+    const removing = new removedWindow.PaymentRequest(METHODS, details('change-remove'));
+    const removedShow = [];
+    await new Promise((r) => {
+      removing.onpaymentmethodchange = (e) => {
+        e.updateWith(new Promise(() => {}));
+        removedWindow.frameElement.remove();
+        r();
+      };
+      removing.show().then(() => removedShow.push('fulfilled'), () => removedShow.push('rejected'));
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
     state.resolve();
     await state.done(async () => {
+      testing.expectEqual('fulfilled', changed);
+      testing.expectEqual([[true, 'https://google.com/pay', 'INITIALIZE'], 'InvalidStateError', [true, 'https://google.com/pay', 'SHIPPING_ADDRESS']], changes);
+      testing.expectEqual('InvalidStateError', untrusted);
+      testing.expectEqual('rejected AbortError', await hung);
+      testing.expectEqual('rejected AbortError', abortedInChange);
+      testing.expectEqual('rejected AbortError', rejected);
+      testing.expectEqual('rejected TypeError', invalidated);
+      testing.expectEqual('InvalidStateError', updateAfterAbort);
+      testing.expectEqual('rejected TypeError', unserialized);
+      testing.expectEqual([], navigatedShow);
+      testing.expectEqual([], removedShow);
       testing.expectEqual(true, canMake);
       testing.expectTrue(resp instanceof PaymentResponse);
       testing.expectEqual('order-42', resp.requestId);
