@@ -116,6 +116,24 @@
     lateUpdate({ total: { label: 'Total', amount: { currency: 'EUR', value: '1.00' } } });
     await new Promise((r) => setTimeout(r, 10));
 
+    // The handler removes its own iframe: the frame is discarded, not
+    // destroyed, so the request stays shown until the page goes. Last, as
+    // nothing else can be shown meanwhile.
+    const removed = document.createElement('iframe');
+    document.body.appendChild(removed);
+    const removedWindow = removed.contentWindow;
+    const removing = new removedWindow.PaymentRequest(METHODS, details('change-remove'));
+    const removedShow = [];
+    await new Promise((r) => {
+      removing.onpaymentmethodchange = (e) => {
+        e.updateWith(new Promise(() => {}));
+        removedWindow.frameElement.remove();
+        r();
+      };
+      removing.show().then(() => removedShow.push('fulfilled'), () => removedShow.push('rejected'));
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
     state.resolve();
     await state.done(async () => {
       testing.expectEqual('fulfilled', changed);
@@ -128,6 +146,7 @@
       testing.expectEqual('InvalidStateError', updateAfterAbort);
       testing.expectEqual('rejected TypeError', unserialized);
       testing.expectEqual([], navigatedShow);
+      testing.expectEqual([], removedShow);
       testing.expectEqual(true, canMake);
       testing.expectTrue(resp instanceof PaymentResponse);
       testing.expectEqual('order-42', resp.requestId);

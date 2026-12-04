@@ -839,8 +839,8 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
         updates: [2]?[]const u8 = undefined,
         update_count: usize = 0,
         // The other 'change-' requests get one change each, in this order:
-        // hang, abort, reject, invalid, unserializable, navigate.
-        once: [6]Once = undefined,
+        // hang, abort, reject, invalid, unserializable, navigate, remove.
+        once: [7]Once = undefined,
         once_count: usize = 0,
 
         const Once = struct {
@@ -972,14 +972,17 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
         .details_update = Mock.detailsUpdate,
     };
     defer testing.test_session.payment_hook = null;
+    // A request still shown (its iframe was removed) goes with the page, and
+    // tells the mock.
+    defer testing.test_session.closeAllPages();
 
     try testing.htmlRunner("payment_request_hook.html", .{});
 
     try testing.expectEqual(1, mock.can_make_calls);
-    try testing.expectEqual(15, mock.show_calls);
-    try testing.expectEqual(6, mock.once_count);
+    try testing.expectEqual(16, mock.show_calls);
+    try testing.expectEqual(7, mock.once_count);
     for (mock.once) |once| try testing.expect(once.changed);
-    for (mock.once, [6]bool{ true, false, true, true, true, true }) |once, watched| try testing.expectEqual(watched, once.watched);
+    for (mock.once, [7]bool{ true, false, true, true, true, true, true }) |once, watched| try testing.expectEqual(watched, once.watched);
     try testing.expectEqual(3, mock.change_count);
     try testing.expectEqual([3]bool{ true, false, true }, mock.changed);
     try testing.expectEqual(2, mock.update_count);
