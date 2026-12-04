@@ -66,11 +66,21 @@
     let untrusted;
     try { new PaymentMethodChangeEvent('paymentmethodchange').updateWith({}); } catch (err) { untrusted = err.name; }
 
+    // The page's update never settles, and the request is aborted meanwhile.
+    const hanging = new PaymentRequest(METHODS, details('change-hang'));
+    const hangChanged = new Promise((r) => {
+      hanging.onpaymentmethodchange = (e) => { e.updateWith(new Promise(() => {})); r(); };
+    });
+    const hung = outcome(hanging.show());
+    await hangChanged;
+    await hanging.abort();
+
     state.resolve();
     await state.done(async () => {
       testing.expectEqual('fulfilled', changed);
       testing.expectEqual([[true, 'https://google.com/pay', 'INITIALIZE'], 'InvalidStateError', [true, 'https://google.com/pay', 'SHIPPING_ADDRESS']], changes);
       testing.expectEqual('InvalidStateError', untrusted);
+      testing.expectEqual('rejected AbortError', await hung);
       testing.expectEqual(true, canMake);
       testing.expectTrue(resp instanceof PaymentResponse);
       testing.expectEqual('order-42', resp.requestId);

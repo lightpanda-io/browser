@@ -116,7 +116,7 @@ pub const Pending = struct {
     _resolver: ?js.PromiseResolver.Global = null,
     _exec: js.ExecutionHandle = undefined,
     _hook: Hook = undefined,
-    // A change whose answer the host is waiting for.
+    // A change whose answer the host is waiting for; holds a request reference.
     _changing: bool = false,
 
     /// Fires `paymentmethodchange` at the request with `details_json` as its
@@ -189,6 +189,13 @@ pub const Pending = struct {
     fn finishUpdate(self: *Pending, details_json: ?[]const u8) void {
         defer self.owner().releaseRef(self._exec.page());
         self.answerChange(details_json);
+        self.unwatchWhenIdle();
+    }
+
+    // A pending update whose frame goes away never settles.
+    fn unwatchWhenIdle(self: *Pending) void {
+        if (self._resolver != null or self._changing) return;
+        self._exec.page().session.notification.unregister(.frame_destroyed, self.owner());
     }
 
     fn answerChange(self: *Pending, details_json: ?[]const u8) void {
@@ -253,9 +260,8 @@ pub const Pending = struct {
     fn end(self: *Pending) ?js.PromiseResolver.Global {
         const resolver = self._resolver orelse return null;
         self._resolver = null;
-        const session = self._exec.page().session;
-        session.payment_showing = false;
-        session.notification.unregister(.frame_destroyed, self.owner());
+        self._exec.page().session.payment_showing = false;
+        self.unwatchWhenIdle();
         return resolver;
     }
 
@@ -642,13 +648,20 @@ pub fn abort(self: *PaymentRequest, exec: *const Execution) !js.Promise {
 // Like Chrome, a frame that goes away drops its shown request unsettled.
 fn onFrameDestroyed(ctx: *anyopaque, frame: *const Frame) !void {
     const self: *PaymentRequest = @ptrCast(@alignCast(ctx));
-    const global = self._pending._exec.global() orelse return;
+    const pending = &self._pending;
+    const global = pending._exec.global() orelse return;
     if (global != .frame or global.frame != frame) {
         return;
     }
-    const resolver = self._pending.dismiss() orelse return;
-    resolver.release();
-    self.releaseRef(frame.page);
+    const changing = pending._changing;
+    pending._changing = false;
+    defer if (changing) self.releaseRef(frame.page);
+    if (pending.dismiss()) |resolver| {
+        resolver.release();
+        self.releaseRef(frame.page);
+    } else {
+        pending.unwatchWhenIdle();
+    }
 }
 
 fn canMakePayment(self: *PaymentRequest, exec: *const Execution) !js.Promise {
@@ -740,6 +753,14 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
         change_count: usize = 0,
         updates: [2]?[]const u8 = undefined,
         update_count: usize = 0,
+        hang_pending: *Pending = undefined,
+        hang_changed: bool = false,
+
+        fn hangChange(ctx: *anyopaque) anyerror!?u32 {
+            const self: *MockSelf = @ptrCast(@alignCast(ctx));
+            self.hang_changed = self.hang_pending.changeMethod("https://google.com/pay", "{}");
+            return null;
+        }
 
         fn change(ctx: *anyopaque) anyerror!?u32 {
             const self: *MockSelf = @ptrCast(@alignCast(ctx));
@@ -806,6 +827,11 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
                 pending._exec.page().frame.js.scheduler.add(self, change, 0, .{ .name = "payment change" }) catch unreachable;
                 return true;
             }
+            if (std.mem.eql(u8, id, "change-hang")) {
+                self.hang_pending = pending;
+                pending._exec.page().frame.js.scheduler.add(self, hangChange, 0, .{ .name = "payment change" }) catch unreachable;
+                return true;
+            }
             const result: Hook.ShowResult = if (std.mem.eql(u8, id, "abort"))
                 .abort
             else if (std.mem.eql(u8, id, "not-supported"))
@@ -853,7 +879,8 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
     try testing.htmlRunner("payment_request_hook.html", .{});
 
     try testing.expectEqual(1, mock.can_make_calls);
-    try testing.expectEqual(9, mock.show_calls);
+    try testing.expectEqual(10, mock.show_calls);
+    try testing.expect(mock.hang_changed);
     try testing.expectEqual(3, mock.change_count);
     try testing.expectEqual([3]bool{ true, false, true }, mock.changed);
     try testing.expectEqual(2, mock.update_count);
@@ -864,6 +891,6 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
     try testing.expect(mock.saw_google_pay);
     try testing.expect(mock.saw_data);
     try testing.expect(mock.saw_total);
-    try testing.expectEqual(2, mock.abort_calls);
+    try testing.expectEqual(3, mock.abort_calls);
     try testing.expectEqualSlices(Hook.Completion, &.{ .success, .fail }, mock.completions[0..mock.completion_count]);
 }
