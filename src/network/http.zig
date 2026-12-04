@@ -279,8 +279,8 @@ pub const Connection = struct {
     _header_list: ?*libcurl.CurlSList = null,
 
     // Headers destined for the proxy only (e.g. Proxy-Authorization), never
-    // the origin. Non-null here switches CURLOPT_HEADEROPT to
-    // CURLHEADER_SEPARATE so _header_list stops being sent to the proxy too.
+    // the origin. curl's CURLOPT_HEADEROPT defaults to CURLHEADER_SEPARATE,
+    // so _header_list is never sent to the proxy.
     _proxy_header_list: ?*libcurl.CurlSList = null,
 
     pub const Transport = union(enum) {
@@ -405,9 +405,6 @@ pub const Connection = struct {
 
     pub fn commitHeaders(self: *const Connection) !void {
         try libcurl.curl_easy_setopt(self._easy, .http_header, self._header_list);
-        if (self._proxy_header_list != null) {
-            try libcurl.curl_easy_setopt(self._easy, .header_opt, libcurl.CURLHEADER_SEPARATE);
-        }
         try libcurl.curl_easy_setopt(self._easy, .proxy_header, self._proxy_header_list);
     }
 
