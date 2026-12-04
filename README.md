@@ -50,25 +50,26 @@ See [benchmark details](https://github.com/lightpanda-io/demo/blob/main/BENCHMAR
 
 **Package Managers**
 
-Latest nightly from Homebrew:
+Latest release from Homebrew (`lightpanda-nightly` for the nightly build):
 ```console
 brew install lightpanda-io/browser/lightpanda
 ```
 
-Latest nightly from Arch Linux User Repository:
+Release build from Arch Linux User Repository (`lightpanda-nightly-bin` for the nightly build):
 ```console
-yay -S lightpanda-nightly-bin
+yay -S lightpanda-bin
 ```
 
-**Download from the nightly builds**
+**Download a release binary**
 
-You can download the last binary from the [nightly
-builds](https://github.com/lightpanda-io/browser/releases/tag/nightly) for
-Linux and MacOS for both x86_64 and aarch64.
+You can download the binary of the [latest
+release](https://github.com/lightpanda-io/browser/releases/latest) for Linux
+and MacOS for both x86_64 and aarch64. Nightly builds are also
+[available](https://github.com/lightpanda-io/browser/releases/tag/nightly).
 
 *For Linux*
 ```console
-curl -L -o lightpanda https://github.com/lightpanda-io/browser/releases/download/nightly/lightpanda-x86_64-linux && \
+curl -L -o lightpanda https://github.com/lightpanda-io/browser/releases/latest/download/lightpanda-x86_64-linux && \
 chmod a+x ./lightpanda
 ```
 
@@ -77,7 +78,7 @@ Verify the binary before running anything:
 ./lightpanda version
 ```
 
-[Linux aarch64 is also available](https://github.com/lightpanda-io/browser/releases/tag/nightly)
+[Linux aarch64 is also available](https://github.com/lightpanda-io/browser/releases/latest)
 
 If you use [**Nix**](https://nixos.org/download/), you can run Lightpanda directly from the flake without downloading a binary:
 ```console
@@ -97,11 +98,11 @@ Or pin it as an input in your own flake:
 
 *For MacOS*
 ```console
-curl -L -o lightpanda https://github.com/lightpanda-io/browser/releases/download/nightly/lightpanda-aarch64-macos && \
+curl -L -o lightpanda https://github.com/lightpanda-io/browser/releases/latest/download/lightpanda-aarch64-macos && \
 chmod a+x ./lightpanda
 ```
 
-[MacOS x86_64 is also available](https://github.com/lightpanda-io/browser/releases/tag/nightly)
+[MacOS x86_64 is also available](https://github.com/lightpanda-io/browser/releases/latest)
 
 *For Windows + WSL2*
 
