@@ -64,6 +64,9 @@ send_depth: u32,
 send_timeout_ms: i32,
 max_inbox_backlog: usize,
 peer_closed: bool,
+// A connection that joined another connection's browser (sharedbrowser).
+// It doesn't own that browser: its close doesn't take it down.
+guest: bool = false,
 
 pub fn init(
     self: *Link,
@@ -160,6 +163,13 @@ pub fn send(self: *Link, data: []const u8) !void {
                 // or we hit our send timeout
                 var fds = [_]posix.pollfd{.{ .fd = socket, .events = posix.POLL.OUT, .revents = 0 }};
                 if ((try posix.poll(&fds, self.send_timeout_ms)) == 0) {
+                    if (self.guest) {
+                        // Is the guest stuck? Should we block everything for it?
+                        // For now, we close it, as the safest option to keep
+                        // the primary connection responding.
+                        self.peer_closed = true;
+                        sys_net.shutdown(self.socket, .recv) catch {};
+                    }
                     return error.Timeout;
                 }
                 continue;
@@ -299,11 +309,15 @@ fn handleMessage(self: *Link, msg: WS.Message, pushed: *bool) !bool {
         .ping => {
             const arena = try self.arena_pool.acquire(.tiny, "ws ping");
             errdefer arena.release();
-            self.inbox.push(arena, .{ .ping = try arena.dupe(u8, msg.data) });
+            self.inbox.push(arena, .{ .ping = .{ .link = self, .body = try arena.dupe(u8, msg.data) } });
             pushed.* = true;
             return true;
         },
         .close => {
+            if (self.guest) {
+                // answered once the loop drops it (CDP.removeGuest)
+                return true;
+            }
             const arena = try self.arena_pool.acquire(.tiny, "ws close");
             self.inbox.push(arena, .close);
             pushed.* = true;
@@ -325,12 +339,16 @@ fn pushCdp(self: *Link, bytes: []const u8, pushed: *bool) !bool {
     const input = json_input.parseLeaky(CDP.InputMessage, arena.allocator(), &raw, .{
         .ignore_unknown_fields = true,
     }) catch {
+        if (self.guest) {
+            // the loop drops the guest, not the browser (errdefer releases the arena)
+            return error.InvalidJSON;
+        }
         self.inbox.push(arena, .{ .disconnect = error.InvalidJSON });
         pushed.* = true;
         return false;
     };
 
-    self.inbox.push(arena, .{ .cdp = .{ .raw = raw, .input = input } });
+    self.inbox.push(arena, .{ .cdp = .{ .raw = raw, .input = input, .link = self } });
     pushed.* = true;
     return true;
 }

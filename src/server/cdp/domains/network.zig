@@ -2136,7 +2136,7 @@ test "cdp.Network: worker requests emit network events" {
     _ = try cdp.createBrowserContext();
     var bc = &cdp.browser_context.?;
     bc.id = "BID-NW";
-    _ = try (try bc.createTarget()).attachPrimarySession("SID-NW");
+    _ = try (try bc.createTarget()).attachPrimarySession("SID-NW", &bc.cdp.link);
     (try testing.firstTarget(bc)).target_id = "TID-NW-0000000".*;
 
     try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
