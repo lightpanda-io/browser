@@ -1269,7 +1269,7 @@ test "Connection.secretHeaders: the proxy bearer token only goes on the proxy-on
     try testing.expect(conn._proxy_header_list == null);
 }
 
-test "Connection: a proxy bearer header is sent in CONNECT, never merged into the server header list" {
+test "Connection: a proxy bearer header is sent in CONNECT and kept off the origin header list" {
     const network = &testing.test_app.network;
 
     const listen_sock = try sys_net.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
@@ -1314,6 +1314,12 @@ test "Connection: a proxy bearer header is sent in CONNECT, never merged into th
     };
     try conn.secretHeaders(&headers, true);
     try conn.commitHeaders();
+
+    // The proxy bearer header must land only on _proxy_header_list, never on
+    // the origin-bound _header_list (setConnectOnly means curl never gets
+    // far enough to send an origin request, so this is the only way to
+    // check it wasn't merged in).
+    try testing.expect(conn._header_list == null);
 
     try conn.setURL("https://example.invalid/");
     _ = conn.perform() catch {};
