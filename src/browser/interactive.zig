@@ -596,6 +596,17 @@ test "browser.interactive: walks the flat tree" {
     for (expected, elements) |name, el| try testing.expectEqual(name, el.name.?);
 }
 
+test "browser.interactive: a label's `for` stays in its tree" {
+    var page = try testing.pageTest("cdp/shadow_dom_refs.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const elements = try collectInteractiveElements(frame.window._document.asNode(), frame.call_arena, frame);
+    const expected = [_][]const u8{ "Document label", "shadow-btn", "light-btn", "Shadow label" };
+    try testing.expectEqual(expected.len, elements.len);
+    for (expected, elements) |name, el| try testing.expectEqual(name, el.name.?);
+}
+
 test "browser.interactive: names come from labels, like the tree" {
     const elements = try testInteractiveInBody(
         \\<label for="email">Email address</label><input id="email" type="text">

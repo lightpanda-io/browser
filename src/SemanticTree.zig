@@ -458,7 +458,8 @@ const NodeData = struct {
     options: ?[]OptionData = null,
     checked: ?bool = null,
     aria: AXNode.Writer.AriaProperties = .{},
-    xpath: []const u8,
+    // Null in a shadow tree: an XPath can't reach into one.
+    xpath: ?[]const u8,
     interactive: bool,
     disabled: bool,
     tag_name: []const u8,
@@ -486,8 +487,19 @@ const Open = struct {
     invisible: bool, // visibility:hidden, so its text children are too
     controls_only: bool, // Walk.controls from it or an ancestor
     xpath_len: usize,
+    children_xpath: ChildrenXPath,
     // Whether the visitor gets a `leave()` once the children are done.
     opened: bool,
+};
+
+// How an open node's children get their xpath.
+const ChildrenXPath = enum {
+    // Its DOM children, indexed in walk order.
+    counted,
+    // A slot's assigned nodes: the host's light children, indexed among them.
+    slotted,
+    // A shadow tree's nodes.
+    none,
 };
 
 // Slice within WalkContext.names (memory moves as it grows, so we do it
@@ -512,17 +524,25 @@ fn walk(self: @This(), ctx: *WalkContext, visitor: anytype) !void {
         if (top.next_child) |child| {
             top.next_child = child.flatNextSibling(self.frame);
 
-            var tag: []const u8 = "text()";
-            if (child.is(Element)) |el| {
-                tag = el.getTagNameLower();
-            }
-            const gop = try ctx.tag_counts.items[stack.items.len - 1].getOrPut(self.arena, tag);
-            if (!gop.found_existing) {
-                gop.value_ptr.* = 0;
-            }
-            gop.value_ptr.* += 1;
+            var index: ?usize = null;
+            if (xpathTag(child)) |tag| switch (top.children_xpath) {
+                .none => {},
+                .counted => {
+                    const gop = try ctx.tag_counts.items[stack.items.len - 1].getOrPut(self.arena, tag);
+                    if (!gop.found_existing) {
+                        gop.value_ptr.* = 0;
+                    }
+                    gop.value_ptr.* += 1;
+                    index = gop.value_ptr.*;
+                },
+                // The slot's host is the nearest node with an xpath, so the
+                // buffer holds its path.
+                .slotted => if (!child.isInShadowTree()) {
+                    index = lightIndex(child, tag);
+                },
+            };
 
-            try self.visitNode(ctx, &stack, child, top.name, top.invisible, top.controls_only, visitor, gop.value_ptr.*);
+            try self.visitNode(ctx, &stack, child, top.name, top.invisible, top.controls_only, visitor, index);
             continue;
         }
 
@@ -545,7 +565,8 @@ fn visitNode(
     parent_invisible: bool,
     controls_only: bool,
     visitor: anytype,
-    index: usize,
+    // Its xpath index, null when it has no xpath.
+    index: ?usize,
 ) !void {
     const current_depth = stack.items.len;
     if (current_depth > self.max_depth) return;
@@ -624,8 +645,11 @@ fn visitNode(
     }
 
     const initial_xpath_len = ctx.xpath_buffer.items.len;
-    try appendXPathSegment(node, ctx.xpath_buffer, self.arena, index);
-    const xpath = ctx.xpath_buffer.items;
+    var xpath: ?[]const u8 = null;
+    if (index) |i| {
+        try appendXPathSegment(node, ctx.xpath_buffer, self.arena, i);
+        xpath = ctx.xpath_buffer.items;
+    }
 
     const has_explicit_label = if (node.is(Element)) |el|
         !isAllWhitespace(el.getAttributeInterned("aria-label") orelse "") or el.getAttributeInterned("title") != null
@@ -729,6 +753,7 @@ fn visitNode(
         .invisible = invisible,
         .controls_only = children == .controls or (controls_only and !nameless_control),
         .xpath_len = initial_xpath_len,
+        .children_xpath = childrenXPath(node, index != null, self.frame),
         .opened = opened,
     });
 }
@@ -770,6 +795,35 @@ fn extractDataListOptions(list_id: []const u8, frame: *Frame, arena: std.mem.All
     return null;
 }
 
+fn childrenXPath(node: *Node, has_xpath: bool, frame: *Frame) ChildrenXPath {
+    if (node.is(Element)) |el| {
+        if (el.hostedShadowRoot(frame) != null) return .none;
+        if (el.is(Element.Html.Slot)) |slot| {
+            if (slot._assigned.items.len > 0) return .slotted;
+        }
+    }
+    return if (has_xpath) .counted else .none;
+}
+
+// The node test its xpath segment uses, null for a node it skips.
+fn xpathTag(node: *Node) ?[]const u8 {
+    if (node.is(Element)) |el| return el.getTagNameLower();
+    if (node.is(CData.Text) != null) return "text()";
+    return null;
+}
+
+// Its index among its DOM siblings, for a slotted node, which the walk reaches
+// apart from them.
+fn lightIndex(node: *Node, tag: []const u8) usize {
+    var index: usize = 1;
+    var sibling = node.previousSibling();
+    while (sibling) |s| : (sibling = s.previousSibling()) {
+        const t = xpathTag(s) orelse continue;
+        if (std.mem.eql(u8, t, tag)) index += 1;
+    }
+    return index;
+}
+
 fn appendXPathSegment(node: *Node, buffer: *std.ArrayList(u8), allocator: std.mem.Allocator, index: usize) !void {
     if (node.is(Element)) |el| {
         const tag = el.getTagNameLower();
@@ -796,8 +850,10 @@ const JsonVisitor = struct {
         try self.jw.objectField("nodeName");
         try self.jw.write(data.tag_name);
 
-        try self.jw.objectField("xpath");
-        try self.jw.write(data.xpath);
+        if (data.xpath) |xpath| {
+            try self.jw.objectField("xpath");
+            try self.jw.write(xpath);
+        }
 
         if (node.is(Element)) |el| {
             try self.jw.objectField("nodeType");
@@ -1470,6 +1526,35 @@ test "SemanticTree: walks the flat tree" {
         try testing.expect(std.mem.find(u8, text, want) != null);
     }
     try testing.expect(std.mem.find(u8, text, "unslotted-text") == null);
+}
+
+test "SemanticTree: an xpath stays in the light tree" {
+    var registry: NodeRegistry = .init(testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("cdp/shadow_dom_refs.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const st: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .persisted = &registry }, frame, .{ .prune = false });
+    const json = try std.json.Stringify.valueAlloc(testing.arena_allocator, st, .{});
+    const root = try std.json.parseFromSliceLeaky(std.json.Value, testing.arena_allocator, json, .{});
+
+    var xpaths: std.StringHashMapUnmanaged(?[]const u8) = .empty;
+    var pending: std.ArrayList(std.json.Value) = .empty;
+    try pending.append(testing.arena_allocator, root);
+    while (pending.pop()) |value| {
+        const obj = value.object;
+        const xpath = if (obj.get("xpath")) |x| x.string else null;
+        if (obj.get("nodeValue")) |text| try xpaths.put(testing.arena_allocator, text.string, xpath);
+        if (obj.get("attributes")) |attrs| if (attrs.object.get("id")) |id| try xpaths.put(testing.arena_allocator, id.string, xpath);
+        for (obj.get("children").?.array.items) |child| try pending.append(testing.arena_allocator, child);
+    }
+
+    try testing.expectEqual("/html[1]/body[1]/x-host[1]/button[1]", xpaths.get("light").?.?);
+    try testing.expectEqual("/html[1]/body[1]/x-host[1]/button[1]/text()[1]", xpaths.get("light-btn").?.?);
+    try testing.expectEqual(null, xpaths.get("shadow").?);
+    try testing.expectEqual(null, xpaths.get("shadow-btn").?);
 }
 
 test "SemanticTree: visibility:hidden drops the element, not a visible descendant" {

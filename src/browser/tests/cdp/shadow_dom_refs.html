@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html>
+<body>
+    <label for="email">Document label</label><input id="email">
+    <x-host id="host"><!-- c --><button id="light">light-btn</button></x-host>
+    <div id="label-host"></div>
+    <script>
+        document.getElementById("host").attachShadow({ mode: "open" }).innerHTML =
+            '<button id="shadow">shadow-btn</button><slot></slot>';
+        document.getElementById("label-host").attachShadow({ mode: "open" }).innerHTML =
+            '<label for="email">Shadow label</label><input id="email">';
+    </script>
+</body>
+</html>
