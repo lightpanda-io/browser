@@ -150,7 +150,7 @@ const TakeResult = union(enum) {
 };
 pub fn takeStylesheet(frame: *Frame, url: []const u8) TakeResult {
     const map = &frame._preloaded_stylesheets;
-    const client = &frame._session.browser.http_client;
+    const client = frame._session.http_client;
 
     var blocked: ?u32 = null;
     defer if (blocked) |frame_id| {

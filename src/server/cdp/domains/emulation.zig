@@ -110,9 +110,8 @@ fn setDeviceMetricsOverride(cmd: *CDP.Command) !void {
         });
     }
 
-    // The override is stored on the Browser so it persists across page
-    // navigations. Browser.closeSession clears it with the context's session.
-    const browser = &cmd.cdp.browser;
+    // The override belongs to the context's Session and survives its page navigations.
+    const browser = (cmd.browser_context orelse return error.BrowserContextNotLoaded).session;
 
     // CDP convention: a 0 width/height means "don't override that dimension",
     // so keep the current value for any dimension passed as 0.
@@ -131,7 +130,7 @@ fn setDeviceMetricsOverride(cmd: *CDP.Command) !void {
 }
 
 fn clearDeviceMetricsOverride(cmd: *CDP.Command) !void {
-    cmd.cdp.browser.setViewportOverride(null);
+    (cmd.browser_context orelse return error.BrowserContextNotLoaded).session.setViewportOverride(null);
     return cmd.sendResult(null, .{});
 }
 
@@ -159,7 +158,7 @@ pub fn setUserAgentOverride(cmd: *CDP.Command) !void {
     };
 
     const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
-    const http_client = &cmd.cdp.browser.http_client;
+    const http_client = cmd.httpClient();
 
     // Applied even when the user agent is refused below: Playwright always
     // sends a Mozilla user agent alongside the locale it was asked for.
@@ -192,10 +191,10 @@ fn setGeolocationOverride(cmd: *CDP.Command) !void {
     // back to all-null defaults rather than erroring.
     const params = (try cmd.params(Params)) orelse Params{};
 
-    const browser = &cmd.cdp.browser;
+    const override = geolocationOverride(cmd);
     if (params.latitude) |lat| {
         if (params.longitude) |lon| {
-            browser.geolocation_override = .{
+            override.* = .{
                 .latitude = lat,
                 .longitude = lon,
                 .accuracy = params.accuracy orelse 0,
@@ -203,13 +202,18 @@ fn setGeolocationOverride(cmd: *CDP.Command) !void {
             return cmd.sendResult(null, .{});
         }
     }
-    browser.geolocation_override = null;
+    override.* = null;
     return cmd.sendResult(null, .{});
 }
 
 fn clearGeolocationOverride(cmd: *CDP.Command) !void {
-    cmd.cdp.browser.geolocation_override = null;
+    geolocationOverride(cmd).* = null;
     return cmd.sendResult(null, .{});
+}
+
+fn geolocationOverride(cmd: *CDP.Command) *@TypeOf(cmd.cdp.pending_geolocation_override) {
+    if (cmd.browser_context) |bc| return &bc.session.geolocation_override;
+    return &cmd.cdp.pending_geolocation_override;
 }
 
 // Accepted so drivers can finish context setup; Intl keeps the process locale
@@ -242,13 +246,19 @@ fn setTimezoneOverride(cmd: *CDP.Command) !void {
         }
         return cmd.sendResult(null, .{});
     }
+    const owner = cmd.cdp.timezone_override_context orelse cmd.cdp.browser_context;
+    const peer_owns_override = browser.timezone_overridden and owner != cmd.browser_context;
     if (id.len == 0) {
-        browser.clearTimezoneOverride();
+        if (!peer_owns_override) {
+            browser.clearTimezoneOverride();
+            cmd.cdp.timezone_override_context = null;
+        }
         return cmd.sendResult(null, .{});
     }
 
     // Same shape check as --timezone; it also bounds the id for the buffer.
     Config.validateTimezone(id) catch return cmd.sendError(-32602, "Invalid timezone id", .{});
+    if (peer_owns_override) return cmd.sendError(-32000, "Timezone override is already in effect", .{});
     var buf: [65]u8 = undefined;
     @memcpy(buf[0..id.len], id);
     buf[id.len] = 0;
@@ -256,6 +266,7 @@ fn setTimezoneOverride(cmd: *CDP.Command) !void {
         error.UnknownTimeZone => return cmd.sendError(-32602, "Invalid timezone id", .{}),
         error.AlreadyOverridden => return cmd.sendError(-32000, "Timezone override is already in effect", .{}),
     };
+    cmd.cdp.timezone_override_context = cmd.browser_context;
 
     return cmd.sendResult(null, .{});
 }
@@ -408,6 +419,19 @@ test "cdp.Emulation: setTimezoneOverride ends with the browser context" {
         try ctx.expectSentResult(null, .{ .id = 1 });
         try testing.expectEqual("Pacific/Kiritimati -840", try (try ls.local.exec(probe, null)).toStringSlice());
     }
+
+    const cdp = ctx.cdp();
+    const peer_id = try cdp.createBrowserContext();
+    const peer = cdp.findBrowserContext(peer_id).?;
+    try ctx.processMessage(.{ .id = 2, .method = "Target.createTarget", .params = .{ .url = "about:blank", .browserContextId = peer_id } });
+    try ctx.processMessage(.{ .id = 3, .method = "Target.setAutoAttach", .params = .{ .autoAttach = true, .waitForDebuggerOnStart = false } });
+    const peer_session = (try testing.firstTarget(peer)).session_id.?;
+    try ctx.processMessage(.{ .id = 4, .method = "Emulation.setTimezoneOverride", .sessionId = peer_session, .params = .{ .timezoneId = "Asia/Tokyo" } });
+    try ctx.expectSentError(-32000, "Timezone override is already in effect", .{ .id = 4 });
+    try ctx.processMessage(.{ .id = 5, .method = "Emulation.setTimezoneOverride", .sessionId = peer_session, .params = .{ .timezoneId = "" } });
+    try ctx.expectSentResult(null, .{ .id = 5, .session_id = peer_session });
+    cdp.disposeContext(peer);
+    try testing.expectEqual(true, cdp.browser.timezone_overridden);
 
     // loadBrowserContext disposes the previous context first.
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-TZ3", .url = "hi.html" });
@@ -585,7 +609,7 @@ test "cdp.Emulation: setUserAgentOverride acceptLanguage drives navigator.langua
     });
     try ctx.expectSentResult(null, .{ .id = 1 });
     try expectJs(frame, "navigator.language === 'de-DE' && navigator.languages.join() === 'de-DE,de,en'");
-    try std.testing.expectEqualStrings("de-DE,de;q=0.9, en;q=0.8", ctx.cdp().browser.http_client.getAcceptLanguage());
+    try std.testing.expectEqualStrings("de-DE,de;q=0.9, en;q=0.8", ctx.cdp().browser_context.?.session.http_client.getAcceptLanguage());
 
     // A Mozilla user agent is refused, the language still applies.
     try ctx.processMessage(.{
@@ -595,7 +619,7 @@ test "cdp.Emulation: setUserAgentOverride acceptLanguage drives navigator.langua
     });
     try ctx.expectSentResult(null, .{ .id = 2 });
     try expectJs(frame, "navigator.language === 'fr-FR' && navigator.languages.length === 1");
-    try std.testing.expectEqualStrings("CustomBot/2.0", ctx.cdp().browser.http_client.getUserAgent());
+    try std.testing.expectEqualStrings("CustomBot/2.0", ctx.cdp().browser_context.?.session.http_client.getUserAgent());
 
     try ctx.processMessage(.{
         .id = 3,
@@ -667,8 +691,8 @@ test "cdp.Emulation: setDeviceMetricsOverride and clear" {
 
     // The override lives on the Browser, so it persists across page
     // navigations rather than being lost with the page.
-    try testing.expectEqual(375, bc.session.browser.getViewport().width);
-    try testing.expectEqual(812, bc.session.browser.getViewport().height);
+    try testing.expectEqual(375, bc.session.getViewport().width);
+    try testing.expectEqual(812, bc.session.getViewport().height);
 
     try ctx.processMessage(.{
         .id = 9,
@@ -684,7 +708,7 @@ test "cdp.Emulation: context disposal clears viewport overrides" {
     var ctx = try testing.context();
     defer ctx.deinit();
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-EMULATION-OLD", .url = "cdp/dom1.html" });
-    const browser = &ctx.cdp().browser;
+    const browser = bc.session;
     const defaults = browser.getViewport();
 
     try ctx.processMessage(.{
@@ -717,11 +741,11 @@ test "cdp.Emulation: context disposal clears viewport overrides" {
 
     try ctx.processMessage(.{ .id = 4, .method = "Target.disposeBrowserContext", .params = .{ .browserContextId = "BID-EMULATION-OLD" } });
     try ctx.expectSentResult(null, .{ .id = 4 });
-    try testing.expectEqual(null, browser.viewport_override);
-    try std.testing.expectEqualDeep(defaults, browser.getViewport());
+    try testing.expectEqual(null, ctx.cdp().browser_context);
 
     const fresh = try ctx.loadBrowserContext(.{ .id = "BID-EMULATION-NEW", .url = "cdp/dom1.html" });
-    try testing.expectEqual(null, browser.viewport_override);
+    try testing.expectEqual(null, fresh.session.viewport_override);
+    try std.testing.expectEqualDeep(defaults, fresh.session.getViewport());
     try expectJs((try testing.firstTarget(fresh)).mainFrame().?, "innerWidth === 1920 && innerHeight === 1080 && devicePixelRatio === 1 && screen.width === innerWidth && screen.height === innerHeight");
 }
 
@@ -730,7 +754,7 @@ test "cdp.Emulation: setGeolocationOverride and clear" {
     defer ctx.deinit();
 
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-GEO", .url = "cdp/dom1.html" });
-    const browser = bc.session.browser;
+    const browser = bc.session;
 
     try ctx.processMessage(.{
         .id = 1,
@@ -761,7 +785,6 @@ test "cdp.Emulation: setGeolocationOverride and clear" {
 test "cdp.Emulation: context disposal clears the geolocation override" {
     var ctx = try testing.context();
     defer ctx.deinit();
-    const browser = &ctx.cdp().browser;
 
     try ctx.processMessage(.{
         .id = 1,
@@ -770,17 +793,17 @@ test "cdp.Emulation: context disposal clears the geolocation override" {
     });
     try ctx.expectSentResult(null, .{ .id = 1 });
 
-    _ = try ctx.loadBrowserContext(.{ .id = "BID-GEO-OLD" });
-    try testing.expectEqual(12.0, browser.geolocation_override.?.latitude);
-    try testing.expectEqual(34.0, browser.geolocation_override.?.longitude);
-    try testing.expectEqual(5.0, browser.geolocation_override.?.accuracy);
+    const first = try ctx.loadBrowserContext(.{ .id = "BID-GEO-OLD" });
+    try testing.expectEqual(12.0, first.session.geolocation_override.?.latitude);
+    try testing.expectEqual(34.0, first.session.geolocation_override.?.longitude);
+    try testing.expectEqual(5.0, first.session.geolocation_override.?.accuracy);
 
     try ctx.processMessage(.{ .id = 2, .method = "Target.disposeBrowserContext", .params = .{ .browserContextId = "BID-GEO-OLD" } });
     try ctx.expectSentResult(null, .{ .id = 2 });
-    try testing.expectEqual(null, browser.geolocation_override);
+    try testing.expectEqual(null, ctx.cdp().pending_geolocation_override);
 
-    _ = try ctx.loadBrowserContext(.{ .id = "BID-GEO-NEW" });
-    try testing.expectEqual(null, browser.geolocation_override);
+    const fresh = try ctx.loadBrowserContext(.{ .id = "BID-GEO-NEW" });
+    try testing.expectEqual(null, fresh.session.geolocation_override);
 }
 
 test "cdp.Emulation: navigator.geolocation reads the override" {

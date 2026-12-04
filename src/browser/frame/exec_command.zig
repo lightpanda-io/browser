@@ -620,11 +620,11 @@ const testing = @import("../../testing.zig");
 test "WebApi: execCommand copy and cut" {
     const browser = testing.test_session.browser;
     defer {
-        browser.clearPermissions();
+        testing.test_session.clearPermissions();
         browser.allocator.free(browser.clipboard);
         browser.clipboard = "";
     }
     // to read back what was copied
-    try browser.setPermission("clipboard-read", .granted);
+    try testing.test_session.setPermission("clipboard-read", .granted);
     try testing.htmlRunner("clipboard_exec_command.html", .{});
 }
