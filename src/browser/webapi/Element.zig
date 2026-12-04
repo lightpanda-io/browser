@@ -1612,7 +1612,7 @@ pub fn closest(self: *Element, input: []const u8, frame: *Frame) !?*Element {
         return error.SyntaxError;
     }
 
-    const selector = try Selector.cachedParse(frame._session.browser, input);
+    const selector = Selector.cachedParse(frame._session.browser, input) catch |err| return Selector.mapErrorToDOM(err);
 
     var current: ?*Element = self;
     while (current) |el| {
