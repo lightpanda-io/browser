@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>.row { display: flex }</style>
+<body style="margin:0">
+<div id="page" style="height:400px; display:flex; flex-direction:column; gap:10px; padding:10px; box-sizing:border-box">
+  <div id="header" style="height:30px; flex-shrink:0"></div>
+  <div id="panel" style="height:100%; min-height:0; display:flex; overflow:hidden">
+    <div id="side" style="width:100px; display:flex; flex-direction:column">
+      <div id="side-header" style="height:20px; flex-shrink:0"></div>
+      <div id="side-body" style="flex:1; min-height:0">
+        <div id="scroller" style="height:100%; overflow:auto">
+          <div id="long" style="height:1000px"></div>
+        </div>
+      </div>
+    </div>
+    <div id="centered" style="align-self:center; width:50px"><div style="height:40px"></div></div>
+  </div>
+</div>
+<div id="auto" style="display:flex; flex-direction:column">
+  <div id="auto-child" style="height:50%"><div style="height:25px"></div></div>
+</div>
+<div id="fixed-base" style="height:200px">
+  <div id="half" style="height:50%"></div>
+</div>
+<div id="later-parent" style="height:90px">
+  <div id="later"><div id="later-half" style="height:50%"><div style="height:5px"></div></div></div>
+</div>
+<div id="later-row" class="row" style="height:70px"></div>
+<div id="grows" class="row"><div id="grows-item"><div style="height:5px"></div></div></div>
+<div id="order-a" style="display:flex; height:50px; place-items:center; align-items:stretch"><div id="order-a-item"></div></div>
+<div id="order-b" style="display:flex; height:50px; place-self:center"><div id="order-b-item" style="place-self:center; align-self:stretch"></div></div>
+<div id="col" style="height:300px; display:flex; flex-direction:column">
+  <div id="col-auto"><div id="col-auto-half" style="height:50%"><div style="height:20px"></div></div><div style="height:40px"></div></div>
+  <div id="col-grow" style="flex:1; min-height:0; overflow:auto"><div id="col-grow-content" style="height:500px"></div></div>
+</div>
+<div id="card" style="display:flex"><div id="thumb" style="width:10px"><div id="ph" style="height:100%"></div></div><div style="height:30px"></div></div>
+<div id="stray"><span id="stray-pct" style="display:block; height:100%"><span style="display:block; height:10px"></span></span></div>
+<div id="list"><div id="list-a" style="height:10px"></div><div id="list-b" style="height:10px"></div></div>
+<div id="through-cb" style="height:100px"><span><div id="through" style="height:50%"></div></span></div>
+<div id="shell" style="height:200px; display:flex; flex-direction:column">
+  <div id="shell-head" style="height:20px; flex-shrink:0"></div>
+  <div id="shell-main" style="flex:1; min-height:0; overflow:auto">
+    <div id="shell-fill" style="height:100%"></div>
+    <div id="shell-row-a" style="height:30px"></div><div id="shell-row-b" style="height:30px"></div>
+  </div>
+</div>
+</body>
+
+<script id="percent_of_a_definite_height">
+  testing.expectEqual(100, document.getElementById('half').getBoundingClientRect().height);
+</script>
+
+<script id="percent_of_an_auto_height_is_auto">
+  testing.expectEqual(25, document.getElementById('auto-child').getBoundingClientRect().height);
+</script>
+
+<script id="flex_column_shrinks_a_min_height_0_item">
+  // 400 less the padding (20), the header (30) and the gap (10)
+  testing.expectEqual(340, document.getElementById('panel').getBoundingClientRect().height);
+</script>
+
+<script id="row_items_stretch_unless_aligned">
+  testing.expectEqual(340, document.getElementById('side').getBoundingClientRect().height);
+  testing.expectEqual(40, document.getElementById('centered').getBoundingClientRect().height);
+</script>
+
+<script id="growing_item_takes_the_free_space">
+  testing.expectEqual(320, document.getElementById('side-body').getBoundingClientRect().height);
+  // A percentage of it resolves, and the content overflows the scroller
+  const scroller = document.getElementById('scroller');
+  testing.expectEqual(320, scroller.getBoundingClientRect().height);
+  testing.expectEqual(320, scroller.clientHeight);
+  testing.expectEqual(1000, scroller.scrollHeight);
+</script>
+
+<script id="a_sibling_height_change_resizes_the_growing_item">
+  const body = document.getElementById('side-body');
+  testing.expectEqual(320, body.getBoundingClientRect().height);
+  document.getElementById('side-header').style.height = '50px';
+  testing.expectEqual(290, body.getBoundingClientRect().height);
+  testing.expectEqual(290, document.getElementById('scroller').clientHeight);
+
+  // Content added to an auto-height sibling takes from it too
+  const note = document.createElement('div');
+  note.style.flexShrink = '0';
+  note.appendChild(document.createElement('div')).style.height = '10px';
+  document.getElementById('side').insertBefore(note, body);
+  testing.expectEqual(280, body.getBoundingClientRect().height);
+  note.appendChild(document.createElement('div')).style.height = '40px';
+  testing.expectEqual(240, body.getBoundingClientRect().height);
+</script>
+
+<script id="an_indefinite_height_becomes_definite">
+  const later = document.getElementById('later');
+  const half = document.getElementById('later-half');
+  testing.expectEqual(5, half.getBoundingClientRect().height);
+  later.style.height = '40px';
+  testing.expectEqual(20, half.getBoundingClientRect().height);
+  later.style.height = '';
+  testing.expectEqual(5, half.getBoundingClientRect().height);
+
+  // Its parent turns into a flex row, which stretches it
+  document.getElementById('later-parent').className = 'row';
+  testing.expectEqual(45, half.getBoundingClientRect().height);
+  document.getElementById('later-parent').className = '';
+  testing.expectEqual(5, half.getBoundingClientRect().height);
+
+  // Moved into one
+  document.getElementById('later-row').appendChild(later);
+  testing.expectEqual(35, half.getBoundingClientRect().height);
+</script>
+
+<script id="a_row_given_a_height_stretches_its_items">
+  const item = document.getElementById('grows-item');
+  testing.expectEqual(5, item.getBoundingClientRect().height);
+  document.getElementById('grows').style.height = '30px';
+  testing.expectEqual(30, item.getBoundingClientRect().height);
+</script>
+
+<script id="shorthand_then_longhand">
+  testing.expectEqual(50, document.getElementById('order-a-item').getBoundingClientRect().height);
+  testing.expectEqual(50, document.getElementById('order-b-item').getBoundingClientRect().height);
+</script>
+
+<script id="percent_in_an_item_its_column_measures">
+  // Its base is its content's, the percentage of it auto then; once
+  // flexed, its height is definite and the percentage resolves
+  testing.expectEqual(30, document.getElementById('col-auto-half').getBoundingClientRect().height);
+  testing.expectEqual(60, document.getElementById('col-auto').getBoundingClientRect().height);
+  testing.expectEqual(240, document.getElementById('col-grow').getBoundingClientRect().height);
+</script>
+
+<script id="content_growing_in_a_flexed_item">
+  const grow = document.getElementById('col-grow');
+  document.getElementById('col-grow-content').style.height = '800px';
+  testing.expectEqual(240, grow.getBoundingClientRect().height);
+  testing.expectEqual(800, grow.scrollHeight);
+  // A sibling whose content is its base grows: the flexed item shrinks
+  document.getElementById('col-auto').lastElementChild.style.height = '100px';
+  testing.expectEqual(180, grow.getBoundingClientRect().height);
+  testing.expectEqual(60, document.getElementById('col-auto-half').getBoundingClientRect().height);
+</script>
+
+<script id="a_height_on_a_row_stretches_a_percentage_under_an_item">
+  const ph = document.getElementById('ph');
+  document.getElementById('card').style.height = '70px';
+  testing.expectEqual(70, ph.getBoundingClientRect().height);
+  document.getElementById('card').style.height = '90px';
+  testing.expectEqual(90, ph.getBoundingClientRect().height);
+</script>
+
+<script id="writes_beside_an_unresolved_percentage">
+  const b = document.getElementById('list-b');
+  testing.expectEqual(10, document.getElementById('stray-pct').getBoundingClientRect().height);
+  document.getElementById('list-a').style.height = '25px';
+  testing.expectEqual(25, b.getBoundingClientRect().top - document.getElementById('list-a').getBoundingClientRect().top);
+  document.getElementById('stray').style.height = '40px';
+  testing.expectEqual(40, document.getElementById('stray-pct').getBoundingClientRect().height);
+</script>
+
+<script id="a_percentage_through_an_inline_box">
+  const through = document.getElementById('through');
+  testing.expectEqual(50, through.getBoundingClientRect().height);
+  document.getElementById('through-cb').style.height = '60px';
+  testing.expectEqual(30, through.getBoundingClientRect().height);
+</script>
+
+<script id="a_column_item_shrinks_under_its_content">
+  const shellMain = document.getElementById('shell-main');
+  const shellFill = document.getElementById('shell-fill');
+  const rowB = document.getElementById('shell-row-b');
+  testing.expectEqual(180, shellFill.getBoundingClientRect().height);
+  testing.expectEqual(30, rowB.getBoundingClientRect().top - document.getElementById('shell-row-a').getBoundingClientRect().top);
+  document.getElementById('shell-head').style.height = '50px';
+  testing.expectEqual(150, shellMain.getBoundingClientRect().height);
+  testing.expectEqual(150, shellFill.getBoundingClientRect().height);
+  testing.expectEqual(30, rowB.getBoundingClientRect().height);
+  testing.expectEqual(210, shellMain.scrollHeight);
+</script>
