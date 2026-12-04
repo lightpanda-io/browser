@@ -1806,7 +1806,8 @@ fn isBidiInterceptionMethod(method_: ?[]const u8) bool {
     return std.mem.eql(u8, method, "network.continueRequest") or
         std.mem.eql(u8, method, "network.failRequest") or
         std.mem.eql(u8, method, "network.provideResponse") or
-        std.mem.eql(u8, method, "network.continueResponse");
+        std.mem.eql(u8, method, "network.continueResponse") or
+        std.mem.eql(u8, method, "network.continueWithAuth");
 }
 
 // True for inbox messages that mean "this page/connection is going away".
@@ -2399,10 +2400,29 @@ pub const SyncResponse = struct {
     }
 };
 
-// CDP Fetch.continueWithAuth: resume a transfer parked on an auth
-// challenge. The auth retry goes straight back to the network — it already
-// passed the request-side pipeline on its first attempt.
-pub fn continueTransfer(self: *Client, transfer: *Transfer) !void {
+// Answers the auth challenge a transfer is parked on (CDP's
+// Fetch.continueWithAuth, BiDi's network.continueWithAuth). With
+// credentials, the request is sent again with them, and a new challenge
+// parks it again. Without, the 401 or 407 response that raised the
+// challenge is delivered.
+pub fn answerAuthChallenge(self: *Client, transfer: *Transfer, credentials: ?http.AuthCredentials) !void {
+    const c = credentials orelse return self.cancelAuthChallenge(transfer);
+    {
+        // The transfer is still parked: if the credentials can't be built,
+        // release it. Scoped so the errdefer doesn't cover
+        // continueTransfer, which handles its own failures.
+        errdefer transfer.abortAuthChallenge();
+        // curl splits the pair at the first ":". A ":" in the username
+        // would move it: Basic auth doesn't allow one there anyway.
+        transfer.updateCredentials(try transfer.arena.allocator().printSentinel("{s}:{s}", .{ c.username, c.password }, 0));
+    }
+    return self.continueTransfer(transfer);
+}
+
+// Resumes a transfer parked on an auth challenge, with its new
+// credentials. The auth retry goes straight back to the network — it
+// already passed the request-side pipeline on its first attempt.
+fn continueTransfer(self: *Client, transfer: *Transfer) !void {
     if (comptime lp.IS_DEBUG) {
         log.debug(.http, "continue transfer", .{ .intercepted = self.intercepted });
     }
@@ -2414,10 +2434,10 @@ pub fn continueTransfer(self: *Client, transfer: *Transfer) !void {
     };
 }
 
-// CDP Fetch.continueWithAuth with Default or CancelAuth: drop the challenge
-// and deliver the 401/407 response that raised it, materialized before the
-// transfer was parked. A refused CONNECT has no such response and fails.
-pub fn cancelAuthChallenge(self: *Client, transfer: *Transfer) !void {
+// Drops the challenge a transfer is parked on, and delivers the 401/407
+// response that raised it, materialized before the transfer was parked. A
+// refused CONNECT has no such response and fails.
+fn cancelAuthChallenge(self: *Client, transfer: *Transfer) !void {
     if (comptime lp.IS_DEBUG) {
         log.debug(.http, "cancel auth challenge", .{ .intercepted = self.intercepted });
     }
@@ -4291,9 +4311,17 @@ pub const Transfer = struct {
             // an auth challenge (e.g. a JSON API with session auth).
             transfer._auth_challenge = null;
         }
+
+        // The realm points into the connection's headers, and the connection
+        // goes back to the pool when the transfer is parked: keep a copy.
+        if (transfer._auth_challenge) |*challenge| {
+            if (challenge.realm) |realm| {
+                challenge.realm = transfer.arena.allocator().dupe(u8, realm) catch null;
+            }
+        }
     }
 
-    pub fn updateCredentials(self: *Transfer, userpwd: [:0]const u8) void {
+    fn updateCredentials(self: *Transfer, userpwd: [:0]const u8) void {
         // Only an auth-stage pause takes credentials, and it always has a
         // challenge. Without one there's no telling which slot is safe, so
         // keep nothing.
@@ -4481,7 +4509,7 @@ pub const Transfer = struct {
     // abortAuthChallenge is called when an auth challenge interception is
     // abort. We don't call self.releaseConn here b/c it has been done
     // before interception process.
-    pub fn abortAuthChallenge(self: *Transfer) void {
+    fn abortAuthChallenge(self: *Transfer) void {
         if (comptime lp.IS_DEBUG) {
             log.debug(.http, "abort auth transfer", .{ .intercepted = self.client.intercepted });
         }
@@ -5329,6 +5357,7 @@ test "HttpClient: allowDuringSyncWait allows only the BiDi interception methods"
         .{ "network.failRequest", true },
         .{ "network.provideResponse", true },
         .{ "network.continueResponse", true },
+        .{ "network.continueWithAuth", true },
         .{ "network.addIntercept", false },
         .{ "script.evaluate", false },
         .{ null, false },

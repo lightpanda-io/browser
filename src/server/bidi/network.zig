@@ -44,6 +44,7 @@ pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
         removeIntercept,
         continueRequest,
         continueResponse,
+        continueWithAuth,
         failRequest,
         provideResponse,
     }, action) orelse return error.UnknownCommand;
@@ -53,6 +54,7 @@ pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
         .removeIntercept => return removeIntercept(cmd),
         .continueRequest => return continueRequest(cmd),
         .continueResponse => return continueResponse(cmd),
+        .continueWithAuth => return continueWithAuth(cmd),
         .failRequest => return failRequest(cmd),
         .provideResponse => return provideResponse(cmd),
     }
@@ -417,9 +419,13 @@ fn continueResponse(cmd: *BiDi.Command) !void {
         .beforeRequestSent => {
             return cmd.sendError("invalid argument", "request is blocked in beforeRequestSent");
         },
-        // Nothing blocks a request in authRequired yet.
+        // Answers the challenge: with the credentials when given, else as
+        // continueWithAuth's "default".
         .authRequired => {
-            return cmd.sendError("unsupported operation", "continueResponse is only supported in responseStarted");
+            if (p.cookies != null or p.headers != null or p.reasonPhrase != null or p.statusCode != null) {
+                return cmd.sendError("unsupported operation", "continueResponse can only give credentials in authRequired");
+            }
+            return answerAuthChallenge(cmd, blocked.transfer, p.credentials);
         },
     }
     // The spec sets credentials on the response whatever the phase, but
@@ -438,6 +444,45 @@ fn continueResponse(cmd: *BiDi.Command) !void {
     // Delivers the response unchanged, follows the redirect.
     _ = cmd.bidi.blocked_requests.remove(transfer.id);
     try cmd.bidi.browser.http_client.continueInterceptedResponse(transfer);
+    return cmd.sendResult(struct {}{});
+}
+
+fn continueWithAuth(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        request: []const u8,
+        action: enum { provideCredentials, default, cancel },
+        credentials: ?AuthCredentials = null,
+    });
+
+    const blocked = (try blockedRequest(cmd, p.request)) orelse return;
+    if (blocked.phase != .authRequired) {
+        return cmd.sendError("invalid argument", "request isn't blocked in authRequired");
+    }
+    const credentials: ?AuthCredentials = switch (p.action) {
+        .provideCredentials => p.credentials orelse {
+            return cmd.sendError("invalid argument", "provideCredentials needs credentials");
+        },
+        // Lightpanda has no prompt to show: "default" gives no credentials,
+        // as "cancel" does.
+        .default, .cancel => null,
+    };
+    return answerAuthChallenge(cmd, blocked.transfer, credentials);
+}
+
+// Releases a request blocked in authRequired. With credentials, a new
+// challenge blocks it again.
+fn answerAuthChallenge(cmd: *BiDi.Command, transfer: *Transfer, credentials: ?AuthCredentials) !void {
+    _ = cmd.bidi.blocked_requests.remove(transfer.id);
+    if (credentials != null) {
+        // The 401 or 407 won't be delivered: the response of the retry gets
+        // its own responseStarted.
+        _ = cmd.bidi.response_started.remove(transfer.id);
+    }
+    const answer: ?http.AuthCredentials = if (credentials) |c|
+        .{ .username = c.username, .password = c.password }
+    else
+        null;
+    try cmd.bidi.browser.http_client.answerAuthChallenge(transfer, answer);
     return cmd.sendResult(struct {}{});
 }
 
@@ -517,7 +562,8 @@ fn provideResponse(cmd: *BiDi.Command) !void {
     const blocked = (try blockedRequest(cmd, p.request)) orelse return;
     switch (blocked.phase) {
         .beforeRequestSent, .responseStarted => {},
-        // Nothing blocks a request in authRequired yet.
+        // Not supported yet: the 401 or 407 would be replaced, and the
+        // challenge dropped.
         .authRequired => {
             return cmd.sendError("unsupported operation", "provideResponse is not supported in authRequired");
         },
@@ -626,6 +672,7 @@ pub fn registerNotifications(bidi: *BiDi) !void {
     try bidi.notification.register(.http_request_start, bidi, onHttpRequestStart);
     try bidi.notification.register(.http_request_intercept, bidi, onHttpRequestIntercept);
     try bidi.notification.register(.http_response_intercept, bidi, onHttpResponseIntercept);
+    try bidi.notification.register(.http_request_auth_required, bidi, onHttpRequestAuthRequired);
     try bidi.notification.register(.http_response_header_done, bidi, onHttpResponseHeaderDone);
     try bidi.notification.register(.http_request_done, bidi, onHttpRequestDone);
     try bidi.notification.register(.http_request_fail, bidi, onHttpRequestFail);
@@ -697,6 +744,11 @@ fn onHttpResponseIntercept(ptr: *anyopaque, msg: *const Notification.ResponseInt
     if (transfer._response_pause == .failed) {
         return;
     }
+    // A 401 or 407 whose challenge was declined: its responseStarted went out
+    // before authRequired, unblocked.
+    if (bidi.response_started.contains(transfer.id)) {
+        return;
+    }
 
     const method = "network.responseStarted";
     if (!bidi.subscribed(method)) {
@@ -721,6 +773,49 @@ fn onHttpResponseIntercept(ptr: *anyopaque, msg: *const Notification.ResponseInt
     });
 
     // Waits for continueResponse, failRequest or provideResponse.
+    msg.wait_for_interception.* = true;
+}
+
+// Sends authRequired, and blocks the request when an intercept matches it.
+// Not blocked, the request goes on as continueWithAuth's "default" says: the
+// page gets the 401 or 407.
+fn onHttpRequestAuthRequired(ptr: *anyopaque, msg: *const Notification.RequestAuthRequired) !void {
+    const bidi: *BiDi = @ptrCast(@alignCast(ptr));
+    const transfer = msg.transfer;
+
+    // As the spec says, the 401 or 407 gets its responseStarted when it
+    // arrives, before authRequired. It's flagged so it isn't sent again if
+    // the response is delivered. A proxy that refused the CONNECT gave no
+    // response: fetchError reports it.
+    if (transfer.responseStatus() != null) {
+        try bidi.response_started.put(bidi.app.allocator, transfer.id, {});
+        errdefer _ = bidi.response_started.remove(transfer.id);
+        try sendResponseEvent(bidi, "network.responseStarted", transfer, .current, .started);
+    }
+
+    const method = "network.authRequired";
+    if (!bidi.subscribed(method)) {
+        return;
+    }
+    const intercepts = try getIntercepts(bidi, .authRequired, transfer);
+    if (intercepts.len == 0) {
+        return bidi.sendEvent(method, BaseParameters{
+            .bidi = bidi,
+            .transfer = transfer,
+            .response = .{ .transfer = transfer, .phase = .started },
+        });
+    }
+
+    try bidi.blocked_requests.put(bidi.app.allocator, transfer.id, .authRequired);
+    errdefer _ = bidi.blocked_requests.remove(transfer.id);
+    try bidi.sendEvent(method, BaseParameters{
+        .bidi = bidi,
+        .transfer = transfer,
+        .intercepts = intercepts,
+        .response = .{ .transfer = transfer, .phase = .started },
+    });
+
+    // Waits for continueWithAuth or continueResponse.
     msg.wait_for_interception.* = true;
 }
 
@@ -1007,6 +1102,8 @@ const ResponseData = struct {
         }
         try jws.endArray();
 
+        try writeAuthChallenges(jws, transfer);
+
         const mime: Mime = blk: {
             if (transfer.contentType()) |ct| {
                 break :blk Mime.parse(ct) catch .unknown;
@@ -1045,6 +1142,27 @@ const ResponseData = struct {
         try jws.endObject();
     }
 };
+
+// The spec's "extract challenges": the challenges of a 401's
+// WWW-Authenticate headers, or of a 407's Proxy-Authenticate headers.
+fn writeAuthChallenges(jws: anytype, transfer: *const Transfer) !void {
+    const name = switch (transfer.responseStatus() orelse 0) {
+        401 => "www-authenticate",
+        407 => "proxy-authenticate",
+        else => return,
+    };
+    try jws.objectField("authChallenges");
+    try jws.beginArray();
+    for (transfer.responseHeaders()) |hdr| {
+        // The names are lowercase.
+        if (!std.mem.eql(u8, hdr.name, name)) continue;
+        // network.AuthChallenge has the same fields.
+        if (http.AuthChallenge.Parsed.parse(hdr.value)) |challenge| {
+            try jws.write(challenge);
+        }
+    }
+    try jws.endArray();
+}
 
 // The spec's "get the protocol": the ALPN protocol, else the url's scheme.
 fn writeProtocol(jws: anytype, transfer: *const Transfer, url: []const u8) !void {
@@ -2194,6 +2312,8 @@ test "bidi.network: provideResponse in responseStarted keeps what isn't given" {
     // bodySize stays what the server sent; content is what the page got.
     const response = completed.get("response").?.object;
     try testing.expectEqual(8, response.get("content").?.object.get("size").?.integer);
+    // Only a 401 or a 407 has challenges.
+    try testing.expect(response.get("authChallenges") == null);
 }
 
 test "bidi.network: continueResponse headers on every response keep the redirect events" {
@@ -2337,7 +2457,264 @@ test "bidi.network: responseStarted doesn't block a network failure" {
     try testing.expectError(error.EventNotFound, findEvent(&ctx, "network.responseStarted", url));
 }
 
+test "bidi.network: authRequired without an intercept" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"network"} } });
+    const url = "http://127.0.0.1:9582/xhr/401";
+    try navigateUrl(&ctx, context_id, url);
+
+    try ctx.expectSentEvent("network.authRequired", .{
+        .context = context_id,
+        .isBlocked = false,
+        .request = .{ .url = url },
+        .response = .{
+            .url = url,
+            .status = 401,
+            .authChallenges = .{.{ .scheme = "Basic", .realm = "test" }},
+        },
+    });
+    // Not blocked: the page gets the 401.
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .request = .{ .url = url },
+        .response = .{ .status = 401, .authChallenges = .{.{ .scheme = "Basic", .realm = "test" }} },
+    });
+    try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
+
+    // As the spec says, responseStarted comes when the 401 arrives, before
+    // authRequired. It isn't sent again when the 401 is delivered.
+    const events = try networkEvents(&ctx, url);
+    const expected = [_][]const u8{
+        "network.beforeRequestSent",
+        "network.responseStarted",
+        "network.authRequired",
+        "network.responseCompleted",
+    };
+    try testing.expectEqual(expected.len, events.len);
+    for (expected, events) |method, e| {
+        try std.testing.expectEqualStrings(method, e.method);
+    }
+}
+
+test "bidi.network: continueWithAuth provideCredentials" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    const url = "http://127.0.0.1:9582/auth/server/same";
+    const intercept = try startInterceptedAt(&ctx, context_id, .{"network"}, "authRequired", url, "/auth/server/same");
+
+    try ctx.expectSentEvent("network.authRequired", .{
+        .isBlocked = true,
+        .intercepts = .{intercept},
+        .request = .{ .url = url },
+        .response = .{ .status = 401, .authChallenges = .{.{ .scheme = "Basic", .realm = "test" }} },
+    });
+    const request = try blockedAuthId(&ctx, "/auth/server/same");
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueWithAuth", .params = .{
+        .request = request,
+        .action = "provideCredentials",
+        .credentials = .{ .type = "password", .username = "u", .password = "p" },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    // The credentials are copied: free the message's memory, as the end of
+    // a dispatch can.
+    _ = ctx.bidi().message_arena.reset(.free_all);
+    try ctx.wait();
+
+    // The retry got through, and its redirect target saw the credentials.
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .request = .{ .request = request, .url = "http://127.0.0.1:9582/echo-authorization" },
+        .response = .{ .status = 200, .content = .{ .size = "Basic dTpw".len } },
+    });
+    try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
+
+    // The 401 is never delivered, but it has its responseStarted, before
+    // authRequired. Then the retry's 302 has its own.
+    const events = try networkEvents(&ctx, "/auth/server/same");
+    const expected = [_][]const u8{
+        "network.beforeRequestSent",
+        "network.responseStarted",
+        "network.authRequired",
+        "network.responseStarted",
+        "network.responseCompleted",
+    };
+    try testing.expectEqual(expected.len, events.len);
+    for (expected, events) |method, e| {
+        try std.testing.expectEqualStrings(method, e.method);
+    }
+    const started = (try findEvent(&ctx, "network.responseStarted", "/auth/server/same")).object;
+    try testing.expectEqual(401, started.get("response").?.object.get("status").?.integer);
+
+    try ctx.processMessage(.{ .id = 4, .method = "network.continueWithAuth", .params = .{ .request = request, .action = "cancel" } });
+    try ctx.expectSentError("no such request", "unknown request", .{ .id = 4 });
+}
+
+test "bidi.network: continueWithAuth default and cancel deliver the 401" {
+    for ([_][]const u8{ "default", "cancel" }) |action| {
+        var ctx = try testing.context();
+        defer ctx.deinit();
+
+        const context_id = try ctx.createContext(.{});
+        const url = "http://127.0.0.1:9582/xhr/401";
+        _ = try startInterceptedAt(&ctx, context_id, .{"network"}, "authRequired", url, "/xhr/401");
+
+        const request = try blockedAuthId(&ctx, "/xhr/401");
+        try ctx.processMessage(.{ .id = 3, .method = "network.continueWithAuth", .params = .{ .request = request, .action = action } });
+        try ctx.expectSentResult(null, .{ .id = 3 });
+        try ctx.wait();
+
+        try ctx.expectSentEvent("network.responseCompleted", .{
+            .request = .{ .request = request, .url = url },
+            .response = .{ .status = 401, .content = .{ .size = "No".len } },
+        });
+        try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
+    }
+}
+
+test "bidi.network: a declined 401 isn't blocked again at responseStarted" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    const url = "http://127.0.0.1:9582/xhr/401";
+    // The authRequired intercept, and one in responseStarted on the same url.
+    _ = try startInterceptedAt(&ctx, context_id, .{"network"}, "authRequired", url, "/xhr/401");
+    try ctx.processMessage(.{ .id = 3, .method = "network.addIntercept", .params = .{
+        .phases = .{"responseStarted"},
+        .urlPatterns = .{.{ .type = "pattern", .pathname = "/xhr/401" }},
+    } });
+
+    const request = try blockedAuthId(&ctx, "/xhr/401");
+    try ctx.processMessage(.{ .id = 4, .method = "network.continueWithAuth", .params = .{ .request = request, .action = "cancel" } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try ctx.wait();
+
+    // Its responseStarted went out before authRequired, unblocked: the
+    // delivered 401 isn't blocked, nor reported again.
+    try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
+    const events = try networkEvents(&ctx, url);
+    const expected = [_][]const u8{
+        "network.beforeRequestSent",
+        "network.responseStarted",
+        "network.authRequired",
+        "network.responseCompleted",
+    };
+    try testing.expectEqual(expected.len, events.len);
+    for (expected, events) |method, e| {
+        try std.testing.expectEqualStrings(method, e.method);
+    }
+    const started = (try findEvent(&ctx, "network.responseStarted", url)).object;
+    try testing.expectEqual(false, started.get("isBlocked").?.bool);
+}
+
+test "bidi.network: a refused retry is blocked again" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    // The server refuses every credential.
+    const url = "http://127.0.0.1:9582/xhr/401";
+    _ = try startInterceptedAt(&ctx, context_id, .{"network"}, "authRequired", url, "/xhr/401");
+    const request = try blockedAuthId(&ctx, "/xhr/401");
+
+    // continueResponse answers the challenge too.
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueResponse", .params = .{
+        .request = request,
+        .credentials = .{ .type = "password", .username = "u", .password = "p" },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+
+    const bidi = ctx.bidi();
+    const frame_id = bidi.browsing_context.?.frame_id;
+    var runner = bidi.user_context.session.runner(.{});
+    for (0..100) |_| {
+        if (bidi.blocked_requests.count() > 0) break;
+        _ = try runner.tickForFrame(frame_id, 20, .{});
+    } else return error.NeverBlocked;
+
+    // The same request, blocked again.
+    var auth_required: usize = 0;
+    for (try networkEvents(&ctx, url)) |e| {
+        if (std.mem.eql(u8, e.method, "network.authRequired")) auth_required += 1;
+        try std.testing.expectEqualStrings(request, e.request_id);
+    }
+    try testing.expectEqual(2, auth_required);
+
+    try ctx.processMessage(.{ .id = 4, .method = "network.continueResponse", .params = .{ .request = request } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try ctx.wait();
+    try ctx.expectSentEvent("network.responseCompleted", .{
+        .request = .{ .request = request, .url = url },
+        .response = .{ .status = 401 },
+    });
+}
+
+test "bidi.network: continueWithAuth errors" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    const url = "http://127.0.0.1:9582/xhr/401";
+    _ = try startInterceptedAt(&ctx, context_id, .{"network"}, "authRequired", url, "/xhr/401");
+    const request = try blockedAuthId(&ctx, "/xhr/401");
+
+    try ctx.processMessage(.{ .id = 10, .method = "network.continueWithAuth", .params = .{ .request = "999999", .action = "cancel" } });
+    try ctx.expectSentError("no such request", "unknown request", .{ .id = 10 });
+    try ctx.processMessage(.{ .id = 11, .method = "network.continueWithAuth", .params = .{ .request = request, .action = "provideCredentials" } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 11 });
+    try ctx.processMessage(.{ .id = 12, .method = "network.continueWithAuth", .params = .{ .request = request, .action = "nope" } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 12 });
+    try ctx.processMessage(.{ .id = 13, .method = "network.continueWithAuth", .params = .{
+        .request = request,
+        .action = "provideCredentials",
+        .credentials = .{ .type = "token", .username = "u", .password = "p" },
+    } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 13 });
+    try ctx.processMessage(.{ .id = 14, .method = "network.failRequest", .params = .{ .request = request } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 14 });
+    try ctx.processMessage(.{ .id = 15, .method = "network.provideResponse", .params = .{ .request = request } });
+    try ctx.expectSentError("unsupported operation", null, .{ .id = 15 });
+    try ctx.processMessage(.{ .id = 16, .method = "network.continueResponse", .params = .{ .request = request, .statusCode = 200 } });
+    try ctx.expectSentError("unsupported operation", null, .{ .id = 16 });
+    try ctx.processMessage(.{ .id = 17, .method = "network.continueRequest", .params = .{ .request = request } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 17 });
+
+    // None of them released it.
+    try testing.expectEqual(1, ctx.bidi().blocked_requests.count());
+    try ctx.processMessage(.{ .id = 19, .method = "network.continueWithAuth", .params = .{ .request = request, .action = "cancel" } });
+    try ctx.expectSentResult(null, .{ .id = 19 });
+    try ctx.wait();
+}
+
+test "bidi.network: continueWithAuth in beforeRequestSent" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    _ = try startIntercepted(&ctx, context_id, .{"network"});
+    const request = try blockedRequestId(&ctx);
+
+    try ctx.processMessage(.{ .id = 3, .method = "network.continueWithAuth", .params = .{ .request = request, .action = "cancel" } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 3 });
+
+    try testing.expectEqual(1, ctx.bidi().blocked_requests.count());
+    try ctx.processMessage(.{ .id = 4, .method = "network.continueRequest", .params = .{ .request = request } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try ctx.wait();
+    try expectResult(&ctx, context_id, "NONE");
+}
+
 const echo_url = "http://127.0.0.1:9582/echo-x-hop";
+
+// The request id of the first blocked authRequired event.
+fn blockedAuthId(ctx: *testing.TestContext, suffix: []const u8) ![]const u8 {
+    const event = (try findEvent(ctx, "network.authRequired", suffix)).object;
+    try testing.expect(event.get("isBlocked").?.bool);
+    return event.get("request").?.object.get("request").?.string;
+}
 
 // startIntercepted, with the intercept in responseStarted.
 fn startResponseIntercepted(ctx: *testing.TestContext, context_id: []const u8, events: anytype) ![]const u8 {
