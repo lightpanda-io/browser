@@ -7309,6 +7309,15 @@ const Box = enum(u3) {
             else => if (tag.isBlock()) .block_level else .inline_level,
         };
     }
+
+    // The box of a flex or grid item: block-level, whatever its `display`
+    // (CSS Display §2.7)
+    fn blockified(self: Box) Box {
+        return switch (self) {
+            .inline_level, .atomic_inline => .block_level,
+            else => self,
+        };
+    }
 };
 
 /// The case-changing part of `text-transform`. Used by innerText.
@@ -8122,8 +8131,9 @@ const Visibility = struct {
         floated: bool = false,
     };
 
-    const Computed = packed struct(u28) {
+    const Computed = packed struct(u29) {
         display: Display = .other,
+        // Blockified for a flex or grid item, see resolve
         box: Box = .inline_level,
         // Unresolved: `inherit` reads the parent's, `ua` the tag's default
         keyword: DisplayKeyword = .ua,
@@ -8140,13 +8150,17 @@ const Visibility = struct {
         position: Position = .static,
         floated: bool = false,
         in_fixed: bool = false, // This element or an ancestor
+        // A flex or grid container, or a display: contents box in one: its
+        // children are the container's items
+        holds_items: bool = false,
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
             const kind = if (inherits) parent.display else own.display;
+            const box = if (inherits) parent.box else own.box;
             return .{
                 .display = kind,
-                .box = if (inherits) parent.box else own.box,
+                .box = if (parent.holds_items) box.blockified() else box,
                 .keyword = own.keyword,
                 .flex_column = own.flex_column,
                 .flex_wrap = own.flex_wrap,
@@ -8161,6 +8175,7 @@ const Visibility = struct {
                 .position = own.position,
                 .floated = own.floated,
                 .in_fixed = own.position == .fixed or parent.in_fixed,
+                .holds_items = kind == .flex or kind == .grid or (box == .contents and parent.holds_items),
             };
         }
 
