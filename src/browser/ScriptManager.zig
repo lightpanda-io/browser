@@ -147,6 +147,8 @@ pub fn preloadScript(self: *ScriptManager, element: ?*Element.Html, url: []const
 
     const owned_url = try arena.dupeSentinel(u8, url, 0);
 
+    const settings = corsSettings(if (element) |e| e.asElement() else null, false);
+
     const script = try arena.create(Script);
     script.* = .{
         .arena = arena,
@@ -157,6 +159,7 @@ pub fn preloadScript(self: *ScriptManager, element: ?*Element.Html, url: []const
         .source = .{ .remote = .empty },
         .extra = .preload,
         .hint_element = element,
+        .mute_request_mode = settings.request_mode,
     };
 
     try self.preloaded_scripts.putNoClobber(self.base.allocator, owned_url, .{ .state = .{ .loading = script } });
@@ -165,8 +168,6 @@ pub fn preloadScript(self: *ScriptManager, element: ?*Element.Html, url: []const
     if (comptime lp.IS_DEBUG) {
         log.debug(.http, "script queue", .{ .url = owned_url, .ctx = "preload" });
     }
-
-    const settings = corsSettings(if (element) |e| e.asElement() else null, false);
 
     try frame.makeRequest(.{
         .ctx = script,
@@ -334,6 +335,14 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
             }
             pre.extra = frame_extra;
 
+            // The preload/prescan hint doesn't necessarily know this element's
+            // final `crossorigin` attribute, so recompute `muted` against the
+            // actual consuming <script> now.
+            pre.mute_request_mode = settings.request_mode;
+            if (pre.complete) {
+                pre.muted = settings.request_mode == .no_cors and pre.cors_cross_origin;
+            }
+
             // The adopted Script has its own arena; ours held only the URL
             // resolution, which nothing below needs.
             handover = true;
@@ -367,6 +376,7 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
         .complete = false,
         .url = remote_url,
         .extra = frame_extra,
+        .mute_request_mode = settings.request_mode,
     };
 
     if (mode == .normal) {
@@ -393,7 +403,10 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
                 script.encoding = pre.encoding;
                 script.script_cache = pre.script_cache;
                 script.status = pre.status;
-                script.muted = pre.muted;
+                // Recompute against this element's crossorigin attribute
+                // rather than trusting pre.muted, since the preload/prescan
+                // hint may have assumed different CORS settings.
+                script.muted = settings.request_mode == .no_cors and pre.cors_cross_origin;
                 script.complete = true;
             } else {
                 const transfer = try self.base.client.newRequest(.{
@@ -419,7 +432,8 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
                 script.setContentType(response.content_type);
                 script.script_cache = response.script_cache;
                 script.status = response.status;
-                script.muted = settings.request_mode == .no_cors and response.cross_origin;
+                script.cors_cross_origin = response.cross_origin;
+                script.muted = settings.request_mode == .no_cors and script.cors_cross_origin;
                 script.complete = true;
             }
             handover = true;
@@ -914,6 +928,34 @@ test "ScriptManager: a same-origin classic script's exceptions are not muted" {
     const caught = try ls.local.exec("JSON.stringify({ ...window.caught, error: window.caught.error == null })", null);
     try testing.expectEqual(
         "{\"message\":\"Error: boom\",\"filename\":\"http://127.0.0.1:9582/src/browser/tests/throws.js\",\"error\":false}",
+        try caught.toStringSlice(),
+    );
+}
+
+// https://html.spec.whatwg.org/multipage/webappapis.html#muted-errors
+// The raw-HTML prescan preloads a <script src=...> before the parser has
+// seen its attributes, so a cross-origin script's preload fetch always runs
+// in no-cors mode (muted=true). When the actual <script crossorigin=...>
+// element is parsed and adopts that preload, `muted` must be recomputed
+// against this element's real CORS settings, not copied from the preload's
+// no-cors guess.
+test "ScriptManager: adopting a preload recomputes muted for the consuming element's CORS mode" {
+    testing.silenceLog(&.{.page_error});
+
+    const page = try testing.pageTest("fixtures/preload_cors_mismatch.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    var runner = testing.test_session.runner(.{});
+    try runner.waitForScript(page.frame_id, "window.caught !== null", 2000);
+
+    const caught = try ls.local.exec("JSON.stringify({ ...window.caught, error: window.caught.error == null })", null);
+    try testing.expectEqual(
+        "{\"message\":\"Error: boom\",\"filename\":\"http://localhost:9582/src/browser/tests/throws.js\",\"error\":false}",
         try caught.toStringSlice(),
     );
 }

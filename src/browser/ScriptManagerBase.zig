@@ -202,6 +202,7 @@ pub fn preloadImport(self: *ScriptManagerBase, url: [:0]const u8, referrer: []co
         .source = .{ .remote = .empty },
         .extra = .import,
         .hint_element = opts.hint_element,
+        .mute_request_mode = .cors,
     };
 
     gop.value_ptr.* = .{ .state = .{ .loading = script }, .hint = opts.hint };
@@ -454,6 +455,7 @@ pub fn getAsyncImport(self: *ScriptManagerBase, url: [:0]const u8, cb: ImportAsy
             .callback = cb,
             .data = cb_data,
         } },
+        .mute_request_mode = .cors,
     };
 
     if (comptime lp.IS_DEBUG) {
@@ -725,6 +727,17 @@ pub const Script = struct {
     // as "Script error." with no location/stack/error object.
     muted: bool = false,
 
+    // The request_mode to use when (re)computing `muted`. A preload/prescan
+    // hint doesn't necessarily know the crossorigin attribute of the <script>
+    // that will eventually consume it, so adoption updates this to the
+    // consuming element's actual corsSettings() before `muted` is derived
+    // from it (at header time, or immediately if the fetch already completed).
+    mute_request_mode: HttpClient.Request.RequestMode = .no_cors,
+
+    // Whether the response was actually cross-origin, independent of
+    // mute_request_mode. Combined with it to (re)derive `muted`.
+    cors_cross_origin: bool = false,
+
     pub const Source = union(enum) {
         @"inline": []const u8,
         // Taken from the transfer (Transfer.takeBody), freed in deinit.
@@ -861,8 +874,12 @@ pub const Script = struct {
         // mutedErrors is true if response was CORS-cross-origin, i.e. fetched
         // in no-cors mode and actually cross-origin. Based on the response
         // (which redirects can't reset), not the request URL, matching how
-        // Fetch.zig decides a response is opaque.
-        self.muted = transfer.req.request_mode == .no_cors and transfer._cors_cross_origin;
+        // Fetch.zig decides a response is opaque. mute_request_mode (rather
+        // than transfer.req.request_mode) is used because adoption of a
+        // preload/prescan hint by the actual consuming <script> can update
+        // it after the request was issued.
+        self.cors_cross_origin = transfer._cors_cross_origin;
+        self.muted = self.mute_request_mode == .no_cors and self.cors_cross_origin;
 
         lp.assert(self.source.remote.items().len == 0, "ScriptManagerBase.Header buffer", .{ .len = self.source.remote.items().len });
 
