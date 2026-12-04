@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <body>
+  <meta name=lp-mode content=test>
   <script src="../testing.js"></script>
   <h1 id=title>Hello</h1>
   <div class=group>
@@ -12,8 +13,7 @@
 
 <script id=snapshot_basic>
 {
-  const r = document.evaluate("//p", document, null,
-    XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+  const r = document.evaluate("//p", document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
   testing.expectEqual(true, r instanceof XPathResult);
   testing.expectEqual(XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, r.resultType);
   testing.expectEqual(3, r.snapshotLength);
@@ -23,14 +23,11 @@
 }
 </script>
 
-<script id=default_context>
+<script id=invalid_node>
 {
-  const r1 = document.evaluate("//p", null, null,
-    XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-  testing.expectEqual(3, r1.snapshotLength);
-  const r2 = document.evaluate("//p", undefined, null,
-    XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-  testing.expectEqual(3, r2.snapshotLength);
+  testing.expectError('TypeError', () => {document.evaluate("//p") });
+  testing.expectError('TypeError', () => {document.evaluate("//p", null) });
+  testing.expectError('TypeError', () => {document.evaluate("//p", undefined) });
 }
 </script>
 

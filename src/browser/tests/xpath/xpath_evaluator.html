@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <body>
+  <meta name=lp-mode content=test>
   <script src="../testing.js"></script>
   <h1 id=h>Hello</h1>
   <p id=p1>One</p>
@@ -106,7 +107,7 @@
 {
   // The descendant, following and preceding axes used to recurse per level,
   // which overflowed an 8MB stack at a depth of about 35000 in debug builds.
-  const depth = 50000;
+  const depth = testing.IS_TEST_RUNNER ? 50000 : 5000;
   // Built bottom-up: appending under a deep parent walks its ancestors.
   const chain = (prefix) => {
     let top = document.createElement('div');
