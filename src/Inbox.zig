@@ -141,9 +141,9 @@ pub const Message = struct {
         // CDP's: the sync-wait allowlist reads input.method.
         bidi: Bidi,
 
-        // WS ping frame body (≤125 bytes per spec). Consumer is
-        // expected to echo via pong on its thread.
-        ping: []u8,
+        // WS ping frame (body ≤125 bytes per spec). Consumer is expected to
+        // echo via pong on its thread, on the link it came from.
+        ping: Ping,
 
         // A close frame was received from the peer. Consumer is expected to
         // send the close frame and tear the connection down. This may or may
@@ -165,29 +165,48 @@ pub const Message = struct {
         // (now) JSON parse failure.
         disconnect: ?anyerror,
 
-        // A websocket for the consumer to adopt (an HTTP WebDriver session
-        // gets its BiDi connection after the fact).
+        // A websocket for the consumer to adopt: an HTTP WebDriver session's
+        // BiDi connection, which comes after the fact, or a CDP connection
+        // joining the worker's browser (sharedbrowser), which leaves
+        // without ending the worker.
         link: *Link,
 
         // An HTTP WebDriver command, parsed on the loop. Its connection is
         // parked on the Server.Worker until the consumer responds.
         bidi_http: http_command.Command,
 
+        // A guest's connection (one that joined a CDP worker's browser, see
+        // `link`) is gone. The loop has stopped reading it, so the consumer
+        // destroys it.
+        guest_gone: GuestGone,
+
         pub fn size(self: Payload) usize {
             return switch (self) {
                 .cdp => |c| c.raw.len,
                 .bidi => |b| b.raw.len,
-                .ping => |b| b.len,
+                .ping => |p| p.body.len,
                 // one at a time, it never backs up
                 .bidi_http => 0,
-                .close, .disconnect, .link, .quit => 0,
+                .close, .disconnect, .link, .quit, .guest_gone => 0,
             };
         }
     };
 
     pub const Cdp = struct {
+        link: *Link,
         raw: []const u8,
         input: CDP.InputMessage,
+    };
+
+    pub const GuestGone = struct {
+        link: *Link,
+        // why the loop dropped it, null when the peer left
+        err: ?anyerror,
+    };
+
+    pub const Ping = struct {
+        link: *Link,
+        body: []u8,
     };
 
     // Like Cdp, except that a frame that isn't valid JSON is still pushed,
@@ -205,6 +224,8 @@ pub const Message = struct {
     // For messages that never reached the consumer (Inbox.deinit).
     fn discard(self: *const Message) void {
         switch (self.payload) {
+            // a link the consumer adopted is its to destroy (a guest's .link
+            // comes before its .guest_gone, so an unadopted one goes here)
             .link => |link| link.destroy(),
             else => {},
         }
@@ -213,6 +234,12 @@ pub const Message = struct {
 };
 
 const testing = @import("testing.zig");
+
+// The link isn't used: nothing here pongs.
+fn testPing(arena: *lp.Arena, body: []const u8) !Message.Payload {
+    return .{ .ping = .{ .link = undefined, .body = try arena.dupe(u8, body) } };
+}
+
 test "Inbox: push then pop returns FIFO order" {
     const arena_pool = &testing.test_app.arena_pool;
 
@@ -221,12 +248,12 @@ test "Inbox: push then pop returns FIFO order" {
 
     {
         const arena = try arena_pool.acquire(.tiny, "inbox test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "first") });
+        inbox.push(arena, try testPing(arena, "first"));
     }
 
     {
         const arena = try arena_pool.acquire(.tiny, "inbox test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "second") });
+        inbox.push(arena, try testPing(arena, "second"));
     }
 
     {
@@ -237,12 +264,12 @@ test "Inbox: push then pop returns FIFO order" {
     {
         const m = inbox.pop().?;
         defer m.deinit();
-        try testing.expectEqual("first", m.payload.ping);
+        try testing.expectEqual("first", m.payload.ping.body);
     }
     {
         const m = inbox.pop().?;
         defer m.deinit();
-        try testing.expectEqual("second", m.payload.ping);
+        try testing.expectEqual("second", m.payload.ping.body);
     }
     {
         const m = inbox.pop().?;
@@ -258,7 +285,7 @@ test "Inbox: deinit frees remaining items" {
     var inbox = Inbox{};
     {
         const arena = try arena_pool.acquire(.tiny, "inbox test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "leftover") });
+        inbox.push(arena, try testPing(arena, "leftover"));
     }
     {
         const arena = try arena_pool.acquire(.tiny, "inbox test");
@@ -294,11 +321,11 @@ test "Inbox: popIf with no match leaves queue intact" {
 
     {
         const arena = try arena_pool.acquire(.tiny, "popif test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "first") });
+        inbox.push(arena, try testPing(arena, "first"));
     }
     {
         const arena = try arena_pool.acquire(.tiny, "popif test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "second") });
+        inbox.push(arena, try testPing(arena, "second"));
     }
 
     try testing.expect(inbox.popIf(testAlwaysFalse) == null);
@@ -307,12 +334,12 @@ test "Inbox: popIf with no match leaves queue intact" {
     {
         const m = inbox.pop().?;
         defer m.deinit();
-        try testing.expectEqual("first", m.payload.ping);
+        try testing.expectEqual("first", m.payload.ping.body);
     }
     {
         const m = inbox.pop().?;
         defer m.deinit();
-        try testing.expectEqual("second", m.payload.ping);
+        try testing.expectEqual("second", m.payload.ping.body);
     }
     try testing.expect(inbox.pop() == null);
 }
@@ -324,22 +351,22 @@ test "Inbox: popIf with always-true predicate behaves like pop" {
 
     {
         const arena = try arena_pool.acquire(.tiny, "popif test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "a") });
+        inbox.push(arena, try testPing(arena, "a"));
     }
     {
         const arena = try arena_pool.acquire(.tiny, "popif test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "b") });
+        inbox.push(arena, try testPing(arena, "b"));
     }
 
     {
         const m = inbox.popIf(testAlwaysTrue).?;
         defer m.deinit();
-        try testing.expectEqual("a", m.payload.ping);
+        try testing.expectEqual("a", m.payload.ping.body);
     }
     {
         const m = inbox.popIf(testAlwaysTrue).?;
         defer m.deinit();
-        try testing.expectEqual("b", m.payload.ping);
+        try testing.expectEqual("b", m.payload.ping.body);
     }
     try testing.expect(inbox.popIf(testAlwaysTrue) == null);
 }
@@ -355,7 +382,7 @@ test "Inbox: popIf cherry-picks middle, preserves order of remainder" {
     }
     {
         const arena = try arena_pool.acquire(.tiny, "popif test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "middle") });
+        inbox.push(arena, try testPing(arena, "middle"));
     }
     {
         const arena = try arena_pool.acquire(.tiny, "popif test");
@@ -366,7 +393,7 @@ test "Inbox: popIf cherry-picks middle, preserves order of remainder" {
     {
         const m = inbox.popIf(testIsPing).?;
         defer m.deinit();
-        try testing.expectEqual("middle", m.payload.ping);
+        try testing.expectEqual("middle", m.payload.ping.body);
     }
 
     // Remaining two disconnects pop in original order.
@@ -390,7 +417,7 @@ test "Inbox: popIf picks first match in FIFO order" {
 
     {
         const arena = try arena_pool.acquire(.tiny, "popif test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "first") });
+        inbox.push(arena, try testPing(arena, "first"));
     }
     {
         const arena = try arena_pool.acquire(.tiny, "popif test");
@@ -398,12 +425,12 @@ test "Inbox: popIf picks first match in FIFO order" {
     }
     {
         const arena = try arena_pool.acquire(.tiny, "popif test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "second") });
+        inbox.push(arena, try testPing(arena, "second"));
     }
 
     const m = inbox.popIf(testIsPing).?;
     defer m.deinit();
-    try testing.expectEqual("first", m.payload.ping);
+    try testing.expectEqual("first", m.payload.ping.body);
 }
 
 test "Inbox: queued bytes track the payloads" {
@@ -416,7 +443,7 @@ test "Inbox: queued bytes track the payloads" {
 
     {
         const arena = try arena_pool.acquire(.tiny, "inbox test");
-        inbox.push(arena, .{ .ping = try arena.dupe(u8, "12345") });
+        inbox.push(arena, try testPing(arena, "12345"));
     }
     try testing.expectEqual(5, inbox.queuedBytes());
 

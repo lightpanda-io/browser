@@ -1734,8 +1734,8 @@ fn drainInbox(self: *Client, mode: DrainMode) !void {
                 };
                 break :blk false;
             },
-            .ping => |body| blk: {
-                driver.onPing(body);
+            .ping => |ping| blk: {
+                driver.onPing(ping);
                 break :blk false;
             },
             .link => |link| blk: {
@@ -1744,6 +1744,10 @@ fn drainInbox(self: *Client, mode: DrainMode) !void {
             },
             .bidi_http => |command| blk: {
                 driver.onHttp(command);
+                break :blk false;
+            },
+            .guest_gone => |gone| blk: {
+                driver.onGuestGone(gone);
                 break :blk false;
             },
             .quit => blk: {
@@ -1781,13 +1785,15 @@ fn allowDuringSyncWait(msg: *Inbox.Message) bool {
         .bidi => |b| isBidiInterceptionMethod(if (b.input) |input| input.method else null),
         // HTTP WebDriver has no request interception.
         .bidi_http => false,
+        // detaches the guest's sessions, which JS on the stack may be using
+        .guest_gone => false,
     };
 }
 
 fn isTerminal(msg: *Inbox.Message) bool {
     return switch (msg.payload) {
         .close, .disconnect, .quit => true,
-        .ping, .cdp, .bidi, .link, .bidi_http => false,
+        .ping, .cdp, .bidi, .link, .bidi_http, .guest_gone => false,
     };
 }
 
@@ -1817,8 +1823,9 @@ fn isBidiInterceptionMethod(method_: ?[]const u8) bool {
 fn isSyncWaitInterrupt(msg: *Inbox.Message) bool {
     return switch (msg.payload) {
         .close, .disconnect, .quit => true,
-        .ping, .link => false,
-        .cdp => |c| isTeardownMethod(c.input.method),
+        .ping, .link, .guest_gone => false,
+        // a guest's is refused (CDP.guest_commands): it mustn't cut a fetch short
+        .cdp => |c| isTeardownMethod(c.input.method) and c.link.guest == false,
         .bidi => |b| isBidiTeardownMethod(if (b.input) |input| input.method else null),
         // DELETE /session arrives as .quit.
         .bidi_http => |command| command == .close_window,
@@ -5283,7 +5290,7 @@ test "HttpClient: allowDuringSyncWait allows ping/close/disconnect" {
 
     var ping_msg = Inbox.Message{
         .arena = test_arena,
-        .payload = .{ .ping = "" },
+        .payload = .{ .ping = .{ .link = undefined, .body = "" } },
     };
     try testing.expect(allowDuringSyncWait(&ping_msg));
 
@@ -5323,6 +5330,7 @@ test "HttpClient: allowDuringSyncWait allows only Fetch interception CDP methods
             .payload = .{ .cdp = .{
                 .raw = &raw_buf,
                 .input = .{ .method = method },
+                .link = undefined,
             } },
         };
         try testing.expect(allowDuringSyncWait(&msg));
@@ -5348,6 +5356,7 @@ test "HttpClient: allowDuringSyncWait denies non-Fetch CDP methods" {
             .payload = .{ .cdp = .{
                 .raw = &raw_buf,
                 .input = .{ .method = method },
+                .link = undefined,
             } },
         };
         try testing.expect(!allowDuringSyncWait(&msg));
@@ -5391,6 +5400,8 @@ test "HttpClient: isSyncWaitInterrupt matches teardown methods, close and discon
     defer test_arena.release();
 
     var raw_buf: [16]u8 = undefined;
+    // only its guest flag is read
+    var link: std.meta.Child(@FieldType(Inbox.Message.Cdp, "link")) = undefined;
 
     inline for ([_][]const u8{
         "Target.closeTarget",
@@ -5402,9 +5413,14 @@ test "HttpClient: isSyncWaitInterrupt matches teardown methods, close and discon
             .payload = .{ .cdp = .{
                 .raw = &raw_buf,
                 .input = .{ .method = method },
+                .link = &link,
             } },
         };
+        link.guest = false;
         try testing.expect(isSyncWaitInterrupt(&msg));
+        // a guest's is refused, so it doesn't interrupt
+        link.guest = true;
+        try testing.expect(isSyncWaitInterrupt(&msg) == false);
     }
 
     var close_msg = Inbox.Message{ .arena = test_arena, .payload = .close };
@@ -5456,7 +5472,7 @@ test "HttpClient: isSyncWaitInterrupt ignores ping and non-teardown CDP methods"
     const test_arena = try testing.test_app.arena_pool.acquire(.tiny, "HttpClient test");
     defer test_arena.release();
 
-    var ping_msg = Inbox.Message{ .arena = test_arena, .payload = .{ .ping = "" } };
+    var ping_msg = Inbox.Message{ .arena = test_arena, .payload = .{ .ping = .{ .link = undefined, .body = "" } } };
     try testing.expect(!isSyncWaitInterrupt(&ping_msg));
 
     var raw_buf: [16]u8 = undefined;
@@ -5472,6 +5488,7 @@ test "HttpClient: isSyncWaitInterrupt ignores ping and non-teardown CDP methods"
             .payload = .{ .cdp = .{
                 .raw = &raw_buf,
                 .input = .{ .method = method },
+                .link = undefined,
             } },
         };
         try testing.expect(!isSyncWaitInterrupt(&msg));

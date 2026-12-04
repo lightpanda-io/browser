@@ -755,9 +755,13 @@ test "ScriptManager: waitForPreload stops when teardown is pending" {
     defer client.test_inbox = null;
 
     const message_arena = try client.arena_pool.acquire(.tiny, "test teardown message");
+    // the teardown check reads only whether it's a guest's
+    var link: std.meta.Child(@FieldType(Inbox.Message.Cdp, "link")) = undefined;
+    link.guest = false;
     inbox.push(message_arena, .{ .cdp = .{
         .raw = try message_arena.dupe(u8, "{}"),
         .input = .{ .method = "Target.closeTarget" },
+        .link = &link,
     } });
 
     try testing.expect(sm.waitForPreload(url) == null);
