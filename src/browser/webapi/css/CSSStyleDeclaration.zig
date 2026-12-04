@@ -31,6 +31,7 @@ const DeclarationBlock = @import("../../css/DeclarationBlock.zig");
 const StyleManager = @import("../../StyleManager.zig");
 
 const Element = @import("../Element.zig");
+const layout = @import("../../layout.zig");
 const DOMMatrixReadOnly = @import("../DOMMatrixReadOnly.zig");
 
 const CSSStyleRule = @import("CSSStyleRule.zig");
@@ -262,25 +263,28 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
         else => {},
     }
 
-    // Resolve inline `style=` declarations through the element's parsed
-    // inline style, so computed values match `el.style`. One an !important
-    // rule beats falls through to the values below.
-    if (style_manager.inlineStyleValue(element, id)) |value| {
-        if (CssWideKeyword.parse(value) == null) {
-            return value;
-        }
+    switch (id) {
+        .width, .height, .@"margin-top", .@"margin-right", .@"margin-bottom", .@"margin-left" => {
+            // What getComputedStyle reports in pixels for a laid out element,
+            // `auto` and percentages resolved. When the element isn't visible
+            // nothing is laid out, and it's the declaredOrInherited.
+            if (element.isVisible(frame)) {
+                const used = switch (id) {
+                    // Computed width/height must agree with the synthetic layout metrics.
+                    .width => element.computedAxis(frame, .width),
+                    .height => element.computedAxis(frame, .height),
+                    .@"margin-top" => layout.marginOn(element, .top, owner),
+                    .@"margin-right" => layout.marginOn(element, .right, owner),
+                    .@"margin-bottom" => layout.marginOn(element, .bottom, owner),
+                    .@"margin-left" => layout.marginOn(element, .left, owner),
+                    else => unreachable,
+                };
+                return frame.local_arena.print("{d}px", .{used}) catch "0px";
+            }
+        },
+        else => {},
     }
-
-    // Computed width/height must agree with the synthetic layout metrics.
-    // Returning "" makes measurement code see contradictory sizes — jQuery's
-    // "shrink text until it fits" loops then never terminate. jQuery's
-    // .width() reads this value, so it must also carry clientWidth's content
-    // fallback or append-until-wide marquee loops never terminate.
-    return switch (id) {
-        .width => resolvedDimension(element, .width, frame),
-        .height => resolvedDimension(element, .height, frame),
-        else => inlineCascadedValue(style_manager, element, id, owner),
-    };
+    return declaredOrInherited(frame.local_arena, style_manager, element, id, owner);
 }
 
 const CssWideKeyword = enum {
@@ -324,15 +328,16 @@ fn cascadedContent(style_manager: *StyleManager, element: *Element, owner: *Fram
     }
 }
 
-/// The computed value inline styles
-fn inlineCascadedValue(style_manager: *StyleManager, element: *Element, id: properties.Id, frame: *Frame) []const u8 {
+/// The value `element` declares, as written, or the one it inherits: from its
+/// inline style, and from the sheets with `--experimental-features computedstyle`.
+fn declaredOrInherited(arena: Allocator, style_manager: *StyleManager, element: *Element, id: properties.Id, frame: *Frame) []const u8 {
     const inherited = if (properties.propertyOf(id)) |p| p.inherited else false;
     var current = element;
     while (true) {
         // Nothing declared reads like `revert`: the UA default, or else what
         // the property does by default.
         const keyword: CssWideKeyword = blk: {
-            const value = style_manager.inlineStyleValue(current, id) orelse break :blk .revert;
+            const value = style_manager.cascadedValue(arena, current, id) orelse break :blk .revert;
             break :blk CssWideKeyword.parse(value) orelse return value;
         };
         switch (keyword) {
@@ -544,16 +549,6 @@ fn writeCssNumber(writer: *std.Io.Writer, value: f64) !void {
 fn trimFraction(str: []const u8) []const u8 {
     if (std.mem.indexOfScalar(u8, str, '.') == null) return str;
     return std.mem.trimEnd(u8, std.mem.trimEnd(u8, str, "0"), ".");
-}
-
-fn resolvedDimension(element: *Element, dimension: enum { width, height }, frame: *Frame) []const u8 {
-    if (!element.isVisible(frame)) {
-        return "auto";
-    }
-    const value = switch (dimension) {
-        inline else => |d| element.computedAxis(frame, @field(Element.Axis, @tagName(d))),
-    };
-    return frame.local_arena.print("{d}px", .{value}) catch "auto";
 }
 
 pub fn getPropertyPriority(self: *const CSSStyleDeclaration, property_name: []const u8, frame: *Frame) []const u8 {

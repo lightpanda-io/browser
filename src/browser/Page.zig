@@ -88,6 +88,10 @@ parser_inserts: usize = 0,
 // frame/change.zig); validates the StyleManager memo.
 style_version: usize = 0,
 
+// Moves for the changes only getComputedStyle's cascade sees. This moves
+// none of the versions above.
+cascade_version: usize = 0,
+
 // The next Element._style_slot to hand out.
 next_style_slot: u32 = 1,
 

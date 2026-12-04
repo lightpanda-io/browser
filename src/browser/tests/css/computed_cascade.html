@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+
+<!--
+  getComputedStyle for properties layout doesn't track, declared by
+  stylesheets (--experimental-features computedstyle). Values match Chrome.
+-->
+
+<style>
+  :root { --accent: rgb(1, 2, 3); --style: italic; }
+  #outer { color: rgb(10, 20, 30); cursor: pointer; isolation: isolate; }
+  .plain { text-align: center; }
+  div.plain { text-align: right; }
+  .later { font-style: italic; }
+  .later { font-style: oblique; }
+  .strong { font-variant-caps: small-caps !important; }
+  #inner { font-variant-caps: normal; }
+  span { caret-color: rgb(7, 8, 9); }
+  [data-x] { text-decoration-style: dotted; }
+  .a, #nope, .b { list-style-position: inside; }
+  .vars { accent-color: var(--accent); font-style: var(--style); caret-color: var(--missing, rgb(4, 5, 6)); }
+  .broken { cursor: var(--missing); }
+  .keywords { color: initial; cursor: inherit; isolation: inherit; text-align: unset; }
+  .inline { cursor: help; isolation: isolate !important; }
+  :where(.plain) { text-indent: 0px; object-fit: cover; }
+  #inner::before { object-fit: contain; }
+  #inner:focus { object-fit: fill; }
+
+  @media (min-width: 1px) { .media { cursor: wait; } }
+  @media (max-width: 1px) { .media { cursor: crosshair; } }
+  @supports (display: grid) { .supports { cursor: move; } }
+  @supports (not-a-real-property: 1) { .supports { cursor: crosshair; } }
+
+  @layer base, theme;
+  @layer theme { .layered { cursor: text; isolation: isolate !important; } }
+  @layer base { .layered { cursor: cell; isolation: auto !important; } }
+  .unlayered { cursor: grab; }
+  @layer theme { .unlayered { cursor: text; } }
+
+  #box { width: 400px; }
+  .centered { width: 100px; margin: 10px auto 20px; }
+  .percent { margin-left: 25%; margin-top: 2px; }
+  .gone { display: none; margin-left: auto; margin-top: 5px; width: 75%; }
+
+  .nest { cursor: zoom-in; & > .child { cursor: zoom-out; } }
+
+  [data-mode=dark] .themed { cursor: crosshair; }
+  [data-mode=dark] { caret-color: rgb(1, 1, 1); }
+  .fw:focus-within .fw-target { cursor: not-allowed; }
+  .first + .follows { cursor: row-resize; }
+</style>
+
+<div id=outer>
+  <div id=inner class="plain later strong" data-x><span id=leaf></span></div>
+</div>
+<div id=multi class=b></div>
+<div id=vars class=vars></div>
+<div id=broken-parent style="cursor: help"><div id=broken class=broken></div></div>
+<div id=keywords-parent style="color: rgb(9, 9, 9); cursor: move; isolation: isolate; text-align: right">
+  <div id=keywords class=keywords></div>
+</div>
+<div id=inline class=inline style="cursor: progress; isolation: auto"></div>
+<div id=media class=media></div>
+<div id=supports class=supports></div>
+<div id=layered class=layered></div>
+<div id=unlayered class="unlayered"></div>
+<div id=nest class=nest><div id=nested class=child></div></div>
+<div id=dynamic></div>
+<div id=box>
+  <div id=centered class=centered></div>
+  <div id=percent class=percent></div>
+  <div id=gone class=gone></div>
+  <div id=inline-auto style="width: 200px; margin-left: auto"></div>
+</div>
+
+<div id=theme><div id=themed class=themed></div></div>
+<div id=fw class=fw><input id=fw-input><div id=fw-target class=fw-target></div></div>
+<div id=siblings><div id=first class=first></div><div id=follows class=follows></div></div>
+
+<script id=selectors>
+{
+  const inner = getComputedStyle($('#inner'));
+  // the more specific selector
+  testing.expectEqual('right', inner.textAlign);
+  // the later of two equal ones
+  testing.expectEqual('oblique', inner.fontStyle);
+  // !important over an id
+  testing.expectEqual('small-caps', inner.fontVariantCaps);
+  testing.expectEqual('dotted', inner.textDecorationStyle);
+  testing.expectEqual('cover', inner.objectFit);
+  testing.expectEqual('rgb(7, 8, 9)', getComputedStyle($('#leaf')).caretColor);
+  testing.expectEqual('inside', getComputedStyle($('#multi')).listStylePosition);
+}
+</script>
+
+<script id=inheritance>
+{
+  const outer = getComputedStyle($('#outer'));
+  const inner = getComputedStyle($('#inner'));
+  const leaf = getComputedStyle($('#leaf'));
+  testing.expectEqual('rgb(10, 20, 30)', outer.color);
+  testing.expectEqual('rgb(10, 20, 30)', inner.color);
+  testing.expectEqual('rgb(10, 20, 30)', leaf.color);
+  testing.expectEqual('pointer', leaf.cursor);
+  testing.expectEqual('oblique', leaf.fontStyle);
+
+  // not inherited
+  testing.expectEqual('isolate', outer.isolation);
+  testing.expectEqual('auto', inner.isolation);
+  testing.expectEqual('none', leaf.textDecorationLine);
+}
+</script>
+
+<script id=variables>
+{
+  const vars = getComputedStyle($('#vars'));
+  testing.expectEqual('rgb(1, 2, 3)', vars.accentColor);
+  testing.expectEqual('italic', vars.fontStyle);
+  testing.expectEqual('rgb(4, 5, 6)', vars.caretColor);
+
+  // invalid at computed-value time: unset, so cursor inherits
+  testing.expectEqual('help', getComputedStyle($('#broken')).cursor);
+}
+</script>
+
+<script id=keywords>
+{
+  const cs = getComputedStyle($('#keywords'));
+  testing.expectEqual('rgb(0, 0, 0)', cs.color);
+  testing.expectEqual('move', cs.cursor);
+  testing.expectEqual('isolate', cs.isolation);
+  // unset on an inherited property inherits
+  testing.expectEqual('right', cs.textAlign);
+}
+</script>
+
+<script id=inline_style>
+{
+  const el = $('#inline');
+  // the style attribute beats the rule, an !important rule beats it
+  testing.expectEqual('progress', getComputedStyle(el).cursor);
+  testing.expectEqual('isolate', getComputedStyle(el).isolation);
+
+  el.style.setProperty('isolation', 'auto', 'important');
+  testing.expectEqual('auto', getComputedStyle(el).isolation);
+
+  el.style.cursor = '';
+  testing.expectEqual('help', getComputedStyle(el).cursor);
+}
+</script>
+
+<script id=at_rules>
+{
+  testing.expectEqual('wait', getComputedStyle($('#media')).cursor);
+  testing.expectEqual('move', getComputedStyle($('#supports')).cursor);
+
+  // the later layer wins, the earlier one for !important
+  testing.expectEqual('text', getComputedStyle($('#layered')).cursor);
+  testing.expectEqual('auto', getComputedStyle($('#layered')).isolation);
+  // unlayered beats any layer
+  testing.expectEqual('grab', getComputedStyle($('#unlayered')).cursor);
+
+  testing.expectEqual('zoom-in', getComputedStyle($('#nest')).cursor);
+  testing.expectEqual('zoom-out', getComputedStyle($('#nested')).cursor);
+}
+</script>
+
+<script id=margins>
+{
+  // used values, like width and height
+  const centered = getComputedStyle($('#centered'));
+  testing.expectEqual('10px', centered.marginTop);
+  testing.expectEqual('20px', centered.marginBottom);
+  testing.expectEqual('150px', centered.marginLeft);
+
+  const percent = getComputedStyle($('#percent'));
+  testing.expectEqual('100px', percent.marginLeft);
+  testing.expectEqual('2px', percent.marginTop);
+  testing.expectEqual('0px', percent.marginRight);
+
+  testing.expectEqual('200px', getComputedStyle($('#inline-auto')).marginLeft);
+
+  // no box: as declared
+  const gone = getComputedStyle($('#gone'));
+  testing.expectEqual('auto', gone.marginLeft);
+  testing.expectEqual('5px', gone.marginTop);
+  testing.expectEqual('75%', gone.width);
+  testing.expectEqual('auto', gone.height);
+}
+</script>
+
+<script id=changes>
+{
+  const el = $('#dynamic');
+  const cs = getComputedStyle(el);
+  testing.expectEqual('auto', cs.cursor);
+
+  // a class no layout rule reads
+  el.className = 'unlayered';
+  testing.expectEqual('grab', cs.cursor);
+  el.className = '';
+  testing.expectEqual('auto', cs.cursor);
+
+  const sheet = document.styleSheets[0];
+  const index = sheet.insertRule('#dynamic { cursor: copy; }', sheet.cssRules.length);
+  testing.expectEqual('copy', cs.cursor);
+
+  sheet.cssRules[index].style.cursor = 'alias';
+  testing.expectEqual('alias', cs.cursor);
+
+  // Declarations the rule didn't have, past its block's capacity, then one
+  // taken out from before the one read
+  const rule_style = sheet.cssRules[index].style;
+  for (const [name, value] of [['caret-color', 'rgb(5, 5, 5)'], ['outline-style', 'dashed'], ['text-decoration-style', 'wavy'], ['caption-side', 'bottom'], ['empty-cells', 'hide'], ['image-rendering', 'pixelated'], ['column-rule-style', 'dotted'], ['accent-color', 'rgb(6, 6, 6)']]) {
+    rule_style.setProperty(name, value);
+  }
+  testing.expectEqual('rgb(6, 6, 6)', cs.accentColor);
+  rule_style.removeProperty('cursor');
+  testing.expectEqual('auto', cs.cursor);
+  testing.expectEqual('rgb(6, 6, 6)', cs.accentColor);
+  rule_style.removeProperty('accent-color');
+  testing.expectEqual('auto', cs.accentColor);
+  rule_style.cursor = 'alias';
+
+  sheet.cssRules[index].selectorText = '#other';
+  testing.expectEqual('auto', cs.cursor);
+
+  sheet.deleteRule(index);
+  $('#outer').id = 'renamed';
+  testing.expectEqual('rgb(0, 0, 0)', getComputedStyle($('#leaf')).color);
+}
+</script>
+
+<script id=cached_matches>
+{
+  // Each read is followed by a change only these rules see: an attribute no
+  // layout selector reads, a focus move, a sibling leaving. The next read
+  // matches again.
+  const themed = getComputedStyle($('#themed'));
+  const theme = getComputedStyle($('#theme'));
+  testing.expectEqual('auto', themed.cursor);
+  testing.expectEqual('rgb(0, 0, 0)', themed.caretColor);
+  $('#theme').dataset.mode = 'dark';
+  testing.expectEqual('crosshair', themed.cursor);
+  testing.expectEqual('rgb(1, 1, 1)', theme.caretColor);
+  // inherited from the element whose match changed
+  testing.expectEqual('rgb(1, 1, 1)', themed.caretColor);
+  $('#theme').dataset.mode = 'light';
+  testing.expectEqual('auto', themed.cursor);
+  testing.expectEqual('rgb(0, 0, 0)', themed.caretColor);
+
+  // an inline write leaves the matches alone and still wins
+  $('#theme').dataset.mode = 'dark';
+  testing.expectEqual('crosshair', themed.cursor);
+  $('#themed').style.cursor = 'wait';
+  testing.expectEqual('wait', themed.cursor);
+  $('#themed').style.cursor = '';
+  testing.expectEqual('crosshair', themed.cursor);
+
+  const target = getComputedStyle($('#fw-target'));
+  testing.expectEqual('auto', target.cursor);
+  $('#fw-input').focus();
+  testing.expectEqual('not-allowed', target.cursor);
+  $('#fw-input').blur();
+  testing.expectEqual('auto', target.cursor);
+
+  const follows = getComputedStyle($('#follows'));
+  testing.expectEqual('row-resize', follows.cursor);
+  $('#first').remove();
+  testing.expectEqual('auto', follows.cursor);
+  $('#siblings').prepend(document.createElement('div'));
+  $('#follows').before(Object.assign(document.createElement('div'), { className: 'first' }));
+  testing.expectEqual('row-resize', follows.cursor);
+}
+</script>
