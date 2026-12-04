@@ -473,6 +473,11 @@ fn continueWithAuth(cmd: *BiDi.Command) !void {
 // challenge blocks it again.
 fn answerAuthChallenge(cmd: *BiDi.Command, transfer: *Transfer, credentials: ?AuthCredentials) !void {
     _ = cmd.bidi.blocked_requests.remove(transfer.id);
+    if (credentials != null) {
+        // The 401 or 407 won't be delivered: the response of the retry gets
+        // its own responseStarted.
+        _ = cmd.bidi.response_started.remove(transfer.id);
+    }
     const answer: ?http.AuthCredentials = if (credentials) |c|
         .{ .username = c.username, .password = c.password }
     else
@@ -739,6 +744,11 @@ fn onHttpResponseIntercept(ptr: *anyopaque, msg: *const Notification.ResponseInt
     if (transfer._response_pause == .failed) {
         return;
     }
+    // A 401 or 407 whose challenge was declined: its responseStarted went out
+    // before authRequired, unblocked.
+    if (bidi.response_started.contains(transfer.id)) {
+        return;
+    }
 
     const method = "network.responseStarted";
     if (!bidi.subscribed(method)) {
@@ -772,6 +782,16 @@ fn onHttpResponseIntercept(ptr: *anyopaque, msg: *const Notification.ResponseInt
 fn onHttpRequestAuthRequired(ptr: *anyopaque, msg: *const Notification.RequestAuthRequired) !void {
     const bidi: *BiDi = @ptrCast(@alignCast(ptr));
     const transfer = msg.transfer;
+
+    // As the spec says, the 401 or 407 gets its responseStarted when it
+    // arrives, before authRequired. It's flagged so it isn't sent again if
+    // the response is delivered. A proxy that refused the CONNECT gave no
+    // response: fetchError reports it.
+    if (transfer.responseStatus() != null) {
+        try bidi.response_started.put(bidi.app.allocator, transfer.id, {});
+        errdefer _ = bidi.response_started.remove(transfer.id);
+        try sendResponseEvent(bidi, "network.responseStarted", transfer, .current, .started);
+    }
 
     const method = "network.authRequired";
     if (!bidi.subscribed(method)) {
@@ -2463,11 +2483,13 @@ test "bidi.network: authRequired without an intercept" {
     });
     try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
 
+    // As the spec says, responseStarted comes when the 401 arrives, before
+    // authRequired. It isn't sent again when the 401 is delivered.
     const events = try networkEvents(&ctx, url);
     const expected = [_][]const u8{
         "network.beforeRequestSent",
-        "network.authRequired",
         "network.responseStarted",
+        "network.authRequired",
         "network.responseCompleted",
     };
     try testing.expectEqual(expected.len, events.len);
@@ -2509,6 +2531,23 @@ test "bidi.network: continueWithAuth provideCredentials" {
     });
     try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
 
+    // The 401 is never delivered, but it has its responseStarted, before
+    // authRequired. Then the retry's 302 has its own.
+    const events = try networkEvents(&ctx, "/auth/server/same");
+    const expected = [_][]const u8{
+        "network.beforeRequestSent",
+        "network.responseStarted",
+        "network.authRequired",
+        "network.responseStarted",
+        "network.responseCompleted",
+    };
+    try testing.expectEqual(expected.len, events.len);
+    for (expected, events) |method, e| {
+        try std.testing.expectEqualStrings(method, e.method);
+    }
+    const started = (try findEvent(&ctx, "network.responseStarted", "/auth/server/same")).object;
+    try testing.expectEqual(401, started.get("response").?.object.get("status").?.integer);
+
     try ctx.processMessage(.{ .id = 4, .method = "network.continueWithAuth", .params = .{ .request = request, .action = "cancel" } });
     try ctx.expectSentError("no such request", "unknown request", .{ .id = 4 });
 }
@@ -2533,6 +2572,42 @@ test "bidi.network: continueWithAuth default and cancel deliver the 401" {
         });
         try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
     }
+}
+
+test "bidi.network: a declined 401 isn't blocked again at responseStarted" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const context_id = try ctx.createContext(.{});
+    const url = "http://127.0.0.1:9582/xhr/401";
+    // The authRequired intercept, and one in responseStarted on the same url.
+    _ = try startInterceptedAt(&ctx, context_id, .{"network"}, "authRequired", url, "/xhr/401");
+    try ctx.processMessage(.{ .id = 3, .method = "network.addIntercept", .params = .{
+        .phases = .{"responseStarted"},
+        .urlPatterns = .{.{ .type = "pattern", .pathname = "/xhr/401" }},
+    } });
+
+    const request = try blockedAuthId(&ctx, "/xhr/401");
+    try ctx.processMessage(.{ .id = 4, .method = "network.continueWithAuth", .params = .{ .request = request, .action = "cancel" } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try ctx.wait();
+
+    // Its responseStarted went out before authRequired, unblocked: the
+    // delivered 401 isn't blocked, nor reported again.
+    try testing.expectEqual(0, ctx.bidi().blocked_requests.count());
+    const events = try networkEvents(&ctx, url);
+    const expected = [_][]const u8{
+        "network.beforeRequestSent",
+        "network.responseStarted",
+        "network.authRequired",
+        "network.responseCompleted",
+    };
+    try testing.expectEqual(expected.len, events.len);
+    for (expected, events) |method, e| {
+        try std.testing.expectEqualStrings(method, e.method);
+    }
+    const started = (try findEvent(&ctx, "network.responseStarted", url)).object;
+    try testing.expectEqual(false, started.get("isBlocked").?.bool);
 }
 
 test "bidi.network: a refused retry is blocked again" {
