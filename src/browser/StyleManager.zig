@@ -1021,7 +1021,7 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
 /// The attribute names that are read for a pseudo. For example, the :link
 /// pseudo class requires that we read the "href" attribute, thus we need to
 /// monitor changes to "href".
-fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
+pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
     return switch (pseudo) {
         .link, .any_link => &.{"href"},
         .lang => &.{"lang"},
@@ -1101,7 +1101,7 @@ pub fn readsAttribute(self: *const StyleManager, name: []const u8) bool {
 // Selector attribute names are lowercased, but a foreign element's attribute
 // keeps its case (viewBox). Ignoring the case can only cost us perf, not
 // correctness.
-const AttributeNameContext = struct {
+pub const AttributeNameContext = struct {
     pub fn hash(_: AttributeNameContext, name: []const u8) u64 {
         var buf: [32]u8 = undefined;
         var hasher: std.hash.Wyhash = .init(0);

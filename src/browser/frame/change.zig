@@ -52,6 +52,7 @@ pub fn attributeSet(element: *Element, name: String, old: ?String, new: String, 
 pub fn inertStyleSet(element: *Element, frame: *Frame) void {
     if (element.ownerFrame(frame)) |owner| {
         owner._style_manager.hitInputWritten();
+        cascadeReads(owner, comptime .wrap("style"), frame);
     }
     if (detachedHandled(element.asNode(), frame) == false) {
         layoutObserversChanged(frame);
@@ -70,6 +71,7 @@ fn attributeChanged(element: *Element, name: String, old: ?[]const u8, new: ?[]c
     const owner = element.ownerFrame(frame) orelse return;
     owner._style_manager.hitInputWritten();
     owner._style_manager.ancestorTokensChanged(element, name, old, new);
+    cascadeReads(owner, name, frame);
     if (owner._style_manager.readsAttribute(name.str()) == false) {
         // no selector reads it, and neither does the engine
         return;
@@ -217,6 +219,9 @@ pub fn focusChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
     const element = new orelse old orelse return;
     // A frameless document (DOMParser, XHR) has no styles
     const owner = element.ownerFrame(frame) orelse return;
+    // StyleManager only tracks this in the rules it tracks, so we have to
+    // invalidate the entire cascade cache for this.
+    frame.page.cascade_version += 1;
     if (owner._style_manager.focusChanged(old, new) == false) {
         styleChanged(frame);
     }
@@ -263,9 +268,17 @@ fn detachedHandled(node: *Node, frame: *Frame) bool {
     if (node.isConnected()) {
         return false;
     }
+    frame.page.cascade_version += 1;
     // A frameless document (DOMParser, XHR) has no StyleManager
     const owner = node.ownerFrame(frame) orelse return true;
     return owner._style_manager.detachedChanged(node);
+}
+
+// An attribute only getComputedStyle's cascade reads moves no other version.
+fn cascadeReads(owner: *Frame, name: String, frame: *Frame) void {
+    if (owner._style_manager.cascade.readsAttribute(name.str())) {
+        frame.page.cascade_version += 1;
+    }
 }
 
 // Whether the attribute write can impact a live collection (the thing that

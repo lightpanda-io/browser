@@ -19,6 +19,7 @@
 const std = @import("std");
 const lp = @import("lightpanda");
 
+const Page = @import("../Page.zig");
 const StyleManager = @import("../StyleManager.zig");
 
 const Element = @import("../webapi/Element.zig");
@@ -43,6 +44,9 @@ sources: std.ArrayList(Source) = .empty,
 // are reset in every StyleManager rebuild.
 index: ?Index = null,
 
+winners_version: usize = 0,
+winners: std.AutoHashMapUnmanaged(WinnerKey, Winner) = .empty,
+
 pub const Source = struct {
     selector_text: []const u8,
     // The rule's block, as stored: a write to it rebuilds the StyleManager
@@ -65,6 +69,16 @@ const Rule = struct {
 
 const RuleIds = std.ArrayList(u32);
 
+const WinnerKey = struct {
+    el: *Element,
+    id: properties.Id,
+};
+
+const Winner = struct {
+    value: ?[]const u8,
+    priority: u64,
+};
+
 // Rules by the id, class or tag their subject must have: an element only
 // checks the ones filed under its own.
 const Index = struct {
@@ -73,6 +87,8 @@ const Index = struct {
     class: std.StringHashMapUnmanaged(RuleIds) = .empty,
     tag: std.AutoHashMapUnmanaged(Element.Tag, RuleIds) = .empty,
     other: RuleIds = .empty,
+    // The attributes the rules' selectors read, besides class and id
+    attribute_names: std.HashMapUnmanaged([]const u8, void, StyleManager.AttributeNameContext, std.hash_map.default_max_load_percentage) = .empty,
 };
 
 // Packed like the StyleManager's: important:1 | layer rank:11 |
@@ -98,9 +114,27 @@ pub fn addRule(self: *Cascade, arena: Allocator, selector_text: []const u8, bloc
         .container = container,
     });
     if (self.index) |*index| {
-        // A rule appended without a rebuild
+        // A rule appended without a rebuild, which moves no version when it
+        // declares nothing the StyleManager tracks.
         try self.indexSource(arena, index, self.sources.items.len - 1);
+        self.winners.clearRetainingCapacity();
     }
+}
+
+/// Whether writing attribute `name` can change what a rule's selector matches.
+pub fn readsAttribute(self: *const Cascade, name: []const u8) bool {
+    const index = &(self.index orelse return false);
+    if (std.ascii.eqlIgnoreCase(name, "class")) {
+        return true;
+    }
+    if (std.ascii.eqlIgnoreCase(name, "id")) {
+        return true;
+    }
+    if (std.ascii.eqlIgnoreCase(name, "type")) {
+        // `type` decides what the form pseudo-classes (:checked, :valid) read
+        return true;
+    }
+    return index.attribute_names.contains(name);
 }
 
 /// The value of the declaration of `id` that wins on `el` itself, as written:
@@ -119,7 +153,29 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
         }
         self.index = index;
     }
-    const index = &self.index.?;
+    const winner = self.sheetWinner(el, id, style_manager);
+    if (el.inlineStyle(frame)) |style| {
+        if (style.asCSSStyleDeclaration().storedDeclaration(id)) |inline_declaration| {
+            const priority = if (inline_declaration.important) INLINE_IMPORTANT_PRIORITY else INLINE_PRIORITY;
+            if (priority > winner.priority) {
+                return inline_declaration.value;
+            }
+        }
+    }
+    return winner.value;
+}
+
+// The inline style apart: a write to it moves no version.
+fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *StyleManager) Winner {
+    const version = matchVersion(style_manager.frame.page);
+    if (self.winners_version != version) {
+        self.winners_version = version;
+        self.winners.clearRetainingCapacity();
+    }
+    const key: WinnerKey = .{ .el = el, .id = id };
+    if (self.winners.get(key)) |winner| {
+        return winner;
+    }
 
     var lookup: Lookup = .{
         .cascade = self,
@@ -128,6 +184,7 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
         .id = id,
         .nth = style_manager.nthCache(),
     };
+    const index = &self.index.?;
     lookup.check(index.other.items);
     if (el.getId()) |el_id| {
         if (index.id.get(el_id)) |rules| {
@@ -146,15 +203,20 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
         lookup.check(rules.items);
     }
 
-    if (el.inlineStyle(frame)) |style| {
-        if (style.asCSSStyleDeclaration().storedDeclaration(id)) |inline_declaration| {
-            const priority = if (inline_declaration.important) INLINE_IMPORTANT_PRIORITY else INLINE_PRIORITY;
-            if (priority > lookup.priority) {
-                return inline_declaration.value;
-            }
-        }
+    const winner: Winner = .{ .value = lookup.value, .priority = lookup.priority };
+    if (lookup.read_container == false) {
+        // The StyleManager's arena: reset with the cascade, and a version
+        // change keeps the capacity. Unmemoized on failure, still right.
+        self.winners.put(style_manager.arena.allocator(), key, winner) catch {};
     }
-    return lookup.value;
+    return winner;
+}
+
+// Currently, quite broad. Covers anything that could change what a selector
+// maches. The tree changing (dom_version, parser_inserts). What the StyleManager
+// reads (style_version) and our own cascade-specific version.
+fn matchVersion(page: *const Page) usize {
+    return page.dom_version +% page.parser_inserts +% page.style_version +% page.cascade_version;
 }
 
 const Lookup = struct {
@@ -165,6 +227,8 @@ const Lookup = struct {
     nth: *SelectorList.NthCache,
     value: ?[]const u8 = null,
     priority: u64 = 0,
+    // A container's size moves no version, so the answer isn't memoized
+    read_container: bool = false,
 
     fn check(self: *Lookup, rule_ids: []const u32) void {
         const frame = self.style_manager.frame;
@@ -187,8 +251,11 @@ const Lookup = struct {
             if (SelectorList.matches(self.el.asNode(), rule.selector, frame.document.asNode(), self.nth, frame) == false) {
                 continue;
             }
-            if (source.container != 0 and self.style_manager.containerRuleMatches(self.el, source.container) == false) {
-                continue;
+            if (source.container != 0) {
+                self.read_container = true;
+                if (self.style_manager.containerRuleMatches(self.el, source.container) == false) {
+                    continue;
+                }
             }
             self.value = entry.value();
             self.priority = priority;
@@ -206,6 +273,7 @@ fn indexSource(self: *const Cascade, arena: Allocator, index: *Index, source_ind
     };
     const order: u64 = @min(source_index + 1, MAX_ORDER);
     for (selectors) |selector| {
+        try collectAttributeNames(arena, index, selector);
         const matched = StyleManager.unwrapWhere(selector);
         // Null for what never matches here: a pseudo-element, :focus
         const key = StyleManager.getBucketKey(matched.rightmost()) orelse continue;
@@ -222,6 +290,41 @@ fn indexSource(self: *const Cascade, arena: Allocator, index: *Index, source_ind
             .other => &index.other,
         };
         try list.append(arena, rule_id);
+    }
+}
+
+// Like StyleManager.collectAttributeNames, into our own set.
+fn collectAttributeNames(arena: Allocator, index: *Index, selector: Selector.Selector) Allocator.Error!void {
+    try collectCompoundAttributeNames(arena, index, selector.first());
+    for (selector.segments()) |segment| {
+        try collectCompoundAttributeNames(arena, index, segment.compound());
+    }
+}
+
+fn collectCompoundAttributeNames(arena: Allocator, index: *Index, compound: Selector.Compound) Allocator.Error!void {
+    // By pointer, as StyleManager's does: a short name's str() points into
+    // its String.
+    for (compound.parts) |*part| {
+        const arguments: []const Selector.Selector = switch (part.*) {
+            .attribute => |attr| {
+                try index.attribute_names.put(arena, attr.name.str(), {});
+                continue;
+            },
+            .pseudo_class => |pseudo| switch (pseudo) {
+                .not, .is, .where, .has => |selectors| selectors,
+                .nth_child_of, .nth_last_child_of => |of| of.selectors,
+                else => {
+                    for (StyleManager.pseudoClassAttributes(pseudo)) |name| {
+                        try index.attribute_names.put(arena, name, {});
+                    }
+                    continue;
+                },
+            },
+            else => continue,
+        };
+        for (arguments) |argument| {
+            try collectAttributeNames(arena, index, argument);
+        }
     }
 }
 

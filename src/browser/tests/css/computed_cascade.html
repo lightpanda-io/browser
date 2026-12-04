@@ -46,6 +46,11 @@
   .gone { display: none; margin-left: auto; margin-top: 5px; width: 75%; }
 
   .nest { cursor: zoom-in; & > .child { cursor: zoom-out; } }
+
+  [data-mode=dark] .themed { cursor: crosshair; }
+  [data-mode=dark] { caret-color: rgb(1, 1, 1); }
+  .fw:focus-within .fw-target { cursor: not-allowed; }
+  .first + .follows { cursor: row-resize; }
 </style>
 
 <div id=outer>
@@ -70,6 +75,10 @@
   <div id=gone class=gone></div>
   <div id=inline-auto style="width: 200px; margin-left: auto"></div>
 </div>
+
+<div id=theme><div id=themed class=themed></div></div>
+<div id=fw class=fw><input id=fw-input><div id=fw-target class=fw-target></div></div>
+<div id=siblings><div id=first class=first></div><div id=follows class=follows></div></div>
 
 <script id=selectors>
 {
@@ -202,11 +211,68 @@
   sheet.cssRules[index].style.cursor = 'alias';
   testing.expectEqual('alias', cs.cursor);
 
+  // Declarations the rule didn't have, past its block's capacity, then one
+  // taken out from before the one read
+  const rule_style = sheet.cssRules[index].style;
+  for (const [name, value] of [['caret-color', 'rgb(5, 5, 5)'], ['outline-style', 'dashed'], ['text-decoration-style', 'wavy'], ['caption-side', 'bottom'], ['empty-cells', 'hide'], ['image-rendering', 'pixelated'], ['column-rule-style', 'dotted'], ['accent-color', 'rgb(6, 6, 6)']]) {
+    rule_style.setProperty(name, value);
+  }
+  testing.expectEqual('rgb(6, 6, 6)', cs.accentColor);
+  rule_style.removeProperty('cursor');
+  testing.expectEqual('auto', cs.cursor);
+  testing.expectEqual('rgb(6, 6, 6)', cs.accentColor);
+  rule_style.removeProperty('accent-color');
+  testing.expectEqual('auto', cs.accentColor);
+  rule_style.cursor = 'alias';
+
   sheet.cssRules[index].selectorText = '#other';
   testing.expectEqual('auto', cs.cursor);
 
   sheet.deleteRule(index);
   $('#outer').id = 'renamed';
   testing.expectEqual('rgb(0, 0, 0)', getComputedStyle($('#leaf')).color);
+}
+</script>
+
+<script id=cached_matches>
+{
+  // Each read is followed by a change only these rules see: an attribute no
+  // layout selector reads, a focus move, a sibling leaving. The next read
+  // matches again.
+  const themed = getComputedStyle($('#themed'));
+  const theme = getComputedStyle($('#theme'));
+  testing.expectEqual('auto', themed.cursor);
+  testing.expectEqual('rgb(0, 0, 0)', themed.caretColor);
+  $('#theme').dataset.mode = 'dark';
+  testing.expectEqual('crosshair', themed.cursor);
+  testing.expectEqual('rgb(1, 1, 1)', theme.caretColor);
+  // inherited from the element whose match changed
+  testing.expectEqual('rgb(1, 1, 1)', themed.caretColor);
+  $('#theme').dataset.mode = 'light';
+  testing.expectEqual('auto', themed.cursor);
+  testing.expectEqual('rgb(0, 0, 0)', themed.caretColor);
+
+  // an inline write leaves the matches alone and still wins
+  $('#theme').dataset.mode = 'dark';
+  testing.expectEqual('crosshair', themed.cursor);
+  $('#themed').style.cursor = 'wait';
+  testing.expectEqual('wait', themed.cursor);
+  $('#themed').style.cursor = '';
+  testing.expectEqual('crosshair', themed.cursor);
+
+  const target = getComputedStyle($('#fw-target'));
+  testing.expectEqual('auto', target.cursor);
+  $('#fw-input').focus();
+  testing.expectEqual('not-allowed', target.cursor);
+  $('#fw-input').blur();
+  testing.expectEqual('auto', target.cursor);
+
+  const follows = getComputedStyle($('#follows'));
+  testing.expectEqual('row-resize', follows.cursor);
+  $('#first').remove();
+  testing.expectEqual('auto', follows.cursor);
+  $('#siblings').prepend(document.createElement('div'));
+  $('#follows').before(Object.assign(document.createElement('div'), { className: 'first' }));
+  testing.expectEqual('row-resize', follows.cursor);
 }
 </script>

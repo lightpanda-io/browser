@@ -106,7 +106,7 @@ pub fn changed(self: *const CSSRule, frame: *Frame) void {
 
 /// The rule's declaration of `id` changed through rule.style.
 pub fn declarationChanged(self: *const CSSRule, id: properties.Id, frame: *Frame) void {
-    if (StyleManager.readsDeclaration(id) == false) {
+    if (StyleManager.readsDeclaration(id) == false and frame._session.experimental_features.computedstyle == false) {
         // Nothing the cascade answers depends on it
         return;
     }
