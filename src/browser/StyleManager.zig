@@ -2416,15 +2416,26 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
             }
             entry_ = entry;
         }
-        // A declared height doesn't grow: nothing above it moves. html and
+        if (heights) {
+            if (entry_) |entry| {
+                if (entry.heights.sizes_items) {
+                    self.itemsResized(el);
+                }
+            }
+        }
+        // A declared height doesn't grow: nothing above it moves, nor does
+        // one that doesn't follow its content (see heightWritten). html and
         // body take the document's height, so they never stop it.
-        if (heights and el.isRootContainer() == false and self.memoizedHeightDeclared(el)) {
-            heights = false;
+        if (heights and el.isRootContainer() == false) {
+            const fixed = if (entry_) |entry| entry.fixedHeight() else false;
+            if (fixed or self.memoizedHeightDeclared(el)) {
+                heights = false;
+            }
         }
         from = null;
         if (heights) {
             if (entry_) |entry| {
-                entry.drop(.box_height);
+                self.boxHeightChanged(el, entry);
                 // el stays put, the siblings after it don't
                 if (entry.get(.offset) != null) {
                     from = entry.position + 1;
@@ -2434,7 +2445,7 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
         }
         const up = el.asNode().flatTreeParentElement(self.frame) orelse break;
         if (memo.map.getPtr(up)) |row| {
-            if (row.wraps_items) {
+            if (row.heights.wraps_items) {
                 // In a wrapping row an item's line follows its width, and the
                 // row's height its lines: el moves too, and the row can grow
                 // or shrink, whatever el's own height
@@ -2457,32 +2468,67 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
             // the placed counts this reads.
             self.heightWritten(root);
         }
-        self.dropWidths(root.asNode(), rewraps);
+        self.dropLayout(root.asNode(), .{ .widths = true, .heights = rewraps });
     }
     // Document.extent reads the root's children
     self.extent_bumps += 1;
     return true;
 }
 
+// el's height, or whether it's definite, changed: so can the heights of
+// the boxes under it that took theirs from it (Entry.heights.from_above),
+// and the offsets they place, and so on down from those. The rest of el's
+// subtree keeps its layout.
+fn dropReaders(self: *StyleManager, el: *Element) void {
+    const memo = &self.layout_memo;
+    const entry = memo.map.getPtr(el) orelse return;
+    entry.drop(.content_height);
+    entry.heights.read = false;
+    var moved = false;
+    var children: TreeWalker.FlatChildren = .init(el.asNode(), .{ .frame = self.frame });
+    while (children.next()) |node| {
+        const child = node.is(Element) orelse continue;
+        const reader = memo.map.getPtr(child) orelse continue;
+        if (reader.heights.from_above == false) {
+            continue;
+        }
+        moved = true;
+        reader.drop(.box_height);
+        reader.heights.from_above = false;
+        reader.heights.definite = .unknown;
+        // The boxes under it that took theirs from it, or (an inline box
+        // between) from el
+        self.dropReaders(child);
+    }
+    if (moved) {
+        self.forgetOffsetsFrom(el, 0, el.asNode().flatFirstChild(self.frame));
+    }
+}
+
+const Dropped = struct { widths: bool, heights: bool };
+
 // Drops the widths of `root`'s flat subtree, and with them what made a
 // change under it reach this far: no cached width reads another box's
 // content anymore, until layout.zig caches one again. So a batch of changes
-// under the same row walks it once.
-fn dropWidths(self: *StyleManager, root: *Node, heights: bool) void {
+// under the same row walks it once. With `heights` (text wraps at the
+// widths, or a height above flows down to them), its heights too.
+fn dropLayout(self: *StyleManager, root: *Node, dropped: Dropped) void {
     var tw = TreeWalker.Full.Elements.init(root, .{});
     while (tw.next()) |el| {
         if (comptime lp.IS_TEST) {
             self.walked += 1;
         }
         if (self.layout_memo.map.getPtr(el)) |entry| {
-            inline for (.{ .box_width, .content_width, .full_content_width, .min_content_width, .scrollable_content_width, .row_fit, .grow_share }) |kind| {
-                entry.drop(kind);
+            if (dropped.widths) {
+                inline for (.{ .box_width, .content_width, .full_content_width, .min_content_width, .scrollable_content_width, .row_fit, .grow_share }) |kind| {
+                    entry.drop(kind);
+                }
+                entry.sizes_others = false;
             }
-            entry.sizes_others = false;
-            if (heights) {
-                // Text wraps at the widths: the heights go, and the offsets
-                // they place, with the counts (see forgetOffsetsFrom). root's
-                // own offset stays, its parent placed it.
+            if (dropped.heights) {
+                // The heights go, and the offsets they place, with the
+                // counts (see forgetOffsetsFrom). root's own offset stays,
+                // its parent placed it.
                 entry.drop(.content_height);
                 entry.drop(.box_height);
                 if (el.asNode() != root) {
@@ -2490,22 +2536,23 @@ fn dropWidths(self: *StyleManager, root: *Node, heights: bool) void {
                 }
                 entry.placed = 0;
                 entry.height_reads_width = false;
+                entry.forgetHeights();
             }
         }
         if (el.hostedShadowRoot(self.frame)) |shadow| {
-            self.dropWidths(shadow.asNode(), heights);
+            self.dropLayout(shadow.asNode(), dropped);
         }
         if (el.is(Element.Html.Slot)) |slot| {
             for (slot._assigned.items) |assigned| {
                 // The slot placed it, and the slot is under root
-                if (heights) {
+                if (dropped.heights) {
                     if (assigned.is(Element)) |a| {
                         if (self.layout_memo.map.getPtr(a)) |entry| {
                             entry.drop(.offset);
                         }
                     }
                 }
-                self.dropWidths(assigned, heights);
+                self.dropLayout(assigned, dropped);
             }
         }
     }
@@ -3298,14 +3345,37 @@ pub fn extentVersion(self: *const StyleManager) usize {
 // F.position + 1 = 2 (C and F are still correct, H isn't), and if B is auto,
 // A.placed becomes B.position + 1 = 1 (B is correct, I isn't). The next read
 // of H sees its position isn't under B.placed and re-stacks B's children.
+//
+// A height can also flow down (layout.definiteHeight): a percentage of it, a
+// flex row's stretched items, a flex column's items, and whether any of these
+// is definite at all. Those boxes mark the one they read (Entry.heights.read),
+// and a height that changes there drops what's under it. A height that
+// doesn't follow its content (a declared one, a percentage, a stretched or
+// flexed item's) stops the walk as a declared one does, and a flex column
+// the walk reaches sizes its items again.
 fn heightWritten(self: *StyleManager, el: *Element) void {
     const memo = &self.layout_memo;
     if (memo.version != self.layoutVersion()) {
         // stale: the next read resets it
         return;
     }
+    if (self.unscoped_sizing) {
+        // A box under it may have read a height without marking it
+        self.bumpLayout();
+        return;
+    }
     if (memo.map.getPtr(el)) |entry| {
+        // Whether it's definite can change with it
+        entry.heights.definite = .unknown;
         entry.drop(.box_height);
+        if (entry.heights.read) {
+            self.dropReaders(el);
+        }
+    }
+    if (self.visibilityProps(el).display == .flex) {
+        // Its items found out whether its height is definite without
+        // marking it (layout.definiteFor)
+        self.itemsRedefined(el);
     }
     // Takes no room in its parent's flow (see layout.Flow.advance)
     if (self.hasDisplayNone(el) or self.isOutOfFlow(el)) {
@@ -3324,13 +3394,61 @@ fn heightWritten(self: *StyleManager, el: *Element) void {
             self.forgetOffsetsFrom(parent, i + 1, child.asNode().flatNextSibling(self.frame));
         }
         entry.drop(.content_height);
+        if (entry.heights.sizes_items) {
+            self.itemsResized(parent);
+        }
         // html and body take the document's height, so they never stop it
-        if (parent.isRootContainer() == false and parent.getElementAxis(self.frame, .height).explicit) {
+        if (parent.isRootContainer() == false and (entry.fixedHeight() or parent.getElementAxis(self.frame, .height).explicit)) {
             return;
         }
-        entry.drop(.box_height);
+        self.boxHeightChanged(parent, entry);
     }
     self.extent_bumps += 1;
+}
+
+// el's height can change: a definite one's descendants may have taken
+// theirs from it. One that isn't definite gave them nothing but that.
+fn boxHeightChanged(self: *StyleManager, el: *Element, entry: *LayoutMemo.Entry) void {
+    entry.drop(.box_height);
+    if (entry.heights.read and entry.heights.definite == .yes) {
+        self.dropReaders(el);
+    }
+}
+
+// A flex container's height was written: whether it's definite can
+// change, and with it its items' heights.
+fn itemsRedefined(self: *StyleManager, container: *Element) void {
+    const memo = &self.layout_memo;
+    if (memo.map.getPtr(container)) |entry| {
+        entry.heights.sizes_items = false;
+    }
+    self.forgetOffsetsFrom(container, 0, container.asNode().flatFirstChild(self.frame));
+    var children: TreeWalker.FlatChildren = .init(container.asNode(), .{ .frame = self.frame });
+    while (children.next()) |node| {
+        const el = node.is(Element) orelse continue;
+        const item = memo.map.getPtr(el) orelse continue;
+        item.drop(.box_height);
+        item.heights.definite = .unknown;
+        if (item.heights.read) {
+            self.dropReaders(el);
+        }
+    }
+}
+
+// A flex column's items size each other (layout.sizeColumn): one changed,
+// so all of their heights can, and the offsets they place.
+fn itemsResized(self: *StyleManager, column: *Element) void {
+    const memo = &self.layout_memo;
+    const entry = memo.map.getPtr(column) orelse return;
+    entry.heights.sizes_items = false;
+    self.forgetOffsetsFrom(column, 0, column.asNode().flatFirstChild(self.frame));
+    var children: TreeWalker.FlatChildren = .init(column.asNode(), .{ .frame = self.frame });
+    while (children.next()) |node| {
+        const el = node.is(Element) orelse continue;
+        if (memo.map.getPtr(el)) |item| {
+            self.boxHeightChanged(el, item);
+        }
+    }
 }
 
 /// Each known property's memos: the ones that read it. A property not listed
@@ -4103,6 +4221,12 @@ pub fn flexZeroBasis(self: *StyleManager, el: *Element) bool {
     return self.geometry.ownProp(self.arena.allocator(), el, "flex_zero_basis", self.frame);
 }
 
+pub fn itemGrows(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    return self.geometry.ownProp(self.arena.allocator(), el, "flex_grow", self.frame);
+}
+
 pub fn flexShrinks(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
@@ -4271,32 +4395,63 @@ const SelfAlignment = enum(u2) {
     }
 };
 
-/// The wrapping flex row el is an item of, when el stretches to its line's
-/// height (align-self); null otherwise. Every boxHeight asks: the parent's
-/// props come first, and el's only for a wrapping row's child.
-pub fn stretchingWrapRow(self: *StyleManager, el: *Element) ?*Element {
+/// What el's box parent makes of its height when el is one of its flex
+/// items: a column sizes its items together (layout.sizeColumn), a row
+/// stretches one to its height and a wrapping row to its line's, by
+/// align-self (auto: the row's align-items), unless an auto top or bottom
+/// margin takes the free space. Every boxHeight asks (see setFlexHeight):
+/// the parent's props come first, and el's only for a flex container's child.
+pub const FlexHeight = enum(u8) {
+    // Not asked yet (see CachedHeights)
+    unknown,
+    none,
+    column,
+    row,
+    line,
+};
+
+pub fn flexHeight(self: *StyleManager, el: *Element) FlexHeight {
     self.assertOwns(el);
-    self.rebuildIfDirty() catch return null;
+    self.rebuildIfDirty() catch return .none;
     // boxParent, keeping the props it reads
     var next = el.asNode().flatTreeParentElement(self.frame);
-    const row, const row_props = while (next) |p| : (next = p.asNode().flatTreeParentElement(self.frame)) {
+    const row_props = while (next) |p| : (next = p.asNode().flatTreeParentElement(self.frame)) {
         const props = self.visibilityProps(p);
         if (boxGenerated(p, props)) {
-            break .{ p, props };
+            break props;
         }
-    } else return null;
-    if (row_props.display != .flex or row_props.flex_column or row_props.flex_wrap == false) {
-        return null;
+    } else return .none;
+    if (row_props.display != .flex) {
+        return .none;
     }
     const own = self.visibilityProps(el);
-    if (own.position.outOfFlow()) {
-        return null;
+    if (own.position.outOfFlow() or own.box == .contents or own.display == .none) {
+        return .none;
     }
-    return switch (own.align_self) {
-        .auto => if (row_props.stretch_items) row else null,
-        .stretch => row,
-        .other => null,
+    if (row_props.flex_column) {
+        return .column;
+    }
+    const stretches = switch (own.align_self) {
+        .auto => row_props.stretch_items,
+        .stretch => true,
+        .other => false,
     };
+    if (stretches == false) {
+        return .none;
+    }
+    const top, const bottom = self.geometry.ownPair(self.arena.allocator(), el, "margin_top", "margin_bottom", self.frame);
+    if (top.unit == .auto or bottom.unit == .auto) {
+        return .none;
+    }
+    return if (row_props.flex_wrap) .line else .row;
+}
+
+/// A percentage height, of the containing block's when that's definite
+/// (see layout.definiteHeight)
+pub fn heightPercent(self: *StyleManager, el: *Element) ?Percent {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return null;
+    return self.geometry.ownProp(self.arena.allocator(), el, "height", self.frame).percentage();
 }
 
 /// What places a flex row's free space.
@@ -5004,16 +5159,46 @@ const LayoutMemo = struct {
         // the widths (see boxesMoved).
         sizes_others: bool = false,
         // Its content height wraps text at its computed width: dropping that
-        // width drops the heights too (see dropWidths)
+        // width drops the heights too (see dropLayout)
         height_reads_width: bool = false,
-        // A wrapping flex row whose items' offsets layout.zig placed on
-        // lines: a change under one moves it and the items after it (see
-        // boxesMoved)
-        wraps_items: bool = false,
-        // Whether it stretches to its line in a wrapping flex row (see
-        // stretchingWrapRow): what it depends on moves or restyles the
-        // element, which drops the entry
-        wrap_stretch: WrapStretch = .unknown,
+        // How its height flows down to the boxes under it (see heightWritten)
+        heights: Heights = .{},
+        // What its box parent makes of its height (see flexHeight): what it
+        // depends on moves or restyles the element, which drops the entry
+        flex: FlexHeight = .unknown,
+
+        const Heights = packed struct(u8) {
+            // A wrapping flex row whose items' offsets layout.zig placed on
+            // lines: a change under one moves it and the items after it (see
+            // boxesMoved)
+            wraps_items: bool = false,
+            // A box under it took its height from this one's, or found
+            // whether this one's is definite (see layout.definiteHeight)
+            read: bool = false,
+            // It's that box, or an inline box between it and the one it read
+            // (a percentage's containing block skips those)
+            from_above: bool = false,
+            // The cached box height doesn't follow its content: a write
+            // under it stops there, as at a declared height
+            fixed: bool = false,
+            // A flex column whose items size each other (layout.sizeColumn)
+            sizes_items: bool = false,
+            // A flex column sizing its items: their heights aren't known yet,
+            // so they aren't definite
+            sizing_items: bool = false,
+            // Whether its height is definite: unknown until layout asks
+            definite: enum(u2) { unknown, yes, no } = .unknown,
+        };
+
+        fn fixedHeight(self: *const Entry) bool {
+            return self.heights.fixed and self.cached.contains(.box_height);
+        }
+
+        // Its heights went (see dropLayout): what they flowed down goes with
+        // them, until layout.zig caches them again
+        fn forgetHeights(self: *Entry) void {
+            self.heights = .{ .wraps_items = self.heights.wraps_items };
+        }
 
         fn get(self: *const Entry, slot: Measure) ?f64 {
             return if (self.cached.contains(slot)) self.values.get(slot) else null;
@@ -5056,28 +5241,25 @@ pub fn setCacheLayout(self: *StyleManager, el: *Element, comptime kind: LayoutKi
     entry.put(@field(LayoutMemo.Measure, @tagName(kind)), value);
 }
 
-pub const WrapStretch = enum(u8) { unknown, none, stretches };
-
 pub const CachedHeights = struct {
     box: ?f64 = null,
     content: ?f64 = null,
-    wrap_stretch: WrapStretch = .unknown,
+    flex: FlexHeight = .unknown,
 };
 
 /// getCachedLayout of box_height and content_height, in one read, with what
-/// setWrapStretch saved
+/// setFlexHeight saved
 pub fn getCachedHeights(self: *StyleManager, el: *Element) CachedHeights {
     const memo = self.freshLayoutMemo() orelse return .{};
     const entry = memo.map.getPtr(el) orelse return .{};
-    return .{ .box = entry.get(.box_height), .content = entry.get(.content_height), .wrap_stretch = entry.wrap_stretch };
+    return .{ .box = entry.get(.box_height), .content = entry.get(.content_height), .flex = entry.flex };
 }
 
-/// Whether el stretches to its line in a wrapping flex row, as
-/// stretchingWrapRow found
-pub fn setWrapStretch(self: *StyleManager, el: *Element, stretches: bool) void {
+/// What flexHeight found for el
+pub fn setFlexHeight(self: *StyleManager, el: *Element, flex: FlexHeight) void {
     _ = self.freshLayoutMemo() orelse return;
     const entry = self.layoutEntry(el) orelse return;
-    entry.wrap_stretch = if (stretches) .stretches else .none;
+    entry.flex = flex;
 }
 
 /// setCacheLayout of content_height and box_height, in one write
@@ -5086,6 +5268,105 @@ pub fn setCacheHeights(self: *StyleManager, el: *Element, content: f64, box: f64
     const entry = self.layoutEntry(el) orelse return;
     entry.put(.content_height, content);
     entry.put(.box_height, box);
+    entry.heights.fixed = false;
+}
+
+/// setCacheLayout of box_height, and whether it follows el's content: one
+/// that doesn't (`fixed`) stops a height change under el (see heightWritten)
+pub fn setCacheBoxHeight(self: *StyleManager, el: *Element, height: f64, fixed: bool) void {
+    _ = self.freshLayoutMemo() orelse return;
+    const entry = self.layoutEntry(el) orelse return;
+    entry.put(.box_height, height);
+    entry.heights.fixed = fixed;
+}
+
+/// Whether el's height is definite, as layout.definiteHeight last found
+pub fn getCachedDefinite(self: *StyleManager, el: *Element) ?bool {
+    const memo = self.freshLayoutMemo() orelse return null;
+    const entry = memo.map.getPtr(el) orelse return null;
+    return switch (entry.heights.definite) {
+        .unknown => null,
+        .yes => true,
+        .no => false,
+    };
+}
+
+pub fn setCachedDefinite(self: *StyleManager, el: *Element, definite: bool) void {
+    _ = self.freshLayoutMemo() orelse return;
+    const entry = self.layoutEntry(el) orelse return;
+    entry.heights.definite = if (definite) .yes else .no;
+}
+
+/// `reader` takes its height from `container`'s, an ancestor, or found
+/// whether that one's is definite (see Entry.heights): a change to
+/// container's height drops reader's (see dropReaders).
+pub fn setHeightFrom(self: *StyleManager, reader: *Element, container: *Element) void {
+    _ = self.freshLayoutMemo() orelse return;
+    var el = reader;
+    while (el != container) {
+        const entry = self.layoutEntry(el) orelse {
+            // Can't be remembered: the next change drops everything
+            self.unscoped_sizing = true;
+            return;
+        };
+        entry.heights.from_above = true;
+        el = el.asNode().flatTreeParentElement(self.frame) orelse break;
+    }
+    if (self.layoutEntry(container)) |entry| {
+        entry.heights.read = true;
+    } else {
+        self.unscoped_sizing = true;
+    }
+}
+
+/// Starts sizing a flex column's items (layout.sizeColumn); false when that
+/// can't be remembered, which leaves them at their own heights.
+pub fn beginSizingItems(self: *StyleManager, column: *Element) bool {
+    const memo = self.freshLayoutMemo() orelse return false;
+    const entry = self.layoutEntry(column) orelse return false;
+    entry.heights.sizing_items = true;
+    // Until they're sized, their heights aren't definite: a box under one
+    // asking finds out from the column (layout.definiteHeight)
+    var children: TreeWalker.FlatChildren = .init(column.asNode(), .{ .frame = self.frame });
+    while (children.next()) |node| {
+        const el = node.is(Element) orelse continue;
+        if (memo.map.getPtr(el)) |item| {
+            item.heights.definite = .unknown;
+        }
+    }
+    return true;
+}
+
+/// The items are sized: their heights are cached, and one changing changes
+/// the others (see itemsResized).
+pub fn endSizingItems(self: *StyleManager, column: *Element) void {
+    const memo = self.freshLayoutMemo() orelse return;
+    const entry = memo.map.getPtr(column) orelse return;
+    entry.heights.sizing_items = false;
+    entry.heights.sizes_items = true;
+}
+
+/// Whether the column is sizing its items, so their heights aren't known
+pub fn sizingItems(self: *StyleManager, column: *Element) bool {
+    const memo = self.freshLayoutMemo() orelse return false;
+    const entry = memo.map.getPtr(column) orelse return false;
+    return entry.heights.sizing_items;
+}
+
+/// A flex column sized el, its item. `content`: the column's sizing read
+/// el's content height (its base or its minimum), so a change in it sizes
+/// the column's items again (see Entry.heights.fixed). Measuring that content
+/// found el's height not yet definite: what was cached under it then goes,
+/// now that it is.
+pub fn setCacheItemHeight(self: *StyleManager, el: *Element, height: f64, content: bool) void {
+    _ = self.freshLayoutMemo() orelse return;
+    const entry = self.layoutEntry(el) orelse return;
+    if (content and entry.heights.read) {
+        self.dropReaders(el);
+    }
+    entry.put(.box_height, height);
+    entry.heights.fixed = content == false;
+    entry.heights.definite = .yes;
 }
 
 /// el's content height wraps text at its computed width (see
@@ -5105,7 +5386,7 @@ pub fn setHeightReadsWidth(self: *StyleManager, el: *Element) void {
 pub fn setWrapsItems(self: *StyleManager, el: *Element) void {
     _ = self.freshLayoutMemo() orelse return;
     if (self.layoutEntry(el)) |entry| {
-        entry.wraps_items = true;
+        entry.heights.wraps_items = true;
     } else {
         // Can't be remembered: the next change drops everything
         self.unscoped_sizing = true;
@@ -7681,7 +7962,7 @@ const Calc = struct {
 const Visibility = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "position", "float" };
+        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content", "place-items", "align-items", "place-self", "align-self", "position", "float" };
 
         // Null for an invalid value: the declaration is dropped
         keyword: ?DisplayKeyword = null,
@@ -7714,6 +7995,9 @@ const Visibility = struct {
                 },
                 .@"align-items" => self.stretch_items = SelfAlignment.parse(value) == .stretch,
                 .@"align-self" => self.align_self = SelfAlignment.parse(value),
+                // Their first value is align-items' or align-self's
+                .@"place-items" => self.stretch_items = SelfAlignment.parse(firstValue(value)) == .stretch,
+                .@"place-self" => self.align_self = SelfAlignment.parse(firstValue(value)),
                 .@"justify-content" => {
                     self.justify = Justify.parse(value);
                 },
@@ -7753,6 +8037,11 @@ const Visibility = struct {
                 },
                 else => {},
             }
+        }
+
+        fn firstValue(value: []const u8) []const u8 {
+            var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
+            return it.next() orelse value;
         }
 
         fn isColumnDirection(value: []const u8) bool {
