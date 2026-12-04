@@ -26,7 +26,8 @@
     \\          for example, when --host is 0.0.0.0. Every request, WebSocket
     \\          upgrades included, accepts this name as the Host header,
     \\          alongside IP literals and localhost.
-    \\          Defaults to --host value.
+    \\          Defaults to --host value, or 127.0.0.1 when --host is 0.0.0.0
+    \\          or ::.
     \\  --cdp-allow-timezone-override
     \\          Let the CDP command Emulation.setTimezoneOverride change the
     \\          time zone at runtime. The zone is one per process: an override
