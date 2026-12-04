@@ -458,10 +458,14 @@ fn tryCache(arena: std.mem.Allocator, candidate: CacheCandidate, private_cache: 
     } else false;
 
     if (request_has_authorization) {
-        const d = response.directives;
-        if (!(d.public or d.s_maxage != null or d.must_revalidate)) {
-            log.debug(.cache, "no store", .{ .url = url, .reason = "has_authorization" });
-            return null;
+        if (private_cache) {
+            private = true;
+        } else {
+            const d = response.directives;
+            if (!(d.public or d.s_maxage != null or d.must_revalidate)) {
+                log.debug(.cache, "no store", .{ .url = url, .reason = "has_authorization" });
+                return null;
+            }
         }
     }
 
