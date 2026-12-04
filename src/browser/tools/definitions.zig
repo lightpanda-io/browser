@@ -417,7 +417,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "properties": {
                 \\    "key": { "type": "string", "description": "The key to press (e.g. 'Enter', 'Tab', 'a')." },
                 \\    "selector": { "type": "string", "description": "Optional CSS selector of the element to target. Preferred over backendNodeId." },
-                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID of the element to target. Defaults to the document when neither selector nor backendNodeId is provided; 0 is treated as omitted." }
+                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID of the element to target. Defaults to the focused element (document.activeElement) when neither selector nor backendNodeId is provided; 0 is treated as omitted." }
                 \\  },
                 \\  "required": ["key"]
                 \\}
