@@ -23,6 +23,7 @@ const Page = @import("../browser/Page.zig");
 const Factory = @import("../browser/Factory.zig");
 const File = @import("../browser/webapi/File.zig");
 const Blob = @import("../browser/webapi/Blob.zig");
+const Input = @import("../browser/webapi/element/html/Input.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -33,8 +34,8 @@ const MAX_FILE_BYTES: usize = 100 * 1024 * 1024;
 // Loads the files a driver picked for an <input type=file> (CDP
 // DOM.setFileInputFiles, BiDi input.setFiles). The returned slice is allocated
 // on `allocator`; the Files are at refcount 0, so the caller hands them to
-// Input.selectFiles, which takes ownership. If a path fails to load, the Files
-// already created are released.
+// Input.selectFiles, which takes ownership, even when it fails. If a path fails
+// to load, the Files already created are released.
 pub fn loadFromDisk(allocator: Allocator, page: *Page, paths: []const []const u8) ![]*File {
     const files = try allocator.alloc(*File, paths.len);
     errdefer allocator.free(files);
@@ -104,4 +105,26 @@ fn mimeFromExtension(name: []const u8) []const u8 {
         .{ "zip", "application/zip" },
     });
     return map.get(ext) orelse "application/octet-stream";
+}
+
+const testing = @import("../testing.zig");
+test "file_input: selectFiles releases the files when it fails" {
+    const page = try testing.pageTest("bidi/input_file.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        const f = try tmp.dir.createFile(lp.io, "a.txt", .{ .truncate = true });
+        defer f.close(lp.io);
+        try f.writeStreamingAll(lp.io, "aaa");
+    }
+    const path = try testing.tmpPath(&tmp, "a.txt");
+
+    // Not a file input: selectFiles fails before the FileList holds the files.
+    // The test runner reports a leak if they aren't released.
+    const input = frame.document.getElementById("txt").?.as(Input);
+    const files = try loadFromDisk(testing.arena_allocator, frame.page, &.{path});
+    try testing.expectError(error.InvalidStateError, input.selectFiles(files, frame));
 }
