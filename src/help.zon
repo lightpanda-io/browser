@@ -143,7 +143,8 @@
     \\          markdown (text/markdown, or text/plain since many servers send
     \\          .md files that way). The alternate's URL is logged; with
     \\          --json, "url" is where the markdown came from. The alternate
-    \\          loads within what is left of --wait-ms. Defaults to false.
+    \\          loads within what is left of --wait-ms. Cannot be combined with
+    \\          --dump-selector. Defaults to false.
     \\  --metrics
     \\          Write metrics (Prometheus text format) to stdout on exit, after
     \\          any --dump output.
