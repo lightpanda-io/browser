@@ -44,7 +44,13 @@ pub fn Pool(comptime queries: anytype) type {
         available: usize,
         mutex: std.Io.Mutex,
         cond: std.Io.Condition,
+        // Fixed, index-stable backing storage: a Slot never moves once
+        // created, so a pointer into it stays valid for as long as the pool
+        // does. `order[0..available)` lists the indices currently free; the
+        // top of that stack is handed out by acquire() and pushed back by
+        // release().
         slots: []Slot,
+        order: []usize,
         starve_timeout: std.Io.Duration = .fromSeconds(2),
 
         pub fn init(allocator: Allocator, path: [:0]const u8) !Self {
@@ -54,6 +60,9 @@ pub fn Pool(comptime queries: anytype) type {
 
             var slots = try allocator.alloc(Slot, count);
             errdefer allocator.free(slots);
+
+            const order = try allocator.alloc(usize, count);
+            errdefer allocator.free(order);
 
             var initialized: usize = 0;
             errdefer {
@@ -66,12 +75,14 @@ pub fn Pool(comptime queries: anytype) type {
                 slots[i] = .{ .conn = try Sqlite.Conn.open(path) };
                 initialized += 1;
                 try slots[i].conn.busyTimeout(1000);
+                order[i] = i;
             }
 
             return .{
                 .cond = .init,
                 .mutex = .init,
                 .slots = slots,
+                .order = order,
                 .available = count,
             };
         }
@@ -82,6 +93,7 @@ pub fn Pool(comptime queries: anytype) type {
                 slot.conn.close();
             }
             allocator.free(self.slots);
+            allocator.free(self.order);
         }
 
         fn finalizeAll(slot: *Slot) void {
@@ -94,7 +106,7 @@ pub fn Pool(comptime queries: anytype) type {
         }
 
         pub fn acquire(self: *Self) !Conn {
-            const slots = self.slots;
+            const order = self.order;
 
             self.mutex.lockUncancelable(lp.io);
             // Set on the first wait, so the fast path doesn't read the clock.
@@ -117,19 +129,19 @@ pub fn Pool(comptime queries: anytype) type {
                     continue;
                 }
                 const index = available - 1;
-                const slot = slots[index];
+                const slot_index = order[index];
                 self.available = index;
                 self.mutex.unlock(lp.io);
-                return .{ .slot = slot };
+                return .{ .slot = &self.slots[slot_index], .index = slot_index };
             }
         }
 
         pub fn release(self: *Self, conn: Conn) void {
-            var slots = self.slots;
+            const order = self.order;
 
             self.mutex.lockUncancelable(lp.io);
             const available = self.available;
-            slots[available] = conn.slot;
+            order[available] = conn.index;
             self.available = available + 1;
             self.mutex.unlock(lp.io);
             self.cond.signal(lp.io);
@@ -149,7 +161,11 @@ pub fn Pool(comptime queries: anytype) type {
         };
 
         pub const Conn = struct {
-            slot: Slot,
+            // Points into the pool's index-stable `slots` array, so a Conn
+            // can be freely copied/passed by value: every copy still
+            // mutates (and later releases) the same underlying slot.
+            slot: *Slot,
+            index: usize,
 
             // Escape hatch for one-off SQL that doesn't belong in `queries`
             // (schema setup, migrations, pragmas, tests).
@@ -161,7 +177,7 @@ pub fn Pool(comptime queries: anytype) type {
                 return self.slot.conn.changes();
             }
 
-            pub fn exec(self: *Conn, comptime name: Query, values: anytype) !void {
+            pub fn exec(self: Conn, comptime name: Query, values: anytype) !void {
                 const stmt = try self.prepared(name);
                 defer stmt.reset() catch {};
 
@@ -170,7 +186,7 @@ pub fn Pool(comptime queries: anytype) type {
                 try stmt.stepToCompletion();
             }
 
-            pub fn row(self: *Conn, comptime name: Query, values: anytype) !?Row {
+            pub fn row(self: Conn, comptime name: Query, values: anytype) !?Row {
                 const stmt = try self.prepared(name);
                 errdefer stmt.reset() catch {};
 
@@ -183,7 +199,7 @@ pub fn Pool(comptime queries: anytype) type {
                 return .{ .stmt = stmt };
             }
 
-            fn prepared(self: *Conn, comptime name: Query) !Sqlite.Statement {
+            fn prepared(self: Conn, comptime name: Query) !Sqlite.Statement {
                 const idx = @backingInt(name);
                 if (self.slot.cache[idx]) |stmt| {
                     return stmt;
