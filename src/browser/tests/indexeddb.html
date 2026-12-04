@@ -392,6 +392,73 @@
 }
 </script>
 
+<!-- An inactive readonly transaction: "active" is checked before "read only",
+     so writes throw TransactionInactiveError, not ReadOnlyError. -->
+<script id="readonly_inactive_order" type=module>
+{
+    const state = await testing.async();
+    const open = indexedDB.open("ro-inactive-db", 1);
+    open.onupgradeneeded = (e) => e.target.result.createObjectStore("s");
+    open.onsuccess = (e) => {
+        const store = e.target.result.transaction("s", "readonly").objectStore("s");
+        setTimeout(() => {
+            const names = [];
+            for (const fn of [() => store.put("v", "k"), () => store.add("v", "k"), () => store.clear(), () => store.delete("k")]) {
+                try { fn(); names.push(null); } catch (err) { names.push(err.name); }
+            }
+            state.resolve(names);
+        }, 0);
+    };
+    await state.done((names) => testing.expectEqual(
+        "TransactionInactiveError,TransactionInactiveError,TransactionInactiveError,TransactionInactiveError",
+        names.join(",")));
+}
+</script>
+
+<!-- Cursor checks run in spec order: transaction active, then source deleted,
+     then (continuePrimaryKey) source/direction, then got value. -->
+<script id="cursor_inactive_before_got_value" type=module>
+{
+    const state = await testing.async();
+    const open = indexedDB.open("cursor-order-db", 1);
+    open.onupgradeneeded = (e) => e.target.result.createObjectStore("s").put("v", "k");
+    open.onsuccess = (e) => {
+        const r = e.target.result.transaction("s", "readonly").objectStore("s").openKeyCursor();
+        r.onsuccess = () => {
+            r.onsuccess = null;
+            const cursor = r.result;
+            cursor.advance(1);
+            // Inactive (not finished) and got-value cleared: inactive wins.
+            setTimeout(() => {
+                try { cursor.advance(1); state.resolve(null); } catch (err) { state.resolve(err.name); }
+            }, 0);
+        };
+    };
+    await state.done((name) => testing.expectEqual("TransactionInactiveError", name));
+}
+</script>
+
+<script id="cursor_deleted_before_source" type=module>
+{
+    const state = await testing.async();
+    const open = indexedDB.open("cursor-deleted-db", 1);
+    open.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        const store = db.createObjectStore("s");
+        store.put("v", "k");
+        const r = store.openCursor();
+        r.onsuccess = () => {
+            r.onsuccess = null;
+            const cursor = r.result;
+            db.deleteObjectStore("s");
+            // An object-store cursor is also the wrong source, but deletion wins.
+            try { cursor.continuePrimaryKey("k", "k"); state.resolve(null); } catch (err) { state.resolve(err.name); }
+        };
+    };
+    await state.done((name) => testing.expectEqual("InvalidStateError", name));
+}
+</script>
+
 <!-- In-line keys: a store with a keyPath extracts the key from the value, and
      an explicit key argument is a DataError. -->
 <script id="inline_keys" type=module>

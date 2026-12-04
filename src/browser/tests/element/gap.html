@@ -170,3 +170,126 @@
   wrap.remove();
 }
 </script>
+
+<script id="wrappedFlexLines">
+{
+  const row = document.createElement('div');
+  row.style.cssText = 'display: flex; flex-wrap: wrap; width: 150px; gap: 3px 5px';
+  row.innerHTML = '<div style="width: 70px; height: 30px"></div><div style="width: 70px"><div style="height: 10px"></div></div><div style="width: 70px; height: 12px"></div>';
+  document.body.appendChild(row);
+  const box = i => row.children[i].getBoundingClientRect();
+  // Controls on the same line stretch to equal heights. A control that
+  // cannot fit starts a new line, growing its container by one row and gap.
+  testing.expectEqual(30, box(1).height);
+  testing.expectEqual(box(0).left + 75, box(1).left);
+  testing.expectEqual(box(0).left, box(2).left);
+  testing.expectEqual(box(0).bottom + 3, box(2).top);
+  testing.expectEqual(45, row.getBoundingClientRect().height);
+  row.children[0].style.height = '40px';
+  testing.expectEqual(40, box(1).height);
+  testing.expectEqual(box(0).bottom + 3, box(2).top);
+  row.children[0].style.height = '30px';
+  row.children[1].style.alignSelf = 'start';
+  testing.expectEqual(10, box(1).height);
+  row.style.width = '230px';
+  testing.expectEqual(box(0).top, box(2).top);
+  testing.expectEqual(30, row.getBoundingClientRect().height);
+  row.remove();
+}
+</script>
+
+<script id="wrappedFlexLinesInvalidate">
+{
+  const row = document.createElement('div');
+  row.style.cssText = 'display: flex; flex-wrap: wrap; width: 150px; gap: 3px 5px';
+  row.innerHTML = '<div style="width: 70px"><div style="height: 10px"></div></div><div style="width: 70px"><div style="height: 20px"></div></div><div style="width: 70px; height: 12px"></div>';
+  document.body.appendChild(row);
+  const box = i => row.children[i].getBoundingClientRect();
+  for (const c of row.children) c.getBoundingClientRect();
+  testing.expectEqual(20, box(0).height);
+  testing.expectEqual(box(0).top + 23, box(2).top);
+  // A later item on the line grows: the one before it stretches with it,
+  // and the next line moves down.
+  row.children[1].firstChild.style.height = '35px';
+  testing.expectEqual(35, box(0).height);
+  testing.expectEqual(35, box(1).height);
+  testing.expectEqual(box(0).top + 38, box(2).top);
+  // An item widens past its line: it and everything after move down a line.
+  row.children[1].style.width = '100px';
+  testing.expectEqual(box(0).top + 13, box(1).top);
+  testing.expectEqual(box(0).left, box(1).left);
+  testing.expectEqual(10, box(0).height);
+  testing.expectEqual(box(1).bottom + 3, box(2).top);
+  // An appended item goes on the last line when it fits.
+  const extra = row.appendChild(document.createElement('div'));
+  extra.style.cssText = 'width: 70px; height: 5px';
+  testing.expectEqual(box(2).top, extra.getBoundingClientRect().top);
+  testing.expectEqual(box(2).left + 75, extra.getBoundingClientRect().left);
+  row.remove();
+}
+</script>
+
+<script id="wrappedFlexLinesJustify">
+{
+  const row = document.createElement('div');
+  row.style.cssText = 'display: flex; flex-wrap: wrap; width: 150px; column-gap: 5px; justify-content: center';
+  row.innerHTML = '<div style="width: 70px; height: 10px"></div><div style="width: 70px; height: 10px"></div><div style="width: 70px; height: 10px"></div>';
+  document.body.appendChild(row);
+  const left = i => row.children[i].getBoundingClientRect().left - row.getBoundingClientRect().left;
+  // Each line centers its own items: 5px left on the first, 80px on the last
+  testing.expectEqual(2.5, left(0));
+  testing.expectEqual(77.5, left(1));
+  testing.expectEqual(40, left(2));
+  row.style.justifyContent = 'normal';
+  row.children[2].style.marginLeft = 'auto';
+  testing.expectEqual(80, left(2));
+  row.remove();
+}
+</script>
+
+<style>.wrapStart { align-self: flex-start }</style>
+<script id="wrappedFlexLinesMoved">
+{
+  const row = document.createElement('div');
+  row.style.cssText = 'display: flex; flex-wrap: wrap; width: 150px';
+  row.innerHTML = '<div style="width: 70px; height: 30px"></div>';
+  const outside = document.createElement('div');
+  outside.innerHTML = '<div style="width: 70px"><div style="height: 10px"></div></div>';
+  document.body.append(row, outside);
+  const item = outside.firstChild;
+  // Read where it doesn't stretch, then moved into the row: it does
+  testing.expectEqual(10, item.getBoundingClientRect().height);
+  row.appendChild(item);
+  testing.expectEqual(30, item.getBoundingClientRect().height);
+  item.classList.add('wrapStart');
+  testing.expectEqual(10, item.getBoundingClientRect().height);
+  item.classList.remove('wrapStart');
+  testing.expectEqual(30, item.getBoundingClientRect().height);
+  // And back out
+  outside.appendChild(item);
+  testing.expectEqual(10, item.getBoundingClientRect().height);
+  row.remove();
+  outside.remove();
+}
+</script>
+
+<script id="wrappedFlexLinesTextWidens">
+{
+  // A content-sized item whose text widens past its line, its height declared:
+  // the item itself moves down a line, the items after it follow and the row
+  // grows.
+  const row = document.createElement('div');
+  row.style.cssText = 'display: flex; flex-wrap: wrap; width: 150px; font: 10px monospace';
+  row.innerHTML = '<div style="width: 70px; height: 10px"></div><div style="height: 10px"><span>xxx</span></div><div style="width: 70px; height: 10px"></div>';
+  document.body.appendChild(row);
+  const [a, b, c] = row.children;
+  testing.expectEqual(a.getBoundingClientRect().top, b.getBoundingClientRect().top);
+  testing.expectEqual(a.getBoundingClientRect().bottom, c.getBoundingClientRect().top);
+  b.firstChild.textContent = 'x'.repeat(16);
+  testing.expectEqual(a.getBoundingClientRect().bottom, b.getBoundingClientRect().top);
+  testing.expectEqual(a.getBoundingClientRect().left, b.getBoundingClientRect().left);
+  testing.expectEqual(b.getBoundingClientRect().bottom, c.getBoundingClientRect().top);
+  testing.expectEqual(30, row.getBoundingClientRect().height);
+  row.remove();
+}
+</script>

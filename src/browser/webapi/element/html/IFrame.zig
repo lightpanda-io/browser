@@ -127,6 +127,7 @@ pub const JsApi = struct {
     const reflect = Element.Reflect(IFrame);
     pub const referrerPolicy = reflect.referrerPolicy();
     pub const longDesc = reflect.url("longdesc");
+    pub const allow = reflect.string("allow");
     pub const allowFullscreen = reflect.boolean("allowfullscreen");
     pub const width = reflect.string("width");
     pub const scrolling = reflect.string("scrolling");

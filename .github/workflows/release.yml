@@ -343,3 +343,40 @@ jobs:
             --field release="$RELEASE" \
             --field publish=pypi
           echo "dispatched; the publish waits for pypi environment approval on $PYTHON_REPO"
+
+  update-node-packages:
+    # Release only (never nightly or pre-release): start the release train on
+    # lightpanda-io/node-packages. It pins this release's binaries in its
+    # platform packages, publishes them, then releases the @lightpanda/browser
+    # that pins them — the npm environment approval there is the only gate.
+    if: needs.channel.outputs.channel == 'release'
+    needs: [channel, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Generate token for node-packages
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.DISTRIBUTION_APP_ID }}
+          private-key: ${{ secrets.DISTRIBUTION_APP_PRIVATE_KEY }}
+          owner: lightpanda-io
+          repositories: node-packages
+
+      - name: Start the node-packages release train
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          NODE_REPO: lightpanda-io/node-packages
+        run: |
+          if ! echo "$RELEASE" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "tag $RELEASE is not a stable X.Y.Z; not releasing to npm"
+            exit 0
+          fi
+          if gh release view "$RELEASE" --repo "$NODE_REPO" >/dev/null 2>&1; then
+            echo "release $RELEASE already exists on $NODE_REPO; nothing to do"
+            exit 0
+          fi
+          gh workflow run browser-release.yml --repo "$NODE_REPO" \
+            --field version="$RELEASE" \
+            --field publish=true
+          echo "dispatched; follow the train at https://github.com/lightpanda-io/node-packages/actions/workflows/browser-release.yml"

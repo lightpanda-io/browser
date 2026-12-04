@@ -31,6 +31,7 @@ const Frame = @import("../../browser/Frame.zig");
 const Browser = @import("../../browser/Browser.zig");
 const Session = @import("../../browser/Session.zig");
 const PermissionOverrides = @import("../../browser/PermissionOverrides.zig");
+const Geolocation = @import("../../browser/webapi/geolocation/Geolocation.zig");
 
 const WS = @import("../WS.zig");
 const Link = @import("../Link.zig");
@@ -92,6 +93,7 @@ dispatch_depth: usize = 0,
 // Permission commands can precede the first context. Transfer this store to
 // its Session without creating a context as a side effect of granting access.
 pending_permissions: PermissionOverrides = .{},
+pending_geolocation_override: ?Geolocation.Override = null,
 disable_set_cache_disabled: bool = false,
 
 // Re-used arena for processing a message. Works because we strictly process
@@ -455,6 +457,8 @@ pub fn createBrowserContext(self: *CDP) ![]const u8 {
     if (self.browser_context == null) self.browser_context = bc;
     bc.session.permissions = self.pending_permissions;
     self.pending_permissions = .{};
+    bc.session.geolocation_override = self.pending_geolocation_override;
+    self.pending_geolocation_override = null;
     return bc.id;
 }
 
@@ -536,6 +540,7 @@ pub const BrowserContext = struct {
         parent_id: ?[]const u8,
         target: *Target,
         inspector_session: js.Inspector.Session,
+        log_enabled: bool = false,
 
         /// V8 -> this session. Stamp OUR id on responses and events.
         pub fn onInspectorResponse(ctx: *anyopaque, _: u32, msg: []const u8) void {

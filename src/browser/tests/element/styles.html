@@ -368,29 +368,21 @@
   document.body.appendChild(plainDiv);
   testing.expectEqual('block', window.getComputedStyle(plainDiv).getPropertyValue('display'));
 
-  // We cache one object per element so pages polling getComputedStyle don't
-  // grow the page arena.
-  testing.diverges('Chrome returns a new object per getComputedStyle call', () => {
-    testing.expectTrue(window.getComputedStyle(div) === window.getComputedStyle(div));
-    testing.expectTrue(window.getComputedStyle(div) === cs);
-  });
+  // A new object per call, also with the same element and pseudo-element.
+  testing.expectFalse(window.getComputedStyle(div) === window.getComputedStyle(div));
+  testing.expectFalse(window.getComputedStyle(div) === cs);
   testing.expectFalse(window.getComputedStyle(div) === window.getComputedStyle(plainDiv));
-  // The cached object stays a live view.
-  div.style.setProperty('text-transform', 'lowercase');
-  testing.expectEqual('lowercase', window.getComputedStyle(div).getPropertyValue('text-transform'));
+  testing.expectFalse(window.getComputedStyle(div, '::before') === window.getComputedStyle(div, '::before'));
+  testing.expectTrue(window.getComputedStyle(div) instanceof CSSStyleDeclaration);
+  cs.expando = 1;
+  testing.expectEqual(undefined, window.getComputedStyle(div).expando);
+  testing.expectEqual(1, cs.expando);
 
-  // Pseudo-elements get their own cache entry, keyed per (element, pseudo);
-  // the legacy single-colon form maps to the same entry as the double-colon
-  // one, and a pseudoElt without a leading colon is ignored (CSSOM).
-  const before = window.getComputedStyle(div, ':before');
-  testing.diverges('Chrome returns a new object per getComputedStyle call', () => {
-    testing.expectTrue(before === window.getComputedStyle(div, '::before'));
-    testing.expectTrue(before === window.getComputedStyle(div, ':BEFORE'));
-    testing.expectTrue(cs === window.getComputedStyle(div, 'before'));
-    testing.expectTrue(cs === window.getComputedStyle(div, ''));
-  });
-  testing.expectFalse(before === cs);
-  testing.expectFalse(before === window.getComputedStyle(div, '::after'));
+  // Each object stays a live view.
+  div.style.setProperty('text-transform', 'lowercase');
+  testing.expectEqual('lowercase', cs.getPropertyValue('text-transform'));
+  testing.expectEqual('lowercase', window.getComputedStyle(div).getPropertyValue('text-transform'));
+  testing.expectEqual('lowercase', window.getComputedStyle(div, ':before').getPropertyValue('text-transform'));
 
   // A normal declaration must not override an earlier !important one, and the
   // computed and inline (el.style) paths must agree on the resolved value.
@@ -538,5 +530,35 @@
   d.style.cssText = 'margin-top: 5px !important; margin: 1px 2px';
   testing.expectEqual('5px', d.style.marginTop);
   testing.expectEqual('2px', d.style.marginLeft);
+}
+</script>
+
+<script id="namedSetterExpando">
+{
+  // Only CSS properties are attributes; any other name is an ordinary property.
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  el.style.expando = 1;
+  testing.expectEqual(1, el.style.expando);
+  testing.expectEqual(null, el.getAttribute('style'));
+  testing.expectEqual(0, el.style.length);
+
+  // A custom property isn't an attribute either.
+  el.style['--x'] = 'red';
+  testing.expectEqual('red', el.style['--x']);
+  testing.expectEqual('', el.style.getPropertyValue('--x'));
+  testing.expectEqual(null, el.getAttribute('style'));
+
+  el.style.backgroundColor = 'red';
+  testing.expectEqual('red', el.style.getPropertyValue('background-color'));
+  el.style['margin-top'] = '1px';
+  testing.expectEqual('1px', el.style.marginTop);
+
+  // A computed style is read-only for CSS properties only.
+  const cs = getComputedStyle(el);
+  cs.expando = 2;
+  testing.expectEqual(2, cs.expando);
+  testing.expectError('NoModificationAllowedError', () => { cs.color = 'blue'; });
+  testing.expectEqual('rgb(255, 0, 0)', cs.backgroundColor);
 }
 </script>

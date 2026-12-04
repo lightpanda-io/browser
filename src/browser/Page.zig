@@ -77,6 +77,11 @@ session: *Session,
 // a cached lookup on Frame 2. We picked the latter.
 dom_version: usize = 0,
 
+// Parser inserts don't increment dom_version, but they still need to invalidate
+// live collections, so we count them here, and expose the combined counters as
+// collectionVersion().
+parser_inserts: usize = 0,
+
 // Moves for every change that can alter a selector match or cascaded value,
 // non-tree state included, but not for attribute writes no selector reads
 // nor tree changes whose entries the StyleManager dropped itself (see
@@ -279,6 +284,10 @@ replacement: ?*Page = null,
 // transfer.submit(), then the caller needs to handle the failure. If it happens
 // after, then frameErrorCallback does.
 destroying: bool = false,
+
+pub fn collectionVersion(self: *const Page) usize {
+    return self.dom_version +% self.parser_inserts;
+}
 
 // The viewport every consumer should read. The runtime override (set via
 // Emulation.setDeviceMetricsOverride) is stored on the Browser so it persists

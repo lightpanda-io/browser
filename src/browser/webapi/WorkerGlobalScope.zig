@@ -291,10 +291,6 @@ fn getSelf(self: *WorkerGlobalScope) *WorkerGlobalScope {
     return self;
 }
 
-fn setSelf(self: *WorkerGlobalScope, value: JS.Value) void {
-    self.replaceGlobalProperty(value, "self");
-}
-
 pub fn getConsole(self: *WorkerGlobalScope) *Console {
     return &self._console;
 }
@@ -325,10 +321,6 @@ fn getScheduler(self: *WorkerGlobalScope) *Scheduler {
 
 pub fn performance(self: *WorkerGlobalScope) *Performance {
     return self._performance;
-}
-
-fn getIsSecureContext(self: *const WorkerGlobalScope) bool {
-    return self._secure_context;
 }
 
 pub fn getLocation(self: *WorkerGlobalScope) *WorkerLocation {
@@ -570,7 +562,8 @@ pub const JsApi = struct {
             return wgs.performance();
         }
     }.wrap, null, .{});
-    pub const self = bridge.accessor(WorkerGlobalScope.getSelf, WorkerGlobalScope.setSelf, .{});
+    // Not [Replaceable], unlike Window.self.
+    pub const self = bridge.accessor(WorkerGlobalScope.getSelf, null, .{});
     pub const location = bridge.accessor(WorkerGlobalScope.getLocation, null, .{});
     pub const origin = bridge.accessor(WorkerGlobalScope.getOrigin, WorkerGlobalScope.setOrigin, .{});
     pub const indexedDB = bridge.accessor(WorkerGlobalScope.getIndexedDB, null, .{});
@@ -592,5 +585,5 @@ pub const JsApi = struct {
     pub const setInterval = bridge.function(WorkerGlobalScope.setInterval, .{});
     pub const clearInterval = bridge.function(WorkerGlobalScope.clearInterval, .{});
 
-    pub const isSecureContext = bridge.accessor(WorkerGlobalScope.getIsSecureContext, null, .{});
+    pub const isSecureContext = bridge.fastAccessor("_secure_context", null);
 };

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body style="margin:0">
+<div id="menu" style="position:fixed;top:0;left:0;width:50px;height:100px;overflow:clip;z-index:1">
+  <div id="nav" style="width:200px;height:100px"></div>
+</div>
+<div id="main" style="padding-left:60px">
+  <div id="tab" style="width:200px;height:30px"></div>
+</div>
+<div id="list" style="position:absolute;top:200px;left:0;width:300px;height:40px;overflow:hidden">
+  <div id="row1" style="height:40px"></div>
+  <div id="row2" style="height:40px"></div>
+  <div id="pinned" style="position:absolute;top:50px;left:0;width:300px;height:20px"></div>
+</div>
+<div id="frame" style="position:absolute;top:300px;left:0;width:300px;height:40px">
+  <div style="height:40px;overflow:hidden">
+    <div id="escapes" style="position:absolute;top:50px;left:0;width:300px;height:20px"></div>
+    <div id="fixed" style="position:fixed;top:400px;left:0;width:300px;height:20px"></div>
+  </div>
+</div>
+<div id="under" style="position:absolute;top:500px;left:0;width:300px;height:100px"></div>
+<div style="position:absolute;top:500px;left:0;width:300px;height:40px;overflow:auto">
+  <div id="scrolled" style="height:100px"></div>
+</div>
+</body>
+<script>
+  // The hit's id, or 'none' for the root (html and body have none)
+  function at(x, y) {
+    return document.elementFromPoint(x, y)?.id || 'none';
+  }
+</script>
+
+<script id="overflow_clip_hides_overflow_from_hits">
+  // Clipped by its 50px parent, the nav doesn't cover the tab
+  testing.expectEqual('nav', at(25, 15));
+  testing.expectEqual('tab', at(150, 15));
+</script>
+
+<script id="overflow_hidden_hides_overflow_below">
+  testing.expectEqual('row1', at(150, 220));
+  testing.expectEqual('none', at(150, 245));
+  // Its containing block clips an absolute box too
+  testing.expectEqual('none', at(150, 255));
+</script>
+
+<script id="positioned_boxes_escape_a_clip_below_their_containing_block">
+  testing.expectEqual('escapes', at(150, 355));
+  testing.expectEqual('fixed', at(150, 405));
+</script>
+
+<script id="overflow_auto_clips">
+  testing.expectEqual('scrolled', at(150, 520));
+  testing.expectEqual('under', at(150, 560));
+</script>

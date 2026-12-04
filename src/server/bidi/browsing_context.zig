@@ -542,6 +542,7 @@ pub const Locator = union(enum) {
             error.InvalidTagName => return badSelector("tag name", tag_name, err),
             else => return err,
         };
+        defer elements.deinit();
 
         var text: std.Io.Writer.Allocating = .init(arena);
         var found: std.ArrayList(*Node) = .empty;

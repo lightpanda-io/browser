@@ -214,19 +214,11 @@ pub fn asEventTarget(self: *XMLHttpRequest) *EventTarget {
     return self._proto._proto;
 }
 
-fn getWithCredentials(self: *const XMLHttpRequest) bool {
-    return self._with_credentials;
-}
-
 fn setWithCredentials(self: *XMLHttpRequest, value: bool) !void {
     if (self._ready_state != .unsent and self._ready_state != .opened) {
         return error.InvalidStateError;
     }
     self._with_credentials = value;
-}
-
-fn getTimeout(self: *const XMLHttpRequest) u32 {
-    return self._timeout;
 }
 
 pub fn setTimeout(self: *XMLHttpRequest, value: u32, exec: *const Execution) !void {
@@ -635,9 +627,40 @@ fn getResponseText(self: *XMLHttpRequest, exec: *const Execution) ![]const u8 {
     return text;
 }
 
+// https://xhr.spec.whatwg.org/#document-response: the body is decoded with
+// the final charset, else the encoding an HTML <meta> or the XML declaration
+// names, else UTF-8. A BOM wins over all of them.
+//
+// Two choices differ from the spec, and match what a navigation does (see
+// Frame.frameDone):
+// - Bytes invalid in the encoding become U+FFFD, for XML too. The spec feeds
+//   the bytes to the XML parser, where an encoding error returns null.
+// - The XML document's characterSet is the encoding used. The spec only
+//   computes a charset for HTML, so an XML document would report UTF-8.
+fn documentText(self: *const XMLHttpRequest, exec: *const Execution, xml: bool) !struct { text: []const u8, charset: []const u8 } {
+    const data = self._response_data.items();
+    const final_encoding = self.finalEncoding();
+    var encoding = final_encoding orelse
+        html5ever.EncodingInfo.forLabel(if (xml) Mime.xmlDeclarationEncoding(data) else Mime.prescanCharset(data)) orelse
+        html5ever.EncodingInfo.utf8();
+    if (final_encoding == null and !xml and encoding.isUtf16()) {
+        // A <meta> naming UTF-16 means UTF-8.
+        encoding = html5ever.EncodingInfo.utf8();
+    }
+    return .{
+        .text = try html5ever.validUtf8(exec.local_arena, encoding, data),
+        .charset = Mime.bomCharset(data) orelse encoding.name(),
+    };
+}
+
 // https://xhr.spec.whatwg.org/#final-charset
 fn finalEncoding(self: *const XMLHttpRequest) ?html5ever.EncodingInfo {
-    const mime: *const Mime = if (self._override_mime) |*m| m else if (self._response_mime) |*m| m else return null;
+    // The override's charset wins, but an override without one keeps the
+    // response's charset.
+    if (self._override_mime) |*m| {
+        if (m.explicitCharset()) |charset| return .forLabel(charset);
+    }
+    const mime: *const Mime = if (self._response_mime) |*m| m else return null;
     return .forLabel(mime.explicitCharset());
 }
 
@@ -699,13 +722,17 @@ fn getResponse(self: *XMLHttpRequest, exec: *const Execution) !?Response {
                 .frame => |frame| {
                     const final: Mime = self._override_mime orelse self._response_mime orelse .{ .content_type = .text_xml };
                     if (final.isXML()) {
-                        const document = (try Frame.parse.xmlDocument(frame, data)) orelse return null;
+                        const text = try self.documentText(exec, true);
+                        const document = (try Frame.parse.xmlDocument(frame, text.text)) orelse return null;
+                        document.asDocument()._charset = text.charset;
                         break :blk .{ .document = document.asDocument() };
                     }
                     if (!final.isHTML()) {
                         return null;
                     }
-                    const document = (try Frame.parse.htmlDocument(frame, data, .{})).asDocument();
+                    const text = try self.documentText(exec, false);
+                    const document = (try Frame.parse.htmlDocument(frame, text.text, .{})).asDocument();
+                    document._charset = text.charset;
                     // the document can outlive this request and its arena
                     document._url = try frame.page_arena.dupeSentinel(u8, self._response_url, 0);
                     break :blk .{ .document = document };
@@ -757,8 +784,10 @@ fn getResponseXML(self: *XMLHttpRequest, exec: *const Execution) !?*Node.Documen
 
     switch (exec.js.global) {
         .frame => |frame| {
-            const xml_document = (try Frame.parse.xmlDocument(frame, self._response_data.items())) orelse return null;
+            const text = try self.documentText(exec, true);
+            const xml_document = (try Frame.parse.xmlDocument(frame, text.text)) orelse return null;
             const document = xml_document.asDocument();
+            document._charset = text.charset;
             self._response_xml = document;
             return document;
         },
@@ -1035,8 +1064,8 @@ pub const JsApi = struct {
 
     pub const onreadystatechange = EventTarget.handlerAccessor(XMLHttpRequest, "readystatechange");
     pub const upload = bridge.accessor(XMLHttpRequest.getUpload, null, .{});
-    pub const timeout = bridge.accessor(XMLHttpRequest.getTimeout, XMLHttpRequest.setTimeout, .{});
-    pub const withCredentials = bridge.accessor(XMLHttpRequest.getWithCredentials, XMLHttpRequest.setWithCredentials, .{});
+    pub const timeout = bridge.fastAccessor("_timeout", XMLHttpRequest.setTimeout);
+    pub const withCredentials = bridge.fastAccessor("_with_credentials", XMLHttpRequest.setWithCredentials);
     pub const open = bridge.function(XMLHttpRequest.open, .{});
     pub const send = bridge.function(XMLHttpRequest.send, .{});
     pub const responseType = bridge.accessor(XMLHttpRequest.getResponseType, XMLHttpRequest.setResponseType, .{});

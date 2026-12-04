@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
 <body></body>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <script id="worker_module_imports" type=module>
@@ -45,7 +46,7 @@
       // import.meta.url resolves to the imported module's URL
       testing.expectTrue(r.meta_url_endsWith);
 
-      // missing module surfaces FailedToLoad to the import() caller
+      // missing module rejects import() with a TypeError
       testing.expectTrue(r.import_404_threw);
     });
   }

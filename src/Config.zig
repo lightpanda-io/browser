@@ -366,7 +366,33 @@ fn toolsValidator(_: Allocator, args: *std.process.Args.Iterator, target: *?McpT
     target.* = enabled;
 }
 
-pub const AiProvider = std.meta.Tag(zenai.provider.Client);
+/// What `--provider`, `/provider` and `.lp-agent.zon` name: every zenai client,
+/// plus `lightpanda`, which runs one of them through the Lightpanda Cloud
+/// gateway.
+pub const AiProvider = blk: {
+    const zenai_names = std.meta.fieldNames(zenai.provider.Tag);
+    const len = zenai_names.len + 1;
+    const Int = std.math.IntFittingRange(0, len - 1);
+    var names: [len][:0]const u8 = undefined;
+    for (zenai_names, 0..) |name, i| names[i] = name;
+    names[len - 1] = "lightpanda";
+    break :blk @Enum(Int, .exhaustive, &names, &std.simd.iota(Int, len));
+};
+
+/// The zenai client for `provider`; null for `lightpanda`, whose client the
+/// gateway names.
+pub fn zenaiProvider(provider: AiProvider) ?zenai.provider.Tag {
+    return switch (provider) {
+        .lightpanda => null,
+        inline else => |p| @field(zenai.provider.Tag, @tagName(p)),
+    };
+}
+
+pub fn aiProvider(tag: zenai.provider.Tag) AiProvider {
+    return switch (tag) {
+        inline else => |t| @field(AiProvider, @tagName(t)),
+    };
+}
 
 /// Per-turn reasoning budget for `agent` mode, mirroring Claude's effort
 /// levels. Maps to each provider's native thinking/reasoning knob. Resolved
@@ -720,7 +746,7 @@ pub fn v8MaxHeapMb(self: *const Config) ?u32 {
 
 pub fn v8MaglevInvocationCount(self: *const Config) u16 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.v8_maglev_invocation_count orelse 800,
+        inline .serve, .fetch, .mcp, .agent => |opts| opts.v8_maglev_invocation_count orelse 2000,
         else => unreachable,
     };
 }
@@ -1511,7 +1537,7 @@ test "Config: parseArgs --v8-maglev-invocation-count" {
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "https://example.com" };
         const proc_args: std.process.Args = .{ .vector = &argv };
         const config = try parseArgs(arena.allocator(), proc_args);
-        try std.testing.expectEqual(800, config.v8MaglevInvocationCount());
+        try std.testing.expectEqual(2000, config.v8MaglevInvocationCount());
     }
     {
         const argv = [_][*:0]const u8{ "lightpanda", "serve", "--v8-maglev-invocation-count", "1" };

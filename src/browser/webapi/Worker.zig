@@ -25,6 +25,7 @@ const URL = @import("../URL.zig");
 const Frame = @import("../Frame.zig");
 const Transfer = @import("../../network/HttpClient.zig").Transfer;
 
+const Event = @import("Event.zig");
 const EventTarget = @import("EventTarget.zig");
 const MessagePort = @import("MessagePort.zig");
 const MessageEvent = @import("event/MessageEvent.zig");
@@ -239,7 +240,7 @@ fn loadInitialScript(self: *Worker, script: []const u8) !void {
             self.fireErrorEvent(caught.exception orelse @errorName(err), null);
             return;
         },
-        .module => js_context.module(false, &ls.local, script, self._url, .{}, true, null) catch |err| {
+        .module => js_context.module(false, &ls.local, script, self._url, .{}, true, null, null) catch |err| {
             if (js_context.env.terminatePending()) {
                 return;
             }
@@ -287,8 +288,23 @@ fn httpErrorCallback(ctx: *anyopaque, err: anyerror) void {
     }
 
     if (!canceled) {
-        self.fireErrorEvent(@errorName(err), null);
+        self.fireLoadError() catch |fire_err| {
+            log.debug(.browser, "worker fire error", .{ .err = fire_err });
+        };
     }
+}
+
+// A script that fails to load gets a plain Event, not an ErrorEvent.
+fn fireLoadError(self: *Worker) !void {
+    const frame = self._frame.get() orelse return;
+    const target = self.asEventTarget();
+    if (!frame._event_manager.hasDirectListeners(target, "error")) {
+        return;
+    }
+    const event = try Event.initTrusted(comptime .wrap("error"), .{}, frame.page);
+    try frame._event_manager.dispatchDirect(target, event, .{
+        .context = "Worker.onerror",
+    });
 }
 
 fn releaseScriptArena(self: *Worker) void {

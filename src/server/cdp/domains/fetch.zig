@@ -1653,6 +1653,97 @@ test "cdp.Fetch: continueWithAuth server credentials follow a same-origin redire
     try expectAuthThenRedirect("http://127.0.0.1:9582/auth/server/cross", "Server", "NONE");
 }
 
+test "cdp.Fetch: continueRequest headers don't change the CORS preflight" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-CP", .session_id = "SID-CP" });
+    const client = bc.session.http_client;
+    const page = try bc.session.createPage();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable" });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    // The preflight of /echo_headers only allows x-hop. Each case has its own
+    // origin, so a preflight cached by one isn't used by another.
+    const Case = struct {
+        origin: []const u8,
+        author: ?[:0]const u8,
+        client: []const http.Header,
+        preflight: bool,
+        allowed: bool,
+    };
+    const cases = [_]Case{
+        // resent by the client
+        .{ .origin = "http://resent.test", .author = "x-other", .client = &.{.{ .name = "x-other", .value = "1" }}, .preflight = true, .allowed = false },
+        .{ .origin = "http://resent-allowed.test", .author = "x-hop", .client = &.{.{ .name = "x-hop", .value = "1" }}, .preflight = true, .allowed = true },
+        // removed by the client
+        .{ .origin = "http://removed.test", .author = "x-other", .client = &.{}, .preflight = true, .allowed = false },
+        // added by the client
+        .{ .origin = "http://added.test", .author = null, .client = &.{.{ .name = "x-client", .value = "1" }}, .preflight = false, .allowed = true },
+        .{ .origin = "http://both.test", .author = "x-hop", .client = &.{ .{ .name = "x-hop", .value = "1" }, .{ .name = "x-client", .value = "1" } }, .preflight = true, .allowed = true },
+    };
+
+    var pauses: u32 = 0;
+    var buf: [14]u8 = undefined;
+    for (cases) |case| {
+        var probe: ResponseStageProbe = .{};
+        defer probe.deinit();
+
+        const transfer = try client.newRequest(.{
+            .frame_id = page.frame_id,
+            .loader_id = 7,
+            .method = .GET,
+            .url = "http://localhost:9582/echo_headers",
+            .origin = case.origin,
+            .credentials_mode = .omit,
+            .request_mode = .cors,
+            .resource_type = .fetch,
+            .notification = bc.session.notification,
+            .ctx = &probe,
+            .header_callback = ResponseStageProbe.headerCallback,
+            .done_callback = ResponseStageProbe.doneCallback,
+            .error_callback = ResponseStageProbe.errorCallback,
+            .shutdown_callback = HttpClient.noopShutdown,
+        }, null);
+        {
+            errdefer transfer.deinit();
+            if (case.author) |name| {
+                try transfer.setHeader(name, "1", .{ .source = .author });
+            }
+        }
+        try transfer.submit();
+        try ResponseStageProbe.tickUntilPaused(bc, 1);
+
+        pauses += 1;
+        try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{
+            .requestId = try std.mem.print(&buf, "INT-{d:0>10}", .{pauses}),
+            .headers = case.client,
+        } });
+
+        // The preflight is paused too. An unexpected one would stay paused,
+        // and the request would never settle.
+        if (case.preflight) {
+            try ResponseStageProbe.tickUntilPaused(bc, 1);
+            pauses += 1;
+            try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueRequest", .params = .{
+                .requestId = try std.mem.print(&buf, "INT-{d:0>10}", .{pauses}),
+            } });
+        }
+        try probe.tickUntilSettled(bc);
+
+        if (!case.allowed) {
+            try testing.expectEqual(error.CorsBlocked, probe.err.?);
+            continue;
+        }
+        // The request still goes out with the client's headers.
+        try testing.expectEqual(null, probe.err);
+        try testing.expectEqual(200, probe.status);
+        for (case.client) |hdr| {
+            try testing.expect(std.mem.find(u8, probe.body.items, hdr.name) != null);
+        }
+    }
+}
+
 test "cdp.Fetch: continueWithAuth on a request-stage pause is rejected and keeps the pause" {
     var ctx = try testing.context();
     defer ctx.deinit();

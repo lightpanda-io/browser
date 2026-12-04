@@ -1614,6 +1614,36 @@ test "cdp.frame: isolated world event reaches main-world listeners with main-wor
     } }, .{ .id = 4 });
 }
 
+// `navigator.locks` belongs to the main world of its window, whichever world
+// reads it first: the requests made on it, and their promises, are that
+// realm's.
+test "cdp.frame: navigator.locks read from an isolated world belongs to the main world" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-IW", .url = "hi.html", .target_id = "FID-000000000X".* });
+    const root = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    const root_id = id.toFrameId(root._frame_id);
+
+    try ctx.processMessage(.{ .id = 1, .method = "Page.createIsolatedWorld", .params = .{
+        .frameId = &root_id,
+        .worldName = "utility",
+        .grantUniveralAccess = true,
+    } });
+    const world_ctx = try isolatedWorldContextId(bc, root);
+
+    try ctx.processMessage(.{ .id = 2, .method = "Runtime.evaluate", .params = .{
+        .expression = "String(navigator.locks)",
+        .contextId = world_ctx,
+    } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "[object LockManager]" } }, .{ .id = 2 });
+
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .params = .{
+        .expression = "String(navigator.locks.request('isolated_world', () => {}) instanceof Promise)",
+    } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "true" } }, .{ .id = 3 });
+}
+
 // A script inserted from an isolated world runs in the main world, as
 // Playwright's setContent (document.write from its utility world) expects.
 test "cdp.frame: script inserted from an isolated world runs in the main world" {

@@ -24,6 +24,8 @@ const ArenaAllocator = @import("../../ArenaAllocator.zig");
 
 const Node = @import("../webapi/Node.zig");
 const Document = @import("../webapi/Document.zig");
+const HtmlElement = @import("../webapi/element/Html.zig");
+const DOMException = @import("../webapi/DOMException.zig");
 
 const Page = @import("../Page.zig");
 const Frame = @import("../Frame.zig");
@@ -31,6 +33,7 @@ const Factory = @import("../Factory.zig");
 const reflect = @import("../reflect.zig");
 
 const js = @import("js.zig");
+const bridge = @import("bridge.zig");
 const Local = @import("Local.zig");
 const Context = @import("Context.zig");
 const TaggedOpaque = @import("TaggedOpaque.zig");
@@ -161,12 +164,12 @@ pub fn constructor(self: *Caller, comptime T: type, func: anytype, handle: *cons
     const info = FunctionCallbackInfo{ .handle = handle };
 
     if (!info.isConstructCall()) {
-        handleError(local, error.InvalidArgument, info, comptime .of(T), @typeName(@TypeOf(func)), comptime returnsPromise(@TypeOf(func)));
+        handleError(local, error.InvalidArgument, info, comptime .of(T), @typeName(@TypeOf(func)), comptime reflect.returnsPromise(@TypeOf(func)));
         return;
     }
 
     self._constructor(func, info, opts) catch |err| {
-        handleError(local, err, info, comptime .of(T), @typeName(@TypeOf(func)), comptime returnsPromise(@TypeOf(func)));
+        handleError(local, err, info, comptime .of(T), @typeName(@TypeOf(func)), comptime reflect.returnsPromise(@TypeOf(func)));
     };
 }
 
@@ -558,12 +561,13 @@ fn protoNode(comptime T: type, instance: *T) *Node {
     return protoNode(reflect.Proto(T).?, Factory.protoOf(instance));
 }
 
+/// Converts a Zig error to JS error, then either throws it or, if function
+/// returns a promise, rejects with error.
 fn handleError(local: *const Local, err: anyerror, info: FunctionCallbackInfo, receiver: *const Receiver, func_name: []const u8, returns_promise: bool) void {
     if (comptime lp.IS_DEBUG) {
         if (log.enabled(.js, .debug)) {
-            const DOMException = @import("../webapi/DOMException.zig");
             if (DOMException.fromError(err) == null) {
-                // This isn't a DOMException, let's log it
+                // This isn't a DOMException, let's log it.
                 logFunctionCallError(local, receiver.type_name, func_name, err, info);
             }
         }
@@ -573,6 +577,7 @@ fn handleError(local: *const Local, err: anyerror, info: FunctionCallbackInfo, r
         return;
     }
 
+    // Get to correct realm.
     const err_local = errorLocal(local, info, receiver);
     const js_err = createError(local, &err_local, err);
     if (returns_promise) {
@@ -637,18 +642,8 @@ fn rejectOperation(err_local: *const Local, value: js.Value, info: FunctionCallb
     info.getReturnValue().set(resolver.promise().toValue());
 }
 
-fn returnsPromise(comptime F: type) bool {
-    const R = @typeInfo(F).@"fn".return_type orelse return false;
-    const payload = switch (@typeInfo(R)) {
-        .error_union => |eu| eu.payload,
-        else => R,
-    };
-    return payload == js.Promise;
-}
-
 // Convert a Zig error to a DOMException. If the error is unknown, return null.
 fn domExceptionToJs(local: *const Local, err: anyerror) ?*const v8.Value {
-    const DOMException = @import("../webapi/DOMException.zig");
     const ex = DOMException.fromError(err) orelse return null;
     const value = local.zigValueToJs(ex, .{}) catch return local.isolate.createError("internal error");
     return value.handle;
@@ -848,6 +843,21 @@ pub const Function = struct {
     };
 
     pub fn call(comptime T: type, info_handle: *const v8.FunctionCallbackInfo, func: anytype, comptime opts: Opts) void {
+        const info = FunctionCallbackInfo{ .handle = info_handle };
+
+        // Set on a miss when the result can be stored for the next read.
+        var cache_state: ?CacheState = null;
+
+        // An internal-field hit needs nothing from the context, so it's
+        // answered before the context lookup.
+        if (comptime opts.cache) |cache| {
+            if (comptime cache == .internal) {
+                if (respondFromInternal(cache.internal, info, &cache_state)) {
+                    return;
+                }
+            }
+        }
+
         const v8_isolate = v8.v8__FunctionCallbackInfo__GetIsolate(info_handle).?;
         const ctx, const v8_context = Context.fromIsolate(.{ .handle = v8_isolate }) orelse {
             throwDetachedError(v8_isolate);
@@ -856,16 +866,12 @@ pub const Function = struct {
         if (refuseIfTerminating(ctx, v8_isolate)) {
             return;
         }
-        const info = FunctionCallbackInfo{ .handle = info_handle };
 
-        var cache_state: CacheState = undefined;
         if (comptime opts.cache) |cache| {
-            // This API is a bit weird. On
-            if (respondFromCache(cache, ctx, v8_context, info, &cache_state)) {
-                // Value was fetched from the cache and returned already
-                return;
-            } else {
-                // Cache miss: cache_state will have been populated
+            if (comptime cache == .private) {
+                if (respondFromPrivate(cache.private, ctx, v8_context, info, &cache_state)) {
+                    return;
+                }
             }
         }
 
@@ -893,7 +899,7 @@ pub const Function = struct {
             }
         };
 
-        const js_value = if (comptime returnsPromise(@TypeOf(func)))
+        const js_value = if (comptime reflect.returnsPromise(@TypeOf(func)))
             callRejecting(T, &caller.local, info, func, opts) orelse return
         else
             _call(T, &caller.local, info, func, opts) catch |err| {
@@ -901,8 +907,8 @@ pub const Function = struct {
                 return;
             };
 
-        if (comptime opts.cache) |cache| {
-            cache_state.save(cache, js_value);
+        if (cache_state) |state| {
+            state.save(js_value);
         }
     }
 
@@ -967,89 +973,140 @@ pub const Function = struct {
     //       info.returnValue().set(cached_value);
     //   }
     //
-    // That above pseudocode snippet is largely what this respondFromCache is doing.
-    // But on miss, it's also setting the `cache_state` with all of the data it
-    // got checking the cache, so that, once we get the value from our Zig code,
-    // it's quick to store in the v8::Object for subsequent calls.
-    fn respondFromCache(comptime cache: Opts.Caching, ctx: *Context, v8_context: *const v8.Context, info: FunctionCallbackInfo, cache_state: *CacheState) bool {
+    // That above pseudocode snippet is largely what respondFromInternal and
+    // respondFromPrivate do. On a miss, they also set `cache_state` with what
+    // they found, so that once we get the value from our Zig code it's quick
+    // to store in the v8::Object for subsequent calls. They leave it null when
+    // the receiver can't hold the value.
+    //
+    // Neither can cache undefined: it's what a missing value reads as.
+    fn respondFromInternal(comptime idx: u8, info: FunctionCallbackInfo, cache_state: *?CacheState) bool {
         const js_this = info.getThis();
-        const return_value = info.getReturnValue();
 
-        switch (cache) {
-            .internal => |idx| {
-                // Defensive check: verify object has enough internal fields.
-                // This guards against edge cases where signature check passes but
-                // the receiver doesn't have expected internal fields (e.g., global
-                // proxy vs global object, cross-context scenarios).
-                if (v8.v8__Object__InternalFieldCount(js_this) <= idx) {
-                    if (comptime lp.IS_DEBUG) {
-                        std.debug.assert(false);
-                    }
-                    return false;
-                }
-
-                if (v8.v8__Object__GetInternalField(js_this, idx)) |cached| {
-                    // means we can't cache undefined, since we can't tell the
-                    // difference between "it isn't in the cache" and  "it's
-                    // in the cache with a value of undefined"
-                    if (!v8.v8__Value__IsUndefined(cached)) {
-                        return_value.set(cached);
-                        return true;
-                    }
-                }
-
-                // store this so that we can quickly save the result into the cache
-                cache_state.* = .{
-                    .js_this = js_this,
-                    .v8_context = v8_context,
-                    .mode = .{ .internal = idx },
-                };
-            },
-            .private => |private_symbol| {
-                const global_handle = &@field(ctx.env.private_symbols, private_symbol).handle;
-                const private_key: *const v8.Private = v8.v8__Global__Get(global_handle, ctx.isolate.handle).?;
-                if (v8.v8__Object__GetPrivate(js_this, v8_context, private_key)) |cached| {
-                    // This means we can't cache "undefined", since we can't tell
-                    // the difference between a (a) undefined == not in the cache
-                    // and (b) undefined == the cache value.  If this becomes
-                    // important, we can check HasPrivate first. But that requires
-                    // calling HasPrivate then GetPrivate.
-                    if (!v8.v8__Value__IsUndefined(cached)) {
-                        return_value.set(cached);
-                        return true;
-                    }
-                }
-
-                // store this so that we can quickly save the result into the cache
-                cache_state.* = .{
-                    .js_this = js_this,
-                    .v8_context = v8_context,
-                    .mode = .{ .private = private_key },
-                };
-            },
+        // Defensive check: verify object has enough internal fields.
+        // This guards against edge cases where signature check passes but
+        // the receiver doesn't have expected internal fields (e.g., global
+        // proxy vs global object, cross-context scenarios).
+        if (v8.v8__Object__InternalFieldCount(js_this) <= idx) {
+            if (comptime lp.IS_DEBUG) {
+                std.debug.assert(false);
+            }
+            return false;
         }
 
-        // cache miss
+        if (v8.v8__Object__GetInternalField(js_this, idx)) |cached| {
+            if (!v8.v8__Value__IsUndefined(cached)) {
+                info.getReturnValue().set(cached);
+                return true;
+            }
+        }
+
+        cache_state.* = .{ .internal = .{ .js_this = js_this, .idx = idx } };
         return false;
     }
 
-    const CacheState = struct {
-        js_this: *const v8.Object,
-        v8_context: *const v8.Context,
-        mode: union(enum) {
-            internal: u8,
-            private: *const v8.Private,
+    fn respondFromPrivate(comptime name: []const u8, ctx: *Context, v8_context: *const v8.Context, info: FunctionCallbackInfo, cache_state: *?CacheState) bool {
+        const js_this = info.getThis();
+        const global_handle = &@field(ctx.env.private_symbols, name).handle;
+        const key: *const v8.Private = v8.v8__Global__Get(global_handle, ctx.isolate.handle).?;
+
+        // If telling undefined apart from a miss ever matters, check
+        // HasPrivate first, at the cost of a second call.
+        if (v8.v8__Object__GetPrivate(js_this, v8_context, key)) |cached| {
+            if (!v8.v8__Value__IsUndefined(cached)) {
+                info.getReturnValue().set(cached);
+                return true;
+            }
+        }
+
+        cache_state.* = .{ .private = .{ .js_this = js_this, .v8_context = v8_context, .key = key } };
+        return false;
+    }
+
+    const CacheState = union(enum) {
+        internal: struct {
+            js_this: *const v8.Object,
+            idx: u8,
+        },
+        private: struct {
+            js_this: *const v8.Object,
+            v8_context: *const v8.Context,
+            key: *const v8.Private,
         },
 
-        pub fn save(self: *const CacheState, comptime cache: Opts.Caching, js_value: js.Value) void {
-            if (comptime cache == .internal) {
-                v8.v8__Object__SetInternalField(self.js_this, self.mode.internal, js_value.handle);
-            } else {
-                var out: v8.MaybeBool = undefined;
-                v8.v8__Object__SetPrivate(self.js_this, self.v8_context, self.mode.private, js_value.handle, &out);
+        fn save(self: CacheState, js_value: js.Value) void {
+            switch (self) {
+                .internal => |s| v8.v8__Object__SetInternalField(s.js_this, s.idx, js_value.handle),
+                .private => |s| {
+                    var out: v8.MaybeBool = undefined;
+                    v8.v8__Object__SetPrivate(s.js_this, s.v8_context, s.key, js_value.handle, &out);
+                },
             }
         }
     };
+};
+
+/// V8 Fast API integration.
+pub const FastFunction = struct {
+    /// Whether an object that passed V8's signature check for `T`'s interface
+    /// can still hold something other than a `T`. The check proves the object
+    /// was made from that interface, and an object normally holds the type it
+    /// was made for. HTML element interfaces are the exception: their
+    /// constructors come from `HtmlElement.BuiltinConstructor`, whose upgrade
+    /// path binds the custom element being upgraded to whichever of them got
+    /// constructed. A custom element whose class extends another interface
+    /// than its own is thus, say, an HTMLInputElement object that doesn't
+    /// hold an `Input`.
+    ///
+    /// `HtmlElement` itself is included to keep the rule simple. Its own
+    /// constructor binds the element being upgraded too, and only the fact
+    /// that such an element is always an HTML one makes that harmless.
+    fn canReceiverMismatch(comptime T: type) bool {
+        return bridge.inheritsOrIs(T.JsApi, HtmlElement.JsApi);
+    }
+
+    /// Creates a constant `v8.CFunction` that reads `field` off a `T`.
+    ///
+    /// A field read can't throw, makes no JS value and doesn't reach the
+    /// context, so the callback takes the receiver and nothing else: no
+    /// `Caller`, no `HandleScope`.
+    pub fn createFieldGetter(comptime T: type, comptime field: []const u8) *const v8.CFunction {
+        if (canReceiverMismatch(T)) {
+            @compileError("getter-by-field cannot be used for type: " ++ @typeName(T) ++ " and field: " ++ field);
+        }
+
+        const Return = @FieldType(T, field);
+        const return_info: v8.CTypeInfo = .{ .type = switch (Return) {
+            bool => v8.kCTypeInfoType_Bool,
+            i32 => v8.kCTypeInfoType_Int32,
+            u32 => v8.kCTypeInfoType_Uint32,
+            i64 => v8.kCTypeInfoType_Int64,
+            u64 => v8.kCTypeInfoType_Uint64,
+            f32 => v8.kCTypeInfoType_Float32,
+            f64 => v8.kCTypeInfoType_Float64,
+            else => @compileError("getter-by-field cannot return " ++ @typeName(Return) ++ ": " ++ @typeName(T) ++ "." ++ field),
+        } };
+
+        const func = struct {
+            fn wrap(recv: ?*const v8.Value) callconv(.c) Return {
+                // V8 only takes the fast path for a receiver that passed the
+                // accessor's signature check, and canReceiverMismatch ruled
+                // out the interfaces whose objects can hold another type.
+                const tao = TaggedOpaque.fromObjectNoIsolate(@ptrCast(recv)) orelse unreachable;
+                const self = tao.as(T) orelse unreachable;
+                return @field(self, field);
+            }
+        }.wrap;
+
+        const arg = v8.CTypeInfo{ .type = v8.kCTypeInfoType_V8Value };
+        const func_info: *const v8.CFunctionInfo = &.{
+            .return_info = return_info,
+            .arg_count = 1,
+            .arg_info = @ptrCast(&arg),
+        };
+
+        return &.{ .address = @ptrCast(&func), .type_info = func_info };
+    }
 };
 
 // If we call a method in javascript: cat.lives('nine');
@@ -1074,7 +1131,6 @@ fn argToZig(comptime T: type, local: *const Local, js_val: js.Value) !T {
             // the termination, is pending; propagate it untouched
             return err;
         }
-        const DOMException = @import("../webapi/DOMException.zig");
         if (DOMException.fromError(err) != null) {
             return err;
         }

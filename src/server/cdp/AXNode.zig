@@ -1536,10 +1536,8 @@ fn writeLabelName(
 ) !?AXSource {
     if (el.getId()) |id_value| {
         if (id_value.len > 0) {
-            if (node.ownerDocument(frame)) |doc| {
-                if (try label_index.lookup(doc.asNode(), id_value, frame.call_arena)) |label_el| {
-                    if (try writeLabelInnerText(temp_arena, label_el, frame, w)) return .label_element;
-                }
+            if (try label_index.lookup(node, id_value, frame.call_arena)) |label_el| {
+                if (try writeLabelInnerText(temp_arena, label_el, frame, w)) return .label_element;
             }
         }
     }

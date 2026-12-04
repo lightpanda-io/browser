@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<head></head>
+<body>
+<meta name=lp-mode content="skipped: needs a payment hook">
+<script src="./testing.js"></script>
+<script src="frames/support/navigated_realm.js"></script>
+
+<script>
+  const METHODS = [{
+    supportedMethods: 'https://google.com/pay',
+    data: { gatewayMerchantId: 'exampleGatewayMerchantId' },
+  }];
+  const details = (id) => ({ id, total: { label: 'Total', amount: { currency: 'USD', value: '12.50' } } });
+  const outcome = (promise) => promise.then(() => 'fulfilled', (e) => 'rejected ' + e.name);
+</script>
+
+<!-- One module: a single request can be shown at a time. -->
+<script id=hook type=module>
+  {
+    const state = await testing.async();
+
+    const req = new PaymentRequest(METHODS, details('order-42'));
+    const canMake = await req.canMakePayment();
+    const resp = await req.show();
+    const json = JSON.parse(JSON.stringify(resp));
+    await resp.complete('success');
+    const second = await outcome(resp.complete('success'));
+
+    const errors = [];
+    for (const id of ['decline', 'abort', 'not-supported', 'bad-details']) {
+      errors.push(await outcome(new PaymentRequest(METHODS, details(id)).show()));
+    }
+
+    // Shown and never settled: a second show() fails until it is aborted.
+    const waiting = new PaymentRequest(METHODS, details('wait'));
+    const shown = outcome(waiting.show());
+    const concurrent = await outcome(new PaymentRequest(METHODS, details('order-43')).show());
+    const aborted = await outcome(waiting.abort());
+    const again = await outcome(waiting.abort());
+
+    // Its frame navigates away: the host is told and the promise never settles.
+    const settled = await navigatedRealm('iframe', (w) => {
+      const settled = [];
+      const late = new w.PaymentRequest(METHODS, details('late'));
+      late.show().then(() => settled.push('fulfilled'), () => settled.push('rejected'));
+      return settled;
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    const after = await outcome(new PaymentRequest(METHODS, details('decline')).show());
+
+    // The payment UI reports two changes ('change'): the page answers the
+    // first with a promise of an update, and the second not at all.
+    const changes = [];
+    const changing = new PaymentRequest(METHODS, details('change'));
+    changing.onpaymentmethodchange = (e) => {
+      const trigger = e.methodDetails.callbackTrigger;
+      changes.push([e.isTrusted, e.methodName, trigger]);
+      if (trigger !== 'INITIALIZE') return;
+      e.updateWith(Promise.resolve({
+        total: { label: 'Total', amount: { currency: 'EUR', value: '35.57' } },
+        modifiers: [{ supportedMethods: 'https://google.com/pay', data: { trigger } }],
+      }));
+      try { e.updateWith({}); } catch (err) { changes.push(err.name); }
+    };
+    const changed = await outcome(changing.show());
+    let untrusted;
+    try { new PaymentMethodChangeEvent('paymentmethodchange').updateWith({}); } catch (err) { untrusted = err.name; }
+
+    // The page's update never settles, and the request is aborted meanwhile.
+    const hanging = new PaymentRequest(METHODS, details('change-hang'));
+    const hangChanged = new Promise((r) => {
+      hanging.onpaymentmethodchange = (e) => { e.updateWith(new Promise(() => {})); r(); };
+    });
+    const hung = outcome(hanging.show());
+    await hangChanged;
+    await hanging.abort();
+
+    // The page aborts it from the handler and gives no update.
+    const aborting = new PaymentRequest(METHODS, details('change-abort'));
+    let updateAfterAbort;
+    aborting.onpaymentmethodchange = (e) => {
+      e.target.abort();
+      try { e.updateWith({}); } catch (err) { updateAfterAbort = err.name; }
+    };
+    const abortedInChange = await outcome(aborting.show());
+
+    // A rejected update, or an invalid one, ends the payment.
+    const rejecting = new PaymentRequest(METHODS, details('change-reject'));
+    rejecting.onpaymentmethodchange = (e) => e.updateWith(Promise.reject(new Error('no update')));
+    const rejected = await outcome(rejecting.show());
+    const invalid = new PaymentRequest(METHODS, details('change-invalid'));
+    invalid.onpaymentmethodchange = (e) => e.updateWith({ total: { label: 'Total', amount: { currency: 'EUR', value: 'free' } } });
+    const invalidated = await outcome(invalid.show());
+    const unserializable = new PaymentRequest(METHODS, details('change-unserializable'));
+    unserializable.onpaymentmethodchange = (e) => e.updateWith({
+      modifiers: [{ supportedMethods: 'https://google.com/pay', data: { n: 1n } }],
+    });
+    const unserialized = await outcome(unserializable.show());
+
+    // Its frame navigates away while the update, a promise of this realm, is
+    // pending; the promise then settles.
+    let lateUpdate;
+    const navigatedShow = await navigatedRealm('iframe', async (w) => {
+      const settled = [];
+      const req = new w.PaymentRequest(METHODS, details('change-navigate'));
+      const changed = new Promise((r) => {
+        req.onpaymentmethodchange = (e) => {
+          e.updateWith(new Promise((resolve) => { lateUpdate = resolve; }));
+          r();
+        };
+      });
+      req.show().then(() => settled.push('fulfilled'), () => settled.push('rejected'));
+      await changed;
+      return settled;
+    });
+    lateUpdate({ total: { label: 'Total', amount: { currency: 'EUR', value: '1.00' } } });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // The handler removes its own iframe: the frame is discarded, not
+    // destroyed, so the request stays shown until the page goes. Last, as
+    // nothing else can be shown meanwhile.
+    const removed = document.createElement('iframe');
+    document.body.appendChild(removed);
+    const removedWindow = removed.contentWindow;
+    const removing = new removedWindow.PaymentRequest(METHODS, details('change-remove'));
+    const removedShow = [];
+    await new Promise((r) => {
+      removing.onpaymentmethodchange = (e) => {
+        e.updateWith(new Promise(() => {}));
+        removedWindow.frameElement.remove();
+        r();
+      };
+      removing.show().then(() => removedShow.push('fulfilled'), () => removedShow.push('rejected'));
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    state.resolve();
+    await state.done(async () => {
+      testing.expectEqual('fulfilled', changed);
+      testing.expectEqual([[true, 'https://google.com/pay', 'INITIALIZE'], 'InvalidStateError', [true, 'https://google.com/pay', 'SHIPPING_ADDRESS']], changes);
+      testing.expectEqual('InvalidStateError', untrusted);
+      testing.expectEqual('rejected AbortError', await hung);
+      testing.expectEqual('rejected AbortError', abortedInChange);
+      testing.expectEqual('rejected AbortError', rejected);
+      testing.expectEqual('rejected TypeError', invalidated);
+      testing.expectEqual('InvalidStateError', updateAfterAbort);
+      testing.expectEqual('rejected TypeError', unserialized);
+      testing.expectEqual([], navigatedShow);
+      testing.expectEqual([], removedShow);
+      testing.expectEqual(true, canMake);
+      testing.expectTrue(resp instanceof PaymentResponse);
+      testing.expectEqual('order-42', resp.requestId);
+      testing.expectEqual('https://google.com/pay', resp.methodName);
+      testing.expectEqual('tok_123', resp.details.token);
+      testing.expectEqual('1111', resp.details.card);
+      testing.expectTrue(resp.details === resp.details);
+      testing.expectEqual('order-42', json.requestId);
+      testing.expectEqual('tok_123', json.details.token);
+      testing.expectEqual('rejected InvalidStateError', second);
+      testing.expectEqual(['rejected NotSupportedError', 'rejected AbortError', 'rejected NotSupportedError', 'rejected OperationError'], errors);
+      testing.expectEqual('rejected AbortError', concurrent);
+      testing.expectEqual('fulfilled', aborted);
+      testing.expectEqual('rejected InvalidStateError', again);
+      testing.expectEqual('rejected AbortError', await shown);
+      testing.expectEqual([], settled);
+      testing.expectEqual('rejected NotSupportedError', after);
+    });
+  }
+</script>
+</body>

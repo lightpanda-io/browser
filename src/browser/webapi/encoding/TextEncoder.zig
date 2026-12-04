@@ -19,10 +19,9 @@
 const js = @import("../../js/js.zig");
 
 const TextEncoder = @This();
-_pad: bool = false,
 
-pub fn init() TextEncoder {
-    return .{};
+fn init() js.NoIdentity(TextEncoder) {
+    return .fresh;
 }
 
 pub fn encode(_: *const TextEncoder, v_: ?js.Value, exec: *const js.Execution) !js.Value {
@@ -79,6 +78,7 @@ pub const JsApi = struct {
         pub const name = "TextEncoder";
         pub var class_id: bridge.ClassId = undefined;
         pub const empty_with_no_proto = true;
+        pub const optional_identity = true;
     };
 
     pub const constructor = bridge.constructor(TextEncoder.init, .{});

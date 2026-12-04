@@ -284,14 +284,6 @@ pub const ResizeObserverSize = struct {
         });
     }
 
-    fn getInlineSize(self: *const ResizeObserverSize) f64 {
-        return self._inline_size;
-    }
-
-    fn getBlockSize(self: *const ResizeObserverSize) f64 {
-        return self._block_size;
-    }
-
     pub const JsApi = struct {
         pub const bridge = js.Bridge(ResizeObserverSize);
 
@@ -300,8 +292,8 @@ pub const ResizeObserverSize = struct {
             pub var class_id: bridge.ClassId = undefined;
         };
 
-        pub const inlineSize = bridge.accessor(ResizeObserverSize.getInlineSize, null, .{});
-        pub const blockSize = bridge.accessor(ResizeObserverSize.getBlockSize, null, .{});
+        pub const inlineSize = bridge.fastAccessor("_inline_size", null);
+        pub const blockSize = bridge.fastAccessor("_block_size", null);
     };
 };
 
@@ -360,4 +352,29 @@ test "WebApi: ResizeObserver skips the check after a change that moves no box" {
     try tick(frame);
     try testing.expectEqual(2, pending.checks);
     try testing.expectEqual(2, try (try ls.local.exec("sizes", null)).toU32());
+}
+
+test "WebApi: ResizeObserver reports a box the viewport resizes" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const browser = frame.page.session.browser;
+    browser.setViewportOverride(.{ .width = 400, .height = 300, .scale = 1 });
+    defer browser.setViewportOverride(null);
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    _ = try ls.local.exec(
+        \\const root = document.documentElement ?? document.appendChild(document.createElement('html'));
+        \\globalThis.t = root.appendChild(document.createElement('div'));
+        \\globalThis.widths = [];
+        \\new ResizeObserver((entries) => { widths.push(entries[0].contentRect.width); }).observe(t);
+    , null);
+    try tick(frame);
+    try testing.expectEqual(400, try (try ls.local.exec("widths.at(-1)", null)).toU32());
+
+    browser.setViewportOverride(.{ .width = 800, .height = 300, .scale = 1 });
+    try tick(frame);
+    try testing.expectEqual(2, try (try ls.local.exec("widths.length", null)).toU32());
+    try testing.expectEqual(800, try (try ls.local.exec("widths.at(-1)", null)).toU32());
 }

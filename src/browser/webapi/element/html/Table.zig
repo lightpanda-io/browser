@@ -457,9 +457,9 @@ pub const JsApi = struct {
     pub const tFoot = bridge.accessor(Table.getTFoot, Table.setTFoot, .{ .ce_reactions = true });
     pub const createTFoot = bridge.function(Table.createTFoot, .{ .ce_reactions = true });
     pub const deleteTFoot = bridge.function(Table.deleteTFoot, .{ .ce_reactions = true });
-    pub const tBodies = bridge.accessor(Table.getTBodies, null, .{});
+    pub const tBodies = bridge.accessor(Table.getTBodies, null, .{ .cache = .{ .internal = 1 } });
     pub const createTBody = bridge.function(Table.createTBody, .{ .ce_reactions = true });
-    pub const rows = bridge.accessor(Table.getRows, null, .{});
+    pub const rows = bridge.accessor(Table.getRows, null, .{ .cache = .{ .internal = 2 } });
     pub const insertRow = bridge.function(Table.insertRow, .{ .ce_reactions = true });
     pub const deleteRow = bridge.function(Table.deleteRow, .{ .ce_reactions = true });
 };

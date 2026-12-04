@@ -456,6 +456,29 @@
 }
 </script>
 
+<script id=callbackMicrotasksRunBeforeNextCallback type=module>
+{
+  // Each callback is a task of its own: what the first one queues runs before
+  // the second one starts.
+  const state = await testing.async();
+  const order = [];
+
+  navigator.locks.request('checkpoint-a', async () => {
+    order.push('A');
+    await null;
+    order.push('A-continued');
+  });
+  await navigator.locks.request('checkpoint-b', async () => {
+    order.push('B');
+  });
+
+  state.resolve(order.join(','));
+  await state.done((v) => {
+    testing.expectEqual('A,A-continued,B', v);
+  });
+}
+</script>
+
 <script id=queryReportsHeldAndPending type=module>
 {
   const state = await testing.async();

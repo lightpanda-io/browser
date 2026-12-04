@@ -1354,7 +1354,12 @@ pub const JsApi = struct {
     pub const atob = bridge.function(Window.atob, .{});
     pub const reportError = bridge.function(Window.reportError, .{});
     pub const structuredClone = bridge.function(Window.structuredClone, .{});
-    pub const getComputedStyle = bridge.function(Window.getComputedStyle, .{});
+    pub const getComputedStyle = bridge.function(struct {
+        fn wrap(win: *const Window, element: *Element, pseudo_element: ?[]const u8, frame: *Frame) !js.NoIdentity(CSSStyleProperties) {
+            // A new object per call, over the cached Zig instance.
+            return .wrap(try win.getComputedStyle(element, pseudo_element, frame));
+        }
+    }.wrap, .{});
     pub const getSelection = bridge.function(Window.getSelection, .{});
     pub const frameElement = bridge.accessor(Window.getFrameElement, null, .{});
 
@@ -1385,7 +1390,7 @@ pub const JsApi = struct {
     pub const screenTop = bridge.accessor(Window.getScreenPosition, Window.setScreenTop, .{});
 
     pub const opener = bridge.accessor(Window.getOpener, Window.setOpener, .{});
-    pub const closed = bridge.accessor(Window.getClosed, null, .{});
+    pub const closed = bridge.fastAccessor("_closed", null);
     pub const name = bridge.accessor(Window.getName, Window.setName, .{});
     pub const open = bridge.function(Window.open, .{});
     pub const close = bridge.function(Window.close, .{});

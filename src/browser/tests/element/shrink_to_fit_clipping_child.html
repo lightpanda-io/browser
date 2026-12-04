@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body style="margin:0">
+<div id="menu" style="position:fixed; left:0; top:0">
+  <div style="width:100%; overflow-x:scroll"><span style="display:inline-block; width:120px; height:10px"></span></div>
+</div>
+<div id="hidden" style="position:fixed; left:0; top:50px">
+  <div style="width:100%; overflow:hidden"><span style="display:inline-block; width:80px; height:10px"></span></div>
+</div>
+<div id="scroller" style="width:100px; overflow:auto">
+  <div style="width:100%; overflow:hidden"><span style="display:inline-block; width:300px; height:10px"></span></div>
+</div>
+</body>
+
+<script id="a_clipping_child_sizes_a_shrink_to_fit_box">
+  // As wide as the clipping box's content, as in Chrome
+  testing.expectEqual(120, document.getElementById('menu').getBoundingClientRect().width);
+  testing.expectEqual(80, document.getElementById('hidden').getBoundingClientRect().width);
+</script>
+
+<script id="its_overflow_stays_clipped">
+  // Clipped inside its 100px box: nothing overflows the scroller
+  testing.expectEqual(100, document.getElementById('scroller').scrollWidth);
+</script>
+
+<div id="row" style="display:flex; width:1000px; gap:10px">
+  <div style="width:300px; flex:none"></div>
+  <div style="display:contents">
+    <div id="panel" style="flex:1; min-width:0; overflow:hidden">
+      <div style="width:100%; overflow:auto"><span style="display:inline-block; width:2000px; height:10px"></span></div>
+    </div>
+  </div>
+</div>
+
+<script id="a_display_contents_item_takes_its_childrens_bases">
+  // The panel grows from its zero basis into what the row leaves, as it
+  // would without the wrapper: the wide content it clips doesn't count
+  testing.expectEqual(690, document.getElementById('panel').getBoundingClientRect().width);
+</script>
+
+<div style="display:flex; width:1000px; gap:10px">
+  <div style="display:contents">Some text<div id="after_text" style="flex:1; height:5px"></div>tail</div>
+</div>
+<div style="display:flex; width:1000px; gap:10px">Some text<div id="unwrapped" style="flex:1; height:5px"></div>tail</div>
+
+<script id="a_display_contents_items_text_runs_are_items">
+  // The text before the grower, and after it, are items of their own: the
+  // grower takes what they and the gaps leave, as it would without the
+  // wrapper
+  const unwrapped = document.getElementById('unwrapped').getBoundingClientRect().width;
+  testing.expectTrue(unwrapped < 980);
+  testing.expectEqual(unwrapped, document.getElementById('after_text').getBoundingClientRect().width);
+</script>
+
+<div style="display:flex; width:1000px">
+  <div style="display:contents">
+    <div id="held" style="flex:1 1 0; min-width:700px"></div>
+    <div id="rest" style="flex:1 1 0"></div>
+  </div>
+</div>
+
+<script id="a_display_contents_items_minimum_holds_its_share">
+  // The 700px minimum takes its space from the other grower, as it would
+  // without the wrapper
+  testing.expectEqual(700, document.getElementById('held').getBoundingClientRect().width);
+  testing.expectEqual(300, document.getElementById('rest').getBoundingClientRect().width);
+</script>

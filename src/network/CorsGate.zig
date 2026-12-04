@@ -161,6 +161,12 @@ pub fn isSafelistedHeader(name: []const u8, value: []const u8) bool {
     return false;
 }
 
+// Fetch decides on the preflight before a request can be intercepted: it's for
+// the page's headers, not the ones an intercepting client replaced them with.
+fn preflightHeaders(transfer: *const Transfer) []const Transfer.RequestHeader {
+    return transfer._intercept_original_headers orelse transfer.req_headers.items;
+}
+
 fn requiresPreflight(transfer: *const Transfer) bool {
     const req = &transfer.req;
 
@@ -168,7 +174,7 @@ fn requiresPreflight(transfer: *const Transfer) bool {
         return true;
     }
 
-    for (transfer.req_headers.items) |hdr| {
+    for (preflightHeaders(transfer)) |hdr| {
         // Only authored headers can trigger a preflight
         if (hdr.source != .author) continue;
         if (!isSafelistedHeader(hdr.name, hdr.value)) return true;
@@ -250,7 +256,7 @@ pub fn check(self: *CorsGate, transfer: *Transfer) !Result {
 
 fn collectAuthoredHeaders(transfer: *Transfer, allocator: std.mem.Allocator) !std.ArrayList([]const u8) {
     var header_names: std.ArrayList([]const u8) = .empty;
-    for (transfer.req_headers.items) |hdr| {
+    for (preflightHeaders(transfer)) |hdr| {
         if (hdr.source != .author) continue;
         if (isSafelistedHeader(hdr.name, hdr.value)) continue;
         try header_names.append(allocator, try std.ascii.allocLowerString(allocator, hdr.name));

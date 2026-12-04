@@ -101,6 +101,10 @@ intercepts: std.ArrayList(@import("network.zig").Intercept) = .empty,
 // phase it's blocked in.
 blocked_requests: std.AutoHashMapUnmanaged(u32, @import("network.zig").InterceptPhase) = .empty,
 
+// The requests whose responseStarted was sent when an intercept blocked
+// their response: it isn't sent again when the response is delivered.
+response_started: std.AutoHashMapUnmanaged(u32, void) = .empty,
+
 // How many messages are being dispatched. More than 1 when a message is
 // dispatched during a sync wait (a blocking script or a sync XHR waiting for
 // network.continueRequest), from inside the command that runs the script.
@@ -237,6 +241,7 @@ pub fn deinit(self: *BiDi) void {
     self.execute_pending.deinit(allocator);
     self.input_state.deinit(allocator);
     self.blocked_requests.deinit(allocator);
+    self.response_started.deinit(allocator);
 
     self.node_registry.deinit();
     self.notification.deinit();

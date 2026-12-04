@@ -83,6 +83,19 @@ fn send(target: *CDP.Target, session_id: []const u8, transfer: *const Transfer, 
     } }, .{ .session_id = session_id });
 }
 
+pub fn sendWarning(cmd: *CDP.Command, text: []const u8) !void {
+    const attached = attachedSession(cmd) orelse return;
+    if (attached.log_enabled == false) {
+        return;
+    }
+    return cmd.sendEvent("Log.entryAdded", .{ .entry = .{
+        .source = "other",
+        .level = "warning",
+        .text = text,
+        .timestamp = lp.datetime.milliTimestamp(.real),
+    } }, .{ .session_id = attached.id });
+}
+
 // A response with an error status, reported when it arrives, as Chrome's
 // FrameConsole::ReportResourceResponseReceived does. That includes a
 // document's: the error page the server sent is what the frame shows.
@@ -353,5 +366,69 @@ test "cdp.log: entries go to the sessions that enabled the domain" {
     try testing.waitForPage(bc);
 
     try testing.expectEqual(3, (try sentEntries(&ctx, "SID-AUX")).len);
+    try testing.expectEqual(0, (try sentEntries(&ctx, "SID-LOG")).len);
+}
+
+test "cdp.log: a refused override is reported to the session that sent it" {
+    testing.expectLog(&.{ .cdp, .cdp, .cdp });
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-LOG", .target_id = "FID-0000000LOG".*, .session_id = "SID-LOG" });
+    _ = try bc.attachSession(try testing.firstTarget(bc), "SID-AUX", null);
+    try ctx.processMessage(.{ .id = 1, .method = "Log.enable" });
+    try ctx.processMessage(.{ .id = 2, .method = "Log.enable", .sessionId = "SID-AUX" });
+
+    try ctx.processMessage(.{ .id = 3, .method = "Emulation.setUserAgentOverride", .params = .{ .userAgent = "Mozilla/5.0 (Macintosh)" } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try ctx.processMessage(.{ .id = 4, .method = "Network.setUserAgentOverride", .params = .{ .userAgent = "mozilla/5.0" } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try ctx.processMessage(.{ .id = 5, .method = "Emulation.setTimezoneOverride", .params = .{ .timezoneId = "Asia/Tokyo" } });
+    try ctx.expectSentResult(null, .{ .id = 5 });
+    try ctx.processMessage(.{ .id = 6, .method = "Network.setExtraHTTPHeaders", .params = .{ .headers = .{ .@"User-Agent" = "Mozilla/5.0", .@"X-Ok" = "1" } } });
+    try ctx.expectSentResult(null, .{ .id = 6 });
+
+    const entries = try sentEntries(&ctx, "SID-LOG");
+    try testing.expectEqual(4, entries.len);
+    const texts = [_][]const u8{
+        "User agent override ignored: it must not contain Mozilla.",
+        "User agent override ignored: it must not contain Mozilla.",
+        "Time zone override ignored: the browser was not started with --cdp-allow-timezone-override.",
+        "User-Agent header ignored: it must not contain Mozilla.",
+    };
+    for (entries, texts) |entry, text| {
+        try testing.expectEqualSlices(u8, "other", entry.get("source").?.string);
+        try testing.expectEqualSlices(u8, "warning", entry.get("level").?.string);
+        try testing.expectEqualSlices(u8, text, entry.get("text").?.string);
+        try testing.expect(entry.get("timestamp").? == .integer);
+        try testing.expect(entry.get("url") == null);
+    }
+
+    // SID-AUX enabled Log too, but sent none of the commands.
+    try testing.expectEqual(0, (try sentEntries(&ctx, "SID-AUX")).len);
+}
+
+test "cdp.log: an override that is applied, or a session without Log, gets no entry" {
+    testing.expectLog(&.{ .cdp, .cdp });
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-LOG", .target_id = "FID-0000000LOG".*, .session_id = "SID-LOG" });
+
+    // Log never enabled
+    try ctx.processMessage(.{ .id = 1, .method = "Emulation.setUserAgentOverride", .params = .{ .userAgent = "Mozilla/5.0" } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    // enabled, then disabled
+    try ctx.processMessage(.{ .id = 2, .method = "Log.enable" });
+    try ctx.processMessage(.{ .id = 3, .method = "Log.disable" });
+    try ctx.processMessage(.{ .id = 4, .method = "Emulation.setUserAgentOverride", .params = .{ .userAgent = "Mozilla/5.0" } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+
+    // enabled, applied
+    try ctx.processMessage(.{ .id = 5, .method = "Log.enable" });
+    try ctx.processMessage(.{ .id = 6, .method = "Emulation.setUserAgentOverride", .params = .{ .userAgent = "Bot/1.0" } });
+    try ctx.expectSentResult(null, .{ .id = 6 });
+    try ctx.processMessage(.{ .id = 7, .method = "Emulation.setTimezoneOverride", .params = .{ .timezoneId = "" } });
+    try ctx.expectSentResult(null, .{ .id = 7 });
+
     try testing.expectEqual(0, (try sentEntries(&ctx, "SID-LOG")).len);
 }

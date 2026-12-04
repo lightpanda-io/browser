@@ -218,14 +218,6 @@ fn getThresholds(self: *const IntersectionObserver) []const f64 {
     return self._threshold;
 }
 
-fn getDelay(self: *const IntersectionObserver) i32 {
-    return self._delay;
-}
-
-fn getTrackVisibility(self: *const IntersectionObserver) bool {
-    return self._track_visibility;
-}
-
 pub fn deinit(self: *IntersectionObserver, page: *Page) void {
     self._callback.release();
     releaseAll(self._pending_entries.items, page);
@@ -329,8 +321,8 @@ const not_computed: IntersectionData = .{
     .root_bounds = .{},
 };
 
-// Rects are client rects (getBoundingClientRect), moved by the scroll offsets
-// of the scroll containers they're in.
+// Rects are client rects (getBoundingClientRect), which the scroll
+// containers they're in have moved.
 fn calculateIntersection(self: *const IntersectionObserver, target: *Element, frame: *Frame) IntersectionData {
     // A display:none target has no box.
     const owner = target.ownerFrame(frame) orelse return not_computed;
@@ -338,8 +330,7 @@ fn calculateIntersection(self: *const IntersectionObserver, target: *Element, fr
         return not_computed;
     }
 
-    // getBoundingClientRect doesn't apply the scroll offsets, Chrome's does
-    const target_rect = moved(target.boundingClientRectValuesForVisible(frame), scrolledBy(target, owner));
+    const target_rect: Rect = target.boundingClientRectValuesForVisible(frame);
     // What's left of the target as it's mapped towards the root (null once
     // nothing is), and how far it moved from the target's own client space.
     var visible: ?Rect = target_rect;
@@ -354,7 +345,7 @@ fn calculateIntersection(self: *const IntersectionObserver, target: *Element, fr
             if (!root.isVisible(frame)) {
                 return not_computed;
             }
-            const root_rect = moved(root.boundingClientRectValuesForVisible(frame), scrolledBy(root, owner));
+            const root_rect: Rect = root.boundingClientRectValuesForVisible(frame);
             break :blk self.applyRootMargin(root_rect);
         }
 
@@ -371,8 +362,7 @@ fn calculateIntersection(self: *const IntersectionObserver, target: *Element, fr
                 visible = null;
             }
             const origin = iframe.clientOrigin(parent);
-            const scrolled = scrolledBy(iframe, parent);
-            const step: Point = .{ .x = origin.x - scrolled.x, .y = origin.y - scrolled.y };
+            const step: Point = .{ .x = origin.x, .y = origin.y };
             if (visible) |rect| {
                 visible = moved(rect, .{ .x = -step.x, .y = -step.y });
             }
@@ -431,24 +421,6 @@ fn viewportRect(frame: *Frame) Rect {
         .width = @floatFromInt(window.getInnerWidth(frame)),
         .height = @floatFromInt(window.getInnerHeight(frame)),
     };
-}
-
-// How far the scroll containers el is in have scrolled it.
-fn scrolledBy(el: *Element, owner: *Frame) Point {
-    const positions = &owner.page.element_scroll_positions;
-    if (positions.count() == 0) {
-        return .{};
-    }
-    var total: Point = .{};
-    var current = el.asNode().parentElement();
-    while (current) |ancestor| {
-        if (positions.get(ancestor)) |pos| {
-            total.x += @floatFromInt(pos.x);
-            total.y += @floatFromInt(pos.y);
-        }
-        current = ancestor.asNode().parentElement();
-    }
-    return total;
 }
 
 // rootMargin grows (or, negative, shrinks) the root's rect; percentages are
@@ -596,10 +568,6 @@ pub const IntersectionObserverEntry = struct {
         return self._target;
     }
 
-    fn getTime(self: *const IntersectionObserverEntry) f64 {
-        return self._time;
-    }
-
     pub fn getBoundingClientRect(self: *const IntersectionObserverEntry) *DOMRect {
         return self._bounding_client_rect;
     }
@@ -612,14 +580,6 @@ pub const IntersectionObserverEntry = struct {
         return self._root_bounds;
     }
 
-    fn getIntersectionRatio(self: *const IntersectionObserverEntry) f64 {
-        return self._intersection_ratio;
-    }
-
-    fn getIsIntersecting(self: *const IntersectionObserverEntry) bool {
-        return self._is_intersecting;
-    }
-
     pub const JsApi = struct {
         pub const bridge = js.Bridge(IntersectionObserverEntry);
 
@@ -629,12 +589,12 @@ pub const IntersectionObserverEntry = struct {
         };
 
         pub const target = bridge.accessor(IntersectionObserverEntry.getTarget, null, .{});
-        pub const time = bridge.accessor(IntersectionObserverEntry.getTime, null, .{});
+        pub const time = bridge.fastAccessor("_time", null);
         pub const boundingClientRect = bridge.accessor(IntersectionObserverEntry.getBoundingClientRect, null, .{});
         pub const intersectionRect = bridge.accessor(IntersectionObserverEntry.getIntersectionRect, null, .{});
         pub const rootBounds = bridge.accessor(IntersectionObserverEntry.getRootBounds, null, .{});
-        pub const intersectionRatio = bridge.accessor(IntersectionObserverEntry.getIntersectionRatio, null, .{});
-        pub const isIntersecting = bridge.accessor(IntersectionObserverEntry.getIsIntersecting, null, .{});
+        pub const intersectionRatio = bridge.fastAccessor("_intersection_ratio", null);
+        pub const isIntersecting = bridge.fastAccessor("_is_intersecting", null);
     };
 };
 
@@ -652,8 +612,8 @@ pub const JsApi = struct {
     pub const rootMargin = bridge.accessor(IntersectionObserver.getRootMargin, null, .{});
     pub const scrollMargin = bridge.accessor(IntersectionObserver.getScrollMargin, null, .{});
     pub const thresholds = bridge.accessor(IntersectionObserver.getThresholds, null, .{});
-    pub const delay = bridge.accessor(IntersectionObserver.getDelay, null, .{});
-    pub const trackVisibility = bridge.accessor(IntersectionObserver.getTrackVisibility, null, .{});
+    pub const delay = bridge.fastAccessor("_delay", null);
+    pub const trackVisibility = bridge.fastAccessor("_track_visibility", null);
 
     pub const observe = bridge.function(IntersectionObserver.observe, .{});
     pub const unobserve = bridge.function(IntersectionObserver.unobserve, .{});

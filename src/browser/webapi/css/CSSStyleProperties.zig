@@ -51,6 +51,10 @@ fn setNamed(self: *CSSStyleProperties, name: []const u8, value: js.Value, frame:
         return error.NotHandled;
     }
     const dash_case = try camelCaseToDashCase(frame.local_arena, name);
+    if (properties.isKnown(dash_case) == false) {
+        // only CSS propeties are attributes, anything else is a JS Property
+        return error.NotHandled;
+    }
     // `[LegacyNullToEmptyString] CSSOMString`: a JS null becomes "", which
     // removes the declaration, instead of the string "null".
     try self.asCSSStyleDeclaration().setProperty(dash_case, if (value.isNull()) "" else try value.toZig([]const u8), null, frame);
@@ -175,6 +179,10 @@ pub const JsApi = struct {
     pub const Meta = struct {
         pub const name = "CSSStyleProperties";
         pub var class_id: bridge.ClassId = undefined;
+        // getComputedStyle hands out a new wrapper per call over the
+        // page-lived object cached per (element, pseudo).
+        pub const optional_identity = true;
+        pub const shared_instance = true;
     };
 
     pub const @"[]" = bridge.namedIndexed(CSSStyleProperties.getNamed, CSSStyleProperties.setNamed, null, null, null, .{ .ce_reactions = true });

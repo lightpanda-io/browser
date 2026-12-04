@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<script>
+  // both graphs fail to link on prepared-bad.js's unresolvable import
+  const errors = [];
+  window.addEventListener('error', (e) => {
+    errors.push(e.error?.name);
+    e.preventDefault();
+  });
+</script>
+<script type=module>
+  import './modules/prepared-m1.js';
+  import './modules/prepared-m2.js';
+</script>
+<script type=module>
+  import './modules/prepared-bad.js';
+</script>
+<script id=prepared_module_linked_twice>
+  testing.onload(() => {
+    testing.expectEqual(['TypeError', 'TypeError'], errors);
+  });
+</script>

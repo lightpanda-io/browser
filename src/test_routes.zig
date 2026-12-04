@@ -466,6 +466,23 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    // Plain text documents in a legacy encoding and in UTF-16 (BOM only).
+    if (std.mem.eql(u8, path, "/src/browser/tests/latin1.txt")) {
+        return req.respond("caf\xe9 & <b>", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain; charset=iso-8859-1" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/src/browser/tests/utf16le.txt")) {
+        return req.respond("\xff\xfec\x00a\x00f\x00\xe9\x00<\x00", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/plain" },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/src/browser/tests/401")) {
         return req.respond("No", .{
             .status = .unauthorized,
@@ -672,6 +689,48 @@ pub fn handle(req: *std.http.Server.Request) !void {
         return req.respond("\x82\xa0\x93\xfa", .{
             .extra_headers = &.{
                 .{ .name = "Content-Type", .value = "text/plain; charset=Shift_JIS" },
+            },
+        });
+    }
+
+    // Latin-1 documents for responseXML and responseType "document".
+    if (std.mem.eql(u8, path, "/xhr/latin1.html")) {
+        return req.respond("<p>caf\xe9</p>", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/html; charset=windows-1252" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/latin1_meta.html")) {
+        return req.respond("<meta charset=windows-1252><p>caf\xe9</p>", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/html" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/latin1.xml")) {
+        return req.respond("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><r>caf\xe9</r>", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/xml" },
+            },
+        });
+    }
+
+    if (std.mem.eql(u8, path, "/xhr/latin1_header.xml")) {
+        return req.respond("<r>caf\xe9</r>", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "application/xml; charset=iso-8859-1" },
+            },
+        });
+    }
+
+    // A UTF-8 BOM that contradicts the Content-Type charset.
+    if (std.mem.eql(u8, path, "/xhr/utf8_bom.html")) {
+        return req.respond("\xEF\xBB\xBF<p>caf\xC3\xA9</p>", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/html; charset=windows-1252" },
             },
         });
     }

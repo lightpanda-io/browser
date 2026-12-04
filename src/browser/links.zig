@@ -22,7 +22,7 @@ const AXNode = @import("../server/cdp/AXNode.zig");
 const Element = @import("webapi/Element.zig");
 const Node = @import("webapi/Node.zig");
 const Frame = @import("Frame.zig");
-const Selector = @import("webapi/selector/Selector.zig");
+const TreeWalker = @import("webapi/TreeWalker.zig");
 const log = @import("../lightpanda.zig").log;
 
 const Allocator = std.mem.Allocator;
@@ -64,34 +64,29 @@ pub fn collectLinks(arena: Allocator, root: *Node, frame: *Frame) ![]Link {
     var links: std.StringArrayHashMapUnmanaged(Link) = .empty;
     var labels: Label.LabelByForIndex = .{};
 
-    if (Selector.querySelectorAll(root, "a[href]", frame)) |list| {
-        defer list.deinit(frame.page);
+    // The flat tree, as the semantic tree walks it: links in shadow roots count.
+    var tw = TreeWalker.Flat.init(root, .{ .frame = frame });
+    while (tw.next()) |node| {
+        const anchor = node.is(Element.Html.Anchor) orelse continue;
+        const el = anchor.asElement();
+        if (!el.hasAttributeSafe(comptime .wrap("href")) or !el.isVisible(frame)) continue;
 
-        for (list._nodes) |node| {
-            const anchor = node.is(Element.Html.Anchor) orelse continue;
-            const el = anchor.asElement();
-            if (!el.isVisible(frame)) continue;
+        const href = anchor.getHref(frame) catch |err| {
+            log.debug(.app, "resolve href failed", .{ .err = err });
+            continue;
+        };
+        if (href.len == 0) continue;
 
-            const href = anchor.getHref(frame) catch |err| {
-                log.debug(.app, "resolve href failed", .{ .err = err });
-                continue;
-            };
-            if (href.len == 0) continue;
-
-            const gop = try links.getOrPut(arena, href);
-            if (gop.found_existing) {
-                if (gop.value_ptr.text == null) gop.value_ptr.text = try AXNode.fromNode(node).getName(frame, arena, &labels);
-                continue;
-            }
-            gop.value_ptr.* = .{
-                .node = node,
-                .text = try AXNode.fromNode(node).getName(frame, arena, &labels),
-                .href = href,
-            };
+        const gop = try links.getOrPut(arena, href);
+        if (gop.found_existing) {
+            if (gop.value_ptr.text == null) gop.value_ptr.text = try AXNode.fromNode(node).getName(frame, arena, &labels);
+            continue;
         }
-    } else |err| {
-        log.debug(.app, "query links failed", .{ .err = err });
-        return err;
+        gop.value_ptr.* = .{
+            .node = node,
+            .text = try AXNode.fromNode(node).getName(frame, arena, &labels),
+            .href = href,
+        };
     }
 
     return links.values();

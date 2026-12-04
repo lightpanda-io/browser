@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<div style="display:flex; width:600px">
+  <div id=cell style="max-width:80px; padding:0 12px"><input id=field style="width:100%; padding:0; border:0"></div>
+  <div id=block_cell><input id=block_field style="display:block; padding:0; border:0"></div>
+</div>
+<script id=percent_width_control_in_a_sized_to_content_box>
+  // The cell is as wide as its content, and a field 100% of it keeps the
+  // field's own width: it doesn't collapse to the cell's padding
+  const field = document.getElementById('field');
+  testing.expectTrue(field.getBoundingClientRect().width > 0);
+  testing.expectTrue(document.getElementById('cell').getBoundingClientRect().width > 24);
+  testing.expectTrue(document.getElementById('block_field').getBoundingClientRect().width > 0);
+</script>

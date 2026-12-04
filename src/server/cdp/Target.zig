@@ -569,12 +569,14 @@ pub fn logEnable(self: *Target, attached: *BrowserContext.AttachedSession) !void
     try notification.register(.http_response_header_done, attached, onLogResponseHeaderDone);
     errdefer notification.unregister(.http_response_header_done, attached);
     try notification.register(.http_request_fail, attached, onLogRequestFail);
+    attached.log_enabled = true;
 }
 
 pub fn logDisable(self: *Target, attached: *BrowserContext.AttachedSession) void {
     const notification = self.bc.notification;
     notification.unregister(.http_response_header_done, attached);
     notification.unregister(.http_request_fail, attached);
+    attached.log_enabled = false;
 }
 
 fn onLogResponseHeaderDone(ctx: *anyopaque, msg: *const Notification.ResponseHeaderDone) !void {

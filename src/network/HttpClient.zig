@@ -1246,6 +1246,10 @@ fn pipeline(self: *Client, transfer: *Transfer, from: SubmitFrom) !void {
                         lp.metrics.robots_access.incr(.deny);
                         return transfer.failAsync(error.RobotsBlocked);
                     },
+                    .robots_unreachable => {
+                        lp.metrics.robots_access.incr(.deny);
+                        return transfer.failAsync(error.RobotsUnreachable);
+                    },
                     .pending => return,
                 }
             }
@@ -1801,7 +1805,8 @@ fn drainInbox(self: *Client, mode: DrainMode) !void {
 // Predicate for Inbox.popIf during sync_wait drains. Always allows
 // ping/close/disconnect (control frames must be observed). CDP and BiDi
 // data messages are filtered: only the Fetch interception methods, and
-// BiDi's network.continueRequest / network.failRequest, are safe to
+// BiDi's network.continueRequest / continueResponse / failRequest /
+// provideResponse, are safe to
 // dispatch from inside a JS callback (they mutate transfer state via the
 // interception gate; they don't touch page / session / V8 state). The
 // check is exact on the parsed `method` field — no substring matching
@@ -1841,7 +1846,9 @@ fn isFetchInterceptionMethod(method: []const u8) bool {
 fn isBidiInterceptionMethod(method_: ?[]const u8) bool {
     const method = method_ orelse return false;
     return std.mem.eql(u8, method, "network.continueRequest") or
-        std.mem.eql(u8, method, "network.failRequest");
+        std.mem.eql(u8, method, "network.failRequest") or
+        std.mem.eql(u8, method, "network.provideResponse") or
+        std.mem.eql(u8, method, "network.continueResponse");
 }
 
 // True for inbox messages that mean "this page/connection is going away".
@@ -2601,12 +2608,20 @@ fn fulfillRedirectInner(
     headers: []const http.Header,
     location: []const u8,
 ) !void {
+    // The fulfilled response replaces the one the transfer holds, if any: the
+    // redirect notifications report it. Set before applyRedirectTarget
+    // changes the url and the redirect count.
+    transfer.setResponseHead(status, findHeader(headers, "content-type"));
+    transfer.setResponseHeaders(headers);
+
     // retrieve cookies from the fulfilled response's headers.
     try transfer.applySetCookies(headers);
 
     transfer.redirectTiming(headers);
     try transfer.applyRedirectTarget(transfer.req.url, location, status);
-    try self.pipeline(transfer, .after_intercept);
+    // Like a redirect from the network: the next hop is reported, and can be
+    // intercepted.
+    try self.pipeline(transfer, .redirect);
 }
 
 // The explicit opt-out for Request.shutdown_callback, for callers that hold
@@ -2799,7 +2814,8 @@ pub const Transfer = struct {
     _redirect_count: u8 = 0,
 
     // Fetch.continueRequest header overrides apply to a single network hop. We
-    // need to restore (and hence capture) the original headers.
+    // need to restore (and hence capture) the original headers. CorsGate also
+    // uses them for the preflight.
     _intercept_original_headers: ?[]const RequestHeader = null,
 
     // Fetch.continueRequest's interceptResponse override.
@@ -4332,7 +4348,7 @@ pub const Transfer = struct {
         }
     }
 
-    const RequestHeader = struct {
+    pub const RequestHeader = struct {
         name: []const u8,
         value: []const u8,
         source: HeaderSource = .user_agent,
@@ -5353,6 +5369,8 @@ test "HttpClient: allowDuringSyncWait allows only the BiDi interception methods"
     const cases = [_]struct { ?[]const u8, bool }{
         .{ "network.continueRequest", true },
         .{ "network.failRequest", true },
+        .{ "network.provideResponse", true },
+        .{ "network.continueResponse", true },
         .{ "network.addIntercept", false },
         .{ "script.evaluate", false },
         .{ null, false },
@@ -6654,10 +6672,12 @@ test "HttpClient: fulfillIntercepted follows a 3xx redirect" {
     defer pool.deinit();
 
     // Only network.config (httpMaxRedirects, which ignores its config),
-    // network.cache and the (empty) connection pool are read on this path.
+    // network.cache, network.web_bot_auth and the (empty) connection pool are
+    // read on this path.
     var net: Network = undefined;
     net.cache = Cache.noop;
     net.adblocker = null;
+    net.web_bot_auth = null;
     // An empty pool makes processTransfer queue the re-issued request
     // instead of putting it on the wire — the queue IS the capture.
     net.available = .{};
