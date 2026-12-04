@@ -163,7 +163,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "properties": {
                 \\    "script": { "type": "string", "description": "JavaScript run in the page context. A bare trailing expression, or `return` with top-level `await`, is the result." },
                 \\    "url": { "type": "string", "description": "Optional URL to navigate to before evaluating. An empty string is treated as omitted." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." },
+                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds for the navigation to `url`; it does not bound the script. Defaults to 10000." },
                 \\    "save": { "type": "string", "description": "Optional bridge-store key. The evaluate's return value is stored under this name and re-exposed as `lp.<name>` to subsequent evaluates. Objects, arrays, and strings are serialized automatically — no JSON.stringify needed." }
                 \\  },
                 \\  "required": ["script"]
@@ -417,7 +417,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "properties": {
                 \\    "key": { "type": "string", "description": "The key to press (e.g. 'Enter', 'Tab', 'a')." },
                 \\    "selector": { "type": "string", "description": "Optional CSS selector of the element to target. Preferred over backendNodeId." },
-                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID of the element to target. Defaults to the document when neither selector nor backendNodeId is provided; 0 is treated as omitted." }
+                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID of the element to target. Defaults to the focused element (document.activeElement) when neither selector nor backendNodeId is provided; 0 is treated as omitted." }
                 \\  },
                 \\  "required": ["key"]
                 \\}

@@ -206,7 +206,7 @@ fn note(tool: browser_tools.Tool) []const u8 {
         .evaluate => "Page-side JS escape hatch; resolves to text (JSON for objects/arrays). Several under one `Promise.all` wait on their page-side fetches and timers at the same time.",
         .extract => "The only primitive returning a real JS value (object/array). The schema is its only argument. See schema below.",
         .classify => "Classifies page state or candidate elements via a decision model (Gemini Decisions or TypeSafe Jev): an array of categories, or an object of presets and questions. Replay calls the model live and needs " ++ lp.App.decision_env_hint ++ ".",
-        .waitForSelector => "`waitFor*` default timeout 5000 ms.",
+        .waitForSelector => "`waitFor*` default timeout 5000 ms, or 15000 ms for `waitForSelector`/`waitForScript` before `load`.",
         .waitForScript => "Re-evaluates page JS until truthy.",
         .waitForState => "",
         .screenshot => "`path` is required: writes a PNG of the text layout.",
@@ -328,7 +328,7 @@ const prose_tail =
     \\| `extract is not defined` (or click/fill/…) | These are methods on the page object, not globals → `const page = new Page(); await page.goto(url); page.extract(...)` |
     \\| `Page must be called with new` | `Page(...)` called without `new` → `const page = new Page();` |
     \\| `page is not navigated or has been closed` | A method on a fresh `new Page()` (or a closed page) → `await page.goto(url)` first |
-    \\| `page handle is no longer valid` | Used a page after a later `goto` on the **same** page replaced it → read it before navigating away. Sibling pages from other `new Page()` calls stay valid. |
+    \\| `page handle is no longer valid` | A `goto` on the **same** page closed it and has not succeeded: still in flight (not awaited), failed, or timed out → `await page.goto(...)` before using it (a successful `goto` rebinds the handle). Sibling pages from other `new Page()` calls stay valid. |
     \\| `document is not defined` | DOM API in script context → use `page.extract` or `page.evaluate` |
     \\| `[object Promise]` where an evaluate result should be | `page.evaluate` is async → `await page.evaluate(...)` |
     \\| `require is not defined` | Not Node.js |
