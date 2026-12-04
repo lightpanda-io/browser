@@ -994,6 +994,46 @@ test "cdp.dom: scrollIntoViewIfNeeded brings the node's quads into the viewport"
     try testing.expect((try ls.local.compileAndRun("document.elementFromPoint(" ++ rect ++ ".x, " ++ rect ++ ".y) === far", null)).isTrue());
 }
 
+test "cdp.dom: scrollIntoViewIfNeeded scrolls the containers the node is in" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-A", .url = "mcp_actions.html" });
+    const frame = (try testing.firstTarget(bc)).mainFrame().?;
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    try ctx.processMessage(.{ .id = 1, .method = "DOM.performSearch", .params = .{ .query = "#btn" } });
+    try ctx.expectSentResult(.{ .searchId = "0", .resultCount = 1 }, .{ .id = 1 });
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "DOM.getSearchResults",
+        .params = .{ .searchId = "0", .fromIndex = 0, .toIndex = 1 },
+    });
+    try ctx.expectSentResult(.{ .nodeIds = &.{1} }, .{ .id = 2 });
+
+    // Inside the window, but below the fold of a scrolling list: clipped
+    // from a click at its box until the list scrolls
+    _ = try ls.local.compileAndRun(
+        \\const far = document.getElementById('btn');
+        \\const list = document.createElement('div');
+        \\list.style.cssText = 'height:50px; overflow:auto';
+        \\list.innerHTML = '<div style="height:200px"></div>';
+        \\far.before(list);
+        \\list.appendChild(far);
+    , null);
+    const rect = "far.getBoundingClientRect()";
+    try testing.expect((try ls.local.compileAndRun(rect ++ ".bottom <= window.innerHeight && document.elementFromPoint(" ++ rect ++ ".x + 1, " ++ rect ++ ".y + 1) !== far", null)).isTrue());
+
+    try ctx.processMessage(.{ .id = 3, .method = "DOM.scrollIntoViewIfNeeded", .params = .{ .nodeId = 1 } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+
+    try testing.expect((try ls.local.compileAndRun("list.scrollTop > 0 && window.scrollY === 0", null)).isTrue());
+    try testing.expect((try ls.local.compileAndRun("document.elementFromPoint(" ++ rect ++ ".x + 1, " ++ rect ++ ".y + 1) === far", null)).isTrue());
+}
+
 test "cdp.dom: focus errors on an element that can't take focus" {
     var ctx = try testing.context();
     defer ctx.deinit();

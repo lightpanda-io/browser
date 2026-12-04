@@ -94,6 +94,7 @@ line_resume: ?LineResume = null,
 // The last wrapping row's line layout.zig measured whole, see WrapLine
 wrap_line: ?WrapLine = null,
 origin_memo: ?OriginMemo = null,
+shift_memo: ?ShiftMemo = null,
 
 // Inline writes the memos take without a bump: a top only drops the
 // element's geometry, a height can stop at a declared one (see heightWritten).
@@ -102,6 +103,10 @@ inline_bumps: usize = 0,
 // Inline writes that move a box no memo holds, like a transform (see
 // geometryVersion).
 origin_bumps: usize = 0,
+
+// Element scrolls: they move the boxes inside, not the layout (see
+// layout.scrollShift), so they only reach what a hit reads.
+scroll_bumps: usize = 0,
 
 // A box that sizes others by its content couldn't be flagged (see
 // setSizesOthers), in the layout memo's current version.
@@ -1483,6 +1488,7 @@ pub fn detachedChanged(self: *StyleManager, node: *Node) bool {
     self.line_resume = null;
     self.wrap_line = null;
     self.origin_memo = null;
+    self.shift_memo = null;
     self.markQueriesStale();
     if (self.dirty) {
         return true;
@@ -3646,6 +3652,7 @@ fn rebuild(self: *StyleManager) !void {
     self.line_resume = null;
     self.wrap_line = null;
     self.origin_memo = null;
+    self.shift_memo = null;
 
     self.next_doc_order = 1;
     self.rule_layers = .empty;
@@ -4028,6 +4035,15 @@ pub fn overflowAxes(self: *StyleManager, el: *Element) Element.ScrollAxes {
     self.rebuildIfDirty() catch return .{};
     const x, const y = self.geometry.ownPair(self.arena.allocator(), el, "overflow_x_scrolls", "overflow_y_scrolls", self.frame);
     return .{ .x = x, .y = y };
+}
+
+/// Whether a script can scroll `el`: its overflow on either axis is hidden,
+/// auto, scroll or overlay (clip makes no scroll container). The other axis
+/// then computes to auto or hidden (CSS Overflow 3), so it scrolls on both.
+pub fn isScrollContainer(self: *StyleManager, el: *Element) bool {
+    self.rebuildIfDirty() catch return false;
+    const x, const y = self.geometry.ownPair(self.arena.allocator(), el, "overflow_x_couples", "overflow_y_couples", self.frame);
+    return x or y;
 }
 
 /// The axes along which `el` keeps a scroll from chaining out of it: its own
@@ -5527,7 +5543,12 @@ const HitBands = struct {
 // or focus change does through BoxScope: extent_bumps when the layout memo
 // kept the rest, layout_bumps when it couldn't.
 fn hitVersion(self: *const StyleManager) usize {
-    return self.extentVersion() + self.inline_bumps;
+    return self.extentVersion() + self.inline_bumps + self.scroll_bumps;
+}
+
+/// An element's scroll position changed
+pub fn elementScrolled(self: *StyleManager) void {
+    self.scroll_bumps += 1;
 }
 
 /// Bumped by every change that can resize or move a box, a transform
@@ -5603,6 +5624,28 @@ pub fn originMemo(self: *StyleManager, el: *Element) ?struct { x: f64, y: f64 } 
 pub fn setOriginMemo(self: *StyleManager, el: *Element, x: f64, y: f64) void {
     const window = self.frame.window;
     self.origin_memo = .{ .version = self.hitVersion(), .scroll_x = window.getScrollX(), .scroll_y = window.getScrollY(), .el = el, .x = x, .y = y };
+}
+
+/// The scroll shift of the content of the last box layout.scrollShift
+/// walked up from, like OriginMemo. The window's scroll doesn't move it.
+const ShiftMemo = struct {
+    version: usize, // hitVersion: no box moved, nothing scrolled
+    el: *Element,
+    x: f64,
+    y: f64,
+};
+
+pub fn shiftMemo(self: *StyleManager, el: *Element) ?struct { x: f64, y: f64 } {
+    self.rebuildIfDirty() catch return null;
+    const saved = self.shift_memo orelse return null;
+    if (saved.el != el or saved.version != self.hitVersion()) {
+        return null;
+    }
+    return .{ .x = saved.x, .y = saved.y };
+}
+
+pub fn setShiftMemo(self: *StyleManager, el: *Element, x: f64, y: f64) void {
+    self.shift_memo = .{ .version = self.hitVersion(), .el = el, .x = x, .y = y };
 }
 
 /// Null when the last line walked wasn't `parent`'s, or a box moved since.

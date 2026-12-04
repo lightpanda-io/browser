@@ -321,8 +321,8 @@ const not_computed: IntersectionData = .{
     .root_bounds = .{},
 };
 
-// Rects are client rects (getBoundingClientRect), moved by the scroll offsets
-// of the scroll containers they're in.
+// Rects are client rects (getBoundingClientRect), which the scroll
+// containers they're in have moved.
 fn calculateIntersection(self: *const IntersectionObserver, target: *Element, frame: *Frame) IntersectionData {
     // A display:none target has no box.
     const owner = target.ownerFrame(frame) orelse return not_computed;
@@ -330,8 +330,7 @@ fn calculateIntersection(self: *const IntersectionObserver, target: *Element, fr
         return not_computed;
     }
 
-    // getBoundingClientRect doesn't apply the scroll offsets, Chrome's does
-    const target_rect = moved(target.boundingClientRectValuesForVisible(frame), scrolledBy(target, owner));
+    const target_rect: Rect = target.boundingClientRectValuesForVisible(frame);
     // What's left of the target as it's mapped towards the root (null once
     // nothing is), and how far it moved from the target's own client space.
     var visible: ?Rect = target_rect;
@@ -346,7 +345,7 @@ fn calculateIntersection(self: *const IntersectionObserver, target: *Element, fr
             if (!root.isVisible(frame)) {
                 return not_computed;
             }
-            const root_rect = moved(root.boundingClientRectValuesForVisible(frame), scrolledBy(root, owner));
+            const root_rect: Rect = root.boundingClientRectValuesForVisible(frame);
             break :blk self.applyRootMargin(root_rect);
         }
 
@@ -363,8 +362,7 @@ fn calculateIntersection(self: *const IntersectionObserver, target: *Element, fr
                 visible = null;
             }
             const origin = iframe.clientOrigin(parent);
-            const scrolled = scrolledBy(iframe, parent);
-            const step: Point = .{ .x = origin.x - scrolled.x, .y = origin.y - scrolled.y };
+            const step: Point = .{ .x = origin.x, .y = origin.y };
             if (visible) |rect| {
                 visible = moved(rect, .{ .x = -step.x, .y = -step.y });
             }
@@ -423,24 +421,6 @@ fn viewportRect(frame: *Frame) Rect {
         .width = @floatFromInt(window.getInnerWidth(frame)),
         .height = @floatFromInt(window.getInnerHeight(frame)),
     };
-}
-
-// How far the scroll containers el is in have scrolled it.
-fn scrolledBy(el: *Element, owner: *Frame) Point {
-    const positions = &owner.page.element_scroll_positions;
-    if (positions.count() == 0) {
-        return .{};
-    }
-    var total: Point = .{};
-    var current = el.asNode().parentElement();
-    while (current) |ancestor| {
-        if (positions.get(ancestor)) |pos| {
-            total.x += @floatFromInt(pos.x);
-            total.y += @floatFromInt(pos.y);
-        }
-        current = ancestor.asNode().parentElement();
-    }
-    return total;
 }
 
 // rootMargin grows (or, negative, shrinks) the root's rect; percentages are
