@@ -104,21 +104,29 @@ pub fn onMessage(self: *const Driver, msg: *Inbox.Message) anyerror!void {
 }
 
 // Worker Thread. We're processing messages from the inbox.
-pub fn onPing(self: *const Driver, body: []const u8) void {
-    const l = self.link() orelse return;
-    l.sendPong(body) catch |err| {
+pub fn onPing(self: *const Driver, ping: Inbox.Message.Ping) void {
+    ping.link.sendPong(ping.body) catch |err| {
         log.debug(self.scope, "pong", .{ .err = err });
     };
 }
 
-// Worker Thread. The worker is being given a link
+// Worker Thread. The worker is being given a link: BiDi's replaces the one it
+// had, CDP's is a connection joining its browser (sharedbrowser).
 pub fn onLink(self: *const Driver, l: *Link) void {
     switch (self.impl) {
+        .cdp => |cdp| cdp.addGuest(l),
         .bidi => |bidi| bidi.adoptLink(l),
-        .cdp => {
-            // a CDP worker is born with its link and never offered another
-            log.err(self.scope, "unexpected link", .{});
-            l.destroy();
+    }
+}
+
+// Worker Thread. A guest left; the worker carries on.
+pub fn onGuestGone(self: *const Driver, gone: Inbox.Message.GuestGone) void {
+    switch (self.impl) {
+        .cdp => |cdp| cdp.removeGuest(gone.link, gone.err),
+        .bidi => {
+            if (comptime lp.IS_DEBUG) {
+                lp.assert(false, "Driver.onGuestGone bidi", .{});
+            }
         },
     }
 }

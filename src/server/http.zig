@@ -752,9 +752,22 @@ fn gateOpen(server: *const Server, gate: Route.Gate) bool {
     };
 }
 
-// GET / (cdp)
 fn upgradeCDP(server: *Server, conn: *Connection, req: *Connection.Request) !Served {
-    return upgradeSpawn(server, conn, req, .cdp);
+    if (server.shared_browser == false) {
+        return upgradeSpawn(server, conn, req, .cdp);
+    }
+    // --experimental-features sharedbrowser
+    const worker = server.sharedWorker() orelse {
+        //  this is the first connection, so it's a normal CDP connection
+        return upgradeSpawn(server, conn, req, .cdp);
+    };
+
+    // this is a guest connection
+    if (server.webSocketsFull()) {
+        lp.metrics.serve_connection_limit.incr();
+        return serveHTTPResponse(server, conn, req, .{ .static = service_unavailable_response });
+    }
+    return upgrade(server, conn, req, .{ .guest = worker });
 }
 
 // GET /json/version (cdp)
@@ -1124,6 +1137,7 @@ pub fn buildJSONVersionResponse(app: *const App, ws_url: []const u8) ![]const u8
 const Upgrade = union(enum) {
     spawn: Driver.Protocol,
     attach: *Server.Worker,
+    guest: *Server.Worker, // a CDP connection joining a running worker's browser
 };
 
 // Shared upgrade path: validate the WebSocket headers, write the 101, and
@@ -1155,6 +1169,7 @@ fn upgrade(server: *Server, conn: *Connection, req: *Connection.Request, target:
     switch (target) {
         .spawn => |protocol| server.upgradeConnection(conn, protocol),
         .attach => |worker| server.attachConnection(worker, conn),
+        .guest => |worker| server.attachGuest(worker, conn),
     }
     return .upgraded;
 }

@@ -41,6 +41,8 @@ const Frame = @import("../../browser/Frame.zig");
 const Session = @import("../../browser/Session.zig");
 const html5ever = @import("../../browser/parser/html5ever.zig");
 
+const Link = @import("../Link.zig");
+
 const fetch = @import("domains/fetch.zig");
 const network_domain = @import("domains/network.zig");
 
@@ -284,7 +286,7 @@ pub fn close(self: *Target) !void {
                 .targetId = target_id,
                 .sessionId = session.id,
                 .reason = "Render process gone.",
-            }, .{ .session_id = session.parent_id });
+            }, .{ .session_id = session.parent_id, .link = session.link });
         }
         try cdp.sendEvent("Target.targetDestroyed", .{ .targetId = target_id }, .{});
     }
@@ -621,10 +623,10 @@ pub fn webmcpDisable(self: *Target) void {
     notification.unregister(.model_context_tool_removed, self);
 }
 
-/// The first session attached to the target.
-pub fn attachPrimarySession(self: *Target, session_id: []const u8) !*BrowserContext.AttachedSession {
+/// The first session attached to the target, `link`'s.
+pub fn attachPrimarySession(self: *Target, session_id: []const u8, link: *Link) !*BrowserContext.AttachedSession {
     lp.assert(self.session_id == null, "CDP.Target.attachPrimarySession already attached", .{});
-    const attached = try self.bc.attachSession(self, session_id, null);
+    const attached = try self.bc.attachSession(self, session_id, null, link);
     self.session_id = attached.id;
     return attached;
 }

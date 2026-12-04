@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const id = @import("../id.zig");
 const CDP = @import("../CDP.zig");
+const Link = @import("../../Link.zig");
 
 const URL = @import("../../../browser/URL.zig");
 const js = @import("../../../browser/js/js.zig");
@@ -244,9 +245,10 @@ fn createTarget(cmd: *CDP.Command) !void {
         },
     }, .{});
 
-    // attach to the target only if auto attach is set.
+    // attach to the target only if auto attach is set (by the browser's own
+    // connection, whoever created the target)
     if (cmd.cdp.target_auto_attach) {
-        try doAttachtoTarget(cmd, target);
+        try doAttachtoTarget(cmd, target, &cmd.cdp.link);
     }
 
     if (URL.isAboutBlank(params.url) == false) {
@@ -292,7 +294,7 @@ fn attachToTarget(cmd: *CDP.Command) !void {
     // browser session while the page session is live — get a distinct
     // auxiliary session so they don't collide with the primary one.
     if (target.session_id == null) {
-        try doAttachtoTarget(cmd, target);
+        try doAttachtoTarget(cmd, target, cmd.link);
         return cmd.sendResult(.{ .sessionId = target.session_id }, .{});
     }
 
@@ -305,12 +307,12 @@ fn attachToTarget(cmd: *CDP.Command) !void {
         cmd.cdp.resolveSessionId(session_id) orelse return error.UnknownSessionId
     else
         null;
-    const session = try bc.attachSession(target, cmd.cdp.session_id_gen.next(), parent_id);
+    const session = try bc.attachSession(target, cmd.cdp.session_id_gen.next(), parent_id, cmd.link);
 
     try cmd.sendEvent("Target.attachedToTarget", AttachToTarget{
         .sessionId = session.id,
         .targetInfo = targetInfo(target).?,
-    }, .{ .session_id = parent_id });
+    }, .{ .session_id = parent_id, .link = cmd.link });
 
     return cmd.sendResult(.{ .sessionId = session.id }, .{});
 }
@@ -331,7 +333,7 @@ fn attachToBrowserTarget(cmd: *CDP.Command) !void {
             // Chrome doesn't send a browserContextId in this case.
             .browserContextId = null,
         },
-    }, .{});
+    }, .{ .link = cmd.link });
 
     cdp.browser_session_id = session_id;
 
@@ -414,7 +416,7 @@ fn sendMessageToTarget(cmd: *CDP.Command) !void {
     }
 
     var aw = std.Io.Writer.Allocating.init(cmd.arena);
-    cmd.cdp.dispatch(cmd.arena, .{ .capture = &aw.writer }, params.message, params.sessionId) catch |err| {
+    cmd.cdp.dispatch(cmd.arena, .{ .capture = &aw.writer }, cmd.link, params.message, params.sessionId) catch |err| {
         log.debug(.cdp, "internal dispatch error", .{ .err = err, .id = cmd.input.id, .message = params.message });
         return err;
     };
@@ -422,7 +424,7 @@ fn sendMessageToTarget(cmd: *CDP.Command) !void {
     try cmd.sendEvent("Target.receivedMessageFromTarget", .{
         .message = aw.written(),
         .sessionId = params.sessionId,
-    }, .{});
+    }, .{ .link = cmd.link });
 }
 
 fn detachFromTarget(cmd: *CDP.Command) !void {
@@ -456,13 +458,17 @@ fn detachFromTarget(cmd: *CDP.Command) !void {
 
     if (requested_session_id) |requested| {
         const session = bc.attached_sessions.get(requested) orelse return error.UnknownSessionId;
+        if (session.link != cmd.link) {
+            // another connection's (via -experimental-features sharedbrowser)
+            return error.UnknownSessionId;
+        }
         const session_id = session.id;
         const parent_id = session.parent_id;
 
         session.target.fetchDisableForSession(session_id);
         try cmd.sendEvent("Target.detachedFromTarget", .{
             .sessionId = session_id,
-        }, .{ .session_id = parent_id });
+        }, .{ .session_id = parent_id, .link = session.link });
         _ = bc.detachSession(session_id);
     }
 
@@ -529,7 +535,7 @@ fn setAutoAttach(cmd: *CDP.Command) !void {
                 target.fetchDisableForSession(session_id);
                 try cmd.sendEvent("Target.detachedFromTarget", .{
                     .sessionId = session_id,
-                }, .{});
+                }, .{ .link = cmd.cdp.linkFor(session_id) });
                 _ = bc.detachSession(session_id);
             }
         }
@@ -546,7 +552,7 @@ fn setAutoAttach(cmd: *CDP.Command) !void {
             if (target.mainFrame()) |frame| {
                 // the target_id == the frame_id of the "root" frame
                 target.target_id = id.toFrameId(frame._frame_id);
-                try doAttachtoTarget(cmd, target);
+                try doAttachtoTarget(cmd, target, cmd.link);
             }
         }
         try cmd.sendResult(null, .{});
@@ -584,19 +590,20 @@ fn setAutoAttach(cmd: *CDP.Command) !void {
     try cmd.sendResult(null, .{});
 }
 
-fn doAttachtoTarget(cmd: *CDP.Command, target: *CDP.Target) !void {
+// Attaches `link`, the connection that asked or the one auto-attaching.
+fn doAttachtoTarget(cmd: *CDP.Command, target: *CDP.Target, link: *Link) !void {
     const parent_id = target.session_id;
 
     if (target.session_id == null) {
         // extra_headers should not be kept on a new frame or tab
         target.extra_headers.clearRetainingCapacity();
-        _ = try target.attachPrimarySession(cmd.cdp.session_id_gen.next());
+        _ = try target.attachPrimarySession(cmd.cdp.session_id_gen.next(), link);
     }
 
     try cmd.sendEvent("Target.attachedToTarget", AttachToTarget{
         .sessionId = target.session_id.?,
         .targetInfo = targetInfo(target).?,
-    }, .{ .session_id = parent_id });
+    }, .{ .session_id = parent_id, .link = link });
 }
 
 const AttachToTarget = struct {
@@ -1157,7 +1164,7 @@ test "cdp.target: detachFromTarget releases the auxiliary session's inspector se
         .session_id = "SID-PRIMARY",
         .target_id = "TID-000000000B".*,
     });
-    _ = try bc.attachSession(try testing.firstTarget(bc), "SID-AUX", null);
+    _ = try bc.attachSession(try testing.firstTarget(bc), "SID-AUX", null, &bc.cdp.link);
 
     try ctx.processMessage(.{ .id = 10, .method = "Runtime.evaluate", .sessionId = "SID-AUX", .params = .{ .expression = "1 + 1", .returnByValue = true } });
     try ctx.expectSentResult(.{ .result = .{ .type = "number", .value = 2 } }, .{ .id = 10, .session_id = "SID-AUX" });
@@ -1185,7 +1192,7 @@ test "cdp.target: detachFromTarget drops the auxiliary session's pending respons
         .session_id = "SID-PRIMARY",
         .target_id = "TID-000000000B".*,
     });
-    _ = try bc.attachSession(try testing.firstTarget(bc), "SID-AUX", null);
+    _ = try bc.attachSession(try testing.firstTarget(bc), "SID-AUX", null, &bc.cdp.link);
 
     try ctx.processMessage(.{ .id = 10, .method = "Runtime.enable", .sessionId = "SID-AUX" });
     try ctx.expectSentResult(null, .{ .id = 10, .session_id = "SID-AUX" });
