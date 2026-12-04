@@ -109,22 +109,17 @@ fn mimeFromExtension(name: []const u8) []const u8 {
 
 const testing = @import("../testing.zig");
 test "file_input: selectFiles releases the files when it fails" {
-    const page = try testing.pageTest("bidi/input_file.html", .{});
+    const page = try testing.pageTest("mcp_actions.html", .{});
     defer page.close();
     const frame = page.frame().?;
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    {
-        const f = try tmp.dir.createFile(lp.io, "a.txt", .{ .truncate = true });
-        defer f.close(lp.io);
-        try f.writeStreamingAll(lp.io, "aaa");
-    }
-    const path = try testing.tmpPath(&tmp, "a.txt");
+    const path = try testing.writeTmpFile(&tmp, "a.txt", "aaa");
 
     // Not a file input: selectFiles fails before the FileList holds the files.
     // The test runner reports a leak if they aren't released.
-    const input = frame.document.getElementById("txt").?.as(Input);
+    const input = frame.document.getElementById("inp").?.as(Input);
     const files = try loadFromDisk(testing.arena_allocator, frame.page, &.{path});
     try testing.expectError(error.InvalidStateError, input.selectFiles(files, frame));
 }

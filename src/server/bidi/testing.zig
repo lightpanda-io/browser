@@ -38,6 +38,7 @@ pub const expectError = base.expectError;
 pub const expectLog = base.expectLog;
 pub const silenceLog = base.silenceLog;
 pub const tmpPath = base.tmpPath;
+pub const writeTmpFile = base.writeTmpFile;
 
 // Where the test http server serves src/browser/tests from.
 pub const test_server = "http://127.0.0.1:9582/src/browser/tests/";

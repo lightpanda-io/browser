@@ -161,7 +161,7 @@ fn setFiles(cmd: *BiDi.Command) !void {
     if (element.isDisabled()) {
         return cmd.sendError("unable to set file input", "element is disabled");
     }
-    if (p.files.len > 1 and element.getAttributeSafe(comptime .wrap("multiple")) == null) {
+    if (p.files.len > 1 and element.getAttributeInterned("multiple") == null) {
         return cmd.sendError("unable to set file input", "element doesn't accept multiple files");
     }
 
@@ -1239,13 +1239,6 @@ test "bidi.input: teardown while actions are parked" {
     try ctx.expectNotAnswered(1);
 }
 
-fn writeTmpFile(tmp: *std.testing.TmpDir, name: []const u8, data: []const u8) ![]const u8 {
-    const f = try tmp.dir.createFile(lp.io, name, .{ .truncate = true });
-    defer f.close(lp.io);
-    try f.writeStreamingAll(lp.io, data);
-    return testing.tmpPath(tmp, name);
-}
-
 fn setFilesMsg(ctx: *testing.TestContext, id: u64, context_id: []const u8, shared_id: []const u8, files: []const []const u8) !void {
     return ctx.processMessage(.{
         .id = id,
@@ -1271,8 +1264,8 @@ test "bidi.input: setFiles" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const a = try writeTmpFile(&tmp, "a.txt", "aaa");
-    const b = try writeTmpFile(&tmp, "b.png", "bbbb");
+    const a = try testing.writeTmpFile(&tmp, "a.txt", "aaa");
+    const b = try testing.writeTmpFile(&tmp, "b.png", "bbbb");
 
     try setFilesMsg(&ctx, 2, context_id, "1", &.{a});
     try ctx.expectSentResult(null, .{ .id = 2 });
@@ -1318,7 +1311,7 @@ test "bidi.input: setFiles errors" {
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const a = try writeTmpFile(&tmp, "a.txt", "aaa");
+    const a = try testing.writeTmpFile(&tmp, "a.txt", "aaa");
     const missing = try testing.tmpPath(&tmp, "missing.txt");
 
     // an unknown sharedId is "no such node", one that isn't an element is
