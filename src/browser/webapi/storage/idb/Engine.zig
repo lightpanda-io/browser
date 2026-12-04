@@ -47,7 +47,7 @@ _gate_waiters: std.DoublyLinkedList = .{},
 pub const GateWaiter = struct {
     node: std.DoublyLinkedList.Node = .{},
     // A bit unusual. Normally, if we need to tear something down when the frame
-    // is destroyed, we track that on the frame (see Frame._file_lists). And
+    // is destroyed, we track that on the frame (see Frame._message_ports). And
     // we _could_ do that here too, but the Engine still needs the list, so that
     // would require book-keeping in 2 lists. Instead, Engine owns the list and
     // we track the *js.Context (because it needs to work for both WGS and
