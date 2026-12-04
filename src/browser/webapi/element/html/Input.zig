@@ -311,7 +311,9 @@ fn getFiles(self: *Input, frame: *Frame) !?*FileList {
 }
 
 /// Simulates the user selecting files: replaces the file list and fires
-/// `input` + `change`. Used by CDP `DOM.setFileInputFiles`.
+/// `input` + `change`. Used by CDP `DOM.setFileInputFiles` and BiDi
+/// `input.setFiles`. Files at refcount 0 are owned by the call, even when it
+/// fails.
 pub fn selectFiles(self: *Input, files: []const *File, frame: *Frame) !void {
     try self.replaceFiles(files, frame);
 
@@ -326,17 +328,22 @@ pub fn selectFiles(self: *Input, files: []const *File, frame: *Frame) !void {
 /// The FileList holds a reference on each File (whose backing arena is reference
 /// counted via its Blob proto), so we acquire on the incoming files and release
 /// the outgoing ones; the page releases whatever remains at teardown.
+/// The references are taken first, so on an error a File created at refcount
+/// 0 (see selectFiles) is released rather than leaked.
 fn replaceFiles(self: *Input, files: []const *File, frame: *Frame) !void {
+    for (files) |file| {
+        file._proto.acquireRef();
+    }
+    errdefer for (files) |file| {
+        file._proto.releaseRef(frame.page);
+    };
+
     if (self._input_type != .file) {
         return error.InvalidStateError;
     }
 
     const fl = try self.ensureFileList(frame);
     const dupe = try frame.page_arena.dupe(*File, files);
-
-    for (dupe) |file| {
-        file._proto.acquireRef();
-    }
 
     for (fl._files) |old| {
         old._proto.releaseRef(frame.page);
