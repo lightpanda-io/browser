@@ -62,7 +62,7 @@ jobs:
       - name: upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: lightpanda-build-release
+          name: lightpanda-linux-x86-build-release
           path: |
             zig-out/bin/lightpanda
           # Keep main builds longer: zig-build-base reuses them as the base
@@ -98,7 +98,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           sha=$(git rev-parse HEAD^1)
-          run_id=$(gh api "repos/$REPO/actions/artifacts?name=lightpanda-build-release&per_page=100" \
+          run_id=$(gh api "repos/$REPO/actions/artifacts?name=lightpanda-linux-x86-build-release&per_page=100" \
             --jq "[.artifacts[]
                    | select(.expired == false
                             and .workflow_run.head_sha == \"$sha\"
@@ -112,7 +112,7 @@ jobs:
         if: steps.base.outputs.run_id != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: lightpanda-build-release
+          name: lightpanda-linux-x86-build-release
           path: zig-out/bin
           run-id: ${{ steps.base.outputs.run_id }}
           github-token: ${{ github.token }}
@@ -165,7 +165,7 @@ jobs:
       - name: download lightpanda release
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: lightpanda-build-release
+          name: lightpanda-linux-x86-build-release
 
       - run: chmod a+x ./lightpanda
 
@@ -224,7 +224,7 @@ jobs:
       - name: download lightpanda release
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: lightpanda-build-release
+          name: lightpanda-linux-x86-build-release
 
       - run: chmod a+x ./lightpanda
 
@@ -288,7 +288,7 @@ jobs:
       - name: download artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: lightpanda-build-release
+          name: lightpanda-linux-x86-build-release
 
       - run: chmod a+x ./lightpanda
 
@@ -372,7 +372,7 @@ jobs:
       - name: download artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: lightpanda-build-release
+          name: lightpanda-linux-x86-build-release
 
       - run: chmod a+x ./lightpanda
 
@@ -497,7 +497,7 @@ jobs:
       - name: download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: lightpanda-build-release
+          name: lightpanda-linux-x86-build-release
           path: bin-new
 
       - name: download base build
@@ -612,7 +612,7 @@ jobs:
       - name: download artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: lightpanda-build-release
+          name: lightpanda-linux-x86-build-release
 
       - run: chmod a+x ./lightpanda
 
@@ -635,7 +635,7 @@ jobs:
       - name: download artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: lightpanda-build-release
+          name: lightpanda-linux-x86-build-release
           path: bin
 
       - run: chmod a+x bin/lightpanda
@@ -660,7 +660,7 @@ jobs:
       - name: download artifact
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: lightpanda-build-release
+          name: lightpanda-linux-x86-build-release
 
       - run: chmod a+x ./lightpanda
 
