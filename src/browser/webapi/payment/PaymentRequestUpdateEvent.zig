@@ -22,6 +22,7 @@ const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
 
 const Event = @import("../Event.zig");
+const PaymentRequest = @import("PaymentRequest.zig");
 
 const String = lp.String;
 
@@ -78,6 +79,11 @@ fn updateWith(self: *PaymentRequestUpdateEvent, details: js.Value, exec: *const 
     const event = self._proto;
     if (!event._is_trusted or event._event_phase == .none or self._update != null) {
         return error.InvalidStateError;
+    }
+    if (event._target) |target| {
+        if (target.is(PaymentRequest)) |request| {
+            if (!request.isInteractive()) return error.InvalidStateError;
+        }
     }
     event._stop_propagation = true;
     event._stop_immediate_propagation = true;

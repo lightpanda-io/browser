@@ -157,18 +157,18 @@ pub const Pending = struct {
         // dispatchDirect drops its reference before returning.
         base.acquireRef();
         defer base.releaseRef(exec.page);
-
+        request.acquireRef();
         self._changing = true;
         frame._event_manager.dispatchDirect(request.asEventTarget(), base, .{ .context = "payment.methodchange" }) catch {};
         const update = update_event._update orelse {
-            self.answerChange(null);
+            self.finishUpdate(null);
             return true;
         };
         update_event._update = null;
         defer update.release();
 
-        // Until the page's promise settles.
-        request.acquireRef();
+        // The callbacks live in the request's realm: once its frame is gone
+        // they never run, and onFrameDestroyed drops the reference.
         const on_fulfilled = local.newCallback(Pending.onUpdate, self);
         const on_rejected = local.newCallback(Pending.onUpdateRejected, self);
         _ = update.local(local).thenAndCatch(on_fulfilled, on_rejected) catch self.finishUpdate(null);
@@ -176,6 +176,7 @@ pub const Pending = struct {
     }
 
     fn onUpdate(self: *Pending, value: ?js.Value) void {
+        if (self._resolver == null) return self.finishUpdate(null);
         const update = value orelse return self.finishUpdate(null);
         const exec = self._exec.get() orelse return self.finishUpdate(null);
 
@@ -186,7 +187,7 @@ pub const Pending = struct {
         try_catch.init(&ls.local);
         defer try_catch.deinit();
 
-        validateUpdate(update, self.owner(), exec) catch |err| {
+        const json = validatedUpdateJson(update, self.owner(), exec) catch |err| {
             if (try_catch.exceptionValue()) |exception| {
                 return self.failUpdate(&ls.local, .{ .value = exception });
             }
@@ -198,7 +199,7 @@ pub const Pending = struct {
                 else => .{ .type_error = "Invalid PaymentDetailsUpdate" },
             } });
         };
-        self.finishUpdate(update.toJson(exec.call_arena) catch null);
+        self.finishUpdate(json);
     }
 
     fn onUpdateRejected(self: *Pending, _: ?js.Value) void {
@@ -448,6 +449,10 @@ pub fn init(
     });
 }
 
+pub fn isInteractive(self: *const PaymentRequest) bool {
+    return self._pending._resolver != null;
+}
+
 pub fn deinit(self: *PaymentRequest, page: *Page) void {
     page.session.notification.unregister(.frame_destroyed, self);
     page.removeTarget(self._proto);
@@ -579,7 +584,7 @@ fn validateDetailsBase(
 }
 
 /// Chrome's ValidateAndConvertPaymentDetailsUpdate.
-fn validateUpdate(value: js.Value, request: *const PaymentRequest, exec: *const Execution) !void {
+fn validatedUpdateJson(value: js.Value, request: *const PaymentRequest, exec: *const Execution) !?[]const u8 {
     const update = try value.toZig(PaymentDetailsUpdate);
     _ = try validateDetailsBase(update.displayItems, update.shippingOptions, update.modifiers, request._shipping_type != null, exec);
     if (update.total) |total| {
@@ -588,6 +593,7 @@ fn validateUpdate(value: js.Value, request: *const PaymentRequest, exec: *const 
     if (update.@"error") |message| {
         try validateLength(message, exec);
     }
+    return value.toJson(exec.call_arena);
 }
 
 fn validateLength(s: []const u8, exec: *const Execution) !void {
@@ -833,8 +839,8 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
         updates: [2]?[]const u8 = undefined,
         update_count: usize = 0,
         // The other 'change-' requests get one change each, in this order:
-        // hang, abort, reject, invalid.
-        once: [4]Once = undefined,
+        // hang, abort, reject, invalid, unserializable, navigate.
+        once: [6]Once = undefined,
         once_count: usize = 0,
 
         const Once = struct {
@@ -970,10 +976,10 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
     try testing.htmlRunner("payment_request_hook.html", .{});
 
     try testing.expectEqual(1, mock.can_make_calls);
-    try testing.expectEqual(13, mock.show_calls);
-    try testing.expectEqual(4, mock.once_count);
+    try testing.expectEqual(15, mock.show_calls);
+    try testing.expectEqual(6, mock.once_count);
     for (mock.once) |once| try testing.expect(once.changed);
-    for (mock.once, [4]bool{ true, false, true, true }) |once, watched| try testing.expectEqual(watched, once.watched);
+    for (mock.once, [6]bool{ true, false, true, true, true, true }) |once, watched| try testing.expectEqual(watched, once.watched);
     try testing.expectEqual(3, mock.change_count);
     try testing.expectEqual([3]bool{ true, false, true }, mock.changed);
     try testing.expectEqual(2, mock.update_count);
@@ -984,6 +990,6 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
     try testing.expect(mock.saw_google_pay);
     try testing.expect(mock.saw_data);
     try testing.expect(mock.saw_total);
-    try testing.expectEqual(6, mock.abort_calls);
+    try testing.expectEqual(8, mock.abort_calls);
     try testing.expectEqualSlices(Hook.Completion, &.{ .success, .fail }, mock.completions[0..mock.completion_count]);
 }

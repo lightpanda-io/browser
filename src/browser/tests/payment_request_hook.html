@@ -77,7 +77,11 @@
 
     // The page aborts it from the handler and gives no update.
     const aborting = new PaymentRequest(METHODS, details('change-abort'));
-    aborting.onpaymentmethodchange = (e) => { e.target.abort(); };
+    let updateAfterAbort;
+    aborting.onpaymentmethodchange = (e) => {
+      e.target.abort();
+      try { e.updateWith({}); } catch (err) { updateAfterAbort = err.name; }
+    };
     const abortedInChange = await outcome(aborting.show());
 
     // A rejected update, or an invalid one, ends the payment.
@@ -87,6 +91,30 @@
     const invalid = new PaymentRequest(METHODS, details('change-invalid'));
     invalid.onpaymentmethodchange = (e) => e.updateWith({ total: { label: 'Total', amount: { currency: 'EUR', value: 'free' } } });
     const invalidated = await outcome(invalid.show());
+    const unserializable = new PaymentRequest(METHODS, details('change-unserializable'));
+    unserializable.onpaymentmethodchange = (e) => e.updateWith({
+      modifiers: [{ supportedMethods: 'https://google.com/pay', data: { n: 1n } }],
+    });
+    const unserialized = await outcome(unserializable.show());
+
+    // Its frame navigates away while the update, a promise of this realm, is
+    // pending; the promise then settles.
+    let lateUpdate;
+    const navigatedShow = await navigatedRealm('iframe', async (w) => {
+      const settled = [];
+      const req = new w.PaymentRequest(METHODS, details('change-navigate'));
+      const changed = new Promise((r) => {
+        req.onpaymentmethodchange = (e) => {
+          e.updateWith(new Promise((resolve) => { lateUpdate = resolve; }));
+          r();
+        };
+      });
+      req.show().then(() => settled.push('fulfilled'), () => settled.push('rejected'));
+      await changed;
+      return settled;
+    });
+    lateUpdate({ total: { label: 'Total', amount: { currency: 'EUR', value: '1.00' } } });
+    await new Promise((r) => setTimeout(r, 10));
 
     state.resolve();
     await state.done(async () => {
@@ -97,6 +125,9 @@
       testing.expectEqual('rejected AbortError', abortedInChange);
       testing.expectEqual('rejected AbortError', rejected);
       testing.expectEqual('rejected TypeError', invalidated);
+      testing.expectEqual('InvalidStateError', updateAfterAbort);
+      testing.expectEqual('rejected TypeError', unserialized);
+      testing.expectEqual([], navigatedShow);
       testing.expectEqual(true, canMake);
       testing.expectTrue(resp instanceof PaymentResponse);
       testing.expectEqual('order-42', resp.requestId);
