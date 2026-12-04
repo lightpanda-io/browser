@@ -328,7 +328,7 @@ const prose_tail =
     \\| `extract is not defined` (or click/fill/…) | These are methods on the page object, not globals → `const page = new Page(); await page.goto(url); page.extract(...)` |
     \\| `Page must be called with new` | `Page(...)` called without `new` → `const page = new Page();` |
     \\| `page is not navigated or has been closed` | A method on a fresh `new Page()` (or a closed page) → `await page.goto(url)` first |
-    \\| `page handle is no longer valid` | A `goto` on the **same** page failed or timed out after closing the page it replaced → `goto` again before using it (a successful `goto` rebinds the handle). Sibling pages from other `new Page()` calls stay valid. |
+    \\| `page handle is no longer valid` | A `goto` on the **same** page closed it and has not succeeded: still in flight (not awaited), failed, or timed out → `await page.goto(...)` before using it (a successful `goto` rebinds the handle). Sibling pages from other `new Page()` calls stay valid. |
     \\| `document is not defined` | DOM API in script context → use `page.extract` or `page.evaluate` |
     \\| `[object Promise]` where an evaluate result should be | `page.evaluate` is async → `await page.evaluate(...)` |
     \\| `require is not defined` | Not Node.js |
