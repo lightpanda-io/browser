@@ -70,6 +70,7 @@ grid: Group(Grid) = .{},
 container: Group(Container) = .{},
 
 layout_memo: LayoutMemo = .{},
+sizing_columns: usize = 0,
 
 // Inline writes of a property the layout memos read, and tree changes whose
 // cascade entries treeChanged dropped itself: boxes move either way.
@@ -5298,6 +5299,11 @@ pub fn setCacheBoxHeight(self: *StyleManager, el: *Element, height: f64, fixed: 
 
 /// Whether el's height is definite, as layout.definiteHeight last found
 pub fn getCachedDefinite(self: *StyleManager, el: *Element) ?bool {
+    // While measuring a column's items, a cached answer can depend on an
+    // item whose height isn't known yet, even several ancestors up.
+    if (self.sizing_columns != 0) {
+        return null;
+    }
     const memo = self.freshLayoutMemo() orelse return null;
     const entry = memo.map.getPtr(el) orelse return null;
     return switch (entry.heights.definite) {
@@ -5308,6 +5314,9 @@ pub fn getCachedDefinite(self: *StyleManager, el: *Element) ?bool {
 }
 
 pub fn setCachedDefinite(self: *StyleManager, el: *Element, definite: bool) void {
+    if (self.sizing_columns != 0) {
+        return;
+    }
     _ = self.freshLayoutMemo() orelse return;
     const entry = self.layoutEntry(el) orelse return;
     entry.heights.definite = if (definite) .yes else .no;
@@ -5338,24 +5347,17 @@ pub fn setHeightFrom(self: *StyleManager, reader: *Element, container: *Element)
 /// Starts sizing a flex column's items (layout.sizeColumn); false when that
 /// can't be remembered, which leaves them at their own heights.
 pub fn beginSizingItems(self: *StyleManager, column: *Element) bool {
-    const memo = self.freshLayoutMemo() orelse return false;
+    _ = self.freshLayoutMemo() orelse return false;
     const entry = self.layoutEntry(column) orelse return false;
     entry.heights.sizing_items = true;
-    // Until they're sized, their heights aren't definite: a box under one
-    // asking finds out from the column (layout.definiteHeight)
-    var children: TreeWalker.FlatChildren = .init(column.asNode(), .{ .frame = self.frame });
-    while (children.next()) |node| {
-        const el = node.is(Element) orelse continue;
-        if (memo.map.getPtr(el)) |item| {
-            item.heights.definite = .unknown;
-        }
-    }
+    self.sizing_columns += 1;
     return true;
 }
 
 /// The items are sized: their heights are cached, and one changing changes
 /// the others (see itemsResized).
 pub fn endSizingItems(self: *StyleManager, column: *Element) void {
+    self.sizing_columns -= 1;
     const memo = self.freshLayoutMemo() orelse return;
     const entry = memo.map.getPtr(column) orelse return;
     entry.heights.sizing_items = false;

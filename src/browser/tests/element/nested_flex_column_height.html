@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .column { display: flex; flex-direction: column; }
+  #leaf { height: 20px; }
+</style>
+<div class="column" style="height: 100px">
+  <div class="column">
+    <div class="column">
+      <div id="leaf"></div>
+    </div>
+  </div>
+</div>
+<script id="nested_columns_resolve_height">
+  testing.expectEqual('20px', getComputedStyle(document.getElementById('leaf')).height);
+</script>
