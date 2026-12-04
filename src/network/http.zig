@@ -405,11 +405,9 @@ pub const Connection = struct {
 
     pub fn commitHeaders(self: *const Connection) !void {
         try libcurl.curl_easy_setopt(self._easy, .http_header, self._header_list);
-        try libcurl.curl_easy_setopt(
-            self._easy,
-            .header_opt,
-            if (self._proxy_header_list != null) libcurl.CURLHEADER_SEPARATE else 0,
-        );
+        if (self._proxy_header_list != null) {
+            try libcurl.curl_easy_setopt(self._easy, .header_opt, libcurl.CURLHEADER_SEPARATE);
+        }
         try libcurl.curl_easy_setopt(self._easy, .proxy_header, self._proxy_header_list);
     }
 
