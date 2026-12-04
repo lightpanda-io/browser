@@ -454,7 +454,7 @@ fn tryCache(arena: std.mem.Allocator, candidate: CacheCandidate, private_cache: 
     // s-maxage, or must-revalidate. Lookups for such requests are otherwise
     // unrestricted; an origin answering per-user sends Vary: Authorization.
     const request_has_authorization = for (candidate.request_headers) |h| {
-        if (std.mem.eql(u8, h.name, "authorization")) break true;
+        if (std.ascii.eqlIgnoreCase(h.name, "authorization")) break true;
     } else false;
 
     if (request_has_authorization) {
