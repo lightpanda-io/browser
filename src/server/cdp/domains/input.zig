@@ -957,9 +957,9 @@ test "cdp.input: dispatchMouseEvent mouseWheel chains once the container is satu
     const chained = try ls.local.compileAndRun("document.getElementById('outerscroll').scrollTop === 400 && window.scrollY === 100", null);
     try testing.expect(chained.isTrue());
 
-    // The viewport moved the leaf up. The container's content below its box
-    // isn't clipped from hit-testing, so aim at the leaf again.
-    const moved_y = try (try ls.local.compileAndRun("document.getElementById('innerleaf').getBoundingClientRect().y", null)).toF64();
+    // The container's scroll moved the leaf out of its box, and the viewport
+    // moved the box up: aim at the box itself from now on.
+    const moved_y = try (try ls.local.compileAndRun("document.getElementById('outerscroll').getBoundingClientRect().y + 50", null)).toF64();
 
     // overscroll-behavior keeps the latch on a container that can't move, so
     // nothing scrolls at all.

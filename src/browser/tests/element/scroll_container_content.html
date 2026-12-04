@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body style="margin:0">
+<div id="list" style="height:100px; width:200px; overflow:auto">
+  <div style="height:300px"></div>
+  <div id="item" style="height:20px"></div>
+  <div style="height:300px"></div>
+</div>
+<div id="outer" style="height:100px; width:200px; overflow:hidden">
+  <div style="height:150px"></div>
+  <div id="inner" style="height:80px; overflow:auto">
+    <div style="height:200px"></div>
+    <div id="deep" style="height:20px"></div>
+  </div>
+</div>
+<div id="pinned-in" style="height:50px; overflow:auto">
+  <div style="height:500px"></div>
+  <div id="pinned" style="position:fixed; top:400px; left:0; width:50px; height:10px"></div>
+</div>
+</body>
+
+<script id="a_scroll_moves_the_content">
+{
+  const list = document.getElementById('list');
+  const item = document.getElementById('item');
+  testing.expectEqual(300, item.getBoundingClientRect().top);
+  list.scrollTop = 250;
+  testing.expectEqual(50, item.getBoundingClientRect().top);
+  testing.expectEqual('item', document.elementFromPoint(100, 55)?.id);
+  list.scrollTop = 0;
+  testing.expectEqual(300, item.getBoundingClientRect().top);
+}
+</script>
+
+<script id="scroll_into_view_scrolls_the_container">
+{
+  const list = document.getElementById('list');
+  const item = document.getElementById('item');
+  item.scrollIntoView({ block: 'nearest' });
+  // Its bottom at the container's
+  testing.expectEqual(220, list.scrollTop);
+  testing.expectEqual(80, item.getBoundingClientRect().top);
+  testing.expectEqual('item', document.elementFromPoint(100, 90)?.id);
+}
+</script>
+
+<script id="scroll_into_view_scrolls_each_container">
+{
+  const deep = document.getElementById('deep');
+  deep.scrollIntoView({ block: 'nearest' });
+  const r = deep.getBoundingClientRect();
+  const outer = document.getElementById('outer').getBoundingClientRect();
+  testing.expectEqual(true, r.top >= outer.top && r.bottom <= outer.bottom);
+  testing.expectEqual('deep', document.elementFromPoint(100, r.top + 5)?.id);
+}
+</script>
+
+<script id="a_fixed_box_stays_put">
+{
+  const pinned = document.getElementById('pinned');
+  document.getElementById('pinned-in').scrollTop = 100;
+  testing.expectEqual(400, pinned.getBoundingClientRect().top);
+}
+</script>
+
+<div id="aligned" style="height:100px; width:200px; overflow:auto">
+  <div style="height:300px"></div>
+  <div id="row" style="height:20px"></div>
+  <div style="height:300px"></div>
+</div>
+
+<script id="scroll_into_view_aligns_as_asked">
+{
+  const aligned = document.getElementById('aligned');
+  const row = document.getElementById('row');
+  row.scrollIntoView({ block: 'center' });
+  testing.expectEqual(260, aligned.scrollTop);
+  row.scrollIntoView({ block: 'start' });
+  testing.expectEqual(300, aligned.scrollTop);
+  row.scrollIntoView({ block: 'end' });
+  testing.expectEqual(220, aligned.scrollTop);
+  aligned.scrollTop = 0;
+  row.scrollIntoView(false);
+  testing.expectEqual(220, aligned.scrollTop);
+  aligned.scrollTop = 0;
+  row.scrollIntoView();
+  testing.expectEqual(300, aligned.scrollTop);
+}
+</script>
+
+<div id="needed" style="height:100px; width:200px; overflow:auto">
+  <div style="height:300px"></div>
+  <div id="needed-row" style="height:20px"></div>
+  <div style="height:300px"></div>
+</div>
+<div id="after-needed" style="height:400px"></div>
+
+<script id="scroll_into_view_if_needed_centers_in_the_container">
+{
+  // What CDP's DOM.scrollIntoViewIfNeeded runs before a driver's click: the
+  // row is inside the window, but below its container's fold
+  const needed = document.getElementById('needed');
+  const row = document.getElementById('needed-row');
+  row.scrollIntoViewIfNeeded();
+  testing.expectEqual(260, needed.scrollTop);
+  const r = row.getBoundingClientRect();
+  testing.expectEqual('needed-row', document.elementFromPoint(r.left + 5, r.top + 5)?.id);
+  // Shown: nothing moves
+  row.scrollIntoViewIfNeeded();
+  testing.expectEqual(260, needed.scrollTop);
+  // Partly shown: to the nearest edge
+  needed.scrollTop = 210;
+  row.scrollIntoViewIfNeeded();
+  testing.expectEqual(220, needed.scrollTop);
+  needed.scrollTop = 0;
+  row.scrollIntoViewIfNeeded(false);
+  testing.expectEqual(220, needed.scrollTop);
+}
+</script>
+
+<div id="offsets" style="position:relative; height:100px; width:200px; overflow:auto">
+  <div style="height:300px"></div>
+  <div id="offsets-row" style="height:20px"></div>
+  <div id="one-inset" style="position:absolute; top:150px; width:50px; height:20px"></div>
+  <div style="height:300px"></div>
+</div>
+<div id="escapes" style="height:100px; width:200px; overflow:auto">
+  <div style="height:50px"></div>
+  <div id="static-abs" style="position:absolute; width:50px; height:20px"></div>
+  <div style="height:400px"></div>
+</div>
+
+<script id="offsets_stay_put">
+{
+  // offsetTop is the layout's: scripts take the scroll off themselves
+  const offsets = document.getElementById('offsets');
+  const row = document.getElementById('offsets-row');
+  const before = row.offsetTop;
+  offsets.scrollTop = 100;
+  testing.expectEqual(before, row.offsetTop);
+  testing.expectEqual(200, row.getBoundingClientRect().top - offsets.getBoundingClientRect().top);
+  offsets.scrollTop = 0;
+}
+</script>
+
+<script id="absolute_boxes_move_with_their_containing_block">
+{
+  const $ = (id) => document.getElementById(id);
+  const hitAt = (el) => { const r = el.getBoundingClientRect(); return document.elementFromPoint(r.left + 5, r.top + 5)?.id; };
+
+  // One inset, against the scroller it's in
+  $('offsets').scrollTop = 100;
+  testing.expectEqual(50, $('one-inset').getBoundingClientRect().top - $('offsets').getBoundingClientRect().top);
+  testing.expectEqual('one-inset', hitAt($('one-inset')));
+  $('offsets').scrollTop = 0;
+
+  // No inset, its containing block above the scroller: it doesn't move
+  const before = $('static-abs').getBoundingClientRect().top;
+  $('escapes').scrollTop = 30;
+  testing.expectEqual(before, $('static-abs').getBoundingClientRect().top);
+  testing.expectEqual('static-abs', hitAt($('static-abs')));
+  $('escapes').scrollTop = 0;
+}
+</script>

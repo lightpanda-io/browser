@@ -1735,10 +1735,12 @@
   deep.scrollIntoViewIfNeeded();
   testing.expectEqual(inView, window.scrollY);
 
-  // ...but it does scroll when the element is outside the band.
+  // ...but it does scroll when the element is outside the band: it centers
+  // it, as centerIfNeeded defaults to true.
   window.scrollTo(0, targetY + window.innerHeight + 100);
   deep.scrollIntoViewIfNeeded();
-  testing.expectEqual(targetY, window.scrollY);
+  const height = deep.getBoundingClientRect().height;
+  testing.expectEqual(Math.max(0, Math.round(targetY + height / 2 - window.innerHeight / 2)), window.scrollY);
 }
 </script>
 

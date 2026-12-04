@@ -1818,6 +1818,13 @@ fn documentOrigin(self: *Element, frame: *Frame) layout.Origin {
     return layout.boxOrigin(self, owner, frame);
 }
 
+/// Where the box is shown, in document coordinates: documentOrigin moved by
+/// the scroll containers it's in. offsetTop and offsetLeft don't move.
+fn shownOrigin(self: *Element, frame: *Frame) layout.Origin {
+    const owner = self.ownerFrame(frame) orelse return .{};
+    return layout.boxOrigin(self, owner, frame).minus(layout.scrollShift(self, owner));
+}
+
 // Plain rect values, no JS-backed allocation: the internal fast path shared by
 // getBoundingClientRect, getClientRects, and IntersectionObserver. A DOMRect is
 // only materialized at the JS boundary.
@@ -1843,7 +1850,7 @@ pub fn boundingClientRectValuesForVisible(self: *Element, frame: *Frame) DOMRect
 // position by the owning window's scroll position.
 pub fn clientOrigin(self: *Element, frame: *Frame) struct { x: f64, y: f64 } {
     const window = (self.ownerFrame(frame) orelse frame).window;
-    const origin = self.documentOrigin(frame);
+    const origin = self.shownOrigin(frame);
     return .{
         .x = origin.x - @as(f64, @floatFromInt(window.getScrollX())),
         .y = origin.y - @as(f64, @floatFromInt(window.getScrollY())),
@@ -2353,26 +2360,124 @@ pub fn clone(self: *Element, deep: bool, document: *const Node.Document, frame: 
 }
 
 pub fn scrollIntoViewIfNeeded(self: *Element, center_if_needed: ?bool, frame: *Frame) void {
-    _ = center_if_needed;
-    const y = self.documentOrigin(frame).y;
-    const scroll_y: f64 = @floatFromInt(frame.window.getScrollY());
-    const viewport_height: f64 = @floatFromInt(frame.window.getInnerHeight(frame));
-    if (y >= scroll_y and y < scroll_y + viewport_height) {
-        return;
+    // CDP's DOM.scrollIntoViewIfNeeded too: what a driver runs before a click
+    const alignment: ScrollAlign = if (center_if_needed orelse true) .center_if_needed else .nearest;
+    self.revealInScrollContainers(alignment, alignment, frame);
+    const delta = self.windowDelta(alignment, frame);
+    if (delta != 0) {
+        const window = frame.window;
+        window.scrollTo(.{ .x = 0 }, @intFromFloat(@max(0, @as(f64, @floatFromInt(window.getScrollY())) + delta)), frame) catch {};
     }
-    self.scrollIntoView(null, frame);
 }
 
-const ScrollIntoViewOpts = union {
+const ScrollIntoViewOpts = union(enum) {
     align_to_top: bool,
-    obj: js.Object,
+    opts: Opts,
+
+    const Opts = struct {
+        behavior: []const u8 = "",
+        block: []const u8 = "start",
+        @"inline": []const u8 = "nearest",
+    };
+};
+
+// ScrollLogicalPosition, and scrollIntoViewIfNeeded's centering
+const ScrollAlign = enum {
+    start,
+    center,
+    end,
+    nearest,
+    // Nothing when it's all shown, the nearest edge when part of it is,
+    // centered when none is
+    center_if_needed,
+
+    fn parse(value: []const u8, default: ScrollAlign) ScrollAlign {
+        const Logical = enum { start, center, end, nearest };
+        return switch (std.meta.stringToEnum(Logical, value) orelse return default) {
+            inline else => |logical| @field(ScrollAlign, @tagName(logical)),
+        };
+    }
+
+    // How far to scroll a scrollport at `port_start` of `port_size` so a box
+    // of `size` at `start` sits where this alignment puts it. `nearest`
+    // scrolls the least that shows it, whole pixels away from the edge.
+    fn delta(self: ScrollAlign, start: f64, size: f64, port_start: f64, port_size: f64) f64 {
+        return switch (self) {
+            .start => @round(start - port_start),
+            .end => @round(start + size - (port_start + port_size)),
+            .center => @round(start + size / 2 - (port_start + port_size / 2)),
+            .nearest => blk: {
+                if (start < port_start or size > port_size) {
+                    break :blk @floor(start - port_start);
+                }
+                const overflow = start + size - (port_start + port_size);
+                break :blk if (overflow > 0) @ceil(overflow) else 0;
+            },
+            .center_if_needed => blk: {
+                const end = start + size;
+                const port_end = port_start + port_size;
+                if (start >= port_start and end <= port_end) {
+                    break :blk 0;
+                }
+                if (end <= port_start or start >= port_end) {
+                    break :blk ScrollAlign.center.delta(start, size, port_start, port_size);
+                }
+                break :blk ScrollAlign.nearest.delta(start, size, port_start, port_size);
+            },
+        };
+    }
 };
 pub fn scrollIntoView(self: *Element, opts: ?ScrollIntoViewOpts, frame: *Frame) void {
-    _ = opts;
-    // Scroll the window so the element's top is brought into the viewport.
-    // Same top as getBoundingClientRect.
-    const y = self.documentOrigin(frame).y;
-    frame.window.scrollTo(.{ .x = 0 }, @trunc(@max(0, y)), frame) catch {};
+    var block: ScrollAlign = .start;
+    var inline_align: ScrollAlign = .nearest;
+    if (opts) |o| switch (o) {
+        .align_to_top => |top| block = if (top) .start else .end,
+        .opts => |d| {
+            block = .parse(d.block, .start);
+            inline_align = .parse(d.@"inline", .nearest);
+        },
+    };
+    self.revealInScrollContainers(block, inline_align, frame);
+    const window = frame.window;
+    const delta = self.windowDelta(block, frame);
+    window.scrollTo(.{ .x = 0 }, @intFromFloat(@max(0, @as(f64, @floatFromInt(window.getScrollY())) + delta)), frame) catch {};
+}
+
+// How far the window scrolls, vertically, to show the element as `block`
+// aligns it, once its scroll containers have (revealInScrollContainers)
+fn windowDelta(self: *Element, block: ScrollAlign, frame: *Frame) f64 {
+    const window = frame.window;
+    const y = self.shownOrigin(frame).y;
+    return block.delta(y, self.boxAxis(frame, .height), @floatFromInt(window.getScrollY()), @floatFromInt(window.getInnerHeight(frame)));
+}
+
+// Each scroll container that moves the element, nearest first, scrolls so
+// the element's box sits in its own as `block` and `inline` align it.
+fn revealInScrollContainers(self: *Element, block: ScrollAlign, inline_align: ScrollAlign, frame: *Frame) void {
+    const owner = self.ownerFrame(frame) orelse return;
+    const style_manager = &owner._style_manager;
+    var el = self;
+    // The boxes whose scroll moves it, as layout.scrollShift walks them
+    while (layout.placingBox(el, style_manager.position(el), owner)) |container| {
+        el = container;
+        if (container.isRootContainer()) {
+            return;
+        }
+        if (style_manager.isScrollContainer(container) == false or style_manager.hasDisplayContents(container)) {
+            continue;
+        }
+        // Read again after each scroll: the one below moved the element
+        const target = self.shownOrigin(frame);
+        const box = container.shownOrigin(frame);
+        const left = inline_align.delta(target.x, self.boxAxis(frame, .width), box.x, container.clientAxis(frame, .width));
+        const top = block.delta(target.y, self.boxAxis(frame, .height), box.y, container.clientAxis(frame, .height));
+        if (left != 0 or top != 0) {
+            _ = container.writeScroll(.{ .by = .{
+                .left = if (left != 0) @intFromFloat(left) else null,
+                .top = if (top != 0) @intFromFloat(top) else null,
+            } }, frame) catch {};
+        }
+    }
 }
 
 // The scrollTo/scrollBy argument shape shared with Window: positional (x, y)
@@ -2462,6 +2567,7 @@ fn writeScroll(self: *Element, write: ScrollWrite, frame: *Frame) !bool {
     }
     gop.value_ptr.x = x;
     gop.value_ptr.y = y;
+    owner._style_manager.elementScrolled();
     Frame.observers.intersectionScrolled(owner);
     try self.scheduleScrollEvents(gop.value_ptr, owner);
     return true;

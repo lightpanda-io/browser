@@ -1283,10 +1283,128 @@ pub const Origin = struct {
     x: f64 = 0,
     y: f64 = 0,
 
-    fn plus(self: Origin, other: Origin) Origin {
+    pub fn plus(self: Origin, other: Origin) Origin {
         return .{ .x = self.x + other.x, .y = self.y + other.y };
     }
+
+    pub fn minus(self: Origin, other: Origin) Origin {
+        return .{ .x = self.x - other.x, .y = self.y - other.y };
+    }
 };
+
+/// How far a scroll container's scroll position moves the boxes it
+/// contains. html and body scroll the viewport, which client coordinates
+/// already account for.
+pub fn ownScroll(self: *Element, owner: *Frame) Origin {
+    const positions = &owner.page.element_scroll_positions;
+    if (positions.count() == 0 or self.isRootContainer()) {
+        return .{};
+    }
+    const position = positions.get(self) orelse return .{};
+    return .{ .x = @floatFromInt(position.x), .y = @floatFromInt(position.y) };
+}
+
+/// How far the scroll containers `self` is in have moved its box from where
+/// layout (boxOrigin) puts it. Layout, offsetTop and the scroll extents stay
+/// unscrolled; client rects take this off. The rule is Document.hitTest's: a
+/// box moves with the content of the box placing it, its parent, or its
+/// containing block for an absolute box. A fixed box stays put.
+pub fn scrollShift(self: *Element, owner: *Frame) Origin {
+    if (owner.page.element_scroll_positions.count() == 0) {
+        return .{};
+    }
+    const style_manager = &owner._style_manager;
+    const first = placingBox(self, style_manager.position(self), owner) orelse return .{};
+    // Kept for the last box read: reading every child of one walks once
+    if (style_manager.shiftMemo(first)) |memo| {
+        return .{ .x = memo.x, .y = memo.y };
+    }
+    var shift: Origin = .{};
+    // Only the scroll of first or a box above it can move it, and most
+    // boxes have none: a walk of pointers, where the placing walk reads
+    // each box's style
+    var buf: [max_scrollers]Scroller = undefined;
+    if (scrollers(owner, &buf)) |list| {
+        if (hasScrollerAt(first, list, owner) == false) {
+            style_manager.setShiftMemo(first, 0, 0);
+            return shift;
+        }
+    }
+    var container: ?*Element = first;
+    while (container) |el| {
+        const by = ownScroll(el, owner);
+        if ((by.x != 0 or by.y != 0) and style_manager.hasDisplayContents(el) == false) {
+            shift = shift.plus(by);
+        }
+        container = placingBox(el, style_manager.position(el), owner);
+    }
+    style_manager.setShiftMemo(first, shift.x, shift.y);
+    return shift;
+}
+
+/// An element whose scroll position moves its content (see ownScroll).
+pub const Scroller = struct {
+    el: *Element,
+    by: Origin,
+};
+
+pub const max_scrollers = 8;
+
+/// The scrollers of `owner`'s page, into `buf`; null when there are more
+/// than it holds. A page scrolls few elements: comparing a box with each is
+/// cheaper than looking it up.
+pub fn scrollers(owner: *Frame, buf: *[max_scrollers]Scroller) ?[]const Scroller {
+    var len: usize = 0;
+    var it = owner.page.element_scroll_positions.iterator();
+    while (it.next()) |entry| {
+        const position = entry.value_ptr;
+        if ((position.x == 0 and position.y == 0) or entry.key_ptr.*.isRootContainer()) {
+            continue;
+        }
+        if (len == buf.len) {
+            return null;
+        }
+        buf[len] = .{ .el = entry.key_ptr.*, .by = .{ .x = @floatFromInt(position.x), .y = @floatFromInt(position.y) } };
+        len += 1;
+    }
+    return buf[0..len];
+}
+
+/// `el`'s scroll in `list`, null when it has none
+pub fn scrollerIn(list: []const Scroller, el: *Element) ?Origin {
+    for (list) |scroller| {
+        if (scroller.el == el) {
+            return scroller.by;
+        }
+    }
+    return null;
+}
+
+// Whether one of `list` is `el` or a flat-tree ancestor of it: every box
+// that places it is (see placingBox)
+fn hasScrollerAt(el: *Element, list: []const Scroller, owner: *Frame) bool {
+    if (list.len == 0) {
+        return false;
+    }
+    var at: ?*Element = el;
+    while (at) |box| : (at = box.asNode().flatTreeParentElement(owner)) {
+        if (scrollerIn(list, box) != null) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The box whose content holds `el`, so whose scroll moves it (see
+/// scrollShift). `position` is el's. Not StyleManager.hitFacts: another
+/// caller of it would take it out of line in Document.hitTest.
+pub fn placingBox(el: *Element, position: StyleManager.Position, owner: *Frame) ?*Element {
+    return switch (position) {
+        .fixed => null,
+        .absolute => owner._style_manager.containingBlock(el),
+        .static, .relative, .sticky => el.asNode().flatTreeParentElement(owner),
+    };
+}
 
 /// The box's top-left in document coordinates: boxTop and
 /// Element.horizontalPosition in one walk up, reading each box's style once.
