@@ -743,6 +743,9 @@ const WrappedItem = struct {
 fn walkWrapped(self: *Element, row: *Element, comptime whole_line: bool, owner: *Frame) ?WrappedItem {
     const style_manager = &owner._style_manager;
     const start = contentStart(row, .height, owner);
+    const walking: StyleManager.WalkingRow = .{ .row = row, .up = style_manager.walking_rows };
+    style_manager.walking_rows = &walking;
+    defer style_manager.walking_rows = walking.up;
     var walk: WrapWalk = .init(row, owner);
     var placed: u32 = 0;
     if (wrapResumePoint(self, row, start, owner)) |point| {
@@ -822,6 +825,15 @@ fn wrappedLineHeight(self: *Element, row: *Element, owner: *Frame) ?f64 {
     if (style_manager.getCachedPlacement(self, row)) |placement| {
         if (style_manager.wrapLineHeight(row, placement.position)) |height| {
             return height;
+        }
+    }
+    // Measuring an item while walking the row can read the height of
+    // another of its items (a display: contents item's children are the
+    // row's): its line isn't placed yet
+    var walking = style_manager.walking_rows;
+    while (walking) |w| : (walking = w.up) {
+        if (w.row == row) {
+            return null;
         }
     }
     const item = walkWrapped(self, row, true, owner) orelse return null;

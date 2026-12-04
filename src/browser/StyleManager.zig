@@ -70,6 +70,8 @@ grid: Group(Grid) = .{},
 container: Group(Container) = .{},
 
 layout_memo: LayoutMemo = .{},
+// The wrapping rows layout.walkWrapped is walking, innermost first
+walking_rows: ?*const WalkingRow = null,
 
 // Inline writes of a property the layout memos read, and tree changes whose
 // cascade entries treeChanged dropped itself: boxes move either way.
@@ -1054,6 +1056,12 @@ const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAs
 /// is for. A thread-local variable is set by the StyleManager before it reads
 /// anything, and then in Attribute.zig, when an attribute is read, and the
 /// thread local is set, we can make sure that the attribute is a known one.
+/// A row on StyleManager.walking_rows
+pub const WalkingRow = struct {
+    row: *Element,
+    up: ?*const WalkingRow,
+};
+
 pub const fill_check = struct {
     threadlocal var current: ?*const StyleManager = null;
 

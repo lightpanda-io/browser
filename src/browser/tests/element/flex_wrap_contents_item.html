@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<div style="display: flex; flex-wrap: wrap; width: 200px">
+  <div style="display: contents">
+    <div id="a" style="width: 150px">a</div>
+    <div id="b" style="width: 150px">b</div>
+  </div>
+</div>
+<script id="contents_children_of_a_wrapping_row">
+{
+  const a = document.getElementById('a');
+  const b = document.getElementById('b');
+  testing.expectEqual(true, a.offsetHeight > 0);
+  testing.expectEqual(true, b.getBoundingClientRect().top >= a.getBoundingClientRect().bottom);
+}
+</script>
