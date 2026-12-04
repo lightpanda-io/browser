@@ -715,13 +715,19 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
 
         // Form validation
         .valid => {
-            if (el.is(Node.Element.Html.Form) != null or el.is(Node.Element.Html.FieldSet) != null) {
+            if (el.is(Node.Element.Html.Form)) |form| {
+                return !formHasInvalidControl(form, frame);
+            }
+            if (el.is(Node.Element.Html.FieldSet) != null) {
                 return !hasInvalidDescendant(node, frame);
             }
             return ValidityState.isValid(el, frame) orelse false;
         },
         .invalid => {
-            if (el.is(Node.Element.Html.Form) != null or el.is(Node.Element.Html.FieldSet) != null) {
+            if (el.is(Node.Element.Html.Form)) |form| {
+                return formHasInvalidControl(form, frame);
+            }
+            if (el.is(Node.Element.Html.FieldSet) != null) {
                 return hasInvalidDescendant(node, frame);
             }
             return ValidityState.isValid(el, frame) == false;
@@ -897,6 +903,18 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
             return false;
         },
     }
+}
+
+// A form owns its controls anywhere in the document - an element with a
+// form=<id> attribute belongs to the form even outside the form's subtree -
+// so :valid/:invalid on a form must walk its control iterator, not its
+// descendants. This also skips descendants owned by a *different* form.
+fn formHasInvalidControl(form: *Node.Element.Html.Form, frame: *Frame) bool {
+    var it = form.iterator(.{}, frame);
+    while (it.next()) |control| {
+        if (ValidityState.isValid(control, frame) == false) return true;
+    }
+    return false;
 }
 
 fn hasInvalidDescendant(parent: *Node, frame: *Frame) bool {
