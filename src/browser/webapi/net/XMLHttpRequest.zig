@@ -150,6 +150,19 @@ fn clearResponse(self: *XMLHttpRequest, page: *Page) void {
     }
 }
 
+// Sets the response to a network error: no status, headers or body.
+fn resetResponse(self: *XMLHttpRequest, page: *Page) void {
+    self.clearResponse(page);
+    self._response_xml = null;
+    self.freeResponseData();
+    self._response_status = 0;
+    self._response_status_text = null;
+    self._response_url = "";
+    self._response_mime = null;
+    self._response_mime_raw = null;
+    self._response_headers.clearRetainingCapacity();
+}
+
 pub fn deinit(self: *XMLHttpRequest, page: *Page) void {
     if (self._http_transfer) |resp| {
         resp.cancel();
@@ -247,15 +260,7 @@ pub fn open(self: *XMLHttpRequest, method_: []const u8, url: [:0]const u8, async
 
     // Reset internal state. _override_mime intentionally survives open()
     // per https://xhr.spec.whatwg.org/#the-overridemimetype()-method.
-    self.clearResponse(exec.page);
-    self._response_xml = null;
-    self.freeResponseData();
-    self._response_status = 0;
-    self._response_status_text = null;
-    self._response_url = "";
-    self._response_mime = null;
-    self._response_mime_raw = null;
-    self._response_headers.clearRetainingCapacity();
+    self.resetResponse(exec.page);
     self._request_body = null;
     self._async = async_ orelse true;
 
@@ -890,7 +895,14 @@ fn httpHeaderDoneCallback(transfer: *Transfer) !Transfer.HeaderResult {
     self._response_url = try self._arena.dupeSentinel(u8, transfer.req.url, 0);
 
     try self.stateChanged(.headers_received, exec);
+    if (transfer.isAborted()) {
+        // A readystatechange handler called abort() or open().
+        return .proceed;
+    }
     try self._proto.dispatch(.load_start, .{ .loaded = 0, .total = transfer.getContentLength() orelse 0 }, exec);
+    if (transfer.isAborted()) {
+        return .proceed;
+    }
     try self.stateChanged(.loading, exec);
 
     return .proceed;
@@ -936,6 +948,11 @@ fn httpDoneCallback(transfer: *Transfer) !void {
     self._http_transfer = null;
 
     try self.stateChanged(.done, exec);
+    if (self._ready_state != .done) {
+        // A readystatechange handler called abort() or open().
+        self.releaseSelfRef();
+        return;
+    }
 
     const loaded = self._response_data.len();
     try self._proto.dispatch(.load, .{
@@ -969,11 +986,27 @@ fn httpShutdownCallback(ctx: *anyopaque) void {
     self.releaseSelfRef();
 }
 
+// https://xhr.spec.whatwg.org/#the-abort()-method
 pub fn abort(self: *XMLHttpRequest) void {
-    self.handleError(error.TransferCanceled);
-    if (self._http_transfer) |resp| {
+    const in_flight = switch (self._ready_state) {
+        .opened => self._send_flag,
+        .headers_received, .loading => true,
+        .unsent, .done => false,
+    };
+    // With the send flag unset, the transfer's error callback leaves the
+    // events to us.
+    self._send_flag = false;
+    if (self._http_transfer) |transfer| {
         self._http_transfer = null;
-        resp.cancel();
+        transfer.cancel();
+    }
+    if (in_flight) {
+        self.handleError(error.TransferCanceled);
+    }
+    if (self._ready_state == .done) {
+        // Without a readystatechange event.
+        self._ready_state = .unsent;
+        self.resetResponse(self._exec.page());
     }
 }
 
@@ -989,11 +1022,13 @@ fn _handleError(self: *XMLHttpRequest, err: anyerror) !void {
     const is_abort = err == error.TransferCanceled;
     const is_timeout = err == error.OperationTimedout;
 
-    const new_state: ReadyState = if (is_abort) .unsent else .done;
+    // https://xhr.spec.whatwg.org/#request-error-steps
+    self._send_flag = false;
+    self.resetResponse(self._exec.page());
     // No events once the request's realm is gone.
-    const live = if (new_state != self._ready_state) self._exec.get() else null;
+    const live = if (self._ready_state != .done) self._exec.get() else null;
     if (live) |exec| {
-        try self.stateChanged(new_state, exec);
+        try self.stateChanged(.done, exec);
         // https://xhr.spec.whatwg.org/#request-error-steps: an unfinished
         // upload gets the error first.
         if (self._upload_pending) {
