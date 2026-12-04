@@ -585,7 +585,7 @@
     \\          libcurl's CURLOPT_SSL_EC_CURVES.
     \\  --http-debug
     \\          Enables libcurl verbose output. Output written directly to stderr
-    \\          by licurl and does not follow the configured log format.
+    \\          by libcurl and does not follow the configured log format.
     \\          Defaults to off (not set).
     \\  --http-header <HEADER>
     \\          Extra custom header added to every outgoing HTTP request, including redirections,
