@@ -75,12 +75,28 @@
     await hangChanged;
     await hanging.abort();
 
+    // The page aborts it from the handler and gives no update.
+    const aborting = new PaymentRequest(METHODS, details('change-abort'));
+    aborting.onpaymentmethodchange = (e) => { e.target.abort(); };
+    const abortedInChange = await outcome(aborting.show());
+
+    // A rejected update, or an invalid one, ends the payment.
+    const rejecting = new PaymentRequest(METHODS, details('change-reject'));
+    rejecting.onpaymentmethodchange = (e) => e.updateWith(Promise.reject(new Error('no update')));
+    const rejected = await outcome(rejecting.show());
+    const invalid = new PaymentRequest(METHODS, details('change-invalid'));
+    invalid.onpaymentmethodchange = (e) => e.updateWith({ total: { label: 'Total', amount: { currency: 'EUR', value: 'free' } } });
+    const invalidated = await outcome(invalid.show());
+
     state.resolve();
     await state.done(async () => {
       testing.expectEqual('fulfilled', changed);
       testing.expectEqual([[true, 'https://google.com/pay', 'INITIALIZE'], 'InvalidStateError', [true, 'https://google.com/pay', 'SHIPPING_ADDRESS']], changes);
       testing.expectEqual('InvalidStateError', untrusted);
       testing.expectEqual('rejected AbortError', await hung);
+      testing.expectEqual('rejected AbortError', abortedInChange);
+      testing.expectEqual('rejected AbortError', rejected);
+      testing.expectEqual('rejected TypeError', invalidated);
       testing.expectEqual(true, canMake);
       testing.expectTrue(resp instanceof PaymentResponse);
       testing.expectEqual('order-42', resp.requestId);

@@ -84,6 +84,9 @@ fn updateWith(self: *PaymentRequestUpdateEvent, details: js.Value, exec: *const 
     // Resolving with a promise adopts it, so a plain update and a promise of
     // one are handled alike.
     const promise = try exec.js.local.?.resolvePromise(details);
+    // Its handlers are attached once the dispatch is over, after a microtask
+    // checkpoint would report a rejection as unhandled.
+    promise.markAsHandled();
     self._update = try promise.persist();
 }
 
