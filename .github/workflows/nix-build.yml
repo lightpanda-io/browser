@@ -22,9 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: depot-ubuntu-latest
             system: x86_64-linux
-          - os: ubuntu-24.04-arm
+          - os: depot-ubuntu-24.04-arm
             system: aarch64-linux
 
     runs-on: ${{ matrix.os }}
