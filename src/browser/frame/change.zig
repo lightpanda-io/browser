@@ -214,6 +214,10 @@ fn joinsFormControls(element: *Element) bool {
     return custom.isFormAssociated();
 }
 
+pub fn hoverChanged(frame: *Frame) void {
+    renderingChanged(frame);
+}
+
 pub fn focusChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
     // Both are in the document whose active element moved
     const element = new orelse old orelse return;

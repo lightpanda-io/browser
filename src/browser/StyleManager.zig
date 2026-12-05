@@ -6867,7 +6867,7 @@ pub fn unwrapWhere(selector: Selector.Selector) Selector.Selector {
 
 /// Returns the best bucket key for a compound selector, or null if it contains
 /// a dynamic pseudo-class we should skip (focus, target, etc.). The parser
-/// already dropped the ones that can never match (hover, active, etc.)
+/// already dropped the ones that can never match (active, visited, etc.)
 /// Priority: id > class > tag > other
 pub fn getBucketKey(compound: Selector.Compound) ?BucketKey {
     var best_key: BucketKey = .other;
@@ -11501,10 +11501,10 @@ test "StyleManager: a selector no element can match isn't tracked" {
     try Frame.parse.htmlAsChildren(frame, body, "<div class='menu live' data-open><p class=item></p><b class=y></b></div>");
     const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
     try style_el.asNode().setTextContent(
-        \\.menu:hover .item { display: none }
+        \\.menu:active .item { display: none }
         \\[data-open]:active > .item { display: none }
-        \\:is(.menu:hover, .menu:focus-visible) ~ p { display: none }
-        \\.live:not(:hover) .y { display: none }
+        \\:is(.menu:active, .menu:focus-visible) ~ p { display: none }
+        \\.live:not(:active) .y { display: none }
     , frame);
     _ = try body.appendChild(style_el.asNode(), frame);
     const div = body.firstChild().?;
@@ -14564,13 +14564,13 @@ test "StyleManager: parent-keyed and :where rules keep their priority" {
     const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
     // `div > *` (0,0,1) beats the later :where (0,0,0); the :where beats
     // the earlier `*` (0,0,0) on document order; `.a > .x + *` keys on
-    // `.a` past the `+`; `.a:hover > *` can't match, and isn't filed.
+    // `.a` past the `+`; `.a:active > *` can't match, and isn't filed.
     try style_el.asNode().setTextContent(
         \\* { width: 30px }
         \\div > * { width: 20px }
         \\:where(.a > *) { width: 10px }
         \\.a > .x + * { margin-left: 5px }
-        \\.a:hover > * { margin-right: 7px }
+        \\.a:active > * { margin-right: 7px }
     , frame);
     _ = try body.insertBefore(style_el.asNode(), body.firstChild(), frame);
 

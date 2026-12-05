@@ -681,6 +681,24 @@ fn isDefault(el: *Node.Element, frame: *Frame) bool {
     return form.getDefaultButton(frame) == el;
 }
 
+// A pointer inside a subframe also designates its containing iframe in the
+// parent document. Within each document, :hover follows flat-tree ancestry.
+fn isHovered(node: *Node, frame: *Frame) bool {
+    var target = frame.page.input_hover_target orelse return false;
+    const document = node.ownerDocument(frame) orelse return false;
+    var owner = target.ownerFrame(frame) orelse return false;
+    while (owner.document != document) {
+        const iframe = owner.iframe orelse return false;
+        target = iframe.asElement();
+        owner = owner.parent orelse return false;
+    }
+    var current: ?*Node = target.asNode();
+    while (current) |ancestor| : (current = ancestor.flatTreeParent(owner)) {
+        if (ancestor == node) return true;
+    }
+    return false;
+}
+
 fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
     const node = el.asNode();
     switch (pseudo) {
@@ -742,7 +760,7 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
         .default => return isDefault(el, frame),
 
         // User interaction
-        .hover => return false,
+        .hover => return isHovered(node, frame),
         .active => return false,
         .focus => {
             const doc = node.ownerDocument(frame) orelse return false;

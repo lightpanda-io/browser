@@ -108,6 +108,7 @@ fn updateHoverTarget(frame: *Frame, to: ?*Element, emitter: anytype) void {
         return;
     }
     page.input_hover_target = to;
+    @import("change.zig").hoverChanged(frame);
     const from_owner = if (from) |el| el.ownerFrame(frame) else null;
     const to_owner = if (to) |el| el.ownerFrame(frame) else null;
     if (from_owner == to_owner) {
@@ -1316,6 +1317,7 @@ pub fn forgetFrame(frame: *Frame) void {
     if (page.input_hover_target) |el| {
         if (el.ownerFrame(frame) == frame) {
             page.input_hover_target = null;
+            @import("change.zig").hoverChanged(frame);
         }
     }
     if (page.input_pointer.down_target) |el| {
@@ -5633,6 +5635,33 @@ test "user_input: element clicks report the element's centre point" {
         "{s}.length === 5 && {s}.every(e => e.trusted && e.x === {d} && e.y === {d})",
         .{ chain, chain, rect.x + rect.width / 2, rect.y + rect.height / 2 },
     ), null)).isTrue());
+}
+
+test "user_input: moving the pointer reveals and hides an ancestor's hover tooltip" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.createElement('style');
+        \\style.textContent = '#tip {display:none} #hoverme:hover #tip {display:block}';
+        \\document.head.append(style);
+        \\const box = document.getElementById('hoverme');
+        \\box.innerHTML = '<button id="chip">chip</button><span id="tip">Bob</span>';
+        \\const chip = document.getElementById('chip'), tip = document.getElementById('tip');
+        \\const visible = () => tip.checkVisibility();
+        \\chip.dispatchEvent(new MouseEvent('mouseover', {bubbles:true}));
+        \\let visibleOnEnter = false;
+        \\chip.addEventListener('mouseenter', () => { visibleOnEnter = visible(); });
+    , null);
+    try testing.expect((try ls.local.compileAndRun("!box.matches(':hover') && !visible()", null)).isTrue());
+    try actions.hover(frame.document.getElementById("chip").?.asNode(), frame);
+    try testing.expect((try ls.local.compileAndRun("visibleOnEnter && visible() && chip.matches(':hover') && box.matches(':hover')", null)).isTrue());
+    try actions.hover(frame.document.getElementById("target").?.asNode(), frame);
+    try testing.expect((try ls.local.compileAndRun("!visible() && !box.matches(':hover') && !chip.matches(':hover')", null)).isTrue());
 }
 
 test "user_input: hover reports the element's centre point" {
