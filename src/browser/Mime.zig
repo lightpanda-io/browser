@@ -301,8 +301,26 @@ pub fn isLegacyEncoded(body: []const u8) bool {
 /// Returns the charset value or null if none found.
 /// See: https://www.w3.org/International/questions/qa-html-encoding-declarations
 pub fn prescanCharset(html: []const u8) ?[]const u8 {
-    const limit = @min(html.len, 1024);
-    const data = html[0..limit];
+    return scanMetaCharset(html[0..@min(html.len, 1024)]);
+}
+
+/// A <meta> charset past the first 1024 bytes, before the body starts. The
+/// parser changes the encoding when it reaches such a <meta> ("change the
+/// encoding"), and Chrome looks for it until the body. Only for when
+/// prescanCharset found nothing.
+pub fn headMetaCharset(html: []const u8) ?[]const u8 {
+    var pos: usize = 0;
+    const end = while (std.mem.findScalarPos(u8, html, pos, '<')) |lt| {
+        if (html.len - lt > 5 and std.ascii.eqlIgnoreCase(html[lt + 1 ..][0..4], "body")) {
+            const c = html[lt + 5];
+            if (c == '>' or c == '/' or std.ascii.isWhitespace(c)) break lt;
+        }
+        pos = lt + 1;
+    } else html.len;
+    return scanMetaCharset(html[0..end]);
+}
+
+fn scanMetaCharset(data: []const u8) ?[]const u8 {
 
     // Scan for <meta tags
     var pos: usize = 0;
@@ -1392,4 +1410,15 @@ test "Mime: prescanCharset" {
     const suffix = "<meta charset=\"windows-1252\">";
     @memcpy(long_html[1050 .. 1050 + suffix.len], suffix);
     try testing.expectEqual(null, Mime.prescanCharset(&long_html));
+    // but the parser still finds it in the head
+    try testing.expectEqual("windows-1252", Mime.headMetaCharset(&long_html).?);
+}
+
+test "Mime: headMetaCharset" {
+    try testing.expectEqual("koi8-r", Mime.headMetaCharset("<head><meta charset=koi8-r></head><body>").?);
+    try testing.expectEqual("koi8-r", Mime.headMetaCharset("<head></head><bodyx><meta charset=koi8-r>").?);
+    try testing.expectEqual(null, Mime.headMetaCharset("<head></head><body><meta charset=koi8-r>"));
+    try testing.expectEqual(null, Mime.headMetaCharset("<head></head><BODY class=a><meta charset=koi8-r>"));
+    try testing.expectEqual(null, Mime.headMetaCharset("<p>x<body"));
+    try testing.expectEqual(null, Mime.headMetaCharset(""));
 }
