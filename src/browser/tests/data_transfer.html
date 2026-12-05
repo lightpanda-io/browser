@@ -127,6 +127,52 @@
 }
 </script>
 
+<!--
+A script can keep an item past its removal. The item is then in the disabled
+mode: it has no kind, no type and no data.
+https://html.spec.whatwg.org/multipage/dnd.html#the-datatransferitem-interface
+-->
+<script id=removed_item type=module>
+  const state = await testing.async();
+
+  const dt = new DataTransfer();
+  const file = new File(["abc"], "a.txt", { type: "text/plain" });
+  const removed = dt.items.add(file);
+  const cleared = dt.items.add(new File(["def"], "b.txt", { type: "text/plain" }));
+  const string = dt.items.add("payload", "text/custom");
+  const data = dt.items.add("payload", "text/other");
+
+  dt.items.remove(0);
+  dt.clearData("text/other");
+  // the entries that are left keep their items
+  const left = [cleared.kind, cleared.getAsFile().name, dt.files[0].name, string.kind];
+  dt.items.clear();
+
+  let called = false;
+  string.getAsString(() => { called = true; });
+  setTimeout(() => state.resolve(), 10);
+
+  await state.done(() => {
+    testing.expectEqual(["file", "b.txt", "b.txt", "string"], left);
+    testing.expectEqual(0, dt.items.length);
+    testing.expectEqual(0, dt.files.length);
+    testing.diverges("Chrome keeps a removed item's kind, type and data", () => {
+      for (const item of [removed, cleared]) {
+        testing.expectEqual("", item.kind);
+        testing.expectEqual("", item.type);
+        testing.expectEqual(null, item.getAsFile());
+      }
+      for (const item of [string, data]) {
+        testing.expectEqual("", item.kind);
+        testing.expectEqual("", item.type);
+      }
+      testing.expectEqual(false, called);
+    });
+    // the script's File is untouched
+    testing.expectEqual("a.txt", file.name);
+  });
+</script>
+
 <script id=iterate_items>
 {
   const dt = new DataTransfer();

@@ -151,7 +151,7 @@ fn clearData(self: *DataTransfer, format_: ?[]const u8, frame: *Frame) !void {
         while (i < self._items.items.len) {
             const it = self._items.items[i];
             if (it._kind == .string and std.mem.eql(u8, it._type, norm)) {
-                _ = self._items.orderedRemove(i);
+                detach(self._items.orderedRemove(i), frame.page);
             } else {
                 i += 1;
             }
@@ -162,7 +162,7 @@ fn clearData(self: *DataTransfer, format_: ?[]const u8, frame: *Frame) !void {
     var i: usize = 0;
     while (i < self._items.items.len) {
         if (self._items.items[i]._kind == .string) {
-            _ = self._items.orderedRemove(i);
+            detach(self._items.orderedRemove(i), frame.page);
         } else {
             i += 1;
         }
@@ -202,8 +202,8 @@ pub fn removeItem(self: *DataTransfer, index: u32, frame: *Frame) !void {
         return;
     }
     const it = self._items.orderedRemove(index);
+    detach(it, frame.page);
     if (it._kind == .file) {
-        it._payload.file._proto.releaseRef(frame.page);
         try self.rebuildFiles(frame);
     }
 }
@@ -213,12 +213,22 @@ pub fn clearItems(self: *DataTransfer, frame: *Frame) !void {
         return;
     }
     for (self._items.items) |it| {
-        if (it._kind == .file) {
-            it._payload.file._proto.releaseRef(frame.page);
-        }
+        detach(it, frame.page);
     }
     self._items.clearRetainingCapacity();
     try self.rebuildFiles(frame);
+}
+
+/// https://html.spec.whatwg.org/multipage/dnd.html#the-datatransferitem-interface
+/// A script can keep an item after its entry is removed. The entry's ref on
+/// the `File` is released here, so the item gives up the pointer with it and
+/// goes to the disabled mode.
+fn detach(it: *DataTransferItem, page: *Page) void {
+    switch (it._payload) {
+        .file => |file| file._proto.releaseRef(page),
+        .string, .removed => {},
+    }
+    it._payload = .removed;
 }
 
 // Rebuild the FileList slice from the current file-kind items, in order.
@@ -310,4 +320,43 @@ pub const JsApi = struct {
 const testing = @import("../../testing.zig");
 test "WebApi: DataTransfer" {
     try testing.htmlRunner("data_transfer.html", .{});
+}
+
+test "WebApi: DataTransfer removed item has no File" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\globalThis.dt = new DataTransfer();
+            \\globalThis.removed = dt.items.add(new File(['abcdefgh'], 'a.txt'));
+            \\globalThis.cleared = dt.items.add(new File(['ijklmnop'], 'b.txt'));
+            \\globalThis.copied = null;
+            \\document.addEventListener('copy', (e) => {
+            \\  copied = e.clipboardData.items.add(new File(['qrstuvwx'], 'c.txt'));
+            \\  e.preventDefault();
+            \\});
+            \\document.execCommand('copy');
+        , null);
+    }
+
+    // Collects the Files' wrappers, which leaves each File on the ref of its
+    // entry alone. Not env.memoryPressureNotification: it skips small heaps.
+    const isolate = testing.test_session.browser.env.isolate;
+    for (0..3) |_| {
+        isolate.memoryPressureNotification(.critical);
+    }
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const files = try ls.local.exec(
+        \\dt.items.remove(0);
+        \\dt.items.clear();
+        \\[removed, cleared, copied].filter((item) => item.getAsFile() !== null).length;
+    , null);
+    try testing.expectEqual(0, try files.toF64());
 }
