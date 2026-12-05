@@ -5064,6 +5064,41 @@ test "user_input: partial replacement types against the preceding run on the sam
     , null)).isTrue());
 }
 
+test "user_input: replacing styled text after a plain prefix carries only the color lost at the suffix" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div contenteditable></div>';
+        \\const editor = document.body.firstChild, sel = getSelection();
+        \\function selectPrefix(suffixColor) {
+        \\  editor.innerHTML = 'Z<b style="color:red">abc</b><i id="b" style="color:' + suffixColor + '">def</i>';
+        \\  editor.focus();
+        \\  sel.collapse(editor.firstChild.nextSibling.firstChild, 0);
+        \\  sel.extend(editor.lastChild.firstChild, 1);
+        \\}
+        \\function replaced(expected) {
+        \\  return editor.innerHTML === expected && sel.isCollapsed &&
+        \\    sel.focusNode === editor.querySelector('b').firstChild && sel.focusOffset === 1;
+        \\}
+        \\selectPrefix('red');
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('Z<b>X</b><i id="b" style="color:red">ef</i>')
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun("selectPrefix('blue')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('Z<font color="#ff0000"><b>X</b></font><i id="b" style="color:blue">ef</i>')
+    , null)).isTrue());
+}
+
 test "user_input: replacing styled runs carries presentation without copying the wrapper" {
     const page = try testing.pageTest("mcp_actions.html", .{});
     defer page.close();
