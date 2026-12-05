@@ -1324,14 +1324,11 @@ fn inheritsEditability(self: *Element, rich_only: bool) bool {
 
 /// Focusable without a tabindex attribute.
 fn isNativelyFocusable(self: *Element) bool {
-    if (self.is(Html) == null) {
-        return self.isSvgLink();
-    }
-
-    return switch (self.getTag()) {
+    const html = self.is(Html) orelse return self.isSvgLink();
+    return switch (html._type) {
         .button, .select, .textarea, .iframe => true,
-        .input => self.as(Html.Input)._input_type != .hidden,
-        .a, .area => self.getAttributeInterned("href") != null,
+        .input => html.subtype(Html.Input)._input_type != .hidden,
+        .anchor, .area => self.hasAttributeInterned("href"),
         else => false,
     };
 }
@@ -1341,25 +1338,17 @@ fn isNativelyFocusable(self: *Element) bool {
 // focus navigation.
 // https://html.spec.whatwg.org/multipage/interaction.html#focusable-area
 pub fn focusTabIndex(self: *Element) ?i32 {
-    if (self.isDisabled()) {
-        return null;
-    }
-
-    if (self.getAttributeInterned("tabindex")) |attr| {
-        if (Html.parseInteger(attr)) |tab_index| {
-            return tab_index;
-        } else {
-            // can't be parsed is treated the same as no tabindex
+    const index: i32 = blk: {
+        if (self.getAttributeInterned("tabindex")) |attr| {
+            if (Html.parseInteger(attr)) |value| break :blk value;
         }
-    }
 
-    // A dialog can receive focus when it opens, but isn't a Tab stop itself.
-    if (self.is(Html.Dialog) != null) return -1;
-
-    if (self.isNativelyFocusable() or self.isEditingHost()) {
-        return 0;
-    }
-    return null;
+        // A dialog can receive focus when it opens, but isn't a Tab stop itself.
+        if (self.is(Html.Dialog) != null) break :blk -1;
+        if (self.isNativelyFocusable() or self.isEditingHost()) break :blk 0;
+        return null;
+    };
+    return if (self.isDisabled()) null else index;
 }
 
 // A focusable area that can take focus right now: connected, not inert and

@@ -93,11 +93,11 @@ fn focusOnOpen(self: *Dialog, frame: *Frame) !void {
     if (!self.asHtml().getAutofocus()) {
         var descendants = TreeWalker.FullExcludeSelf.Elements.init(self.asNode(), .{});
         while (descendants.next()) |candidate| {
-            if (candidate.is(Dialog) != null or popover.getState(candidate) != null) {
+            if (candidate.is(Dialog) != null or candidate.hasAttributeInterned("popover")) {
                 descendants.tw.skipChildren();
                 continue;
             }
-            if (candidate.getAttributeInterned("autofocus") != null and candidate.isFocusable(owner)) {
+            if (candidate.hasAttributeInterned("autofocus") and candidate.isFocusable(owner)) {
                 target = candidate;
                 break;
             }
