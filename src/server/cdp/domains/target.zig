@@ -1371,6 +1371,98 @@ fn sentEvents(ctx: *testing.TestContext, method: []const u8) ![]std.json.Value {
     return events.items;
 }
 
+test "cdp.target: startup wait reports the explicit blank target as waiting" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    _ = try ctx.loadBrowserContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "Target.setAutoAttach", .params = .{ .autoAttach = true, .waitForDebuggerOnStart = true } });
+    try ctx.processMessage(.{ .id = 2, .method = "Target.createTarget", .params = .{ .url = "about:blank" } });
+
+    const events = try sentEvents(&ctx, "Target.attachedToTarget");
+    try testing.expectEqual(1, events.len);
+    try testing.expectEqual(true, events[0].object.get("params").?.object.get("waitingForDebugger").?.bool);
+}
+
+test "cdp.target: startup wait holds Page.navigate from an untouched blank target" {
+    try startupNavigation(true, .navigate, false);
+}
+
+test "cdp.target: startup wait allows evaluate but holds Page.navigate" {
+    try startupNavigation(true, .navigate, true);
+}
+
+test "cdp.target: startup wait holds location.assign from a blank target" {
+    try startupNavigation(true, .location, true);
+}
+
+test "cdp.target: startup wait false allows Page.navigate before resume" {
+    try startupNavigation(false, .navigate, false);
+}
+
+test "cdp.target: startup wait false allows location.assign before resume" {
+    try startupNavigation(false, .location, true);
+}
+
+fn startupNavigation(wait: bool, via: enum { navigate, location }, evaluate_before: bool) !void {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    _ = try ctx.loadBrowserContext(.{});
+    try ctx.processMessage(.{ .id = 1, .method = "Target.setAutoAttach", .params = .{ .autoAttach = true, .waitForDebuggerOnStart = wait } });
+    try ctx.processMessage(.{ .id = 2, .method = "Target.createTarget", .params = .{ .url = "about:blank" } });
+    const target = try testing.firstTarget(&ctx.cdp().browser_context.?);
+    const sid = target.session_id.?;
+    const frame_id = target.frame_id.?;
+
+    try ctx.processMessage(.{ .id = 3, .method = "Network.enable", .sessionId = sid });
+    try ctx.processMessage(.{ .id = 4, .method = "Page.enable", .sessionId = sid });
+    try ctx.processMessage(.{ .id = 5, .method = "Page.addScriptToEvaluateOnNewDocument", .sessionId = sid, .params = .{
+        .source = "globalThis.startupConfigured = true",
+    } });
+    try testing.expect((try sentResult(&ctx, 5)) != null);
+    if (evaluate_before) {
+        try ctx.processMessage(.{ .id = 6, .method = "Runtime.evaluate", .sessionId = sid, .params = .{ .expression = "location.href" } });
+        try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "about:blank" } }, .{ .id = 6 });
+    }
+
+    const url = "http://127.0.0.1:9582/src/browser/tests/cdp/startup_navigation.html";
+    switch (via) {
+        .navigate => try ctx.processMessage(.{ .id = 7, .method = "Page.navigate", .sessionId = sid, .params = .{ .url = url } }),
+        .location => {
+            try ctx.processMessage(.{ .id = 7, .method = "Runtime.evaluate", .sessionId = sid, .params = .{
+                .expression = "location.assign('" ++ url ++ "'); 'scheduled'",
+            } });
+            try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "scheduled" } }, .{ .id = 7 });
+        },
+    }
+
+    // A runner tick processes queued JS navigation before polling HTTP.
+    var runner = target.session.runner(.{});
+    _ = try runner.tickForFrame(frame_id, 20, .{ .until = .done });
+    if (wait) {
+        try testing.expectEqual(0, (try sentEvents(&ctx, "Network.requestWillBeSent")).len);
+        try testing.expectEqual(0, (try sentEvents(&ctx, "Page.frameNavigated")).len);
+        if (via == .navigate) try testing.expect((try sentResult(&ctx, 7)) == null);
+        try ctx.processMessage(.{ .id = 8, .method = "Runtime.evaluate", .sessionId = sid, .params = .{ .expression = "location.href" } });
+        try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "about:blank" } }, .{ .id = 8 });
+    } else {
+        try runner.waitForFrame(frame_id, 2000, .{ .until = .done });
+        try testing.expectEqual(1, (try sentEvents(&ctx, "Network.requestWillBeSent")).len);
+        try testing.expect((try sentResult(&ctx, 7)) != null);
+    }
+
+    try ctx.processMessage(.{ .id = 9, .method = "Runtime.runIfWaitingForDebugger", .sessionId = sid });
+    try ctx.expectSentResult(null, .{ .id = 9, .session_id = sid });
+    try runner.waitForFrame(frame_id, 2000, .{ .until = .done });
+    try testing.expectEqual(1, (try sentEvents(&ctx, "Network.requestWillBeSent")).len);
+    try testing.expect((try sentResult(&ctx, 7)) != null);
+    try ctx.processMessage(.{ .id = 10, .method = "Runtime.evaluate", .sessionId = sid, .params = .{
+        .expression = "document.title + ':' + globalThis.startupRuns",
+    } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "configured:1" } }, .{ .id = 10 });
+}
+
 test "cdp.target: several targets in one browser context" {
     var ctx = try testing.context();
     defer ctx.deinit();
