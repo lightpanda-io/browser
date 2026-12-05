@@ -26,6 +26,7 @@ const Factory = @import("../../../Factory.zig");
 const Event = @import("../../Event.zig");
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
+const TreeWalker = @import("../../TreeWalker.zig");
 const popover = @import("../popover.zig");
 
 const HtmlElement = @import("../Html.zig");
@@ -37,6 +38,7 @@ pub const Proto = HtmlElement;
 
 // internal state, not reflected to an attribute
 _return_value: []const u8 = "",
+_previously_focused: ?*Element = null,
 _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
 
 pub fn asHtml(self: *Dialog) *HtmlElement {
@@ -53,17 +55,13 @@ pub fn asNode(self: *Dialog) *Node {
 }
 
 /// https://html.spec.whatwg.org/multipage/interactive-elements.html#dom-dialog-show
-/// If the open attribute is set, return; otherwise set it to the empty string.
-/// Focus / inert / top-layer steps are no-ops here — no rendering pipeline.
 pub fn show(self: *Dialog, frame: *Frame) !void {
     if (self.getOpen()) return;
     try self.asElement().setAttributeSafe(comptime .wrap("open"), .wrap(""), frame);
+    try self.focusOnOpen(frame);
 }
 
 /// https://html.spec.whatwg.org/multipage/interactive-elements.html#dom-dialog-showmodal
-/// Focus trap, backdrop, and top-layer placement are no-ops — Lightpanda has
-/// no layout/compositor; [open] reflecting through to selectors is what
-/// downstream consumers rely on.
 fn showModal(self: *Dialog, frame: *Frame) !void {
     const node = self.asNode();
     // The dialog's own document, which isn't the caller's for a cross-frame call.
@@ -82,6 +80,32 @@ fn showModal(self: *Dialog, frame: *Frame) !void {
     }
     try self.asElement().setAttributeSafe(comptime .wrap("open"), .wrap(""), frame);
     try modal_dialogs.append(frame.page_arena, self);
+    try self.focusOnOpen(frame);
+}
+
+/// https://html.spec.whatwg.org/multipage/interactive-elements.html#dialog-focusing-steps
+fn focusOnOpen(self: *Dialog, frame: *Frame) !void {
+    const owner = self.asElement().ownerFrame(frame) orelse return;
+    if (!self.asNode().isConnected()) return;
+    self._previously_focused = owner.document._active_element;
+
+    var target = self.asElement();
+    if (!self.asHtml().getAutofocus()) {
+        var descendants = TreeWalker.FullExcludeSelf.Elements.init(self.asNode(), .{});
+        while (descendants.next()) |candidate| {
+            if (candidate.is(Dialog) != null or popover.getState(candidate) != null) {
+                descendants.tw.skipChildren();
+                continue;
+            }
+            if (!candidate.isFocusable(owner)) continue;
+            if (candidate.getAttributeInterned("autofocus") != null) {
+                target = candidate;
+                break;
+            }
+            if (target == self.asElement()) target = candidate;
+        }
+    }
+    try target.focus(owner);
 }
 
 /// https://html.spec.whatwg.org/multipage/interactive-elements.html#close-requests
@@ -110,6 +134,7 @@ pub fn isModal(self: *Dialog, frame: *Frame) bool {
 
 fn removeModal(element: *Element, frame: *Frame) void {
     const dialog = element.is(Dialog) orelse return;
+    dialog._previously_focused = null;
     const list = &element.asNode().getDocument(frame)._modal_dialogs;
     for (list.items, 0..) |item, i| {
         if (item == dialog) {
@@ -124,9 +149,23 @@ fn removeModal(element: *Element, frame: *Frame) void {
 /// returnValue, and queue a `close` event (non-bubbling, non-cancelable).
 pub fn close(self: *Dialog, return_value: ?[]const u8, frame: *Frame) !void {
     if (!self.getOpen()) return;
+    const previous = self._previously_focused;
+    const was_modal = self.isModal(frame);
     try self.asElement().removeAttribute(comptime .wrap("open"), frame);
     if (return_value) |v| {
         try self.setReturnValue(v, frame);
+    }
+    if (self.asElement().ownerFrame(frame)) |owner| {
+        const active = owner.document._active_element;
+        const focus_inside = active != null and self.asNode().isHostIncludingInclusiveAncestorOf(active.?.asNode());
+        if (was_modal or focus_inside) {
+            if (previous) |target| {
+                if (target.ownerFrame(owner) == owner) try target.focus(owner);
+            }
+            // The opener may have been removed or disabled while the dialog
+            // was open. A hidden control should not keep receiving key events.
+            if (focus_inside and owner.document._active_element == active) try active.?.blur(owner);
+        }
     }
     try frame.queueElementEvent(self.asHtml(), .close);
 }

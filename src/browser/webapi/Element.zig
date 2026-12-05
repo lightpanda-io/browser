@@ -1353,6 +1353,9 @@ pub fn focusTabIndex(self: *Element) ?i32 {
         }
     }
 
+    // A dialog can receive focus when it opens, but isn't a Tab stop itself.
+    if (self.is(Html.Dialog) != null) return -1;
+
     if (self.isNativelyFocusable() or self.isEditingHost()) {
         return 0;
     }
