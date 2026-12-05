@@ -524,7 +524,7 @@
     req.addEventListener('readystatechange', () => {
       if (req.readyState === XMLHttpRequest.HEADERS_RECEIVED) req.abort();
     });
-    req.onloadend = () => setTimeout(() => state.resolve(), 50);
+    req.onloadend = () => setTimeout(() => state.resolve(), 0);
     req.open('GET', 'http://127.0.0.1:9582/xhr');
     req.send();
 
