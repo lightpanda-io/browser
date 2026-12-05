@@ -5324,9 +5324,27 @@ pub fn beginSizingItems(self: *StyleManager, column: *Element) bool {
         const el = node.is(Element) orelse continue;
         if (memo.map.getPtr(el)) |item| {
             item.heights.definite = .unknown;
+            self.forgetDefiniteReaders(el);
         }
     }
     return true;
+}
+
+// Forgets whether the boxes under el that found theirs from above
+// (Entry.heights.from_above) are definite, and so on down from those: it
+// may have followed el's.
+fn forgetDefiniteReaders(self: *StyleManager, el: *Element) void {
+    const memo = &self.layout_memo;
+    var children: TreeWalker.FlatChildren = .init(el.asNode(), .{ .frame = self.frame });
+    while (children.next()) |node| {
+        const child = node.is(Element) orelse continue;
+        const reader = memo.map.getPtr(child) orelse continue;
+        if (reader.heights.from_above == false) {
+            continue;
+        }
+        reader.heights.definite = .unknown;
+        self.forgetDefiniteReaders(child);
+    }
 }
 
 /// The items are sized: their heights are cached, and one changing changes

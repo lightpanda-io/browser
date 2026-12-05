@@ -45,6 +45,14 @@
     <div id="shell-row-a" style="height:30px"></div><div id="shell-row-b" style="height:30px"></div>
   </div>
 </div>
+<div style="height:200px; display:flex; flex-direction:column">
+  <div style="flex:1; display:flex; flex-direction:column">
+    <div style="flex:1; display:flex; flex-direction:column">
+      <div style="height:100px"></div>
+      <div id="nested-item" style="flex:1"><div id="nested-shifted" style="height:20px; position:relative; top:50%"></div></div>
+    </div>
+  </div>
+</div>
 </body>
 
 <script id="percent_of_a_definite_height">
@@ -177,4 +185,13 @@
   testing.expectEqual(150, shellFill.getBoundingClientRect().height);
   testing.expectEqual(30, rowB.getBoundingClientRect().height);
   testing.expectEqual(210, shellMain.scrollHeight);
+</script>
+
+<script id="nested_columns_size_their_items_once">
+  // Its first layout read: the outer column sizes the middle one while a
+  // box under the inner one asks whether that one is definite
+  const shiftedTop = document.getElementById('nested-shifted').getBoundingClientRect().top;
+  const nestedItem = document.getElementById('nested-item').getBoundingClientRect();
+  testing.expectEqual(100, nestedItem.height);
+  testing.expectEqual(50, shiftedTop - nestedItem.top);
 </script>
