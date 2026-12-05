@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   plumber:
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     permissions:
       contents: read
       # Lets Plumber read the workflow states and one run log to prove

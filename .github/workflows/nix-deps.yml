@@ -22,7 +22,7 @@ jobs:
   flake-check:
     name: nix flake check
 
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 15
 
     steps:
@@ -36,7 +36,7 @@ jobs:
     name: regenerate v8 deps
 
     needs: flake-check
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 15
 
     steps:
@@ -87,7 +87,7 @@ jobs:
     name: regenerate zig deps
 
     needs: flake-check
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 15
 
     steps:

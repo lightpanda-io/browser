@@ -31,7 +31,7 @@ jobs:
   # A job-level `if:` can't read `env`, so this job exposes CHANNEL to the
   # other jobs as `needs.channel.outputs.channel`.
   channel:
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 1
     outputs:
       channel: ${{ env.CHANNEL }}
@@ -44,12 +44,12 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-22.04
+            runner: depot-ubuntu-22.04-8
             cpu_flag: -Dcpu=x86_64
           - arch: aarch64
             # apt.llvm.org no longer publishes an LLVM 23 repo for 22.04
             # see https://github.com/lightpanda-io/zig-v8-fork/pull/199
-            runner: ubuntu-24.04-arm
+            runner: depot-ubuntu-24.04-arm-8
             cpu_flag: -Dcpu=generic
 
     env:
@@ -134,7 +134,7 @@ jobs:
           # Pin the CPU: the runner's chip is newer than M1, and a native
           # build crashes with SIGILL on M1 Macs.
           - arch: aarch64
-            runner: macos-15
+            runner: depot-macos-15
             cpu_flag: -Dcpu=apple_m1
           - arch: x86_64
             runner: macos-15-large
@@ -192,7 +192,7 @@ jobs:
     if: needs.channel.outputs.channel == 'release'
     # Wait for both .deb uploads before triggering the publisher.
     needs: [channel, package-debian]
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -220,7 +220,7 @@ jobs:
   update-versions:
     if: needs.channel.outputs.channel != 'prerelease'
     needs: [channel, build-linux, build-macos]
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -256,7 +256,7 @@ jobs:
 
   invalidate-cloudfront:
     needs: [build-linux, build-macos]
-    runs-on: ubuntu-22.04
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: cloudfront cache invalidation
@@ -265,7 +265,7 @@ jobs:
 
   build-docker-image:
     needs: build-linux
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     steps:
       - name: Generate token for browser-docker
         id: app-token
@@ -287,7 +287,7 @@ jobs:
   update-homebrew-formula:
     if: needs.channel.outputs.channel != 'prerelease'
     needs: [channel, build-linux, build-macos]
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     steps:
       - name: Generate token for homebrew-browser
         id: app-token
@@ -314,7 +314,7 @@ jobs:
     # below can start workflows there but cannot write repository contents.
     if: needs.channel.outputs.channel == 'release'
     needs: [channel, build-linux, build-macos]
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Generate token for lightpanda-python
