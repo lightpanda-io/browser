@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<head></head>
+<body>
+  <meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<script src="support/navigated_realm.js"></script>
+
+<!--
+A Range and a NodeIterator of an iframe that has since navigated, kept by its
+parent. The frame that tracked them is gone, but not their document's nodes,
+which they still work on.
+-->
+
+<script id=range_and_node_iterator type=module>
+  const state = await testing.async();
+
+  const kept = await navigatedRealm('iframe', (w) => {
+    const doc = w.document;
+    const list = doc.body.appendChild(doc.createElement('ul'));
+    list.innerHTML = '<li>one</li><li>two</li><li>three</li>';
+    const range = doc.createRange();
+    range.setStart(list, 1);
+    range.setEnd(list, 3);
+    const iterator = doc.createNodeIterator(list, w.NodeFilter.SHOW_ELEMENT);
+    iterator.nextNode();
+    return { list, range, iterator };
+  });
+
+  const text = kept.range.toString();
+  const next = kept.iterator.nextNode();
+  kept.range.collapse(true);
+  kept.iterator.detach();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('twothree', text);
+    testing.expectEqual(kept.list.firstChild, next);
+    testing.expectEqual(true, kept.range.collapsed);
+    testing.expectEqual(kept.list, kept.range.startContainer);
+    testing.expectEqual(1, kept.range.startOffset);
+  });
+</script>
+</body>

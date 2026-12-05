@@ -327,7 +327,7 @@ pub fn abstractRange(_: *const Factory, arena: *lp.Arena, child: anytype, frame:
         ._start_offset = 0,
         ._end_container = doc,
         ._start_container = doc,
-        ._frame_loader_id = frame._loader_id,
+        ._frame = frame.handle(),
         ._type = unionInit(AbstractRange.Type, chain.get(1)),
     };
     chain.setLeaf(1, child);
