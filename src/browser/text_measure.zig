@@ -75,11 +75,6 @@ pub const LINE_HEIGHT = 1.2;
 pub const ASCENT = 0.8;
 pub const DESCENT = 0.2;
 
-/// How far a line's text can run past its width, in px, and still fit. A flex
-/// row snaps its items to the 1/64px layout unit, so one sized by its text can
-/// be up to half a unit narrower than it.
-const LINE_SLACK = 1.0 / 128.0;
-
 pub const WhiteSpace = struct {
     wrap: bool = true, // Lines break between words to fit.
     collapse: bool = true, // run of spaces becomes one and is removed at edges
@@ -167,7 +162,7 @@ pub const LineWrap = struct {
         if (self.in_word) {
             // No break inside a word
             self.x += w;
-        } else if (self.white_space.wrap and self.has_word and self.x + self.space + w > self.line_width + LINE_SLACK) {
+        } else if (self.white_space.wrap and self.has_word and self.x + self.space + w > self.line_width) {
             // Spaces at the break hang off the end of the line
             self.space = 0;
             self.endLine();
@@ -282,17 +277,6 @@ test "LineWrap: collapses whitespace and breaks between words" {
     var narrow: LineWrap = .{ .line_width = 10, .font_size = 10 };
     narrow.add("aaaa aaaa");
     try std.testing.expectEqual(2, narrow.lines().count);
-}
-
-test "LineWrap: a line snapped below its text's width holds it" {
-    // At 16px "div in row" is 87.36px, which snaps down to 87.359375
-    const text = "div in row";
-    const snapped = @round(width(text, 16) * 64) / 64;
-    try std.testing.expect(snapped < width(text, 16));
-    try std.testing.expectEqual(1, layout(text, 16, snapped, .{}).count);
-
-    // A whole layout unit narrower, the last word wraps
-    try std.testing.expectEqual(2, layout(text, 16, snapped - 1.0 / 64.0, .{}).count);
 }
 
 test "layout: white-space modes" {

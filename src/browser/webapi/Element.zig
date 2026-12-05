@@ -2288,7 +2288,7 @@ pub const LineCursor = struct {
     // Chrome's 1/64px layout unit, like an element item; it's never shrunk.
     fn addTextItem(self: *LineCursor) void {
         const t = &(self.text orelse return);
-        const width = @round(t.end() * 64) / 64;
+        const width = layout.snapWidth(t.end());
         if (width > 0) {
             self.addItem(width);
         }
