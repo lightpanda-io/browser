@@ -74,9 +74,14 @@ const WinnerKey = struct {
     id: properties.Id,
 };
 
-const Winner = struct {
-    value: ?[]const u8,
-    priority: u64,
+pub const Winner = struct {
+    value: ?[]const u8 = null,
+    priority: u64 = 0,
+    index: usize = 0,
+
+    pub fn beats(self: Winner, other: Winner) bool {
+        return self.priority > other.priority or (self.priority == other.priority and self.index > other.index);
+    }
 };
 
 // Rules by the id, class or tag their subject must have: an element only
@@ -140,7 +145,7 @@ pub fn readsAttribute(self: *const Cascade, name: []const u8) bool {
 /// The value of the declaration of `id` that wins on `el` itself, as written:
 /// no inheritance, no var() substitution. Null when nothing declares it.
 /// Callers have run the StyleManager's rebuildIfDirty.
-pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: *StyleManager) ?[]const u8 {
+pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: *StyleManager) Winner {
     const frame = style_manager.frame;
     if (self.index == null) {
         const arena = style_manager.arena.allocator();
@@ -148,7 +153,7 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
         for (0..self.sources.items.len) |i| {
             self.indexSource(arena, &index, i) catch |err| {
                 log.err(.browser, "Cascade index", .{ .err = err });
-                return null;
+                return .{};
             };
         }
         self.index = index;
@@ -158,11 +163,11 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
         if (style.asCSSStyleDeclaration().storedDeclaration(id)) |inline_declaration| {
             const priority = if (inline_declaration.important) INLINE_IMPORTANT_PRIORITY else INLINE_PRIORITY;
             if (priority > winner.priority) {
-                return inline_declaration.value;
+                return .{ .value = inline_declaration.value, .priority = priority, .index = inline_declaration.index };
             }
         }
     }
-    return winner.value;
+    return winner;
 }
 
 // The inline style apart: a write to it moves no version.
@@ -203,7 +208,7 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *
         lookup.check(rules.items);
     }
 
-    const winner: Winner = .{ .value = lookup.value, .priority = lookup.priority };
+    const winner: Winner = .{ .value = lookup.value, .priority = lookup.priority, .index = lookup.index };
     if (lookup.read_container == false) {
         // The StyleManager's arena: reset with the cascade, and a version
         // change keeps the capacity. Unmemoized on failure, still right.
@@ -227,6 +232,7 @@ const Lookup = struct {
     nth: *SelectorList.NthCache,
     value: ?[]const u8 = null,
     priority: u64 = 0,
+    index: usize = 0,
     // A container's size moves no version, so the answer isn't memoized
     read_container: bool = false,
 
@@ -238,11 +244,12 @@ const Lookup = struct {
             const source = &self.cascade.sources.items[rule.source];
             // Before the selector: few of an element's rules declare the one
             // property asked for.
-            const entry = for (source.declarations) |*entry| {
+            const index = for (source.declarations, 0..) |*entry, index| {
                 if (entry._id == self.id) {
-                    break entry;
+                    break index;
                 }
             } else continue;
+            const entry = &source.declarations[index];
             const priority = if (entry._important) importantPriority(rule.priority, source.rank) else rule.priority;
             if (priority <= self.priority) {
                 continue;
@@ -257,6 +264,7 @@ const Lookup = struct {
                     continue;
                 }
             }
+            self.index = index;
             self.value = entry.value();
             self.priority = priority;
         }

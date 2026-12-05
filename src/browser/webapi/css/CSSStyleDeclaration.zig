@@ -284,7 +284,23 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
         },
         else => {},
     }
-    return declaredOrInherited(frame.local_arena, style_manager, element, id, owner);
+    return declaredOrInherited(frame.local_arena, style_manager, element, id, owner, false);
+}
+
+pub fn editingValue(frame: *Frame, element: *Element, id: properties.Id) []const u8 {
+    if (id == .@"background-color") {
+        // Editing carries the visible highlight through transparent inlines.
+        var current: ?*Element = element;
+        while (current) |el| : (current = el.parentElement()) {
+            const bg = declaredOrInherited(frame.call_arena, &frame._style_manager, el, id, frame, true);
+            const rgb = computedColor(bg, frame);
+            if (!std.mem.eql(u8, rgb, "rgba(0, 0, 0, 0)")) return rgb;
+        }
+        return "rgba(0, 0, 0, 0)";
+    }
+    const value = declaredOrInherited(frame.call_arena, &frame._style_manager, element, id, frame, true);
+    if (id == .@"white-space" and value.len == 0) return "normal";
+    return if (isColorProperty(id)) computedColor(value, frame) else value;
 }
 
 const CssWideKeyword = enum {
@@ -330,14 +346,14 @@ fn cascadedContent(style_manager: *StyleManager, element: *Element, owner: *Fram
 
 /// The value `element` declares, as written, or the one it inherits: from its
 /// inline style, and from the sheets with `--experimental-features computedstyle`.
-fn declaredOrInherited(arena: Allocator, style_manager: *StyleManager, element: *Element, id: properties.Id, frame: *Frame) []const u8 {
-    const inherited = if (properties.propertyOf(id)) |p| p.inherited else false;
+fn declaredOrInherited(arena: Allocator, style_manager: *StyleManager, element: *Element, id: properties.Id, frame: *Frame, comptime editing: bool) []const u8 {
+    const inherited = (editing and id == .@"white-space") or (if (properties.propertyOf(id)) |p| p.inherited else false);
     var current = element;
     while (true) {
         // Nothing declared reads like `revert`: the UA default, or else what
         // the property does by default.
         const keyword: CssWideKeyword = blk: {
-            const value = style_manager.cascadedValue(arena, current, id) orelse break :blk .revert;
+            const value = (if (editing) style_manager.fullCascadeValue(arena, current, id) else style_manager.cascadedValue(arena, current, id)) orelse break :blk .revert;
             break :blk CssWideKeyword.parse(value) orelse return value;
         };
         switch (keyword) {
@@ -379,6 +395,7 @@ pub fn declaredValue(self: *const CSSStyleDeclaration, id: properties.Id, frame:
 }
 
 pub const Declared = struct {
+    index: usize,
     value: []const u8,
     important: bool,
 };
@@ -386,8 +403,10 @@ pub const Declared = struct {
 /// The declaration stored under `id`. A shorthand only has one when kept as
 /// written, see declaredValue; a custom property or `content` always does.
 pub fn storedDeclaration(self: *const CSSStyleDeclaration, id: properties.Id) ?Declared {
-    const entry = self.findProperty(id) orelse return null;
-    return .{ .value = entry.value(), .important = entry._important };
+    const block = self.storage();
+    const index = block.findIndex(id) orelse return null;
+    const entry = block.entries()[index];
+    return .{ .value = entry.value(), .important = entry._important, .index = index };
 }
 
 /// A four-side shorthand kept as written because its value uses var(), while
@@ -1487,7 +1506,10 @@ fn computedDisplay(style_manager: *StyleManager, element: *Element, frame: *Fram
 fn uaDefaultValue(element: *const Element, id: properties.Id) ?[]const u8 {
     return switch (id) {
         .display => getDefaultDisplay(element),
-        .color => getDefaultColor(element),
+        .color => if (element.getTag() == .font) element.getAttributeSafe(comptime .wrap("color")) else getDefaultColor(element),
+        .@"font-family" => if (element.getTag() == .font) element.getAttributeSafe(comptime .wrap("face")) else null,
+        .@"font-weight" => if (element.getTag() == .b or element.getTag() == .strong) "700" else null,
+        .@"font-style" => if (element.getTag() == .i or element.getTag() == .em) "italic" else null,
         else => null,
     };
 }

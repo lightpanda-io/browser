@@ -88,7 +88,7 @@ pub fn getOwnerNode(self: *const CSSStyleSheet) ?*Element {
     return self._owner_node;
 }
 
-fn ownerStyleManager(self: *const CSSStyleSheet, frame: *Frame) ?*StyleManager {
+pub fn ownerStyleManager(self: *const CSSStyleSheet, frame: *Frame) ?*StyleManager {
     const owner = self._owner_node orelse return null;
     return &(owner.ownerFrame(frame) orelse return null)._style_manager;
 }
@@ -208,7 +208,8 @@ fn deleteRule(self: *CSSStyleSheet, index: u32, frame: *Frame) !void {
     if (index >= self._store.length()) {
         return error.IndexSizeError;
     }
-    const reads = StyleManager.readsRule(&self._store.entries()[index]);
+    const reads = StyleManager.readsRule(&self._store.entries()[index]) or
+        (if (self.ownerStyleManager(frame)) |sm| sm.tracksFullCascade() else false);
     try self.removeRule(&self._store, index, frame);
     if (reads) {
         self.rulesModified(frame);
