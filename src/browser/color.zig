@@ -357,6 +357,17 @@ const Value = union(enum) {
         }
     }
 
+    pub fn writeFontColor(self: Value, writer: *Io.Writer) Io.Writer.Error!void {
+        const rgb = switch (self) {
+            .named => |n| n.rgb,
+            .rgb => |v| v,
+            else => return self.writeComputed(writer),
+        };
+        if (rgb.alpha != 1) return rgb.writeLegacy(writer);
+        const rgba = RGBA{ .r = channelByte(rgb.r), .g = channelByte(rgb.g), .b = channelByte(rgb.b) };
+        try rgba.format(writer);
+    }
+
     pub fn writeComputed(self: Value, writer: *Io.Writer) Io.Writer.Error!void {
         switch (self) {
             .named => |n| try n.rgb.writeLegacy(writer),

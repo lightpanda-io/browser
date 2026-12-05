@@ -2203,24 +2203,16 @@ fn editingHostOf(node: *Node) ?*Element {
 
 // A replacement spanning complete inline runs inherits the first run's
 // formatting. Its emptied formatting elements are no longer in the document.
-fn removeConsumedFormatting(frame: *Frame, start: *Node, common: *Node) !?inline_format.TypingStyle {
+fn consumedFormattingRoot(start: *Node, common: *Node) ?*Node {
     var wrapper = start;
     while (wrapper.parentElement()) |el| {
-        if (el.asNode() == common or wrapper.previousSibling() != null or wrapper.nextSibling() != null) break;
-        // Richer styles need more than the four inline formatting commands.
-        if (el.hasAttributeInterned("style") or el.hasAttributeInterned("class")) break;
+        if (el.asNode() == common or wrapper.previousSibling() != null) break;
         switch (el.getTag()) {
             .b, .strong, .i, .em, .u, .s, .strike, .span => wrapper = el.asNode(),
             else => break,
         }
     }
-    if (wrapper == start) return null;
-    var style = inline_format.TypingStyle.initFill(null);
-    for (std.enums.values(inline_format.Format)) |format| {
-        style.set(format, inline_format.caretState(frame, start, format));
-    }
-    _ = try wrapper.parentNode().?.removeChild(wrapper, frame);
-    return style;
+    return if (wrapper == start) null else wrapper;
 }
 
 /// The edit part of insertIntoEditingHost, without the events that can cancel
@@ -2242,15 +2234,28 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
                 const common = abstract.getCommonAncestorContainer();
                 const replace_inline = start != end and start.is(Node.CData.Text) != null and end.is(Node.CData.Text) != null and
                     onlyInlinesBetween(&frame._style_manager, common, start) and onlyInlinesBetween(&frame._style_manager, common, end);
+                // Capture before deletion: selectors such as :empty and
+                // :last-child can change their answer during deleteContents.
+                const wrapper = if (replace_inline and abstract.getStartOffset() == 0 and abstract.getEndOffset() == end.getLength())
+                    consumedFormattingRoot(start, common)
+                else
+                    null;
+                const replacement = if (wrapper) |node|
+                    try inline_format.ReplacementStyle.capture(frame, start.parentElement().?, node.parentElement().?)
+                else
+                    null;
                 try range.deleteContents(frame);
                 // DOM Range collapses between the surviving wrappers. Type
                 // in the first run so replacing formatted text keeps its style.
                 if (replace_inline and host.contains(start)) {
-                    const consumed = start.getLength() == 0 and end.getLength() == 0;
                     if (end.getLength() == 0 and host.contains(end)) try removeEmptyInlines(frame, common, end);
                     try range.setStart(start, start.getLength());
                     try range.setEnd(start, start.getLength());
-                    if (consumed) typing_style = try removeConsumedFormatting(frame, start, common);
+                    if (replacement) |style| {
+                        try style.install(frame, wrapper.?, range);
+                        _ = try wrapper.?.parentNode().?.removeChild(wrapper.?, frame);
+                        typing_style = style.formats;
+                    }
                 }
             }
             container = abstract.getStartContainer();
@@ -4883,6 +4888,55 @@ test "user_input: boundary keys keep subsequent typing on the selected hard line
         try testEditingKey(frame, .{ .key = "X" }, "X");
         try testing.expect((try ls.local.compileAndRun("e.childNodes[1].data === '  X' && e.lastChild.textContent === 'lock'", null)).isTrue());
     }
+}
+
+test "user_input: replacing styled runs carries presentation without copying the wrapper" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.head.innerHTML = '<style>.run { color: red; font-style: italic; border: 1px solid; }</style>';
+        \\document.body.innerHTML = '<div contenteditable></div>';
+        \\const host = document.body.firstChild, sel = getSelection();
+        \\let original;
+        \\function selectRuns(attrs) {
+        \\  host.innerHTML = '<b id="original" '+attrs+'>abc</b><i>def</i>';
+        \\  host.focus(); original = host.firstChild;
+        \\  sel.collapse(original.firstChild, 0); sel.extend(host.lastChild.firstChild, 3);
+        \\}
+        \\selectRuns('class="run"');
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\host.innerHTML === '<font color="#ff0000"><b><i>X</i></b></font>' && !original.isConnected &&
+        \\getComputedStyle(sel.focusNode.parentElement).color === 'rgb(255, 0, 0)' &&
+        \\sel.focusNode.data === 'X' && sel.focusOffset === 1
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun("selectRuns('style=\"color: #123456; font-size: 20px; letter-spacing: 2px; padding: 8px\"')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\host.innerHTML === '<font color="#123456"><span style="font-size: 20px; letter-spacing: 2px;"><b>X</b></span></font>' &&
+        \\!original.isConnected && getComputedStyle(sel.focusNode.parentElement).fontSize === '20px'
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun(
+        \\document.head.innerHTML += '<style>.combo { font: italic 600 125% Arial; background: yellow; text-decoration: overline; }</style>';
+        \\selectRuns('class="combo" style="font-style: normal"');
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\host.innerHTML === '<font face="Arial"><span style="font-size: 20px; background-color: rgb(255, 255, 0); text-decoration-line: overline;"><b>X</b></span></font>'
+    , null)).isTrue());
+
+    // A cached winner must not outlive a CSSOM rule edit.
+    _ = try ls.local.compileAndRun("document.styleSheets[0].cssRules[0].style.color = 'blue'; selectRuns('class=run')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("host.firstChild.getAttribute('color') === '#0000ff'", null)).isTrue());
 }
 
 fn testEditingKey(frame: *Frame, opts: KeyboardEvent.Options, text: ?[]const u8) !void {

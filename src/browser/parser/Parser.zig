@@ -111,6 +111,7 @@ context: ?*Element = null,
 
 // // Fragment parsing doesn't run custom element constructor synchronously
 fragment: bool = false,
+fragment_has_style: bool = false,
 
 xml_error: bool = false,
 // An XML entity that xml5ever doesn't know is only an error without a DTD.
@@ -613,6 +614,7 @@ fn _createElementCallback(self: *Parser, data: *anyopaque, qname: h5e.QualName, 
     const namespace_string = qname.ns.slice();
     const namespace = if (namespace_string.len == 0) default_namespace else Element.Namespace.parse(namespace_string);
     const node = try Frame.node_factory.createElementNS(self.creation_document, namespace, name, attributes);
+    if (self.fragment and node.is(Element.Html.Style) != null) self.fragment_has_style = true;
     if (namespace == .unknown and namespace_string.len > 0) {
         // Same as Document.createElementNS: keep the URI so namespaceURI and
         // lookupNamespaceURI can return it.

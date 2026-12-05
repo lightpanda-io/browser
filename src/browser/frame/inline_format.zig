@@ -32,6 +32,7 @@ const std = @import("std");
 const Frame = @import("../Frame.zig");
 const dump = @import("../dump.zig");
 const Node = @import("../webapi/Node.zig");
+const Range = @import("../webapi/Range.zig");
 const AbstractRange = @import("../webapi/AbstractRange.zig");
 const Element = @import("../webapi/Element.zig");
 const Document = @import("../webapi/Document.zig");
@@ -150,6 +151,133 @@ pub fn caretState(frame: *Frame, node: *Node, format: Format) bool {
 // there. The values are the Selection's, pending while its range is flagged:
 // moving the caret unflags it, text shifting it along doesn't.
 pub const TypingStyle = std.EnumArray(Format, ?bool);
+
+// The presentation Chromium carries from a consumed inline run into new
+// text. Compare against the surviving parent so inherited editor styles do
+// not become redundant markup.
+pub const ReplacementStyle = struct {
+    formats: TypingStyle = .initFill(null),
+    color: ?[]const u8 = null,
+    face: ?[]const u8 = null,
+    size: ?[]const u8 = null,
+    css: []const u8 = "",
+
+    pub fn capture(frame: *Frame, source: *Element, parent: *Element) !ReplacementStyle {
+        const declaration = @import("../webapi/css/CSSStyleDeclaration.zig");
+        const properties = @import("../css/properties.zig");
+        const sm = &frame._style_manager;
+        try sm.prepareEditingCascade();
+        var result: ReplacementStyle = .{};
+        var css = std.Io.Writer.Allocating.init(frame.call_arena);
+        for (std.enums.values(Format)) |format| {
+            const on = replacementFormat(frame, source, format);
+            if (on != replacementFormat(frame, parent, format)) {
+                if (!on and format.inherited()) {
+                    try css.writer.print("{s}: {s}; ", .{ format.property(), format.value(false) });
+                } else result.formats.set(format, on);
+            }
+        }
+        for ([_]properties.Id{ .color, .@"font-family", .@"font-size", .@"font-variant-caps", .@"letter-spacing", .@"text-transform", .@"word-spacing", .@"white-space", .@"background-color" }) |id| {
+            const value = declaration.editingValue(frame, source, id);
+            if (id == .@"font-size") {
+                if (sm.editingFontSize(source) == sm.editingFontSize(parent)) continue;
+            } else if (std.mem.eql(u8, value, declaration.editingValue(frame, parent, id))) continue;
+            switch (id) {
+                .color => {
+                    const parsed = try @import("../color.zig").parse(frame.call_arena, value);
+                    if (parsed == .value) {
+                        var buf = std.Io.Writer.Allocating.init(frame.call_arena);
+                        try parsed.value.writeFontColor(&buf.writer);
+                        result.color = buf.written();
+                    }
+                },
+                .@"font-family" => {
+                    var face = std.Io.Writer.Allocating.init(frame.call_arena);
+                    var families = std.mem.splitScalar(u8, value, ',');
+                    while (families.next()) |family| {
+                        if (face.written().len > 0) try face.writer.writeAll(", ");
+                        try face.writer.writeAll(std.mem.trim(u8, family, " \"'"));
+                    }
+                    result.face = face.written();
+                },
+                .@"font-size" => {
+                    const sizes = std.StaticStringMap([]const u8).initComptime(.{ .{ "x-small", "1" }, .{ "small", "2" }, .{ "medium", "3" }, .{ "large", "4" }, .{ "x-large", "5" }, .{ "xx-large", "6" }, .{ "xxx-large", "7" } });
+                    result.size = sizes.get(value);
+                    if (result.size == null) try css.writer.print("font-size: {d}px; ", .{sm.editingFontSize(source)});
+                },
+                else => try css.writer.print("{s}: {s}; ", .{ properties.knownName(id).?, value }),
+            }
+        }
+        if (hasOverline(frame, source) and !hasOverline(frame, parent)) try css.writer.writeAll("text-decoration-line: overline; ");
+        result.css = std.mem.trimEnd(u8, css.written(), " ");
+        return result;
+    }
+
+    // Install the presentation outside the semantic b/i/u/strike elements
+    // that applyTypingStyle creates around the typed characters.
+    pub fn install(self: ReplacementStyle, frame: *Frame, before: *Node, range: *Range) !void {
+        var parent = before.parentNode().?;
+        var ref: ?*Node = before;
+        if (self.color != null or self.face != null or self.size != null) {
+            const font = try frame.document.createElement("font", null, frame);
+            if (self.color) |v| try font.setAttributeSafe(.wrap("color"), .wrap(v), frame);
+            if (self.face) |v| try font.setAttributeSafe(.wrap("face"), .wrap(v), frame);
+            if (self.size) |v| try font.setAttributeSafe(.wrap("size"), .wrap(v), frame);
+            _ = try parent.insertBefore(font.asNode(), ref, frame);
+            parent = font.asNode();
+            ref = null;
+        }
+        if (self.css.len > 0) {
+            const span = try frame.document.createElement("span", null, frame);
+            try span.setAttributeSafe(.wrap("style"), .wrap(self.css), frame);
+            _ = try parent.insertBefore(span.asNode(), ref, frame);
+            parent = span.asNode();
+            ref = null;
+        }
+        if (ref == null) {
+            try range.setStart(parent, 0);
+            try range.setEnd(parent, 0);
+        }
+    }
+};
+
+fn hasOverline(frame: *Frame, element: *Element) bool {
+    var current: ?*Element = element;
+    while (current) |el| : (current = el.parentElement()) {
+        const value = frame._style_manager.fullCascadeValue(frame.call_arena, el, .@"text-decoration-line") orelse continue;
+        if (hasToken(value, "overline")) return true;
+    }
+    return false;
+}
+
+fn replacementFormat(frame: *Frame, element: *Element, format: Format) bool {
+    const sm = &frame._style_manager;
+    var current: ?*Element = element;
+    while (current) |el| : (current = el.parentElement()) {
+        switch (format) {
+            .bold => if (sm.fullCascadeValue(frame.call_arena, el, .@"font-weight")) |v| {
+                if (std.ascii.eqlIgnoreCase(v, "initial")) return false;
+                if (std.ascii.eqlIgnoreCase(v, "inherit") or std.ascii.eqlIgnoreCase(v, "unset")) continue;
+                if (inlineFontWeight(el, v, frame)) |weight| return weight >= 600;
+            },
+            .italic => if (sm.fullCascadeValue(frame.call_arena, el, .@"font-style")) |v| {
+                if (std.ascii.eqlIgnoreCase(v, "normal") or std.ascii.eqlIgnoreCase(v, "initial")) return false;
+                if (std.ascii.eqlIgnoreCase(v, "inherit") or std.ascii.eqlIgnoreCase(v, "unset")) continue;
+                if (std.ascii.startsWithIgnoreCase(v, "italic") or std.ascii.startsWithIgnoreCase(v, "oblique")) return true;
+            },
+            .underline, .strike_through => {
+                const v = sm.fullCascadeValue(frame.call_arena, el, .@"text-decoration-line") orelse
+                    sm.fullCascadeValue(frame.call_arena, el, .@"text-decoration");
+                if (v) |decoration| {
+                    if (hasToken(decoration, format.value(true))) return true;
+                    continue;
+                }
+            },
+        }
+        if (formatTag(el, format) or defaultValue(el, format)) return true;
+    }
+    return false;
+}
 
 pub fn pendingTypingStyle(doc: *Document) ?TypingStyle {
     const range = (doc._selection._range orelse return null).asAbstractRange();
