@@ -19,7 +19,7 @@
 const std = @import("std");
 const lp = @import("lightpanda");
 
-const Pool = @import("../../storage/sqlite/Pool.zig");
+const PoolMod = @import("../../storage/sqlite/Pool.zig");
 const Sqlite = @import("../../storage/sqlite/Sqlite.zig");
 
 const Http = @import("../http.zig");
@@ -75,6 +75,59 @@ const purge_expired_sql =
     \\ where etag is null and last_modified is null
     \\     and stored_at + max_age - age_at_store <= $1
 ;
+
+const evict_overflow_sql =
+    \\ delete from cache
+    \\ where rowid in (
+    \\     select rowid from cache
+    \\     order by stored_at desc
+    \\     limit -1 offset $1
+    \\ )
+;
+
+const select_sql =
+    \\ select status, stored_at, age_at_store, max_age, must_revalidate,
+    \\     content_type, etag, last_modified, vary_headers, headers,
+    \\     script_cache, body
+    \\ from cache where url = $1
+;
+
+const insert_sql =
+    \\ insert or replace into cache
+    \\     (url, status, stored_at, age_at_store, max_age, must_revalidate,
+    \\     content_type, etag, last_modified, vary_headers, headers, body)
+    \\ values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+;
+
+const put_script_cache_sql = "update cache set script_cache = $1 where url = $2 and body = $3";
+const delete_sql = "delete from cache where url = $1";
+const keep_stored_headers_sql = "select headers from cache where url = $1";
+const renew_update_sql =
+    \\ update cache
+    \\ set stored_at = $1,
+    \\     age_at_store = $2,
+    \\     max_age = coalesce($3, max_age),
+    \\     must_revalidate = coalesce($4, must_revalidate),
+    \\     content_type = coalesce($5, content_type),
+    \\     etag = coalesce($6, etag),
+    \\     last_modified = coalesce($7, last_modified),
+    \\     vary_headers = $8,
+    \\     headers = $9
+    \\ where url = $10
+;
+
+// Each name below is resolved to a per-connection array index at comptime,
+// so a prepared statement is reused without a hash lookup or an allocator.
+const Pool = PoolMod.Pool(.{
+    .purge_expired = purge_expired_sql,
+    .evict_overflow = evict_overflow_sql,
+    .select = select_sql,
+    .insert = insert_sql,
+    .put_script_cache = put_script_cache_sql,
+    .delete = delete_sql,
+    .keep_stored_headers = keep_stored_headers_sql,
+    .renew_update = renew_update_sql,
+});
 
 const SqliteCachePath = union(enum) {
     path: []const u8,
@@ -147,14 +200,22 @@ fn open(allocator: std.mem.Allocator, path: SqliteCachePath, entry_limit: u32) !
         const conn = try pool.acquire();
         defer pool.release(conn);
 
-        try conn.exec("pragma journal_mode=wal", .{});
-        try createSchema(conn);
+        try conn.raw().exec("pragma journal_mode=wal", .{});
+        try createSchema(conn.raw());
     }
 
-    var cache: SqliteCache = .{ .allocator = allocator, .pool = pool, .entry_limit = entry_limit };
+    var cache: SqliteCache = .{
+        .allocator = allocator,
+        .pool = pool,
+        .entry_limit = entry_limit,
+    };
     cache.maintenance(lp.datetime.timestamp(.real));
 
-    log.info(.cache, "sqlite cache initialized", .{ .path = path, .entry_limit = entry_limit, .version = schema_version });
+    log.info(.cache, "sqlite cache initialized", .{
+        .path = path,
+        .entry_limit = entry_limit,
+        .version = schema_version,
+    });
     return cache;
 }
 
@@ -188,13 +249,13 @@ pub fn deinit(self: *SqliteCache) void {
 
 /// Removes expired entries and enforces size limit.
 pub fn maintenance(self: *SqliteCache, now: u64) void {
-    const conn = self.pool.acquire() catch |err| {
+    var conn = self.pool.acquire() catch |err| {
         log.err(.cache, "sqlite acquire", .{ .err = err });
         return;
     };
     defer self.pool.release(conn);
 
-    conn.exec(purge_expired_sql, .{@as(i64, @intCast(now))}) catch |err| {
+    conn.exec(.purge_expired, .{@as(i64, @intCast(now))}) catch |err| {
         log.err(.cache, "purge expired", .{ .err = err });
     };
     const purged = conn.changes();
@@ -203,14 +264,7 @@ pub fn maintenance(self: *SqliteCache, now: u64) void {
         return;
     }
 
-    conn.exec(
-        \\ delete from cache
-        \\ where rowid in (
-        \\     select rowid from cache
-        \\     order by stored_at desc
-        \\     limit -1 offset $1
-        \\ )
-    , .{@as(i64, @intCast(self.entry_limit))}) catch |err| {
+    conn.exec(.evict_overflow, .{@as(i64, @intCast(self.entry_limit))}) catch |err| {
         log.err(.cache, "evict overflow", .{ .err = err });
     };
 
@@ -218,25 +272,25 @@ pub fn maintenance(self: *SqliteCache, now: u64) void {
 }
 
 pub fn get(self: *SqliteCache, arena: std.mem.Allocator, body_allocator: std.mem.Allocator, req: CacheGetRequest) !CacheGetResult {
-    const conn = try self.pool.acquire();
+    var conn = try self.pool.acquire();
     defer self.pool.release(conn);
 
-    return readEntry(conn, arena, body_allocator, req) catch |err| switch (err) {
+    return readEntry(&conn, arena, body_allocator, req) catch |err| switch (err) {
         error.CorruptEntry => {
-            discardCorrupt(conn, req.url);
+            discardCorrupt(&conn, req.url);
             return .miss;
         },
         else => return err,
     };
 }
 
-fn readEntry(conn: Sqlite.Conn, arena: std.mem.Allocator, body_allocator: std.mem.Allocator, req: CacheGetRequest) !CacheGetResult {
-    var entry = try conn.row(
-        \\ select status, stored_at, age_at_store, max_age, must_revalidate,
-        \\     content_type, etag, last_modified, vary_headers, headers,
-        \\     script_cache, body
-        \\ from cache where url = $1
-    , .{req.url}) orelse {
+fn readEntry(
+    conn: *Pool.Conn,
+    arena: std.mem.Allocator,
+    body_allocator: std.mem.Allocator,
+    req: CacheGetRequest,
+) !CacheGetResult {
+    const entry = try conn.row(.select, .{req.url}) orelse {
         log.debug(.cache, "miss", .{ .url = req.url, .reason = "missing" });
         return .miss;
     };
@@ -300,15 +354,10 @@ pub fn put(self: *SqliteCache, req: CachePutRequest, body: []const u8) !void {
     try HeaderEncoder.all(&encoded.writer, req.headers);
     const vary_digest = varyDigest(req.headers, req.request_headers);
 
-    const conn = try self.pool.acquire();
+    var conn = try self.pool.acquire();
     defer self.pool.release(conn);
 
-    try conn.exec(
-        \\ insert or replace into cache
-        \\     (url, status, stored_at, age_at_store, max_age, must_revalidate,
-        \\     content_type, etag, last_modified, vary_headers, headers, body)
-        \\ values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-    , .{
+    try conn.exec(.insert, .{
         req.url,
         @as(i64, @intCast(req.status)),
         req.stored_at,
@@ -327,55 +376,52 @@ pub fn put(self: *SqliteCache, req: CachePutRequest, body: []const u8) !void {
 }
 
 pub fn putScriptCache(self: *SqliteCache, url: []const u8, body: []const u8, bytes: []const u8) !void {
-    const conn = try self.pool.acquire();
+    var conn = try self.pool.acquire();
     defer self.pool.release(conn);
 
     // We match on the body to make sure we're setting the script_cache for
     // the right body. It is possible, though unlikely, that this row has been
     // updated since we read it with a new body. If so, our cached script would
     // no longer be valid.
-    try conn.exec(
-        "update cache set script_cache = $1 where url = $2 and body = $3",
-        .{ Blob{ .data = bytes }, url, Blob{ .data = body } },
-    );
+    try conn.exec(.put_script_cache, .{ Blob{ .data = bytes }, url, Blob{ .data = body } });
 }
 
 pub fn clear(self: *SqliteCache) !void {
-    const conn = try self.pool.acquire();
+    var conn = try self.pool.acquire();
     defer self.pool.release(conn);
 
-    try conn.exec("delete from cache", .{});
+    try conn.raw().exec("delete from cache", .{});
     log.debug(.cache, "clear", .{});
 }
 
 pub fn evict(self: *SqliteCache, url: []const u8) void {
-    const conn = self.pool.acquire() catch |err| {
+    var conn = self.pool.acquire() catch |err| {
         log.err(.cache, "sqlite acquire", .{ .url = url, .err = err });
         return;
     };
     defer self.pool.release(conn);
 
-    deleteEntry(conn, url);
+    deleteEntry(&conn, url);
     log.debug(.cache, "evict", .{ .url = url });
 }
 
-fn deleteEntry(conn: Sqlite.Conn, url: []const u8) void {
-    conn.exec("delete from cache where url = $1", .{url}) catch |err| {
+fn deleteEntry(conn: *Pool.Conn, url: []const u8) void {
+    conn.exec(.delete, .{url}) catch |err| {
         log.err(.cache, "delete from cache", .{ .url = url, .err = err });
     };
 }
 
-fn discardCorrupt(conn: Sqlite.Conn, url: []const u8) void {
+fn discardCorrupt(conn: *Pool.Conn, url: []const u8) void {
     log.warn(.cache, "discarding corrupt entry", .{ .url = url });
     deleteEntry(conn, url);
 }
 
 pub fn renew(self: *SqliteCache, arena: std.mem.Allocator, req: RenewResponse) !void {
-    const conn = try self.pool.acquire();
+    var conn = try self.pool.acquire();
     defer self.pool.release(conn);
 
-    try conn.begin(.immediate);
-    defer conn.rollback() catch {};
+    try conn.raw().begin(.immediate);
+    defer conn.raw().rollback() catch {};
 
     assertLowercaseNames(req.headers);
 
@@ -383,10 +429,10 @@ pub fn renew(self: *SqliteCache, arena: std.mem.Allocator, req: RenewResponse) !
     // content-length, which describes the 304 itself.
     var encoded: std.Io.Writer.Allocating = .init(arena);
     var encoder: HeaderEncoder = .{ .writer = &encoded.writer };
-    keepStoredHeaders(conn, &encoder, req) catch |err| switch (err) {
+    keepStoredHeaders(&conn, &encoder, req) catch |err| switch (err) {
         error.CorruptEntry => {
-            discardCorrupt(conn, req.url);
-            try conn.commit();
+            discardCorrupt(&conn, req.url);
+            try conn.raw().commit();
             return;
         },
         else => return err,
@@ -404,19 +450,7 @@ pub fn renew(self: *SqliteCache, arena: std.mem.Allocator, req: RenewResponse) !
 
     const directive = req.directive();
 
-    try conn.exec(
-        \\ update cache
-        \\ set stored_at = $1,
-        \\     age_at_store = $2,
-        \\     max_age = coalesce($3, max_age),
-        \\     must_revalidate = coalesce($4, must_revalidate),
-        \\     content_type = coalesce($5, content_type),
-        \\     etag = coalesce($6, etag),
-        \\     last_modified = coalesce($7, last_modified),
-        \\     vary_headers = $8,
-        \\     headers = $9
-        \\ where url = $10
-    , .{
+    try conn.exec(.renew_update, .{
         directive.timestamp,
         directive.age_at_store,
         directive.max_age,
@@ -429,7 +463,7 @@ pub fn renew(self: *SqliteCache, arena: std.mem.Allocator, req: RenewResponse) !
         req.url,
     });
 
-    try conn.commit();
+    try conn.raw().commit();
 
     log.debug(.cache, "renewed", .{
         .url = req.url,
@@ -438,8 +472,8 @@ pub fn renew(self: *SqliteCache, arena: std.mem.Allocator, req: RenewResponse) !
 }
 
 // Encodes the stored headers the 304 doesn't replace.
-fn keepStoredHeaders(conn: Sqlite.Conn, encoder: *HeaderEncoder, req: RenewResponse) !void {
-    var current = try conn.row("select headers from cache where url = $1", .{req.url}) orelse {
+fn keepStoredHeaders(conn: *Pool.Conn, encoder: *HeaderEncoder, req: RenewResponse) !void {
+    const current = try conn.row(.keep_stored_headers, .{req.url}) orelse {
         log.debug(.cache, "miss", .{ .url = req.url, .reason = "missing" });
         return error.CacheEntryNotFound;
     };
@@ -860,7 +894,7 @@ test "SqliteCache: vary stores one digest of the request's values" {
 
     const conn = try cache.pool.acquire();
     defer cache.pool.release(conn);
-    var row = (try conn.row("select vary_headers from cache", .{})).?;
+    var row = (try conn.raw().row("select vary_headers from cache", .{})).?;
     defer row.deinit();
 
     var expected: [Sha256.digest_length]u8 = undefined;
@@ -1297,7 +1331,7 @@ test "SqliteCache: expired purge uses the cache_expiry index" {
     const conn = try cache.pool.acquire();
     defer cache.pool.release(conn);
 
-    var plan = (try conn.row(
+    var plan = (try conn.raw().row(
         "explain query plan " ++ purge_expired_sql,
         .{@as(i64, 0)},
     )) orelse return error.NoQueryPlan;
@@ -1414,8 +1448,8 @@ test "SqliteCache: starts over from another schema version" {
     {
         const conn = try cache.pool.acquire();
         defer cache.pool.release(conn);
-        try testing.expectEqual(schema_version, (try conn.scalar(i64, "pragma user_version", .{})).?);
-        try testing.expectEqual(0, (try conn.scalar(i64, "select count(*) from sqlite_schema where name = 'migrations'", .{})).?);
+        try testing.expectEqual(schema_version, (try conn.raw().scalar(i64, "pragma user_version", .{})).?);
+        try testing.expectEqual(0, (try conn.raw().scalar(i64, "select count(*) from sqlite_schema where name = 'migrations'", .{})).?);
     }
 
     const now: u64 = @intCast(std.Io.Timestamp.now(testing.io, .boot).toSeconds());
@@ -1458,13 +1492,13 @@ fn putCorruptible(cache: *SqliteCache, now: u64) !void {
 fn corrupt(cache: *SqliteCache, sql: [:0]const u8) !void {
     const conn = try cache.pool.acquire();
     defer cache.pool.release(conn);
-    try conn.exec(sql, .{});
+    try conn.raw().exec(sql, .{});
 }
 
 fn entryCount(cache: *SqliteCache) !i64 {
     const conn = try cache.pool.acquire();
     defer cache.pool.release(conn);
-    return (try conn.scalar(i64, "select count(*) from cache", .{})).?;
+    return (try conn.raw().scalar(i64, "select count(*) from cache", .{})).?;
 }
 
 test "SqliteCache: get discards a corrupt entry" {

@@ -99,7 +99,7 @@ pub const Conn = struct {
         return .{ .stmt = stmt };
     }
 
-    fn prepare(self: Conn, sql: []const u8) !Statement {
+    pub fn prepare(self: Conn, sql: []const u8) !Statement {
         var stmt: ?*c.sqlite3_stmt = null;
         var pz_tail: [*:0]const u8 = undefined;
 
@@ -144,7 +144,7 @@ pub const Conn = struct {
     }
 };
 
-const Statement = struct {
+pub const Statement = struct {
     conn: *c.sqlite3,
     stmt: *c.sqlite3_stmt,
 
@@ -216,7 +216,7 @@ const Statement = struct {
         return true;
     }
 
-    fn stepToCompletion(self: Statement) !void {
+    pub fn stepToCompletion(self: Statement) !void {
         const stmt = self.stmt;
         while (true) {
             switch (c.sqlite3_step(stmt)) {
@@ -224,6 +224,13 @@ const Statement = struct {
                 c.SQLITE_ROW => continue,
                 else => |rc| return errorFromCode(rc),
             }
+        }
+    }
+
+    pub fn clearBindings(self: Statement) !void {
+        switch (c.sqlite3_clear_bindings(self.stmt)) {
+            c.SQLITE_OK => return,
+            else => |rc| return errorFromCode(rc),
         }
     }
 
