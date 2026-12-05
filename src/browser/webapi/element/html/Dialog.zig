@@ -97,12 +97,21 @@ fn focusOnOpen(self: *Dialog, frame: *Frame) !void {
                 descendants.tw.skipChildren();
                 continue;
             }
-            if (!candidate.isFocusable(owner)) continue;
-            if (candidate.getAttributeInterned("autofocus") != null) {
+            if (candidate.getAttributeInterned("autofocus") != null and candidate.isFocusable(owner)) {
                 target = candidate;
                 break;
             }
-            if (target == self.asElement()) target = candidate;
+        }
+        // Autofocus is scoped to the dialog. Ordinary fallback also considers
+        // visible elements in nested dialog and popover scopes.
+        if (target == self.asElement()) {
+            var fallback = TreeWalker.FullExcludeSelf.Elements.init(self.asNode(), .{});
+            while (fallback.next()) |candidate| {
+                if (candidate.isFocusable(owner)) {
+                    target = candidate;
+                    break;
+                }
+            }
         }
     }
     try target.focus(owner);
@@ -134,7 +143,6 @@ pub fn isModal(self: *Dialog, frame: *Frame) bool {
 
 fn removeModal(element: *Element, frame: *Frame) void {
     const dialog = element.is(Dialog) orelse return;
-    dialog._previously_focused = null;
     const list = &element.asNode().getDocument(frame)._modal_dialogs;
     for (list.items, 0..) |item, i| {
         if (item == dialog) {
@@ -150,6 +158,7 @@ fn removeModal(element: *Element, frame: *Frame) void {
 pub fn close(self: *Dialog, return_value: ?[]const u8, frame: *Frame) !void {
     if (!self.getOpen()) return;
     const previous = self._previously_focused;
+    self._previously_focused = null;
     const was_modal = self.isModal(frame);
     try self.asElement().removeAttribute(comptime .wrap("open"), frame);
     if (return_value) |v| {
@@ -164,7 +173,7 @@ pub fn close(self: *Dialog, return_value: ?[]const u8, frame: *Frame) !void {
             }
             // The opener may have been removed or disabled while the dialog
             // was open. A hidden control should not keep receiving key events.
-            if (focus_inside and owner.document._active_element == active) try active.?.blur(owner);
+            if (focus_inside and owner.document._active_element == active and !active.?.isFocusable(owner)) try active.?.blur(owner);
         }
     }
     try frame.queueElementEvent(self.asHtml(), .close);
@@ -279,4 +288,32 @@ fn pressEscape(frame: *Frame) !void {
     const escape = keyboard.named("Escape");
     try keyboard.dispatch(frame, null, .down, &escape, &.{});
     try keyboard.dispatch(frame, null, .up, &escape, &.{});
+}
+
+test "WebApi: HTML.Dialog focus routes the next key" {
+    const keyboard = @import("../../../frame/keyboard.zig");
+    const arrow = keyboard.named("ArrowRight");
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "reentrant()", "y" },
+        .{ "closeLower()", "y" },
+        .{ "reattach()", "opener" },
+        .{ "nestedFallback()", "inner" },
+    };
+    for (cases) |case| {
+        const page = try testing.pageTest("element/html/dialog_focus_routing.html", .{});
+        defer page.close();
+        const frame = page.frame().?;
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+
+        _ = try ls.local.compileAndRun("byId('opener').focus()", null);
+        _ = try ls.local.compileAndRun(case[0], null);
+        const active = try ls.local.compileAndRun("document.activeElement.id", null);
+        try testing.expectString(case[1], try active.toStringSliceWithAlloc(testing.arena_allocator));
+        try keyboard.dispatch(frame, null, .down, &arrow, &.{});
+        try keyboard.dispatch(frame, null, .up, &arrow, &.{});
+        const recipient = try ls.local.compileAndRun("recipient", null);
+        try testing.expectString(case[1], try recipient.toStringSliceWithAlloc(testing.arena_allocator));
+    }
 }

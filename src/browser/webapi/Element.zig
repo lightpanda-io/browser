@@ -1372,7 +1372,19 @@ pub fn isFocusable(self: *Element, frame: *Frame) bool {
     if (node.isConnected() == false) {
         return false;
     }
-    if (node.isInert(frame)) {
+    const modals = node.getDocument(frame)._modal_dialogs.items;
+    if (modals.len > 0) {
+        // Only the top modal and its flat-tree descendants can take focus.
+        // The modal itself escapes inertness inherited from its ancestors.
+        const modal = modals[modals.len - 1].asNode();
+        var current: ?*Node = node;
+        while (current) |ancestor| : (current = ancestor.flatTreeParent(frame)) {
+            if (ancestor.is(Element)) |el| {
+                if (el.hasInertAttribute()) return false;
+            }
+            if (ancestor == modal) break;
+        } else return false;
+    } else if (node.isInert(frame)) {
         return false;
     }
     return self.isVisible(frame);
@@ -1413,6 +1425,8 @@ pub fn focusWith(self: *Element, caret: FocusCaret, frame: *Frame) !void {
 
     const old_related: ?*EventTarget = if (old_active) |old| try blurFocusedArea(old, new_target, owner) else null;
 
+    if (doc._active_element != self) return; // A blur handler moved focus.
+
     if (caret == .restore) {
         // Place caret before the focus events fire
         try user_input.caretOnFocus(self, owner);
@@ -1423,6 +1437,8 @@ pub fn focusWith(self: *Element, caret: FocusCaret, frame: *Frame) !void {
     // Dispatch focus on new element (no bubble, composed)
     const focus_event = try FocusEvent.initTrusted(comptime .wrap("focus"), .{ .composed = true, .relatedTarget = old_related }, owner);
     try owner._event_manager.dispatch(new_target, focus_event.asEvent());
+
+    if (doc._active_element != self) return; // A focus handler moved focus.
 
     // Dispatch focusin on new element (bubbles, composed)
     const focusin_event = try FocusEvent.initTrusted(comptime .wrap("focusin"), .{ .bubbles = true, .composed = true, .relatedTarget = old_related }, owner);
