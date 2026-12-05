@@ -101,9 +101,9 @@ _tool_frame_override: ?u32 = null,
 _followed_popup: ?FollowedPopup = null,
 
 // Loader IDs are scoped to the Session: each new BrowserContext gets a
-// fresh counter. Frame IDs (`frame_id_gen`) live on `Browser` instead so
-// CDP target IDs stay unique across BrowserContext lifecycle on a single
-// connection (see `Browser.frame_id_gen` and issue #2472).
+// fresh counter. Frame IDs (`frame_id_gen`) live on `App` instead so CDP
+// target IDs stay unique across BrowserContexts and across concurrent
+// browsers (see `App.frame_id_gen` and issue #2472).
 loader_id_gen: u32 = 0,
 
 // Console.* capture for the `consoleLogs` tool, capped at `max_console_bytes`.

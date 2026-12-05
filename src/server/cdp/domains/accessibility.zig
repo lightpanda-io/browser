@@ -303,7 +303,7 @@ test "cdp.accessibility: getRootAXNode returns the document node" {
     try testing.expect(node.get("childIds").?.array.items.len > 0);
     try testing.expectEqual(null, node.get("parentId"));
 
-    try ctx.processMessage(.{ .id = 2, .method = "Accessibility.getRootAXNode", .params = .{ .frameId = "FID-0000009999" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Accessibility.getRootAXNode", .params = .{ .frameId = "FID-4000000000" } });
     try ctx.expectSentError(-32000, "Frame with the given id does not belong to the target.", .{ .id = 2 });
 }
 
@@ -452,7 +452,9 @@ test "cdp.accessibility: getChildAXNodes lists an li's ListMarker first" {
     var ctx = try testing.context();
     defer ctx.deinit();
 
-    _ = try ctx.loadBrowserContext(.{ .id = "BID-A", .url = "cdp/ax_relatives.html" });
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-A", .url = "cdp/ax_relatives.html" });
+    const root = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    const child_id = id.toFrameId(root.child_frames.items[0]._frame_id);
 
     const li_id = try axNodeIdOf(&ctx, 1, "document.getElementById('item')");
 
@@ -478,7 +480,7 @@ test "cdp.accessibility: getChildAXNodes lists an li's ListMarker first" {
     // It belongs to its <li>'s frame, not the iframe's.
     try ctx.processMessage(.{ .id = 7, .method = "Accessibility.getChildAXNodes", .params = .{
         .id = marker_id,
-        .frameId = "FID-0000000002",
+        .frameId = &child_id,
     } });
     try ctx.expectSentError(-31998, "NodeNotFound", .{ .id = 7 });
 
@@ -493,7 +495,7 @@ test "cdp.accessibility: getChildAXNodes lists an li's ListMarker first" {
     // The frame must own the node.
     try ctx.processMessage(.{ .id = 4, .method = "Accessibility.getChildAXNodes", .params = .{
         .id = li_id,
-        .frameId = "FID-0000009999",
+        .frameId = "FID-4000000000",
     } });
     try ctx.expectSentError(-32000, "Frame with the given id does not belong to the target.", .{ .id = 4 });
 }
@@ -709,7 +711,8 @@ test "cdp.accessibility: an iframe's tree is its own" {
     var ctx = try testing.context();
     defer ctx.deinit();
 
-    _ = try ctx.loadBrowserContext(.{ .id = "BID-A", .url = "cdp/ax_relatives.html" });
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-A", .url = "cdp/ax_relatives.html" });
+    const root_id = id.toFrameId(((try testing.firstTarget(bc)).mainFrame() orelse unreachable)._frame_id);
 
     try ctx.processMessage(.{ .id = 1, .method = "Runtime.evaluate", .params = .{
         .expression = "document.getElementById('frame').contentDocument.getElementById('inner')",
@@ -732,7 +735,7 @@ test "cdp.accessibility: an iframe's tree is its own" {
     // The main frame doesn't own the iframe's nodes.
     try ctx.processMessage(.{ .id = 4, .method = "Accessibility.getChildAXNodes", .params = .{
         .id = nodes[1].object.get("nodeId").?.string,
-        .frameId = "FID-0000000001",
+        .frameId = &root_id,
     } });
     try ctx.expectSentError(-31998, "NodeNotFound", .{ .id = 4 });
 
