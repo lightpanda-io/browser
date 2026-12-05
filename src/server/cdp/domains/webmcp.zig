@@ -535,6 +535,99 @@ test "cdp.WebMCP: cancelInvocation" {
     try std.testing.expectEqualStrings("AbortError", try aborted.toStringSlice());
 }
 
+test "cdp.WebMCP: popup registration events belong to the popup target" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{
+        .session_id = "SID-M",
+        .url = "cdp/webmcp_fixture.html",
+    });
+    try ctx.processMessage(.{ .id = 1, .method = "Target.setAutoAttach", .params = .{ .autoAttach = true, .waitForDebuggerOnStart = false } });
+    try ctx.processMessage(.{ .id = 2, .method = "Runtime.evaluate", .sessionId = "SID-M", .params = .{
+        .expression = "window.open('about:blank'); void 0",
+    } });
+    const popup = bc.targets.items[1];
+    const popup_session_id = popup.session_id.?;
+    const frame_id = id.toFrameId(popup.frame_id.?);
+    try ctx.processMessage(.{ .id = 3, .method = "WebMCP.enable", .sessionId = "SID-M" });
+    try ctx.processMessage(.{ .id = 4, .method = "WebMCP.enable", .sessionId = popup_session_id });
+    try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .sessionId = popup_session_id, .params = .{
+        .expression = "globalThis.registration = new AbortController(); navigator.modelContext.registerTool({name: 'echo', description: 'echo input', execute: input => input}, {signal: registration.signal})",
+    } });
+    try ctx.expectSentEvent("WebMCP.toolsAdded", .{
+        .tools = &.{.{ .name = "echo", .frameId = &frame_id }},
+    }, .{ .session_id = popup_session_id });
+
+    try ctx.processMessage(.{ .id = 6, .method = "Runtime.evaluate", .sessionId = popup_session_id, .params = .{
+        .expression = "registration.abort()",
+    } });
+    try ctx.expectSentEvent("WebMCP.toolsRemoved", .{
+        .tools = &.{.{ .name = "echo", .frameId = &frame_id }},
+    }, .{ .session_id = popup_session_id });
+}
+
+test "cdp.WebMCP: popup invocation responses and cancellation belong to the popup target" {
+    const Mode = enum { immediate, promise, cancel, close };
+    inline for ([_]Mode{ .immediate, .promise, .cancel, .close }) |mode| {
+        const execute = switch (mode) {
+            .immediate => "input => input",
+            .promise => "async input => input",
+            .cancel, .close => "() => new Promise(() => {})",
+        };
+        var ctx = try testing.context();
+        defer ctx.deinit();
+
+        const bc = try ctx.loadBrowserContext(.{
+            .session_id = "SID-M",
+            .url = "cdp/webmcp_fixture.html",
+        });
+        try ctx.processMessage(.{ .id = 1, .method = "Target.setAutoAttach", .params = .{ .autoAttach = true, .waitForDebuggerOnStart = false } });
+        try ctx.processMessage(.{ .id = 2, .method = "Runtime.evaluate", .sessionId = "SID-M", .params = .{
+            .expression = "window.open('about:blank'); void 0",
+        } });
+        const popup = bc.targets.items[1];
+        const popup_session_id = try testing.arena_allocator.dupe(u8, popup.session_id.?);
+        const frame_id = id.toFrameId(popup.frame_id.?);
+        const popup_target_id = popup.target_id.?;
+        try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .sessionId = popup_session_id, .params = .{
+            .expression = "navigator.modelContext.registerTool({name: 'echo', description: 'echo input', execute: " ++ execute ++ "})",
+        } });
+        try ctx.processMessage(.{ .id = 4, .method = "WebMCP.invokeTool", .sessionId = popup_session_id, .params = .{
+            .frameId = &frame_id,
+            .toolName = "echo",
+            .input = "hello",
+        } });
+        try ctx.expectSentResult(.{ .invocationId = "INV-0000000001" }, .{ .id = 4 });
+        try ctx.expectSentEvent("WebMCP.toolInvoked", .{
+            .toolName = "echo",
+            .frameId = &frame_id,
+            .invocationId = "INV-0000000001",
+        }, .{ .session_id = popup_session_id });
+
+        if (mode == .immediate or mode == .promise) {
+            try ctx.expectSentEvent("WebMCP.toolResponded", .{
+                .invocationId = "INV-0000000001",
+                .status = "Completed",
+                .output = "hello",
+            }, .{ .session_id = popup_session_id });
+        } else {
+            if (mode == .cancel) {
+                try ctx.processMessage(.{ .id = 5, .method = "WebMCP.cancelInvocation", .sessionId = popup_session_id, .params = .{
+                    .invocationId = "INV-0000000001",
+                } });
+            } else {
+                try ctx.processMessage(.{ .id = 5, .method = "Target.closeTarget", .params = .{ .targetId = &popup_target_id } });
+            }
+            try ctx.expectSentResult(null, .{ .id = 5 });
+            try ctx.expectSentEvent("WebMCP.toolResponded", .{
+                .invocationId = "INV-0000000001",
+                .status = "Canceled",
+            }, .{ .session_id = popup_session_id });
+        }
+    }
+}
+
 // Serializes a slice of `*const ModelContext.Tool` as the
 // `WebMCP.toolsAdded.params.tools` array.
 const ToolWriter = struct {
