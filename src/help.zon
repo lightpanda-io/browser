@@ -26,11 +26,12 @@
     \\          for example, when --host is 0.0.0.0. Every request, WebSocket
     \\          upgrades included, accepts this name as the Host header,
     \\          alongside IP literals and localhost.
-    \\          Defaults to --host value.
+    \\          Defaults to --host value, or 127.0.0.1 when --host is 0.0.0.0
+    \\          or ::.
     \\  --cdp-allow-timezone-override
     \\          Let the CDP command Emulation.setTimezoneOverride change the
     \\          time zone at runtime. The zone is one per process: an override
-    \\          set on one connection is also seen by the others Without this flag
+    \\          set on one connection is also seen by the others. Without this flag
     \\          the command is accepted and ignored; see also --timezone.
     \\          Defaults to false.
     \\  --cdp-max-connections <INT>
@@ -46,16 +47,6 @@
     \\  --cdp-max-pending-connections <INT>
     \\          Maximum pending connections in the accept queue.
     \\          Defaults to 128.
-    \\  --cookie <PATH>
-    \\          Path to a file to load cookies from (read-only). Either a JSON
-    \\          array in the CDP/Puppeteer format, or a Netscape cookie file (the
-    \\          cookies.txt format written by curl and wget). The format is
-    \\          detected from the file's contents.
-    \\          Defaults to no cookie loading.
-    \\  --cookie-jar <PATH>
-    \\          Path to a JSON file to save cookies to when a CDP browser context
-    \\          closes (write-only). With several clients, the last to close wins.
-    \\          Defaults to no cookie saving.
     \\  --disable-metrics
     \\          Disables the /metrics endpoint (Prometheus text format).
     \\          Defaults to false (the endpoint is exposed).
@@ -86,8 +77,8 @@
     \\          Defaults to none, rejecting any upgrade that sends an Origin.
     \\  --unix-socket <PATH>
     \\          Listen on this Unix-domain socket (mode 0600) instead of TCP.
-    \\          Must be absolute. Cannot be combined with --host, --port or
-    \\          --advertise-host.
+    \\          Must be absolute, without ':'. Cannot be combined with --host,
+    \\          --port or --advertise-host.
     ,
     .fetch =
     \\usage: {0s} fetch <url>... [OPTIONS] [COMMON_OPTIONS]
@@ -96,15 +87,6 @@
     \\than one URL requires --json.
     \\
     \\options:
-    \\  --cookie <PATH>
-    \\          Path to a file to load cookies from (read-only). Either a JSON
-    \\          array in the CDP/Puppeteer format, or a Netscape cookie file (the
-    \\          cookies.txt format written by curl and wget). The format is
-    \\          detected from the file's contents.
-    \\          Defaults to no cookie loading.
-    \\  --cookie-jar <PATH>
-    \\          Path to a JSON file to save cookies to on exit (write-only).
-    \\          Defaults to no cookie saving.
     \\  --dump <DUMP>
     \\          Dumps the document to stdout.
     \\          Defaults to no dump.
@@ -123,8 +105,8 @@
     \\                                 (base64 with --json); see --png-mode.
     \\              semantic_tree      JSON-serialized semantic tree.
     \\              semantic_tree_text Pruned plain-text semantic tree.
-    \\              structured_data    JSON-LD, OpenGraph, Twitter card, meta
-    \\                                 and link tags as JSON.
+    \\              structured_data    JSON-LD, microdata, OpenGraph, Twitter
+    \\                                 card, meta and link tags as JSON.
     \\  --dump-max-bytes <INT>
     \\          Soft cap on the dumped html or markdown, in bytes. Output is cut
     \\          at a UTF-8 boundary and a '[truncated]' marker is appended.
@@ -161,7 +143,8 @@
     \\          markdown (text/markdown, or text/plain since many servers send
     \\          .md files that way). The alternate's URL is logged; with
     \\          --json, "url" is where the markdown came from. The alternate
-    \\          loads within what is left of --wait-ms. Defaults to false.
+    \\          loads within what is left of --wait-ms. Cannot be combined with
+    \\          --dump-selector. Defaults to false.
     \\  --metrics
     \\          Write metrics (Prometheus text format) to stdout on exit, after
     \\          any --dump output.
@@ -243,15 +226,6 @@
     \\          Also run a CDP (WebSocket) server on this port. Cannot be
     \\          combined with --port (they share one network listener).
     \\          Defaults to disabled.
-    \\  --cookie <PATH>
-    \\          Path to a file to load cookies from (read-only). Either a JSON
-    \\          array in the CDP/Puppeteer format, or a Netscape cookie file (the
-    \\          cookies.txt format written by curl and wget). The format is
-    \\          detected from the file's contents.
-    \\          Defaults to no cookie loading.
-    \\  --cookie-jar <PATH>
-    \\          Path to a JSON file to save cookies to on exit (write-only).
-    \\          Defaults to no cookie saving.
     \\  --host <HOST>
     \\          Host to bind when --port is set (e.g. 0.0.0.0 for all interfaces).
     \\          Defaults to "127.0.0.1".
@@ -508,10 +482,14 @@
     \\          Path to a file to load cookies from (read-only). Either a JSON
     \\          array in the CDP/Puppeteer format, or a Netscape cookie file (the
     \\          cookies.txt format written by curl and wget). The format is
-    \\          detected from the file's contents.
+    \\          detected from the file's contents. mcp loads them into its
+    \\          default session only.
     \\          Defaults to no cookie loading.
     \\  --cookie-jar <PATH>
     \\          Path to a JSON file to save cookies to on exit (write-only).
+    \\          serve saves them when a CDP browser context closes instead;
+    \\          with several clients, the last to close wins. mcp saves its
+    \\          default session only.
     \\          Defaults to no cookie saving.
     \\  --cors-store-entry-limit <INT>
     \\          Maximum number of entries kept in the CorsStore. 0 means no limit.
@@ -589,7 +567,7 @@
     \\          libcurl's CURLOPT_SSL_EC_CURVES.
     \\  --http-debug
     \\          Enables libcurl verbose output. Output written directly to stderr
-    \\          by licurl and does not follow the configured log format.
+    \\          by libcurl and does not follow the configured log format.
     \\          Defaults to off (not set).
     \\  --http-header <HEADER>
     \\          Extra custom header added to every outgoing HTTP request, including redirections,
