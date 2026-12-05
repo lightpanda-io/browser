@@ -1917,6 +1917,13 @@ fn moveToEditingBoundary(frame: *Frame, host: *Element, event: *KeyboardEvent, e
     } else editingLineEdge(sm, host.asNode(), focus, focus_offset, end);
     if (move_anchor) return selection.setBaseAndExtent(node, offset, focus, focus_offset, frame);
     if (event.getShiftKey()) {
+        // Extend from the same visible caret as an unmodified Home or End.
+        // Leaving the anchor outside the block would also select its wrapper.
+        if (selection._range.?.asAbstractRange().getCollapsed()) {
+            if (blockBoundaryCaret(sm, focus, focus_offset)) |anchor| {
+                return selection.setBaseAndExtent(anchor[0], anchor[1], node, offset, frame);
+            }
+        }
         return selection.extend(node, offset, frame);
     }
     try selection.collapse(node, offset, frame);
@@ -1979,10 +1986,53 @@ fn beforeReadOnly(sm: *StyleManager, host: *Node, node: *Node, offset: u32) ?Car
     return null;
 }
 
+// At an element child index, the DOM point can lie between paragraphs
+// without being a typing position in either of them.
+fn adjacentCaretChild(sm: *StyleManager, parent: *Node, offset: u32, forward: bool) ?*Node {
+    var child = if (forward) parent.getChildAt(offset) else if (offset > 0) parent.getChildAt(offset - 1) else null;
+    while (child) |node| : (child = if (forward) node.nextSibling() else node.previousSibling()) {
+        if (node.is(Element)) |el| {
+            if (!sm.hasDisplayNone(el)) return node;
+        } else if (node.is(Node.CData.Text)) |text| {
+            if (hasCaretText(sm, node, text.asCData().getData().str())) return node;
+        }
+    }
+    return null;
+}
+
+// A leading non-editable block has no editable text position on its
+// near side. Do not manufacture a text sibling there.
+fn beforeLeadingReadOnlyBlock(sm: *StyleManager, parent: *Node, offset: u32) bool {
+    if (parent.is(Element) == null) return false;
+    const next = adjacentCaretChild(sm, parent, offset, true) orelse return false;
+    const el = next.is(Element) orelse return false;
+    return !el.isEditable() and sm.isBlockLevel(el) and adjacentCaretChild(sm, parent, offset, false) == null;
+}
+
+fn blockBoundaryCaret(sm: *StyleManager, start: *Node, offset: u32) ?CaretPoint {
+    const parent = start.is(Element) orelse return null;
+    if (!sm.isBlockLevel(parent)) return null;
+    const before = adjacentCaretChild(sm, start, offset, false);
+    const after = adjacentCaretChild(sm, start, offset, true);
+    if (after) |next| {
+        const block = next.is(Element) orelse return null;
+        if (!sm.isBlockLevel(block) or !block.isEditable()) return null;
+        if (before) |prev| {
+            const el = prev.is(Element) orelse return null;
+            if (el.isEditable() and !sm.isBlockLevel(el) and !isBr(prev)) return null;
+        }
+        return editingHostEdge(sm, next, false);
+    }
+    const prev = before orelse return null;
+    if (isBr(prev)) return .{ start, start.getChildIndex(prev).? };
+    const block = prev.is(Element) orelse return null;
+    return if (sm.isBlockLevel(block) and block.isEditable()) editingHostEdge(sm, prev, true) else null;
+}
+
 // Walk editable inline content until a block or forced break. Soft wrapping
 // needs the layout engine to expose a line's DOM boundary positions.
 fn editingLineEdge(sm: *StyleManager, host: *Node, start: *Node, start_offset: u32, end: bool) CaretPoint {
-    var node, var offset = beforeReadOnly(sm, host, start, start_offset) orelse CaretPoint{ start, start_offset };
+    var node, var offset = blockBoundaryCaret(sm, start, start_offset) orelse beforeReadOnly(sm, host, start, start_offset) orelse CaretPoint{ start, start_offset };
     // Only the starting caret's ancestors can be left without having been
     // visited on entry. Check those as we reach them, stopping at a block.
     var unchecked_parent = if (node.is(Node.CData) != null) node.parentNode() else @as(?*Node, node);
@@ -2277,6 +2327,7 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
     if (selection._range) |range| {
         const abstract = range.asAbstractRange();
         if (isEditableIn(host, abstract.getStartContainer()) and isEditableIn(host, abstract.getEndContainer())) {
+            if (abstract.getCollapsed() and beforeLeadingReadOnlyBlock(&frame._style_manager, abstract.getStartContainer(), abstract.getStartOffset())) return;
             if (!abstract.getCollapsed()) {
                 try rewriteSpacesAround(frame, host, range, .pin);
                 const start = abstract.getStartContainer();
@@ -3446,7 +3497,7 @@ fn placeholderAt(style_manager: *StyleManager, root: *Node, container: *Node, of
         return null;
     }
     const parent = br.parentNode().?;
-    if (!atParagraphEnd(style_manager, root, parent, parent.getChildIndex(br).? + 1)) {
+    if (visibleAfter(style_manager, root, parent, parent.getChildIndex(br).? + 1) != null) {
         return null;
     }
     return br;
@@ -4920,6 +4971,56 @@ test "user_input: Home and End move the selection in an editing host" {
     const pre_end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End" }, frame);
     _ = try triggerKeyDown(frame, pre_end, null);
     try testing.expect((try ls.local.compileAndRun("s.focusNode === text && s.focusOffset === 5", null)).isTrue());
+}
+
+test "user_input: Home and End from an editor child index type inside the intended paragraph" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div contenteditable></div>';
+        \\const editor = document.body.firstChild, sel = getSelection();
+        \\function reset(html, offset) {
+        \\  editor.innerHTML = html; editor.focus(); sel.collapse(editor, offset);
+        \\}
+        \\function at(node, offset) { return sel.isCollapsed && sel.focusNode === node && sel.focusOffset === offset; }
+        \\reset('<p>abc</p><p>def</p>', 1);
+    , null);
+    try testEditingKey(frame, .{ .key = "End" }, null);
+    try testing.expect((try ls.local.compileAndRun("at(editor.lastChild.firstChild, 3)", null)).isTrue());
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === '<p>abc</p><p>defX</p>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<p>abc</p><p>def</p>', 2)", null);
+    try testEditingKey(frame, .{ .key = "Home" }, null);
+    try testing.expect((try ls.local.compileAndRun("at(editor.lastChild.firstChild, 0)", null)).isTrue());
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === '<p>abc</p><p>Xdef</p>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<p>abc</p><p>def</p>', 1)", null);
+    try testEditingKey(frame, .{ .key = "End", .shiftKey = true }, null);
+    try testing.expect((try ls.local.compileAndRun(
+        \\sel.anchorNode === editor.lastChild.firstChild && sel.anchorOffset === 0 &&
+        \\sel.focusNode === sel.anchorNode && sel.focusOffset === 3
+    , null)).isTrue());
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === '<p>abc</p><p>X</p>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<br><p>abc</p>', 0)", null);
+    try testEditingKey(frame, .{ .key = "Home" }, null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === 'X<br><p>abc</p>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<p contenteditable=false>lock</p><p>abc</p>', 0)", null);
+    try testEditingKey(frame, .{ .key = "End" }, null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\at(editor, 0) && editor.innerHTML === '<p contenteditable="false">lock</p><p>abc</p>'
+    , null)).isTrue());
 }
 
 test "user_input: boundary keys keep subsequent typing on the selected hard line" {
