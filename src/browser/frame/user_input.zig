@@ -4939,6 +4939,42 @@ test "user_input: replacing styled runs carries presentation without copying the
     try testing.expect((try ls.local.compileAndRun("host.firstChild.getAttribute('color') === '#0000ff'", null)).isTrue());
 }
 
+test "user_input: typing over a line selected from either edge preserves the starting run's formatting" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.head.innerHTML = '<style>.red { color: red }</style>';
+        \\document.body.innerHTML = '<div contenteditable></div>';
+        \\const editor = document.body.firstChild, sel = getSelection();
+        \\let first, last;
+    , null);
+    for ([_]bool{ false, true }) |backward| {
+        _ = try ls.local.compileAndRun(if (backward)
+            "editor.innerHTML = '<b style=\"color:red\">abc</b><i>def</i>'"
+        else
+            "editor.innerHTML = '<b class=red>abc</b><i>def</i>'", null);
+        _ = try ls.local.compileAndRun("editor.focus(); first = editor.firstChild.firstChild; last = editor.lastChild.firstChild", null);
+        _ = try ls.local.compileAndRun(if (backward) "sel.collapse(last, 3)" else "sel.collapse(first, 0)", null);
+        try testEditingKey(frame, .{ .key = if (backward) "Home" else "End", .shiftKey = true }, null);
+        try testing.expect((try ls.local.compileAndRun(if (backward)
+            "sel.anchorNode === last && sel.anchorOffset === 3 && sel.focusNode === first && sel.focusOffset === 0"
+        else
+            "sel.anchorNode === first && sel.anchorOffset === 0 && sel.focusNode === last && sel.focusOffset === 3", null)).isTrue());
+
+        try testEditingKey(frame, .{ .key = "X" }, "X");
+        try testEditingKey(frame, .{ .key = "Y" }, "Y");
+        try testing.expect((try ls.local.compileAndRun(
+            \\editor.innerHTML === '<font color="#ff0000"><b>XY</b></font>' &&
+            \\sel.isCollapsed && sel.focusNode === editor.firstChild.firstChild.firstChild && sel.focusOffset === 2
+        , null)).isTrue());
+    }
+}
+
 fn testEditingKey(frame: *Frame, opts: KeyboardEvent.Options, text: ?[]const u8) !void {
     const keydown = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), opts, frame);
     _ = try triggerKeyDown(frame, keydown, text);
