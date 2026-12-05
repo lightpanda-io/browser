@@ -202,6 +202,7 @@ pub fn preloadImport(self: *ScriptManagerBase, url: [:0]const u8, referrer: []co
         .source = .{ .remote = .empty },
         .extra = .import,
         .hint_element = opts.hint_element,
+        .mute_request_mode = .cors,
     };
 
     gop.value_ptr.* = .{ .state = .{ .loading = script }, .hint = opts.hint };
@@ -454,6 +455,7 @@ pub fn getAsyncImport(self: *ScriptManagerBase, url: [:0]const u8, cb: ImportAsy
             .callback = cb,
             .data = cb_data,
         } },
+        .mute_request_mode = .cors,
     };
 
     if (comptime lp.IS_DEBUG) {
@@ -719,6 +721,23 @@ pub const Script = struct {
     // Where a parser-inserted inline script is in its document.
     text_position: js.Local.SourcePosition = .{},
 
+    // https://html.spec.whatwg.org/multipage/webappapis.html#muted-errors
+    // Set for classic scripts fetched cross-origin in "no-cors" mode: their
+    // response is opaque, so uncaught exceptions are reported to window.onerror
+    // as "Script error." with no location/stack/error object.
+    muted: bool = false,
+
+    // The request_mode to use when (re)computing `muted`. A preload/prescan
+    // hint doesn't necessarily know the crossorigin attribute of the <script>
+    // that will eventually consume it, so adoption updates this to the
+    // consuming element's actual corsSettings() before `muted` is derived
+    // from it (at header time, or immediately if the fetch already completed).
+    mute_request_mode: HttpClient.Request.RequestMode = .no_cors,
+
+    // Whether the response was actually cross-origin, independent of
+    // mute_request_mode. Combined with it to (re)derive `muted`.
+    cors_cross_origin: bool = false,
+
     pub const Source = union(enum) {
         @"inline": []const u8,
         // Taken from the transfer (Transfer.takeBody), freed in deinit.
@@ -850,6 +869,17 @@ pub const Script = struct {
         }
 
         self.setContentType(transfer.contentType());
+
+        // https://html.spec.whatwg.org/multipage/webappapis.html#muted-errors
+        // mutedErrors is true if response was CORS-cross-origin, i.e. fetched
+        // in no-cors mode and actually cross-origin. Based on the response
+        // (which redirects can't reset), not the request URL, matching how
+        // Fetch.zig decides a response is opaque. mute_request_mode (rather
+        // than transfer.req.request_mode) is used because adoption of a
+        // preload/prescan hint by the actual consuming <script> can update
+        // it after the request was issued.
+        self.cors_cross_origin = transfer._cors_cross_origin;
+        self.muted = self.mute_request_mode == .no_cors and self.cors_cross_origin;
 
         lp.assert(self.source.remote.items().len == 0, "ScriptManagerBase.Header buffer", .{ .len = self.source.remote.items().len });
 
@@ -1141,7 +1171,7 @@ pub const Script = struct {
     fn runClassic(self: *Script, local: *const js.Local, text: []const u8) !void {
         const sc = self.script_cache orelse {
             // wasn't in the cache and isn't cacheable
-            const result = try local.compileWithCache(text, self.url, self.text_position, null);
+            const result = try local.compile(text, self.url, .{ .position = self.text_position, .muted = self.muted });
             _ = try result.script.run();
             return;
         };
@@ -1157,10 +1187,12 @@ pub const Script = struct {
             // the text changes without the cache entry being invalidated.
             // That's unlikely, but treating the script as uncacheable avoids
             // the complexity for a rare edge case.
-            return local.eval(text, self.url);
+            const result = try local.compile(text, self.url, .{ .muted = self.muted });
+            _ = try result.script.run();
+            return;
         }
 
-        const result = try local.compileWithCache(text, self.url, .{}, sc.bytes);
+        const result = try local.compile(text, self.url, .{ .cached_data = sc.bytes, .muted = self.muted });
         _ = try result.script.run();
 
         if (sc.bytes != null) {

@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<!--
+  The raw-HTML prescan preloads this cross-origin <script> before the parser
+  has seen its crossorigin attribute, so the preload fetch runs in no-cors
+  mode. When the real <script crossorigin="anonymous"> element is parsed and
+  adopts that preload, muted must be recomputed against this element's
+  actual CORS settings rather than trusting the preload's no-cors guess.
+-->
+<script>
+window.caught = null;
+window.addEventListener('error', (e) => {
+  window.caught = { message: e.message, filename: e.filename, error: e.error };
+});
+</script>
+<script crossorigin="anonymous" src="http://localhost:9582/src/browser/tests/throws.js"></script>
