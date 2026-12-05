@@ -2085,6 +2085,10 @@ pub fn horizontalPosition(self: *Element, frame: *Frame) f64 {
             const alongside = owner._style_manager.alongside(el);
             if (alongside == .grid) {
                 x += layout.gridItemLeft(el, parent.as(Element), owner);
+            } else if (alongside == .float) {
+                if (parent.is(Element)) |parent_el| {
+                    x += layout.floatLeft(el, parent_el, owner);
+                }
             } else if (LineCursor.Mode.from(alongside)) |mode| {
                 if (el == self) {
                     // Its own line is the one a caller reads child after
@@ -2135,12 +2139,13 @@ pub const LineCursor = struct {
         line,
 
         /// Null for a block-level box, on a line of its own at its parent's
-        /// left edge, and for a grid item, which its grid places.
+        /// left edge, and for a grid item or a float, which their parent's
+        /// layout places.
         pub fn from(alongside: StyleManager.Alongside) ?Mode {
             return switch (alongside) {
                 .row => .row,
                 .line => .line,
-                .block, .grid => null,
+                .block, .grid, .float => null,
             };
         }
     };
@@ -2233,6 +2238,14 @@ pub const LineCursor = struct {
                     self.x = 0;
                     if (self.text) |*t| {
                         _ = t.end();
+                    }
+                    continue;
+                },
+                .float => if (self.mode == .line) {
+                    // The line starts right of a left float. Where the float
+                    // went isn't checked: it may sit beside another line.
+                    if (style_manager.floatPlacement(sibling).side == .left) {
+                        self.x += layout.boxWidth(sibling, owner) + layout.inlineMargins(sibling, owner);
                     }
                     continue;
                 },
