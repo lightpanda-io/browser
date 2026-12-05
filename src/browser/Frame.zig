@@ -40,7 +40,6 @@ const css_charset = @import("css/charset.zig");
 const referrer = @import("referrer.zig");
 const Blob = @import("webapi/Blob.zig");
 const FormData = @import("webapi/net/FormData.zig");
-const FileList = @import("webapi/FileList.zig");
 const MediaQueryList = @import("webapi/css/MediaQueryList.zig");
 const Node = @import("webapi/Node.zig");
 const Event = @import("webapi/Event.zig");
@@ -123,10 +122,6 @@ _parse_mode: enum { document, fragment, document_write } = .document,
 // Range.createContextualFragment(), whose scripts DO run when the fragment is
 // inserted into a document
 _fragment_scripts_runnable: bool = false,
-
-// FileLists owned by `<input type=file>` elements. Each holds refs on its
-// File objects (reference counted via their Blob proto); released at teardown.
-_file_lists: std.ArrayList(*FileList) = .empty,
 
 // List of Documents which called document.open() and potentially need to have
 // the parser freed.
@@ -542,12 +537,6 @@ pub fn deinit(self: *Frame) void {
     {
         // Release all objects we're referencing
         page.revokeBlobUrlsFor(self._frame_id);
-
-        for (self._file_lists.items) |file_list| {
-            for (file_list._files) |file| {
-                file._proto.releaseRef(page);
-            }
-        }
 
         observers.deinit(self, page);
 
@@ -2687,11 +2676,6 @@ pub fn getElementByIdFromNode(node: *Node, id: []const u8) ?*Element {
 
 pub fn performance(self: *Frame) *Performance {
     return self.window._performance;
-}
-
-// Tracks a file input's FileList so its File refs are released at teardown.
-pub fn trackFileList(self: *Frame, file_list: *FileList) !void {
-    try self._file_lists.append(self.page_arena, file_list);
 }
 
 pub const QueuedEvent = struct {

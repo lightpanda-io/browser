@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<head></head>
+<body>
+  <meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<script src="support/navigated_realm.js"></script>
+
+<!--
+A DataTransfer, a file input and a form-associated custom element of an iframe
+that has since navigated, kept by its parent. Their FileLists still hold their
+Files, and give them up only when they are removed or replaced from here.
+-->
+
+<script id=data_transfer type=module>
+  const state = await testing.async();
+
+  const kept = await navigatedRealm('iframe', (w) => {
+    const transfer = new w.DataTransfer();
+    const file = new w.File(['abc'], 'a.txt');
+    transfer.items.add(file);
+    transfer.items.add(new w.File(['defg'], 'b.txt'));
+    return { transfer, file };
+  });
+
+  const names = Array.from(kept.transfer.files, (f) => f.name);
+  kept.transfer.items.remove(1);
+  const left = kept.transfer.files.length;
+  kept.transfer.items.clear();
+  // Read through a Blob of ours: a promise of the file's realm may never settle.
+  const text = await new Blob([kept.file]).text();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['a.txt', 'b.txt'], names);
+    testing.expectEqual(1, left);
+    testing.expectEqual(0, kept.transfer.files.length);
+    testing.expectEqual('a.txt', kept.file.name);
+    testing.expectEqual('abc', text);
+  });
+</script>
+
+<script id=input_files type=module>
+  const state = await testing.async();
+
+  const kept = await navigatedRealm('iframe', (w) => {
+    const transfer = new w.DataTransfer();
+    transfer.items.add(new w.File(['abc'], 'a.txt'));
+    transfer.items.add(new w.File(['defg'], 'b.txt'));
+    const input = w.document.createElement('input');
+    input.type = 'file';
+    input.files = transfer.files;
+    return { input, files: input.files };
+  });
+
+  const same = kept.files === kept.input.files;
+  const names = Array.from(kept.files, (f) => f.name);
+  const file = kept.files[1];
+  kept.input.files = new DataTransfer().files;
+  const text = await new Blob([file]).text();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectTrue(same);
+    testing.expectEqual(['a.txt', 'b.txt'], names);
+    testing.expectEqual(0, kept.input.files.length);
+    testing.expectEqual('b.txt', file.name);
+    testing.expectEqual('defg', text);
+  });
+</script>
+
+<script id=element_internals type=module>
+  const state = await testing.async();
+
+  const kept = await navigatedRealm('iframe', (w) => {
+    w.customElements.define('fl-control', class extends w.HTMLElement {
+      static formAssociated = true;
+      constructor() {
+        super();
+        this.internals = this.attachInternals();
+      }
+    });
+
+    const form = w.document.createElement('form');
+    const one = w.document.createElement('fl-control');
+    one.setAttribute('name', 'one');
+    const many = w.document.createElement('fl-control');
+    many.setAttribute('name', 'many');
+    form.append(one, many);
+    w.document.body.appendChild(form);
+
+    one.internals.setFormValue(new w.File(['abc'], 'a.txt'));
+    const data = new w.FormData();
+    data.append('b', new w.File(['defg'], 'b.txt'));
+    data.append('c', new w.File(['hi'], 'c.txt'));
+    many.internals.setFormValue(data);
+    return { form, one, many };
+  });
+
+  const entries = [...new FormData(kept.form)];
+  const names = entries.map(([name, file]) => name + '=' + file.name);
+  kept.one.internals.setFormValue(null);
+  kept.many.internals.setFormValue('text');
+  const left = [...new FormData(kept.form)];
+  const texts = await Promise.all(entries.map(([, file]) => new Blob([file]).text()));
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['one=a.txt', 'b=b.txt', 'c=c.txt'], names);
+    testing.expectEqual([['many', 'text']], left);
+    testing.expectEqual(['abc', 'defg', 'hi'], texts);
+  });
+</script>
+</body>

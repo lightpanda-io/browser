@@ -47,7 +47,7 @@ _states: ?*CustomStateSet = null,
 _aria: std.StringHashMapUnmanaged([]const u8) = .empty,
 
 _submission: Submission = .none,
-// Holds a ref on each File in _submission, released at frame teardown.
+// Holds a ref on each File in _submission, released at page teardown.
 _files: ?*FileList = null,
 
 _flags: ValidityFlags = .{},
@@ -181,7 +181,7 @@ fn replaceFiles(self: *ElementInternals, files: []const *File, frame: *Frame) !v
             return;
         }
         const fl = try frame._factory.create(FileList{});
-        try frame.trackFileList(fl);
+        try frame.page.trackFileList(fl);
         self._files = fl;
         break :blk fl;
     };

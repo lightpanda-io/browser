@@ -289,14 +289,14 @@ fn getValidity(self: *Input, frame: *Frame) !*ValidityState {
 }
 
 /// Lazily allocates this input's FileList and registers it with the frame so
-/// the refcounted File objects it holds are released at frame teardown.
+/// the refcounted File objects it holds are released at page teardown.
 fn ensureFileList(self: *Input, frame: *Frame) !*FileList {
     if (self._files) |fl| {
         return fl;
     }
 
     const fl = try frame._factory.create(FileList{});
-    try frame.trackFileList(fl);
+    try frame.page.trackFileList(fl);
     self._files = fl;
     return fl;
 }
@@ -325,7 +325,7 @@ pub fn selectFiles(self: *Input, files: []const *File, frame: *Frame) !void {
 
 /// The FileList holds a reference on each File (whose backing arena is reference
 /// counted via its Blob proto), so we acquire on the incoming files and release
-/// the outgoing ones; the frame releases whatever remains at teardown.
+/// the outgoing ones; the page releases whatever remains at teardown.
 fn replaceFiles(self: *Input, files: []const *File, frame: *Frame) !void {
     if (self._input_type != .file) {
         return error.InvalidStateError;

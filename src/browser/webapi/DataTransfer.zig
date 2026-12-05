@@ -53,8 +53,6 @@ _arena: *lp.Arena,
 _rc: lp.RC = .{},
 _items: std.ArrayList(*DataTransferItem) = .empty,
 _item_list: *DataTransferItemList,
-// FileList lives on the factory allocator and is frame-tracked, so each File ref it
-// holds is released at frame teardown (same path as `<input type=file>`).
 _files: *FileList,
 _drop_effect: []const u8 = "none",
 _effect_allowed: []const u8 = "none",
@@ -74,7 +72,7 @@ pub fn init(frame: *Frame) !*DataTransfer {
     errdefer arena.release();
 
     const fl = try frame._factory.create(FileList{});
-    try frame.trackFileList(fl);
+    try frame.page.trackFileList(fl);
 
     const self = try arena.create(DataTransfer);
     const list = try arena.create(DataTransferItemList);
