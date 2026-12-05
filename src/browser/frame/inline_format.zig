@@ -241,6 +241,50 @@ pub const ReplacementStyle = struct {
     }
 };
 
+// The original element stays around the suffix. If its semantic format
+// conflicts with the first run, reserve its id for the leading fragment.
+pub const SuffixSplit = struct {
+    span: ?*Element,
+
+    pub fn prepare(frame: *Frame, source: *Element, suffix: *Element) !?SuffixSplit {
+        try frame._style_manager.prepareEditingCascade();
+        for (std.enums.values(Format)) |format| {
+            if (formatTag(suffix, format) and replacementFormat(frame, suffix, format) and !replacementFormat(frame, source, format)) break;
+        } else return null;
+
+        if (!suffix.hasAttributes()) return .{ .span = null };
+        const span = try frame.document.createElement("span", null, frame);
+        for (suffix.attributeEntries()) |*entry| {
+            try span.setAttributeSafe(.wrap(entry.name()), .wrap(entry.value()), frame);
+        }
+        // Preserve unrelated declarations on both fragments. The new text
+        // takes inherited text properties from the first run.
+        if (span.inlineStyle(frame)) |inline_style| {
+            const decl = inline_style.asCSSStyleDeclaration();
+            const properties = @import("../css/properties.zig");
+            const declaration = @import("../webapi/css/CSSStyleDeclaration.zig");
+            for ([_]properties.Id{ .color, .@"font-family", .@"font-size", .@"font-weight", .@"font-style", .@"font-variant-caps", .@"letter-spacing", .@"word-spacing", .@"text-transform", .@"white-space" }) |id| {
+                const name = properties.knownName(id).?;
+                if (decl.getPropertyValue(name, frame).len == 0) continue;
+                const same = switch (id) {
+                    .@"font-weight" => replacementFormat(frame, source, .bold) == replacementFormat(frame, suffix, .bold),
+                    .@"font-style" => replacementFormat(frame, source, .italic) == replacementFormat(frame, suffix, .italic),
+                    else => std.mem.eql(u8, declaration.editingValue(frame, source, id), declaration.editingValue(frame, suffix, id)),
+                };
+                if (!same) _ = try decl.removeProperty(name, frame);
+            }
+        }
+        return .{ .span = span };
+    }
+
+    pub fn install(self: SuffixSplit, frame: *Frame, suffix: *Element, before: *Node) !void {
+        const span = self.span orelse return;
+        try suffix.removeAttribute(.wrap("id"), frame);
+        _ = try before.parentNode().?.insertBefore(span.asNode(), before, frame);
+        _ = try span.asNode().appendChild(before, frame);
+    }
+};
+
 fn hasOverline(frame: *Frame, element: *Element) bool {
     var current: ?*Element = element;
     while (current) |el| : (current = el.parentElement()) {

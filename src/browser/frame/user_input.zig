@@ -2215,6 +2215,20 @@ fn consumedFormattingRoot(start: *Node, common: *Node) ?*Node {
     return if (wrapper == start) null else wrapper;
 }
 
+// If a deletion starts at the hard-line edge and ends inside the next
+// inline run, Chromium types at the front of the surviving suffix.
+fn partialLineSuffix(frame: *Frame, host: *Node, common: *Node, start: *Node, end: *Node, end_offset: u32) ?*Element {
+    if (end_offset == 0 or end_offset >= end.getLength()) return null;
+    const suffix = end.parentElement() orelse return null;
+    if (suffix.asNode().parentNode() != common or suffix.asNode().firstChild() != end) return null;
+    switch (suffix.getTag()) {
+        .b, .strong, .i, .em, .u, .s, .strike, .span => {},
+        else => return null,
+    }
+    const edge = editingLineEdge(&frame._style_manager, host, start, 0, false);
+    return if (edge[0] == start and edge[1] == 0) suffix else null;
+}
+
 /// The edit part of insertIntoEditingHost, without the events that can cancel
 /// it: replaces the selection in `host_el` with `text`, leaves the caret after
 /// it and fires input.
@@ -2236,12 +2250,15 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
                     onlyInlinesBetween(&frame._style_manager, common, start) and onlyInlinesBetween(&frame._style_manager, common, end);
                 // Capture before deletion: selectors such as :empty and
                 // :last-child can change their answer during deleteContents.
-                const wrapper = if (replace_inline and abstract.getStartOffset() == 0 and abstract.getEndOffset() == end.getLength())
+                const from_run_start = replace_inline and abstract.getStartOffset() == 0;
+                const suffix = if (from_run_start) partialLineSuffix(frame, host, common, start, end, abstract.getEndOffset()) else null;
+                const wrapper = if (from_run_start and (suffix != null or abstract.getEndOffset() == end.getLength()))
                     consumedFormattingRoot(start, common)
                 else
                     null;
+                const split = if (wrapper != null and suffix != null) try inline_format.SuffixSplit.prepare(frame, start.parentElement().?, suffix.?) else null;
                 const replacement = if (wrapper) |node|
-                    try inline_format.ReplacementStyle.capture(frame, start.parentElement().?, node.parentElement().?)
+                    try inline_format.ReplacementStyle.capture(frame, start.parentElement().?, if (split != null) node.parentElement().? else suffix orelse node.parentElement().?)
                 else
                     null;
                 try range.deleteContents(frame);
@@ -2252,9 +2269,20 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
                     try range.setStart(start, start.getLength());
                     try range.setEnd(start, start.getLength());
                     if (replacement) |style| {
-                        try style.install(frame, wrapper.?, range);
+                        var before = wrapper.?;
+                        if (suffix) |el| {
+                            if (split) |fragment| {
+                                try fragment.install(frame, el, before);
+                            } else {
+                                before = end;
+                            }
+                            try range.setStart(before, 0);
+                            try range.setEnd(before, 0);
+                        }
+                        try style.install(frame, before, range);
                         _ = try wrapper.?.parentNode().?.removeChild(wrapper.?, frame);
-                        typing_style = style.formats;
+                        // Identical runs can prepend directly to the suffix text.
+                        typing_style = if (before == end and std.meta.eql(style.formats, inline_format.TypingStyle.initFill(null))) null else style.formats;
                     }
                 }
             }
@@ -4888,6 +4916,41 @@ test "user_input: boundary keys keep subsequent typing on the selected hard line
         try testEditingKey(frame, .{ .key = "X" }, "X");
         try testing.expect((try ls.local.compileAndRun("e.childNodes[1].data === '  X' && e.lastChild.textContent === 'lock'", null)).isTrue());
     }
+}
+
+test "user_input: replacing a line prefix splits the suffix formatting and transfers its id" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div contenteditable><b id="a">abc</b><i id="b">def</i></div>';
+        \\const host = document.body.firstChild, first = host.firstChild, suffix = host.lastChild;
+        \\host.focus();
+        \\const sel = getSelection();
+        \\sel.collapse(first.firstChild, 0);
+        \\sel.extend(suffix.firstChild, 1);
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\host.innerHTML === '<span id="b"><b>X</b></span><i>ef</i>' &&
+        \\!first.isConnected && host.lastChild === suffix && document.getElementById('b') === host.firstChild &&
+        \\sel.isCollapsed && sel.focusNode === host.firstChild.firstChild.firstChild && sel.focusOffset === 1
+    , null)).isTrue());
+
+    // Matching formatting can reuse the surviving element and its text node.
+    _ = try ls.local.compileAndRun(
+        \\host.innerHTML = '<b id="a">abc</b><b id="b">def</b>';
+        \\const tail = host.lastChild.firstChild;
+        \\sel.collapse(tail, 1); sel.extend(host.firstChild.firstChild, 0);
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\host.innerHTML === '<b id="b">Xef</b>' && sel.focusNode === tail && sel.focusOffset === 1
+    , null)).isTrue());
 }
 
 test "user_input: replacing styled runs carries presentation without copying the wrapper" {
