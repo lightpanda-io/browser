@@ -449,6 +449,92 @@
   }
 </script>
 
+<script id=xhr_abort_events type=module>
+  {
+    // https://xhr.spec.whatwg.org/#the-abort()-method: the events of an
+    // aborted request see readyState DONE and a network error response,
+    // then readyState is UNSENT.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    const events = [];
+    for (const type of ['readystatechange', 'abort', 'error', 'load', 'loadend']) {
+      req.addEventListener(type, () => events.push(`${type}${req.readyState}/${req.status}`));
+    }
+    req.onloadend = () => state.resolve();
+
+    req.open('GET', 'http://127.0.0.1:9582/xhr');
+    req.send();
+    req.abort();
+
+    await state.done(() => {
+      testing.expectEqual('readystatechange1/0,readystatechange4/0,abort4/0,loadend4/0', events.join(','));
+      testing.expectEqual(XMLHttpRequest.UNSENT, req.readyState);
+    });
+  }
+</script>
+
+<script id=xhr_abort_not_sent>
+  {
+    // Nothing to abort: no events, and an opened request stays OPENED.
+    const req = new XMLHttpRequest();
+    const events = [];
+    for (const type of ['readystatechange', 'abort', 'loadend']) {
+      req.addEventListener(type, () => events.push(type));
+    }
+    req.abort();
+    req.open('GET', 'http://127.0.0.1:9582/xhr');
+    req.abort();
+    testing.expectEqual('readystatechange', events.join(','));
+    testing.expectEqual(XMLHttpRequest.OPENED, req.readyState);
+  }
+</script>
+
+<script id=xhr_abort_done type=module>
+  {
+    // Aborting a finished request fires nothing and clears the response.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    req.onload = () => state.resolve();
+    req.open('GET', 'http://127.0.0.1:9582/xhr');
+    req.send();
+
+    await state.done(() => {
+      const events = [];
+      for (const type of ['readystatechange', 'abort', 'loadend']) {
+        req.addEventListener(type, () => events.push(type));
+      }
+      req.abort();
+      testing.expectEqual('', events.join(','));
+      testing.expectEqual(XMLHttpRequest.UNSENT, req.readyState);
+      testing.expectEqual(0, req.status);
+      testing.expectEqual('', req.responseText);
+    });
+  }
+</script>
+
+<script id=xhr_abort_headers_received type=module>
+  {
+    // abort() from a HEADERS_RECEIVED listener ends the request there.
+    const state = await testing.async();
+    const req = new XMLHttpRequest();
+    const events = [];
+    for (const type of ['readystatechange', 'abort', 'load', 'loadend']) {
+      req.addEventListener(type, () => events.push(`${type}${req.readyState}`));
+    }
+    req.addEventListener('readystatechange', () => {
+      if (req.readyState === XMLHttpRequest.HEADERS_RECEIVED) req.abort();
+    });
+    req.onloadend = () => setTimeout(() => state.resolve(), 0);
+    req.open('GET', 'http://127.0.0.1:9582/xhr');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual('readystatechange1,readystatechange2,readystatechange4,abort4,loadend4', events.join(','));
+      testing.expectEqual(XMLHttpRequest.UNSENT, req.readyState);
+    });
+  }
+</script>
+
 <script id=xhr_blob_url type=module>
   {
     const state = await testing.async();
