@@ -330,3 +330,38 @@
   click()
   testing.expectEqual(true, panel.matches(':popover-open'))
 </script>
+
+<button id="original" popovertarget="first"><span id="moving">Icon</span></button>
+<button id="destination" popovertarget="second"></button>
+<div id="first" popover></div>
+<div id="second" popover></div>
+<span id="outside">Outside both buttons</span>
+
+<script id="moving_a_click_target_preserves_the_original_invoker">
+  const icon = $('#moving')
+  icon.onclick = () => $('#destination').appendChild(icon)
+  icon.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  testing.expectEqual(true, $('#first').matches(':popover-open'))
+  testing.expectEqual(false, $('#second').matches(':popover-open'))
+</script>
+
+<script id="moving_a_click_target_cannot_create_an_invoker">
+  $('#second').hidePopover()
+  const outside = $('#outside')
+  outside.onclick = () => $('#destination').appendChild(outside)
+  outside.click()
+  testing.expectEqual(false, $('#second').matches(':popover-open'))
+</script>
+
+<button id="editable" contenteditable="true" popovertarget="editable_panel">
+  <span id="editable_icon">Open</span>
+</button>
+<div id="editable_panel" popover></div>
+
+<script id="editable_button_retains_its_activation_behavior">
+  const editablePanel = $('#editable_panel')
+  $('#editable').click()
+  testing.expectEqual(true, editablePanel.matches(':popover-open'))
+  $('#editable_icon').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  testing.expectEqual(false, editablePanel.matches(':popover-open'))
+</script>

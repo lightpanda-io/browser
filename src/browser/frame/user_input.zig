@@ -1357,13 +1357,6 @@ fn hasClickActivationBehavior(node: *Node) bool {
     };
 }
 
-// Clicks on editable content are for editing: they don't activate the
-// element or any enclosing link.
-fn isEditingHost(node: *Node) bool {
-    const element = node.is(Element) orelse return false;
-    return element.isEditingHost();
-}
-
 pub fn outermostEditingHost(target: *Element) ?*Element {
     var host: ?*Element = null;
     var current: ?*Element = target;
@@ -1481,24 +1474,19 @@ fn lastCaretPosition(root: *Node) struct { *Node, u32 } {
 // events only — the nearest ancestor that has one. It never lies past where
 // the event path stops at a disabled form control.
 pub fn findClickActivationTarget(target: *Node, event: *Event) ?*Node {
+    if (!event._type_string.eql(comptime .wrap("click")) or event.is(MouseEvent) == null) return null;
+
     const stop_at_disabled = EventManager.stopsAtDisabledFormControl(event);
-    if (isEditingHost(target) or (stop_at_disabled and EventManager.isDisabledFormControl(target))) {
-        return null;
-    }
-    if (hasClickActivationBehavior(target)) {
-        return target;
-    }
-    if (!event._bubbles) {
-        return null;
-    }
-    var node = target._parent;
+    var node: ?*Node = target;
     while (node) |n| : (node = n._parent) {
-        if (isEditingHost(n) or (stop_at_disabled and EventManager.isDisabledFormControl(n))) {
-            return null;
+        if (stop_at_disabled and EventManager.isDisabledFormControl(n)) return null;
+        if (n.is(Element)) |element| {
+            // An editable button still activates. Other editing hosts stop
+            // the search so editing inside a link doesn't follow the link.
+            if (element.isEditingHost() and element.is(Element.Html.Button) == null) return null;
         }
-        if (hasClickActivationBehavior(n)) {
-            return n;
-        }
+        if (hasClickActivationBehavior(n)) return n;
+        if (!event._bubbles) break;
     }
     return null;
 }
