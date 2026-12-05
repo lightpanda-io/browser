@@ -2130,6 +2130,7 @@ fn execClick(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
     const Params = struct {
         backendNodeId: ?NodeRegistry.Id = null,
         selector: ?[]const u8 = null,
+        waitForPopup: bool = true,
     };
     const args = try parseArgs(Params, arena, arguments);
     const resolved = try resolveTarget(session, registry, args.selector, args.backendNodeId);
@@ -2138,7 +2139,7 @@ fn execClick(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
     const caveat = clickCaveat(resolved);
 
     var scope = beginAction(session);
-    scope.await_late_popup = true;
+    scope.await_late_popup = args.waitForPopup;
 
     lp.actions.click(resolved.node, resolved.page) catch |err| return mapActionError(err);
 

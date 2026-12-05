@@ -316,7 +316,8 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "selector": { "type": "string", "description": "CSS selector of the element to click. Preferred over backendNodeId." },
-                \\    "backendNodeId": { "type": "integer", "description": "The backend node ID of the element to click." }
+                \\    "backendNodeId": { "type": "integer", "description": "The backend node ID of the element to click." },
+                \\    "waitForPopup": { "type": "boolean", "default": true, "description": "Wait up to one second for a delayed popup. Set false for same-page interactions to skip this watch. Synchronously opened windows are still followed and queued navigation still settles. Later navigation or popups may occur after the response." }
                 \\  }
                 \\}
             ),
