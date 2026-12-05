@@ -40,6 +40,7 @@
       width: r.width,
       height: r.height,
       hidden: cs.display === 'none',
+      invisible: cs.visibility !== 'visible',
       inline: cs.display.startsWith('inline'),
       outOfFlow: cs.position === 'absolute' || cs.position === 'fixed',
       fontSize: parseFloat(cs.fontSize) || 16,
@@ -89,6 +90,7 @@
     }
     el.setAttribute('style', [
       box.hidden ? 'display:none' : '',
+      box.invisible ? 'visibility:hidden' : 'visibility:visible',
       'position:absolute',
       'box-sizing:border-box',
       'margin:0',
