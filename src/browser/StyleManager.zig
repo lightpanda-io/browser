@@ -953,7 +953,7 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
 // `nested`: an argument of :not(), :is()..., not a rule's own selector.
 // `deep`: the rule's siblingsReachDescendants.
 fn collectAttributeNames(self: *StyleManager, selector: Selector.Selector, nested: bool, deep: bool) Allocator.Error!void {
-    try self.collectCompoundAttributeNames(selector.first(), nested, deep, selector.segments());
+    try self.collectCompoundAttributeNames(selector.first(), nested, deep, .{ .following = if (nested) null else selector.segments() });
     for (selector.segments(), 0..) |segment, i| {
         switch (segment.combinator) {
             .subsequent_sibling => {
@@ -968,11 +968,11 @@ fn collectAttributeNames(self: *StyleManager, selector: Selector.Selector, neste
             // counted by nextReach
             .next_sibling, .descendant, .child => {},
         }
-        try self.collectCompoundAttributeNames(segment.compound(), nested, deep, selector.segments()[i + 1 ..]);
+        try self.collectCompoundAttributeNames(segment.compound(), nested, deep, .{ .following = if (nested) null else selector.segments()[i + 1 ..] });
     }
 }
 
-fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compound, nested: bool, deep: bool, following: []const Selector.Segment) Allocator.Error!void {
+fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compound, nested: bool, deep: bool, hover: HoverPosition) Allocator.Error!void {
     // By pointer: a short name's str() points into its String, which would be
     // an issue, except these are all on the same self.arena, so we can copy the pointer.
     const allocator = self.arena.allocator();
@@ -987,10 +987,20 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
             },
             .pseudo_class => |pseudo| switch (pseudo) {
                 .hover => {
-                    try self.hover.add(allocator, compound, nested, following);
+                    try self.hover.add(allocator, compound, hover);
                     continue;
                 },
-                .not, .is, .where => |selectors| selectors,
+                .not, .is, .where => |selectors| {
+                    for (selectors) |argument| {
+                        if (argument.segments().len == 0) {
+                            // The argument tests the same element as this compound.
+                            try self.collectCompoundAttributeNames(argument.first(), true, deep, .{ .following = hover.following, .enclosing = compound });
+                        } else {
+                            try self.collectAttributeNames(argument, true, deep);
+                        }
+                    }
+                    continue;
+                },
                 .has => |selectors| blk: {
                     for (selectors) |argument| {
                         try self.has.add(allocator, argument);
@@ -1415,27 +1425,40 @@ const Compounds = struct {
     }
 };
 
+const HoverPosition = struct {
+    // Combinators from the hovered compound to the rule subject. Unknown
+    // inside a relational selector or a complex selector-list argument.
+    following: ?[]const Selector.Segment,
+    enclosing: ?Selector.Compound = null,
+};
+
 // A change to X:hover can reach X's subtree, or its next sibling's
-// subtree through X:hover + Y. Nested and wider sibling dependencies use
+// subtree through X:hover + Y. Unknown and wider sibling dependencies use
 // the full style stamp. Compounds keeps one necessary key per selector.
 const HoverReads = struct {
     subtree: Compounds = .{},
     next: Compounds = .{},
     full: bool = false,
 
-    fn add(self: *HoverReads, allocator: Allocator, compound: Selector.Compound, nested: bool, tail: []const Selector.Segment) !void {
+    fn add(self: *HoverReads, allocator: Allocator, compound: Selector.Compound, pos: HoverPosition) !void {
         if (self.full) return;
-        if (nested) {
+        const tail = pos.following orelse {
             self.full = true;
-        } else if (tail.len == 0 or tail[0].combinator == .child or tail[0].combinator == .descendant) {
-            try self.subtree.add(allocator, compound);
-        } else if (tail[0].combinator == .next_sibling and
+            return;
+        };
+        const reads = if (tail.len == 0 or tail[0].combinator == .child or tail[0].combinator == .descendant)
+            &self.subtree
+        else if (tail[0].combinator == .next_sibling and
             (tail.len == 1 or tail[1].combinator == .child or tail[1].combinator == .descendant))
-        {
-            try self.next.add(allocator, compound);
-        } else {
+            &self.next
+        else {
             self.full = true;
-        }
+            return;
+        };
+        if (reads.any or try reads.keys.add(allocator, compound)) return;
+        // A bare :hover in .chip:not(:hover) still requires .chip for this
+        // rule to change. Without either key, any element can affect it.
+        try reads.add(allocator, pos.enclosing);
     }
 };
 

@@ -5703,6 +5703,39 @@ test "user_input: moving between controls restyles a hover sibling and preserves
     try testing.expect((try ls.local.compileAndRun("!visible('other')", null)).isTrue());
 }
 
+test "user_input: hover in a selector-list argument preserves unrelated styles and updates adjacent controls" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.head.appendChild(document.createElement('style'));
+        \\style.textContent = '#tip, #idle {display:none} :is(.chip:hover, .active) #tip {display:block} .chip:where(:not(:hover)) + #idle {display:block}';
+        \\const box = document.getElementById('hoverme');
+        \\box.className = 'chip';
+        \\box.innerHTML = '<button id="child">child</button><span id="tip">tip</span>';
+        \\box.insertAdjacentHTML('afterend', '<span id="idle">idle</span><p id="unrelated">other</p>');
+        \\const visible = id => document.getElementById(id).checkVisibility();
+    , null);
+    const outside = frame.document.getElementById("target").?.asNode();
+    const inside = frame.document.getElementById("child").?.asNode();
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!visible('tip') && visible('idle') && visible('unrelated')", null)).isTrue());
+    const version = frame.page.style_version;
+    try actions.hover(inside, frame);
+    try testing.expect((try ls.local.compileAndRun("visible('tip') && !visible('idle')", null)).isTrue());
+    const sm = &frame._style_manager;
+    const cascades = sm.visibility.cascades;
+    try testing.expect((try ls.local.compileAndRun("visible('unrelated')", null)).isTrue());
+    try testing.expectEqual(cascades, sm.visibility.cascades);
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!visible('tip') && visible('idle')", null)).isTrue());
+    try testing.expectEqual(version, frame.page.style_version);
+}
+
 test "user_input: hover reports the element's centre point" {
     const page = try testing.pageTest("input_click_coords.html", .{});
     defer page.close();
