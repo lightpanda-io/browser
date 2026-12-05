@@ -48,79 +48,29 @@ See [benchmark details](https://github.com/lightpanda-io/demo/blob/main/BENCHMAR
 
 ### Install
 
-**Package Managers**
-
-Latest nightly from Homebrew:
+On Linux or macOS, or Windows through [WSL2](https://lightpanda.io/docs/run-locally/installation/one-liner#windows--wsl2):
 ```console
-brew install lightpanda-io/browser/lightpanda
+curl -fsSL https://pkg.lightpanda.io/install.sh | bash
 ```
 
-Latest nightly from Arch Linux User Repository:
+This installs the nightly build. To install a [release](https://github.com/lightpanda-io/browser/releases), pass its version:
 ```console
-yay -S lightpanda-nightly-bin
+curl -fsSL https://pkg.lightpanda.io/install.sh | bash -s <version>
 ```
 
-**Download from the nightly builds**
+Other ways to install Lightpanda:
 
-You can download the last binary from the [nightly
-builds](https://github.com/lightpanda-io/browser/releases/tag/nightly) for
-Linux and MacOS for both x86_64 and aarch64.
+- [Homebrew](https://lightpanda.io/docs/run-locally/installation/package-managers#homebrew)
+- [Debian/Ubuntu (APT)](https://lightpanda.io/docs/run-locally/installation/package-managers#debianubuntu)
+- [Arch Linux (AUR)](https://lightpanda.io/docs/run-locally/installation/package-managers#arch-linux-user-repository)
+- [Nix](https://lightpanda.io/docs/run-locally/installation/package-managers#nix)
+- [npm](https://lightpanda.io/docs/run-locally/installation/package-managers#npm), for Node.js projects
+- [pip](https://lightpanda.io/docs/guides/use-python), for Python projects
+- [Docker](https://lightpanda.io/docs/run-locally/installation/docker)
+- Binaries on GitHub: the [latest release](https://github.com/lightpanda-io/browser/releases/latest) or the [nightly build](https://github.com/lightpanda-io/browser/releases/tag/nightly)
+- [Build from sources](#build-from-sources)
 
-*For Linux*
-```console
-curl -L -o lightpanda https://github.com/lightpanda-io/browser/releases/download/nightly/lightpanda-x86_64-linux && \
-chmod a+x ./lightpanda
-```
-
-Verify the binary before running anything:
-```console
-./lightpanda version
-```
-
-[Linux aarch64 is also available](https://github.com/lightpanda-io/browser/releases/tag/nightly)
-
-If you use [**Nix**](https://nixos.org/download/), you can run Lightpanda directly from the flake without downloading a binary:
-```console
-nix run github:lightpanda-io/browser -- --help
-```
-
-Or pin it as an input in your own flake:
-```nix
-{
-  inputs.lightpanda.url = "github:lightpanda-io/browser";
-}
-```
-
-> **Note:** The Linux release binaries are linked against glibc. On musl-based Linux distributions (Alpine, etc.) the binary fails with `cannot execute: required file not found` because the glibc dynamic linker is missing. Use a glibc-based base image: the current release binaries need glibc **2.35** (`x86_64`) or **2.38** (`arm64`), so `debian:bookworm-slim` (2.36) is fine on `x86_64` but too old for `arm64` — use `FROM ubuntu:24.04`, `FROM debian:trixie-slim`, or `FROM debian:forky-slim` there — or [build from sources](#build-from-sources).
->
-> **Android / Termux:** there is no native Android build. The Linux aarch64 binary needs the glibc loader (`/lib/ld-linux-aarch64.so.1`), which Android's Bionic libc does not provide, so it fails with the same `cannot execute: required file not found` error.
-
-*For MacOS*
-```console
-curl -L -o lightpanda https://github.com/lightpanda-io/browser/releases/download/nightly/lightpanda-aarch64-macos && \
-chmod a+x ./lightpanda
-```
-
-[MacOS x86_64 is also available](https://github.com/lightpanda-io/browser/releases/tag/nightly)
-
-*For Windows + WSL2*
-
-Lightpanda has no native Windows binary. Install it inside WSL following the Linux steps above.
-
-WSL not installed? Run `wsl --install` from an administrator shell, restart, then open `wsl`.
-See [Microsoft's WSL install guide](https://learn.microsoft.com/en-us/windows/wsl/install) for details.
-
-Your automation client (Puppeteer, Playwright, etc.) can run either inside WSL or on the Windows host. WSL forwards `localhost:9222` automatically.
-
-**Install from Docker**
-
-Lightpanda provides [official Docker
-images](https://hub.docker.com/r/lightpanda/browser) for both Linux amd64 and
-arm64 architectures.
-The following command fetches the Docker image and starts a new container exposing Lightpanda's CDP server on port `9222`.
-```console
-docker run -d --name lightpanda -p 127.0.0.1:9222:9222 lightpanda/browser:latest
-```
+See the [system requirements](https://lightpanda.io/docs/run-locally/installation/system-requirements).
 
 ### Dump a URL
 
