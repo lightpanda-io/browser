@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<div style="display:flex; width:600px">
+  <div id=words>div in row</div>
+  <div id=word>div</div>
+</div>
+<script id=an_item_as_wide_as_its_text_keeps_it_on_one_line>
+  // The row has room for its items, so each is as wide as its text. That
+  // width is snapped to the layout unit, which must not wrap the text.
+  const words = document.getElementById('words');
+  const word = document.getElementById('word');
+  testing.expectEqual(word.getBoundingClientRect().height, words.getBoundingClientRect().height);
+</script>

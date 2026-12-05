@@ -58,8 +58,7 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
             // The row's items size each other where rowFit and rowGrowShare
             // read them, which mark it
             const item = flexBase(self, innerWidth(row, owner), owner);
-            // Snapped to Chrome's 1/64px layout unit, past the float error
-            const shrunk = @round(item.base * (1 - rowShrinkRatio(row, owner)) * 64) / 64;
+            const shrunk = snapWidth(item.base * (1 - rowShrinkRatio(row, owner)));
             var width = @max(item.floor, shrunk);
             if ((sizing == .grow and !own.explicit) or style_manager.growsFromZero(self)) {
                 width = @max(width, growShare(self, owner));
@@ -573,8 +572,7 @@ const RowItems = struct {
             }
             break el;
         } else null;
-        // Snapped to Chrome's 1/64px layout unit, like an element item
-        self.text_width = @round(self.text.end() * 64) / 64;
+        self.text_width = snapWidth(self.text.end());
         return el;
     }
 };
@@ -678,7 +676,7 @@ const WrapWalk = struct {
     // The text since the last item, as an item: snapped to Chrome's 1/64px
     // layout unit, like an element item. Null for none.
     fn textRun(self: *WrapWalk, owner: *Frame) ?Step {
-        const width = @round(self.text.end() * 64) / 64;
+        const width = snapWidth(self.text.end());
         if (width <= 0) {
             return null;
         }
@@ -1126,7 +1124,7 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
 // Ends a flex row's text run and adds it to the line as an item, snapped as
 // RowItems does
 fn addRowText(line: f64, text: anytype, gap: f64) f64 {
-    const width = @round(text.end() * 64) / 64;
+    const width = snapWidth(text.end());
     if (width == 0) {
         return line;
     }
@@ -1192,6 +1190,13 @@ pub const ForcedLines = struct {
         return rest;
     }
 };
+
+/// A flex item's width, snapped to Chrome's 1/64px layout unit. Up, as Blink
+/// snaps a text's width: an item as wide as its text holds it on one line.
+/// Less a hair first, so float error doesn't take an exact width up a unit.
+pub fn snapWidth(width: f64) f64 {
+    return @ceil(width * 64 - 1e-6) / 64;
+}
 
 /// The text of parent's children on one line, measured as it's added.
 pub fn LineText(comptime mode: ContentMode) type {
