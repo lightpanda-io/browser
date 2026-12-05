@@ -390,6 +390,10 @@ pub fn storedDeclaration(self: *const CSSStyleDeclaration, id: properties.Id) ?D
     return .{ .value = entry.value(), .important = entry._important };
 }
 
+pub fn computedBackgroundColor(self: *const CSSStyleDeclaration, arena: Allocator) ?DeclarationBlock.BackgroundColor {
+    return DeclarationBlock.backgroundColor(self.storage().entries(), arena);
+}
+
 /// A four-side shorthand kept as written because its value uses var(), while
 /// none of its sides has been declared since.
 fn storedBox(self: *const CSSStyleDeclaration, shorthand: properties.BoxShorthand) ?*const Entry {
@@ -702,15 +706,25 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
     if (self.findProperty(id)) |existing| {
         if (!std.mem.eql(u8, existing.value(), normalized_value)) {
             try existing.setValue(allocator, normalized_value);
-        } else if (existing._important == important) {
-            return false;
+            existing._important = important;
+            _ = self.orderBackgroundDeclaration(id);
+            return true;
         }
+        const priority_changed = existing._important != important;
         existing._important = important;
-        return true;
+        return self.orderBackgroundDeclaration(id) or priority_changed;
     }
 
     try self.storage().append(allocator, id, normalized_value, important);
     return true;
+}
+
+fn orderBackgroundDeclaration(self: *CSSStyleDeclaration, id: properties.Id) bool {
+    return switch (id) {
+        .background => self.storage().moveAfter(id, .@"background-color"),
+        .@"background-color" => self.storage().moveAfter(id, .background),
+        else => false,
+    };
 }
 
 pub fn removeProperty(self: *CSSStyleDeclaration, property_name: []const u8, frame: *Frame) ![]const u8 {

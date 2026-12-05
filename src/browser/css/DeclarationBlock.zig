@@ -20,6 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const properties = @import("properties.zig");
+const color = @import("../color.zig");
 
 const String = lp.String;
 const Allocator = std.mem.Allocator;
@@ -86,6 +87,48 @@ pub fn append(self: *DeclarationBlock, allocator: Allocator, id: properties.Id, 
     try entry.setValue(allocator, value);
     self._entries[self._len] = entry;
     self._len += 1;
+}
+
+// A repeated shorthand or longhand can beat the other by source order.
+pub fn moveAfter(self: *DeclarationBlock, id: properties.Id, other: properties.Id) bool {
+    const from = self.findIndex(id) orelse return false;
+    const to = self.findIndex(other) orelse return false;
+    if (from >= to) return false;
+    const all = self.entries();
+    const entry = all[from];
+    std.mem.copyForwards(Entry, all[from..to], all[from + 1 .. to + 1]);
+    all[to] = entry;
+    return true;
+}
+
+pub const BackgroundColor = struct { value: []const u8, important: bool };
+
+/// Project the color-only background shorthand onto its color longhand for
+/// computed style without changing the stored declaration or its CSSOM text.
+/// Other background components and multilayer syntax are not parsed here.
+pub fn backgroundColor(entries_: []const Entry, arena: Allocator) ?BackgroundColor {
+    var winner: ?BackgroundColor = null;
+    var i = entries_.len;
+    while (i > 0) {
+        i -= 1;
+        const entry = &entries_[i];
+        if (winner) |selected| {
+            if (selected.important or !entry._important) continue;
+        }
+        const raw = entry.value();
+        const value = switch (entry._id) {
+            .@"background-color" => raw,
+            .background => blk: {
+                if (std.ascii.eqlIgnoreCase(raw, "none")) break :blk "transparent";
+                const parsed = color.parse(arena, raw) catch continue;
+                if (parsed != .value) continue;
+                break :blk raw;
+            },
+            else => continue,
+        };
+        winner = .{ .value = value, .important = entry._important };
+    }
+    return winner;
 }
 
 pub fn removeAt(self: *DeclarationBlock, allocator: Allocator, index: usize) void {

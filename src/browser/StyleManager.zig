@@ -9968,6 +9968,10 @@ pub fn inlineStyleValue(self: *StyleManager, el: *Element, id: properties.Id) ?[
     self.assertOwns(el);
     const style = el.inlineStyle(self.frame) orelse return null;
     const declaration = style.asCSSStyleDeclaration();
+    if (id == .@"background-color") {
+        const background = declaration.computedBackgroundColor(self.frame.local_arena) orelse return null;
+        return background.value;
+    }
     const value = declaration.declaredValue(id, self.frame) orelse return null;
     if (declaration.declaredImportant(id) == false and self.importantRuleWins(el, id, value)) {
         return null;

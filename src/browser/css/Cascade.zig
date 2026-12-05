@@ -155,7 +155,14 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
     }
     const winner = self.sheetWinner(el, id, style_manager);
     if (el.inlineStyle(frame)) |style| {
-        if (style.asCSSStyleDeclaration().storedDeclaration(id)) |inline_declaration| {
+        const declaration = style.asCSSStyleDeclaration();
+        const declared_value: ?DeclarationBlock.BackgroundColor = if (id == .@"background-color")
+            declaration.computedBackgroundColor(frame.local_arena)
+        else if (declaration.storedDeclaration(id)) |stored|
+            .{ .value = stored.value, .important = stored.important }
+        else
+            null;
+        if (declared_value) |inline_declaration| {
             const priority = if (inline_declaration.important) INLINE_IMPORTANT_PRIORITY else INLINE_PRIORITY;
             if (priority > winner.priority) {
                 return inline_declaration.value;
@@ -238,12 +245,14 @@ const Lookup = struct {
             const source = &self.cascade.sources.items[rule.source];
             // Before the selector: few of an element's rules declare the one
             // property asked for.
-            const entry = for (source.declarations) |*entry| {
+            const declaration: DeclarationBlock.BackgroundColor = if (self.id == .@"background-color")
+                DeclarationBlock.backgroundColor(source.declarations, frame.local_arena) orelse continue
+            else for (source.declarations) |*entry| {
                 if (entry._id == self.id) {
-                    break entry;
+                    break .{ .value = entry.value(), .important = entry._important };
                 }
             } else continue;
-            const priority = if (entry._important) importantPriority(rule.priority, source.rank) else rule.priority;
+            const priority = if (declaration.important) importantPriority(rule.priority, source.rank) else rule.priority;
             if (priority <= self.priority) {
                 continue;
             }
@@ -257,7 +266,7 @@ const Lookup = struct {
                     continue;
                 }
             }
-            self.value = entry.value();
+            self.value = declaration.value;
             self.priority = priority;
         }
     }
