@@ -114,6 +114,15 @@ pub fn fragment(frame: *Frame, node: *Node, html: []const u8, opts: FragmentPars
     // their picture.
     Element.Html.Select.childrenInserted(node);
     try Element.Html.Picture.childrenInserted(node, frame);
+    // Fragment parsing skipped nodeIsReady. Register attached style elements
+    // now, so a class applies before the next synchronous keyboard edit.
+    if (parser.fragment_has_style and node.getRootNode(.{})._type == .document) {
+        const owner = node.ownerFrame(frame) orelse return;
+        var styles = @import("../webapi/TreeWalker.zig").FullExcludeSelf.ElementsOf(Element.Html.Style).init(node, .{});
+        while (styles.next()) |style| {
+            if (style._sheet == null) try style.styleAddedCallback(owner);
+        }
+    }
 }
 
 pub const HtmlDocumentOpts = struct {

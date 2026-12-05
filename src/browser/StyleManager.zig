@@ -135,9 +135,9 @@ var_blocks: std.ArrayList([]const Var.Declaration) = .empty,
 // longhands. frame/css_animations.zig reads them to fire the animation events.
 animation_rules: std.enums.EnumArray(Animation.Property, LazyRules) = .initFill(.{}),
 
-// Every rule's declarations. For `--experimental-features computedstyle`
-// (empty when not enabled).
+// Every rule's declarations, indexed for computed style or rich-text editing.
 cascade: Cascade = .{},
+editing_cascade: bool = false,
 
 // The @keyframes names. An animation-name without keyframes runs nothing.
 keyframes: std.StringHashMapUnmanaged(void) = .empty,
@@ -6430,7 +6430,7 @@ fn addStoredRule(self: *StyleManager, entry: *const RuleStore.Entry, selector_te
     if (selector_text.len == 0) {
         return false;
     }
-    if (self.frame._session.experimental_features.computedstyle) {
+    if (self.tracksFullCascade()) {
         try self.cascade.addRule(self.arena.allocator(), selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container);
     }
     const folded = extractDeclared(Declarations, &entry._block, self.frame);
@@ -10110,6 +10110,21 @@ pub fn inlineStyleValue(self: *StyleManager, el: *Element, id: properties.Id) ?[
     return value;
 }
 
+pub fn tracksFullCascade(self: *const StyleManager) bool {
+    return self.editing_cascade or self.frame._session.experimental_features.computedstyle;
+}
+
+// Rich-text replacement needs the stylesheet winners even when the optional
+// getComputedStyle API behavior is disabled. Build the index on first use.
+pub fn prepareEditingCascade(self: *StyleManager) !void {
+    if (!self.tracksFullCascade()) {
+        self.editing_cascade = true;
+        self.dirty = true;
+        self.unsynced = true;
+    }
+    try self.rebuildIfDirty();
+}
+
 /// The value `el` itself declares for `id`, null when nothing does: its
 /// inline style's, like inlineStyleValue, or with
 /// `--experimental-features computedstyle` the one that wins the cascade of
@@ -10120,9 +10135,31 @@ pub fn cascadedValue(self: *StyleManager, allocator: Allocator, el: *Element, id
     if (self.frame._session.experimental_features.computedstyle == false or properties.boxShorthand(id) != null or properties.axisShorthand(id) != null) {
         return self.inlineStyleValue(el, id);
     }
+    return self.resolvedDeclaration(allocator, el, id, false);
+}
+
+pub fn fullCascadeValue(self: *StyleManager, allocator: Allocator, el: *Element, id: properties.Id) ?[]const u8 {
+    return self.resolvedDeclaration(allocator, el, id, true);
+}
+
+fn resolvedDeclaration(self: *StyleManager, allocator: Allocator, el: *Element, id: properties.Id, comptime editing: bool) ?[]const u8 {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
-    const value = self.cascade.declared(el, id, self) orelse return null;
+    const shorthand = @import("css/editing_shorthand.zig");
+    const winner = self.cascade.declared(el, id, self);
+    if (editing) {
+        if (shorthand.forProperty(id)) |name| {
+            const other = self.cascade.declared(el, name, self);
+            if (other.beats(winner)) {
+                const raw = self.substituteDeclaration(allocator, el, other.value.?) orelse return null;
+                return shorthand.component(allocator, id, name, raw);
+            }
+        }
+    }
+    return self.substituteDeclaration(allocator, el, winner.value orelse return null);
+}
+
+fn substituteDeclaration(self: *StyleManager, allocator: Allocator, el: *Element, value: []const u8) ?[]const u8 {
     if (Var.in(value) == false) {
         return value;
     }
@@ -10637,27 +10674,39 @@ pub const DEFAULT_FONT_SIZE = 16;
 /// (see Calc), so that needs revisiting then.
 pub fn computedFontSize(self: *StyleManager, element: ?*Element) f64 {
     self.assertOwns(element);
-    return self.computedFontSizeAt(element, 0);
+    return self.computedFontSizeAt(element, 0, false);
 }
 
-fn computedFontSizeAt(self: *StyleManager, element: ?*Element, depth: u8) f64 {
+pub fn editingFontSize(self: *StyleManager, element: *Element) f64 {
+    return self.computedFontSizeAt(element, 0, true);
+}
+
+fn computedFontSizeAt(self: *StyleManager, element: ?*Element, depth: u8, comptime editing: bool) f64 {
     if (depth >= MAX_FONT_ANCESTOR_DEPTH) {
         return DEFAULT_FONT_SIZE;
     }
     const current = element orelse return DEFAULT_FONT_SIZE;
     const parent = current.asNode().flatTreeParentElement(self.frame);
 
-    if (self.inlineStyleValue(current, .@"font-size")) |raw| {
-        if (self.parseFontSize(raw, parent, depth + 1)) |size| {
+    const own_size = if (editing) self.fullCascadeValue(self.frame.call_arena, current, .@"font-size") else self.inlineStyleValue(current, .@"font-size");
+    if (own_size) |raw| {
+        if (self.parseFontSize(raw, parent, depth + 1, editing)) |size| {
             return size;
         }
     }
     if (current.getAttributeSafe(comptime .wrap("font-size"))) |raw| {
-        if (self.parseFontSize(raw, parent, depth + 1)) |size| {
+        if (self.parseFontSize(raw, parent, depth + 1, editing)) |size| {
             return size;
         }
     }
-    return self.computedFontSizeAt(parent, depth + 1);
+    if (current.getTag() == .font) {
+        if (current.getAttributeSafe(comptime .wrap("size"))) |raw| {
+            const size = std.fmt.parseInt(u8, raw, 10) catch 0;
+            const pixels = [_]f64{ 10, 13, 16, 18, 24, 32, 48 };
+            if (size >= 1 and size <= pixels.len) return pixels[size - 1];
+        }
+    }
+    return self.computedFontSizeAt(parent, depth + 1, editing);
 }
 
 /// `inherit`, or `unset` on an inherited property.
@@ -10693,10 +10742,10 @@ const font_size_keywords = std.StaticStringMapWithEql(f64, std.static_string_map
     .{ "xxx-large", 48 },
 });
 
-fn parseFontSize(self: *StyleManager, raw: []const u8, parent: ?*Element, depth: u8) ?f64 {
+fn parseFontSize(self: *StyleManager, raw: []const u8, parent: ?*Element, depth: u8, comptime editing: bool) ?f64 {
     const value = std.mem.trim(u8, raw, " \t\r\n\x0c");
     if (inheritsKeyword(value)) {
-        return self.computedFontSizeAt(parent, depth);
+        return self.computedFontSizeAt(parent, depth, editing);
     }
     if (std.ascii.eqlIgnoreCase(value, "initial")) {
         return DEFAULT_FONT_SIZE;
@@ -10705,19 +10754,19 @@ fn parseFontSize(self: *StyleManager, raw: []const u8, parent: ?*Element, depth:
         return size;
     }
     if (std.ascii.eqlIgnoreCase(value, "smaller")) {
-        return self.computedFontSizeAt(parent, depth) / 1.2;
+        return self.computedFontSizeAt(parent, depth, editing) / 1.2;
     }
     if (std.ascii.eqlIgnoreCase(value, "larger")) {
-        return self.computedFontSizeAt(parent, depth) * 1.2;
+        return self.computedFontSizeAt(parent, depth, editing) * 1.2;
     }
 
     const parsed = units.parse(value) catch return null;
     const factor = units.absoluteLengthFactor(parsed.unit) orelse switch (parsed.unit) {
-        .percentage => self.computedFontSizeAt(parent, depth) / 100.0,
-        .em => self.computedFontSizeAt(parent, depth),
-        .ex => self.computedFontSizeAt(parent, depth) / 2.0,
+        .percentage => self.computedFontSizeAt(parent, depth, editing) / 100.0,
+        .em => self.computedFontSizeAt(parent, depth, editing),
+        .ex => self.computedFontSizeAt(parent, depth, editing) / 2.0,
         // The root's own `rem` resolves against the initial size.
-        .rem => if (parent == null) DEFAULT_FONT_SIZE else self.computedFontSizeAt(self.frame.document.getDocumentElement(), depth),
+        .rem => if (parent == null) DEFAULT_FONT_SIZE else self.computedFontSizeAt(self.frame.document.getDocumentElement(), depth, editing),
         else => return null,
     };
     const size = parsed.value * factor;
