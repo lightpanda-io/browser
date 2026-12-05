@@ -28,6 +28,7 @@ const js = @import("../js/js.zig");
 
 const Frame = @import("../Frame.zig");
 const Page = @import("../Page.zig");
+const VirtualTime = @import("../VirtualTime.zig");
 
 const Node = @import("../webapi/Node.zig");
 const Event = @import("../webapi/Event.zig");
@@ -263,7 +264,7 @@ fn scheduleRendering(frame: *Frame) void {
         return;
     }
 
-    const now = lp.datetime.milliTimestamp(.boot);
+    const now = VirtualTime.milli();
     const streaking = state.streak >= RENDERING_STREAK and now - state.last_ms <= RENDERING_STREAK_GAP_MS;
     if (!streaking or js.Attribution.isTracked(frame.js.attribution.current())) {
         frame.js.scheduler.add(frame, runPromptRendering, RENDERING_MS, .{
@@ -373,7 +374,7 @@ fn performRendering(frame: *Frame) void {
     }
 
     const state = &frame._rendering;
-    const now = lp.datetime.milliTimestamp(.boot);
+    const now = VirtualTime.milli();
     state.streak = if (now - state.last_ms <= RENDERING_STREAK_GAP_MS) state.streak +| 1 else 1;
     state.last_ms = now;
 
@@ -451,7 +452,7 @@ pub fn deliverIntersections(frame: *Frame) void {
         if (observer.reportsNewTargetIntersecting()) break true;
     } else false;
     if (counts) {
-        const now = lp.datetime.milliTimestamp(.boot);
+        const now = VirtualTime.milli();
         if (now - frame._intersection.last_delivery_ms > INTERSECTION_QUIET_MS) {
             frame._intersection.burst_start_ms = now;
             frame._intersection.burst_deliveries = 0;
