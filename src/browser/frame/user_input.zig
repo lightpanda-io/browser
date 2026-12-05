@@ -5767,6 +5767,37 @@ test "user_input: opacity hover keeps container answers while a hover width chan
     try testing.expect((try ls.local.compileAndRun("!tipVisible()", null)).isTrue());
 }
 
+test "user_input: clicking between headings preserves box sizes until a focus rule resizes their container" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.head.appendChild(document.createElement('style'));
+        \\style.textContent = 'h2:focus + span {opacity:0} #panel {container-type:inline-size;width:100px} .editor:focus-within + #panel {width:300px} #tip {display:none} @container (min-width:200px) {#tip {display:block}}';
+        \\document.body.insertAdjacentHTML('beforeend', '<h2 tabindex="-1" id="one">One</h2><span id="badge">badge</span><h2 tabindex="-1" id="two">Two</h2><div class="editor"><button id="edit">Edit</button></div><div id="panel"><span id="tip">tip</span></div>');
+        \\const badgeVisible = () => document.getElementById('badge').checkVisibility({opacityProperty:true});
+        \\const tipVisible = () => document.getElementById('tip').checkVisibility();
+    , null);
+    const one = frame.document.getElementById("one").?.asNode();
+    const two = frame.document.getElementById("two").?.asNode();
+    const edit = frame.document.getElementById("edit").?.asNode();
+    try actions.click(one, frame);
+    try testing.expect((try ls.local.compileAndRun("!badgeVisible() && !tipVisible()", null)).isTrue());
+    const sm = &frame._style_manager;
+    try testing.expect(sm.query_results.count() > 0);
+    try actions.click(two, frame);
+    try testing.expect(!sm.queries_stale);
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'two' && badgeVisible()", null)).isTrue());
+    try actions.click(edit, frame);
+    try testing.expect((try ls.local.compileAndRun("tipVisible()", null)).isTrue());
+    try actions.click(one, frame);
+    try testing.expect((try ls.local.compileAndRun("!tipVisible() && !badgeVisible()", null)).isTrue());
+}
+
 test "user_input: hover reports the element's centre point" {
     const page = try testing.pageTest("input_click_coords.html", .{});
     defer page.close();

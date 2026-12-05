@@ -231,6 +231,8 @@ has: HasKeys = .{},
 z_index_rules: bool = false,
 
 focus_reach: ?ClassReach = null,
+focus_sizing: Compounds = .{},
+focus_within_sizing: Compounds = .{},
 focus_within_reach: ?ClassReach = null,
 hover: HoverReads = .{},
 
@@ -1016,6 +1018,11 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
                     break :blk of.selectors;
                 },
                 else => {
+                    if (hover.sizes) switch (pseudo) {
+                        .focus => try self.focus_sizing.addStateKey(allocator, compound, hover.enclosing),
+                        .focus_within => try self.focus_within_sizing.addStateKey(allocator, compound, hover.enclosing),
+                        else => {},
+                    };
                     try self.siblings.add(allocator, pseudo, if (nested) null else compound, deep);
                     if (readsOtherFormElements(pseudo)) {
                         self.reads_form = true;
@@ -1420,6 +1427,26 @@ const Compounds = struct {
         }
     }
 
+    fn addStateKey(reads: *Compounds, allocator: Allocator, compound: Selector.Compound, enclosing: ?Selector.Compound) !void {
+        if (reads.any or try reads.keys.add(allocator, compound)) return;
+        if (enclosing) |outer| {
+            if (try reads.keys.add(allocator, outer)) return;
+        }
+        // :is(.group .button, .link):hover requires the hovered element to
+        // match one branch's subject. An unkeyed branch can match anything.
+        for (compound.parts) |part| {
+            if (part != .pseudo_class) continue;
+            switch (part.pseudo_class) {
+                .is, .where => |selectors| {
+                    for (selectors) |selector| try reads.add(allocator, selector.rightmost());
+                    return;
+                },
+                else => {},
+            }
+        }
+        reads.any = true;
+    }
+
     fn matches(self: *const Compounds, el: *Element) bool {
         return self.any or self.keys.matches(el);
     }
@@ -1458,28 +1485,8 @@ const HoverReads = struct {
             self.full = true;
             return;
         };
-        if (pos.sizes) try addKey(&self.sizing, allocator, compound, pos.enclosing);
-        try addKey(reads, allocator, compound, pos.enclosing);
-    }
-
-    fn addKey(reads: *Compounds, allocator: Allocator, compound: Selector.Compound, enclosing: ?Selector.Compound) !void {
-        if (reads.any or try reads.keys.add(allocator, compound)) return;
-        if (enclosing) |outer| {
-            if (try reads.keys.add(allocator, outer)) return;
-        }
-        // :is(.group .button, .link):hover requires the hovered element to
-        // match one branch's subject. An unkeyed branch can match anything.
-        for (compound.parts) |part| {
-            if (part != .pseudo_class) continue;
-            switch (part.pseudo_class) {
-                .is, .where => |selectors| {
-                    for (selectors) |selector| try reads.add(allocator, selector.rightmost());
-                    return;
-                },
-                else => {},
-            }
-        }
-        reads.any = true;
+        if (pos.sizes) try self.sizing.addStateKey(allocator, compound, pos.enclosing);
+        try reads.addStateKey(allocator, compound, pos.enclosing);
     }
 };
 
@@ -2153,17 +2160,19 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
     if (focus == null and within == null) {
         return true;
     }
-    self.markQueriesStale();
     if (focus == .full or within == .full) {
+        self.markQueriesStale();
         return false;
     }
 
     var roots: [4]*Node = undefined;
     var len: usize = 0;
+    var sizes = false;
     inline for (.{ .{ old, new }, .{ new, old } }) |pair| {
         if (pair[0]) |el| {
             const node = el.asNode();
             if (focus) |reach| {
+                sizes = sizes or self.focus_sizing.matches(el);
                 roots[len] = reachRoot(node, reach);
                 len += 1;
             }
@@ -2173,11 +2182,13 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
                     // Its ancestors flip up to the first one holding the
                     // other end, and the topmost one's subtree covers them.
                     var top = node;
+                    sizes = sizes or self.focus_within_sizing.matches(el);
                     while (top._parent) |parent| {
                         if (parent._type != .element) {
                             if (parent._type == .document or node.isConnected()) {
                                 // Every ancestor (from or to no focus), or
                                 // out of a shadow tree into its host
+                                self.markQueriesStale();
                                 return false;
                             }
                             break;
@@ -2188,6 +2199,7 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
                             }
                         }
                         top = parent;
+                        sizes = sizes or self.focus_within_sizing.matches(parent.as(Element));
                     }
                     roots[len] = reachRoot(top, reach);
                     len += 1;
@@ -2196,7 +2208,8 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
         }
     }
 
-    return self.dropStateRoots(roots[0..len], true);
+    if (sizes) self.markQueriesStale();
+    return self.dropStateRoots(roots[0..len], sizes);
 }
 
 // Walk only the elements whose :hover match flips. The common ancestors
@@ -3749,6 +3762,8 @@ fn rebuild(self: *StyleManager) !void {
     self.siblings = .{};
     self.reads_empty = false;
     self.focus_reach = null;
+    self.focus_sizing = .{};
+    self.focus_within_sizing = .{};
     self.focus_within_reach = null;
     self.hover = .{};
     self.class_reach = .empty;
