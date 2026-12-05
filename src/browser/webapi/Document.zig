@@ -1423,10 +1423,13 @@ const HitLevel = struct {
             .absolute, .fixed => .line,
             .static, .sticky, .relative => if (level.row) .row else switch (facts.line) {
                 .cell => .row,
-                .block => null,
+                .block, .float => null,
                 .line => .line,
             },
         };
+        if (line_mode == null and facts.line == .float) {
+            x += layout.floatLeft(element, parent, owner);
+        }
         if (line_mode) |mode| {
             if (level.cursor == null) {
                 level.cursor = .init(parent.asNode(), mode, frame);

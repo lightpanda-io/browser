@@ -94,6 +94,8 @@ ancestors: AncestorFilter = .{},
 line_resume: ?LineResume = null,
 // The last wrapping row's line layout.zig measured whole, see WrapLine
 wrap_line: ?WrapLine = null,
+// Where layout.zig's last walk of a block flow stopped beside a float
+flow_resume: ?FlowResume = null,
 origin_memo: ?OriginMemo = null,
 shift_memo: ?ShiftMemo = null,
 
@@ -1498,6 +1500,7 @@ pub fn detachedChanged(self: *StyleManager, node: *Node) bool {
     // Nothing here bumps a version it could be checked against
     self.line_resume = null;
     self.wrap_line = null;
+    self.flow_resume = null;
     self.origin_memo = null;
     self.shift_memo = null;
     self.markQueriesStale();
@@ -2387,6 +2390,13 @@ fn forgetOffsetsFrom(self: *StyleManager, parent: *Element, index: u32, next: ?*
     }
     var stale = entry.placed - index;
     entry.placed = index;
+    if (self.flow_resume) |saved| {
+        // Its state came from the siblings before it: a walk caching its
+        // offset again doesn't always save a new one
+        if (saved.state.parent == parent and saved.state.position >= index) {
+            self.flow_resume = null;
+        }
+    }
     var sibling = next;
     while (sibling) |s| : (sibling = s.flatNextSibling(self.frame)) {
         const el = s.is(Element) orelse continue;
@@ -3662,6 +3672,7 @@ fn rebuild(self: *StyleManager) !void {
     self.ancestors = .{};
     self.line_resume = null;
     self.wrap_line = null;
+    self.flow_resume = null;
     self.origin_memo = null;
     self.shift_memo = null;
 
@@ -3787,7 +3798,8 @@ pub fn hasAuthorDisplayNone(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
     const p = self.visibilityProps(el);
-    return p.author_display and p.display == .none;
+    // `inherit` too is an author's
+    return p.keyword != .ua and p.display == .none;
 }
 
 /// Computed visibility:hidden, which inherits from the ancestors. Ignores
@@ -3839,6 +3851,7 @@ pub const HitFacts = struct {
     pub const Line = enum {
         block, // isBlockLevel
         cell, // isTableCell
+        float, // placed by its parent's floats (layout.floatLeft)
         line,
     };
 };
@@ -3857,7 +3870,7 @@ pub fn hitFacts(self: *StyleManager, el: *Element) HitFacts {
         .row = visibility.display == .flex and visibility.flex_column == false,
         .grid = visibility.display == .grid and self.childFlow(el) == .grid,
         .position = visibility.position,
-        .line = switch (visibility.box) {
+        .line = if (visibility.floated and visibility.box != .contents) .float else switch (visibility.box) {
             .block_level, .table, .table_row, .table_row_group => if (in_flow) .block else .line,
             .table_cell => if (in_flow) .cell else .line,
             .inline_level, .atomic_inline, .contents => .line,
@@ -4677,6 +4690,8 @@ pub const Alongside = enum {
     row,
     // in a wrapping grid's column (gridOf)
     grid,
+    // beside the floats before it (layout.floatLeft)
+    float,
 };
 
 /// How el sits among its siblings, for its left (see Element.LineCursor):
@@ -4698,8 +4713,8 @@ pub fn alongside(self: *StyleManager, el: *Element) Alongside {
             .none, .other => {},
         }
     }
-    if (vis.floated) {
-        return .line;
+    if (vis.floated and vis.box != .contents) {
+        return .float;
     }
     return switch (vis.box) {
         .table_cell => .row,
@@ -4949,8 +4964,10 @@ pub const FlowRole = enum {
     out_of_flow,
     // isBlockLevel: on a line of its own
     block,
-    // on its parent's current line: inline-level, floated, a table cell
+    // on its parent's current line: inline-level, a table cell
     line,
+    // beside the floats before it, out of the line (layout.Flow)
+    float,
 };
 
 pub fn flowRole(self: *StyleManager, el: *Element) FlowRole {
@@ -4963,10 +4980,27 @@ pub fn flowRole(self: *StyleManager, el: *Element) FlowRole {
     if (visibility.position.outOfFlow()) {
         return .out_of_flow;
     }
+    if (visibility.floated and visibility.box != .contents) {
+        return .float;
+    }
     return switch (visibility.box) {
-        .block_level, .table, .table_row, .table_row_group => if (visibility.floated) .line else .block,
+        .block_level, .table, .table_row, .table_row_group => .block,
         .inline_level, .atomic_inline, .contents, .table_cell => .line,
     };
+}
+
+/// The side a box in its parent's flow floats to, and the floats before it
+/// that it goes below.
+pub fn floatPlacement(self: *StyleManager, el: *Element) struct { side: Float, clear: Clear } {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .{ .side = .none, .clear = .none };
+    const visibility = self.visibilityProps(el);
+    const side: Float = if (visibility.floated == false) .none else if (visibility.float_right) .right else .left;
+    const geometry = self.geometryProps(el);
+    const clear: Clear = if (geometry.clear_left)
+        (if (geometry.clear_right) .both else .left)
+    else if (geometry.clear_right) .right else .none;
+    return .{ .side = side, .clear = clear };
 }
 
 /// The kind of box el generates once blockified (CSS Display §2.7): a float,
@@ -5567,6 +5601,32 @@ pub fn wrapLineHeight(self: *StyleManager, row: *Element, index: u32) ?f64 {
 
 pub fn setWrapLine(self: *StyleManager, row: *Element, first: u32, end: u32, height: f64) void {
     self.wrap_line = .{ .version = self.hitVersion(), .row = row, .first = first, .end = end, .height = height };
+}
+
+const FlowResume = struct {
+    // layoutVersion: the offsets it was saved with are the cached ones, as
+    // far as the parent's placed count reaches
+    version: usize,
+    state: @import("layout.zig").FlowResume,
+};
+
+/// The state layout.zig's walk of parent's children saved, when the element
+/// it stopped at keeps its cached offset: nothing before it moved since (see
+/// forgetOffsetsFrom).
+pub fn flowResume(self: *StyleManager, parent: *Element) ?*const @import("layout.zig").FlowResume {
+    const saved = if (self.flow_resume) |*saved| saved else return null;
+    if (saved.state.parent != parent or saved.version != self.layoutVersion()) {
+        return null;
+    }
+    const placement = self.getCachedPlacement(saved.state.el, parent) orelse return null;
+    if (placement.position != saved.state.position) {
+        return null;
+    }
+    return &saved.state;
+}
+
+pub fn setFlowResume(self: *StyleManager, state: @import("layout.zig").FlowResume) void {
+    self.flow_resume = .{ .version = self.layoutVersion(), .state = state };
 }
 
 /// The document origin of the last parent layout.boxOrigin walked up from:
@@ -8007,7 +8067,7 @@ const Visibility = struct {
         opacity_zero: ?bool = null,
         pointer_events_none: ??bool = null,
         position: ?Position = null,
-        floated: ?bool = null,
+        float: ?Float = null,
 
         pub fn accepts(id: properties.Id, value: []const u8) bool {
             return id != .display or DisplayKeyword.parse(value) != null;
@@ -8063,8 +8123,7 @@ const Visibility = struct {
                     self.position = Position.parse(value);
                 },
                 .float => {
-                    self.floated = std.ascii.eqlIgnoreCase(value, "left") or std.ascii.eqlIgnoreCase(value, "right") or
-                        std.ascii.eqlIgnoreCase(value, "inline-start") or std.ascii.eqlIgnoreCase(value, "inline-end");
+                    self.float = Float.parse(value);
                 },
                 else => {},
             }
@@ -8107,7 +8166,7 @@ const Visibility = struct {
         // see Node.isOutsideFlatTree. Hidden like display:none
         outside_flat_tree: bool = false,
         position: Position = .static,
-        floated: bool = false,
+        float: Float = .none,
     };
 
     // What a box's children are to it: a flex or grid container's are its
@@ -8129,13 +8188,14 @@ const Visibility = struct {
         justify: Justify = .start,
         stretch_items: bool = true,
         align_self: SelfAlignment = .auto,
-        author_display: bool = false,
         visibility_hidden: bool = false, // inherited
         pointer_events_none: bool = false, // inherited
         in_display_none: bool = false, // This element or an ancestor
         in_opacity_zero: bool = false, // This element or an ancestor
         position: Position = .static,
+        // Not for a flex or grid item, nor out of the flow (CSS 2 §9.7)
         floated: bool = false,
+        float_right: bool = false,
         in_fixed: bool = false, // This element or an ancestor
         // What its children are to their box parent: its own, or its box
         // parent's for a display: contents box
@@ -8156,13 +8216,13 @@ const Visibility = struct {
                 .justify = own.justify,
                 .stretch_items = own.stretch_items,
                 .align_self = own.align_self,
-                .author_display = own.author_display,
                 .visibility_hidden = own.visibility_hidden orelse parent.visibility_hidden,
                 .pointer_events_none = own.pointer_events_none orelse parent.pointer_events_none,
                 .in_display_none = kind == .none or own.outside_flat_tree or parent.in_display_none,
                 .in_opacity_zero = own.opacity_zero or parent.in_opacity_zero,
                 .position = own.position,
-                .floated = own.floated,
+                .floated = own.float != .none and parent.children_are == .none and own.position.outOfFlow() == false,
+                .float_right = own.float == .right,
                 .in_fixed = own.position == .fixed or parent.in_fixed,
                 .children_are = if (box == .contents) parent.children_are else switch (kind) {
                     .flex => if (own.flex_column) .other else .row,
@@ -8200,7 +8260,7 @@ const Visibility = struct {
 /// An element's box: its size and how it scrolls.
 const Geometry = struct {
     const Declared = struct {
-        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing", "aspect-ratio" };
+        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing", "aspect-ratio", "clear" };
 
         overflow_x_scrolls: ?bool = null,
         overflow_x_clips: ?bool = null,
@@ -8235,9 +8295,16 @@ const Geometry = struct {
         padding_left: ?Length = null,
         aspect_ratio: ?Ratio = null,
         aspect_ratio_auto: ?bool = null,
+        clear_left: ?bool = null,
+        clear_right: ?bool = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
+                .clear => {
+                    const clear = Clear.parse(value) orelse return;
+                    self.clear_left = clear == .left or clear == .both;
+                    self.clear_right = clear == .right or clear == .both;
+                },
                 .@"overflow-x" => {
                     self.overflow_x_scrolls = overflowScrolls(value);
                     self.overflow_x_clips = overflowClips(value);
@@ -8663,7 +8730,7 @@ const Geometry = struct {
         return .{ .value = value, .unit = if (percent) .percent else .px };
     }
 
-    const Computed = packed struct(u757) {
+    const Computed = packed struct(u759) {
         overflow_x_scrolls: bool = false,
         overflow_x_clips: bool = false,
         overflow_y_clips: bool = false,
@@ -8708,6 +8775,9 @@ const Geometry = struct {
         // with it of the content box.
         aspect_ratio: Ratio = .{},
         aspect_ratio_auto: bool = true,
+        // The floats before it that it goes below (see floatPlacement)
+        clear_left: bool = false,
+        clear_right: bool = false,
     };
 
     // Memory optimization. We usedto store each value as a
@@ -8952,6 +9022,53 @@ pub const Position = enum(u3) {
     /// The computed-value keyword, as getComputedStyle reports it.
     pub fn keyword(self: Position) []const u8 {
         return @tagName(self);
+    }
+};
+
+// float's and clear's CSS-wide keywords: neither is inherited, so unset is
+// initial, and no UA rule sets one to revert to. inherit would take the
+// parent's, which isn't followed: none, as it nearly always is.
+fn resetsToNone(value: []const u8) bool {
+    for ([_][]const u8{ "initial", "unset", "revert", "revert-layer", "inherit" }) |keyword| {
+        if (std.ascii.eqlIgnoreCase(value, keyword)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Which side a box floats to. inline-start and inline-end are left and
+/// right: text runs left to right.
+pub const Float = enum(u2) {
+    none,
+    left,
+    right,
+
+    // Null for an invalid value, which drops the declaration.
+    fn parse(value: []const u8) ?Float {
+        const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+        if (std.ascii.eqlIgnoreCase(trimmed, "none") or resetsToNone(trimmed)) return .none;
+        if (std.ascii.eqlIgnoreCase(trimmed, "left") or std.ascii.eqlIgnoreCase(trimmed, "inline-start")) return .left;
+        if (std.ascii.eqlIgnoreCase(trimmed, "right") or std.ascii.eqlIgnoreCase(trimmed, "inline-end")) return .right;
+        return null;
+    }
+};
+
+/// Which floats before a box it goes below.
+pub const Clear = enum(u2) {
+    none,
+    left,
+    right,
+    both,
+
+    // Null for an invalid value, which drops the declaration.
+    fn parse(value: []const u8) ?Clear {
+        const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+        if (std.ascii.eqlIgnoreCase(trimmed, "none") or resetsToNone(trimmed)) return .none;
+        if (std.ascii.eqlIgnoreCase(trimmed, "left") or std.ascii.eqlIgnoreCase(trimmed, "inline-start")) return .left;
+        if (std.ascii.eqlIgnoreCase(trimmed, "right") or std.ascii.eqlIgnoreCase(trimmed, "inline-end")) return .right;
+        if (std.ascii.eqlIgnoreCase(trimmed, "both")) return .both;
+        return null;
     }
 };
 
@@ -11015,8 +11132,8 @@ test "StyleManager: inlineDeclared: scan matches the parsed style object" {
         .{ .geometry = .{ .width = .{ .value = 2, .unit = .em } } },
         .{ .visibility = .{ .keyword = .flex } },
         .{ .visibility = .{ .keyword = .inline_grid } },
-        .{ .geometry = .{ .width = .{ .unit = .content } }, .visibility = .{ .position = .absolute, .floated = true } },
-        .{ .geometry = .{ .width = .{ .unit = .content } }, .visibility = .{ .position = .relative, .floated = false } },
+        .{ .geometry = .{ .width = .{ .unit = .content } }, .visibility = .{ .position = .absolute, .float = .left } },
+        .{ .geometry = .{ .width = .{ .unit = .content } }, .visibility = .{ .position = .relative, .float = .none } },
     };
 
     var i: usize = 0;
