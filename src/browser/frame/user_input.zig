@@ -108,6 +108,7 @@ fn updateHoverTarget(frame: *Frame, to: ?*Element, emitter: anytype) void {
         return;
     }
     page.input_hover_target = to;
+    @import("change.zig").hoverChanged(from, to, frame);
     const from_owner = if (from) |el| el.ownerFrame(frame) else null;
     const to_owner = if (to) |el| el.ownerFrame(frame) else null;
     if (from_owner == to_owner) {
@@ -1316,6 +1317,7 @@ pub fn forgetFrame(frame: *Frame) void {
     if (page.input_hover_target) |el| {
         if (el.ownerFrame(frame) == frame) {
             page.input_hover_target = null;
+            @import("change.zig").hoverChanged(el, null, frame);
         }
     }
     if (page.input_pointer.down_target) |el| {
@@ -5635,6 +5637,167 @@ test "user_input: element clicks report the element's centre point" {
     ), null)).isTrue());
 }
 
+test "user_input: moving the pointer reveals and hides an ancestor's hover tooltip" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.createElement('style');
+        \\style.textContent = '#tip {display:none} #hoverme:hover #tip {display:block}';
+        \\document.head.append(style);
+        \\const box = document.getElementById('hoverme');
+        \\box.innerHTML = '<button id="chip">chip</button><span id="tip">Bob</span>';
+        \\const chip = document.getElementById('chip'), tip = document.getElementById('tip');
+        \\const visible = () => tip.checkVisibility();
+        \\chip.dispatchEvent(new MouseEvent('mouseover', {bubbles:true}));
+        \\let visibleOnEnter = false;
+        \\chip.addEventListener('mouseenter', () => { visibleOnEnter = visible(); });
+    , null);
+    try testing.expect((try ls.local.compileAndRun("!visible()", null)).isTrue());
+    try actions.hover(frame.document.getElementById("chip").?.asNode(), frame);
+    try testing.expect((try ls.local.compileAndRun("visibleOnEnter && visible() && chip.matches(':hover') && box.matches(':hover')", null)).isTrue());
+    try actions.hover(frame.document.getElementById("target").?.asNode(), frame);
+    try testing.expect((try ls.local.compileAndRun("!visible() && !box.matches(':hover') && !chip.matches(':hover')", null)).isTrue());
+}
+
+test "user_input: moving between controls restyles a hover sibling and preserves unrelated cached styles" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.head.appendChild(document.createElement('style'));
+        \\style.textContent = '#tip {display:none} #hoverme:hover + #tip {display:block}';
+        \\const box = document.getElementById('hoverme');
+        \\box.innerHTML = '<button id="child">child</button>';
+        \\box.insertAdjacentHTML('afterend', '<span id="tip">tip</span><p id="other">other</p>');
+        \\const visible = id => document.getElementById(id).checkVisibility();
+    , null);
+    const outside = frame.document.getElementById("target").?.asNode();
+    const inside = frame.document.getElementById("child").?.asNode();
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!visible('tip') && visible('other')", null)).isTrue());
+    const version = frame.page.style_version;
+    try actions.hover(inside, frame);
+    try testing.expect((try ls.local.compileAndRun("visible('tip')", null)).isTrue());
+    try testing.expectEqual(version, frame.page.style_version);
+    const sm = &frame._style_manager;
+    const cascades = sm.visibility.cascades;
+    try testing.expect((try ls.local.compileAndRun("visible('other')", null)).isTrue());
+    try testing.expectEqual(cascades, sm.visibility.cascades);
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!visible('tip')", null)).isTrue());
+
+    // A relational rule added after the initial style read reaches outside
+    // either target's subtree and must invalidate the cached distant answer.
+    _ = try ls.local.compileAndRun("style.sheet.insertRule('body:has(#hoverme:hover) #other {display:none}')", null);
+    try testing.expect((try ls.local.compileAndRun("visible('other')", null)).isTrue());
+    try actions.hover(inside, frame);
+    try testing.expect((try ls.local.compileAndRun("!visible('other')", null)).isTrue());
+}
+
+test "user_input: hover in a selector-list argument preserves unrelated styles and updates adjacent controls" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.head.appendChild(document.createElement('style'));
+        \\style.textContent = '#tip, #idle {display:none} :is(.chip:hover, .active) #tip {display:block} .chip:where(:not(:hover)) + #idle {display:block}';
+        \\const box = document.getElementById('hoverme');
+        \\box.className = 'chip';
+        \\box.innerHTML = '<button id="child">child</button><span id="tip">tip</span>';
+        \\box.insertAdjacentHTML('afterend', '<span id="idle">idle</span><p id="unrelated">other</p>');
+        \\const visible = id => document.getElementById(id).checkVisibility();
+    , null);
+    const outside = frame.document.getElementById("target").?.asNode();
+    const inside = frame.document.getElementById("child").?.asNode();
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!visible('tip') && visible('idle') && visible('unrelated')", null)).isTrue());
+    const version = frame.page.style_version;
+    try actions.hover(inside, frame);
+    try testing.expect((try ls.local.compileAndRun("visible('tip') && !visible('idle')", null)).isTrue());
+    const sm = &frame._style_manager;
+    const cascades = sm.visibility.cascades;
+    try testing.expect((try ls.local.compileAndRun("visible('unrelated')", null)).isTrue());
+    try testing.expectEqual(cascades, sm.visibility.cascades);
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!visible('tip') && visible('idle')", null)).isTrue());
+    try testing.expectEqual(version, frame.page.style_version);
+}
+
+test "user_input: opacity hover keeps container answers while a hover width change updates them" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.head.appendChild(document.createElement('style'));
+        \\style.textContent = ':is(.group .large, .bigger):hover {min-width:500px} #paint:hover + #badge {opacity:0} #panel {container-type:inline-size;width:100px} :where(.other, #resize):hover + #panel {width:300px} #tip {display:none} @container (min-width:200px) {#tip {display:block}}';
+        \\document.body.insertAdjacentHTML('beforeend', '<button id="paint">paint</button><span id="badge">badge</span><button id="resize">resize</button><div id="panel"><span id="tip">tip</span></div>');
+        \\const tipVisible = () => document.getElementById('tip').checkVisibility();
+        \\const badgeVisible = () => document.getElementById('badge').checkVisibility({opacityProperty:true});
+    , null);
+    const outside = frame.document.getElementById("target").?.asNode();
+    const paint = frame.document.getElementById("paint").?.asNode();
+    const resize = frame.document.getElementById("resize").?.asNode();
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!tipVisible() && badgeVisible()", null)).isTrue());
+    const sm = &frame._style_manager;
+    try testing.expect(sm.query_results.count() > 0);
+    try actions.hover(paint, frame);
+    try testing.expect(!sm.queries_stale);
+    try testing.expect((try ls.local.compileAndRun("!badgeVisible() && !tipVisible()", null)).isTrue());
+    try actions.hover(resize, frame);
+    try testing.expect((try ls.local.compileAndRun("badgeVisible() && tipVisible()", null)).isTrue());
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!tipVisible()", null)).isTrue());
+}
+
+test "user_input: clicking between headings preserves box sizes until a focus rule resizes their container" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.head.appendChild(document.createElement('style'));
+        \\style.textContent = 'h2:focus + span {opacity:0} #panel {container-type:inline-size;width:100px} .editor:focus-within + #panel {width:300px} #tip {display:none} @container (min-width:200px) {#tip {display:block}}';
+        \\document.body.insertAdjacentHTML('beforeend', '<h2 tabindex="-1" id="one">One</h2><span id="badge">badge</span><h2 tabindex="-1" id="two">Two</h2><div class="editor"><button id="edit">Edit</button></div><div id="panel"><span id="tip">tip</span></div>');
+        \\const badgeVisible = () => document.getElementById('badge').checkVisibility({opacityProperty:true});
+        \\const tipVisible = () => document.getElementById('tip').checkVisibility();
+    , null);
+    const one = frame.document.getElementById("one").?.asNode();
+    const two = frame.document.getElementById("two").?.asNode();
+    const edit = frame.document.getElementById("edit").?.asNode();
+    try actions.click(one, frame);
+    try testing.expect((try ls.local.compileAndRun("!badgeVisible() && !tipVisible()", null)).isTrue());
+    const sm = &frame._style_manager;
+    try testing.expect(sm.query_results.count() > 0);
+    try actions.click(two, frame);
+    try testing.expect(!sm.queries_stale);
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'two' && badgeVisible()", null)).isTrue());
+    try actions.click(edit, frame);
+    try testing.expect((try ls.local.compileAndRun("tipVisible()", null)).isTrue());
+    try actions.click(one, frame);
+    try testing.expect((try ls.local.compileAndRun("!tipVisible() && !badgeVisible()", null)).isTrue());
+}
+
 test "user_input: hover reports the element's centre point" {
     const page = try testing.pageTest("input_click_coords.html", .{});
     defer page.close();
@@ -5646,7 +5809,10 @@ test "user_input: hover reports the element's centre point" {
     const actions = @import("../actions.zig");
     const target = frame.document.getElementById("hoverme").?;
     const rect = target.boundingClientRectValues(frame);
+    const version = frame.page.style_version;
     try actions.hover(target.asNode(), frame);
+    // Pointer events on a page without hover selectors preserve cached styles.
+    try testing.expectEqual(version, frame.page.style_version);
     const hovered = try std.fmt.allocPrint(frame.local_arena,
         \\events.filter(e => ['pointerover','mouseover','pointerenter','mouseenter','pointermove','mousemove'].includes(e.type))
     , .{});

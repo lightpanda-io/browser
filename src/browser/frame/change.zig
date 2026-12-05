@@ -214,6 +214,19 @@ fn joinsFormControls(element: *Element) bool {
     return custom.isFormAssociated();
 }
 
+pub fn hoverChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
+    if (!frame.page.hover_selector_observed) return;
+    if (old != null and new != null and old.?.ownerFrame(frame) == frame and new.?.ownerFrame(frame) == frame and
+        frame._style_manager.hoverChanged(old.?, new.?))
+    {
+        // getComputedStyle also caches declarations the layout manager never tracks.
+        frame.page.cascade_version += 1;
+        layoutObserversChanged(frame);
+        return;
+    }
+    renderingChanged(frame);
+}
+
 pub fn focusChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
     // Both are in the document whose active element moved
     const element = new orelse old orelse return;
