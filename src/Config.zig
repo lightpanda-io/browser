@@ -623,6 +623,20 @@ pub fn init(allocator: Allocator, exec_name: []const u8, mode: Mode) !Config {
                 if (!given and (config.command == .mcp or config.command == .agent)) {
                     m.load_resources.stylesheet = true;
                 }
+                // Fetch mode renders SPAs: a shell that boots in an iframe,
+                // fetches data from a worker, or reveals itself only after
+                // its stylesheet loads renders as an empty shell without
+                // these. Same override rule: an explicit --load-resources
+                // (including `none`) replaces this default.
+                // Perf trade-off: loading sub-resources costs some of the
+                // lightness fetch mode is tuned for; correctness wins for
+                // SPA pages, and callers that want the old behaviour can
+                // pass --load-resources none.
+                if (!given and config.command == .fetch) {
+                    m.load_resources.stylesheet = true;
+                    m.load_resources.iframe = true;
+                    m.load_resources.worker = true;
+                }
             }
         },
     }
@@ -2062,7 +2076,7 @@ pub fn tagJsonArray(comptime E: type) []const u8 {
     return s ++ "]";
 }
 
-test "Config: parseArgs --load-resources defaults stylesheets on for mcp and agent" {
+test "Config: parseArgs --load-resources defaults stylesheets on for mcp, agent and fetch" {
     // Parsing agent mode lowers the global log level, which other tests in
     // this process expect log lines from.
     const saved_log_opts = log.opts;
@@ -2074,7 +2088,8 @@ test "Config: parseArgs --load-resources defaults stylesheets on for mcp and age
     const cases = [_]struct { argv: []const [*:0]const u8, stylesheet: bool, image: bool, beacon: bool = false }{
         .{ .argv = &.{ "lightpanda", "mcp" }, .stylesheet = true, .image = false },
         .{ .argv = &.{ "lightpanda", "agent", "--no-llm" }, .stylesheet = true, .image = false },
-        .{ .argv = &.{ "lightpanda", "fetch", "https://example.com" }, .stylesheet = false, .image = false },
+        .{ .argv = &.{ "lightpanda", "fetch", "https://example.com" }, .stylesheet = true, .image = false },
+        .{ .argv = &.{ "lightpanda", "fetch", "--load-resources", "none", "https://example.com" }, .stylesheet = false, .image = false },
         .{ .argv = &.{ "lightpanda", "mcp", "--load-resources", "none" }, .stylesheet = false, .image = false },
         .{ .argv = &.{ "lightpanda", "mcp", "--load-resources", "image" }, .stylesheet = false, .image = true },
         .{ .argv = &.{ "lightpanda", "fetch", "--load-resources", "beacon", "https://example.com" }, .stylesheet = false, .image = false, .beacon = true },

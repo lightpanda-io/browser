@@ -1,0 +1,52 @@
+name: ofast build
+
+# Minimal build for the Tier 1 SPA fix on fetch-spa-defaults.
+# Mirrors the x86_64 build-linux job of release.yml, minus the S3 upload,
+# the release-action and all downstream jobs. Manual dispatch only.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: ./.github/actions/install
+        with:
+          os: linux
+          arch: x86_64
+
+      - name: v8 snapshot
+        run: zig build -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast snapshot_creator -- src/snapshot.bin
+
+      - name: zig build
+        run: zig build -Dsnapshot_path=../../snapshot.bin -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast -Dorderfile=orderfile/lightpanda.ld -Dcpu=x86_64 -Dversion=nightly
+
+      - name: Rename binary
+        run: mv zig-out/bin/lightpanda lightpanda-x86_64-linux
+
+      # Debug info is over half the binary. Ship it stripped, with the debug
+      # info as a separate file (copied from release.yml).
+      - name: Split debug info
+        run: |
+          BIN=lightpanda-x86_64-linux
+          objcopy --only-keep-debug --compress-debug-sections=zlib $BIN $BIN.debug
+          objcopy --strip-all --add-gnu-debuglink=$BIN.debug $BIN
+          ls -l $BIN $BIN.debug
+
+      - name: Upload the build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lightpanda-x86_64-linux
+          path: lightpanda-x86_64-linux
+          retention-days: 30
