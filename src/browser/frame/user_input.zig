@@ -1959,7 +1959,7 @@ fn editingHostEdge(sm: *StyleManager, host: *Node, end: bool) CaretPoint {
 
 // Prefer the adjoining text run for typing at an equivalent child boundary.
 fn inlineCaret(sm: *StyleManager, host: *Node, node: *Node, offset: u32, forward: bool) CaretPoint {
-    switch (caretNeighbor(sm, host, node, offset, forward, true)) {
+    switch (caretNeighbor(sm, host, node, offset, forward, .preserve_whitespace)) {
         .node => |n| if (!n.crossed and n.node.is(Node.CData.Text) != null)
             return .{ n.node, if (forward) 0 else n.node.getLength() },
         .none => {},
@@ -1983,6 +1983,9 @@ fn beforeReadOnly(sm: *StyleManager, host: *Node, node: *Node, offset: u32) ?Car
 // needs the layout engine to expose a line's DOM boundary positions.
 fn editingLineEdge(sm: *StyleManager, host: *Node, start: *Node, start_offset: u32, end: bool) CaretPoint {
     var node, var offset = beforeReadOnly(sm, host, start, start_offset) orelse CaretPoint{ start, start_offset };
+    // Only the starting caret's ancestors can be left without having been
+    // visited on entry. Check those as we reach them, stopping at a block.
+    var unchecked_parent = if (node.is(Node.CData) != null) node.parentNode() else @as(?*Node, node);
     while (true) {
         if (node.is(Node.CData.Text)) |text| {
             const cdata = text.asCData();
@@ -1998,7 +2001,7 @@ fn editingLineEdge(sm: *StyleManager, host: *Node, start: *Node, start_offset: u
             }
             offset = if (end) node.getLength() else 0;
         }
-        const next = switch (caretNeighbor(sm, host, node, offset, end, true)) {
+        const next = switch (caretNeighbor(sm, host, node, offset, end, .{ .within_line = &unchecked_parent })) {
             .none => break,
             .node => |n| n,
         };
@@ -2219,7 +2222,7 @@ fn consumedFormattingRoot(start: *Node, common: *Node) ?*Node {
 // and editing boundaries prevent taking the preceding text's caret.
 fn partialLinePrefix(frame: *Frame, common: *Node, start: *Node) !?*Node {
     const sm = &frame._style_manager;
-    const previous = switch (caretNeighbor(sm, common, start, 0, false, true)) {
+    const previous = switch (caretNeighbor(sm, common, start, 0, false, .preserve_whitespace)) {
         .none => return null,
         .node => |n| if (n.crossed) return null else n.node,
     };
@@ -3471,10 +3474,12 @@ const Neighbor = union(enum) {
 // The nearest thing before (or after, when `forward`) a caret with no text
 // next to it on its line, looking through inlines and into and out of blocks.
 fn neighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset: u32, forward: bool) Neighbor {
-    return caretNeighbor(style_manager, host, container, offset, forward, false);
+    return caretNeighbor(style_manager, host, container, offset, forward, .skip_blank);
 }
 
-fn caretNeighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset: u32, forward: bool, preserve_whitespace: bool) Neighbor {
+const NeighborMode = union(enum) { skip_blank, preserve_whitespace, within_line: *?*Node };
+
+fn caretNeighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset: u32, forward: bool, mode: NeighborMode) Neighbor {
     var parent = container;
     var next: ?*Node = null;
     if (container.is(Node.CData) != null) {
@@ -3497,7 +3502,12 @@ fn caretNeighbor(style_manager: *StyleManager, host: *Node, container: *Node, of
                 .td, .th, .caption => return .none,
                 else => {},
             }
-            if (!isTextInline(style_manager, el)) {
+            if (mode == .within_line) {
+                if (parent == mode.within_line.*) {
+                    if (!isTextInline(style_manager, el)) return .none;
+                    mode.within_line.* = parent.parentNode();
+                }
+            } else if (!isTextInline(style_manager, el)) {
                 crossed = true;
             }
             next = if (forward) parent.nextSibling() else parent.previousSibling();
@@ -3506,7 +3516,7 @@ fn caretNeighbor(style_manager: *StyleManager, host: *Node, container: *Node, of
         };
         const sibling = if (forward) node.nextSibling() else node.previousSibling();
         if (node.is(Node.CData)) |cdata| {
-            if (node.is(Node.CData.Text) != null and (if (preserve_whitespace) hasCaretText(style_manager, node, cdata.getData().str()) else !isBlank(cdata.getData().str()))) {
+            if (node.is(Node.CData.Text) != null and (if (mode != .skip_blank) hasCaretText(style_manager, node, cdata.getData().str()) else !isBlank(cdata.getData().str()))) {
                 return .{ .node = .{ .node = node, .crossed = crossed } };
             }
             next = sibling;
@@ -3520,11 +3530,12 @@ fn caretNeighbor(style_manager: *StyleManager, host: *Node, container: *Node, of
         if (!el.isEditable() or dump.isVoidElement(el) or isTablePart(el)) {
             return .{ .node = .{ .node = node, .crossed = crossed } };
         }
-        if (!isTextInline(style_manager, el)) {
+        if (!style_manager.isPlainInline(el)) {
             if (!style_manager.isBlockLevel(el)) {
                 // an inline-block
                 return .{ .node = .{ .node = node, .crossed = crossed } };
             }
+            if (mode == .within_line) return .none;
             crossed = true;
         }
         parent = node;
