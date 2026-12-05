@@ -6,5 +6,6 @@
     <button id="delayed" onclick="setTimeout(function() { window.open('mcp_actions.html'); }, 50)">delayed open</button>
     <button id="fetched" onclick="fetch('mcp_actions.html').then(function() { window.open('mcp_actions.html?f=1'); })">fetched open</button>
     <button id="late_nav" onclick="setTimeout(function() { location.href = 'mcp_actions.html'; }, 50)">late navigation</button>
+    <a id="same-tab" href="mcp_actions.html?link=1">same tab</a>
 </body>
 </html>
