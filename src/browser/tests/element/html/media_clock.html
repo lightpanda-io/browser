@@ -384,45 +384,52 @@
   });
 </script>
 
-<script id="unreadable_source" type=module>
+<script id="unreadable_wav" type=module>
   const state = await testing.async();
   const audio = new Audio('data:audio/wav;base64,AAAA');
-  let resolved = false;
-  await audio.play().then(() => { resolved = true; }, () => {});
-  await sleep(10);
+  await Promise.race([once(audio, 'loadedmetadata'), once(audio, 'error')]);
 
   state.resolve();
   await state.done(() => {
-    testing.expectEqual(true, isNaN(audio.duration));
-    testing.expectEqual(0, audio.currentTime);
-    testing.expectEqual(false, audio.ended);
-    // Chrome fires error and rejects play()
-    testing.diverges('Lightpanda fakes playback of a source it cannot read', () => {
-      testing.expectEqual(true, resolved);
+    testing.diverges('Lightpanda simulates a timeline for unreadable media', () => {
+      testing.expectEqual(5, audio.duration);
     });
   });
 </script>
 
-<script id="unreadable_source_state" type=module>
-  // A source that isn't read changes nothing: no selection, no reset.
+<script id="custom_player" type=module>
   const state = await testing.async();
-  const video = document.createElement('video');
-  testing.beginBrowserLog('missing media files');
-  video.src = 'movie.mp4';
-  const source_set = video.networkState;
-  await video.play().catch(() => {});
-  video.src = 'other.mp4';
-  await sleep(10);
+  const play = document.createElement('button');
+  play.disabled = true;
+  const audio = new Audio();
+  audio.addEventListener('loadedmetadata', () => { play.disabled = false; });
+  play.addEventListener('click', () => audio.play());
+  const events = record(audio, ['durationchange', 'loadedmetadata', 'ended']);
+  const loaded = Promise.race([once(audio, 'loadedmetadata'), once(audio, 'error')]);
+  testing.beginBrowserLog('missing media file');
+  audio.src = 'custom-player.mp3';
+  await loaded;
   testing.endBrowserLog();
+
+  let progress = 0;
+  if (!play.disabled) {
+    const updated = once(audio, 'timeupdate');
+    const ended = once(audio, 'ended');
+    play.click();
+    await updated;
+    progress = audio.currentTime;
+    audio.playbackRate = 16;
+    await ended;
+  }
 
   state.resolve();
   await state.done(() => {
-    testing.expectEqual(true, isNaN(video.duration));
-    testing.diverges('Lightpanda does not run resource selection for a source it cannot read', () => {
-      testing.expectEqual(0, source_set);
-      testing.expectEqual(false, video.paused);
-      testing.expectEqual(4, video.readyState);
-      testing.expectEqual(1, video.networkState);
+    testing.diverges('Lightpanda runs the custom player without fetching its track', () => {
+      testing.expectEqual(false, play.disabled);
+      testing.expectEqual(5, audio.duration);
+      testing.expectEqual(true, progress > 0 && progress < audio.duration);
+      testing.expectEqual('durationchange,loadedmetadata,ended', events.join(','));
+      testing.expectEqual(5, audio.currentTime);
     });
   });
 </script>

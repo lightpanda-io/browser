@@ -97,8 +97,7 @@ _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
 _paused: bool = true,
 // The playback position, as of `_clock_started` while the clock runs.
 _current_time: f64 = 0,
-// NaN until a source's metadata is read. Nothing is decoded and nothing plays:
-// a known duration is what gives the element a timeline.
+// NaN until resource selection gives the element a timeline.
 _duration: f64 = std.math.nan(f64),
 _seeking: bool = false,
 // When the position started advancing, on the scheduler's clock.
@@ -303,8 +302,7 @@ fn dispatchEvent(self: *Media, name: []const u8, frame: *Frame) !void {
     try frame._event_manager.dispatch(self.asElement().asEventTarget(), event);
 }
 
-// Resource selection, which runs in a task. The element's state only changes
-// once a source could be read.
+// Resource selection runs in a task.
 // https://html.spec.whatwg.org/multipage/media.html#concept-media-load-algorithm
 fn selectResource(self: *Media, frame: *Frame) !void {
     // A document without a browsing context (DOMParser et al.) loads nothing.
@@ -336,8 +334,6 @@ pub fn sourceInserted(parent: *Node, frame: *Frame) !void {
     try self.selectResource(frame);
 }
 
-// Only a source whose duration can be read is loaded. Any other leaves the
-// element as it was: play() fakes playback, with no duration and no clock.
 fn loadResource(self: *Media, frame: *Frame) !void {
     const arena = try frame._session.getArena(.medium, "Media.loadResource");
     defer arena.release();
@@ -359,19 +355,25 @@ fn loadResource(self: *Media, frame: *Frame) !void {
     try self.startClock(frame);
 }
 
-// The src attribute, or else the first <source> child that can be read.
+// Use a decoded WAV duration when available, and simulate other non-empty
+// sources without fetching them. A missing source has no timeline.
 fn readDuration(self: *Media, arena: Allocator, frame: *Frame) ?f64 {
+    const fallback_seconds = 5;
     if (self.asElement().getAttributeInterned("src")) |src| {
-        return sourceDuration(arena, src, frame);
+        if (src.len == 0) return null;
+        return sourceDuration(arena, src, frame) orelse fallback_seconds;
     }
+    var fallback: ?f64 = null;
     var source = self.firstSource(null);
     while (source) |s| : (source = self.firstSource(s.asNode())) {
         const src = s.asElement().getAttributeInterned("src") orelse continue;
+        if (src.len == 0) continue;
+        fallback = fallback_seconds;
         if (sourceDuration(arena, src, frame)) |duration| {
             return duration;
         }
     }
-    return null;
+    return fallback;
 }
 
 // In seconds. Only for a WAV file in a data: URL: nothing is fetched.
