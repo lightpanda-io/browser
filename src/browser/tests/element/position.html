@@ -1400,7 +1400,9 @@
 
   testing.expectTrue(grows((box) => { box.style.display = 'inline-flex'; }));
   testing.expectTrue(grows((box) => { box.style.cssText = 'display: flex; width: max-content'; }));
-  testing.expectTrue(grows((box) => { box.style.cssText = 'display: grid; position: absolute'; }));
+  // A grid's items are block-level: they stack in its one column, which is
+  // no wider for one more
+  testing.expectFalse(grows((box) => { box.style.cssText = 'display: grid; position: absolute'; }));
   testing.expectTrue(grows((box) => { box.style.cssText = 'display: flex; float: left'; }));
   testing.expectTrue(grows((box) => {
     box.style.display = 'flex';

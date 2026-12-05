@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .column { display: flex; flex-direction: column; width: 600px }
+  .grid { display: grid; width: 600px }
+</style>
+<div class=column id=column><span>one</span><a href="#">two</a><custom-item>three</custom-item></div>
+<div class=grid id=grid><span>one</span><custom-item>two</custom-item></div>
+<div class=column><div style="display: contents"><span id=nested>one</span></div></div>
+<div id=block><span>one</span><span>two</span></div>
+
+<script id=inline_items_fill_their_container_and_stack>
+  // A flex or grid item is block-level whatever its display (CSS Display
+  // 2.7): a <span>, a link or a custom element (Turbo's <turbo-frame> in a
+  // column) fills its container and sits below the item before it
+  for (const id of ['column', 'grid']) {
+    const container = document.getElementById(id);
+    let top = container.getBoundingClientRect().top;
+    for (const item of container.children) {
+      const rect = item.getBoundingClientRect();
+      testing.expectEqual(600, rect.width);
+      testing.expectEqual(top, rect.top);
+      top = rect.bottom;
+    }
+  }
+  // display: contents generates no box, so its child is the column's item
+  testing.expectEqual(600, document.getElementById('nested').getBoundingClientRect().width);
+</script>
+
+<script id=items_follow_their_container_display>
+{
+  const block = document.getElementById('block');
+  const [one, two] = block.children;
+  // In a block they're inline boxes on one line
+  testing.expectEqual(one.getBoundingClientRect().top, two.getBoundingClientRect().top);
+  testing.expectEqual(one.getBoundingClientRect().right, two.getBoundingClientRect().left);
+
+  block.style.cssText = 'display: flex; flex-direction: column; width: 600px';
+  testing.expectEqual(600, one.getBoundingClientRect().width);
+  testing.expectEqual(one.getBoundingClientRect().bottom, two.getBoundingClientRect().top);
+
+  // A row's items sit side by side, as wide as their text
+  block.style.cssText = 'display: flex; width: 600px';
+  testing.expectEqual(one.getBoundingClientRect().top, two.getBoundingClientRect().top);
+  testing.expectEqual(one.getBoundingClientRect().right, two.getBoundingClientRect().left);
+  testing.expectTrue(one.getBoundingClientRect().width < 600);
+
+  block.style.flexDirection = 'column';
+  testing.expectEqual(600, one.getBoundingClientRect().width);
+  testing.expectEqual(one.getBoundingClientRect().bottom, two.getBoundingClientRect().top);
+
+  block.style.cssText = '';
+  testing.expectEqual(one.getBoundingClientRect().top, two.getBoundingClientRect().top);
+  testing.expectEqual(one.getBoundingClientRect().right, two.getBoundingClientRect().left);
+}
+</script>
+
+<div id=wrapped style="display: flex; width: 600px"><div style="display: contents"><div id=wrapped_item>one</div></div></div>
+<script id=contents_passes_the_row_on>
+{
+  // display: contents generates no box: its child is the row's item, as
+  // wide as its text, until the row turns into a column
+  const row = document.getElementById('wrapped');
+  const item = document.getElementById('wrapped_item');
+  testing.expectTrue(item.getBoundingClientRect().width < 600);
+  row.style.flexDirection = 'column';
+  testing.expectEqual(600, item.getBoundingClientRect().width);
+}
+</script>

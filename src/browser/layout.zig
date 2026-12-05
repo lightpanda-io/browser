@@ -2282,20 +2282,25 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
                 continue;
             }
             flow.settle();
-            const at_box = wraps_at_box orelse blk: {
-                const wraps = style_manager.wrapsOwnText(self);
-                wraps_at_box = wraps;
-                break :blk wraps;
-            };
-            if (at_box) {
-                style_manager.setHeightReadsWidth(self);
-                wrap = .{
-                    .line_width = innerWidth(self, owner),
-                    .font_size = style_manager.computedFontSize(self),
-                    .white_space = style_manager.whiteSpace(self),
-                };
-                wrap.?.add(data);
-                continue;
+            if (wraps_at_box == null) {
+                wraps_at_box = false;
+                if (style_manager.wrapsOwnText(self)) {
+                    style_manager.setHeightReadsWidth(self);
+                    const line_width = innerWidth(self, owner);
+                    // Its content on one line, which a flex item's base has
+                    // measured: no wider than the box, no line wraps
+                    const fits = if (style_manager.getCachedLayout(self, .full_content_width)) |full| full <= line_width else false;
+                    if (fits == false) {
+                        wraps_at_box = true;
+                        wrap = .{
+                            .line_width = line_width,
+                            .font_size = style_manager.computedFontSize(self),
+                            .white_space = style_manager.whiteSpace(self),
+                        };
+                        wrap.?.add(data);
+                        continue;
+                    }
+                }
             }
             const h = line_height orelse textLineHeight(self, owner);
             line_height = h;
