@@ -16,9 +16,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! A CDP page target: one top-level Page of the BrowserContext's Session and
-//! the CDP state that belongs to it. A BrowserContext holds up to
-//! `max_targets` of them; they share its cookies and storage.
+//! A CDP page target: one top-level browsing frame and its CDP state.
+//! The frame is a Session Page's root or a popup owned by that Page.
 //!
 //! Notifications are dispatched session-wide, so a handler registered by a
 //! target sees every page's events and keeps those of its own page.
@@ -53,6 +52,8 @@ const InterceptState = fetch.InterceptState;
 
 const Target = @This();
 
+// Independent Pages created by Target.createTarget. Native popups share
+// their owning Page and do not consume these slots.
 pub const max_targets = 16;
 
 const CapturedResponse = struct {
@@ -113,6 +114,10 @@ frame_id: ?u32 = null,
 // Set once the target is reported to the client: by Target.createTarget, or
 // by Target.setAutoAttach for a page created another way.
 target_id: ?[14]u8 = null,
+opener_id: ?[14]u8 = null,
+// window.close can run inside this target's inspector command.
+// Its sessions stay alive until the outer command returns.
+closed: bool = false,
 
 // The V8 inspector context group of the page's contexts. The target's
 // sessions connect to it, so they only see this page's contexts.
@@ -261,7 +266,6 @@ fn deinitIsolatedWorlds(self: *Target) void {
 // fails: the target is freed either way, and nothing may be left pointing
 // to it.
 pub fn close(self: *Target) !void {
-    const cdp = self.cdp;
     const bc = self.bc;
     defer {
         bc.detachTargetSessions(self);
@@ -271,6 +275,12 @@ pub fn close(self: *Target) !void {
         self.deinitIsolatedWorlds();
         self.target_id = null;
     }
+    try self.sendClosedEvents();
+}
+
+pub fn sendClosedEvents(self: *Target) !void {
+    const cdp = self.cdp;
+    const bc = self.bc;
     if (self.target_id) |*target_id| {
         for (bc.attached_sessions.values()) |session| {
             if (session.target != self) {
@@ -294,29 +304,35 @@ pub fn pageHandle(self: *const Target) ?Session.PageHandle {
     return .{ .session = self.session, .frame_id = self.frame_id orelse return null };
 }
 
-// True if `frame_id` is a frame of this target's page (popups included).
+// True if `frame_id` belongs to this target's browsing context.
 pub fn ownsFrame(self: *const Target, frame_id: u32) bool {
+    if (self.closed) return false;
     return self.frame_id == frame_id or self.findFrame(frame_id) != null;
 }
 
-// The frame `frame_id` of this target's page (popups included). null for a
-// frame of another target's page: its state (node registry, isolated worlds)
-// is cleaned up with that page, not this one.
+// A popup and its opener have separate registries and isolated worlds,
+// even though their native frames share a Page.
 pub fn findFrame(self: *const Target, frame_id: u32) ?*Frame {
+    if (self.closed) return null;
     const frame = self.session.findFrameByFrameId(frame_id) orelse return null;
-    if (self.frame_id != frame.page.frame._frame_id) {
+    var root = frame;
+    while (root.parent) |parent| root = parent;
+    if (self.frame_id != root._frame_id) {
         return null;
     }
     return frame;
 }
 
-// A transfer belongs to the page of the document that made it, a worker's
-// to its owner's. By root_frame_id, not a frame lookup: a root navigation
-// unlinks the old page before aborting its transfers, and the failures of its
-// child frames' requests must still reach the target. Transfers with no frame
-// (e.g. a test's) go to the first target.
+// Requests carry their top-level browsing context through navigation and
+// teardown, including requests from a popup's child frames and workers.
+// Legacy requests without that identity retain their Page-root routing.
+// Transfers with no frame (e.g. a test's) go to the first target.
 fn ownsTransfer(self: *const Target, transfer: *const HttpClient.Transfer) bool {
+    if (self.closed) return false;
     const req = &transfer.req;
+    if (req.browsing_context_id != 0) {
+        return self.frame_id == req.browsing_context_id;
+    }
     if (req.root_frame_id != 0) {
         return self.frame_id == req.root_frame_id;
     }
@@ -329,9 +345,10 @@ fn ownsTransfer(self: *const Target, transfer: *const HttpClient.Transfer) bool 
     return self.ownsFrame(frame_id);
 }
 
-// The root frame of this target's live Page.
+// The live top-level frame, including a popup owned by another Page.
 pub fn mainFrame(self: *const Target) ?*Frame {
-    return &(self.mainPage() orelse return null).frame;
+    if (self.closed) return null;
+    return self.session.findFrameByFrameId(self.frame_id orelse return null);
 }
 
 // True while this target's page is mid-commit (a root navigation's

@@ -727,6 +727,7 @@ pub fn newRequest(self: *Client, req: Request, owner: ?*Owner) anyerror!*Transfe
             if (owned.loader_id == 0) owned.loader_id = o.loader_id;
             if (owned.document_frame_id == null) owned.document_frame_id = o.document_frame_id;
             if (owned.root_frame_id == 0) owned.root_frame_id = o.root_frame_id;
+            if (owned.browsing_context_id == 0) owned.browsing_context_id = o.browsing_context_id;
             if (owned.notification == null) owned.notification = o.scope.notification();
             cookie_jar = o.scope.cookieJar();
         }
@@ -2299,8 +2300,11 @@ pub const Request = struct {
     document_frame_id: ?u32 = null,
     // The root frame of the Page the request belongs to (a popup's or worker's
     // is its page's). Unlike frame_id, it still names the page once the frame
-    // is gone, so a late event reaches it (CDP routes by it). 0 for none.
+    // is gone. BiDi routes by this Page identity. 0 for none.
     root_frame_id: u32 = 0,
+    // The top-level browsing frame, which differs for a popup. CDP keeps
+    // late requests on that target after the requesting frame is gone.
+    browsing_context_id: u32 = 0,
     notification: ?*Notification = null,
 
     // The site for SameSite checks. null = the owner's (Owner.siteForCookies).
@@ -2641,6 +2645,7 @@ pub const Owner = struct {
     frame_id: u32,
     document_frame_id: u32,
     root_frame_id: u32,
+    browsing_context_id: u32 = 0,
     loader_id: u32,
 
     // Entered around delivery, so the consumer's callbacks log as its page.
