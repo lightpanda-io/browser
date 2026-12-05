@@ -1877,6 +1877,12 @@ pub fn handleKeydown(frame: *Frame, target: *Node, event: *Event) !void {
         return editKey(frame, keyboard_event, textarea, key);
     }
 
+    if (key == .Home or key == .End) {
+        const element = target.is(Element) orelse return;
+        const host = outermostEditingHost(element) orelse return;
+        return moveToEditingBoundary(frame, host, keyboard_event, key == .End);
+    }
+
     if (key == .Backspace or key == .Delete) {
         if (keyboard_event.getCtrlKey() or keyboard_event.getAltKey() or keyboard_event.getMetaKey()) {
             // TODO: delete word/line with the right modifier
@@ -1887,6 +1893,64 @@ pub fn handleKeydown(frame: *Frame, target: *Node, event: *Event) !void {
             return deleteInEditingHost(frame, element, key == .Delete);
         }
     }
+}
+
+fn moveToEditingBoundary(frame: *Frame, host: *Element, event: *KeyboardEvent, end: bool) !void {
+    if (event.getAltKey() or event.getMetaKey() or !selectionEditableIn(host, frame.document)) {
+        return;
+    }
+    const selection = &frame.document._selection;
+    const node, const offset = if (event.getCtrlKey()) blk: {
+        // Chromium on Linux treats Ctrl+Home/End as editor-wide shortcuts;
+        // the same trusted key event on macOS leaves the selection alone.
+        if (@import("builtin").os.tag != .linux) return;
+        break :blk if (end) lastCaretPosition(host.asNode()) else firstCaretPosition(host.asNode());
+    } else blk: {
+        const focus = selection.getFocusNode() orelse return;
+        break :blk editingLineEdge(&frame._style_manager, host.asNode(), focus, selection.getFocusOffset(), end);
+    };
+    if (event.getShiftKey()) {
+        return selection.extend(node, offset, frame);
+    }
+    try selection.collapse(node, offset, frame);
+}
+
+// Walk editable inline content until a block or forced break. Soft wrapping
+// needs the layout engine to expose a line's DOM boundary positions.
+fn editingLineEdge(sm: *StyleManager, host: *Node, start: *Node, start_offset: u32, end: bool) struct { *Node, u32 } {
+    var node = start;
+    var offset = start_offset;
+    while (true) {
+        if (node.is(Node.CData.Text)) |text| {
+            const cdata = text.asCData();
+            const data = cdata.getData().str();
+            if (std.mem.findScalar(u8, data, '\n') != null and sm.whiteSpace(node.parentElement().?).newlines) {
+                const byte = Node.CData.utf16OffsetToUtf8Floor(data, offset);
+                const split = if (end) std.mem.findScalarPos(u8, data, byte, '\n') else std.mem.findScalarLast(u8, data[0..byte], '\n');
+                if (split) |i| {
+                    return .{ node, @intCast(Node.CData.utf16Len(data[0 .. i + @intFromBool(!end)])) };
+                }
+            }
+            offset = if (end) node.getLength() else 0;
+        }
+        const next = switch (neighbor(sm, host, node, offset, end)) {
+            .none => break,
+            .node => |n| n,
+        };
+        if (next.crossed or isBr(next.node)) break;
+        if (next.node.is(Element)) |element| {
+            if (sm.isBlockLevel(element)) break;
+        }
+        if (next.node.is(Node.CData.Text) != null) {
+            node = next.node;
+            offset = if (end) 0 else node.getLength();
+        } else {
+            // An atomic inline (e.g. an image) occupies one child position.
+            node = next.node.parentNode().?;
+            offset = node.getChildIndex(next.node).? + @intFromBool(end);
+        }
+    }
+    return .{ node, offset };
 }
 
 // edit keys other than text insertion (typeChar's) are handled by Input and
@@ -4607,6 +4671,53 @@ test "user_input: dispatchTouchEvent a passive-only touchstart listener is not c
     const target = try ls.local.jsValueToZig(*Element, value);
     _ = try dispatchTouchEvent(frame, target, .touchstart, .{ .x = 10, .y = 20 }, .{});
     try testing.expect((try ls.local.compileAndRun("window.result === true", null)).isTrue());
+}
+
+test "user_input: Home and End move the selection in an editing host" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    var tc: js.TryCatch = undefined;
+    tc.init(&ls.local);
+    defer tc.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div id="editor" contenteditable><p>one</p><p>two<br>ab<b>cd</b></p><p>last</p></div>';
+        \\const editor = document.querySelector('#editor'), text = editor.children[1].childNodes[2];
+        \\editor.focus();
+        \\const s = getSelection();
+        \\function at(text, offset) { return s.focusNode.data === text && s.focusOffset === offset }
+        \\s.collapse(text, 1);
+    , null);
+    const end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End", .shiftKey = true }, frame);
+    _ = try triggerKeyDown(frame, end, null);
+    try testing.expect((try ls.local.compileAndRun("at('cd', 2) && s.anchorNode === text && s.anchorOffset === 1", null)).isTrue());
+
+    const home = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "Home" }, frame);
+    _ = try triggerKeyDown(frame, home, null);
+    try testing.expect((try ls.local.compileAndRun("at('ab', 0) && s.isCollapsed", null)).isTrue());
+
+    const ctrl_end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End", .ctrlKey = true }, frame);
+    _ = try triggerKeyDown(frame, ctrl_end, null);
+    const expected = if (@import("builtin").os.tag == .linux) "at('last', 4)" else "at('ab', 0)";
+    try testing.expect((try ls.local.compileAndRun(expected, null)).isTrue());
+
+    _ = try ls.local.compileAndRun("s.collapse(text, 1); editor.addEventListener('keydown', e => e.preventDefault(), { once: true })", null);
+    const canceled = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End" }, frame);
+    _ = try triggerKeyDown(frame, canceled, null);
+    try testing.expect((try ls.local.compileAndRun("at('ab', 1)", null)).isTrue());
+
+    _ = try ls.local.compileAndRun(
+        \\editor.style.whiteSpace = 'pre';
+        \\text.data = '😀\nab\ncd';
+        \\s.collapse(text, 4);
+    , null);
+    const pre_end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End" }, frame);
+    _ = try triggerKeyDown(frame, pre_end, null);
+    try testing.expect((try ls.local.compileAndRun("s.focusNode === text && s.focusOffset === 5", null)).isTrue());
 }
 
 test "user_input: Shift+click in an editing host extends the selection" {
