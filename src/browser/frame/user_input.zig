@@ -1900,26 +1900,89 @@ fn moveToEditingBoundary(frame: *Frame, host: *Element, event: *KeyboardEvent, e
         return;
     }
     const selection = &frame.document._selection;
+    const sm = &frame._style_manager;
+    const focus = selection.getFocusNode() orelse return;
+    const focus_offset = selection.getFocusOffset();
+    // macOS extends the ordered range outward from its leading/trailing
+    // endpoint, even when that endpoint is the anchor on a different line.
+    const move_anchor = @import("builtin").os.tag == .macos and event.getShiftKey() and
+        (if (end) selection._direction == .backward else selection._direction == .forward) and
+        !selection._range.?.asAbstractRange().getCollapsed();
     const node, const offset = if (event.getCtrlKey()) blk: {
-        // Chromium on Linux treats Ctrl+Home/End as editor-wide shortcuts;
-        // the same trusted key event on macOS leaves the selection alone.
         if (@import("builtin").os.tag != .linux) return;
-        break :blk if (end) lastCaretPosition(host.asNode()) else firstCaretPosition(host.asNode());
-    } else blk: {
-        const focus = selection.getFocusNode() orelse return;
-        break :blk editingLineEdge(&frame._style_manager, host.asNode(), focus, selection.getFocusOffset(), end);
-    };
+        break :blk editingHostEdge(sm, host.asNode(), end);
+    } else if (move_anchor) blk: {
+        const range = selection._range.?.asAbstractRange();
+        break :blk editingLineEdge(sm, host.asNode(), selection.getAnchorNode().?, if (end) range.getEndOffset() else range.getStartOffset(), end);
+    } else editingLineEdge(sm, host.asNode(), focus, focus_offset, end);
+    if (move_anchor) return selection.setBaseAndExtent(node, offset, focus, focus_offset, frame);
     if (event.getShiftKey()) {
         return selection.extend(node, offset, frame);
     }
     try selection.collapse(node, offset, frame);
 }
 
+const CaretPoint = struct { *Node, u32 };
+
+fn hasCaretText(sm: *StyleManager, node: *Node, data: []const u8) bool {
+    if (!isBlank(data)) return true;
+    if (data.len == 0) return false;
+    const ws = sm.whiteSpace(node.parentElement().?);
+    return !ws.collapse or (ws.newlines and std.mem.findScalar(u8, data, '\n') != null);
+}
+
+// Search inward from the host edge, skipping invisible subtrees. An empty
+// block still has a caret of its own. Empty inline wrappers do not.
+fn editingHostEdge(sm: *StyleManager, host: *Node, end: bool) CaretPoint {
+    var parent = host;
+    var child = if (end) parent.lastChild() else parent.firstChild();
+    while (true) {
+        if (child) |node| {
+            child = if (end) node.previousSibling() else node.nextSibling();
+            if (node.is(Node.CData.Text)) |text| {
+                if (hasCaretText(sm, node, text.asCData().getData().str())) return .{ node, if (end) node.getLength() else 0 };
+                continue;
+            }
+            const el = node.is(Element) orelse continue;
+            if (sm.hasDisplayNone(el)) continue;
+            if (isBr(node)) return inlineCaret(sm, host, parent, parent.getChildIndex(node).?, false);
+            if (!el.isEditable() or dump.isVoidElement(el)) return .{ parent, parent.getChildIndex(node).? + @intFromBool(end) };
+            parent = node;
+            child = if (end) node.lastChild() else node.firstChild();
+        } else {
+            if (parent == host or sm.isBlockLevel(parent.is(Element).?)) return .{ parent, 0 };
+            child = if (end) parent.previousSibling() else parent.nextSibling();
+            parent = parent.parentNode().?;
+        }
+    }
+}
+
+// Prefer the adjoining text run for typing at an equivalent child boundary.
+fn inlineCaret(sm: *StyleManager, host: *Node, node: *Node, offset: u32, forward: bool) CaretPoint {
+    switch (caretNeighbor(sm, host, node, offset, forward, true)) {
+        .node => |n| if (!n.crossed and n.node.is(Node.CData.Text) != null)
+            return .{ n.node, if (forward) 0 else n.node.getLength() },
+        .none => {},
+    }
+    return .{ node, offset };
+}
+
+// A boundary immediately before a read-only island has upstream affinity.
+// Resolve it before asking which hard line contains the caret.
+fn beforeReadOnly(sm: *StyleManager, host: *Node, node: *Node, offset: u32) ?CaretPoint {
+    if (node.is(Element) == null or offset == 0) return null;
+    const child = node.getChildAt(offset) orelse return null;
+    const el = child.is(Element) orelse return null;
+    if (el.isEditable() or sm.hasDisplayNone(el)) return null;
+    const previous = child.previousSibling() orelse return null;
+    if (isBr(previous)) return inlineCaret(sm, host, node, offset - 1, false);
+    return null;
+}
+
 // Walk editable inline content until a block or forced break. Soft wrapping
 // needs the layout engine to expose a line's DOM boundary positions.
-fn editingLineEdge(sm: *StyleManager, host: *Node, start: *Node, start_offset: u32, end: bool) struct { *Node, u32 } {
-    var node = start;
-    var offset = start_offset;
+fn editingLineEdge(sm: *StyleManager, host: *Node, start: *Node, start_offset: u32, end: bool) CaretPoint {
+    var node, var offset = beforeReadOnly(sm, host, start, start_offset) orelse CaretPoint{ start, start_offset };
     while (true) {
         if (node.is(Node.CData.Text)) |text| {
             const cdata = text.asCData();
@@ -1928,12 +1991,14 @@ fn editingLineEdge(sm: *StyleManager, host: *Node, start: *Node, start_offset: u
                 const byte = Node.CData.utf16OffsetToUtf8Floor(data, offset);
                 const split = if (end) std.mem.findScalarPos(u8, data, byte, '\n') else std.mem.findScalarLast(u8, data[0..byte], '\n');
                 if (split) |i| {
-                    return .{ node, @intCast(Node.CData.utf16Len(data[0 .. i + @intFromBool(!end)])) };
+                    const edge: u32 = @intCast(Node.CData.utf16Len(data[0 .. i + @intFromBool(!end)]));
+                    if (edge == (if (end) @as(u32, 0) else node.getLength())) return inlineCaret(sm, host, node, edge, !end);
+                    return .{ node, edge };
                 }
             }
             offset = if (end) node.getLength() else 0;
         }
-        const next = switch (neighbor(sm, host, node, offset, end)) {
+        const next = switch (caretNeighbor(sm, host, node, offset, end, true)) {
             .none => break,
             .node => |n| n,
         };
@@ -1950,6 +2015,7 @@ fn editingLineEdge(sm: *StyleManager, host: *Node, start: *Node, start_offset: u
             offset = node.getChildIndex(next.node).? + @intFromBool(end);
         }
     }
+    if (node.is(Element) != null) return beforeReadOnly(sm, host, node, offset) orelse inlineCaret(sm, host, node, offset, !end);
     return .{ node, offset };
 }
 
@@ -2149,7 +2215,19 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
         if (isEditableIn(host, abstract.getStartContainer()) and isEditableIn(host, abstract.getEndContainer())) {
             if (!abstract.getCollapsed()) {
                 try rewriteSpacesAround(frame, host, range, .pin);
+                const start = abstract.getStartContainer();
+                const end = abstract.getEndContainer();
+                const common = abstract.getCommonAncestorContainer();
+                const replace_inline = start != end and start.is(Node.CData.Text) != null and end.is(Node.CData.Text) != null and
+                    onlyInlinesBetween(&frame._style_manager, common, start) and onlyInlinesBetween(&frame._style_manager, common, end);
                 try range.deleteContents(frame);
+                // DOM Range collapses between the surviving wrappers. Type
+                // in the first run so replacing formatted text keeps its style.
+                if (replace_inline and host.contains(start)) {
+                    if (end.getLength() == 0 and host.contains(end)) try removeEmptyInlines(frame, common, end);
+                    try range.setStart(start, start.getLength());
+                    try range.setEnd(start, start.getLength());
+                }
             }
             container = abstract.getStartContainer();
             offset = abstract.getStartOffset();
@@ -3284,6 +3362,10 @@ const Neighbor = union(enum) {
 // The nearest thing before (or after, when `forward`) a caret with no text
 // next to it on its line, looking through inlines and into and out of blocks.
 fn neighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset: u32, forward: bool) Neighbor {
+    return caretNeighbor(style_manager, host, container, offset, forward, false);
+}
+
+fn caretNeighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset: u32, forward: bool, preserve_whitespace: bool) Neighbor {
     var parent = container;
     var next: ?*Node = null;
     if (container.is(Node.CData) != null) {
@@ -3315,7 +3397,7 @@ fn neighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset:
         };
         const sibling = if (forward) node.nextSibling() else node.previousSibling();
         if (node.is(Node.CData)) |cdata| {
-            if (node.is(Node.CData.Text) != null and !isBlank(cdata.getData().str())) {
+            if (node.is(Node.CData.Text) != null and (if (preserve_whitespace) hasCaretText(style_manager, node, cdata.getData().str()) else !isBlank(cdata.getData().str()))) {
                 return .{ .node = .{ .node = node, .crossed = crossed } };
             }
             next = sibling;
@@ -4718,6 +4800,60 @@ test "user_input: Home and End move the selection in an editing host" {
     const pre_end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End" }, frame);
     _ = try triggerKeyDown(frame, pre_end, null);
     try testing.expect((try ls.local.compileAndRun("s.focusNode === text && s.focusOffset === 5", null)).isTrue());
+}
+
+test "user_input: boundary keys keep subsequent typing on the selected hard line" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div contenteditable style="white-space:pre"></div>';
+        \\const e = document.body.firstChild, s = getSelection();
+        \\function reset(html) { e.innerHTML = html; e.focus(); }
+        \\reset('<b>ab</b>\n<i>cd</i>');
+        \\s.collapse(e.firstChild.firstChild, 2);
+    , null);
+    try testEditingKey(frame, .{ .key = "End" }, null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("e.innerHTML === '<b>abX</b>\\n<i>cd</i>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<b>ab</b><i></i><br>cd'); s.collapse(e, 2)", null);
+    try testEditingKey(frame, .{ .key = "End" }, null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("e.firstChild.textContent === 'abX'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<b>abc</b><i>def</i>'); s.collapse(e.lastChild.firstChild, 1); s.extend(e.firstChild.firstChild, 2)", null);
+    try testEditingKey(frame, .{ .key = "Home", .shiftKey = true }, null);
+    try testEditingKey(frame, .{ .key = "End", .shiftKey = true }, null);
+    const mac = @import("builtin").os.tag == .macos;
+    const endpoints = if (mac)
+        "s.anchorNode === e.lastChild.firstChild && s.anchorOffset === 3 && s.focusNode === e.firstChild.firstChild && s.focusOffset === 0"
+    else
+        "s.anchorNode === e.lastChild.firstChild && s.anchorOffset === 1 && s.focusNode === s.anchorNode && s.focusOffset === 3";
+    try testing.expect((try ls.local.compileAndRun(endpoints, null)).isTrue());
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(if (mac) "e.innerHTML === '<b>X</b>'" else "e.innerHTML === '<b>abc</b><i>dX</i>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<b>ab</b><br><span contenteditable=false>lock</span>cd'); s.collapse(e, 2)", null);
+    try testEditingKey(frame, .{ .key = "End" }, null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("e.firstChild.textContent === 'abX' && e.children[2].textContent === 'lock'", null)).isTrue());
+
+    if (@import("builtin").os.tag == .linux) {
+        _ = try ls.local.compileAndRun("reset('<b>ab</b>  <i hidden>lock</i>'); s.collapse(e.firstChild.firstChild, 1)", null);
+        try testEditingKey(frame, .{ .key = "End", .ctrlKey = true }, null);
+        try testEditingKey(frame, .{ .key = "X" }, "X");
+        try testing.expect((try ls.local.compileAndRun("e.childNodes[1].data === '  X' && e.lastChild.textContent === 'lock'", null)).isTrue());
+    }
+}
+
+fn testEditingKey(frame: *Frame, opts: KeyboardEvent.Options, text: ?[]const u8) !void {
+    const keydown = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), opts, frame);
+    _ = try triggerKeyDown(frame, keydown, text);
 }
 
 test "user_input: Shift+click in an editing host extends the selection" {
