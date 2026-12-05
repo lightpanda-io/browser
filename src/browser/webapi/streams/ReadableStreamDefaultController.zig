@@ -41,7 +41,7 @@ _stream: *ReadableStream,
 _execution: js.ExecutionHandle,
 _arena: std.mem.Allocator,
 _queue: std.Deque(js.Value.Global),
-_pending_reads: std.ArrayList(js.PromiseResolver.Global),
+_pending_reads: std.ArrayList(ReadableStreamDefaultReader.ReadRequest),
 _high_water_mark: u32,
 
 pub fn init(stream: *ReadableStream, high_water_mark: u32, exec: *const Execution) !*ReadableStreamDefaultController {
@@ -53,12 +53,6 @@ pub fn init(stream: *ReadableStream, high_water_mark: u32, exec: *const Executio
         ._pending_reads = .empty,
         ._high_water_mark = high_water_mark,
     });
-}
-
-pub fn addPendingRead(self: *ReadableStreamDefaultController, local: *const js.Local) !js.Promise {
-    const resolver = local.createPromiseResolver();
-    try self._pending_reads.append(self._arena, try resolver.persist());
-    return resolver.promise();
 }
 
 /// Enqueues `chunk` to internal queue but doesn't resolve pending reads.
@@ -94,7 +88,7 @@ pub fn fulfillPendingReads(self: *ReadableStreamDefaultController) void {
     // re-checked every time.
     while (self._pending_reads.items.len > 0) {
         const chunk = self._queue.popFront() orelse break;
-        const resolver = self._pending_reads.orderedRemove(0);
+        const request = self._pending_reads.orderedRemove(0);
 
         var ls: js.Local.Scope = undefined;
         exec.js.localScope(&ls);
@@ -102,7 +96,7 @@ pub fn fulfillPendingReads(self: *ReadableStreamDefaultController) void {
 
         const value = ls.toLocal(chunk);
         chunk.release();
-        resolveRead(&ls.local, resolver, value, "stream fulfill pending read");
+        request.chunk(value, "stream fulfill pending read");
     }
 }
 
@@ -150,8 +144,8 @@ fn enqueueLocal(self: *ReadableStreamDefaultController, local: *const js.Local, 
 
     // I know, this is ouch! But we expect to have very few (if any)
     // pending reads.
-    const resolver = self._pending_reads.orderedRemove(0);
-    resolveRead(local, resolver, value, source);
+    const request = self._pending_reads.orderedRemove(0);
+    request.chunk(value, source);
     try self._stream.callPullIfNeeded();
 }
 
@@ -165,15 +159,6 @@ fn chunkToJs(local: *const js.Local, chunk: Chunk) !js.Value {
     return switch (chunk) {
         inline else => |c| local.zigValueToJs(c, .{}),
     };
-}
-
-fn resolveRead(local: *const js.Local, resolver: js.PromiseResolver.Global, value: js.Value, comptime source: []const u8) void {
-    defer resolver.release();
-    const result = ReadableStreamDefaultReader.ReadResult{
-        .done = false,
-        .value = .{ .value = value },
-    };
-    local.toLocal(resolver).resolve(source, result);
 }
 
 pub fn clearQueue(self: *ReadableStreamDefaultController) void {
@@ -196,12 +181,6 @@ pub fn close(self: *ReadableStreamDefaultController) !void {
         if (self._stream._reader) |reader| reader.streamClosed();
     }
 
-    // Resolve all pending reads with done=true
-    const result = ReadableStreamDefaultReader.ReadResult{
-        .done = true,
-        .value = .empty,
-    };
-
     if (comptime lp.IS_DEBUG) {
         if (context.local == null) {
             log.fatal(.bug, "null context scope", .{ .src = "ReadableStreamDefaultController.close", .url = context.execution.url.* });
@@ -209,15 +188,15 @@ pub fn close(self: *ReadableStreamDefaultController) !void {
         }
     }
 
-    for (self._pending_reads.items) |resolver| {
+    // Settling a read runs page JS, which can reach the list too.
+    const pending_reads = self._pending_reads;
+    self._pending_reads = .empty;
+    for (pending_reads.items) |request| {
         var ls: js.Local.Scope = undefined;
         context.localScope(&ls);
         defer ls.deinit();
-        ls.toLocal(resolver).resolve("stream close", result);
-        resolver.release();
+        request.close(&ls.local, "stream close");
     }
-
-    self._pending_reads.clearRetainingCapacity();
 }
 
 pub fn doError(self: *ReadableStreamDefaultController, reason: ?js.Value) !void {
@@ -255,9 +234,8 @@ pub fn fail(self: *ReadableStreamDefaultController, local: *const js.Local, reas
     // Rejecting runs page JS, which can reach the list too.
     const pending_reads = self._pending_reads;
     self._pending_reads = .empty;
-    for (pending_reads.items) |resolver| {
-        local.toLocal(resolver).reject("stream error", reason);
-        resolver.release();
+    for (pending_reads.items) |request| {
+        request.fail(local, reason, "stream error");
     }
 }
 
