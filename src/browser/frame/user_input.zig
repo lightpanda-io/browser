@@ -5657,7 +5657,7 @@ test "user_input: moving the pointer reveals and hides an ancestor's hover toolt
         \\let visibleOnEnter = false;
         \\chip.addEventListener('mouseenter', () => { visibleOnEnter = visible(); });
     , null);
-    try testing.expect((try ls.local.compileAndRun("!box.matches(':hover') && !visible()", null)).isTrue());
+    try testing.expect((try ls.local.compileAndRun("!visible()", null)).isTrue());
     try actions.hover(frame.document.getElementById("chip").?.asNode(), frame);
     try testing.expect((try ls.local.compileAndRun("visibleOnEnter && visible() && chip.matches(':hover') && box.matches(':hover')", null)).isTrue());
     try actions.hover(frame.document.getElementById("target").?.asNode(), frame);
@@ -5675,7 +5675,10 @@ test "user_input: hover reports the element's centre point" {
     const actions = @import("../actions.zig");
     const target = frame.document.getElementById("hoverme").?;
     const rect = target.boundingClientRectValues(frame);
+    const version = frame.page.style_version;
     try actions.hover(target.asNode(), frame);
+    // Pointer events on a page without hover selectors preserve cached styles.
+    try testing.expectEqual(version, frame.page.style_version);
     const hovered = try std.fmt.allocPrint(frame.local_arena,
         \\events.filter(e => ['pointerover','mouseover','pointerenter','mouseenter','pointermove','mousemove'].includes(e.type))
     , .{});

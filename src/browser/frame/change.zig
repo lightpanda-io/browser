@@ -215,7 +215,7 @@ fn joinsFormControls(element: *Element) bool {
 }
 
 pub fn hoverChanged(frame: *Frame) void {
-    renderingChanged(frame);
+    if (frame.page.hover_selector_observed) renderingChanged(frame);
 }
 
 pub fn focusChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {

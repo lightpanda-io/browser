@@ -238,6 +238,8 @@ input_modifiers: if (lp.build_config.wpt_extensions) @import("frame/user_input.z
 
 // The element the synthetic pointer is currently over
 input_hover_target: ?*Element = null,
+// Shared across frames because a hovered child designates its containing iframe.
+hover_selector_observed: bool = false,
 
 // Touch contact and tap state; see user_input.TouchInput.
 input_touch: @import("frame/user_input.zig").TouchInput = .{},

@@ -684,6 +684,8 @@ fn isDefault(el: *Node.Element, frame: *Frame) bool {
 // A pointer inside a subframe also designates its containing iframe in the
 // parent document. Within each document, :hover follows flat-tree ancestry.
 fn isHovered(node: *Node, frame: *Frame) bool {
+    // Even a negative match can now be part of a cached style.
+    frame.page.hover_selector_observed = true;
     var target = frame.page.input_hover_target orelse return false;
     const document = node.ownerDocument(frame) orelse return false;
     var owner = target.ownerFrame(frame) orelse return false;
