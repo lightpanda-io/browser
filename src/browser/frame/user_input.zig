@@ -108,7 +108,7 @@ fn updateHoverTarget(frame: *Frame, to: ?*Element, emitter: anytype) void {
         return;
     }
     page.input_hover_target = to;
-    @import("change.zig").hoverChanged(frame);
+    @import("change.zig").hoverChanged(from, to, frame);
     const from_owner = if (from) |el| el.ownerFrame(frame) else null;
     const to_owner = if (to) |el| el.ownerFrame(frame) else null;
     if (from_owner == to_owner) {
@@ -1317,7 +1317,7 @@ pub fn forgetFrame(frame: *Frame) void {
     if (page.input_hover_target) |el| {
         if (el.ownerFrame(frame) == frame) {
             page.input_hover_target = null;
-            @import("change.zig").hoverChanged(frame);
+            @import("change.zig").hoverChanged(el, null, frame);
         }
     }
     if (page.input_pointer.down_target) |el| {
@@ -5662,6 +5662,45 @@ test "user_input: moving the pointer reveals and hides an ancestor's hover toolt
     try testing.expect((try ls.local.compileAndRun("visibleOnEnter && visible() && chip.matches(':hover') && box.matches(':hover')", null)).isTrue());
     try actions.hover(frame.document.getElementById("target").?.asNode(), frame);
     try testing.expect((try ls.local.compileAndRun("!visible() && !box.matches(':hover') && !chip.matches(':hover')", null)).isTrue());
+}
+
+test "user_input: moving between controls restyles a hover sibling and preserves unrelated cached styles" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.head.appendChild(document.createElement('style'));
+        \\style.textContent = '#tip {display:none} #hoverme:hover + #tip {display:block}';
+        \\const box = document.getElementById('hoverme');
+        \\box.innerHTML = '<button id="child">child</button>';
+        \\box.insertAdjacentHTML('afterend', '<span id="tip">tip</span><p id="other">other</p>');
+        \\const visible = id => document.getElementById(id).checkVisibility();
+    , null);
+    const outside = frame.document.getElementById("target").?.asNode();
+    const inside = frame.document.getElementById("child").?.asNode();
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!visible('tip') && visible('other')", null)).isTrue());
+    const version = frame.page.style_version;
+    try actions.hover(inside, frame);
+    try testing.expect((try ls.local.compileAndRun("visible('tip')", null)).isTrue());
+    try testing.expectEqual(version, frame.page.style_version);
+    const sm = &frame._style_manager;
+    const cascades = sm.visibility.cascades;
+    try testing.expect((try ls.local.compileAndRun("visible('other')", null)).isTrue());
+    try testing.expectEqual(cascades, sm.visibility.cascades);
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!visible('tip')", null)).isTrue());
+
+    // A relational rule added after the initial style read reaches outside
+    // either target's subtree and must invalidate the cached distant answer.
+    _ = try ls.local.compileAndRun("style.sheet.insertRule('body:has(#hoverme:hover) #other {display:none}')", null);
+    try testing.expect((try ls.local.compileAndRun("visible('other')", null)).isTrue());
+    try actions.hover(inside, frame);
+    try testing.expect((try ls.local.compileAndRun("!visible('other')", null)).isTrue());
 }
 
 test "user_input: hover reports the element's centre point" {

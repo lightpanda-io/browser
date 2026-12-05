@@ -232,6 +232,7 @@ z_index_rules: bool = false,
 
 focus_reach: ?ClassReach = null,
 focus_within_reach: ?ClassReach = null,
+hover: HoverReads = .{},
 
 // Short dudupe list of roots that had treeChanged call since the memos last
 // filled. They don't need to be dropped again. Useful for common pattern of
@@ -952,7 +953,7 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
 // `nested`: an argument of :not(), :is()..., not a rule's own selector.
 // `deep`: the rule's siblingsReachDescendants.
 fn collectAttributeNames(self: *StyleManager, selector: Selector.Selector, nested: bool, deep: bool) Allocator.Error!void {
-    try self.collectCompoundAttributeNames(selector.first(), nested, deep);
+    try self.collectCompoundAttributeNames(selector.first(), nested, deep, selector.segments());
     for (selector.segments(), 0..) |segment, i| {
         switch (segment.combinator) {
             .subsequent_sibling => {
@@ -967,11 +968,11 @@ fn collectAttributeNames(self: *StyleManager, selector: Selector.Selector, neste
             // counted by nextReach
             .next_sibling, .descendant, .child => {},
         }
-        try self.collectCompoundAttributeNames(segment.compound(), nested, deep);
+        try self.collectCompoundAttributeNames(segment.compound(), nested, deep, selector.segments()[i + 1 ..]);
     }
 }
 
-fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compound, nested: bool, deep: bool) Allocator.Error!void {
+fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compound, nested: bool, deep: bool, following: []const Selector.Segment) Allocator.Error!void {
     // By pointer: a short name's str() points into its String, which would be
     // an issue, except these are all on the same self.arena, so we can copy the pointer.
     const allocator = self.arena.allocator();
@@ -985,6 +986,10 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
                 continue;
             },
             .pseudo_class => |pseudo| switch (pseudo) {
+                .hover => {
+                    try self.hover.add(allocator, compound, nested, following);
+                    continue;
+                },
                 .not, .is, .where => |selectors| selectors,
                 .has => |selectors| blk: {
                     for (selectors) |argument| {
@@ -1407,6 +1412,30 @@ const Compounds = struct {
 
     fn matches(self: *const Compounds, el: *Element) bool {
         return self.any or self.keys.matches(el);
+    }
+};
+
+// A change to X:hover can reach X's subtree, or its next sibling's
+// subtree through X:hover + Y. Nested and wider sibling dependencies use
+// the full style stamp. Compounds keeps one necessary key per selector.
+const HoverReads = struct {
+    subtree: Compounds = .{},
+    next: Compounds = .{},
+    full: bool = false,
+
+    fn add(self: *HoverReads, allocator: Allocator, compound: Selector.Compound, nested: bool, tail: []const Selector.Segment) !void {
+        if (self.full) return;
+        if (nested) {
+            self.full = true;
+        } else if (tail.len == 0 or tail[0].combinator == .child or tail[0].combinator == .descendant) {
+            try self.subtree.add(allocator, compound);
+        } else if (tail[0].combinator == .next_sibling and
+            (tail.len == 1 or tail[1].combinator == .child or tail[1].combinator == .descendant))
+        {
+            try self.next.add(allocator, compound);
+        } else {
+            self.full = true;
+        }
     }
 };
 
@@ -2123,6 +2152,40 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
         }
     }
 
+    return self.dropStateRoots(roots[0..len]);
+}
+
+// Walk only the elements whose :hover match flips. The common ancestors
+// of the two targets stay hovered. Bound the scratch space and fall back
+// to the full stamp when many matching ancestors change together.
+pub fn hoverChanged(self: *StyleManager, old: *Element, new: *Element) bool {
+    if (self.dirty or self.hover.full or self.frame.page.element_shadow_roots.count() != 0) return false;
+    var roots: [16]*Node = undefined;
+    var count: usize = 0;
+    for ([_][2]*Element{ .{ old, new }, .{ new, old } }) |pair| {
+        var current: ?*Element = pair[0];
+        while (current) |el| : (current = el.parentElement()) {
+            if (el.asNode().contains(pair[1].asNode())) break;
+            if (self.hover.subtree.matches(el)) {
+                if (count == roots.len) return false;
+                roots[count] = el.asNode();
+                count += 1;
+            }
+            if (self.hover.next.matches(el)) {
+                if (el.nextElementSibling()) |next| {
+                    if (count == roots.len) return false;
+                    roots[count] = next.asNode();
+                    count += 1;
+                }
+            }
+        }
+    }
+    if (count == 0) return true;
+    self.markQueriesStale();
+    return self.dropStateRoots(roots[0..count]);
+}
+
+fn dropStateRoots(self: *StyleManager, roots: []const *Node) bool {
     var memos: Memos = .empty;
     var budget: usize = 0;
     inline for (group_fields) |field| {
@@ -2137,7 +2200,7 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
         return true;
     }
     var boxes: BoxScope = .init(self, &memos, &budget);
-    for (roots[0..len]) |root| {
+    for (roots) |root| {
         if (root._type == .document) {
             return false;
         }
@@ -3640,6 +3703,7 @@ fn rebuild(self: *StyleManager) !void {
     self.reads_empty = false;
     self.focus_reach = null;
     self.focus_within_reach = null;
+    self.hover = .{};
     self.class_reach = .empty;
     self.z_index_rules = false;
     self.class_subjects = .empty;
