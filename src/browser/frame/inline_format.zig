@@ -162,7 +162,7 @@ pub const ReplacementStyle = struct {
     size: ?[]const u8 = null,
     css: []const u8 = "",
 
-    pub fn capture(frame: *Frame, source: *Element, parent: *Element) !ReplacementStyle {
+    pub fn capture(frame: *Frame, source: *Element, parent: *Element, surviving_suffix: ?*Element) !ReplacementStyle {
         const declaration = @import("../webapi/css/CSSStyleDeclaration.zig");
         const properties = @import("../css/properties.zig");
         const sm = &frame._style_manager;
@@ -171,6 +171,11 @@ pub const ReplacementStyle = struct {
         var css = std.Io.Writer.Allocating.init(frame.call_arena);
         for (std.enums.values(Format)) |format| {
             const on = replacementFormat(frame, source, format);
+            // Upstream insertion carries the formatting difference across
+            // the deletion. A property shared by both endpoints drops out.
+            if (surviving_suffix) |suffix| {
+                if (on == replacementFormat(frame, suffix, format)) continue;
+            }
             if (on != replacementFormat(frame, parent, format)) {
                 if (!on and format.inherited()) {
                     try css.writer.print("{s}: {s}; ", .{ format.property(), format.value(false) });
@@ -180,8 +185,10 @@ pub const ReplacementStyle = struct {
         for ([_]properties.Id{ .color, .@"font-family", .@"font-size", .@"font-variant-caps", .@"letter-spacing", .@"text-transform", .@"word-spacing", .@"white-space", .@"background-color" }) |id| {
             const value = declaration.editingValue(frame, source, id);
             if (id == .@"font-size") {
-                if (sm.editingFontSize(source) == sm.editingFontSize(parent)) continue;
-            } else if (std.mem.eql(u8, value, declaration.editingValue(frame, parent, id))) continue;
+                const size = sm.editingFontSize(source);
+                if (size == sm.editingFontSize(parent) or (surviving_suffix != null and size == sm.editingFontSize(surviving_suffix.?))) continue;
+            } else if (std.mem.eql(u8, value, declaration.editingValue(frame, parent, id)) or
+                (surviving_suffix != null and std.mem.eql(u8, value, declaration.editingValue(frame, surviving_suffix.?, id)))) continue;
             switch (id) {
                 .color => {
                     const parsed = try @import("../color.zig").parse(frame.call_arena, value);
@@ -208,16 +215,16 @@ pub const ReplacementStyle = struct {
                 else => try css.writer.print("{s}: {s}; ", .{ properties.knownName(id).?, value }),
             }
         }
-        if (hasOverline(frame, source) and !hasOverline(frame, parent)) try css.writer.writeAll("text-decoration-line: overline; ");
+        if (hasOverline(frame, source) and !hasOverline(frame, parent) and (surviving_suffix == null or !hasOverline(frame, surviving_suffix.?))) try css.writer.writeAll("text-decoration-line: overline; ");
         result.css = std.mem.trimEnd(u8, css.written(), " ");
         return result;
     }
 
     // Install the presentation outside the semantic b/i/u/strike elements
     // that applyTypingStyle creates around the typed characters.
-    pub fn install(self: ReplacementStyle, frame: *Frame, before: *Node, range: *Range) !void {
-        var parent = before.parentNode().?;
-        var ref: ?*Node = before;
+    pub fn install(self: ReplacementStyle, frame: *Frame, container: *Node, before: ?*Node, range: *Range) !void {
+        var parent = container;
+        var ref = before;
         if (self.color != null or self.face != null or self.size != null) {
             const font = try frame.document.createElement("font", null, frame);
             if (self.color) |v| try font.setAttributeSafe(.wrap("color"), .wrap(v), frame);
@@ -234,12 +241,27 @@ pub const ReplacementStyle = struct {
             parent = span.asNode();
             ref = null;
         }
-        if (ref == null) {
+        if (parent != container) {
             try range.setStart(parent, 0);
             try range.setEnd(parent, 0);
         }
     }
 };
+
+// Appending beside existing text can keep its enclosing spans. Leave a
+// hyperlink or conflicting bold or italic formatting at its trailing edge.
+pub fn prefixBoundary(frame: *Frame, common: *Node, previous: *Node, source: *Element) !*Node {
+    try frame._style_manager.prepareEditingCascade();
+    var boundary = previous;
+    var current = previous.parentElement();
+    while (current) |el| : (current = el.parentElement()) {
+        if (el.asNode() == common) break;
+        if (el.getTag() == .a or
+            (replacementFormat(frame, el, .bold) and !replacementFormat(frame, source, .bold)) or
+            (replacementFormat(frame, el, .italic) and !replacementFormat(frame, source, .italic))) boundary = el.asNode();
+    }
+    return boundary;
+}
 
 // The original element stays around the suffix. If its semantic format
 // conflicts with the first run, reserve its id for the leading fragment.

@@ -2215,18 +2215,51 @@ fn consumedFormattingRoot(start: *Node, common: *Node) ?*Node {
     return if (wrapper == start) null else wrapper;
 }
 
-// If a deletion starts at the hard-line edge and ends inside the next
-// inline run, Chromium types at the front of the surviving suffix.
-fn partialLineSuffix(frame: *Frame, host: *Node, common: *Node, start: *Node, end: *Node, end_offset: u32) ?*Element {
+// A partial replacement can type against either surviving run. Hard breaks
+// and editing boundaries prevent taking the preceding text's caret.
+fn partialLinePrefix(frame: *Frame, common: *Node, start: *Node) !?*Node {
+    const sm = &frame._style_manager;
+    const previous = switch (caretNeighbor(sm, common, start, 0, false, true)) {
+        .none => return null,
+        .node => |n| if (n.crossed) return null else n.node,
+    };
+    if (previous.is(Node.CData.Text)) |text| {
+        if (sm.whiteSpace(previous.parentElement().?).newlines and std.mem.endsWith(u8, text.asCData().getData().str(), "\n")) return null;
+    } else {
+        const el = previous.is(Element) orelse return null;
+        if (!el.isEditable() or isBr(previous) or sm.isBlockLevel(el)) return null;
+    }
+    return try inline_format.prefixBoundary(frame, common, previous, start.parentElement().?);
+}
+
+// Empty inline siblings between the upstream caret and the deleted run are
+// part of the edit. Leading empty siblings before the first caret survive.
+fn pruneEmptyPrefix(frame: *Frame, wrapper: *Node) !void {
+    var previous = wrapper.previousSibling();
+    while (previous) |node| : (previous = node.previousSibling()) {
+        const el = node.is(Element) orelse break;
+        if (node.firstChild() != null or !el.isEditable()) break;
+        switch (el.getTag()) {
+            .b, .strong, .i, .em, .u, .s, .strike, .span => {},
+            else => break,
+        }
+    }
+    const stop = previous orelse return;
+    const parent = wrapper.parentNode().?;
+    while (wrapper.previousSibling()) |node| {
+        if (node == stop) break;
+        _ = try parent.removeChild(node, frame);
+    }
+}
+
+fn partialLineSuffix(common: *Node, end: *Node, end_offset: u32) ?*Element {
     if (end_offset == 0 or end_offset >= end.getLength()) return null;
     const suffix = end.parentElement() orelse return null;
     if (suffix.asNode().parentNode() != common or suffix.asNode().firstChild() != end) return null;
-    switch (suffix.getTag()) {
-        .b, .strong, .i, .em, .u, .s, .strike, .span => {},
-        else => return null,
-    }
-    const edge = editingLineEdge(&frame._style_manager, host, start, 0, false);
-    return if (edge[0] == start and edge[1] == 0) suffix else null;
+    return switch (suffix.getTag()) {
+        .b, .strong, .i, .em, .u, .s, .strike, .span => suffix,
+        else => null,
+    };
 }
 
 /// The edit part of insertIntoEditingHost, without the events that can cancel
@@ -2251,14 +2284,16 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
                 // Capture before deletion: selectors such as :empty and
                 // :last-child can change their answer during deleteContents.
                 const from_run_start = replace_inline and abstract.getStartOffset() == 0;
-                const suffix = if (from_run_start) partialLineSuffix(frame, host, common, start, end, abstract.getEndOffset()) else null;
-                const wrapper = if (from_run_start and (suffix != null or abstract.getEndOffset() == end.getLength()))
+                const tail = if (from_run_start) partialLineSuffix(common, end, abstract.getEndOffset()) else null;
+                const prefix = if (tail != null) try partialLinePrefix(frame, common, start) else null;
+                const suffix = if (prefix == null) tail else null;
+                const wrapper = if (from_run_start and (tail != null or abstract.getEndOffset() == end.getLength()))
                     consumedFormattingRoot(start, common)
                 else
                     null;
                 const split = if (wrapper != null and suffix != null) try inline_format.SuffixSplit.prepare(frame, start.parentElement().?, suffix.?) else null;
                 const replacement = if (wrapper) |node|
-                    try inline_format.ReplacementStyle.capture(frame, start.parentElement().?, if (split != null) node.parentElement().? else suffix orelse node.parentElement().?)
+                    try inline_format.ReplacementStyle.capture(frame, start.parentElement().?, if (split != null) node.parentElement().? else suffix orelse node.parentElement().?, if (prefix != null) tail else null)
                 else
                     null;
                 try range.deleteContents(frame);
@@ -2270,6 +2305,8 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
                     try range.setEnd(start, start.getLength());
                     if (replacement) |style| {
                         var before = wrapper.?;
+                        var formats = style.formats;
+                        if (tail != null) try pruneEmptyPrefix(frame, before);
                         if (suffix) |el| {
                             if (split) |fragment| {
                                 try fragment.install(frame, el, before);
@@ -2279,10 +2316,25 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
                             try range.setStart(before, 0);
                             try range.setEnd(before, 0);
                         }
-                        try style.install(frame, before, range);
+                        if (prefix) |previous| {
+                            const parent = previous.parentNode().?;
+                            const next = previous.nextSibling();
+                            const point: CaretPoint = if (previous.is(Node.CData.Text) != null)
+                                .{ previous, previous.getLength() }
+                            else
+                                .{ parent, parent.getChildIndex(previous).? + 1 };
+                            try range.setStart(point[0], point[1]);
+                            try range.setEnd(point[0], point[1]);
+                            try style.install(frame, parent, next, range);
+                            for (std.enums.values(inline_format.Format)) |format| {
+                                if (formats.get(format)) |on| {
+                                    if (inline_format.caretState(frame, previous.parentNode().?, format) == on) formats.set(format, null);
+                                }
+                            }
+                        } else try style.install(frame, before.parentNode().?, before, range);
                         _ = try wrapper.?.parentNode().?.removeChild(wrapper.?, frame);
                         // Identical runs can prepend directly to the suffix text.
-                        typing_style = if (before == end and std.meta.eql(style.formats, inline_format.TypingStyle.initFill(null))) null else style.formats;
+                        typing_style = if ((prefix != null or before == end) and std.meta.eql(formats, inline_format.TypingStyle.initFill(null))) null else formats;
                     }
                 }
             }
@@ -4950,6 +5002,65 @@ test "user_input: replacing a line prefix splits the suffix formatting and trans
     try testEditingKey(frame, .{ .key = "X" }, "X");
     try testing.expect((try ls.local.compileAndRun(
         \\host.innerHTML === '<b id="b">Xef</b>' && sel.focusNode === tail && sel.focusOffset === 1
+    , null)).isTrue());
+}
+
+test "user_input: partial replacement types against the preceding run on the same line" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div contenteditable style="white-space:pre"></div>';
+        \\const editor = document.body.firstChild, sel = getSelection();
+        \\let original, suffix, leadingText;
+        \\function selectRuns(prefix) {
+        \\  editor.innerHTML = prefix + '<b id="a">abc</b><i id="b">def</i>';
+        \\  editor.focus(); original = document.getElementById('a'); suffix = document.getElementById('b');
+        \\  leadingText = editor.firstChild.firstChild;
+        \\  sel.collapse(suffix.firstChild, 1); sel.extend(original.firstChild, 0);
+        \\}
+        \\function replaced(html, caret, offset) {
+        \\  return editor.innerHTML === html && !original.isConnected && editor.lastChild === suffix &&
+        \\    sel.isCollapsed && sel.focusNode === caret && sel.focusOffset === offset;
+        \\}
+        \\selectRuns('Z');
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('Z<b>X</b><i id="b">ef</i>', editor.firstChild.nextSibling.firstChild, 1)
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun("selectRuns('<b id=p>😀</b>')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('<b id="p">😀X</b><i id="b">ef</i>', leadingText, 3)
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun("selectRuns('<span id=p><i>Z</i></span>')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('<span id="p"><i>Z</i><b>X</b></span><i id="b">ef</i>', editor.firstChild.lastChild.firstChild, 1)
+    , null)).isTrue());
+
+    // With bold on both selection endpoints, typing continues the plain prefix.
+    _ = try ls.local.compileAndRun(
+        \\editor.innerHTML = 'Z<b>abc</b><b id="b">def</b>';
+        \\const plain = editor.firstChild;
+        \\sel.collapse(plain.nextSibling.firstChild, 0); sel.extend(editor.lastChild.firstChild, 1);
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\editor.innerHTML === 'ZX<b id="b">ef</b>' && sel.focusNode === plain && sel.focusOffset === 2
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun("selectRuns('Z<br><span></span>')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('Z<br><span id="b"><b>X</b></span><i>ef</i>', document.getElementById('b').firstChild.firstChild, 1)
     , null)).isTrue());
 }
 
