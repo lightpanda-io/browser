@@ -67,6 +67,11 @@ pub const StreamConsumer = struct {
     body: std.ArrayList(u8),
     reader: *ReadableStreamDefaultReader,
     resolver: js.PromiseResolver.Global,
+    steps: ReadableStreamDefaultReader.ReadSteps = .{
+        .chunk = onChunk,
+        .close = onClose,
+        .@"error" = onError,
+    },
     node: std.DoublyLinkedList.Node = .{},
 
     pub fn start(stream: *ReadableStream, kind: Package, content_type: ?[]const u8, exec: *const Execution) !js.Promise {
@@ -91,8 +96,15 @@ pub const StreamConsumer = struct {
         };
         exec.page._body_reads.append(&self.node);
 
-        self.pump(exec);
+        // The body settles a microtask later at the earliest. Allows the caller
+        // to attach its handlers first.
+        exec.js.queueMicrotaskFunc(local.newCallback(firstPump, self));
         return resolver.promise();
+    }
+
+    fn firstPump(self: *StreamConsumer) void {
+        const exec = self.execution.get() orelse return;
+        self.pump(exec);
     }
 
     // Releases the reads still pending when their page goes away. Their JS is
@@ -110,8 +122,9 @@ pub const StreamConsumer = struct {
         self.pumpChunks(exec) catch |err| self.fail(exec, err);
     }
 
-    // Takes the chunks already queued as they are. A read promise is only
-    // needed for one still to come, or to see the end.
+    // Takes the chunks already queued as they are, then reads the next one
+    // (or the end) through `steps`, which can run, and release this state,
+    // before readSteps returns.
     fn pumpChunks(self: *StreamConsumer, exec: *const Execution) !void {
         while (true) {
             // one scope per chunk, so a long queue doesn't pile up handles
@@ -122,32 +135,29 @@ pub const StreamConsumer = struct {
             const chunk = self.reader.takeQueued(&ls.local) orelse break;
             try self.append(chunk);
         }
-
-        const local = exec.js.local.?;
-        const read = try self.reader.read(exec);
-        const then_fn = local.newCallback(onRead, self);
-        const catch_fn = local.newCallback(onReadRejected, self);
-        _ = try read.thenAndCatch(then_fn, catch_fn);
+        try self.reader.readSteps(&self.steps, exec.js.local.?);
     }
 
     // The realm that read the body can go away first, with its frame. The read
     // then stays pending, and its memory goes with the page.
-    fn onRead(self: *StreamConsumer, result: js.Value) void {
+    fn onChunk(steps: *ReadableStreamDefaultReader.ReadSteps, chunk: js.Value) void {
+        const self: *StreamConsumer = @fieldParentPtr("steps", steps);
         const exec = self.execution.get() orelse return;
-        const done = self.readResult(result, exec) catch |err| return self.fail(exec, err);
-        if (done) {
-            self.complete(exec);
-        }
+        self.append(chunk) catch |err| return self.fail(exec, err);
+        self.pump(exec);
     }
 
-    fn readResult(self: *StreamConsumer, result: js.Value, exec: *const Execution) !bool {
-        const obj = result.toObject();
-        if ((try obj.get("done")).toBool()) {
-            return true;
-        }
-        try self.append(try obj.get("value"));
-        try self.pumpChunks(exec);
-        return false;
+    fn onClose(steps: *ReadableStreamDefaultReader.ReadSteps) void {
+        const self: *StreamConsumer = @fieldParentPtr("steps", steps);
+        const exec = self.execution.get() orelse return;
+        self.complete(exec);
+    }
+
+    fn onError(steps: *ReadableStreamDefaultReader.ReadSteps, reason: js.Value) void {
+        const self: *StreamConsumer = @fieldParentPtr("steps", steps);
+        if (self.execution.js() == null) return;
+        reason.local.toLocal(self.resolver).reject("stream body", reason);
+        self.release();
     }
 
     fn append(self: *StreamConsumer, chunk: js.Value) !void {
@@ -164,12 +174,6 @@ pub const StreamConsumer = struct {
         package(self.kind, self.body.items, self.content_type, resolver, exec) catch |err| {
             return self.fail(exec, err);
         };
-        self.release();
-    }
-
-    fn onReadRejected(self: *StreamConsumer, reason: js.Value) void {
-        if (self.execution.js() == null) return;
-        reason.local.toLocal(self.resolver).reject("stream body", reason);
         self.release();
     }
 
