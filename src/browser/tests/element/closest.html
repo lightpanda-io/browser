@@ -93,3 +93,17 @@
   testing.expectEqual(true, caught);
 }
 </script>
+
+<script id=invalidSelectorThrowsSyntaxError>
+{
+  // Like matches() and querySelector(), an invalid selector must throw a
+  // SyntaxError DOMException, not a plain Error.
+  const para = document.getElementById('paragraph');
+  for (const sel of ['>', 'p[', ':not(', ':nth-child(x)', '[x=1]', ':unknown-pseudo']) {
+    let err = null;
+    try { para.closest(sel); } catch (e) { err = e; }
+    testing.expectEqual('SyntaxError', err && err.name);
+    testing.expectEqual(true, err instanceof DOMException);
+  }
+}
+</script>
