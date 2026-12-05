@@ -361,29 +361,32 @@ fn readDuration(self: *Media, arena: Allocator, frame: *Frame) ?f64 {
     const fallback_seconds = 5;
     if (self.asElement().getAttributeInterned("src")) |src| {
         if (src.len == 0) return null;
-        return sourceDuration(arena, src, frame) orelse fallback_seconds;
+        const duration = sourceDuration(arena, src, frame) catch return null;
+        return duration orelse fallback_seconds;
     }
     var fallback: ?f64 = null;
     var source = self.firstSource(null);
     while (source) |s| : (source = self.firstSource(s.asNode())) {
         const src = s.asElement().getAttributeInterned("src") orelse continue;
         if (src.len == 0) continue;
-        fallback = fallback_seconds;
-        if (sourceDuration(arena, src, frame)) |duration| {
-            return duration;
+        const duration = sourceDuration(arena, src, frame) catch continue;
+        if (duration) |d| {
+            return d;
         }
+        fallback = fallback_seconds;
     }
     return fallback;
 }
 
-// In seconds. Only for a WAV file in a data: URL: nothing is fetched.
-fn sourceDuration(arena: Allocator, src: []const u8, frame: *Frame) ?f64 {
-    const url = URL.resolve(arena, frame.base(), src, .{ .encoding = frame.charset }) catch return null;
+// In seconds, for a WAV file in a data: URL. Nothing is fetched: null for any
+// other source, an error for one that can't be played.
+fn sourceDuration(arena: Allocator, src: []const u8, frame: *Frame) error{Unplayable}!?f64 {
+    const url = URL.resolve(arena, frame.base(), src, .{ .encoding = frame.charset }) catch return error.Unplayable;
     if (isWavDataUrl(url) == false) {
         return null;
     }
-    const parsed = data_url.parse(arena, url) catch return null;
-    const file = wav.parse(parsed.body) catch return null;
+    const parsed = data_url.parse(arena, url) catch return error.Unplayable;
+    const file = wav.parse(parsed.body) catch return error.Unplayable;
     return @as(f64, @floatFromInt(file.frames)) / file.sample_rate;
 }
 

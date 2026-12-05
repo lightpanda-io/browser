@@ -384,15 +384,21 @@
   });
 </script>
 
-<script id="unreadable_wav" type=module>
+<script id="unreadable_source" type=module>
   const state = await testing.async();
   const audio = new Audio('data:audio/wav;base64,AAAA');
-  await Promise.race([once(audio, 'loadedmetadata'), once(audio, 'error')]);
+  let resolved = false;
+  await audio.play().then(() => { resolved = true; }, () => {});
+  await sleep(10);
 
   state.resolve();
   await state.done(() => {
-    testing.diverges('Lightpanda simulates a timeline for unreadable media', () => {
-      testing.expectEqual(5, audio.duration);
+    testing.expectEqual(true, isNaN(audio.duration));
+    testing.expectEqual(0, audio.currentTime);
+    testing.expectEqual(false, audio.ended);
+    // Chrome fires error and rejects play()
+    testing.diverges('Lightpanda fakes playback of a source it cannot read', () => {
+      testing.expectEqual(true, resolved);
     });
   });
 </script>
