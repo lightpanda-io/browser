@@ -276,3 +276,21 @@
   testing.expectEqual('row-resize', follows.cursor);
 }
 </script>
+
+<style>
+  #shorthand { background: #00ff00; }
+  #shorthand-override { background: red; }
+  #shorthand-override { background-color: blue; }
+  #shorthand-priority { background: red !important; }
+</style>
+<div id=shorthand></div>
+<div id=shorthand-override></div>
+<div id=shorthand-priority style="background-color: blue"></div>
+
+<script id=backgroundShorthand>
+{
+  testing.expectEqual('rgb(0, 255, 0)', getComputedStyle($('#shorthand')).backgroundColor);
+  testing.expectEqual('rgb(0, 0, 255)', getComputedStyle($('#shorthand-override')).backgroundColor);
+  testing.expectEqual('rgb(255, 0, 0)', getComputedStyle($('#shorthand-priority')).backgroundColor);
+}
+</script>

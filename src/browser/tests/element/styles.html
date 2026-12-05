@@ -562,3 +562,26 @@
   testing.expectEqual('rgb(255, 0, 0)', cs.backgroundColor);
 }
 </script>
+
+<script id=backgroundShorthandComputedColor>
+{
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  const computed = getComputedStyle(el);
+
+  el.style.cssText = 'background: #fff';
+  testing.expectEqual('rgb(255, 255, 255)', computed.backgroundColor);
+
+  // The shorthand and the longhand compete in one declaration block.
+  el.style.cssText = 'background: red; background-color: blue; background: #fff';
+  testing.expectEqual('rgb(255, 255, 255)', computed.backgroundColor);
+  el.style.backgroundColor = '#00ff00';
+  testing.expectEqual('rgb(0, 255, 0)', computed.backgroundColor);
+
+  el.style.cssText = 'background: red !important; background-color: blue';
+  testing.expectEqual('rgb(255, 0, 0)', computed.backgroundColor);
+
+  el.style.cssText = 'background-color: blue; background: none';
+  testing.expectEqual('rgba(0, 0, 0, 0)', computed.backgroundColor);
+}
+</script>
