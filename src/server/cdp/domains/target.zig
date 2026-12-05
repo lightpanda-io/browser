@@ -1409,6 +1409,78 @@ test "cdp.target: several targets in one browser context" {
     try testing.expectEqual(0, b.node_registry.lookup_by_id.count());
 }
 
+test "cdp.target: page-created popup is discoverable and closes independently" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Target.setDiscoverTargets", .params = .{ .discover = true } });
+    const targets = try createTargets(&ctx, 2);
+    const opener = targets[0];
+    const sibling = targets[1];
+    const opener_session_id = opener.session_id.?;
+    const opener_target_id = opener.target_id.?;
+    const sibling_target_id = sibling.target_id.?;
+
+    try ctx.processMessage(.{ .id = 2, .method = "Target.getTargets" });
+    const before = (try sentResult(&ctx, 2)).?;
+    try testing.expectEqual(2, before.object.get("targetInfos").?.array.items.len);
+
+    try ctx.processMessage(.{ .id = 3, .method = "Target.closeTarget", .params = .{ .targetId = &sibling_target_id } });
+    try ctx.expectSentResult(.{ .success = true }, .{ .id = 3 });
+    try ctx.expectSentEvent("Target.targetDestroyed", .{ .targetId = &sibling_target_id }, .{});
+
+    try ctx.processMessage(.{ .id = 4, .method = "Runtime.evaluate", .sessionId = opener_session_id, .params = .{
+        .expression = "document.title = 'opener'; globalThis.popup = window.open('about:blank', 'popup'); popup !== null",
+    } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "boolean", .value = true } }, .{ .id = 4 });
+
+    try ctx.processMessage(.{ .id = 5, .method = "Target.getTargets" });
+    const after = (try sentResult(&ctx, 5)).?;
+    const infos = after.object.get("targetInfos").?.array.items;
+    try testing.expectEqual(2, infos.len);
+
+    const popup_info = for (infos) |info| {
+        if (!std.mem.eql(u8, info.object.get("targetId").?.string, &opener_target_id)) break info;
+    } else return error.PopupTargetNotFound;
+    const popup_target_id = popup_info.object.get("targetId").?.string;
+    try testing.expectEqual("about:blank", popup_info.object.get("url").?.string);
+    try testing.expectEqual(&opener_target_id, popup_info.object.get("openerId").?.string);
+
+    const created = for (try sentEvents(&ctx, "Target.targetCreated")) |event| {
+        const info = event.object.get("params").?.object.get("targetInfo").?;
+        if (std.mem.eql(u8, info.object.get("targetId").?.string, popup_target_id)) break info;
+    } else return error.PopupTargetCreatedEventNotFound;
+    try testing.expectEqual(&opener_target_id, created.object.get("openerId").?.string);
+
+    const popup_session_id = for (try sentEvents(&ctx, "Target.attachedToTarget")) |event| {
+        const params = event.object.get("params").?;
+        const info = params.object.get("targetInfo").?;
+        if (std.mem.eql(u8, info.object.get("targetId").?.string, popup_target_id)) {
+            break params.object.get("sessionId").?.string;
+        }
+    } else return error.PopupAttachedEventNotFound;
+    try testing.expect(!std.mem.eql(u8, opener_session_id, popup_session_id));
+
+    try ctx.processMessage(.{ .id = 6, .method = "Runtime.evaluate", .sessionId = popup_session_id, .params = .{
+        .expression = "window.name",
+    } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "popup" } }, .{ .id = 6 });
+
+    try ctx.processMessage(.{ .id = 7, .method = "Target.closeTarget", .params = .{ .targetId = popup_target_id } });
+    try ctx.expectSentResult(.{ .success = true }, .{ .id = 7 });
+    try ctx.expectSentEvent("Target.targetDestroyed", .{ .targetId = popup_target_id }, .{});
+    try ctx.expectSentEvent("Target.detachedFromTarget", .{ .targetId = popup_target_id, .sessionId = popup_session_id }, .{});
+
+    try ctx.processMessage(.{ .id = 8, .method = "Runtime.evaluate", .sessionId = opener_session_id, .params = .{
+        .expression = "document.title + ':' + popup.closed",
+    } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "opener:true" } }, .{ .id = 8 });
+    try ctx.processMessage(.{ .id = 9, .method = "Target.getTargets" });
+    const remaining = (try sentResult(&ctx, 9)).?.object.get("targetInfos").?.array.items;
+    try testing.expectEqual(1, remaining.len);
+    try testing.expectEqual(&opener_target_id, remaining[0].object.get("targetId").?.string);
+}
+
 test "cdp.target: page events go to the session of their target" {
     var ctx = try testing.context();
     defer ctx.deinit();
