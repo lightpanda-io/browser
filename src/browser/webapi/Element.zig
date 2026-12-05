@@ -1324,14 +1324,11 @@ fn inheritsEditability(self: *Element, rich_only: bool) bool {
 
 /// Focusable without a tabindex attribute.
 fn isNativelyFocusable(self: *Element) bool {
-    if (self.is(Html) == null) {
-        return self.isSvgLink();
-    }
-
-    return switch (self.getTag()) {
+    const html = self.is(Html) orelse return self.isSvgLink();
+    return switch (html._type) {
         .button, .select, .textarea, .iframe => true,
-        .input => self.as(Html.Input)._input_type != .hidden,
-        .a, .area => self.getAttributeInterned("href") != null,
+        .input => html.subtype(Html.Input)._input_type != .hidden,
+        .anchor, .area => self.hasAttributeInterned("href"),
         else => false,
     };
 }
@@ -1341,22 +1338,17 @@ fn isNativelyFocusable(self: *Element) bool {
 // focus navigation.
 // https://html.spec.whatwg.org/multipage/interaction.html#focusable-area
 pub fn focusTabIndex(self: *Element) ?i32 {
-    if (self.isDisabled()) {
-        return null;
-    }
-
-    if (self.getAttributeInterned("tabindex")) |attr| {
-        if (Html.parseInteger(attr)) |tab_index| {
-            return tab_index;
-        } else {
-            // can't be parsed is treated the same as no tabindex
+    const index: i32 = blk: {
+        if (self.getAttributeInterned("tabindex")) |attr| {
+            if (Html.parseInteger(attr)) |value| break :blk value;
         }
-    }
 
-    if (self.isNativelyFocusable() or self.isEditingHost()) {
-        return 0;
-    }
-    return null;
+        // A dialog can receive focus when it opens, but isn't a Tab stop itself.
+        if (self.is(Html.Dialog) != null) break :blk -1;
+        if (self.isNativelyFocusable() or self.isEditingHost()) break :blk 0;
+        return null;
+    };
+    return if (self.isDisabled()) null else index;
 }
 
 // A focusable area that can take focus right now: connected, not inert and
@@ -1369,7 +1361,19 @@ pub fn isFocusable(self: *Element, frame: *Frame) bool {
     if (node.isConnected() == false) {
         return false;
     }
-    if (node.isInert(frame)) {
+    const modals = node.getDocument(frame)._modal_dialogs.items;
+    if (modals.len > 0) {
+        // Only the top modal and its flat-tree descendants can take focus.
+        // The modal itself escapes inertness inherited from its ancestors.
+        const modal = modals[modals.len - 1].asNode();
+        var current: ?*Node = node;
+        while (current) |ancestor| : (current = ancestor.flatTreeParent(frame)) {
+            if (ancestor.is(Element)) |el| {
+                if (el.hasInertAttribute()) return false;
+            }
+            if (ancestor == modal) break;
+        } else return false;
+    } else if (node.isInert(frame)) {
         return false;
     }
     return self.isVisible(frame);
@@ -1410,6 +1414,8 @@ pub fn focusWith(self: *Element, caret: FocusCaret, frame: *Frame) !void {
 
     const old_related: ?*EventTarget = if (old_active) |old| try blurFocusedArea(old, new_target, owner) else null;
 
+    if (doc._active_element != self) return; // A blur handler moved focus.
+
     if (caret == .restore) {
         // Place caret before the focus events fire
         try user_input.caretOnFocus(self, owner);
@@ -1420,6 +1426,8 @@ pub fn focusWith(self: *Element, caret: FocusCaret, frame: *Frame) !void {
     // Dispatch focus on new element (no bubble, composed)
     const focus_event = try FocusEvent.initTrusted(comptime .wrap("focus"), .{ .composed = true, .relatedTarget = old_related }, owner);
     try owner._event_manager.dispatch(new_target, focus_event.asEvent());
+
+    if (doc._active_element != self) return; // A focus handler moved focus.
 
     // Dispatch focusin on new element (bubbles, composed)
     const focusin_event = try FocusEvent.initTrusted(comptime .wrap("focusin"), .{ .bubbles = true, .composed = true, .relatedTarget = old_related }, owner);
