@@ -4194,9 +4194,7 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
     if ((vis.box != .block_level and vis.box != .table_row and vis.box != .table_row_group) or el.getTag().isReplacedOrControl() or vis.floated) {
         return .shrink;
     }
-    const parent = self.boxParent(el) orelse return .fill;
-    const parent_vis = self.visibilityProps(parent);
-    if (parent_vis.display != .flex or parent_vis.flex_column) {
+    if (vis.item_of != .row) {
         // Block, grid and column-flex containers stretch their children
         return .fill;
     }
@@ -4207,12 +4205,8 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
 pub fn isFlexRowItem(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    if (self.visibilityProps(el).position.outOfFlow()) {
-        return false;
-    }
-    const parent = self.boxParent(el) orelse return false;
-    const parent_vis = self.visibilityProps(parent);
-    return parent_vis.display == .flex and parent_vis.flex_column == false;
+    const vis = self.visibilityProps(el);
+    return vis.item_of == .row and vis.position.outOfFlow() == false;
 }
 
 /// A flex row that collects its items into multiple lines.
@@ -4592,13 +4586,9 @@ fn plainInline(self: *StyleManager, el: *Element) bool {
     if (vis.box != .inline_level or el.getTag().isReplacedOrControl()) {
         return false;
     }
-    // Floats, out-of-flow boxes and flex/grid items are blockified
-    if (vis.position.outOfFlow() or vis.floated) {
-        return false;
-    }
-    const parent = self.boxParent(el) orelse return false;
-    const parent_display = self.visibilityProps(parent).display;
-    return parent_display != .flex and parent_display != .grid;
+    // Floats and out-of-flow boxes are blockified (flex and grid items
+    // already are, see Visibility.Computed.resolve)
+    return vis.position.outOfFlow() == false and vis.floated == false;
 }
 
 /// The children lay out side by side: a flex row, a grid or a table row.
@@ -4980,24 +4970,12 @@ pub const UsedDisplay = enum {
     table_row_group,
 };
 
-pub const UsedBox = struct {
-    display: UsedDisplay,
-    // A flex or grid container: its children are blockified
-    blockifies_children: bool,
-};
-
-/// For a walk down the tree, which knows whether el's box parent blockifies
-/// it (see blockifiesChildren) without looking it up.
-pub fn usedBox(self: *StyleManager, el: *Element, in_flex_or_grid: bool) UsedBox {
+pub fn usedBox(self: *StyleManager, el: *Element) UsedDisplay {
     self.assertOwns(el);
-    self.rebuildIfDirty() catch return .{ .display = .@"inline", .blockifies_children = false };
+    self.rebuildIfDirty() catch return .@"inline";
     const visibility = self.visibilityProps(el);
-    const blockifies_children = switch (visibility.display) {
-        .flex, .grid => true,
-        .none, .other => false,
-    };
     if (visibility.display == .none) {
-        return .{ .display = .none, .blockifies_children = false };
+        return .none;
     }
     const kind: UsedDisplay = switch (visibility.box) {
         .block_level, .table => .block,
@@ -5009,24 +4987,10 @@ pub fn usedBox(self: *StyleManager, el: *Element, in_flex_or_grid: bool) UsedBox
     };
     const blockified = switch (kind) {
         .none, .block, .contents => false,
-        .@"inline", .table_cell, .table_row, .table_row_group => in_flex_or_grid or visibility.position.outOfFlow() or visibility.floated,
+        // A flex or grid item's box already is (Visibility.Computed.resolve)
+        .@"inline", .table_cell, .table_row, .table_row_group => visibility.position.outOfFlow() or visibility.floated,
     };
-    return .{
-        .display = if (blockified) .block else kind,
-        .blockifies_children = blockifies_children,
-    };
-}
-
-/// el's children, or its box parent's when el is display:contents, are
-/// flex or grid items.
-pub fn blockifiesChildren(self: *StyleManager, el: *Element) bool {
-    self.assertOwns(el);
-    self.rebuildIfDirty() catch return false;
-    const box = self.boxElement(el) orelse return false;
-    return switch (self.visibilityProps(box).display) {
-        .flex, .grid => true,
-        .none, .other => false,
-    };
+    return if (blockified) .block else kind;
 }
 
 /// position: absolute or fixed
@@ -7314,8 +7278,8 @@ const Box = enum(u3) {
     // (CSS Display §2.7)
     fn blockified(self: Box) Box {
         return switch (self) {
-            .inline_level, .atomic_inline => .block_level,
-            else => self,
+            .inline_level, .atomic_inline, .table_cell, .table_row, .table_row_group => .block_level,
+            .block_level, .contents, .table => self,
         };
     }
 };
@@ -8131,7 +8095,15 @@ const Visibility = struct {
         floated: bool = false,
     };
 
-    const Computed = packed struct(u29) {
+    // What a box's children are to it: a flex or grid container's are its
+    // items, laid out in a row by a flex row
+    const Items = enum(u2) {
+        none,
+        row,
+        other,
+    };
+
+    const Computed = packed struct(u32) {
         display: Display = .other,
         // Blockified for a flex or grid item, see resolve
         box: Box = .inline_level,
@@ -8150,9 +8122,11 @@ const Visibility = struct {
         position: Position = .static,
         floated: bool = false,
         in_fixed: bool = false, // This element or an ancestor
-        // A flex or grid container, or a display: contents box in one: its
-        // children are the container's items
-        holds_items: bool = false,
+        // What its children are to their box parent: its own, or its box
+        // parent's for a display: contents box
+        children_are: Items = .none,
+        // What it is to its box parent: its parent's children_are
+        item_of: Items = .none,
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
@@ -8160,7 +8134,7 @@ const Visibility = struct {
             const box = if (inherits) parent.box else own.box;
             return .{
                 .display = kind,
-                .box = if (parent.holds_items) box.blockified() else box,
+                .box = if (parent.children_are != .none) box.blockified() else box,
                 .keyword = own.keyword,
                 .flex_column = own.flex_column,
                 .flex_wrap = own.flex_wrap,
@@ -8175,7 +8149,12 @@ const Visibility = struct {
                 .position = own.position,
                 .floated = own.floated,
                 .in_fixed = own.position == .fixed or parent.in_fixed,
-                .holds_items = kind == .flex or kind == .grid or (box == .contents and parent.holds_items),
+                .children_are = if (box == .contents) parent.children_are else switch (kind) {
+                    .flex => if (own.flex_column) .other else .row,
+                    .grid => .other,
+                    .none, .other => .none,
+                },
+                .item_of = parent.children_are,
             };
         }
 

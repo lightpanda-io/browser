@@ -364,7 +364,7 @@ pub fn getRenderedText(self: *HtmlElement, writer: *std.Io.Writer, frame: *Frame
         return self.asNode().getTextContent(writer);
     }
 
-    switch (innerTextDisplay(self, style_manager.usedBox(el, false).display, mode)) {
+    switch (innerTextDisplay(self, style_manager.usedBox(el), mode)) {
         .skip, .replaced, .replaced_block => return,
         else => {},
     }
@@ -376,7 +376,6 @@ pub fn getRenderedText(self: *HtmlElement, writer: *std.Io.Writer, frame: *Frame
         .style_manager = style_manager,
         .preserve = !style_manager.whiteSpace(el).collapse,
         .transform = style_manager.textTransform(el),
-        .in_flex_or_grid = style_manager.blockifiesChildren(el),
     };
     defer state.scratch.deinit();
     try self.collectInnerText(&state, false);
@@ -757,9 +756,6 @@ const InnerTextState = struct {
     // rows of <thead>, <tbody> and <tfoot> are separated from each other too.
     saw_row: bool = false,
 
-    // The children being walked are flex or grid items, which are blockified
-    in_flex_or_grid: bool = false,
-
     fn requireBreaks(self: *InnerTextState, n: u8) void {
         if (n > self.pending_breaks) {
             self.pending_breaks = n;
@@ -885,8 +881,7 @@ fn handleChildElement(
     // visibility of el.parent doesn't matter. So we only care about visibility
     // on the element itself and then on each child. This is much simpler too.
     const el = he.asElement();
-    const box = state.style_manager.usedBox(el, state.in_flex_or_grid);
-    const used = box.display;
+    const used = state.style_manager.usedBox(el);
     if (used == .none) {
         return;
     }
@@ -922,13 +917,6 @@ fn handleChildElement(
     const own_transform = state.style_manager.ownTextTransform(el);
     if (own_transform != .inherit) {
         state.transform = own_transform;
-    }
-
-    // A display:contents element's children are its parent's items
-    const parent_in_flex_or_grid = state.in_flex_or_grid;
-    defer state.in_flex_or_grid = parent_in_flex_or_grid;
-    if (used != .contents) {
-        state.in_flex_or_grid = box.blockifies_children;
     }
 
     // just like text-transform, white-space also inherits

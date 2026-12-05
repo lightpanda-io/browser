@@ -40,8 +40,31 @@
   testing.expectEqual(600, one.getBoundingClientRect().width);
   testing.expectEqual(one.getBoundingClientRect().bottom, two.getBoundingClientRect().top);
 
+  // A row's items sit side by side, as wide as their text
+  block.style.cssText = 'display: flex; width: 600px';
+  testing.expectEqual(one.getBoundingClientRect().top, two.getBoundingClientRect().top);
+  testing.expectEqual(one.getBoundingClientRect().right, two.getBoundingClientRect().left);
+  testing.expectTrue(one.getBoundingClientRect().width < 600);
+
+  block.style.flexDirection = 'column';
+  testing.expectEqual(600, one.getBoundingClientRect().width);
+  testing.expectEqual(one.getBoundingClientRect().bottom, two.getBoundingClientRect().top);
+
   block.style.cssText = '';
   testing.expectEqual(one.getBoundingClientRect().top, two.getBoundingClientRect().top);
   testing.expectEqual(one.getBoundingClientRect().right, two.getBoundingClientRect().left);
+}
+</script>
+
+<div id=wrapped style="display: flex; width: 600px"><div style="display: contents"><div id=wrapped_item>one</div></div></div>
+<script id=contents_passes_the_row_on>
+{
+  // display: contents generates no box: its child is the row's item, as
+  // wide as its text, until the row turns into a column
+  const row = document.getElementById('wrapped');
+  const item = document.getElementById('wrapped_item');
+  testing.expectTrue(item.getBoundingClientRect().width < 600);
+  row.style.flexDirection = 'column';
+  testing.expectEqual(600, item.getBoundingClientRect().width);
 }
 </script>
