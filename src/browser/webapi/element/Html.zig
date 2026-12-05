@@ -447,15 +447,7 @@ pub fn click(self: *HtmlElement, frame: *Frame) !void {
         .pointerId = -1,
     }, frame)).asEvent();
 
-    if (!try frame._event_manager.dispatchCancelable(self.asEventTarget(), event)) {
-        // toggle the popover_target
-        const explicit: ?*Element = switch (self._type) {
-            .button => self.subtype(Button)._popover_target,
-            .input => self.subtype(Input)._popover_target,
-            else => null,
-        };
-        try popover.runInvokerActivation(self, explicit, frame);
-    }
+    try frame._event_manager.dispatch(self.asEventTarget(), event);
 }
 
 // TODO: Per spec, hidden is a tristate: true | false | "until-found".
