@@ -6922,12 +6922,17 @@ fn extractDeclared(comptime Declared: type, block: *const DeclarationBlock, fram
 // Computes CSS specificity for a selector.
 // Returns packed value: (id_count << 20) | (class_count << 10) | element_count
 pub fn computeSpecificity(selector: Selector.Selector) u32 {
+    return selectorSpecificity(selector, false);
+}
+
+fn selectorSpecificity(selector: Selector.Selector, relative: bool) u32 {
     var ids: u32 = 0;
     var classes: u32 = 0; // includes classes, attributes, pseudo-classes
     var elements: u32 = 0; // includes elements, pseudo-elements
 
-    // Count specificity for first compound
-    countCompoundSpecificity(selector.first(), &ids, &classes, &elements);
+    // The parser adds a leading :scope to every relative :has() argument.
+    // Only the compounds the author supplied contribute specificity.
+    if (!relative) countCompoundSpecificity(selector.first(), &ids, &classes, &elements);
 
     // Count specificity for subsequent segments
     for (selector.segments()) |segment| {
@@ -6955,7 +6960,7 @@ fn countCompoundSpecificity(compound: Selector.Compound, ids: *u32, classes: *u3
                     .not, .is, .has => |nested| {
                         var max_nested: u32 = 0;
                         for (nested) |nested_sel| {
-                            const spec = computeSpecificity(nested_sel);
+                            const spec = selectorSpecificity(nested_sel, pc == .has);
                             if (spec > max_nested) max_nested = spec;
                         }
                         // Unpack and add to our counts
@@ -10886,6 +10891,18 @@ test "StyleManager: placeSelector: keys inside a single-argument :where/:is" {
     // a dynamic pseudo-class outside the argument still skips the rule
     const focus = try SelectorParser.parseList(arena, ":where(.a):focus");
     try testing.expectEqual(null, placeSelector(unwrapWhere(focus[0])));
+}
+
+test "StyleManager: :has only counts the authored relative selector" {
+    const cases = .{
+        .{ ".tip:has(> *)", 1 << 10 },
+        .{ "div:has(+ .chip, ~ #chosen)", (1 << 20) + 1 },
+        .{ ":is(:has(:scope), :where(#chosen))", 1 << 10 },
+    };
+    inline for (cases) |case| {
+        const selectors = try SelectorParser.parseList(testing.arena_allocator, case[0]);
+        try testing.expectEqual(@as(u32, case[1]), computeSpecificity(selectors[0]));
+    }
 }
 
 test "StyleManager: computeSpecificity: :not() takes inner specificity" {
