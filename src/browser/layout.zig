@@ -1958,6 +1958,12 @@ fn columnItemHeight(self: *Element, owner: *Frame) ?f64 {
 // Whether the box's height is known without laying out its content (CSS
 // Sizing 3 "definite"): a percentage height of its content box resolves.
 fn definiteHeight(self: *Element, owner: *Frame) bool {
+    return knownDefinite(self, owner) orelse false;
+}
+
+// Null while a column above sizes its items: not definite yet, and not to be
+// remembered, by this box nor by one whose definiteness follows it
+fn knownDefinite(self: *Element, owner: *Frame) ?bool {
     const style_manager = &owner._style_manager;
     if (self.isRootContainer()) {
         return style_manager.rootHeight(self) != null;
@@ -1965,9 +1971,7 @@ fn definiteHeight(self: *Element, owner: *Frame) bool {
     if (style_manager.getCachedDefinite(self)) |definite| {
         return definite;
     }
-    // Null while a column above sizes its items: not definite yet, and not
-    // to be remembered
-    const definite = findDefinite(self, owner) orelse return false;
+    const definite = findDefinite(self, owner) orelse return null;
     style_manager.setCachedDefinite(self, definite);
     return definite;
 }
@@ -1979,7 +1983,7 @@ fn findDefinite(self: *Element, owner: *Frame) ?bool {
     }
     if (style_manager.heightPercent(self) != null) {
         const base = style_manager.containingBlock(self) orelse return true;
-        if (definiteFor(self, base, .percent, owner)) {
+        if (knownDefiniteFor(self, base, .percent, owner) orelse return null) {
             return true;
         }
     }
@@ -1987,14 +1991,14 @@ fn findDefinite(self: *Element, owner: *Frame) ?bool {
         return style_manager.heightInsets(self) != null;
     }
     switch (flexOf(self, style_manager.getCachedHeights(self), owner)) {
-        .row => return definiteFor(self, style_manager.boxParent(self) orelse return false, .item, owner),
+        .row => return knownDefiniteFor(self, style_manager.boxParent(self) orelse return false, .item, owner),
         .column => {
             // A definite column's items are, once it sized them
             const column = style_manager.boxParent(self) orelse return false;
             if (style_manager.sizingItems(column)) {
                 return null;
             }
-            return definiteFor(self, column, .item, owner);
+            return knownDefiniteFor(self, column, .item, owner);
         },
         .unknown, .none, .line => return false,
     }
@@ -2010,8 +2014,13 @@ const Reader = enum { percent, item };
 // that isn't definite: one getting a height drops its items without a mark,
 // which most rows, never definite, are spared.
 fn definiteFor(reader: *Element, container: *Element, comptime how: Reader, owner: *Frame) bool {
-    const definite = definiteHeight(container, owner);
-    if (how == .percent or definite) {
+    return knownDefiniteFor(reader, container, how, owner) orelse false;
+}
+
+// definiteFor, null while a column above sizes its items (see knownDefinite)
+fn knownDefiniteFor(reader: *Element, container: *Element, comptime how: Reader, owner: *Frame) ?bool {
+    const definite = knownDefinite(container, owner);
+    if (how == .percent or definite == true) {
         owner._style_manager.setHeightFrom(reader, container);
     }
     return definite;
