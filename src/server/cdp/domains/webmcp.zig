@@ -111,7 +111,7 @@ fn invokeTool(cmd: *CDP.Command) !void {
     invocation.* = .{
         .id = inv_id,
         .bc = bc,
-        .root_frame_id = frame.page.frame._frame_id,
+        .root_frame_id = target.frame_id.?,
         .loader_id = frame._loader_id,
         .signal = try AbortSignal.init(exec),
     };

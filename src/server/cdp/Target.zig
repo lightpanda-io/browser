@@ -279,6 +279,7 @@ pub fn close(self: *Target) !void {
 }
 
 pub fn sendClosedEvents(self: *Target) !void {
+    @import("domains/webmcp.zig").cancelAllPending(self);
     const cdp = self.cdp;
     const bc = self.bc;
     if (self.target_id) |*target_id| {
@@ -836,12 +837,12 @@ fn onExceptionThrown(ctx: *anyopaque, msg: *const Notification.ExceptionThrown) 
 
 fn onModelContextToolAdded(ctx: *anyopaque, event: *const Notification.ModelContextToolEvent) !void {
     const self: *Target = @ptrCast(@alignCast(ctx));
-    if (self.frame_id != event.exec.page.frame._frame_id) return;
+    if (!self.ownsFrame(event.exec.frameId())) return;
     return @import("domains/webmcp.zig").onToolAdded(self, event);
 }
 
 fn onModelContextToolRemoved(ctx: *anyopaque, event: *const Notification.ModelContextToolEvent) !void {
     const self: *Target = @ptrCast(@alignCast(ctx));
-    if (self.frame_id != event.exec.page.frame._frame_id) return;
+    if (!self.ownsFrame(event.exec.frameId())) return;
     return @import("domains/webmcp.zig").onToolRemoved(self, event);
 }
