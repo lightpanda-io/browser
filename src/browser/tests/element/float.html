@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .box { width: 600px; overflow: hidden }
+  .box > div { height: 100px }
+  .box > .left { float: left; width: 100px }
+  .box > .both { clear: both }
+</style>
+<body>
+<script>
+  function rect(el) {
+    const r = el.getBoundingClientRect();
+    return [r.left, r.top, r.width, r.height].join(',');
+  }
+
+  function make(html) {
+    const box = document.createElement('div');
+    box.className = 'box';
+    box.innerHTML = html;
+    document.body.appendChild(box);
+    return box;
+  }
+</script>
+
+<script id=sides>
+{
+  const box = make(`<div style="float:left;width:100px"></div><div style="float:right;width:150px"></div><div style="float:right;width:50px"></div>`);
+  const [a, b, c] = box.children;
+  const top = box.getBoundingClientRect().top;
+  testing.expectEqual([0, top, 100, 100].join(','), rect(a));
+  testing.expectEqual([450, top, 150, 100].join(','), rect(b));
+  testing.expectEqual([400, top, 50, 100].join(','), rect(c));
+  testing.expectEqual(100, box.offsetHeight);
+  box.remove();
+}
+</script>
+
+<script id=wraps-into-rows>
+{
+  // Seven thirds: three rows, the last one item
+  const box = make('<div style="float:left;width:33.3333%"></div>'.repeat(7));
+  const top = box.getBoundingClientRect().top;
+  const items = [...box.children];
+  testing.expectEqual('0,200,400,0,200,400,0', items.map(el => Math.round(el.getBoundingClientRect().left)).join(','));
+  testing.expectEqual('0,0,0,100,100,100,200', items.map(el => el.getBoundingClientRect().top - top).join(','));
+  testing.expectEqual(300, box.offsetHeight);
+
+  // Read last to first: the walk replays the floats before each one
+  box.style.width = '400px';
+  const lefts = [];
+  for (let i = items.length - 1; i >= 0; i--) {
+    lefts.unshift(Math.round(items[i].getBoundingClientRect().left));
+  }
+  testing.expectEqual('0,133,267,0,133,267,0', lefts.join(','));
+  testing.expectEqual(300, box.offsetHeight);
+  box.remove();
+}
+</script>
+
+<script id=drops-below>
+{
+  // Each one goes as high as it fits, never above the one before
+  const box = make(`
+    <div style="float:left;width:200px;height:50px"></div>
+    <div style="float:left;width:200px;height:80px"></div>
+    <div style="float:left;width:50px;height:30px"></div>
+    <div style="float:right;width:60px;height:30px"></div>`);
+  box.style.width = '300px';
+  const top = box.getBoundingClientRect().top;
+  const placed = [...box.children].map(el => {
+    const r = el.getBoundingClientRect();
+    return `${r.left}:${r.top - top}`;
+  });
+  testing.expectEqual('0:0,0:50,200:50,240:80', placed.join(','));
+  testing.expectEqual(130, box.offsetHeight);
+  box.remove();
+}
+</script>
+
+<script id=blocks-ignore-floats>
+{
+  // A block starts where it would without the float: beside it
+  const box = make(`
+    <div style="float:left;width:200px;height:1000px"></div>
+    <div id=main style="margin-left:220px"><div style="height:100px"></div></div>
+    <div style="height:30px"></div>`);
+  const [side, main, after] = box.children;
+  const top = box.getBoundingClientRect().top;
+  testing.expectEqual(top, main.getBoundingClientRect().top);
+  testing.expectEqual(220, main.getBoundingClientRect().left);
+  testing.expectEqual(top + 100, after.getBoundingClientRect().top);
+  // It holds its floats
+  testing.expectEqual(1000, box.offsetHeight);
+  box.remove();
+}
+</script>
+
+<script id=clear>
+{
+  const box = make(`
+    <div style="float:left;width:100px;height:200px"></div>
+    <div style="float:right;width:100px;height:300px"></div>
+    <div style="height:40px"></div>
+    <div style="clear:left;height:20px"></div>
+    <div style="clear:both;height:20px"></div>
+    <div style="height:20px"></div>`);
+  const [, , plain, left, both, after] = box.children;
+  const top = box.getBoundingClientRect().top;
+  testing.expectEqual(0, plain.getBoundingClientRect().top - top);
+  testing.expectEqual(200, left.getBoundingClientRect().top - top);
+  testing.expectEqual(300, both.getBoundingClientRect().top - top);
+  testing.expectEqual(320, after.getBoundingClientRect().top - top);
+  testing.expectEqual(340, box.offsetHeight);
+
+  // A float that clears goes below the ones it clears
+  const cleared = document.createElement('div');
+  cleared.style.cssText = 'float:left;clear:right;width:10px;height:10px';
+  box.insertBefore(cleared, plain);
+  testing.expectEqual(300, cleared.getBoundingClientRect().top - top);
+  box.remove();
+}
+</script>
+
+<script id=margins>
+{
+  // A float's margins don't collapse; the blocks' around it still do
+  const box = make(`
+    <div style="height:30px;margin-bottom:20px"></div>
+    <div style="float:left;width:100px;height:40px;margin:10px"></div>
+    <div style="height:30px;margin-top:15px"></div>`);
+  const [above, float, below] = box.children;
+  const top = box.getBoundingClientRect().top;
+  testing.expectEqual('10:60', `${float.getBoundingClientRect().left}:${float.getBoundingClientRect().top - top}`);
+  testing.expectEqual(50, below.getBoundingClientRect().top - top);
+  testing.expectEqual(110, box.offsetHeight);
+  box.remove();
+}
+</script>
+
+<script id=changes>
+{
+  const box = make('<div style="float:left;width:300px"></div>'.repeat(4));
+  const [a, b, c, d] = box.children;
+  const top = box.getBoundingClientRect().top;
+  testing.expectEqual(100, d.getBoundingClientRect().top - top);
+  testing.expectEqual(300, d.getBoundingClientRect().left);
+
+  // Taller: c goes beside it once b ends. d fits left of c at 150, but
+  // not left of an earlier left float it's beside (CSS 2 §9.5.1 rule 2)
+  a.style.height = '150px';
+  testing.expectEqual(100, c.getBoundingClientRect().top - top);
+  testing.expectEqual(300, c.getBoundingClientRect().left);
+  testing.expectEqual(200, d.getBoundingClientRect().top - top);
+  testing.expectEqual(0, d.getBoundingClientRect().left);
+  testing.expectEqual(300, box.offsetHeight);
+
+  // No longer floating: a block beside a, the floats after it below it
+  b.style.float = 'none';
+  testing.expectEqual(0, b.getBoundingClientRect().top - top);
+  testing.expectEqual(100, c.getBoundingClientRect().top - top);
+  testing.expectEqual(200, d.getBoundingClientRect().top - top);
+
+  // Appended at the end, beside the last one
+  const e = document.createElement('div');
+  e.style.cssText = 'float:right;width:100px';
+  box.appendChild(e);
+  testing.expectEqual(500, e.getBoundingClientRect().left);
+  testing.expectEqual(200, e.getBoundingClientRect().top - top);
+  box.remove();
+}
+</script>
+
+<script id=reads-after-removal>
+{
+  // Read in order, the walk goes on from where it stopped: until a float
+  // before that point goes
+  const box = make('<div style="float:left;width:200px"></div>'.repeat(6));
+  const items = [...box.children];
+  testing.expectEqual('0,200,400,0,200,400', items.map(el => el.getBoundingClientRect().left).join(','));
+  items[0].remove();
+  testing.expectEqual(400, items[3].getBoundingClientRect().left);
+  testing.expectEqual(box.getBoundingClientRect().top, items[3].getBoundingClientRect().top);
+  testing.expectEqual(0, items[4].getBoundingClientRect().left);
+  box.insertBefore(items[0], items[1]);
+  testing.expectEqual(0, items[3].getBoundingClientRect().left);
+  testing.expectEqual(200, items[4].getBoundingClientRect().left);
+  box.remove();
+}
+</script>
+
+<script id=read-after-float-shrinks>
+{
+  // The walk that placed f3 beside the tall float isn't where reading it
+  // again goes on from, once that float is short
+  const box = make(`
+    <div style="float:left;width:100px;height:500px"></div>
+    <div style="height:10px"></div>
+    <div style="position:absolute"></div>
+    <div style="float:left;width:100px"></div>`);
+  const [tall, , , f3] = box.children;
+  testing.expectEqual(100, f3.getBoundingClientRect().left);
+  tall.style.height = '5px';
+  testing.expectEqual(0, f3.getBoundingClientRect().left);
+  testing.expectEqual(box.getBoundingClientRect().top + 10, f3.getBoundingClientRect().top);
+  box.remove();
+}
+</script>
+
+<script id=css-wide-keywords>
+{
+  // A rule's float and clear, reset inline
+  const box = make('<div class=left></div><div class=left></div><div class=both></div>');
+  const [a, b, c] = box.children;
+  const top = box.getBoundingClientRect().top;
+  testing.expectEqual(100, b.getBoundingClientRect().left);
+  testing.expectEqual(100, c.getBoundingClientRect().top - top);
+  for (const keyword of ['unset', 'revert', 'initial']) {
+    b.style.float = keyword;
+    testing.expectEqual(0, b.getBoundingClientRect().left);
+    testing.expectEqual(0, b.getBoundingClientRect().top - top);
+    b.style.float = '';
+    c.style.clear = keyword;
+    testing.expectEqual(0, c.getBoundingClientRect().top - top);
+    c.style.clear = '';
+  }
+  box.remove();
+}
+</script>
+
+<script id=in-inline-parent>
+{
+  // Its block container's width is where it goes, not the inline's, from
+  // wherever on the line the inline starts. Both are 0 tall: not beside
+  // each other.
+  const box = make('<span><div style="float:right;width:100px"></div></span><span>x<b><div style="float:right;width:50px"></div></b></span>');
+  const right = box.querySelectorAll('div');
+  testing.expectEqual(500, right[0].getBoundingClientRect().left);
+  testing.expectEqual(550, right[1].getBoundingClientRect().left);
+  box.remove();
+}
+</script>
+
+<script id=not-in-flex>
+{
+  // A flex item doesn't float
+  const box = make('<div style="float:right;width:100px"></div><div style="float:right;width:100px"></div>');
+  box.style.display = 'flex';
+  const [a, b] = box.children;
+  testing.expectEqual(0, a.getBoundingClientRect().left);
+  testing.expectEqual(100, b.getBoundingClientRect().left);
+  box.remove();
+}
+</script>
+
+<script id=hit-test>
+{
+  const box = make('<div style="float:right;width:100px"></div><div style="float:right;width:100px"></div>');
+  const [a, b] = box.children;
+  const top = box.getBoundingClientRect().top;
+  testing.expectEqual(a, document.elementFromPoint(550, top + 50));
+  testing.expectEqual(b, document.elementFromPoint(450, top + 50));
+  testing.expectEqual(box, document.elementFromPoint(50, top + 50));
+  box.remove();
+}
+</script>

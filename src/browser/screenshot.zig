@@ -1357,7 +1357,7 @@ const BoxCollector = struct {
         // Lays out as a box of its own: a block, a positioned box, a flex
         // row's item or a table cell, a grid item, a replaced element
         const owns_box = role != .line or stacked or isReplaced(tag) or switch (style_manager.alongside(el)) {
-            .row, .grid => true,
+            .row, .grid, .float => true,
             .block, .line => false,
         };
         if (owns_box == false) {
