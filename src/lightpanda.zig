@@ -205,13 +205,17 @@ fn acceptsMarkdown(opts: FetchOpts) bool {
 
 const markdown_accept = "Accept: text/markdown,text/html;q=0.9,application/xhtml+xml;q=0.9,application/xml;q=0.8,*/*;q=0.7";
 
-/// `.load`, not `.done`: pages with constant background activity never go
-/// quiescent, so `.done` just rides the `wait_ms` cap. A lone
-/// `wait_selector`/`wait_script` is itself the wait, so no level applies
-/// unless given explicitly.
+/// `.networkidle`, not `.load`: `.load` fires when the initial document
+/// finishes, before an SPA's post-load fetches resolve, so the dump is the
+/// empty shell. `.networkidle` waits until the network is quiet, which is
+/// when an SPA has fetched its data and rendered. Trade-off: pages with
+/// constant background activity never go network-idle, so the wait rides
+/// the `wait_ms` cap on those — the same behaviour `.done` already had. A
+/// lone `wait_selector`/`wait_script` is itself the wait, so no level
+/// applies unless given explicitly.
 fn resolveWaitUntil(opts: FetchOpts) ?Config.WaitUntil {
     if (opts.wait_until) |wu| return wu;
-    if (opts.wait_selector == null and opts.wait_script == null) return .load;
+    if (opts.wait_selector == null and opts.wait_script == null) return .networkidle;
     return null;
 }
 
@@ -803,7 +807,7 @@ test "dumpContent: structured_data" {
 }
 
 test "fetch: resolveWaitUntil" {
-    try testing.expectEqual(.load, resolveWaitUntil(.{ .dump = .{} }));
+    try testing.expectEqual(.networkidle, resolveWaitUntil(.{ .dump = .{} }));
     try testing.expectEqual(.done, resolveWaitUntil(.{ .dump = .{}, .wait_until = .done }));
     try testing.expectEqual(null, resolveWaitUntil(.{ .dump = .{}, .wait_selector = "#main" }));
     try testing.expectEqual(null, resolveWaitUntil(.{ .dump = .{}, .wait_script = "true" }));
