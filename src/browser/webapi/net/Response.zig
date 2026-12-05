@@ -589,4 +589,5 @@ pub const JsApi = struct {
 const testing = @import("../../../testing.zig");
 test "WebApi: Response" {
     try testing.htmlRunner("net/response.html", .{});
+    try testing.htmlRunner("net/response_broken_then.html", .{});
 }
