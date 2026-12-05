@@ -359,6 +359,10 @@ pub fn msToNextTask(self: *Browser) ?u64 {
     return self.env.msToNextTask();
 }
 
+pub fn msToNextBlockingTask(self: *Browser) ?u64 {
+    return self.env.msToNextBlockingTask();
+}
+
 pub fn runIdleTasks(self: *const Browser) void {
     self.env.runIdleTasks();
 }

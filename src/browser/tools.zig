@@ -2056,7 +2056,7 @@ pub fn settleAction(session: *lp.Session, registry: *NodeRegistry, scope: Action
     // Skipped after a navigation: the new page's timers would hold the watch
     // for its full budget, and the old page's pending popup died with it.
     if (scope.await_late_popup and page == before and page.page.popups.items.len == scope.popups) {
-        watchPopups(session, scope.popups, .done, late_popup_budget_ms) catch |err| switch (err) {
+        watchLatePopup(session, scope.popups) catch |err| switch (err) {
             // A cancel must not come out as a plain "Clicked".
             error.Cancelled => return ToolError.Cancelled,
             // Best effort: any other tick error just ends the watch.
@@ -2101,6 +2101,40 @@ fn drainNavigation(session: *lp.Session, registry: *NodeRegistry, before: ?*lp.F
 // Handlers that fetch or set a timer before `window.open`. A quiet page pays
 // nothing; a busy one pays at most this.
 const late_popup_budget_ms = 1000;
+
+/// Watch for a window the action opens late. Ends once one opens, or once
+/// nothing could still open one inside the budget: an unrelated timer due
+/// after the deadline must not hold the watch for its full length.
+fn watchLatePopup(session: *lp.Session, popups_before: usize) !void {
+    const frame = session.currentFrame() orelse return;
+    const Watch = struct {
+        session: *lp.Session,
+        frame_id: u32,
+        popups_before: usize,
+        deadline: u64,
+
+        pub fn met(self: @This()) !bool {
+            const page = self.session.pendingOrLivePage(self.frame_id) orelse return true;
+            if (page.popups.items.len > self.popups_before) return true;
+            const browser = self.session.browser;
+            if (!browser.http_client.activity().idle()) return false;
+            if (browser.foreground_task_posted.load(.acquire)) return false;
+            const next_ms = browser.msToNextBlockingTask() orelse return true;
+            return lp.datetime.milliTimestamp(.boot) + next_ms >= self.deadline;
+        }
+    };
+    const watch: Watch = .{
+        .session = session,
+        .frame_id = frame.page.frame._frame_id,
+        .popups_before = popups_before,
+        .deadline = lp.datetime.milliTimestamp(.boot) + late_popup_budget_ms,
+    };
+    var runner = session.runner(.{});
+    runner.waitUntil(watch.frame_id, late_popup_budget_ms, watch) catch |err| switch (err) {
+        error.Timeout => {},
+        else => return err,
+    };
+}
 
 /// Wait for `until`, ending early once the page opens a window. The runner
 /// re-resolves the page each tick, so a navigation mid-wait can't leave it

@@ -222,6 +222,28 @@ pub fn msToNext(self: *Scheduler) ?u64 {
     return if (run_at <= now) 0 else run_at - now;
 }
 
+/// `msToNext`, counting only tasks that hold the page open (`blocks_done`).
+pub fn msToNextBlocking(self: *Scheduler) ?u64 {
+    if (self.blocking == 0) {
+        return null;
+    }
+    if (self.immediate.isEmpty() == false or self.front.isEmpty() == false) {
+        return 0;
+    }
+    var run_at: u64 = std.math.maxInt(u64);
+    var it = self.timed.iterator();
+    while (it.next()) |task| {
+        if (task.blocks_done) {
+            run_at = @min(run_at, task.runAt());
+        }
+    }
+    if (run_at == std.math.maxInt(u64)) {
+        return null;
+    }
+    const now = lp.datetime.milliTimestamp(.boot);
+    return if (run_at <= now) 0 else run_at - now;
+}
+
 fn nextKey(self: *Scheduler, run_at: u64) u64 {
     if (comptime lp.IS_DEBUG) {
         std.debug.assert(run_at >> (64 - SEQ_BITS) == 0);
