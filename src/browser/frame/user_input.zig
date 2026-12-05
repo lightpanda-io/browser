@@ -2201,6 +2201,28 @@ fn editingHostOf(node: *Node) ?*Element {
     return outermostEditingHost(el);
 }
 
+// A replacement spanning complete inline runs inherits the first run's
+// formatting. Its emptied formatting elements are no longer in the document.
+fn removeConsumedFormatting(frame: *Frame, start: *Node, common: *Node) !?inline_format.TypingStyle {
+    var wrapper = start;
+    while (wrapper.parentElement()) |el| {
+        if (el.asNode() == common or wrapper.previousSibling() != null or wrapper.nextSibling() != null) break;
+        // Richer styles need more than the four inline formatting commands.
+        if (el.hasAttributeInterned("style") or el.hasAttributeInterned("class")) break;
+        switch (el.getTag()) {
+            .b, .strong, .i, .em, .u, .s, .strike, .span => wrapper = el.asNode(),
+            else => break,
+        }
+    }
+    if (wrapper == start) return null;
+    var style = inline_format.TypingStyle.initFill(null);
+    for (std.enums.values(inline_format.Format)) |format| {
+        style.set(format, inline_format.caretState(frame, start, format));
+    }
+    _ = try wrapper.parentNode().?.removeChild(wrapper, frame);
+    return style;
+}
+
 /// The edit part of insertIntoEditingHost, without the events that can cancel
 /// it: replaces the selection in `host_el` with `text`, leaves the caret after
 /// it and fires input.
@@ -2208,7 +2230,7 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
     const host = host_el.asNode();
     const selection = &frame.document._selection;
     // formatting chosen at a collapsed caret (execCommand('bold'))
-    const typing_style = inline_format.takeTypingStyle(frame.document);
+    var typing_style = inline_format.takeTypingStyle(frame.document);
     var container: *Node, var offset: u32 = firstCaretPosition(host);
     if (selection._range) |range| {
         const abstract = range.asAbstractRange();
@@ -2224,9 +2246,11 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
                 // DOM Range collapses between the surviving wrappers. Type
                 // in the first run so replacing formatted text keeps its style.
                 if (replace_inline and host.contains(start)) {
+                    const consumed = start.getLength() == 0 and end.getLength() == 0;
                     if (end.getLength() == 0 and host.contains(end)) try removeEmptyInlines(frame, common, end);
                     try range.setStart(start, start.getLength());
                     try range.setEnd(start, start.getLength());
+                    if (consumed) typing_style = try removeConsumedFormatting(frame, start, common);
                 }
             }
             container = abstract.getStartContainer();
@@ -4826,7 +4850,7 @@ test "user_input: boundary keys keep subsequent typing on the selected hard line
     try testEditingKey(frame, .{ .key = "X" }, "X");
     try testing.expect((try ls.local.compileAndRun("e.firstChild.textContent === 'abX'", null)).isTrue());
 
-    _ = try ls.local.compileAndRun("reset('<b>abc</b><i>def</i>'); s.collapse(e.lastChild.firstChild, 1); s.extend(e.firstChild.firstChild, 2)", null);
+    _ = try ls.local.compileAndRun("reset('<b id=a>abc</b><i id=b>def</i>'); const originalBold = e.firstChild; s.collapse(e.lastChild.firstChild, 1); s.extend(e.firstChild.firstChild, 2)", null);
     try testEditingKey(frame, .{ .key = "Home", .shiftKey = true }, null);
     try testEditingKey(frame, .{ .key = "End", .shiftKey = true }, null);
     const mac = @import("builtin").os.tag == .macos;
@@ -4836,7 +4860,17 @@ test "user_input: boundary keys keep subsequent typing on the selected hard line
         "s.anchorNode === e.lastChild.firstChild && s.anchorOffset === 1 && s.focusNode === s.anchorNode && s.focusOffset === 3";
     try testing.expect((try ls.local.compileAndRun(endpoints, null)).isTrue());
     try testEditingKey(frame, .{ .key = "X" }, "X");
-    try testing.expect((try ls.local.compileAndRun(if (mac) "e.innerHTML === '<b>X</b>'" else "e.innerHTML === '<b>abc</b><i>dX</i>'", null)).isTrue());
+    try testing.expect((try ls.local.compileAndRun(if (mac) "e.innerHTML === '<b>X</b>' && !originalBold.isConnected" else "e.innerHTML === '<b id=\"a\">abc</b><i id=\"b\">dX</i>'", null)).isTrue());
+
+    // Exercise whole-line replacement on platforms where Shift+End keeps the anchor.
+    _ = try ls.local.compileAndRun("reset('<b id=removed>abc</b><i>def</i>'); const removed = e.firstChild; s.collapse(removed.firstChild, 0); s.extend(e.lastChild.firstChild, 3)", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("e.innerHTML === '<b>X</b>' && !removed.isConnected && document.getElementById('removed') === null", null)).isTrue());
+
+    // A surviving prefix still belongs to the original element.
+    _ = try ls.local.compileAndRun("reset('<b id=a>abc</b><i>def</i>'); const prefix = e.firstChild; s.collapse(prefix.firstChild, 1); s.extend(e.lastChild.firstChild, 3)", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("e.firstChild === prefix && document.getElementById('a') === prefix && e.textContent === 'aX'", null)).isTrue());
 
     _ = try ls.local.compileAndRun("reset('<b>ab</b><br><span contenteditable=false>lock</span>cd'); s.collapse(e, 2)", null);
     try testEditingKey(frame, .{ .key = "End" }, null);
