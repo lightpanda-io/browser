@@ -50,6 +50,7 @@ const KeyboardEvent = @import("../webapi/event/KeyboardEvent.zig");
 const DragEvent = @import("../webapi/event/DragEvent.zig");
 const DataTransfer = @import("../webapi/DataTransfer.zig");
 
+const popover = @import("../webapi/element/popover.zig");
 const inline_format = @import("inline_format.zig");
 
 const log = lp.log;
@@ -1579,42 +1580,30 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
         },
         .input => {
             const input = html_element.subtype(Element.Html.Input);
-            // Per HTML §4.10.18.6.4 "Image Button state (type=image)", clicking an
-            // image button submits its form. The form-data set already gets the
-            // submitter's coordinate fields appended via FormData.collectForm
-            // (see src/browser/webapi/net/FormData.zig).
-            // A disabled submit button has no activation behavior; isDisabled
-            // also covers an ancestor <fieldset disabled>, which a synthetic
-            // dispatchEvent click does not otherwise check.
-            if (input._input_type == .submit or input._input_type == .image) {
-                if (element.isDisabled()) {
-                    return;
-                }
-                return frame.submitForm(element, input.getForm(), .{ .user_initiated = user_initiated });
+            switch (input._input_type) {
+                .submit, .image, .reset, .button => {},
+                else => return,
             }
-            if (input._input_type == .reset) {
-                if (element.isDisabled()) {
-                    return;
+            if (element.isDisabled()) return;
+            if (input._input_type != .button) {
+                if (input.getForm()) |form| {
+                    if (input._input_type == .reset) return form.reset(frame);
+                    return frame.submitForm(element, form, .{ .user_initiated = user_initiated });
                 }
-                const form = input.getForm() orelse return;
-                return form.reset(frame);
             }
+            return popover.runInvokerActivation(html_element, input._popover_target, frame);
         },
         .button => {
+            if (element.isDisabled()) return;
             const button = html_element.subtype(Element.Html.Button);
-            if (std.mem.eql(u8, button.getType(), "submit")) {
-                if (element.isDisabled()) {
-                    return;
+            const typ = button.getType();
+            if (!std.mem.eql(u8, typ, "button")) {
+                if (button.getForm()) |form| {
+                    if (std.mem.eql(u8, typ, "reset")) return form.reset(frame);
+                    return frame.submitForm(element, form, .{ .user_initiated = user_initiated });
                 }
-                return frame.submitForm(element, button.getForm(), .{ .user_initiated = user_initiated });
             }
-            if (std.mem.eql(u8, button.getType(), "reset")) {
-                if (element.isDisabled()) {
-                    return;
-                }
-                const form = button.getForm() orelse return;
-                return form.reset(frame);
-            }
+            return popover.runInvokerActivation(html_element, button._popover_target, frame);
         },
         .label => {
             const label = html_element.subtype(Element.Html.Label);
