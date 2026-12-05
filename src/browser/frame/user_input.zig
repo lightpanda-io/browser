@@ -5736,6 +5736,37 @@ test "user_input: hover in a selector-list argument preserves unrelated styles a
     try testing.expectEqual(version, frame.page.style_version);
 }
 
+test "user_input: opacity hover keeps container answers while a hover width change updates them" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.head.appendChild(document.createElement('style'));
+        \\style.textContent = ':is(.group .large, .bigger):hover {min-width:500px} #paint:hover + #badge {opacity:0} #panel {container-type:inline-size;width:100px} :where(.other, #resize):hover + #panel {width:300px} #tip {display:none} @container (min-width:200px) {#tip {display:block}}';
+        \\document.body.insertAdjacentHTML('beforeend', '<button id="paint">paint</button><span id="badge">badge</span><button id="resize">resize</button><div id="panel"><span id="tip">tip</span></div>');
+        \\const tipVisible = () => document.getElementById('tip').checkVisibility();
+        \\const badgeVisible = () => document.getElementById('badge').checkVisibility({opacityProperty:true});
+    , null);
+    const outside = frame.document.getElementById("target").?.asNode();
+    const paint = frame.document.getElementById("paint").?.asNode();
+    const resize = frame.document.getElementById("resize").?.asNode();
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!tipVisible() && badgeVisible()", null)).isTrue());
+    const sm = &frame._style_manager;
+    try testing.expect(sm.query_results.count() > 0);
+    try actions.hover(paint, frame);
+    try testing.expect(!sm.queries_stale);
+    try testing.expect((try ls.local.compileAndRun("!badgeVisible() && !tipVisible()", null)).isTrue());
+    try actions.hover(resize, frame);
+    try testing.expect((try ls.local.compileAndRun("badgeVisible() && tipVisible()", null)).isTrue());
+    try actions.hover(outside, frame);
+    try testing.expect((try ls.local.compileAndRun("!tipVisible()", null)).isTrue());
+}
+
 test "user_input: hover reports the element's centre point" {
     const page = try testing.pageTest("input_click_coords.html", .{});
     defer page.close();

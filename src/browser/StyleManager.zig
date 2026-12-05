@@ -882,8 +882,6 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
     // Before anything is collected: a rule no bucket holds reads nothing
     const placement = placeSelector(matched) orelse return;
     const deep = siblingsReachDescendants(selector);
-    try self.collectAttributeNames(selector, false, deep);
-    self.siblings.addNext(nextReach(selector), deep);
     var boxes = BoxReach.of(props).widest(.of(important));
     var groups = declaredGroups(props).unionWith(declaredGroups(important));
     if (unresolved) |blocks| {
@@ -902,6 +900,8 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
             }
         }
     }
+    try self.collectAttributeNames(selector, false, deep, boxes != .none or groups.intersectWith(query_affecting_memos).count() != 0);
+    self.siblings.addNext(nextReach(selector), deep);
     try self.collectClassReach(selector, .subtree, true, matched.rightmost(), .{ .boxes = boxes, .groups = groups, .values = true });
     for ([_]?ZIndex{ props.geometry.z_index, important.geometry.z_index }) |z| {
         if ((z orelse .auto) != .auto) {
@@ -952,8 +952,8 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
 
 // `nested`: an argument of :not(), :is()..., not a rule's own selector.
 // `deep`: the rule's siblingsReachDescendants.
-fn collectAttributeNames(self: *StyleManager, selector: Selector.Selector, nested: bool, deep: bool) Allocator.Error!void {
-    try self.collectCompoundAttributeNames(selector.first(), nested, deep, .{ .following = if (nested) null else selector.segments() });
+fn collectAttributeNames(self: *StyleManager, selector: Selector.Selector, nested: bool, deep: bool, sizes: bool) Allocator.Error!void {
+    try self.collectCompoundAttributeNames(selector.first(), nested, deep, .{ .sizes = sizes, .following = if (nested) null else selector.segments() });
     for (selector.segments(), 0..) |segment, i| {
         switch (segment.combinator) {
             .subsequent_sibling => {
@@ -968,7 +968,7 @@ fn collectAttributeNames(self: *StyleManager, selector: Selector.Selector, neste
             // counted by nextReach
             .next_sibling, .descendant, .child => {},
         }
-        try self.collectCompoundAttributeNames(segment.compound(), nested, deep, .{ .following = if (nested) null else selector.segments()[i + 1 ..] });
+        try self.collectCompoundAttributeNames(segment.compound(), nested, deep, .{ .sizes = sizes, .following = if (nested) null else selector.segments()[i + 1 ..] });
     }
 }
 
@@ -994,9 +994,9 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
                     for (selectors) |argument| {
                         if (argument.segments().len == 0) {
                             // The argument tests the same element as this compound.
-                            try self.collectCompoundAttributeNames(argument.first(), true, deep, .{ .following = hover.following, .enclosing = compound });
+                            try self.collectCompoundAttributeNames(argument.first(), true, deep, .{ .sizes = hover.sizes, .following = hover.following, .enclosing = compound });
                         } else {
-                            try self.collectAttributeNames(argument, true, deep);
+                            try self.collectAttributeNames(argument, true, deep, hover.sizes);
                         }
                     }
                     continue;
@@ -1033,7 +1033,7 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
             else => continue,
         };
         for (arguments) |selector| {
-            try self.collectAttributeNames(selector, true, deep);
+            try self.collectAttributeNames(selector, true, deep, hover.sizes);
         }
     }
 }
@@ -1426,6 +1426,7 @@ const Compounds = struct {
 };
 
 const HoverPosition = struct {
+    sizes: bool,
     // Combinators from the hovered compound to the rule subject. Unknown
     // inside a relational selector or a complex selector-list argument.
     following: ?[]const Selector.Segment,
@@ -1436,6 +1437,8 @@ const HoverPosition = struct {
 // subtree through X:hover + Y. Unknown and wider sibling dependencies use
 // the full style stamp. Compounds keeps one necessary key per selector.
 const HoverReads = struct {
+    // Hovered elements whose rules can change boxes or cached container answers.
+    sizing: Compounds = .{},
     subtree: Compounds = .{},
     next: Compounds = .{},
     full: bool = false,
@@ -1455,10 +1458,28 @@ const HoverReads = struct {
             self.full = true;
             return;
         };
+        if (pos.sizes) try addKey(&self.sizing, allocator, compound, pos.enclosing);
+        try addKey(reads, allocator, compound, pos.enclosing);
+    }
+
+    fn addKey(reads: *Compounds, allocator: Allocator, compound: Selector.Compound, enclosing: ?Selector.Compound) !void {
         if (reads.any or try reads.keys.add(allocator, compound)) return;
-        // A bare :hover in .chip:not(:hover) still requires .chip for this
-        // rule to change. Without either key, any element can affect it.
-        try reads.add(allocator, pos.enclosing);
+        if (enclosing) |outer| {
+            if (try reads.keys.add(allocator, outer)) return;
+        }
+        // :is(.group .button, .link):hover requires the hovered element to
+        // match one branch's subject. An unkeyed branch can match anything.
+        for (compound.parts) |part| {
+            if (part != .pseudo_class) continue;
+            switch (part.pseudo_class) {
+                .is, .where => |selectors| {
+                    for (selectors) |selector| try reads.add(allocator, selector.rightmost());
+                    return;
+                },
+                else => {},
+            }
+        }
+        reads.any = true;
     }
 };
 
@@ -2175,7 +2196,7 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
         }
     }
 
-    return self.dropStateRoots(roots[0..len]);
+    return self.dropStateRoots(roots[0..len], true);
 }
 
 // Walk only the elements whose :hover match flips. The common ancestors
@@ -2185,10 +2206,12 @@ pub fn hoverChanged(self: *StyleManager, old: *Element, new: *Element) bool {
     if (self.dirty or self.hover.full or self.frame.page.element_shadow_roots.count() != 0) return false;
     var roots: [16]*Node = undefined;
     var count: usize = 0;
+    var sizes = false;
     for ([_][2]*Element{ .{ old, new }, .{ new, old } }) |pair| {
         var current: ?*Element = pair[0];
         while (current) |el| : (current = el.parentElement()) {
             if (el.asNode().contains(pair[1].asNode())) break;
+            sizes = sizes or self.hover.sizing.matches(el);
             if (self.hover.subtree.matches(el)) {
                 if (count == roots.len) return false;
                 roots[count] = el.asNode();
@@ -2204,11 +2227,11 @@ pub fn hoverChanged(self: *StyleManager, old: *Element, new: *Element) bool {
         }
     }
     if (count == 0) return true;
-    self.markQueriesStale();
-    return self.dropStateRoots(roots[0..count]);
+    if (sizes) self.markQueriesStale();
+    return self.dropStateRoots(roots[0..count], sizes);
 }
 
-fn dropStateRoots(self: *StyleManager, roots: []const *Node) bool {
+fn dropStateRoots(self: *StyleManager, roots: []const *Node, sizes: bool) bool {
     var memos: Memos = .empty;
     var budget: usize = 0;
     inline for (group_fields) |field| {
@@ -2219,10 +2242,10 @@ fn dropStateRoots(self: *StyleManager, roots: []const *Node) bool {
         }
     }
     if (budget == 0) {
-        self.bumpLayout();
+        if (sizes) self.bumpLayout();
         return true;
     }
-    var boxes: BoxScope = .init(self, &memos, &budget);
+    var boxes: BoxScope = if (sizes) .init(self, &memos, &budget) else .{ .style_manager = self, .memos = &memos, .scoped = false };
     for (roots) |root| {
         if (root._type == .document) {
             return false;
@@ -2234,7 +2257,8 @@ fn dropStateRoots(self: *StyleManager, roots: []const *Node) bool {
         if (self.dropSubtree(root, memos, &budget) == false) {
             return false;
         }
-        self.recordDropped(root);
+        // A partial drop leaves layout entries that a later size change must evict.
+        if (sizes) self.recordDropped(root);
     }
     return true;
 }
@@ -10298,7 +10322,7 @@ fn trackVarSelector(self: *StyleManager, selector: Selector.Selector, reach: Mem
     // Like parsedRules: these are never matched
     _ = getBucketKey(selector.rightmost()) orelse return;
     const deep = siblingsReachDescendants(selector);
-    try self.collectAttributeNames(selector, false, deep);
+    try self.collectAttributeNames(selector, false, deep, reach.intersectWith(query_affecting_memos).count() != 0);
     self.siblings.addNext(nextReach(selector), deep);
     try self.collectClassReach(selector, .subtree, true, selector.rightmost(), .{ .boxes = .ofMemos(reach), .groups = reach, .values = false });
 }
