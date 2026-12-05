@@ -71,3 +71,30 @@
   testing.expectEqual(true, $('#valid-form').reportValidity());
 }
 </script>
+
+<form id="owned-outside"></form>
+<div>
+  <input type="email" id="external-bad" form="owned-outside" value="not-an-email">
+  <input type="email" id="external-good" form="owned-outside" value="ok@example.com">
+</div>
+
+<form id="inner-foreign">
+  <input type="text" required id="foreign-child" form="other-form">
+</form>
+<form id="other-form"></form>
+
+<script id="valid_invalid_form_attr_association">
+{
+  // controls associated via form= outside the subtree count toward the form
+  testing.expectEqual(true, $('#owned-outside').matches(':invalid'));
+  testing.expectEqual(false, $('#owned-outside').matches(':valid'));
+  $('#external-bad').value = 'fixed@example.com';
+  testing.expectEqual(true, $('#owned-outside').matches(':valid'));
+  testing.expectEqual(false, $('#owned-outside').matches(':invalid'));
+
+  // a descendant owned by a different form must not count toward this form
+  testing.expectEqual(true, $('#inner-foreign').matches(':valid'));
+  testing.expectEqual(false, $('#inner-foreign').matches(':invalid'));
+  testing.expectEqual(true, $('#other-form').matches(':invalid'));
+}
+</script>
