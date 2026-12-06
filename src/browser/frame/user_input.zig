@@ -1879,6 +1879,12 @@ pub fn handleKeydown(frame: *Frame, target: *Node, event: *Event) !void {
         return editKey(frame, keyboard_event, textarea, key);
     }
 
+    if (key == .Home or key == .End) {
+        const element = target.is(Element) orelse return;
+        const host = outermostEditingHost(element) orelse return;
+        return moveToEditingBoundary(frame, host, keyboard_event, key == .End);
+    }
+
     if (key == .Backspace or key == .Delete) {
         if (keyboard_event.getCtrlKey() or keyboard_event.getAltKey() or keyboard_event.getMetaKey()) {
             // TODO: delete word/line with the right modifier
@@ -1889,6 +1895,183 @@ pub fn handleKeydown(frame: *Frame, target: *Node, event: *Event) !void {
             return deleteInEditingHost(frame, element, key == .Delete);
         }
     }
+}
+
+fn moveToEditingBoundary(frame: *Frame, host: *Element, event: *KeyboardEvent, end: bool) !void {
+    if (event.getAltKey() or event.getMetaKey() or !selectionEditableIn(host, frame.document)) {
+        return;
+    }
+    const selection = &frame.document._selection;
+    const sm = &frame._style_manager;
+    const focus = selection.getFocusNode() orelse return;
+    const focus_offset = selection.getFocusOffset();
+    // macOS extends the ordered range outward from its leading/trailing
+    // endpoint, even when that endpoint is the anchor on a different line.
+    const move_anchor = @import("builtin").os.tag == .macos and event.getShiftKey() and
+        (if (end) selection._direction == .backward else selection._direction == .forward) and
+        !selection._range.?.asAbstractRange().getCollapsed();
+    const node, const offset = if (event.getCtrlKey()) blk: {
+        if (@import("builtin").os.tag != .linux) return;
+        break :blk editingHostEdge(sm, host.asNode(), end);
+    } else if (move_anchor) blk: {
+        const range = selection._range.?.asAbstractRange();
+        break :blk editingLineEdge(sm, host.asNode(), selection.getAnchorNode().?, if (end) range.getEndOffset() else range.getStartOffset(), end);
+    } else editingLineEdge(sm, host.asNode(), focus, focus_offset, end);
+    if (move_anchor) return selection.setBaseAndExtent(node, offset, focus, focus_offset, frame);
+    if (event.getShiftKey()) {
+        // Extend from the same visible caret as an unmodified Home or End.
+        // Leaving the anchor outside the block would also select its wrapper.
+        if (selection._range.?.asAbstractRange().getCollapsed()) {
+            if (blockBoundaryCaret(sm, focus, focus_offset)) |anchor| {
+                return selection.setBaseAndExtent(anchor[0], anchor[1], node, offset, frame);
+            }
+        }
+        return selection.extend(node, offset, frame);
+    }
+    try selection.collapse(node, offset, frame);
+}
+
+const CaretPoint = struct { *Node, u32 };
+
+fn hasCaretText(sm: *StyleManager, node: *Node, data: []const u8) bool {
+    if (!isBlank(data)) return true;
+    if (data.len == 0) return false;
+    const ws = sm.whiteSpace(node.parentElement().?);
+    return !ws.collapse or (ws.newlines and std.mem.findScalar(u8, data, '\n') != null);
+}
+
+// Search inward from the host edge, skipping invisible subtrees. An empty
+// block still has a caret of its own. Empty inline wrappers do not.
+fn editingHostEdge(sm: *StyleManager, host: *Node, end: bool) CaretPoint {
+    var parent = host;
+    var child = if (end) parent.lastChild() else parent.firstChild();
+    while (true) {
+        if (child) |node| {
+            child = if (end) node.previousSibling() else node.nextSibling();
+            if (node.is(Node.CData.Text)) |text| {
+                if (hasCaretText(sm, node, text.asCData().getData().str())) return .{ node, if (end) node.getLength() else 0 };
+                continue;
+            }
+            const el = node.is(Element) orelse continue;
+            if (sm.hasDisplayNone(el)) continue;
+            if (isBr(node)) return inlineCaret(sm, host, parent, parent.getChildIndex(node).?, false);
+            if (!el.isEditable() or dump.isVoidElement(el)) return .{ parent, parent.getChildIndex(node).? + @intFromBool(end) };
+            parent = node;
+            child = if (end) node.lastChild() else node.firstChild();
+        } else {
+            if (parent == host or sm.isBlockLevel(parent.is(Element).?)) return .{ parent, 0 };
+            child = if (end) parent.previousSibling() else parent.nextSibling();
+            parent = parent.parentNode().?;
+        }
+    }
+}
+
+// Prefer the adjoining text run for typing at an equivalent child boundary.
+fn inlineCaret(sm: *StyleManager, host: *Node, node: *Node, offset: u32, forward: bool) CaretPoint {
+    switch (caretNeighbor(sm, host, node, offset, forward, .preserve_whitespace)) {
+        .node => |n| if (!n.crossed and n.node.is(Node.CData.Text) != null)
+            return .{ n.node, if (forward) 0 else n.node.getLength() },
+        .none => {},
+    }
+    return .{ node, offset };
+}
+
+// A boundary immediately before a read-only island has upstream affinity.
+// Resolve it before asking which hard line contains the caret.
+fn beforeReadOnly(sm: *StyleManager, host: *Node, node: *Node, offset: u32) ?CaretPoint {
+    if (node.is(Element) == null or offset == 0) return null;
+    const child = node.getChildAt(offset) orelse return null;
+    const el = child.is(Element) orelse return null;
+    if (el.isEditable() or sm.hasDisplayNone(el)) return null;
+    const previous = child.previousSibling() orelse return null;
+    if (isBr(previous)) return inlineCaret(sm, host, node, offset - 1, false);
+    return null;
+}
+
+// At an element child index, the DOM point can lie between paragraphs
+// without being a typing position in either of them.
+fn adjacentCaretChild(sm: *StyleManager, parent: *Node, offset: u32, forward: bool) ?*Node {
+    var child = if (forward) parent.getChildAt(offset) else if (offset > 0) parent.getChildAt(offset - 1) else null;
+    while (child) |node| : (child = if (forward) node.nextSibling() else node.previousSibling()) {
+        if (node.is(Element)) |el| {
+            if (!sm.hasDisplayNone(el)) return node;
+        } else if (node.is(Node.CData.Text)) |text| {
+            if (hasCaretText(sm, node, text.asCData().getData().str())) return node;
+        }
+    }
+    return null;
+}
+
+// A leading non-editable block has no editable text position on its
+// near side. Do not manufacture a text sibling there.
+fn beforeLeadingReadOnlyBlock(sm: *StyleManager, parent: *Node, offset: u32) bool {
+    if (parent.is(Element) == null) return false;
+    const next = adjacentCaretChild(sm, parent, offset, true) orelse return false;
+    const el = next.is(Element) orelse return false;
+    return !el.isEditable() and sm.isBlockLevel(el) and adjacentCaretChild(sm, parent, offset, false) == null;
+}
+
+fn blockBoundaryCaret(sm: *StyleManager, start: *Node, offset: u32) ?CaretPoint {
+    const parent = start.is(Element) orelse return null;
+    if (!sm.isBlockLevel(parent)) return null;
+    const before = adjacentCaretChild(sm, start, offset, false);
+    const after = adjacentCaretChild(sm, start, offset, true);
+    if (after) |next| {
+        const block = next.is(Element) orelse return null;
+        if (!sm.isBlockLevel(block) or !block.isEditable()) return null;
+        if (before) |prev| {
+            const el = prev.is(Element) orelse return null;
+            if (el.isEditable() and !sm.isBlockLevel(el) and !isBr(prev)) return null;
+        }
+        return editingHostEdge(sm, next, false);
+    }
+    const prev = before orelse return null;
+    if (isBr(prev)) return .{ start, start.getChildIndex(prev).? };
+    const block = prev.is(Element) orelse return null;
+    return if (sm.isBlockLevel(block) and block.isEditable()) editingHostEdge(sm, prev, true) else null;
+}
+
+// Walk editable inline content until a block or forced break. Soft wrapping
+// needs the layout engine to expose a line's DOM boundary positions.
+fn editingLineEdge(sm: *StyleManager, host: *Node, start: *Node, start_offset: u32, end: bool) CaretPoint {
+    var node, var offset = blockBoundaryCaret(sm, start, start_offset) orelse beforeReadOnly(sm, host, start, start_offset) orelse CaretPoint{ start, start_offset };
+    // Only the starting caret's ancestors can be left without having been
+    // visited on entry. Check those as we reach them, stopping at a block.
+    var unchecked_parent = if (node.is(Node.CData) != null) node.parentNode() else @as(?*Node, node);
+    while (true) {
+        if (node.is(Node.CData.Text)) |text| {
+            const cdata = text.asCData();
+            const data = cdata.getData().str();
+            if (std.mem.findScalar(u8, data, '\n') != null and sm.whiteSpace(node.parentElement().?).newlines) {
+                const byte = Node.CData.utf16OffsetToUtf8Floor(data, offset);
+                const split = if (end) std.mem.findScalarPos(u8, data, byte, '\n') else std.mem.findScalarLast(u8, data[0..byte], '\n');
+                if (split) |i| {
+                    const edge: u32 = @intCast(Node.CData.utf16Len(data[0 .. i + @intFromBool(!end)]));
+                    if (edge == (if (end) @as(u32, 0) else node.getLength())) return inlineCaret(sm, host, node, edge, !end);
+                    return .{ node, edge };
+                }
+            }
+            offset = if (end) node.getLength() else 0;
+        }
+        const next = switch (caretNeighbor(sm, host, node, offset, end, .{ .within_line = &unchecked_parent })) {
+            .none => break,
+            .node => |n| n,
+        };
+        if (next.crossed or isBr(next.node)) break;
+        if (next.node.is(Element)) |element| {
+            if (sm.isBlockLevel(element)) break;
+        }
+        if (next.node.is(Node.CData.Text) != null) {
+            node = next.node;
+            offset = if (end) 0 else node.getLength();
+        } else {
+            // An atomic inline (e.g. an image) occupies one child position.
+            node = next.node.parentNode().?;
+            offset = node.getChildIndex(next.node).? + @intFromBool(end);
+        }
+    }
+    if (node.is(Element) != null) return beforeReadOnly(sm, host, node, offset) orelse inlineCaret(sm, host, node, offset, !end);
+    return .{ node, offset };
 }
 
 // edit keys other than text insertion (typeChar's) are handled by Input and
@@ -2073,6 +2256,67 @@ fn editingHostOf(node: *Node) ?*Element {
     return outermostEditingHost(el);
 }
 
+// A replacement spanning complete inline runs inherits the first run's
+// formatting. Its emptied formatting elements are no longer in the document.
+fn consumedFormattingRoot(start: *Node, common: *Node) ?*Node {
+    var wrapper = start;
+    while (wrapper.parentElement()) |el| {
+        if (el.asNode() == common or wrapper.previousSibling() != null) break;
+        switch (el.getTag()) {
+            .b, .strong, .i, .em, .u, .s, .strike, .span => wrapper = el.asNode(),
+            else => break,
+        }
+    }
+    return if (wrapper == start) null else wrapper;
+}
+
+// A partial replacement can type against either surviving run. Hard breaks
+// and editing boundaries prevent taking the preceding text's caret.
+fn partialLinePrefix(frame: *Frame, common: *Node, start: *Node) !?*Node {
+    const sm = &frame._style_manager;
+    const previous = switch (caretNeighbor(sm, common, start, 0, false, .preserve_whitespace)) {
+        .none => return null,
+        .node => |n| if (n.crossed) return null else n.node,
+    };
+    if (previous.is(Node.CData.Text)) |text| {
+        if (sm.whiteSpace(previous.parentElement().?).newlines and std.mem.endsWith(u8, text.asCData().getData().str(), "\n")) return null;
+    } else {
+        const el = previous.is(Element) orelse return null;
+        if (!el.isEditable() or isBr(previous) or sm.isBlockLevel(el)) return null;
+    }
+    return try inline_format.prefixBoundary(frame, common, previous, start.parentElement().?);
+}
+
+// Empty inline siblings between the upstream caret and the deleted run are
+// part of the edit. Leading empty siblings before the first caret survive.
+fn pruneEmptyPrefix(frame: *Frame, wrapper: *Node) !void {
+    var previous = wrapper.previousSibling();
+    while (previous) |node| : (previous = node.previousSibling()) {
+        const el = node.is(Element) orelse break;
+        if (node.firstChild() != null or !el.isEditable()) break;
+        switch (el.getTag()) {
+            .b, .strong, .i, .em, .u, .s, .strike, .span => {},
+            else => break,
+        }
+    }
+    const stop = previous orelse return;
+    const parent = wrapper.parentNode().?;
+    while (wrapper.previousSibling()) |node| {
+        if (node == stop) break;
+        _ = try parent.removeChild(node, frame);
+    }
+}
+
+fn partialLineSuffix(common: *Node, end: *Node, end_offset: u32) ?*Element {
+    if (end_offset == 0 or end_offset >= end.getLength()) return null;
+    const suffix = end.parentElement() orelse return null;
+    if (suffix.asNode().parentNode() != common or suffix.asNode().firstChild() != end) return null;
+    return switch (suffix.getTag()) {
+        .b, .strong, .i, .em, .u, .s, .strike, .span => suffix,
+        else => null,
+    };
+}
+
 /// The edit part of insertIntoEditingHost, without the events that can cancel
 /// it: replaces the selection in `host_el` with `text`, leaves the caret after
 /// it and fires input.
@@ -2080,14 +2324,75 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
     const host = host_el.asNode();
     const selection = &frame.document._selection;
     // formatting chosen at a collapsed caret (execCommand('bold'))
-    const typing_style = inline_format.takeTypingStyle(frame.document);
+    var typing_style = inline_format.takeTypingStyle(frame.document);
     var container: *Node, var offset: u32 = firstCaretPosition(host);
     if (selection._range) |range| {
         const abstract = range.asAbstractRange();
         if (isEditableIn(host, abstract.getStartContainer()) and isEditableIn(host, abstract.getEndContainer())) {
+            if (abstract.getCollapsed() and beforeLeadingReadOnlyBlock(&frame._style_manager, abstract.getStartContainer(), abstract.getStartOffset())) return;
             if (!abstract.getCollapsed()) {
                 try rewriteSpacesAround(frame, host, range, .pin);
+                const start = abstract.getStartContainer();
+                const end = abstract.getEndContainer();
+                const common = abstract.getCommonAncestorContainer();
+                const replace_inline = start != end and start.is(Node.CData.Text) != null and end.is(Node.CData.Text) != null and
+                    onlyInlinesBetween(&frame._style_manager, common, start) and onlyInlinesBetween(&frame._style_manager, common, end);
+                // Capture before deletion: selectors such as :empty and
+                // :last-child can change their answer during deleteContents.
+                const from_run_start = replace_inline and abstract.getStartOffset() == 0;
+                const tail = if (from_run_start) partialLineSuffix(common, end, abstract.getEndOffset()) else null;
+                const prefix = if (tail != null) try partialLinePrefix(frame, common, start) else null;
+                const suffix = if (prefix == null) tail else null;
+                const wrapper = if (from_run_start and (tail != null or abstract.getEndOffset() == end.getLength()))
+                    consumedFormattingRoot(start, common)
+                else
+                    null;
+                const split = if (wrapper != null and suffix != null) try inline_format.SuffixSplit.prepare(frame, start.parentElement().?, suffix.?) else null;
+                const replacement = if (wrapper) |node|
+                    try inline_format.ReplacementStyle.capture(frame, start.parentElement().?, if (split != null) node.parentElement().? else suffix orelse node.parentElement().?, if (prefix != null) tail else null)
+                else
+                    null;
                 try range.deleteContents(frame);
+                // DOM Range collapses between the surviving wrappers. Type
+                // in the first run so replacing formatted text keeps its style.
+                if (replace_inline and host.contains(start)) {
+                    if (end.getLength() == 0 and host.contains(end)) try removeEmptyInlines(frame, common, end);
+                    try range.setStart(start, start.getLength());
+                    try range.setEnd(start, start.getLength());
+                    if (replacement) |style| {
+                        var before = wrapper.?;
+                        var formats = style.formats;
+                        if (tail != null) try pruneEmptyPrefix(frame, before);
+                        if (suffix) |el| {
+                            if (split) |fragment| {
+                                try fragment.install(frame, el, before);
+                            } else {
+                                before = end;
+                            }
+                            try range.setStart(before, 0);
+                            try range.setEnd(before, 0);
+                        }
+                        if (prefix) |previous| {
+                            const parent = previous.parentNode().?;
+                            const next = previous.nextSibling();
+                            const point: CaretPoint = if (previous.is(Node.CData.Text) != null)
+                                .{ previous, previous.getLength() }
+                            else
+                                .{ parent, parent.getChildIndex(previous).? + 1 };
+                            try range.setStart(point[0], point[1]);
+                            try range.setEnd(point[0], point[1]);
+                            try style.install(frame, parent, next, range);
+                            for (std.enums.values(inline_format.Format)) |format| {
+                                if (formats.get(format)) |on| {
+                                    if (inline_format.caretState(frame, previous.parentNode().?, format) == on) formats.set(format, null);
+                                }
+                            }
+                        } else try style.install(frame, before.parentNode().?, before, range);
+                        _ = try wrapper.?.parentNode().?.removeChild(wrapper.?, frame);
+                        // Identical runs can prepend directly to the suffix text.
+                        typing_style = if ((prefix != null or before == end) and std.meta.eql(formats, inline_format.TypingStyle.initFill(null))) null else formats;
+                    }
+                }
             }
             container = abstract.getStartContainer();
             offset = abstract.getStartOffset();
@@ -3194,7 +3499,7 @@ fn placeholderAt(style_manager: *StyleManager, root: *Node, container: *Node, of
         return null;
     }
     const parent = br.parentNode().?;
-    if (!atParagraphEnd(style_manager, root, parent, parent.getChildIndex(br).? + 1)) {
+    if (visibleAfter(style_manager, root, parent, parent.getChildIndex(br).? + 1) != null) {
         return null;
     }
     return br;
@@ -3222,6 +3527,12 @@ const Neighbor = union(enum) {
 // The nearest thing before (or after, when `forward`) a caret with no text
 // next to it on its line, looking through inlines and into and out of blocks.
 fn neighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset: u32, forward: bool) Neighbor {
+    return caretNeighbor(style_manager, host, container, offset, forward, .skip_blank);
+}
+
+const NeighborMode = union(enum) { skip_blank, preserve_whitespace, within_line: *?*Node };
+
+fn caretNeighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset: u32, forward: bool, mode: NeighborMode) Neighbor {
     var parent = container;
     var next: ?*Node = null;
     if (container.is(Node.CData) != null) {
@@ -3244,7 +3555,12 @@ fn neighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset:
                 .td, .th, .caption => return .none,
                 else => {},
             }
-            if (!isTextInline(style_manager, el)) {
+            if (mode == .within_line) {
+                if (parent == mode.within_line.*) {
+                    if (!isTextInline(style_manager, el)) return .none;
+                    mode.within_line.* = parent.parentNode();
+                }
+            } else if (!isTextInline(style_manager, el)) {
                 crossed = true;
             }
             next = if (forward) parent.nextSibling() else parent.previousSibling();
@@ -3253,7 +3569,7 @@ fn neighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset:
         };
         const sibling = if (forward) node.nextSibling() else node.previousSibling();
         if (node.is(Node.CData)) |cdata| {
-            if (node.is(Node.CData.Text) != null and !isBlank(cdata.getData().str())) {
+            if (node.is(Node.CData.Text) != null and (if (mode != .skip_blank) hasCaretText(style_manager, node, cdata.getData().str()) else !isBlank(cdata.getData().str()))) {
                 return .{ .node = .{ .node = node, .crossed = crossed } };
             }
             next = sibling;
@@ -3267,11 +3583,12 @@ fn neighbor(style_manager: *StyleManager, host: *Node, container: *Node, offset:
         if (!el.isEditable() or dump.isVoidElement(el) or isTablePart(el)) {
             return .{ .node = .{ .node = node, .crossed = crossed } };
         }
-        if (!isTextInline(style_manager, el)) {
+        if (!style_manager.isPlainInline(el)) {
             if (!style_manager.isBlockLevel(el)) {
                 // an inline-block
                 return .{ .node = .{ .node = node, .crossed = crossed } };
             }
+            if (mode == .within_line) return .none;
             crossed = true;
         }
         parent = node;
@@ -4609,6 +4926,381 @@ test "user_input: dispatchTouchEvent a passive-only touchstart listener is not c
     const target = try ls.local.jsValueToZig(*Element, value);
     _ = try dispatchTouchEvent(frame, target, .touchstart, .{ .x = 10, .y = 20 }, .{});
     try testing.expect((try ls.local.compileAndRun("window.result === true", null)).isTrue());
+}
+
+test "user_input: Home and End move the selection in an editing host" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    var tc: js.TryCatch = undefined;
+    tc.init(&ls.local);
+    defer tc.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div id="editor" contenteditable><p>one</p><p>two<br>ab<b>cd</b></p><p>last</p></div>';
+        \\const editor = document.querySelector('#editor'), text = editor.children[1].childNodes[2];
+        \\editor.focus();
+        \\const s = getSelection();
+        \\function at(text, offset) { return s.focusNode.data === text && s.focusOffset === offset }
+        \\s.collapse(text, 1);
+    , null);
+    const end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End", .shiftKey = true }, frame);
+    _ = try triggerKeyDown(frame, end, null);
+    try testing.expect((try ls.local.compileAndRun("at('cd', 2) && s.anchorNode === text && s.anchorOffset === 1", null)).isTrue());
+
+    const home = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "Home" }, frame);
+    _ = try triggerKeyDown(frame, home, null);
+    try testing.expect((try ls.local.compileAndRun("at('ab', 0) && s.isCollapsed", null)).isTrue());
+
+    const ctrl_end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End", .ctrlKey = true }, frame);
+    _ = try triggerKeyDown(frame, ctrl_end, null);
+    const expected = if (@import("builtin").os.tag == .linux) "at('last', 4)" else "at('ab', 0)";
+    try testing.expect((try ls.local.compileAndRun(expected, null)).isTrue());
+
+    _ = try ls.local.compileAndRun("s.collapse(text, 1); editor.addEventListener('keydown', e => e.preventDefault(), { once: true })", null);
+    const canceled = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End" }, frame);
+    _ = try triggerKeyDown(frame, canceled, null);
+    try testing.expect((try ls.local.compileAndRun("at('ab', 1)", null)).isTrue());
+
+    _ = try ls.local.compileAndRun(
+        \\editor.style.whiteSpace = 'pre';
+        \\text.data = '😀\nab\ncd';
+        \\s.collapse(text, 4);
+    , null);
+    const pre_end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End" }, frame);
+    _ = try triggerKeyDown(frame, pre_end, null);
+    try testing.expect((try ls.local.compileAndRun("s.focusNode === text && s.focusOffset === 5", null)).isTrue());
+}
+
+test "user_input: Home and End from an editor child index type inside the intended paragraph" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div contenteditable></div>';
+        \\const editor = document.body.firstChild, sel = getSelection();
+        \\function reset(html, offset) {
+        \\  editor.innerHTML = html; editor.focus(); sel.collapse(editor, offset);
+        \\}
+        \\function at(node, offset) { return sel.isCollapsed && sel.focusNode === node && sel.focusOffset === offset; }
+        \\reset('<p>abc</p><p>def</p>', 1);
+    , null);
+    try testEditingKey(frame, .{ .key = "End" }, null);
+    try testing.expect((try ls.local.compileAndRun("at(editor.lastChild.firstChild, 3)", null)).isTrue());
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === '<p>abc</p><p>defX</p>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<p>abc</p><p>def</p>', 2)", null);
+    try testEditingKey(frame, .{ .key = "Home" }, null);
+    try testing.expect((try ls.local.compileAndRun("at(editor.lastChild.firstChild, 0)", null)).isTrue());
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === '<p>abc</p><p>Xdef</p>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<p>abc</p><p>def</p>', 1)", null);
+    try testEditingKey(frame, .{ .key = "End", .shiftKey = true }, null);
+    try testing.expect((try ls.local.compileAndRun(
+        \\sel.anchorNode === editor.lastChild.firstChild && sel.anchorOffset === 0 &&
+        \\sel.focusNode === sel.anchorNode && sel.focusOffset === 3
+    , null)).isTrue());
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === '<p>abc</p><p>X</p>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<br><p>abc</p>', 0)", null);
+    try testEditingKey(frame, .{ .key = "Home" }, null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === 'X<br><p>abc</p>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<p contenteditable=false>lock</p><p>abc</p>', 0)", null);
+    try testEditingKey(frame, .{ .key = "End" }, null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\at(editor, 0) && editor.innerHTML === '<p contenteditable="false">lock</p><p>abc</p>'
+    , null)).isTrue());
+}
+
+test "user_input: boundary keys keep subsequent typing on the selected hard line" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div contenteditable style="white-space:pre"></div>';
+        \\const e = document.body.firstChild, s = getSelection();
+        \\function reset(html) { e.innerHTML = html; e.focus(); }
+        \\reset('<b>ab</b>\n<i>cd</i>');
+        \\s.collapse(e.firstChild.firstChild, 2);
+    , null);
+    try testEditingKey(frame, .{ .key = "End" }, null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("e.innerHTML === '<b>abX</b>\\n<i>cd</i>'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<b>ab</b><i></i><br>cd'); s.collapse(e, 2)", null);
+    try testEditingKey(frame, .{ .key = "End" }, null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("e.firstChild.textContent === 'abX'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<b id=a>abc</b><i id=b>def</i>'); const originalBold = e.firstChild; s.collapse(e.lastChild.firstChild, 1); s.extend(e.firstChild.firstChild, 2)", null);
+    try testEditingKey(frame, .{ .key = "Home", .shiftKey = true }, null);
+    try testEditingKey(frame, .{ .key = "End", .shiftKey = true }, null);
+    const mac = @import("builtin").os.tag == .macos;
+    const endpoints = if (mac)
+        "s.anchorNode === e.lastChild.firstChild && s.anchorOffset === 3 && s.focusNode === e.firstChild.firstChild && s.focusOffset === 0"
+    else
+        "s.anchorNode === e.lastChild.firstChild && s.anchorOffset === 1 && s.focusNode === s.anchorNode && s.focusOffset === 3";
+    try testing.expect((try ls.local.compileAndRun(endpoints, null)).isTrue());
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(if (mac) "e.innerHTML === '<b>X</b>' && !originalBold.isConnected" else "e.innerHTML === '<b id=\"a\">abc</b><i id=\"b\">dX</i>'", null)).isTrue());
+
+    // Exercise whole-line replacement on platforms where Shift+End keeps the anchor.
+    _ = try ls.local.compileAndRun("reset('<b id=removed>abc</b><i>def</i>'); const removed = e.firstChild; s.collapse(removed.firstChild, 0); s.extend(e.lastChild.firstChild, 3)", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("e.innerHTML === '<b>X</b>' && !removed.isConnected && document.getElementById('removed') === null", null)).isTrue());
+
+    // A surviving prefix still belongs to the original element.
+    _ = try ls.local.compileAndRun("reset('<b id=a>abc</b><i>def</i>'); const prefix = e.firstChild; s.collapse(prefix.firstChild, 1); s.extend(e.lastChild.firstChild, 3)", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("e.firstChild === prefix && document.getElementById('a') === prefix && e.textContent === 'aX'", null)).isTrue());
+
+    _ = try ls.local.compileAndRun("reset('<b>ab</b><br><span contenteditable=false>lock</span>cd'); s.collapse(e, 2)", null);
+    try testEditingKey(frame, .{ .key = "End" }, null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("e.firstChild.textContent === 'abX' && e.children[2].textContent === 'lock'", null)).isTrue());
+
+    if (@import("builtin").os.tag == .linux) {
+        _ = try ls.local.compileAndRun("reset('<b>ab</b>  <i hidden>lock</i>'); s.collapse(e.firstChild.firstChild, 1)", null);
+        try testEditingKey(frame, .{ .key = "End", .ctrlKey = true }, null);
+        try testEditingKey(frame, .{ .key = "X" }, "X");
+        try testing.expect((try ls.local.compileAndRun("e.childNodes[1].data === '  X' && e.lastChild.textContent === 'lock'", null)).isTrue());
+    }
+}
+
+test "user_input: replacing a line prefix splits the suffix formatting and transfers its id" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div contenteditable><b id="a">abc</b><i id="b">def</i></div>';
+        \\const host = document.body.firstChild, first = host.firstChild, suffix = host.lastChild;
+        \\host.focus();
+        \\const sel = getSelection();
+        \\sel.collapse(first.firstChild, 0);
+        \\sel.extend(suffix.firstChild, 1);
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\host.innerHTML === '<span id="b"><b>X</b></span><i>ef</i>' &&
+        \\!first.isConnected && host.lastChild === suffix && document.getElementById('b') === host.firstChild &&
+        \\sel.isCollapsed && sel.focusNode === host.firstChild.firstChild.firstChild && sel.focusOffset === 1
+    , null)).isTrue());
+
+    // Matching formatting can reuse the surviving element and its text node.
+    _ = try ls.local.compileAndRun(
+        \\host.innerHTML = '<b id="a">abc</b><b id="b">def</b>';
+        \\const tail = host.lastChild.firstChild;
+        \\sel.collapse(tail, 1); sel.extend(host.firstChild.firstChild, 0);
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\host.innerHTML === '<b id="b">Xef</b>' && sel.focusNode === tail && sel.focusOffset === 1
+    , null)).isTrue());
+}
+
+test "user_input: partial replacement types against the preceding run on the same line" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div contenteditable style="white-space:pre"></div>';
+        \\const editor = document.body.firstChild, sel = getSelection();
+        \\let original, suffix, leadingText;
+        \\function selectRuns(prefix) {
+        \\  editor.innerHTML = prefix + '<b id="a">abc</b><i id="b">def</i>';
+        \\  editor.focus(); original = document.getElementById('a'); suffix = document.getElementById('b');
+        \\  leadingText = editor.firstChild.firstChild;
+        \\  sel.collapse(suffix.firstChild, 1); sel.extend(original.firstChild, 0);
+        \\}
+        \\function replaced(html, caret, offset) {
+        \\  return editor.innerHTML === html && !original.isConnected && editor.lastChild === suffix &&
+        \\    sel.isCollapsed && sel.focusNode === caret && sel.focusOffset === offset;
+        \\}
+        \\selectRuns('Z');
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('Z<b>X</b><i id="b">ef</i>', editor.firstChild.nextSibling.firstChild, 1)
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun("selectRuns('<b id=p>😀</b>')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('<b id="p">😀X</b><i id="b">ef</i>', leadingText, 3)
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun("selectRuns('<span id=p><i>Z</i></span>')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('<span id="p"><i>Z</i><b>X</b></span><i id="b">ef</i>', editor.firstChild.lastChild.firstChild, 1)
+    , null)).isTrue());
+
+    // With bold on both selection endpoints, typing continues the plain prefix.
+    _ = try ls.local.compileAndRun(
+        \\editor.innerHTML = 'Z<b>abc</b><b id="b">def</b>';
+        \\const plain = editor.firstChild;
+        \\sel.collapse(plain.nextSibling.firstChild, 0); sel.extend(editor.lastChild.firstChild, 1);
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\editor.innerHTML === 'ZX<b id="b">ef</b>' && sel.focusNode === plain && sel.focusOffset === 2
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun("selectRuns('Z<br><span></span>')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('Z<br><span id="b"><b>X</b></span><i>ef</i>', document.getElementById('b').firstChild.firstChild, 1)
+    , null)).isTrue());
+}
+
+test "user_input: replacing styled text after a plain prefix carries only the color lost at the suffix" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = '<div contenteditable></div>';
+        \\const editor = document.body.firstChild, sel = getSelection();
+        \\function selectPrefix(suffixColor) {
+        \\  editor.innerHTML = 'Z<b style="color:red">abc</b><i id="b" style="color:' + suffixColor + '">def</i>';
+        \\  editor.focus();
+        \\  sel.collapse(editor.firstChild.nextSibling.firstChild, 0);
+        \\  sel.extend(editor.lastChild.firstChild, 1);
+        \\}
+        \\function replaced(expected) {
+        \\  return editor.innerHTML === expected && sel.isCollapsed &&
+        \\    sel.focusNode === editor.querySelector('b').firstChild && sel.focusOffset === 1;
+        \\}
+        \\selectPrefix('red');
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('Z<b>X</b><i id="b" style="color:red">ef</i>')
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun("selectPrefix('blue')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\replaced('Z<font color="#ff0000"><b>X</b></font><i id="b" style="color:blue">ef</i>')
+    , null)).isTrue());
+}
+
+test "user_input: replacing styled runs carries presentation without copying the wrapper" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.head.innerHTML = '<style>.run { color: red; font-style: italic; border: 1px solid; }</style>';
+        \\document.body.innerHTML = '<div contenteditable></div>';
+        \\const host = document.body.firstChild, sel = getSelection();
+        \\let original;
+        \\function selectRuns(attrs) {
+        \\  host.innerHTML = '<b id="original" '+attrs+'>abc</b><i>def</i>';
+        \\  host.focus(); original = host.firstChild;
+        \\  sel.collapse(original.firstChild, 0); sel.extend(host.lastChild.firstChild, 3);
+        \\}
+        \\selectRuns('class="run"');
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\host.innerHTML === '<font color="#ff0000"><b><i>X</i></b></font>' && !original.isConnected &&
+        \\getComputedStyle(sel.focusNode.parentElement).color === 'rgb(255, 0, 0)' &&
+        \\sel.focusNode.data === 'X' && sel.focusOffset === 1
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun("selectRuns('style=\"color: #123456; font-size: 20px; letter-spacing: 2px; padding: 8px\"')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\host.innerHTML === '<font color="#123456"><span style="font-size: 20px; letter-spacing: 2px;"><b>X</b></span></font>' &&
+        \\!original.isConnected && getComputedStyle(sel.focusNode.parentElement).fontSize === '20px'
+    , null)).isTrue());
+
+    _ = try ls.local.compileAndRun(
+        \\document.head.innerHTML += '<style>.combo { font: italic 600 125% Arial; background: yellow; text-decoration: overline; }</style>';
+        \\selectRuns('class="combo" style="font-style: normal"');
+    , null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun(
+        \\host.innerHTML === '<font face="Arial"><span style="font-size: 20px; background-color: rgb(255, 255, 0); text-decoration-line: overline;"><b>X</b></span></font>'
+    , null)).isTrue());
+
+    // A cached winner must not outlive a CSSOM rule edit.
+    _ = try ls.local.compileAndRun("document.styleSheets[0].cssRules[0].style.color = 'blue'; selectRuns('class=run')", null);
+    try testEditingKey(frame, .{ .key = "X" }, "X");
+    try testing.expect((try ls.local.compileAndRun("host.firstChild.getAttribute('color') === '#0000ff'", null)).isTrue());
+}
+
+test "user_input: typing over a line selected from either edge preserves the starting run's formatting" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.head.innerHTML = '<style>.red { color: red }</style>';
+        \\document.body.innerHTML = '<div contenteditable></div>';
+        \\const editor = document.body.firstChild, sel = getSelection();
+        \\let first, last;
+    , null);
+    for ([_]bool{ false, true }) |backward| {
+        _ = try ls.local.compileAndRun(if (backward)
+            "editor.innerHTML = '<b style=\"color:red\">abc</b><i>def</i>'"
+        else
+            "editor.innerHTML = '<b class=red>abc</b><i>def</i>'", null);
+        _ = try ls.local.compileAndRun("editor.focus(); first = editor.firstChild.firstChild; last = editor.lastChild.firstChild", null);
+        _ = try ls.local.compileAndRun(if (backward) "sel.collapse(last, 3)" else "sel.collapse(first, 0)", null);
+        try testEditingKey(frame, .{ .key = if (backward) "Home" else "End", .shiftKey = true }, null);
+        try testing.expect((try ls.local.compileAndRun(if (backward)
+            "sel.anchorNode === last && sel.anchorOffset === 3 && sel.focusNode === first && sel.focusOffset === 0"
+        else
+            "sel.anchorNode === first && sel.anchorOffset === 0 && sel.focusNode === last && sel.focusOffset === 3", null)).isTrue());
+
+        try testEditingKey(frame, .{ .key = "X" }, "X");
+        try testEditingKey(frame, .{ .key = "Y" }, "Y");
+        try testing.expect((try ls.local.compileAndRun(
+            \\editor.innerHTML === '<font color="#ff0000"><b>XY</b></font>' &&
+            \\sel.isCollapsed && sel.focusNode === editor.firstChild.firstChild.firstChild && sel.focusOffset === 2
+        , null)).isTrue());
+    }
+}
+
+fn testEditingKey(frame: *Frame, opts: KeyboardEvent.Options, text: ?[]const u8) !void {
+    const keydown = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), opts, frame);
+    _ = try triggerKeyDown(frame, keydown, text);
 }
 
 test "user_input: Shift+click in an editing host extends the selection" {
