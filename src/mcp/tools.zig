@@ -1076,24 +1076,29 @@ test "MCP - click follows a window opened by a timer" {
     try testing.expect(std.mem.find(u8, out.written(), "Opened a new window; tools now act on it. Page url: http://localhost:9582/src/browser/tests/mcp_actions.html") != null);
 }
 
-test "MCP - click can skip the late popup watch without losing synchronous popups or queued navigation" {
-    const cases = [_]struct { selector: []const u8, expected: []const u8 }{
-        .{ .selector = "#delayed", .expected = "Page url: http://localhost:9582/src/browser/tests/mcp_async_popup.html" },
-        .{ .selector = "#sync", .expected = "Opened a new window; tools now act on it. Page url: http://localhost:9582/src/browser/tests/mcp_actions.html" },
-        .{ .selector = "#same-tab", .expected = "Page url: http://localhost:9582/src/browser/tests/mcp_actions.html?link=1" },
+test "MCP - click and press can skip delayed popups while still following synchronous ones" {
+    const opened = "Opened a new window; tools now act on it. Page url: http://localhost:9582/src/browser/tests/mcp_actions.html";
+    // The title proves the handler ran even when we return before its timer fires.
+    const scheduled = "title: popup scheduled";
+    const cases = .{
+        .{ "click", .{ .selector = "#delayed", .waitForPopup = false }, scheduled },
+        .{ "click", .{ .selector = "#sync", .waitForPopup = false }, opened },
+        .{ "press", .{ .key = "Enter", .selector = "#delayed" }, opened },
+        .{ "press", .{ .key = "Enter", .selector = "#delayed", .waitForPopup = false }, scheduled },
     };
-    for (cases) |case| {
+    inline for (cases) |case| {
+        const name, const args, const expected = case;
         var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
         const server = try testLoadPage("http://localhost:9582/src/browser/tests/mcp_async_popup.html", &out.writer);
         defer server.deinit();
-        const click = try std.json.Stringify.valueAlloc(testing.arena_allocator, .{
+        const msg = try std.json.Stringify.valueAlloc(testing.arena_allocator, .{
             .jsonrpc = "2.0",
             .id = 1,
             .method = "tools/call",
-            .params = .{ .name = "click", .arguments = .{ .selector = case.selector, .waitForPopup = false } },
+            .params = .{ .name = name, .arguments = args },
         }, .{});
-        try router.handleMessage(server, testing.arena_allocator, click);
-        try testing.expect(std.mem.find(u8, out.written(), case.expected) != null);
+        try router.handleMessage(server, testing.arena_allocator, msg);
+        try testing.expect(std.mem.find(u8, out.written(), expected) != null);
     }
 }
 

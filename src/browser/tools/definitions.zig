@@ -30,6 +30,10 @@ const cascade_prose = @import("search.zig").cascade_prose;
 const inline_image_max_width = tools.inline_image_max_width;
 const inline_image_max_height = tools.inline_image_max_height;
 
+const popup_wait_property =
+    \\"waitForPopup": {"type":"boolean","default":true,"description":"Set false only on known pages where delayed popups can be ignored. Synchronous popups are still followed."}
+;
+
 /// Per-tool LLM-facing metadata. Tool identity (name + predicates) lives
 /// on the enclosing `Tool` enum; this struct just carries the strings.
 const url_params_schema = minify(
@@ -317,7 +321,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "properties": {
                 \\    "selector": { "type": "string", "description": "CSS selector of the element to click. Preferred over backendNodeId." },
                 \\    "backendNodeId": { "type": "integer", "description": "The backend node ID of the element to click." },
-                \\    "waitForPopup": { "type": "boolean", "default": true, "description": "Wait up to one second for a delayed popup. Set false for same-page interactions to skip this watch. Synchronously opened windows are still followed and queued navigation still settles. Later navigation or popups may occur after the response." }
+            ++ popup_wait_property ++
                 \\  }
                 \\}
             ),
@@ -418,7 +422,8 @@ pub fn of(tool: Tool) Definition {
                 \\  "properties": {
                 \\    "key": { "type": "string", "description": "The key to press (e.g. 'Enter', 'Tab', 'a')." },
                 \\    "selector": { "type": "string", "description": "Optional CSS selector of the element to target. Preferred over backendNodeId." },
-                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID of the element to target. Defaults to the focused element (document.activeElement) when neither selector nor backendNodeId is provided; 0 is treated as omitted." }
+                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID of the element to target. Defaults to the focused element (document.activeElement) when neither selector nor backendNodeId is provided; 0 is treated as omitted." },
+            ++ popup_wait_property ++
                 \\  },
                 \\  "required": ["key"]
                 \\}

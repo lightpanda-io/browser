@@ -2375,6 +2375,7 @@ fn execHover(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
 fn execPress(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError![]const u8 {
     const Params = struct {
         key: []const u8,
+        waitForPopup: bool = true,
         selector: ?[]const u8 = null,
         backendNodeId: ?NodeRegistry.Id = null,
     };
@@ -2392,7 +2393,7 @@ fn execPress(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
     }
 
     var scope = beginAction(session);
-    scope.await_late_popup = true;
+    scope.await_late_popup = args.waitForPopup;
 
     lp.actions.press(target_node, args.key, page) catch |err| return mapActionError(err);
 
