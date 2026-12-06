@@ -1746,6 +1746,18 @@ fn drainInbox(self: *Client, mode: DrainMode) !void {
                 driver.onHttp(command);
                 break :blk false;
             },
+            .guest => |guest| blk: {
+                driver.onGuest(guest);
+                break :blk false;
+            },
+            .guest_ping => |ping| blk: {
+                driver.onGuestPing(ping);
+                break :blk false;
+            },
+            .guest_gone => |gone| blk: {
+                driver.onGuestGone(gone);
+                break :blk false;
+            },
             .quit => blk: {
                 driver.onQuit();
                 break :blk true; // quit always shutsdown
@@ -1776,18 +1788,20 @@ fn drainInbox(self: *Client, mode: DrainMode) !void {
 // eval frame above us will dereference.
 fn allowDuringSyncWait(msg: *Inbox.Message) bool {
     return switch (msg.payload) {
-        .ping, .close, .disconnect, .quit, .link => true,
+        .ping, .close, .disconnect, .quit, .link, .guest, .guest_ping => true,
         .cdp => |c| isFetchInterceptionMethod(c.input.method),
         .bidi => |b| isBidiInterceptionMethod(if (b.input) |input| input.method else null),
         // HTTP WebDriver has no request interception.
         .bidi_http => false,
+        // detaches the guest's sessions, which JS on the stack may be using
+        .guest_gone => false,
     };
 }
 
 fn isTerminal(msg: *Inbox.Message) bool {
     return switch (msg.payload) {
         .close, .disconnect, .quit => true,
-        .ping, .cdp, .bidi, .link, .bidi_http => false,
+        .ping, .cdp, .bidi, .link, .bidi_http, .guest, .guest_ping, .guest_gone => false,
     };
 }
 
@@ -1816,7 +1830,7 @@ fn isBidiInterceptionMethod(method_: ?[]const u8) bool {
 fn isSyncWaitInterrupt(msg: *Inbox.Message) bool {
     return switch (msg.payload) {
         .close, .disconnect, .quit => true,
-        .ping, .link => false,
+        .ping, .link, .guest, .guest_ping, .guest_gone => false,
         .cdp => |c| isTeardownMethod(c.input.method),
         .bidi => |b| isBidiTeardownMethod(if (b.input) |input| input.method else null),
         // DELETE /session arrives as .quit.
