@@ -198,3 +198,78 @@
     testing.expectEqual(200, span.getBoundingClientRect().width);
 }
 </script>
+
+<div id=ua_box hidden>
+  <img><button></button><input><select></select><canvas></canvas><iframe></iframe>
+  <embed><object></object><video></video><audio controls></audio><picture></picture>
+  <meter></meter><progress></progress><marquee></marquee><svg><rect></rect></svg>
+  <map></map><br><x-custom></x-custom><foo></foo><abbr></abbr><ruby>a<rt>b</rt></ruby>
+  <ul><li></li></ul><dl><dt></dt><dd></dd></dl><menu></menu><dialog></dialog><details><summary></summary></details>
+  <article></article><section></section><figure></figure><fieldset><legend></legend></fieldset>
+  <table><caption></caption><colgroup><col></colgroup><thead><tr><th></th></tr></thead><tbody><tr><td></td></tr></tbody><tfoot></tfoot></table>
+</div>
+
+<script id=ua_defaults>
+{
+    const box = $('#ua_box');
+    // A hidden ancestor doesn't change a descendant's own display
+    box.hidden = false;
+    const expected = {
+      img: 'inline', button: 'inline-block', input: 'inline-block', select: 'inline-block',
+      canvas: 'inline', iframe: 'inline', embed: 'inline', object: 'inline', video: 'inline',
+      audio: 'inline', picture: 'inline', meter: 'inline-block', progress: 'inline-block',
+      marquee: 'inline-block', svg: 'inline', rect: 'inline', map: 'inline', br: 'inline',
+      'x-custom': 'inline', foo: 'inline', abbr: 'inline', ruby: 'ruby', rt: 'ruby-text',
+      li: 'list-item', dt: 'block', dd: 'block', menu: 'block', details: 'block',
+      article: 'block', section: 'block', figure: 'block', fieldset: 'block', legend: 'block',
+      table: 'table', caption: 'table-caption', colgroup: 'table-column-group',
+      col: 'table-column', thead: 'table-header-group', tbody: 'table-row-group',
+      tfoot: 'table-footer-group', tr: 'table-row', th: 'table-cell', td: 'table-cell',
+    };
+    for (const [tag, display] of Object.entries(expected)) {
+      testing.expectEqual(tag + ':' + display, tag + ':' + getComputedStyle(box.querySelector(tag)).display);
+    }
+    box.hidden = true;
+}
+</script>
+
+<div id=flex_box style="display: flex">
+  <x-foo id=flex-custom></x-foo><img id=flex-img><button id=flex-button></button>
+  <span id=flex-span></span><span id=flex-inline-flex style="display: inline-flex"></span>
+  <span id=flex-inline-table style="display: inline-table"></span>
+</div>
+<div style="display: grid"><td-like id=grid-item></td-like></div>
+<x-foo id=abs-custom style="position: absolute"></x-foo>
+<img id=float-img style="float: left">
+<div id=float-cell style="display: table-cell; float: right"></div>
+<span id=fixed-inline-grid style="position: fixed; display: inline-grid"></span>
+<span id=relative-span style="position: relative"></span>
+<svg><section id=svg-section></section><button id=svg-button></button></svg>
+<xmp id=xmp></xmp><listing id=listing></listing>
+
+<script id=blockified>
+{
+    const expected = {
+      'flex-custom': 'block', 'flex-img': 'block', 'flex-button': 'block',
+      'flex-span': 'block', 'flex-inline-flex': 'flex', 'flex-inline-table': 'table',
+      'grid-item': 'block', 'abs-custom': 'block', 'float-img': 'block',
+      'float-cell': 'block', 'fixed-inline-grid': 'grid', 'relative-span': 'inline',
+    };
+    for (const [id, display] of Object.entries(expected)) {
+      testing.expectEqual(id + ':' + display, id + ':' + getComputedStyle($('#' + id)).display);
+    }
+}
+</script>
+
+<script id=namespace_and_legacy>
+{
+    testing.expectEqual('inline', getComputedStyle($('#svg-section')).display);
+    testing.expectEqual('inline', getComputedStyle($('#svg-button')).display);
+    const svg_div = document.createElementNS('http://www.w3.org/2000/svg', 'div');
+    document.body.appendChild(svg_div);
+    testing.expectEqual('inline', getComputedStyle(svg_div).display);
+    svg_div.remove();
+    testing.expectEqual('block', getComputedStyle($('#xmp')).display);
+    testing.expectEqual('block', getComputedStyle($('#listing')).display);
+}
+</script>
