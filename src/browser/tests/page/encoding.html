@@ -38,6 +38,22 @@
   }
 </script>
 
+<script id="late_meta_encoding" type=module>
+  {
+    const state = await testing.async();
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    iframe.src = 'encoding/late_meta.html';
+    iframe.onload = () => { state.resolve(); }
+
+    await state.done(() => {
+      // The <meta> is past the first 1024 bytes, but still in the head
+      testing.expectEqual('Привет мир', iframe.contentDocument.getElementById('test').textContent);
+      testing.expectEqual('windows-1251', iframe.contentDocument.characterSet);
+    });
+  }
+</script>
+
 <script id="latin1_encoding" type=module>
   {
     const state = await testing.async();

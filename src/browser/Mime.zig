@@ -301,8 +301,67 @@ pub fn isLegacyEncoded(body: []const u8) bool {
 /// Returns the charset value or null if none found.
 /// See: https://www.w3.org/International/questions/qa-html-encoding-declarations
 pub fn prescanCharset(html: []const u8) ?[]const u8 {
-    const limit = @min(html.len, 1024);
-    const data = html[0..limit];
+    return scanMetaCharset(html[0..@min(html.len, 1024)]);
+}
+
+/// A <meta> charset past the first 1024 bytes, while still in the head. The
+/// parser changes the encoding when it reaches such a <meta> ("change the
+/// encoding"). Like Chrome's HTMLMetaCharsetParser, this stops at the first
+/// tag that can't be in the head, so <body> being optional doesn't make it
+/// scan the whole document, and it skips script, style and comment contents.
+/// Only for when prescanCharset found nothing.
+pub fn headMetaCharset(html: []const u8) ?[]const u8 {
+    const head_tags = [_][]const u8{ "script", "noscript", "style", "link", "meta", "object", "title", "base" };
+    const raw_tags = [_][]const u8{ "script", "noscript", "style", "title" };
+
+    var pos: usize = 0;
+    while (std.mem.findScalarPos(u8, html, pos, '<')) |lt| {
+        pos = lt + 1;
+        if (std.mem.startsWith(u8, html[pos..], "!--")) {
+            const close = std.mem.findPos(u8, html, pos + 3, "-->") orelse return null;
+            pos = close + 3;
+            continue;
+        }
+        if (pos < html.len and (html[pos] == '!' or html[pos] == '?')) {
+            pos = std.mem.findScalarPos(u8, html, pos, '>') orelse return null;
+            continue;
+        }
+
+        const is_end = pos < html.len and html[pos] == '/';
+        const name_start = if (is_end) pos + 1 else pos;
+        var name_end = name_start;
+        while (name_end < html.len and std.ascii.isAlphanumeric(html[name_end])) name_end += 1;
+        if (name_end == name_start) continue;
+        const name = html[name_start..name_end];
+        const tag_end = std.mem.findScalarPos(u8, html, name_end, '>') orelse return null;
+
+        const in_head = for (head_tags) |t| {
+            if (std.ascii.eqlIgnoreCase(name, t)) break true;
+        } else !is_end and (std.ascii.eqlIgnoreCase(name, "html") or std.ascii.eqlIgnoreCase(name, "head"));
+        if (!in_head) return null;
+        pos = tag_end + 1;
+        if (is_end) continue;
+
+        if (std.ascii.eqlIgnoreCase(name, "meta")) {
+            if (scanMetaCharset(html[lt .. tag_end + 1])) |charset| return charset;
+            continue;
+        }
+        for (raw_tags) |t| {
+            if (!std.ascii.eqlIgnoreCase(name, t)) continue;
+            // skip to the matching end tag
+            var p = pos;
+            while (std.mem.findPos(u8, html, p, "</")) |close| {
+                p = close + 2;
+                if (html.len - p >= t.len and std.ascii.eqlIgnoreCase(html[p..][0..t.len], t)) break;
+            } else return null;
+            pos = p - 2;
+            break;
+        }
+    }
+    return null;
+}
+
+fn scanMetaCharset(data: []const u8) ?[]const u8 {
 
     // Scan for <meta tags
     var pos: usize = 0;
@@ -1392,4 +1451,21 @@ test "Mime: prescanCharset" {
     const suffix = "<meta charset=\"windows-1252\">";
     @memcpy(long_html[1050 .. 1050 + suffix.len], suffix);
     try testing.expectEqual(null, Mime.prescanCharset(&long_html));
+    // but the parser still finds it in the head
+    try testing.expectEqual("windows-1252", Mime.headMetaCharset(&long_html).?);
+}
+
+test "Mime: headMetaCharset" {
+    try testing.expectEqual("koi8-r", Mime.headMetaCharset("<head><meta charset=koi8-r></head><body>").?);
+    try testing.expectEqual("koi8-r", Mime.headMetaCharset("<!DOCTYPE html><HTML lang=ru><Head><!-- <p> --><title>a<b></title><style>p{}</style><link rel=x><meta http-equiv=Content-Type content='text/html; charset=koi8-r'>").?);
+    try testing.expectEqual("koi8-r", Mime.headMetaCharset("<script>if (a<b) x = '</p>';</script><noscript><img></noscript><meta charset=koi8-r>").?);
+    try testing.expectEqual(null, Mime.headMetaCharset("<head></head><body><meta charset=koi8-r>"));
+    try testing.expectEqual(null, Mime.headMetaCharset("<head></head><meta charset=koi8-r>"));
+    try testing.expectEqual(null, Mime.headMetaCharset("<head><title>t</title><p>x<meta charset=koi8-r>"));
+    try testing.expectEqual(null, Mime.headMetaCharset("<html><div><meta charset=koi8-r>"));
+    try testing.expectEqual(null, Mime.headMetaCharset("<head><script>x = '<meta charset=koi8-r>';</script>"));
+    try testing.expectEqual(null, Mime.headMetaCharset("<head><!-- <meta charset=koi8-r> -->"));
+    try testing.expectEqual(null, Mime.headMetaCharset("<head><script><meta charset=koi8-r>"));
+    try testing.expectEqual(null, Mime.headMetaCharset("<p>x<body"));
+    try testing.expectEqual(null, Mime.headMetaCharset(""));
 }
