@@ -902,7 +902,7 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
             }
         }
     }
-    try self.collectAttributeNames(selector, false, deep, boxes != .none or groups.intersectWith(query_affecting_memos).count() != 0);
+    try self.collectAttributeNames(selector, false, deep, boxes != .none);
     self.siblings.addNext(nextReach(selector), deep);
     try self.collectClassReach(selector, .subtree, true, matched.rightmost(), .{ .boxes = boxes, .groups = groups, .values = true });
     for ([_]?ZIndex{ props.geometry.z_index, important.geometry.z_index }) |z| {
@@ -10337,7 +10337,7 @@ fn trackVarSelector(self: *StyleManager, selector: Selector.Selector, reach: Mem
     // Like parsedRules: these are never matched
     _ = getBucketKey(selector.rightmost()) orelse return;
     const deep = siblingsReachDescendants(selector);
-    try self.collectAttributeNames(selector, false, deep, reach.intersectWith(query_affecting_memos).count() != 0);
+    try self.collectAttributeNames(selector, false, deep, BoxReach.ofMemos(reach) != .none);
     self.siblings.addNext(nextReach(selector), deep);
     try self.collectClassReach(selector, .subtree, true, selector.rightmost(), .{ .boxes = .ofMemos(reach), .groups = reach, .values = false });
 }

@@ -5798,6 +5798,42 @@ test "user_input: clicking between headings preserves box sizes until a focus ru
     try testing.expect((try ls.local.compileAndRun("!tipVisible() && !badgeVisible()", null)).isTrue());
 }
 
+test "user_input: removing or moving the hovered element keeps its ancestors hovered" {
+    const page = try testing.pageTest("input_click_coords.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const actions = @import("../actions.zig");
+    _ = try ls.local.compileAndRun(
+        \\const style = document.head.appendChild(document.createElement('style'));
+        \\style.textContent = '#tip {display:none} .menu:hover #tip {display:block}';
+        \\const box = document.getElementById('hoverme');
+        \\box.className = 'menu';
+        \\const reset = () => box.innerHTML = '<div id="inner"><button id="btn">b</button></div><span id="tip">tip</span>';
+        \\const state = () => [box.matches(':hover'), document.getElementById('tip').checkVisibility()].join();
+    , null);
+    const outside = frame.document.getElementById("target").?.asNode();
+    // Chrome keeps .menu hovered: a React-style re-render, a move out, a removal
+    for ([_][]const u8{
+        "document.getElementById('btn').replaceWith(document.createElement('button'))",
+        "document.body.append(document.getElementById('btn'))",
+        "document.getElementById('btn').remove()",
+    }) |op| {
+        try actions.hover(outside, frame);
+        _ = try ls.local.compileAndRun("reset()", null);
+        try actions.hover(frame.document.getElementById("btn").?.asNode(), frame);
+        // a warm memo, which must not survive as a stale answer
+        try testing.expectEqual("true,true", try (try ls.local.compileAndRun("state()", null)).toStringSlice());
+        _ = try ls.local.compileAndRun(op, null);
+        try testing.expectEqual("true,true", try (try ls.local.compileAndRun("state()", null)).toStringSlice());
+        try testing.expect((try ls.local.compileAndRun("document.getElementById('inner').matches(':hover')", null)).isTrue());
+        try actions.hover(outside, frame);
+        try testing.expectEqual("false,false", try (try ls.local.compileAndRun("state()", null)).toStringSlice());
+    }
+}
+
 test "user_input: hover reports the element's centre point" {
     const page = try testing.pageTest("input_click_coords.html", .{});
     defer page.close();
