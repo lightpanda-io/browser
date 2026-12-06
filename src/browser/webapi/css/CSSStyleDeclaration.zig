@@ -224,7 +224,10 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
         const owner = element.ownerFrame(frame) orelse break :computed;
         const style_manager = &owner._style_manager;
         switch (id) {
-            .display => return computedDisplay(style_manager, element, owner),
+            .display => {
+                const value = computedDisplay(style_manager, element, owner);
+                return if (style_manager.isBlockified(element)) blockified(value) else value;
+            },
             .visibility => if (style_manager.hasVisibilityHiddenInherited(element)) {
                 return "hidden";
             },
@@ -1492,38 +1495,66 @@ fn uaDefaultValue(element: *const Element, id: properties.Id) ?[]const u8 {
     };
 }
 
-fn getDefaultDisplay(element: *const Element) []const u8 {
-    switch (element._type) {
-        .html => {
-            return switch (element.subtype(Element.Html)._type) {
-                .anchor, .br, .span, .label, .time, .font, .mod, .quote, .source, .track => "inline",
-                .body, .div, .dl, .p, .heading, .form, .button, .canvas, .details, .dialog, .embed, .head, .html, .hr, .iframe, .img, .input, .li, .link, .meta, .ol, .option, .script, .select, .slot, .style, .template, .title, .ul, .media, .area, .base, .datalist, .directory, .fieldset, .frame, .frameset, .legend, .map, .marquee, .meter, .object, .optgroup, .output, .param, .picture, .pre, .progress, .table, .table_caption, .table_cell, .table_col, .table_row, .table_section => "block",
-                .textarea => "inline-block",
-                .generic, .custom, .unknown, .data => blk: {
-                    const tag = element.getTagNameLower();
-                    if (isInlineTag(tag)) break :blk "inline";
-                    break :blk "block";
-                },
-            };
-        },
-        .svg => return "inline",
+fn blockified(value: []const u8) []const u8 {
+    const map = std.StaticStringMap([]const u8).initComptime(.{
+        .{ "inline", "block" },
+        .{ "inline-block", "block" },
+        .{ "inline-flex", "flex" },
+        .{ "inline-grid", "grid" },
+        .{ "inline-table", "table" },
+        .{ "-webkit-inline-box", "-webkit-box" },
+        .{ "ruby", "block" },
+        .{ "ruby-text", "block" },
+    });
+    if (map.get(value)) |block| {
+        return block;
     }
+    if (std.mem.startsWith(u8, value, "table-")) {
+        return "block";
+    }
+    if (std.mem.startsWith(u8, value, "inline ")) {
+        return value["inline ".len..];
+    }
+    return value;
 }
 
-fn isInlineTag(tag_name: []const u8) bool {
-    const inline_tags = [_][]const u8{
-        "abbr",  "b",    "bdi",    "bdo",  "cite", "code", "dfn",
-        "em",    "i",    "kbd",    "mark", "q",    "s",    "samp",
-        "small", "span", "strong", "sub",  "sup",  "time", "u",
-        "var",   "wbr",
-    };
-
-    for (inline_tags) |inline_tag| {
-        if (std.mem.eql(u8, tag_name, inline_tag)) {
-            return true;
+fn getDefaultDisplay(element: *const Element) []const u8 {
+    // getTag is namespace-blind: an svg <section> is still inline
+    if (element._type == .svg) {
+        return "inline";
+    }
+    if (element.getTag() == .unknown) {
+        const name = element.getTagNameLower();
+        if (std.mem.eql(u8, name, "xmp") or std.mem.eql(u8, name, "listing")) {
+            return "block";
         }
     }
-    return false;
+    return switch (element.getTag()) {
+        // zig fmt: off
+        .html, .body, .address, .article, .aside, .blockquote, .center, .details,
+        .dialog, .dd, .dir, .div, .dl, .dt, .fieldset, .figcaption, .figure,
+        .footer, .form, .frame, .frameset, .h1, .h2, .h3, .h4, .h5, .h6, .header,
+        .heading, .hgroup, .hr, .legend, .main, .menu, .nav, .ol, .optgroup,
+        .option, .p, .plaintext, .pre, .search, .section, .summary, .ul,
+        => "block",
+        // zig fmt: on
+        .li => "list-item",
+        .button, .input, .marquee, .meter, .progress, .select, .textarea => "inline-block",
+        .table => "table",
+        .caption => "table-caption",
+        .colgroup => "table-column-group",
+        .col => "table-column",
+        .thead => "table-header-group",
+        .tbody => "table-row-group",
+        .tfoot => "table-footer-group",
+        .tr => "table-row",
+        .td, .th => "table-cell",
+        .slot => "contents",
+        .ruby => "ruby",
+        .rt => "ruby-text",
+        // Phrasing content, replaced elements, svg, unknown and custom elements
+        else => "inline",
+    };
 }
 
 fn getDefaultColor(element: *const Element) ?[]const u8 {

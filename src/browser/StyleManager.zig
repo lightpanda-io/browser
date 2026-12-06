@@ -5039,6 +5039,15 @@ pub fn usedBox(self: *StyleManager, el: *Element) UsedDisplay {
     return if (blockified) .block else kind;
 }
 
+/// A flex or grid item, a float or an out-of-flow box: its display computes
+/// to a block-level one (CSS Display §2.7).
+pub fn isBlockified(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    const vis = self.visibilityProps(el);
+    return vis.item_of != .none or vis.floated or vis.position.outOfFlow();
+}
+
 /// position: absolute or fixed
 pub fn isOutOfFlow(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
