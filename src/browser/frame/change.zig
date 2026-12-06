@@ -34,6 +34,7 @@ const StyleManager = @import("../StyleManager.zig");
 const Node = @import("../webapi/Node.zig");
 const CData = @import("../webapi/CData.zig");
 const Element = @import("../webapi/Element.zig");
+const ShadowRoot = @import("../webapi/ShadowRoot.zig");
 
 const String = lp.String;
 
@@ -101,7 +102,30 @@ pub fn childInserted(parent: *Node, child: *Node, frame: *Frame) void {
 }
 
 pub fn childRemoved(parent: *Node, child: *Node, previous_sibling: ?*Node, next_sibling: ?*Node, frame: *Frame) void {
+    hoverDetached(parent, child, frame);
     treeChanged(parent, child, previous_sibling, next_sibling, .removed, frame);
+}
+
+// The pointer is still over where the subtree was, so (like Chrome) its
+// ancestors stay :hover: the hover moves to `parent`. Chrome then hit tests
+// again at the next style update, we wait for the next pointer move. Only the
+// removed subtree's matches change, and treeChanged already drops them.
+fn hoverDetached(parent: *Node, child: *Node, frame: *Frame) void {
+    const page = frame.page;
+    const target = page.input_hover_target orelse return;
+    if (child.isHostIncludingInclusiveAncestorOf(target.asNode()) == false) {
+        return;
+    }
+    if (parent.is(Element)) |el| {
+        page.input_hover_target = el;
+    } else if (parent.is(ShadowRoot)) |shadow| {
+        page.input_hover_target = shadow.getHost();
+    } else {
+        // <html> itself: nothing in this document stays hovered, nor does
+        // the <iframe> holding it
+        page.input_hover_target = null;
+        hoverChanged(target, null, frame);
+    }
 }
 
 fn treeChanged(parent: *Node, child: *Node, previous: ?*Node, next: ?*Node, op: StyleManager.TreeChange, frame: *Frame) void {
@@ -212,6 +236,19 @@ fn joinsFormControls(element: *Element) bool {
     }
     const custom = element.is(Element.Html.Custom) orelse return false;
     return custom.isFormAssociated();
+}
+
+pub fn hoverChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
+    if (!frame.page.hover_selector_observed) return;
+    if (old != null and new != null and old.?.ownerFrame(frame) == frame and new.?.ownerFrame(frame) == frame and
+        frame._style_manager.hoverChanged(old.?, new.?))
+    {
+        // getComputedStyle also caches declarations the layout manager never tracks.
+        frame.page.cascade_version += 1;
+        layoutObserversChanged(frame);
+        return;
+    }
+    renderingChanged(frame);
 }
 
 pub fn focusChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {

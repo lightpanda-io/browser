@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<script id=stream_consumer_ignores_then type=module>
+  const state = await testing.async();
+
+  // A body read doesn't go through read() promises, so a `then` on
+  // Object.prototype can't feed it chunks (or crash it with non-objects).
+  // Own file: module scripts interleave at their awaits, and in Chrome the hook
+  // stays installed across resp.text(), so it would hit other scripts' reads.
+  const read = async (injected) => {
+    const rs = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('hello'));
+        controller.close();
+      }
+    });
+    const resp = new Response(rs);
+    Object.prototype.then = (onFulfilled) => {
+      delete Object.prototype.then;
+      onFulfilled(injected);
+    };
+    try {
+      return await resp.text();
+    } finally {
+      delete Object.prototype.then;
+    }
+  };
+  const forged = await read({ done: false, value: new TextEncoder().encode('bye') });
+  const undef = await read(undefined);
+  const number = await read(8.2);
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('hello', forged);
+    testing.expectEqual('hello', undef);
+    testing.expectEqual('hello', number);
+  });
+</script>

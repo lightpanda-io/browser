@@ -1097,6 +1097,28 @@ test "MCP - click can skip the late popup watch without losing synchronous popup
     }
 }
 
+test "MCP - click doesn't watch for a popup no timer can open inside the budget" {
+    var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    const server = try testLoadPage("http://localhost:9582/src/browser/tests/mcp_async_popup.html", &out.writer);
+    defer server.deinit();
+
+    const click =
+        \\{
+        \\  "jsonrpc": "2.0",
+        \\  "id": 1,
+        \\  "method": "tools/call",
+        \\  "params": {
+        \\    "name": "click",
+        \\    "arguments": { "selector": "#too_late" }
+        \\  }
+        \\}
+    ;
+    const started = std.Io.Timestamp.now(lp.io, .boot);
+    try router.handleMessage(server, testing.arena_allocator, click);
+    try testing.expect(started.untilNow(lp.io, .boot).toMilliseconds() < 500);
+    try testing.expect(std.mem.find(u8, out.written(), "Page url: http://localhost:9582/src/browser/tests/mcp_async_popup.html") != null);
+}
+
 test "MCP - click follows a window opened after a fetch" {
     var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
     const server = try testLoadPage("http://localhost:9582/src/browser/tests/mcp_async_popup.html", &out.writer);

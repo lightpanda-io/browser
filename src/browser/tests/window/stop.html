@@ -38,7 +38,9 @@
     xhr.open('GET', 'http://127.0.0.1:9582/xhr/slow');
     xhr.send();
     window.stop();
-    testing.expectEqual(0, xhr.readyState);
+    // A request ended by its fetch being aborted, rather than by abort(),
+    // stays DONE.
+    testing.expectEqual(XMLHttpRequest.DONE, xhr.readyState);
     testing.expectEqual(['abort', 'loadend'], events);
   }
 </script>
