@@ -350,6 +350,7 @@ pub fn deinit(self: *Page) void {
     log.log(.frame, self.log_context.max_level, "navigation done", .{ .url = self.frame.url });
 
     for (self.popups.items) |popup| {
+        self.session.notification.dispatch(.popup_closed, popup._frame_id);
         self.session.removeNavigation(popup._frame_id);
         popup.deinit();
     }

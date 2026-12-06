@@ -109,6 +109,7 @@ fn fetchThenResume(self: *RobotsGate, robots_url: [:0]const u8, transfer: *Trans
         .frame_id = transfer.req.frame_id,
         .document_frame_id = transfer.req.document_frame_id,
         .root_frame_id = transfer.req.root_frame_id,
+        .browsing_context_id = transfer.req.browsing_context_id,
         .loader_id = transfer.req.loader_id,
         .notification = transfer.req.notification,
         .origin = null,
