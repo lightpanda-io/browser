@@ -18,6 +18,7 @@
 
 const std = @import("std");
 
+const CSSRule = @import("../webapi/css/CSSRule.zig");
 const CSSStyleSheet = @import("../webapi/css/CSSStyleSheet.zig");
 
 const DeclarationBlock = @import("DeclarationBlock.zig");
@@ -33,17 +34,23 @@ const RuleStore = @This();
 /// The sheet the rules were parsed into.
 _sheet: *CSSStyleSheet,
 
+/// The view of the rule these are nested in.
+_owner: ?*CSSRule = null,
+
 /// Removed from the sheet, with a rule that JS still holds.
 _detached: bool = false,
+
+/// How deep in nested rules these are, 0 for the sheet's own.
+_depth: u8 = 0,
 _len: u32 = 0,
 _cap: u32 = 0,
 _entries: [*]Entry = @constCast(&empty_entries),
 
 const empty_entries: [0]Entry = .{};
 
-pub fn init(allocator: Allocator, sheet: *CSSStyleSheet) !*RuleStore {
+pub fn init(allocator: Allocator, sheet: *CSSStyleSheet, depth: u8) !*RuleStore {
     const self = try allocator.create(RuleStore);
-    self.* = .{ ._sheet = sheet };
+    self.* = .{ ._sheet = sheet, ._depth = depth };
     return self;
 }
 
@@ -186,6 +193,24 @@ pub const Entry = struct {
     /// A grouping rule (@media, @supports, @layer, @container): its keyword, lowercased
     /// as Chrome serializes it, then its prelude.
     pub fn initPrelude(allocator: Allocator, kind: Kind, prelude: []const u8, id: u32) !Entry {
+        const owned = try preludeText(allocator, kind, prelude);
+        return .{
+            ._id = id,
+            ._kind = kind,
+            ._text_ptr = owned.ptr,
+            ._text_len = @intCast(owned.len),
+        };
+    }
+
+    /// Replaces a grouping rule's prelude, keeping its keyword.
+    pub fn setPrelude(self: *Entry, allocator: Allocator, prelude: []const u8) !void {
+        const owned = try preludeText(allocator, self._kind, prelude);
+        allocator.free(self.text());
+        self._text_ptr = owned.ptr;
+        self._text_len = @intCast(owned.len);
+    }
+
+    fn preludeText(allocator: Allocator, kind: Kind, prelude: []const u8) ![]u8 {
         const name = switch (kind) {
             .media => "@media",
             .supports => "@supports",
@@ -203,12 +228,7 @@ pub const Entry = struct {
             owned[name.len] = ' ';
             @memcpy(owned[name.len + 1 ..], prelude);
         }
-        return .{
-            ._id = id,
-            ._kind = kind,
-            ._text_ptr = owned.ptr,
-            ._text_len = @intCast(owned.len),
-        };
+        return owned;
     }
 
     /// Frees the rule's own text and declarations, not its children.
@@ -394,6 +414,11 @@ test "RuleStore: Entry.initPrelude" {
     var layer = try Entry.initPrelude(allocator, .layer, "", 2);
     defer layer.deinit(allocator);
     try testing.expectEqual("@layer", layer.text());
+
+    try media.setPrelude(allocator, "print");
+    try testing.expectEqual("@media print", media.text());
+    try media.setPrelude(allocator, "");
+    try testing.expectEqual("@media", media.text());
 }
 
 test "RuleStore: Kind" {

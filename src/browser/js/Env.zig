@@ -1066,6 +1066,7 @@ const PrivateSymbols = struct {
     children: Private,
     crypto_key_algorithm: Private,
     crypto_key_usages: Private,
+    css_rules: Private,
     document_all: Private,
     document_anchors: Private,
     document_applets: Private,
