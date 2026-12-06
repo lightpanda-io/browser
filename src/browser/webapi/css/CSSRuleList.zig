@@ -81,6 +81,7 @@ pub const JsApi = struct {
     pub const Meta = struct {
         pub const name = "CSSRuleList";
         pub var class_id: bridge.ClassId = undefined;
+        pub const optional_identity = true;
     };
 
     pub const length = bridge.accessor(CSSRuleList.length, null, .{});

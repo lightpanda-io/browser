@@ -27,9 +27,11 @@ const properties = @import("../../css/properties.zig");
 const StyleManager = @import("../../StyleManager.zig");
 
 const GenericRule = @import("GenericRule.zig");
+const CSSRuleList = @import("CSSRuleList.zig");
 const CSSStyleRule = @import("CSSStyleRule.zig");
-const CSSStyleDeclaration = @import("CSSStyleDeclaration.zig");
 const CSSStyleSheet = @import("CSSStyleSheet.zig");
+const CSSGroupingRule = @import("CSSGroupingRule.zig");
+const CSSStyleDeclaration = @import("CSSStyleDeclaration.zig");
 
 /// A view of one entry in a RuleStore. The sheet keeps one view per rule
 /// (see CSSStyleSheet.ruleView), so a rule read twice is the same object.
@@ -38,6 +40,7 @@ const CSSRule = @This();
 pub const Type = enum(u8) {
     style,
     generic,
+    grouping,
 };
 
 _type: Type,
@@ -53,6 +56,7 @@ pub fn Subtype(comptime tag: Type) type {
     return switch (tag) {
         .style => CSSStyleRule,
         .generic => GenericRule,
+        .grouping => CSSGroupingRule,
     };
 }
 
@@ -62,6 +66,9 @@ fn tagOf(comptime T: type) Type {
     }
     if (T == GenericRule) {
         return .generic;
+    }
+    if (T == CSSGroupingRule) {
+        return .grouping;
     }
     @compileError(@typeName(T) ++ " is not a CSSRule subtype");
 }
@@ -162,8 +169,41 @@ fn writeStyleRule(rule: *const RuleStore.Entry, buf: *std.Io.Writer.Allocating, 
     try buf.writer.writeAll(" }");
 }
 
-fn getParentRule(_: *const CSSRule) ?*CSSRule {
-    return null;
+fn getParentRule(self: *const CSSRule) ?*CSSRule {
+    // null once removed (the rule sits in the sheet's detached store)
+    return self._store._owner;
+}
+
+/// The rules nested in this one. Either a grouping rule's, or a style rule's (CSS nesting).
+pub fn childStore(self: *CSSRule, frame: *Frame) !*RuleStore {
+    const own = self.entry();
+    // A style rule's is only created when something is nested in it
+    const store = own._children orelse blk: {
+        const store = try RuleStore.init(frame.page.recycling, self._store._sheet, self._store._depth + 1);
+        store._detached = self._store._detached;
+        own._children = store;
+        break :blk store;
+    };
+    store._owner = self;
+    return store;
+}
+
+/// cssRules of a rule that holds rules. [SameObject]: the bridge caches it on
+/// the rule's wrapper, so this runs once per wrapper.
+pub fn childList(self: *CSSRule, frame: *Frame) !js.NoIdentity(CSSRuleList) {
+    return .wrap(try CSSRuleList.init(try self.childStore(frame), frame));
+}
+
+pub fn insertChildRule(self: *CSSRule, rule: []const u8, maybe_index: ?u32, frame: *Frame) !u32 {
+    const store = try self.childStore(frame);
+    return store._sheet.insertChildRule(store, rule, maybe_index orelse 0, frame);
+}
+
+pub fn deleteChildRule(self: *CSSRule, index: u32, frame: *Frame) !void {
+    // Not childStore: a style rule with nothing nested in it would get a store
+    // (and readsRule would count it as nesting from then on)
+    const store = self.entry()._children orelse return error.IndexSizeError;
+    return store._sheet.deleteChildRule(store, index, frame);
 }
 
 fn getParentStyleSheet(self: *const CSSRule) ?*CSSStyleSheet {

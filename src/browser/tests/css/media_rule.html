@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+
+<!--
+  CSSMediaRule / CSSSupportsRule → CSSConditionRule → CSSGroupingRule →
+  CSSRule. A group holds its own rule list; rules inserted into it join the
+  cascade when the condition matches the viewport.
+-->
+
+<style id="stitches">
+  --sxs { --sxs: 1 abc; }
+  @media {
+    #ssr { display: none; }
+  }
+  @media (max-width: 1px) {
+    #miss { display: none; }
+  }
+</style>
+
+<body>
+  <div id="ssr">ssr</div>
+  <div id="miss">miss</div>
+  <div id="added">added</div>
+  <div id="added-miss">added miss</div>
+  <div id="deleted">deleted</div>
+  <div id="nested" class="nested"><span id="nested-inner" class="inner">inner</span></div>
+  <div id="sheet-level">sheet level</div>
+  <div id="media-text">media text</div>
+  <style id="nest"></style>
+  <style id="dynamic"></style>
+</body>
+
+<script id=hierarchy>
+{
+  const rule = $('#stitches').sheet.cssRules[1];
+  testing.expectTrue(rule instanceof CSSMediaRule);
+  testing.expectTrue(rule instanceof CSSConditionRule);
+  testing.expectTrue(rule instanceof CSSGroupingRule);
+  testing.expectTrue(rule instanceof CSSRule);
+  testing.expectEqual(CSSRule.MEDIA_RULE, rule.type);
+  testing.expectEqual('', rule.conditionText);
+  testing.expectEqual(1, rule.cssRules.length);
+  testing.expectEqual('#ssr', rule.cssRules[0].selectorText);
+  testing.expectEqual(rule.cssRules, rule.cssRules);
+  testing.expectEqual(rule, $('#stitches').sheet.cssRules[1]);
+}
+</script>
+
+<script id=issue_4936>
+{
+  // Stitches, via Leva: `@media{}` inserted, then its cssRules and insertRule.
+  const style = document.createElement('style');
+  document.head.appendChild(style);
+  const sheet = style.sheet;
+  sheet.insertRule('@media{}', 0);
+  const rule = sheet.cssRules[0];
+  testing.expectEqual('CSSMediaRule', rule.constructor.name);
+  testing.expectEqual(4, rule.type);
+  testing.expectEqual('object', typeof rule.cssRules);
+  testing.expectEqual('function', typeof rule.insertRule);
+  testing.expectEqual(0, rule.cssRules.length);
+  style.remove();
+}
+</script>
+
+<script id=supports>
+{
+  const sheet = new CSSStyleSheet();
+  sheet.insertRule('@supports (display: grid) { .a { color: red; } }');
+  const rule = sheet.cssRules[0];
+  testing.expectTrue(rule instanceof CSSSupportsRule);
+  testing.expectTrue(rule instanceof CSSConditionRule);
+  testing.expectEqual(CSSRule.SUPPORTS_RULE, rule.type);
+  testing.expectEqual('(display: grid)', rule.conditionText);
+  testing.expectEqual(1, rule.cssRules.length);
+  testing.expectEqual(undefined, rule.media);
+}
+</script>
+
+<script id=condition_and_media_list>
+{
+  const sheet = new CSSStyleSheet();
+  sheet.insertRule('@media screen, (min-width: 600px) { .a { color: red; } }');
+  const rule = sheet.cssRules[0];
+  testing.expectEqual('screen, (min-width: 600px)', rule.conditionText);
+  testing.expectEqual('screen, (min-width: 600px)', rule.media.mediaText);
+  testing.expectEqual('screen, (min-width: 600px)', rule.media.toString());
+  testing.expectEqual(2, rule.media.length);
+  testing.expectEqual('screen', rule.media[0]);
+  testing.expectEqual('(min-width: 600px)', rule.media.item(1));
+  testing.expectEqual(null, rule.media.item(2));
+  testing.expectEqual(rule.media, rule.media);
+
+  rule.media.mediaText = 'print';
+  testing.expectEqual('print', rule.conditionText);
+  testing.expectEqual(1, rule.media.length);
+  testing.expectEqual('@media print {\n  .a { color: red; }\n}', rule.cssText);
+
+  // [PutForwards=mediaText]
+  const media = rule.media;
+  rule.media = 'screen';
+  testing.expectEqual(media, rule.media);
+  testing.expectEqual('screen', rule.conditionText);
+
+  // [LegacyNullToEmptyString]
+  media.mediaText = null;
+  testing.expectEqual('', media.mediaText);
+  rule.media = 'print';
+  rule.media = null;
+  testing.expectEqual('', media.mediaText);
+
+  // A query that would end the rule early is unparsable
+  media.mediaText = 'screen { } .x { color: red } @media print';
+  testing.expectEqual('not all', media.mediaText);
+  testing.expectEqual('@media not all {\n  .a { color: red; }\n}', rule.cssText);
+  media.mediaText = 'screen;print';
+  testing.expectEqual('not all', media.mediaText);
+  media.mediaText = 'screen, }';
+  testing.expectEqual('screen, not all', media.mediaText);
+  testing.expectEqual(2, media.length);
+}
+</script>
+
+<script id=parent_links>
+{
+  const sheet = new CSSStyleSheet();
+  sheet.insertRule('@media screen { .a { color: red; } .b { color: blue; } }');
+  const group = sheet.cssRules[0];
+  const child = group.cssRules[0];
+  const other = group.cssRules[1];
+  testing.expectEqual(sheet, group.parentStyleSheet);
+  testing.expectEqual(null, group.parentRule);
+  testing.expectEqual(group, child.parentRule);
+  testing.expectEqual(sheet, child.parentStyleSheet);
+
+  group.deleteRule(0);
+  testing.expectEqual(null, child.parentRule);
+  testing.expectEqual(null, child.parentStyleSheet);
+  testing.expectEqual('.a { color: red; }', child.cssText);
+
+  sheet.deleteRule(0);
+  testing.expectEqual(null, group.parentStyleSheet);
+  testing.expectEqual(null, group.parentRule);
+  // still nested in the removed group
+  testing.expectEqual(group, other.parentRule);
+  testing.expectEqual(null, other.parentStyleSheet);
+
+  // rules inserted into the removed group are in no sheet either
+  group.insertRule('@media print { .d { color: red; } }');
+  testing.expectEqual(group, group.cssRules[0].parentRule);
+  testing.expectEqual(null, group.cssRules[0].parentStyleSheet);
+  testing.expectEqual(null, group.cssRules[0].cssRules[0].parentStyleSheet);
+  group.insertRule('.s { .t {} }');
+  testing.expectEqual(null, group.cssRules[0].cssRules[0].parentStyleSheet);
+}
+</script>
+
+<script id=insert_and_delete>
+{
+  const sheet = new CSSStyleSheet();
+  sheet.insertRule('@media screen {}');
+  const group = sheet.cssRules[0];
+  testing.expectEqual(0, group.insertRule('.b { color: blue; }'));
+  testing.expectEqual(1, group.insertRule('.c { color: green; }', 1));
+  testing.expectEqual(0, group.insertRule('@media print { .d { color: red; } }'));
+  testing.expectEqual(3, group.cssRules.length);
+  testing.expectTrue(group.cssRules[0] instanceof CSSMediaRule);
+  testing.expectEqual(group, group.cssRules[0].parentRule);
+  testing.expectEqual('.b', group.cssRules[1].selectorText);
+
+  testing.expectError('IndexSizeError', () => group.insertRule('.e {}', 9));
+  testing.expectError('SyntaxError', () => group.insertRule('.e {} .f {}'));
+  testing.expectError('SyntaxError', () => group.insertRule(''));
+  testing.expectError('IndexSizeError', () => group.deleteRule(3));
+
+  // At-rules a group can't hold
+  testing.expectError('HierarchyRequestError', () => group.insertRule('@import url(x.css);'));
+  testing.expectError('HierarchyRequestError', () => group.insertRule('@namespace svg url(http://www.w3.org/2000/svg);'));
+  testing.expectError('SyntaxError', () => group.insertRule('@charset "utf-8";'));
+  testing.expectEqual(3, group.cssRules.length);
+
+  group.deleteRule(0);
+  testing.expectEqual(2, group.cssRules.length);
+  testing.expectEqual('@media screen {\n  .b { color: blue; }\n  .c { color: green; }\n}', group.cssText);
+
+  // the group's own rules, after the sheet re-reads the list
+  testing.expectEqual(group.cssRules, sheet.cssRules[0].cssRules);
+}
+</script>
+
+<script id=cascade_from_text>
+{
+  testing.expectFalse($('#ssr').checkVisibility());
+  testing.expectTrue($('#miss').checkVisibility());
+}
+</script>
+
+<script id=stitches_group_insert>
+{
+  // Stitches: `let t = e.group, r = t.cssRules.length; t.insertRule(rule, r)`.
+  const sheet = $('#stitches').sheet;
+  const always = sheet.cssRules[1];
+  const never = sheet.cssRules[2];
+  always.insertRule('#added { display: none; }', always.cssRules.length);
+  never.insertRule('#added-miss { display: none; }', never.cssRules.length);
+  testing.expectFalse($('#ssr').checkVisibility());
+  testing.expectFalse($('#added').checkVisibility());
+  testing.expectTrue($('#added-miss').checkVisibility());
+
+  always.insertRule('#deleted { display: none; }', always.cssRules.length);
+  testing.expectFalse($('#deleted').checkVisibility());
+  always.deleteRule(always.cssRules.length - 1);
+  testing.expectTrue($('#deleted').checkVisibility());
+}
+</script>
+
+<script id=sheet_insert_media>
+{
+  const sheet = $('#dynamic').sheet;
+  sheet.insertRule('@media (min-width: 1px) {}');
+  testing.expectTrue($('#sheet-level').checkVisibility());
+  sheet.cssRules[0].insertRule('#sheet-level { display: none; }');
+  testing.expectFalse($('#sheet-level').checkVisibility());
+
+  // A media change moves its rules in or out of the cascade
+  sheet.insertRule('@media (max-width: 1px) { #media-text { display: none; } }');
+  testing.expectTrue($('#media-text').checkVisibility());
+  sheet.cssRules[0].media.mediaText = 'all';
+  testing.expectFalse($('#media-text').checkVisibility());
+}
+</script>
+
+<script id=nested_in_style_rule>
+{
+  const style = $('#nest');
+  style.textContent = '.nested { @media (min-width: 1px) { .inner { visibility: hidden; } } }';
+  const sheet = style.sheet;
+  const outer = sheet.cssRules[0];
+  const group = outer.cssRules[0];
+  testing.expectEqual(sheet.cssRules, sheet.cssRules);
+  testing.expectEqual(outer.cssRules, outer.cssRules);
+  testing.expectTrue(group instanceof CSSMediaRule);
+  testing.expectEqual(outer, group.parentRule);
+  testing.expectEqual(1, group.cssRules.length);
+  testing.expectEqual(group, group.cssRules[0].parentRule);
+  testing.expectEqual('hidden', getComputedStyle($('#nested-inner')).visibility);
+
+  // A style rule takes conditional group rules, not other at-rules
+  testing.expectError('HierarchyRequestError', () => outer.insertRule('@font-face { font-family: x; }'));
+  testing.expectError('HierarchyRequestError', () => outer.insertRule('@keyframes k {}'));
+  testing.expectError('HierarchyRequestError', () => outer.insertRule('@import url(x.css);'));
+
+  // A style rule takes nested rules too
+  testing.expectEqual(1, outer.insertRule('& { display: none; }', 1));
+  testing.expectEqual(outer, outer.cssRules[1].parentRule);
+  testing.expectFalse($('#nested').checkVisibility());
+  outer.deleteRule(1);
+  testing.expectTrue($('#nested').checkVisibility());
+
+  group.deleteRule(0);
+  testing.expectEqual('visible', getComputedStyle($('#nested-inner')).visibility);
+
+  // A style rule with nothing nested has nothing to delete
+  const plain = new CSSStyleSheet();
+  plain.insertRule('.p { color: red; }');
+  testing.expectError('IndexSizeError', () => plain.cssRules[0].deleteRule(0));
+  testing.expectEqual('.p { color: red; }', plain.cssRules[0].cssText);
+}
+</script>
+
+<script id=deep_nesting>
+{
+  const sheet = new CSSStyleSheet();
+  sheet.insertRule('@media {}');
+  let group = sheet.cssRules[0];
+  let depth = 1;
+  testing.diverges('Chrome has no nesting limit', () => {
+    try {
+      while (depth < 100) {
+        group.insertRule('@media {}');
+        group = group.cssRules[0];
+        depth += 1;
+      }
+    } catch (e) {
+      testing.expectEqual('HierarchyRequestError', e.name);
+    }
+    testing.expectTrue(depth < 100);
+  });
+  // still serializes
+  testing.expectTrue(sheet.cssRules[0].cssText.startsWith('@media'));
+}
+</script>
+
+<script id=same_object_across_text_change>
+{
+  // Chrome makes a new sheet for the new text; the old one keeps its list
+  const style = document.createElement('style');
+  style.textContent = '.x { color: red; }';
+  document.head.appendChild(style);
+  const sheet = style.sheet;
+  const rules = sheet.cssRules;
+  style.textContent = '.y { color: blue; }';
+  testing.expectEqual(rules, sheet.cssRules);
+  style.remove();
+}
+</script>
+
+<script id=match_media_empty>
+{
+  testing.expectTrue(matchMedia('').matches);
+}
+</script>

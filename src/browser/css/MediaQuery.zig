@@ -75,14 +75,14 @@ pub fn matches(query: []const u8, viewport: Viewport) bool {
 }
 
 /// The queries of a comma-separated media query list
-const ListIterator = struct {
+pub const ListIterator = struct {
     rest: []const u8,
 
-    fn init(list: []const u8) ListIterator {
+    pub fn init(list: []const u8) ListIterator {
         return .{ .rest = list };
     }
 
-    fn next(self: *ListIterator) ?[]const u8 {
+    pub fn next(self: *ListIterator) ?[]const u8 {
         while (self.rest.len > 0) {
             const cut = nextTopLevelComma(self.rest);
             const piece = trimWsAndComments(self.rest[0..cut]);
