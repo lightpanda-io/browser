@@ -2061,11 +2061,18 @@ pub fn getClientLeft(_: *Element) f64 {
 // translateX is commonly used to shift elements around, e.g. in a carousel to
 // shift things around. So we honor any transform: translateX inline styles.
 pub fn horizontalPosition(self: *Element, frame: *Frame) f64 {
+    return self.horizontalPositionIn(null, frame);
+}
+
+// From `ancestor`'s left edge, reading nothing at or above it (see
+// layout.Flow.containingOf)
+pub fn horizontalPositionIn(self: *Element, ancestor: ?*Element, frame: *Frame) f64 {
     var x: f64 = 0.0;
     var current = self.asNode();
     const owner = self.ownerFrame(frame) orelse return 0;
+    const stop: ?*Node = if (ancestor) |a| a.asNode() else null;
 
-    while (true) {
+    while (current != stop) {
         if (current.is(Element)) |el| {
             x += el.translateX(frame);
             // Placed against its containing block, not its line (see
@@ -2102,6 +2109,7 @@ pub fn horizontalPosition(self: *Element, frame: *Frame) f64 {
         }
         current = parent;
     }
+    return x;
 }
 
 /// An inline style's transform: translateX

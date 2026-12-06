@@ -259,6 +259,11 @@ offset_steps: if (lp.IS_TEST) usize else void = if (lp.IS_TEST) 0 else {},
 // Siblings Element.LineCursor measured
 line_steps: if (lp.IS_TEST) usize else void = if (lp.IS_TEST) 0 else {},
 
+// layout.naturalHeight calls in progress, one inside the other, and whether
+// they reached layout.max_height_depth
+height_depth: u16 = 0,
+height_cut: bool = false,
+
 // The sheet that emitted the highest document order. A rule appended to it,
 // or to a later sheet, stays last in cascade order.
 last_rule_sheet: ?*CSSStyleSheet = null,
@@ -13476,6 +13481,38 @@ test "StyleManager: memo: a box widened by its content rewraps its text" {
     try testing.expectEqual(top - (two_lines - one_line) + layout.boxHeight(wide, frame), layout.boxTop(after, frame));
     // ... through the targeted drop, not a full one
     try testing.expectEqual(layout_version, sm.layoutVersion());
+}
+
+test "StyleManager: memo: a height read stops at layout's depth" {
+    const layout = @import("layout.zig");
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const sm = &frame._style_manager;
+
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div id=deep></div><div id=flat><div style='height: 20px'></div></div>");
+
+    const deep = doc.getElementById("deep").?;
+    var parent = deep.asNode();
+    for (0..600) |_| {
+        const el = try doc.createElement("div", null, frame);
+        _ = try parent.appendChild(el.asNode(), frame);
+        parent = el.asNode();
+    }
+
+    // Cut, not a stack overflow, and not kept
+    testing.expectLog(&.{.browser});
+    _ = layout.boxHeight(deep, frame);
+    try testing.expectEqual(0, sm.height_depth);
+    try testing.expectEqual(false, sm.height_cut);
+    try testing.expectEqual(null, sm.getCachedHeights(deep).box);
+
+    // The next read is whole
+    try testing.expectEqual(20, layout.boxHeight(doc.getElementById("flat").?, frame));
 }
 
 test "StyleManager: memo: reading a grid's tops in order replays one row at most" {

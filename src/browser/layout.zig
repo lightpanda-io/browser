@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const lp = @import("lightpanda");
+const log = lp.log;
 
 const Frame = @import("Frame.zig");
 const StyleManager = @import("StyleManager.zig");
@@ -1859,6 +1860,11 @@ pub fn boxHeight(self: *Element, owner: *Frame) f64 {
         return natural;
     }
     const row = style_manager.boxParent(self) orelse return natural;
+    if (self.asNode().flatTreeParentElement(owner) != row) {
+        // Under a display: contents child, which the row's walk measures
+        // whole, self in it: asking for its line would measure it again
+        return natural;
+    }
     if (self.getElementAxis(owner, .height).explicit) {
         return natural;
     }
@@ -1885,12 +1891,33 @@ fn naturalBoxHeight(self: *Element, owner: *Frame) f64 {
     return naturalHeight(self, cached, flexOf(self, cached, owner), owner);
 }
 
+// How many naturalHeights run one inside the other: Chrome's parser nests
+// elements no deeper
+const max_height_depth = 512;
+
 // boxHeight, unstretched to a wrapping row's line: `cached` is
 // getCachedHeights' read
 fn naturalHeight(self: *Element, cached: StyleManager.CachedHeights, flex: StyleManager.FlexHeight, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     if (cached.box) |height| {
         return height;
+    }
+    // A height that reads itself, by whatever path, would go down until the
+    // stack ends. Past the depth a document's boxes nest to, every height
+    // not cached is 0 until the read that started it returns.
+    if (style_manager.height_cut or style_manager.height_depth == max_height_depth) {
+        if (style_manager.height_cut == false) {
+            style_manager.height_cut = true;
+            log.warn(.browser, "layout height depth", .{ .depth = max_height_depth });
+        }
+        return 0;
+    }
+    style_manager.height_depth += 1;
+    defer {
+        style_manager.height_depth -= 1;
+        if (style_manager.height_depth == 0) {
+            style_manager.height_cut = false;
+        }
     }
     const fill = StyleManager.fill_check.enter(style_manager);
     defer StyleManager.fill_check.exit(fill);
@@ -1906,6 +1933,10 @@ fn naturalHeight(self: *Element, cached: StyleManager.CachedHeights, flex: Style
         }
     }
     const own = ownHeight(self, flex, cached.content, owner);
+    if (style_manager.height_cut) {
+        // Measured from heights that were cut: not one to keep
+        return own.height;
+    }
     switch (own.source) {
         .fixed => style_manager.setCacheBoxHeight(self, own.height, true),
         // Not cached: it follows its containing block's height, which no
@@ -2662,9 +2693,11 @@ const Flow = struct {
         if (block == parent) {
             return .{ .width = innerWidth(parent, owner), .origin = 0 };
         }
-        const parent_left = parent.horizontalPosition(owner) + contentStart(parent, .width, owner);
-        const block_left = block.horizontalPosition(owner) + contentStart(block, .width, owner);
-        return .{ .width = innerWidth(block, owner), .origin = parent_left - block_left };
+        // Not two horizontalPositions: block's own reads the line it sits on,
+        // which a wrapping flex row lays out from its items' heights, and this
+        // runs while measuring one of them
+        const parent_left = parent.horizontalPositionIn(block, owner) + contentStart(parent, .width, owner);
+        return .{ .width = innerWidth(block, owner), .origin = parent_left - contentStart(block, .width, owner) };
     }
 
     // Where el goes, from the parent's top: below its top margin. Its own
