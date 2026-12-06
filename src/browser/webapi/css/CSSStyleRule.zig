@@ -31,7 +31,6 @@ const CSSStyleRule = @This();
 
 pub const Proto = CSSRule;
 
-_rules: ?*CSSRuleList = null,
 _style: ?*CSSStyleProperties = null,
 _proto_canary: if (lp.IS_DEBUG) *CSSRule else void = undefined,
 
@@ -66,21 +65,16 @@ fn getStyle(self: *CSSStyleRule, frame: *Frame) !*CSSStyleProperties {
 }
 
 /// The rules nested in this rule's block (CSS Nesting).
-fn getCssRules(self: *CSSStyleRule, frame: *Frame) !*CSSRuleList {
-    if (self._rules) |rules| {
-        return rules;
-    }
-    const rule = self.asCSSRule();
-    const entry = rule.entry();
-    const children = entry._children orelse blk: {
-        const children = try RuleStore.init(frame.page.recycling, rule._store._sheet);
-        children._detached = rule._store._detached;
-        entry._children = children;
-        break :blk children;
-    };
-    const rules = try CSSRuleList.init(children, frame);
-    self._rules = rules;
-    return rules;
+fn getCssRules(self: *CSSStyleRule, frame: *Frame) !js.NoIdentity(CSSRuleList) {
+    return self.asCSSRule().childList(frame);
+}
+
+fn insertRule(self: *CSSStyleRule, rule: []const u8, maybe_index: ?u32, frame: *Frame) !u32 {
+    return self.asCSSRule().insertChildRule(rule, maybe_index, frame);
+}
+
+fn deleteRule(self: *CSSStyleRule, index: u32, frame: *Frame) !void {
+    return self.asCSSRule().deleteChildRule(index, frame);
 }
 
 pub const JsApi = struct {
@@ -93,5 +87,7 @@ pub const JsApi = struct {
 
     pub const selectorText = bridge.accessor(CSSStyleRule.getSelectorText, CSSStyleRule.setSelectorText, .{});
     pub const style = bridge.accessor(CSSStyleRule.getStyle, null, .{});
-    pub const cssRules = bridge.accessor(CSSStyleRule.getCssRules, null, .{});
+    pub const cssRules = bridge.accessor(CSSStyleRule.getCssRules, null, .{ .cache = .{ .internal = 1 } });
+    pub const insertRule = bridge.function(CSSStyleRule.insertRule, .{});
+    pub const deleteRule = bridge.function(CSSStyleRule.deleteRule, .{});
 };
