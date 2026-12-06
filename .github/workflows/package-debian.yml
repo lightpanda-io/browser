@@ -17,8 +17,10 @@ jobs:
         include:
           - arch: x86_64
             deb_arch: amd64
+            min_glibc: '2.35'
           - arch: aarch64
             deb_arch: arm64
+            min_glibc: '2.38'
 
     env:
       ARCH: ${{ matrix.arch }}
@@ -66,7 +68,7 @@ jobs:
           Section: web
           Priority: optional
           Architecture: ${DEB_ARCH}
-          Depends: libc6 (>= 2.35)
+          Depends: libc6 (>= ${{ matrix.min_glibc }})
           Maintainer: Lightpanda <hello@lightpanda.io>
           Homepage: https://lightpanda.io
           Description: Lightpanda, headless browser built for AI and automation
