@@ -2164,6 +2164,7 @@ fn execClick(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
     const Params = struct {
         backendNodeId: ?NodeRegistry.Id = null,
         selector: ?[]const u8 = null,
+        waitForPopup: bool = true,
     };
     const args = try parseArgs(Params, arena, arguments);
     const resolved = try resolveTarget(session, registry, args.selector, args.backendNodeId);
@@ -2172,7 +2173,7 @@ fn execClick(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
     const caveat = clickCaveat(resolved);
 
     var scope = beginAction(session);
-    scope.await_late_popup = true;
+    scope.await_late_popup = args.waitForPopup;
 
     lp.actions.click(resolved.node, resolved.page) catch |err| return mapActionError(err);
 
@@ -2374,6 +2375,7 @@ fn execHover(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
 fn execPress(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError![]const u8 {
     const Params = struct {
         key: []const u8,
+        waitForPopup: bool = true,
         selector: ?[]const u8 = null,
         backendNodeId: ?NodeRegistry.Id = null,
     };
@@ -2391,7 +2393,7 @@ fn execPress(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
     }
 
     var scope = beginAction(session);
-    scope.await_late_popup = true;
+    scope.await_late_popup = args.waitForPopup;
 
     lp.actions.press(target_node, args.key, page) catch |err| return mapActionError(err);
 
