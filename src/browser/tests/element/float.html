@@ -242,6 +242,19 @@
 }
 </script>
 
+<script id=in-inline-in-wrapping-row>
+{
+  // Placing it reads its inline parent's left within the column, not the
+  // column's place in the row: that place comes from the column's height
+  const box = make('<div style="display:flex;flex-wrap:wrap;height:auto"><div style="width:200px"></div><div style="width:200px"><a href="#"><img style="float:left" width=100 height=50></a></div></div>');
+  const col = box.querySelectorAll('div')[2];
+  const img = box.querySelector('img');
+  testing.expectEqual(200, img.getBoundingClientRect().left);
+  testing.expectEqual(50, col.offsetHeight);
+  box.remove();
+}
+</script>
+
 <script id=not-in-flex>
 {
   // A flex item doesn't float

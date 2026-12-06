@@ -1230,6 +1230,18 @@
     row.remove();
   }
 
+  // A display: contents child's own children aren't measured through the
+  // row's lines, which measure that child
+  {
+    const row = document.createElement('div');
+    row.style.cssText = 'display: flex; flex-wrap: wrap; width: 600px';
+    row.innerHTML = '<div style="display: contents"><div><div style="height: 40px"></div></div></div>';
+    document.body.appendChild(row);
+    testing.expectEqual(40, row.firstChild.firstChild.offsetHeight);
+    testing.expectEqual(40, row.offsetHeight);
+    row.remove();
+  }
+
   // A row with room to spare shrinks nothing
   {
     const { row, first } = pair('', '');
