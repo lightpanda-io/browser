@@ -17,7 +17,7 @@ permissions:
 jobs:
   zig-build-release:
     name: zig build release
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 30
 
     permissions:
@@ -39,7 +39,7 @@ jobs:
   agent-regression:
     name: agent-regression
     needs: zig-build-release
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     # The live HN save task drives the LLM through many turns (~7 min); give
     # the whole suite generous headroom.
     timeout-minutes: 25
