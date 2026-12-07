@@ -11,7 +11,9 @@
   // Chrome takes the hardware's rate: 44100 with no audio device
   testing.expectEqual(true, [44100, 48000].includes(ctx.sampleRate));
   testing.expectEqual(true, ctx.baseLatency > 0);
-  testing.expectEqual(0, ctx.outputLatency);
+  // Chrome reports 0 until its audio thread has rendered, then the device's
+  // latency (0.032 seen on CI), so the value depends on timing.
+  testing.expectEqual(true, ctx.outputLatency >= 0);
 
   const destination = ctx.destination;
   testing.expectEqual(2, destination.maxChannelCount);
