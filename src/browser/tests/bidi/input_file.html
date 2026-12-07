@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<title>bidi input.setFiles</title>
+<input id=one type=file>
+<input id=many type=file multiple>
+<input id=off type=file disabled>
+<input id=txt>
+<script>
+window.events = [];
+for (const t of ['input', 'change']) {
+  document.addEventListener(t, (e) => window.events.push(t + '@' + e.target.id));
+}
+</script>

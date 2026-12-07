@@ -27,9 +27,7 @@ const dump = @import("../../../browser/dump.zig");
 const js = @import("../../../browser/js/js.zig");
 const Page = @import("../../../browser/Page.zig");
 const Frame = @import("../../../browser/Frame.zig");
-const File = @import("../../../browser/webapi/File.zig");
-const Blob = @import("../../../browser/webapi/Blob.zig");
-const Factory = @import("../../../browser/Factory.zig");
+const file_input = @import("../../file_input.zig");
 const xpath = @import("../../../browser/xpath/Evaluator.zig");
 const DOMNode = @import("../../../browser/webapi/Node.zig");
 const Range = @import("../../../browser/webapi/Range.zig");
@@ -693,10 +691,6 @@ fn requestNode(cmd: *CDP.Command) !void {
     return cmd.sendResult(.{ .nodeId = node.id }, .{});
 }
 
-// Cap matches Chrome's effective per-file limit; large enough for realistic
-// uploads, small enough to avoid runaway reads from a misbehaving driver.
-const MAX_FILE_BYTES: usize = 100 * 1024 * 1024;
-
 // https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-setFileInputFiles
 fn setFileInputFiles(cmd: *CDP.Command) !void {
     const params = (try cmd.params(struct {
@@ -716,17 +710,7 @@ fn setFileInputFiles(cmd: *CDP.Command) !void {
     // input/change fire through the owner frame's EventManager.
     const frame = element.ownerFrame(root) orelse return error.InvalidNodeId;
 
-    var files = try cmd.arena.alloc(*File, params.files.len);
-    {
-        // Files are created at refcount 0; selectFiles takes ownership. If a later
-        // path fails to load, release the arenas of the ones already created.
-        var created: usize = 0;
-        errdefer for (files[0..created]) |f| f._proto.deinit(frame.page);
-        for (params.files, 0..) |path, i| {
-            files[i] = try fileFromDiskPath(path, frame.page);
-            created = i + 1;
-        }
-    }
+    const files = try file_input.loadFromDisk(cmd.arena, frame.page, params.files);
     try input.selectFiles(files, frame);
 
     return cmd.sendResult(null, .{});
@@ -750,64 +734,6 @@ fn focus(cmd: *CDP.Command) !void {
     try element.focus(frame);
 
     return cmd.sendResult(null, .{});
-}
-
-fn fileFromDiskPath(path: []const u8, page: *Page) !*File {
-    // Mirror File.init: a Blob and File sharing one reference-counted arena,
-    // but read the bytes straight off disk into it (single copy, no JS parts).
-    const arena = try page.getArena(.large, "File");
-    errdefer arena.release();
-
-    const data = try std.Io.Dir.cwd().readFileAlloc(lp.io, path, arena.allocator(), .limited(MAX_FILE_BYTES));
-    const stat = try std.Io.Dir.cwd().statFile(lp.io, path, .{});
-    const basename = std.fs.path.basename(path);
-
-    const file = try Factory.chainedWithAllocator(arena.allocator(), .{
-        Blob{
-            ._rc = .{},
-            ._arena = arena,
-            ._type = undefined,
-            ._slice = data,
-            ._mime = mimeFromExtension(basename),
-        },
-        File{
-            ._proto = undefined,
-            ._name = try arena.dupe(u8, basename),
-            ._last_modified = stat.mtime.toMilliseconds(),
-        },
-    });
-    file._proto._type = .{ .file = file };
-    return file;
-}
-
-fn mimeFromExtension(name: []const u8) []const u8 {
-    const dot = std.mem.findScalarLast(u8, name, '.') orelse return "application/octet-stream";
-    if (dot + 1 >= name.len) return "application/octet-stream";
-    var buf: [16]u8 = undefined;
-    const ext_raw = name[dot + 1 ..];
-    if (ext_raw.len > buf.len) return "application/octet-stream";
-    const ext = std.ascii.lowerString(buf[0..ext_raw.len], ext_raw);
-
-    const Map = std.StaticStringMap([]const u8);
-    const map = Map.initComptime(.{
-        .{ "txt", "text/plain" },
-        .{ "html", "text/html" },
-        .{ "htm", "text/html" },
-        .{ "css", "text/css" },
-        .{ "js", "text/javascript" },
-        .{ "json", "application/json" },
-        .{ "xml", "application/xml" },
-        .{ "pdf", "application/pdf" },
-        .{ "png", "image/png" },
-        .{ "jpg", "image/jpeg" },
-        .{ "jpeg", "image/jpeg" },
-        .{ "gif", "image/gif" },
-        .{ "webp", "image/webp" },
-        .{ "svg", "image/svg+xml" },
-        .{ "csv", "text/csv" },
-        .{ "zip", "application/zip" },
-    });
-    return map.get(ext) orelse "application/octet-stream";
 }
 
 const testing = @import("../testing.zig");
