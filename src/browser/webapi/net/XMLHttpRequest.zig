@@ -628,8 +628,8 @@ fn getResponseText(self: *XMLHttpRequest, exec: *const Execution) ![]const u8 {
 }
 
 // https://xhr.spec.whatwg.org/#document-response: the body is decoded with
-// the final charset, else the encoding an HTML <meta> or the XML declaration
-// names, else UTF-8. A BOM wins over all of them.
+// the final charset, else the encoding an HTML <meta> in the first 1024 bytes
+// or the XML declaration names, else UTF-8. A BOM wins over all of them.
 //
 // Two choices differ from the spec, and match what a navigation does (see
 // Frame.frameDone):
@@ -641,7 +641,7 @@ fn documentText(self: *const XMLHttpRequest, exec: *const Execution, xml: bool) 
     const data = self._response_data.items();
     const final_encoding = self.finalEncoding();
     var encoding = final_encoding orelse
-        html5ever.EncodingInfo.forLabel(if (xml) Mime.xmlDeclarationEncoding(data) else Mime.prescanCharset(data)) orelse
+        html5ever.EncodingInfo.forLabel(if (xml) Mime.xmlDeclarationEncoding(data) else Mime.scanMetaCharset(data[0..@min(data.len, 1024)])) orelse
         html5ever.EncodingInfo.utf8();
     if (final_encoding == null and !xml and encoding.isUtf16()) {
         // A <meta> naming UTF-16 means UTF-8.

@@ -427,7 +427,7 @@ fn getResponseBody(cmd: *CDP.Command) !void {
         .utf8 => null,
         .decode => |handle| handle,
         .html_undeclared => blk: {
-            const info = html5ever.EncodingInfo.forLabel(Mime.prescanCharset(raw) orelse Mime.headMetaCharset(raw)) orelse break :blk null;
+            const info = html5ever.EncodingInfo.forLabel(Mime.metaCharset(raw)) orelse break :blk null;
             // A UTF-16 <meta> means UTF-8 (it was read as ASCII).
             if (info.isUtf8() or info.isUtf16() or std.mem.eql(u8, info.name(), "replacement")) {
                 break :blk null;
