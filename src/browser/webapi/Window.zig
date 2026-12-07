@@ -609,7 +609,8 @@ pub fn reportException(self: *Window, thrown: js.Thrown, frame: *Frame) !void {
 pub fn notifyExceptionThrown(err: js.Value, location: js.Value.ErrorLocation, kind: @FieldType(Notification.ExceptionThrown, "kind"), frame: *Frame) void {
     frame._session.notification.dispatch(.exception_thrown, &.{
         .frame_id = frame._frame_id,
-        .timestamp = lp.datetime.timestamp(.boot),
+        // Runtime.Timestamp: milliseconds since the epoch.
+        .timestamp = lp.datetime.milliTimestamp(.real),
         .value = err,
         .location = location,
         .kind = kind,

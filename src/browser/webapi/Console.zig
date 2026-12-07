@@ -33,7 +33,8 @@ pub const init: Console = .{};
 
 fn dispatchConsoleMessage(values: []const js.Value, console_type: Notification.ConsoleMessageType, exec: *js.Execution) void {
     const notification = exec.session.notification;
-    const ts = lp.datetime.timestamp(.boot);
+    // Runtime.Timestamp: milliseconds since the epoch.
+    const ts = lp.datetime.milliTimestamp(.real);
     const local = exec.js.local.?;
 
     // The frame the message is logged in; a worker's is its owner's.
