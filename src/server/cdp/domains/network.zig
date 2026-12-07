@@ -673,7 +673,7 @@ pub const RequestWriter = struct {
             }
             if (try transfer.getCookieString(transfer.arena.allocator())) |cookies| {
                 try jws.objectField("Cookie");
-                try jws.write(cookies[0 .. cookies.len - 1]);
+                try jws.write(cookies);
             }
             try jws.endObject();
         }
