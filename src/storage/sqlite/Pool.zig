@@ -106,6 +106,13 @@ pub fn Pool(comptime queries: anytype) type {
         }
 
         pub fn acquire(self: *Self) !Conn {
+            // Covers both the fast path (a slot was free) and the slow one
+            // (every connection busy, waiting on starve_timeout) in one
+            // zone, so the timeline shows directly whether acquiring a
+            // connection is actually where time goes under contention.
+            const zone = lp.tracy.trace(@src());
+            defer zone.end();
+
             const order = self.order;
 
             self.mutex.lockUncancelable(lp.io);
