@@ -42,22 +42,15 @@ pub fn processMessage(cmd: *CDP.Command) !void {
 
 // The Log domain is per session, as in Chrome: entries go to the sessions
 // that enabled it. Without a page target there is nothing to report.
-fn attachedSession(cmd: *CDP.Command) ?*CDP.BrowserContext.AttachedSession {
-    const bc = cmd.browser_context orelse return null;
-    const target = cmd.target() catch return null;
-    const session_id = cmd.routing_session_id orelse target.session_id orelse return null;
-    return bc.attached_sessions.get(session_id);
-}
-
 fn enable(cmd: *CDP.Command) !void {
-    if (attachedSession(cmd)) |attached| {
+    if (cmd.attachedSession()) |attached| {
         try attached.target.logEnable(attached);
     }
     return cmd.sendResult(null, .{});
 }
 
 fn disable(cmd: *CDP.Command) !void {
-    if (attachedSession(cmd)) |attached| {
+    if (cmd.attachedSession()) |attached| {
         attached.target.logDisable(attached);
     }
     return cmd.sendResult(null, .{});
@@ -84,7 +77,7 @@ fn send(target: *CDP.Target, session_id: []const u8, transfer: *const Transfer, 
 }
 
 pub fn sendWarning(cmd: *CDP.Command, text: []const u8) !void {
-    const attached = attachedSession(cmd) orelse return;
+    const attached = cmd.attachedSession() orelse return;
     if (attached.log_enabled == false) {
         return;
     }

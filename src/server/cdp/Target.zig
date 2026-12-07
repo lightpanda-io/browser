@@ -439,7 +439,10 @@ pub fn axnodeWriter(self: *Target, temp_arena: *lp.Arena, root: *const NodeRegis
     return .init(frame, root, &self.node_registry, temp_arena, opts);
 }
 
-pub fn networkEnable(self: *Target, limits: network_domain.BufferLimits) !void {
+// Network is per session, as in Chrome: its events go to each session that
+// enabled it. The target listens while any of its sessions has it on, and
+// keeps one body capture for them all.
+pub fn networkEnable(self: *Target, attached: *BrowserContext.AttachedSession, limits: network_domain.BufferLimits) !void {
     const previous = self.network_limits;
     self.network_limits = limits;
     if (limits.resource < previous.resource) {
@@ -462,9 +465,14 @@ pub fn networkEnable(self: *Target, limits: network_domain.BufferLimits) !void {
     try notification.register(.http_response_data, self, onHttpResponseData);
     try notification.register(.http_response_header_done, self, onHttpResponseHeadersDone);
     try notification.register(.http_request_served_from_cache, self, onHttpRequestServedFromCache);
+    attached.network_enabled = true;
 }
 
-pub fn networkDisable(self: *Target) void {
+pub fn networkDisable(self: *Target, attached: *BrowserContext.AttachedSession) void {
+    attached.network_enabled = false;
+    if (self.networkEnabled()) {
+        return;
+    }
     const notification = self.bc.notification;
     notification.unregister(.http_request_fail, self);
     notification.unregister(.http_request_start, self);
@@ -473,6 +481,23 @@ pub fn networkDisable(self: *Target) void {
     notification.unregister(.http_response_header_done, self);
     notification.unregister(.http_request_served_from_cache, self);
     self.clearCapturedResponses();
+}
+
+pub fn networkEnabled(self: *const Target) bool {
+    for (self.bc.attached_sessions.values()) |attached| {
+        if (attached.target == self and attached.network_enabled) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn sendNetworkEvent(self: *Target, method: []const u8, params: anytype) !void {
+    for (self.bc.attached_sessions.values()) |attached| {
+        if (attached.target == self and attached.network_enabled) {
+            try self.cdp.sendEvent(method, params, .{ .session_id = attached.id });
+        }
+    }
 }
 
 pub fn clearCapturedResponses(self: *Target) void {
