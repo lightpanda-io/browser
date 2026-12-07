@@ -59,7 +59,8 @@
 {
   const rect = (id) => document.getElementById(id).getBoundingClientRect();
   testing.expectTrue(rect('cols20').width > 100);
-  testing.expectEqual(true, Math.abs((rect('cols40').width - rect('cols30').width) - (rect('cols30').width - rect('cols20').width)) < 1);
+  // Chrome rounds each width to a whole pixel, so the steps can differ by up to 2
+  testing.expectEqual(true, Math.abs((rect('cols40').width - rect('cols30').width) - (rect('cols30').width - rect('cols20').width)) < 2);
   testing.expectEqual(rect('cols20').height * 2, rect('rows4').height);
   // Its value scrolls, it doesn't grow the box
   testing.expectEqual(rect('cols20').height, rect('long_text').height);
