@@ -1146,6 +1146,35 @@ test "cdp.target: detachFromTarget auxiliary session" {
     try ctx.expectSentResult(null, .{ .id = 11 });
 }
 
+// Like Chrome, the page stays under the control of its other sessions when
+// the first one attached to it detaches.
+test "cdp.target: detachFromTarget primary session leaves the page to the other sessions" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{
+        .id = "BID-9",
+        .url = "cdp/dom1.html",
+        .session_id = "SID-PRIMARY",
+        .target_id = "TID-000000000B".*,
+    });
+    const target = try testing.firstTarget(bc);
+    _ = try bc.attachSession(target, "SID-AUX", null);
+
+    try ctx.processMessage(.{ .id = 10, .method = "Target.detachFromTarget", .params = .{ .sessionId = "SID-PRIMARY" } });
+    try ctx.expectSentResult(null, .{ .id = 10 });
+
+    try ctx.processMessage(.{ .id = 11, .method = "Page.navigate", .sessionId = "SID-AUX", .params = .{
+        .url = "http://127.0.0.1:9582/src/browser/tests/cdp/dom2.html",
+    } });
+    var runner = target.session.runner(.{});
+    try runner.waitForFrame(target.frame_id.?, 2000, .{ .until = .done });
+    try ctx.expectSentResult(.{ .frameId = &id.toFrameId(target.frame_id.?) }, .{ .id = 11, .session_id = "SID-AUX" });
+    try ctx.expectSentEvent("Page.loadEventFired", null, .{ .session_id = "SID-AUX" });
+
+    try ctx.processMessage(.{ .id = 12, .method = "DOM.performSearch", .sessionId = "SID-AUX", .params = .{ .query = "p" } });
+    try ctx.expectSentResult(.{ .searchId = "0", .resultCount = 1 }, .{ .id = 12, .session_id = "SID-AUX" });
+}
+
 // A detached session's inspector session goes with it: commands on the old
 // id are rejected up front and the primary is unaffected.
 test "cdp.target: detachFromTarget releases the auxiliary session's inspector session" {
