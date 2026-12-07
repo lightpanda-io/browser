@@ -1479,6 +1479,44 @@ test "cdp.Fetch: closing the browser context releases a response-stage pause" {
     try testing.expectEqual(false, probe.done);
 }
 
+// Like Chrome: once the session that enabled Fetch detaches or disables it, a
+// request paused at either stage goes on as if it had never been intercepted.
+fn expectPauseReleasedBy(command: anytype) !void {
+    for ([_][]const u8{ "Request", "Response" }) |stage| {
+        var ctx = try testing.context();
+        defer ctx.deinit();
+        const bc = try ctx.loadBrowserContext(.{ .id = "BID-RP", .session_id = "SID-RP" });
+        try ctx.processMessage(.{
+            .id = 1,
+            .method = "Fetch.enable",
+            .params = .{ .patterns = .{.{ .urlPattern = "*", .requestStage = stage }} },
+        });
+        try ctx.expectSentResult(null, .{ .id = 1 });
+
+        var probe: ResponseStageProbe = .{};
+        defer probe.deinit();
+        try probe.start(bc, "http://127.0.0.1:9582/xhr");
+        try ResponseStageProbe.tickUntilPaused(bc, 1);
+        try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001" }, .{ .session_id = "SID-RP" });
+
+        try ctx.processMessage(command);
+        try ctx.expectSentResult(null, .{ .id = 2 });
+
+        try probe.tickUntilSettled(bc);
+        try testing.expectEqual(null, probe.err);
+        try testing.expectEqualSlices(u8, repeat("1234567890", 10), probe.body.items);
+        try testing.expectEqual(0, bc.cdp.browser.http_client.intercepted);
+    }
+}
+
+test "cdp.Fetch: detaching the session that enabled Fetch releases its paused requests" {
+    try expectPauseReleasedBy(.{ .id = 2, .method = "Target.detachFromTarget", .params = .{ .sessionId = "SID-RP" } });
+}
+
+test "cdp.Fetch: Fetch.disable releases the paused requests" {
+    try expectPauseReleasedBy(.{ .id = 2, .method = "Fetch.disable" });
+}
+
 fn enableAuthHandling(ctx: anytype) !void {
     try ctx.processMessage(.{
         .id = 1,
@@ -1519,7 +1557,7 @@ test "cdp.Fetch: a 401 without WWW-Authenticate is delivered, not an auth challe
     try testing.expectEqual(0, bc.cdp.browser.http_client.intercepted);
 }
 
-fn expectAuthDeclinedDeliversResponse(response: []const u8) !void {
+fn expectAuthDeclinedDeliversResponse(decline: anytype) !void {
     var ctx = try testing.context();
     defer ctx.deinit();
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-AU", .session_id = "SID-AU" });
@@ -1541,10 +1579,7 @@ fn expectAuthDeclinedDeliversResponse(response: []const u8) !void {
     }, .{ .session_id = "SID-AU" });
     try testing.expectEqual(false, probe.done);
 
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
-        .requestId = "INT-0000000002",
-        .authChallengeResponse = .{ .response = response },
-    } });
+    try ctx.processMessage(decline);
     try ctx.expectSentResult(null, .{ .id = 3 });
 
     // Like Chrome, declining the challenge delivers the original response.
@@ -1557,11 +1592,21 @@ fn expectAuthDeclinedDeliversResponse(response: []const u8) !void {
 }
 
 test "cdp.Fetch: continueWithAuth Default delivers the 401" {
-    try expectAuthDeclinedDeliversResponse("Default");
+    try expectAuthDeclinedDeliversResponse(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
+        .requestId = "INT-0000000002",
+        .authChallengeResponse = .{ .response = "Default" },
+    } });
 }
 
 test "cdp.Fetch: continueWithAuth CancelAuth delivers the 401" {
-    try expectAuthDeclinedDeliversResponse("CancelAuth");
+    try expectAuthDeclinedDeliversResponse(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
+        .requestId = "INT-0000000002",
+        .authChallengeResponse = .{ .response = "CancelAuth" },
+    } });
+}
+
+test "cdp.Fetch: detaching the session that enabled Fetch declines its auth challenges" {
+    try expectAuthDeclinedDeliversResponse(.{ .id = 3, .method = "Target.detachFromTarget", .params = .{ .sessionId = "SID-AU" } });
 }
 
 test "cdp.Fetch: continueWithAuth ProvideCredentials retries, a declined retry delivers the 401" {
