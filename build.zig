@@ -41,6 +41,7 @@ pub fn build(b: *Build) !void {
     const enable_tsan = b.option(bool, "tsan", "Enable Thread Sanitizer") orelse false;
     const enable_asan = b.option(bool, "asan", "Enable Address Sanitizer") orelse false;
     const enable_csan = b.option(std.zig.SanitizeC, "csan", "Enable C Sanitizers");
+    const enable_tracy = b.option(bool, "tracy", "Enable Tracy profiling zones") orelse false;
 
     const prebuilt_v8_path_option = b.option([]const u8, "prebuilt_v8_path", "Path to a prebuilt libc_v8.a or libc_v8.so");
     const prebuilt_rust_path = b.option([]const u8, "prebuilt_rust_path", "Path to a prebuilt liblightpanda_ffi.a (skips invoking cargo)");
@@ -109,6 +110,7 @@ pub fn build(b: *Build) !void {
     opts.addOption([]const u8, "version_encoded", version_encoded);
     opts.addOption(?[]const u8, "snapshot_path", snapshot_path);
     opts.addOption(bool, "wpt_extensions", wpt_extensions);
+    opts.addOption(bool, "enable_tracy", enable_tracy);
 
     const lightpanda_module = b.addModule("lightpanda", .{
         .root_source_file = b.path("src/lightpanda.zig"),
@@ -141,6 +143,7 @@ pub fn build(b: *Build) !void {
     linkIsocline(b, lightpanda_module, deps);
     linkSqlite(b, lightpanda_module, deps, enable_csan, enable_tsan, orderfile != null);
     linkPcre2(b, lightpanda_module, deps, enable_csan, enable_tsan, orderfile != null);
+    linkTracy(b, lightpanda_module, enable_tracy);
 
     // Check compilation
     const check = b.step("check", "Check if lightpanda compiles");
@@ -565,6 +568,16 @@ fn linkPcre2(b: *Build, mod: *Build.Module, deps: Deps, enable_csan: ?std.zig.Sa
     const translator = translateC(b, mod, deps, lib.getEmittedIncludeTree().path(b, "pcre2.h"));
     translator.defineCMacro("PCRE2_CODE_UNIT_WIDTH", "8");
     mod.addImport("pcre2", translator.mod);
+}
+
+fn linkTracy(b: *Build, mod: *Build.Module, enable_tracy: bool) void {
+    const dep = b.dependency("tracy", .{});
+
+    mod.addIncludePath(dep.path("public"));
+    mod.addCSourceFile(.{ .file = dep.path("public/TracyClient.cpp") });
+    if (enable_tracy) {
+        mod.addCMacro("TRACY_ENABLE", "1");
+    }
 }
 
 fn linkCurl(b: *Build, mod: *Build.Module, deps: Deps, is_tsan: bool, section: bool) void {
