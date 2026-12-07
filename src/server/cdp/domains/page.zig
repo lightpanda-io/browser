@@ -826,7 +826,7 @@ pub fn frameNavigated(arena: Allocator, target: *CDP.Target, event: *const Notif
     // context, causing Puppeteer's frame.evaluate()/frame.content() to hang
     // forever.
     if (is_root_frame) {
-        try cdp.sendEvent("Runtime.executionContextsCleared", null, .{ .session_id = session_id });
+        try target.emit(.runtime, "Runtime.executionContextsCleared", null);
     }
 
     // Look up the actual navigated frame. For main frame navigations this is

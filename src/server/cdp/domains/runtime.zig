@@ -68,13 +68,17 @@ pub fn processMessage(cmd: *CDP.Command) !void {
 
 fn enable(cmd: *CDP.Command) !void {
     const target = try cmd.target();
-    try target.runtimeEnable();
+    if (cmd.attachedSession()) |attached| {
+        try target.runtimeEnable(attached);
+    }
     return sendInspector(cmd);
 }
 
 fn disable(cmd: *CDP.Command) !void {
     const target = try cmd.target();
-    target.runtimeDisable();
+    if (cmd.attachedSession()) |attached| {
+        target.runtimeDisable(attached);
+    }
     return sendInspector(cmd);
 }
 
@@ -94,6 +98,23 @@ const RemoteObject = struct {
     objectId: ?[]const u8,
     value: ?std.json.Value = null,
     unserializableValue: ?[]const u8 = null,
+
+    // Wraps `value` on `inspector_session`: the object id resolves only on
+    // that session.
+    fn init(arena: Allocator, inspector_session: *js.Inspector.Session, local: *const js.Local, value: js.Value) !RemoteObject {
+        const remote_object = try inspector_session.getRemoteObject(local, "", value) orelse return error.ContextNotFound;
+        defer remote_object.deinit();
+
+        var self = RemoteObject{
+            .type = try remote_object.getType(arena),
+            .subtype = try remote_object.getSubtype(arena),
+            .className = try remote_object.getClassName(arena),
+            .description = try remote_object.getDescription(arena),
+            .objectId = try remote_object.getObjectId(arena),
+        };
+        try self.setPrimitive(arena, value);
+        return self;
+    }
 
     fn setPrimitive(self: *RemoteObject, arena: Allocator, value: js.Value) !void {
         if (value.isString()) |str| {
@@ -135,11 +156,13 @@ const ConsoleMessage = struct {
     args: []RemoteObject,
 };
 
+// Each session that enabled Runtime gets the event, with the arguments
+// minted on its own inspector session.
 pub fn consoleMessage(arena: Allocator, target: *CDP.Target, event: *const Notification.ConsoleMessage) !void {
-    // The event goes to the primary session, so its argument handles are
-    // minted on the primary's inspector session.
-    const session_id = target.session_id orelse return;
-    const inspector_session = try target.inspectorSession(session_id);
+    // A closing target's sessions are already detached, and its page may be gone.
+    if (!target.enabled(.runtime)) {
+        return;
+    }
     const frame = eventFrame(target, event.frame_id) orelse return error.FrameNotLoaded;
 
     var ls: js.Local.Scope = undefined;
@@ -147,29 +170,21 @@ pub fn consoleMessage(arena: Allocator, target: *CDP.Target, event: *const Notif
     defer ls.deinit();
 
     const local = inspectedContext(target, event.local, &ls.local);
+    const context_id = target.bc.inspector().getContextId(local);
 
-    var args: std.ArrayList(RemoteObject) = .empty;
-    for (event.values) |value| {
-        const remote_object = try inspector_session.getRemoteObject(local, "", value) orelse return error.ContextNotFound;
-        defer remote_object.deinit();
-
-        const arg = try args.addOne(arena);
-        arg.* = .{
-            .type = try remote_object.getType(arena),
-            .subtype = try remote_object.getSubtype(arena),
-            .className = try remote_object.getClassName(arena),
-            .description = try remote_object.getDescription(arena),
-            .objectId = try remote_object.getObjectId(arena),
-        };
-        try arg.setPrimitive(arena, value);
+    var it = target.sessionsWith(.runtime);
+    while (it.next()) |attached| {
+        const args = try arena.alloc(RemoteObject, event.values.len);
+        for (event.values, args) |value, *arg| {
+            arg.* = try .init(arena, &attached.inspector_session, local, value);
+        }
+        try target.cdp.sendEvent("Runtime.consoleAPICalled", ConsoleMessage{
+            .type = @tagName(event.type),
+            .timestamp = event.timestamp,
+            .executionContextId = context_id,
+            .args = args,
+        }, .{ .session_id = attached.id });
     }
-
-    return target.cdp.sendEvent("Runtime.consoleAPICalled", ConsoleMessage{
-        .type = @tagName(event.type),
-        .timestamp = event.timestamp,
-        .executionContextId = target.bc.inspector().getContextId(local),
-        .args = args.items,
-    }, .{ .session_id = session_id });
 }
 
 const ExceptionDetails = struct {
@@ -189,10 +204,12 @@ fn inspectedContext(target: *CDP.Target, local: *const js.Local, page: *const js
     return if (target.bc.inspector().getContextId(local) == 0) page else local;
 }
 
+// Like consoleAPICalled: each session with Runtime on gets the exception
+// minted on its own inspector session. The exception has one id on all.
 pub fn exceptionThrown(arena: Allocator, target: *CDP.Target, event: *const Notification.ExceptionThrown) !void {
-    // Like consoleAPICalled: the primary session's inspector mints the handle.
-    const session_id = target.session_id orelse return;
-    const inspector_session = try target.inspectorSession(session_id);
+    if (!target.enabled(.runtime)) {
+        return;
+    }
     const frame = eventFrame(target, event.frame_id) orelse return error.FrameNotLoaded;
 
     var ls: js.Local.Scope = undefined;
@@ -201,38 +218,31 @@ pub fn exceptionThrown(arena: Allocator, target: *CDP.Target, event: *const Noti
 
     const value = event.value;
     const local = inspectedContext(target, value.local, &ls.local);
-    const remote_object = try inspector_session.getRemoteObject(local, "", value) orelse return error.ContextNotFound;
-    defer remote_object.deinit();
-
-    var exception = RemoteObject{
-        .type = try remote_object.getType(arena),
-        .subtype = try remote_object.getSubtype(arena),
-        .className = try remote_object.getClassName(arena),
-        .description = try remote_object.getDescription(arena),
-        .objectId = try remote_object.getObjectId(arena),
-    };
-    try exception.setPrimitive(arena, value);
+    const context_id = target.bc.inspector().getContextId(local);
 
     // The location is 1-based, CDP's is 0-based.
     const location = event.location;
     const exception_id = target.next_exception_id;
     target.next_exception_id += 1;
 
-    return target.cdp.sendEvent("Runtime.exceptionThrown", .{
-        .timestamp = event.timestamp,
-        .exceptionDetails = ExceptionDetails{
-            .exceptionId = exception_id,
-            .text = switch (event.kind) {
-                .exception => "Uncaught",
-                .rejection => "Uncaught (in promise)",
+    var it = target.sessionsWith(.runtime);
+    while (it.next()) |attached| {
+        try target.cdp.sendEvent("Runtime.exceptionThrown", .{
+            .timestamp = event.timestamp,
+            .exceptionDetails = ExceptionDetails{
+                .exceptionId = exception_id,
+                .text = switch (event.kind) {
+                    .exception => "Uncaught",
+                    .rejection => "Uncaught (in promise)",
+                },
+                .lineNumber = location.line -| 1,
+                .columnNumber = location.column -| 1,
+                .url = if (location.url.len == 0) null else location.url,
+                .exception = try .init(arena, &attached.inspector_session, local, value),
+                .executionContextId = context_id,
             },
-            .lineNumber = location.line -| 1,
-            .columnNumber = location.column -| 1,
-            .url = if (location.url.len == 0) null else location.url,
-            .exception = exception,
-            .executionContextId = target.bc.inspector().getContextId(local),
-        },
-    }, .{ .session_id = session_id });
+        }, .{ .session_id = attached.id });
+    }
 }
 
 const testing = @import("../testing.zig");
@@ -334,7 +344,7 @@ test "cdp.runtime: console and exception events go to each session that enabled 
 
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-RTS", .url = "hi.html", .target_id = "FID-0000000RTS".*, .session_id = "SID-PRIMARY" });
     const target = try testing.firstTarget(bc);
-    _ = try bc.attachSession(target, "SID-AUX", null);
+    _ = try bc.attachSession(target, "SID-AUX", null, &bc.cdp.link);
 
     const frame = target.mainFrame() orelse unreachable;
     var ls: js.Local.Scope = undefined;
@@ -391,7 +401,7 @@ test "cdp.runtime: a session that never enabled Runtime gets no console or excep
 
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-RTN", .url = "hi.html", .target_id = "FID-0000000RTN".*, .session_id = "SID-PRIMARY" });
     const target = try testing.firstTarget(bc);
-    _ = try bc.attachSession(target, "SID-AUX", null);
+    _ = try bc.attachSession(target, "SID-AUX", null, &bc.cdp.link);
 
     try ctx.processMessage(.{ .id = 1, .method = "Runtime.enable", .sessionId = "SID-AUX" });
     try ctx.processMessage(.{ .id = 2, .method = "Target.detachFromTarget", .params = .{ .sessionId = "SID-AUX" } });
@@ -415,7 +425,7 @@ test "cdp.runtime: executionContextsCleared goes to each session that enabled Ru
     const bc = &ctx.cdp().browser_context.?;
     const target = try testing.firstTarget(bc);
     const primary = try testing.arena_allocator.dupe(u8, target.session_id.?);
-    _ = try bc.attachSession(target, "SID-AUX", null);
+    _ = try bc.attachSession(target, "SID-AUX", null, &bc.cdp.link);
 
     // Only the second session enables Runtime. The first navigation of a
     // pristine about:blank keeps its contexts, so V8 resets nothing and the
