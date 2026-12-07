@@ -132,3 +132,41 @@ test "Script: code cache round-trips and rejects a source mismatch" {
     try testing.expectEqual(true, miss.cache_rejected);
     try testing.expectEqual(2, try (try miss.script.run()).toI32());
 }
+
+test "Script: a compile's muted option is ignored when consuming cached_data - the cache's original muted wins" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    const src = "throw new Error('boom');";
+
+    // Produce code cache bytes from a *muted* compile.
+    const produced = (try ls.local.compile(src, "muted_test", .{ .muted = true })).script;
+    const bytes = try produced.getUnboundScript().createCodeCache(testing.allocator);
+    defer testing.allocator.free(bytes);
+
+    // Consume those bytes while asking for *unmuted* - V8 keeps the
+    // producer's opaque flag from the deserialized script instead of
+    // honoring this call's ScriptOrigin. If this ever starts failing (e.g.
+    // after a V8 upgrade fixes this), ScriptManagerBase's single-cache-entry
+    // design (one cache slot reused across possibly-different-muted loads
+    // of the same script) would need revisiting either way.
+    const result = try ls.local.compile(src, "muted_test", .{ .cached_data = bytes, .muted = false });
+    try testing.expectEqual(false, result.cache_rejected);
+
+    var try_catch: js.TryCatch = undefined;
+    try_catch.init(&ls.local);
+    defer try_catch.deinit();
+
+    try testing.expectError(error.JsException, result.script.run());
+    try testing.expect(try_catch.hasCaught());
+
+    const exception = try_catch.exceptionValue().?;
+    const location = try exception.errorLocation(testing.allocator);
+    defer testing.allocator.free(location.url);
+
+    try testing.expectEqual(true, location.muted);
+}
