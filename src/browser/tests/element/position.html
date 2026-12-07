@@ -1112,6 +1112,34 @@
 }
 </script>
 
+<script id="contentsChildrenShareTheRow">
+{
+  // Under display: contents wrappers (a header's <nav>), the items sit side
+  // by side on the row's line, not stacked; a `flex: none` row is as wide
+  // as all of them
+  const outer = document.createElement('div');
+  outer.style.cssText = 'display: flex; width: 1000px';
+  const row = document.createElement('div');
+  row.style.cssText = 'display: flex; flex: none';
+  row.innerHTML = '<nav style="display: contents"><div style="display: contents">'
+    + '<div style="width: 100px; height: 40px; margin-top: 5px"></div>'
+    + '<div style="width: 100px; height: 30px"></div>'
+    + '<div style="width: 100px; height: 30px"></div>'
+    + '</div></nav>';
+  outer.appendChild(row);
+  document.body.appendChild(outer);
+  const top = row.getBoundingClientRect().top;
+  const items = row.firstChild.firstChild.children;
+  testing.expectEqual(top + 5, items[0].getBoundingClientRect().top);
+  testing.expectEqual(top, items[1].getBoundingClientRect().top);
+  testing.expectEqual(top, items[2].getBoundingClientRect().top);
+  testing.expectEqual(200, items[2].getBoundingClientRect().left - items[0].getBoundingClientRect().left);
+  testing.expectEqual(45, row.offsetHeight);
+  testing.expectEqual(300, row.offsetWidth);
+  outer.remove();
+}
+</script>
+
 <script id="flexItemsShrink">
 {
   // An overflowing row takes the overflow from its items in proportion to
