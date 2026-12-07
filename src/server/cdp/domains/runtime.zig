@@ -322,6 +322,166 @@ test "cdp.runtime: inspector events go to the session that enabled them" {
     try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.executionContextCreated", "SID-PRIMARY"));
 }
 
+// Lightpanda reports console calls and uncaught exceptions itself. As in
+// Chrome, each session that enabled Runtime gets its own copy, with the
+// objects minted on its own inspector session, so their ids resolve there.
+test "cdp.runtime: console and exception events go to each session that enabled Runtime" {
+    testing.silenceLog(&.{.js});
+    testing.expectLog(&.{ .page_error, .page_error, .page_error });
+
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-RTS", .url = "hi.html", .target_id = "FID-0000000RTS".*, .session_id = "SID-PRIMARY" });
+    const target = try testing.firstTarget(bc);
+    _ = try bc.attachSession(target, "SID-AUX", null);
+
+    const frame = target.mainFrame() orelse unreachable;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    // Only the second session enables Runtime.
+    try ctx.processMessage(.{ .id = 1, .method = "Runtime.enable", .sessionId = "SID-AUX" });
+    _ = try ls.local.exec("console.log('aux', { tag: 'aux' }); reportError(new TypeError('aux'))", null);
+    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-AUX"));
+    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-AUX"));
+    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-PRIMARY"));
+    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-PRIMARY"));
+    const aux_logged = try loggedObjectId(&ctx, "SID-AUX");
+    try testing.expectEqual("aux", try stringProperty(&ctx, 2, "SID-AUX", aux_logged, "tag"));
+    try testing.expectEqual(null, try stringProperty(&ctx, 3, "SID-PRIMARY", aux_logged, "tag"));
+
+    // Both enable it. The first session's handles are minted on its own
+    // inspector session, so they name the objects just logged and thrown.
+    try ctx.processMessage(.{ .id = 4, .method = "Runtime.enable", .sessionId = "SID-PRIMARY" });
+    _ = try ls.local.exec("console.log('both', { tag: 'both' }); reportError(new TypeError('both'))", null);
+    try testing.expectEqual(2, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-AUX"));
+    try testing.expectEqual(2, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-AUX"));
+    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-PRIMARY"));
+    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-PRIMARY"));
+    var msg_id: usize = 5;
+    for ([_][]const u8{ "SID-AUX", "SID-PRIMARY" }) |session_id| {
+        try testing.expectEqual("both", try stringProperty(&ctx, msg_id, session_id, try loggedObjectId(&ctx, session_id), "tag"));
+        const thrown = (try lastSentEvent(&ctx, "Runtime.exceptionThrown", session_id)).get("exceptionDetails").?.object;
+        const thrown_id = thrown.get("exception").?.object.get("objectId").?.string;
+        try testing.expectEqual("both", try stringProperty(&ctx, msg_id + 1, session_id, thrown_id, "message"));
+        msg_id += 2;
+    }
+    // One exception has one id on every session.
+    const aux_thrown = (try lastSentEvent(&ctx, "Runtime.exceptionThrown", "SID-AUX")).get("exceptionDetails").?.object;
+    const primary_thrown = (try lastSentEvent(&ctx, "Runtime.exceptionThrown", "SID-PRIMARY")).get("exceptionDetails").?.object;
+    try testing.expectEqual(aux_thrown.get("exceptionId").?.integer, primary_thrown.get("exceptionId").?.integer);
+
+    // The first disables it. The second keeps getting them.
+    try ctx.processMessage(.{ .id = 20, .method = "Runtime.disable", .sessionId = "SID-PRIMARY" });
+    _ = try ls.local.exec("console.log('disabled', { tag: 'disabled' }); reportError(new TypeError('disabled'))", null);
+    try testing.expectEqual(3, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-AUX"));
+    try testing.expectEqual(3, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-AUX"));
+    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-PRIMARY"));
+    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-PRIMARY"));
+}
+
+test "cdp.runtime: a session that never enabled Runtime gets no console or exception events" {
+    testing.silenceLog(&.{.js});
+    testing.expectLog(&.{.page_error});
+
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-RTN", .url = "hi.html", .target_id = "FID-0000000RTN".*, .session_id = "SID-PRIMARY" });
+    const target = try testing.firstTarget(bc);
+    _ = try bc.attachSession(target, "SID-AUX", null);
+
+    try ctx.processMessage(.{ .id = 1, .method = "Runtime.enable", .sessionId = "SID-AUX" });
+    try ctx.processMessage(.{ .id = 2, .method = "Target.detachFromTarget", .params = .{ .sessionId = "SID-AUX" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+
+    const frame = target.mainFrame() orelse unreachable;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    _ = try ls.local.exec("console.log('detached', { tag: 'detached' }); reportError(new TypeError('detached'))", null);
+    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.consoleAPICalled", "SID-PRIMARY"));
+    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-PRIMARY"));
+}
+
+test "cdp.runtime: executionContextsCleared goes to each session that enabled Runtime" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Target.setAutoAttach", .params = .{ .autoAttach = true, .waitForDebuggerOnStart = false } });
+    try ctx.processMessage(.{ .id = 2, .method = "Target.createTarget", .params = .{ .url = "about:blank" } });
+    const bc = &ctx.cdp().browser_context.?;
+    const target = try testing.firstTarget(bc);
+    const primary = try testing.arena_allocator.dupe(u8, target.session_id.?);
+    _ = try bc.attachSession(target, "SID-AUX", null);
+
+    // Only the second session enables Runtime. The first navigation of a
+    // pristine about:blank keeps its contexts, so V8 resets nothing and the
+    // event is Lightpanda's own.
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.enable", .sessionId = "SID-AUX" });
+    try navigate(&ctx, target, 4, "?aux");
+    try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.executionContextsCleared", "SID-AUX"));
+    try testing.expectEqual(0, try countSentEvents(&ctx, "Runtime.executionContextsCleared", primary));
+
+    // Both enable it: each gets the same events.
+    try ctx.processMessage(.{ .id = 5, .method = "Runtime.enable", .sessionId = primary });
+    try navigate(&ctx, target, 6, "?both");
+    const primary_cleared = try countSentEvents(&ctx, "Runtime.executionContextsCleared", primary);
+    try testing.expect(primary_cleared > 0);
+    try testing.expectEqual(1 + primary_cleared, try countSentEvents(&ctx, "Runtime.executionContextsCleared", "SID-AUX"));
+}
+
+// The params of the last `method` event the client received on `session_id`.
+fn lastSentEvent(ctx: *testing.TestContext, method: []const u8, session_id: []const u8) !std.json.ObjectMap {
+    var last: ?std.json.ObjectMap = null;
+    var i: usize = 0;
+    while (try ctx.getSentMessage(i)) |msg| : (i += 1) {
+        const sent_method = msg.object.get("method") orelse continue;
+        const sent_session_id = msg.object.get("sessionId") orelse continue;
+        if (std.mem.eql(u8, sent_method.string, method) and std.mem.eql(u8, sent_session_id.string, session_id)) {
+            last = msg.object.get("params").?.object;
+        }
+    }
+    return last orelse error.EventNotSent;
+}
+
+// The object id of the second argument of the last console call `session_id` got.
+fn loggedObjectId(ctx: *testing.TestContext, session_id: []const u8) ![]const u8 {
+    const params = try lastSentEvent(ctx, "Runtime.consoleAPICalled", session_id);
+    return params.get("args").?.array.items[1].object.get("objectId").?.string;
+}
+
+// Resolves `object_id` with Runtime.getProperties through `session_id`. The
+// string value of its own property `name`, or null when the session doesn't
+// know the id.
+fn stringProperty(ctx: *testing.TestContext, msg_id: usize, session_id: []const u8, object_id: []const u8, name: []const u8) !?[]const u8 {
+    try ctx.processMessage(.{ .id = msg_id, .method = "Runtime.getProperties", .sessionId = session_id, .params = .{ .objectId = object_id, .ownProperties = true } });
+    var i: usize = 0;
+    while (try ctx.getSentMessage(i)) |msg| : (i += 1) {
+        const reply_id = msg.object.get("id") orelse continue;
+        if (reply_id.integer != msg_id) continue;
+        const result = msg.object.get("result") orelse return null;
+        for (result.object.get("result").?.array.items) |property| {
+            if (std.mem.eql(u8, property.object.get("name").?.string, name)) {
+                return property.object.get("value").?.object.get("value").?.string;
+            }
+        }
+        return error.PropertyNotFound;
+    }
+    return error.NoReply;
+}
+
+// Navigates the target to cdp/dom1.html plus `query` from its first session.
+fn navigate(ctx: *testing.TestContext, target: *CDP.Target, msg_id: usize, comptime query: []const u8) !void {
+    try ctx.processMessage(.{ .id = msg_id, .method = "Page.navigate", .sessionId = target.session_id.?, .params = .{
+        .url = "http://127.0.0.1:9582/src/browser/tests/cdp/dom1.html" ++ query,
+    } });
+    var runner = target.session.runner(.{});
+    try runner.waitForFrame(target.frame_id.?, 2000, .{ .until = .done });
+}
+
 test "cdp.runtime: an uncaught exception emits Runtime.exceptionThrown" {
     testing.expectLog(&.{.page_error});
 
