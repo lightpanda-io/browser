@@ -51,8 +51,8 @@
         let
           overlays = [
             (final: prev: {
-              zig = zig-flake.packages.${prev.system}."zig_0_17_0";
-              zls = zls.packages.${prev.system}.zls;
+              zig = zig-flake.packages.${system}."zig_0_17_0";
+              zls = zls.packages.${system}.zls;
             })
           ];
 
