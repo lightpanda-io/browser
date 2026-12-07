@@ -63,8 +63,8 @@
             .hash = "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa",
         },
         .tracy = .{
-            .url = "https://github.com/wolfpld/tracy/archive/refs/tags/v0.15.0.tar.gz",
-            .hash = "N-V-__8AABliiwINsxd0JlQwa91JejjvuOTL4S_Y6biDBTQG",
+            .url = "https://github.com/wolfpld/tracy/archive/refs/tags/v0.13.1.tar.gz",
+            .hash = "N-V-__8AAOncKwEm1F9c5LrT7HMNmRMYX8-fAoqpc6YyTu9X",
         },
     },
     .paths = .{""},
