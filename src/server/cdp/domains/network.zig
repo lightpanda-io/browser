@@ -427,7 +427,7 @@ fn getResponseBody(cmd: *CDP.Command) !void {
         .utf8 => null,
         .decode => |handle| handle,
         .html_undeclared => blk: {
-            const info = html5ever.EncodingInfo.forLabel(Mime.prescanCharset(raw)) orelse break :blk null;
+            const info = html5ever.EncodingInfo.forLabel(Mime.metaCharset(raw)) orelse break :blk null;
             // A UTF-16 <meta> means UTF-8 (it was read as ASCII).
             if (info.isUtf8() or info.isUtf16() or std.mem.eql(u8, info.name(), "replacement")) {
                 break :blk null;
@@ -1697,11 +1697,18 @@ test "cdp.Network: getResponseBody decodes a text body from its charset" {
 }
 
 test "cdp.Network: getResponseBody decodes a document like the frame does" {
+    const late_meta_raw = @embedFile("../../../browser/tests/page/encoding/late_meta.html");
+    const late_meta = comptime late_meta_raw[0..std.mem.indexOf(u8, late_meta_raw, "<meta").?] ++
+        "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1251\">\n" ++
+        "<title>\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}</title>\n</head>\n" ++
+        "<body><div id=\"test\">\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{43c}\u{438}\u{440}</div></body>\n</html>\n";
     const cases = [_]struct { file: []const u8, body: []const u8, base64: bool }{
         // The Content-Type charset.
         .{ .file = "content_type.GB2312.html", .body = "<html>\n<head></head>\n<body><div id=\"test\">\u{4e2d}\u{6587}</div></body>\n</html>\n", .base64 = false },
         // No charset in the Content-Type: the <meta>.
         .{ .file = "shift_jis.html", .body = "<html>\n<head><meta charset=\"shift_jis\"></head>\n<body><div id=\"test\">\u{65e5}\u{672c}\u{8a9e}</div></body>\n</html>\n", .base64 = false },
+        // A <meta> past the first 1024 bytes, still in the head.
+        .{ .file = "late_meta.html", .body = late_meta, .base64 = false },
         // A BOM wins over the Content-Type charset.
         .{ .file = "utf8_bom.GB2312.html", .body = "<html>\n<head></head>\n<body><div id=\"test\">\u{4e2d}\u{6587} caf\u{e9}</div></body>\n</html>\n", .base64 = false },
         .{ .file = "utf16le_bom.html", .body = "<html>\n<head><title>Caf\u{e9}</title></head>\n<body><div id=\"test\">\u{4e2d}\u{6587} na\u{ef}ve</div></body>\n</html>\n", .base64 = false },
