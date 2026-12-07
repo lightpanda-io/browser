@@ -54,7 +54,7 @@ let
 
   # Zig's os tag is "macos", not nixpkgs' "darwin", and Darwin targets carry no abi component.
   zigTargetTriple =
-    if stdenv.isDarwin then
+    if stdenv.hostPlatform.isDarwin then
       "${stdenv.hostPlatform.parsed.cpu.name}-macos-none"
     else
       "${stdenv.hostPlatform.parsed.cpu.name}-${stdenv.hostPlatform.parsed.kernel.name}-${stdenv.hostPlatform.parsed.abi.name}.${pkgs.glibc.version}";
@@ -89,7 +89,7 @@ let
     pname = "lightpanda-snapshot";
     version = "${version}-nix";
 
-    nativeBuildInputs = lib.optionals stdenv.isLinux [ pkgs.patchelf ];
+    nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ pkgs.patchelf ];
 
     buildPhase = ''
       runHook preBuild
@@ -100,7 +100,7 @@ let
         -Dprebuilt_v8_path=${v8} \
         -Dprebuilt_rust_path=${rustFfiLib}
 
-      ${lib.optionalString stdenv.isLinux ''
+      ${lib.optionalString stdenv.hostPlatform.isLinux ''
         # Zig's ELF binaries don't carry nix's glibc interpreter path by default
         patchelf --set-interpreter "$(cat "$NIX_CC/nix-support/dynamic-linker")" zig-out/bin/lightpanda-snapshot-creator
       ''}
@@ -123,7 +123,7 @@ mkZigDerivation {
   pname = "lightpanda";
   version = "${version}-nix";
 
-  nativeBuildInputs = lib.optionals stdenv.isLinux [ pkgs.autoPatchelfHook ];
+  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
 
   buildPhase = ''
     runHook preBuild
