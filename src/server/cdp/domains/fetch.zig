@@ -258,6 +258,23 @@ fn pausedTransfer(client: *HttpClient, transfer_id: u32) ?*HttpClient.Transfer {
     };
 }
 
+// The session that enabled Fetch detached or disabled it. Like Chrome, each
+// request it paused goes on as if it had never been intercepted. Fetch is
+// already off, so none of them pauses again here.
+pub fn releaseIntercepts(target: *CDP.Target) void {
+    const client = &target.cdp.browser.http_client;
+    while (target.intercept_state.waiting.pop()) |entry| {
+        const transfer = pausedTransfer(client, entry.value) orelse continue;
+        const released = switch (transfer.state.parked) {
+            .intercept_request => client.continueIntercepted(transfer),
+            .intercept_response => client.continueInterceptedResponse(transfer),
+            .intercept_auth => client.cancelAuthChallenge(transfer),
+            .cors, .robots => unreachable,
+        };
+        released catch |err| log.err(.cdp, "release intercept", .{ .id = entry.value, .err = err });
+    }
+}
+
 fn continueResponse(cmd: *CDP.Command) !void {
     const target = try cmd.target();
     const params = (try cmd.params(struct {
