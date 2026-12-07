@@ -812,7 +812,7 @@ fn initialPriority(resource_type: HttpClient.Request.ResourceType) []const u8 {
     return switch (resource_type) {
         .document, .stylesheet, .download => "VeryHigh",
         .script, .worker, .xhr, .fetch, .eventsource => "High",
-        .image, .text_track => "Low",
+        .image, .audio, .video, .text_track => "Low",
         .beacon => "VeryLow",
     };
 }

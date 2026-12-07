@@ -707,6 +707,7 @@ pub const InterceptState = struct {
             .script, .worker => .Script,
             .stylesheet => .Stylesheet,
             .image => .Image,
+            .audio, .video => .Media,
             .text_track => .TextTrack,
             .beacon => .Ping,
             .download => .Other,

@@ -537,6 +537,12 @@
     \\                         naturalHeight (PNG, GIF, JPEG and WebP; 0 for
     \\                         other formats). Delays the window load event.
     \\
+    \\             media       <audio> and <video> sources, so that error and the
+    \\                         load events reflect the real HTTP status, and
+    \\                         duration when possible. Nothing is decoded: at most
+    \\                         two 16KB ranges are read. Delays the window load
+    \\                         event.
+    \\
     \\             stylesheet  Fetch external <link rel=stylesheet> resources so
     \\                         their rules contribute to computed styles (and
     \\                         therefore to visibility checks like display,

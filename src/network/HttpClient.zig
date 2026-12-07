@@ -2215,6 +2215,9 @@ pub const Request = struct {
         stylesheet,
         eventsource,
         image,
+        // <audio> and <video> sources
+        audio,
+        video,
         text_track,
         worker,
         // navigator.sendBeacon
@@ -2236,6 +2239,7 @@ pub const Request = struct {
                 .stylesheet => "Stylesheet",
                 .eventsource => "EventSource",
                 .image => "Image",
+                .audio, .video => "Media",
                 .text_track => "TextTrack",
                 .worker => "Script",
                 .beacon => "Ping",
@@ -2896,6 +2900,8 @@ pub const Transfer = struct {
             .script => "script",
             .stylesheet => "style",
             .image => "image",
+            .audio => "audio",
+            .video => "video",
             .text_track => "track",
             .worker => "worker",
         };
@@ -3735,6 +3741,8 @@ pub const Transfer = struct {
                 .stylesheet => "link",
                 .eventsource, .worker => "other",
                 .image => "img",
+                .audio => "audio",
+                .video => "video",
                 .text_track => "track",
                 .beacon => "beacon",
                 .download => unreachable, // timingTarget skips downloads

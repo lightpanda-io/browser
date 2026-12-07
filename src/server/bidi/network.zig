@@ -1098,6 +1098,8 @@ fn destination(resource_type: HttpClient.Request.ResourceType) []const u8 {
         .script => "script",
         .stylesheet => "style",
         .image => "image",
+        .audio => "audio",
+        .video => "video",
         .text_track => "track",
         .worker => "worker",
         .xhr, .fetch, .eventsource, .beacon, .download => "",
@@ -1115,6 +1117,8 @@ fn initiatorType(resource_type: HttpClient.Request.ResourceType) ?[]const u8 {
         .script => "script",
         .stylesheet => "link",
         .image => "img",
+        .audio => "audio",
+        .video => "video",
         .text_track => "track",
         .worker, .eventsource => "other",
     };

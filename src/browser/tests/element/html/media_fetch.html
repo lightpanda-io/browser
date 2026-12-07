@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+
+<!--
+  Run with load_resources = .{ .media = true } (see Media.zig's test decl):
+  http(s) sources are requested, their status decides between the load events
+  and `error`, and the container headers give the duration. Every fixture is
+  30 seconds long.
+-->
+
+<script>
+  const names = ['loadstart', 'durationchange', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'error', 'play', 'waiting', 'playing'];
+
+  function record(media, sources = []) {
+    const events = [];
+    for (const name of names) {
+      media.addEventListener(name, () => events.push(name));
+    }
+    for (const source of sources) {
+      source.addEventListener('error', () => events.push('source error ' + source.getAttribute('src')));
+    }
+    return events;
+  }
+
+  // Resolves on the first of `names`.
+  const first = (target, ...names) => new Promise((resolve) => {
+    for (const name of names) {
+      target.addEventListener(name, () => resolve(name), {once: true});
+    }
+  });
+
+  function video(...srcs) {
+    const v = document.createElement('video');
+    const sources = srcs.map((src) => {
+      const s = document.createElement('source');
+      s.src = src;
+      v.append(s);
+      return s;
+    });
+    return {v, sources};
+  }
+
+  const ready = ['loadstart', 'durationchange', 'loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough'];
+</script>
+
+<video id=parsed src="/media/30s.mp4?parsed"></video>
+<script>
+  // The window load event waits for the source.
+  let parsed_at_load = null;
+  window.addEventListener('load', () => {
+    const v = document.getElementById('parsed');
+    parsed_at_load = {readyState: v.readyState, duration: v.duration};
+  });
+</script>
+
+<script id="load-waits" type=module>
+  const state = await testing.async();
+  if (document.readyState !== 'complete') {
+    await new Promise((resolve) => window.addEventListener('load', resolve));
+  }
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(4, parsed_at_load.readyState);
+    testing.expectEqual(30, parsed_at_load.duration);
+  });
+</script>
+
+<script id="mp4" type=module>
+  const state = await testing.async();
+  const v = document.createElement('video');
+  const events = record(v);
+  v.src = '/media/30s.mp4?mp4';
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(ready.join(','), events.join(','));
+    testing.expectEqual(30, v.duration);
+    testing.expectEqual(4, v.readyState);
+    testing.expectEqual(1, v.networkState);
+    testing.expectEqual(null, v.error);
+  });
+</script>
+
+<script id="mp4-moov-last" type=module>
+  // The moov box is past the first request's range: a second one reads it.
+  const state = await testing.async();
+  const v = document.createElement('video');
+  v.src = '/media/moov_last.mp4';
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(30, v.duration);
+  });
+</script>
+
+<script id="mp4-moov-last-redirect" type=module>
+  // The second request goes to the URL asked for, and is redirected again.
+  const state = await testing.async();
+  const v = document.createElement('video');
+  v.src = '/media/redirect.mp4';
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(30, v.duration);
+  });
+</script>
+
+<script id="mp4-no-range" type=module>
+  // The server ignores Range, and the moov is after the media data.
+  const state = await testing.async();
+  const v = document.createElement('video');
+  v.src = '/media/no_range.mp4';
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(null, v.error);
+    testing.diverges('reads no further than a second request', () => {
+      testing.expectEqual(5, v.duration);
+    });
+  });
+</script>
+
+<script id="webm" type=module>
+  const state = await testing.async();
+  const v = document.createElement('video');
+  v.src = '/media/30s.webm';
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(30, v.duration);
+  });
+</script>
+
+<script id="not-media" type=module>
+  // A 200 that's an error page or an API answer can't be opened.
+  const state = await testing.async();
+  const results = [];
+  for (const src of ['/media/page.mp4', '/media/error.mp4']) {
+    const v = document.createElement('video');
+    v.src = src;
+    const event = await first(v, 'canplaythrough', 'error');
+    results.push({event, code: v.error && v.error.code, networkState: v.networkState});
+  }
+
+  state.resolve();
+  await state.done(() => {
+    for (const result of results) {
+      testing.expectEqual('error', result.event);
+      testing.expectEqual(4, result.code);
+      testing.expectEqual(3, result.networkState);
+    }
+  });
+</script>
+
+<script id="hls-text-plain" type=module>
+  // A playlist served as text/plain isn't an error page.
+  const state = await testing.async();
+  const v = document.createElement('video');
+  v.src = '/media/live.m3u8';
+  const event = await Promise.race([
+    first(v, 'canplaythrough', 'error'),
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 1000)),
+  ]);
+
+  state.resolve();
+  await state.done(() => {
+    testing.diverges('plays a source it can\'t read for the fallback time', () => {
+      testing.expectEqual('canplaythrough', event);
+      testing.expectEqual(5, v.duration);
+    });
+  });
+</script>
+
+<script id="src-404" type=module>
+  const state = await testing.async();
+  const v = document.createElement('video');
+  const events = record(v);
+  v.src = '/media/404.mp4';
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('loadstart,error', events.join(','));
+    testing.expectEqual(4, v.error.code);
+    testing.expectEqual(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED, v.error.code);
+    testing.expectEqual('MEDIA_ELEMENT_ERROR: Format error', v.error.message);
+    testing.expectEqual(3, v.networkState);
+    testing.expectEqual(0, v.readyState);
+    testing.expectEqual(true, isNaN(v.duration));
+    testing.expectEqual(true, v.paused);
+  });
+</script>
+
+<script id="src-empty" type=module>
+  const state = await testing.async();
+  const v = document.createElement('video');
+  const events = record(v);
+  v.src = '';
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('loadstart,error', events.join(','));
+    testing.expectEqual(4, v.error.code);
+    testing.expectEqual('MEDIA_ELEMENT_ERROR: Empty src attribute', v.error.message);
+    testing.expectEqual(3, v.networkState);
+  });
+</script>
+
+<script id="src-refused" type=module>
+  // A network error fails the same way.
+  const state = await testing.async();
+  const v = document.createElement('video');
+  v.src = 'http://127.0.0.1:1/refused.mp4';
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(4, v.error.code);
+    testing.expectEqual(3, v.networkState);
+  });
+</script>
+
+<script id="play-while-loading" type=module>
+  const state = await testing.async();
+  const v = document.createElement('video');
+  v.muted = true;
+  const events = record(v);
+  v.src = '/media/30s.mp4?play';
+  v.play();
+  await first(v, 'playing', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('play', events[0]);
+    testing.expectEqual('waiting', events[1]);
+    testing.expectEqual('playing', events[events.length - 1]);
+    testing.expectEqual(false, v.paused);
+    testing.expectEqual(30, v.duration);
+  });
+</script>
+
+<script id="play-404" type=module>
+  const state = await testing.async();
+  const v = document.createElement('video');
+  v.muted = true;
+  const events = record(v);
+  v.src = '/media/404.mp4?play';
+  v.play().catch(() => {});
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('play,waiting,loadstart,error', events.join(','));
+    testing.expectEqual(false, v.paused);
+    testing.expectEqual(0, v.readyState);
+  });
+</script>
+
+<script id="source-fallback" type=module>
+  // A <source> that fails gets the error, and the next one is tried.
+  const state = await testing.async();
+  const {v, sources} = video('/media/404.mp4?a', '/media/30s.mp4?b');
+  const events = record(v, sources);
+  document.body.append(v);
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['loadstart', 'source error /media/404.mp4?a', ...ready.slice(1)].join(','), events.join(','));
+    testing.expectEqual(30, v.duration);
+    testing.expectEqual(null, v.error);
+    v.remove();
+  });
+</script>
+
+<script id="sources-all-fail" type=module>
+  // No error on the element, and Chrome ignores a <source> inserted then,
+  // even from the last error's listener.
+  const state = await testing.async();
+  const {v, sources} = video('/media/404.mp4?c', '/media/404.mp4?d');
+  const events = record(v, sources);
+  let before = null;
+  sources[1].addEventListener('error', () => {
+    before = {networkState: v.networkState, error: v.error};
+    const more = document.createElement('source');
+    more.src = '/media/30s.mp4?e';
+    v.append(more);
+  });
+  document.body.append(v);
+  await first(sources[1], 'error');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(3, before.networkState);
+    testing.expectEqual(null, before.error);
+    testing.expectEqual('loadstart,source error /media/404.mp4?c,source error /media/404.mp4?d', events.join(','));
+    testing.expectEqual(true, isNaN(v.duration));
+    v.remove();
+  });
+</script>
+
+<script id="reload-drops-response" type=module>
+  // A new src before the response: only the new source loads.
+  const state = await testing.async();
+  const v = document.createElement('video');
+  const events = record(v);
+  v.src = '/media/404.mp4?stale';
+  await first(v, 'loadstart');
+  v.src = '/media/30s.mp4?fresh';
+  await first(v, 'canplaythrough', 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(false, events.includes('error'));
+    testing.expectEqual(30, v.duration);
+  });
+</script>
