@@ -2,7 +2,11 @@ name: "Build release"
 description: "Build the linux x86_64 release binary (snapshot + orderfile) and upload it as an artifact"
 
 # Every workflow that tests a release build uses this action, so they all
-# test the same binary: snapshot, orderfile, -Dcpu=x86_64.
+# test the same binary: snapshot, orderfile, -Dcpu=x86_64, -Dstrip_debug_info.
+#
+# -Dstrip_debug_info: LLVM spends about a third less time on the build and
+# the binary goes from ~220MB to ~75MB. Panic stack traces in the test jobs
+# lose their symbol names. release.yml keeps the debug info.
 #
 # With reuse-main, the action first looks for a release build of the same
 # commit uploaded by a run on main (e2e-test's push run). It downloads that
@@ -88,7 +92,7 @@ runs:
     - name: zig build release
       if: steps.main.outputs.run_id == ''
       shell: bash
-      run: zig build -Dsnapshot_path=../../snapshot.bin -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast -Dorderfile=orderfile/lightpanda.ld -Dcpu=x86_64
+      run: zig build -Dsnapshot_path=../../snapshot.bin -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast -Dorderfile=orderfile/lightpanda.ld -Dcpu=x86_64 -Dstrip_debug_info
 
     - name: upload artifact
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

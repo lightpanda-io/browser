@@ -97,6 +97,9 @@ pub fn build(b: *Build) !void {
     // Hot-code layout for the Linux release artifacts, see orderfile/README.md.
     // Opt-in (CI passes it): it needs LLD and costs link time on every build.
     const orderfile = b.option([]const u8, "orderfile", "Linker script packing hot sections, e.g. orderfile/lightpanda.ld (Linux/LLD release builds)");
+    // Without debug info, LLVM spends about a third less time on a release
+    // build. Panic stack traces lose their symbol names.
+    const strip_debug_info = b.option(bool, "strip_debug_info", "Leave debug info and symbols out of the executables") orelse false;
 
     const version = resolveVersion(b);
     std.debug.print("Lightpanda {f}\n", .{version});
@@ -163,6 +166,7 @@ pub fn build(b: *Build) !void {
         .optimize = optimize,
         .use_llvm = use_llvm,
         .orderfile = orderfile,
+        .strip_debug_info = strip_debug_info,
         .sanitize_c = enable_csan,
         .sanitize_thread = enable_tsan,
     };
@@ -257,6 +261,7 @@ const ExeConfig = struct {
     optimize: std.lang.Optimize,
     use_llvm: bool,
     orderfile: ?[]const u8,
+    strip_debug_info: bool,
     sanitize_c: ?std.zig.SanitizeC,
     sanitize_thread: bool,
 };
@@ -285,6 +290,7 @@ fn addExe(b: *Build, config: ExeConfig, name: []const u8, check_name: []const u8
             .optimize = config.optimize,
             .sanitize_c = config.sanitize_c,
             .sanitize_thread = config.sanitize_thread,
+            .strip = if (config.strip_debug_info) true else null,
             .imports = &.{
                 .{ .name = "lightpanda", .module = config.lightpanda_module },
             },
