@@ -2884,17 +2884,6 @@ pub const Transfer = struct {
     _conn_reused: bool = false,
     _timing: ResourceTiming = .{},
 
-    // Spans submit() -> deinit(): started before anything (pipeline, cache,
-    // network) runs, ended at the one point every transfer passes through
-    // exactly once, whichever way it finishes (done, error, abort, a
-    // pipeline failure that never reaches dispatch). Tracy zones are
-    // normally scope-based (begin/end in the same stack frame via `defer`),
-    // but the C API just needs matching begin/end calls on the same thread —
-    // fine here since one Client's transfers all run on its own event-loop
-    // thread, even though submit() and deinit() are separated by however
-    // many ticks the transfer takes to finish.
-    _tracy_zone: lp.tracy.Ctx = undefined,
-    _tracy_zone_started: bool = false,
 
     // Set by the first deinit. A retired transfer is unlinked from
     // everything and sits on client.graveyard
@@ -3093,9 +3082,6 @@ pub const Transfer = struct {
     // on failure the transfer is already cleaned up (error_callback fired,
     // memory freed) — do not deinit it, and do not touch it after this.
     pub fn submit(self: *Transfer) anyerror!void {
-        self._tracy_zone = lp.tracy.trace(@src());
-        self._tracy_zone_started = true;
-
         if (!self.req.internal) {
             lp.metrics.http_requests.incr(if (self.req.sync) .sync else .async);
         }
@@ -3214,10 +3200,6 @@ pub const Transfer = struct {
             return;
         }
         self._retired = true;
-        if (self._tracy_zone_started) {
-            self._tracy_zone.end();
-            self._tracy_zone_started = false;
-        }
         self.leaveIntercept();
         if (self._conn) |c| {
             self.client.removeConn(c);

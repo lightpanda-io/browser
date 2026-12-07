@@ -95,13 +95,10 @@ pub inline fn traceNamed(comptime src: std.builtin.SourceLocation, comptime name
 
 extern fn ___tracy_emit_message(txt: [*]const u8, size: usize, callstack: c_int) void;
 
-// A timestamped point marker, not a zone: no begin/end pairing, so it's
-// safe to use across concurrently in-flight work on one thread (zones
-// require strict per-thread LIFO nesting; two interleaved transfers'
-// zones can't both stay "open" at once, but messages carry no such
-// constraint — see Transfer.submit/deinit in HttpClient.zig).
+// A timestamped point marker, not a zone: no begin/end pairing.
 pub inline fn message(text: []const u8) void {
     if (!enable) return;
+
     ___tracy_emit_message(text.ptr, text.len, 0);
 }
 
