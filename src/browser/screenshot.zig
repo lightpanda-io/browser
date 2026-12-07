@@ -373,6 +373,7 @@ const LpBox = extern struct {
 const BOX_OUTLINE: u32 = 1 << 0;
 const BOX_CLIP: u32 = 1 << 1;
 const BOX_NOWRAP: u32 = 1 << 2;
+const BOX_CLIP_LINES: u32 = 1 << 3;
 
 const LpRenderOpts = extern struct {
     width: u32,
@@ -544,6 +545,7 @@ const LpAbi = extern struct {
     box_outline: u32,
     box_clip: u32,
     box_nowrap: u32,
+    box_clip_lines: u32,
 
     opts_size: u32,
     opts_align: u32,
@@ -1383,6 +1385,11 @@ const BoxCollector = struct {
             // them, as in a broken image Chrome sizes
             flags |= BOX_CLIP;
         }
+        const clips = style_manager.overflowClipAxes(el);
+        if (clips.x or clips.y) {
+            // Only the lines that fit its height
+            flags |= BOX_CLIP_LINES;
+        }
         if (style_manager.whiteSpace(el).wrap == false) {
             flags |= BOX_NOWRAP;
         }
@@ -1603,6 +1610,7 @@ test "browser.screenshot: rust abi matches" {
         .box_outline = BOX_OUTLINE,
         .box_clip = BOX_CLIP,
         .box_nowrap = BOX_NOWRAP,
+        .box_clip_lines = BOX_CLIP_LINES,
 
         .opts_size = @sizeOf(LpRenderOpts),
         .opts_align = @alignOf(LpRenderOpts),
@@ -2304,6 +2312,50 @@ test "browser.screenshot: layout png draws an img's alt only inside its box" {
 
     const boxes = try collectBoxes(testing.arena_allocator, .{ .root = frame.document.asNode() }, .{ .width = 320, .mode = .layout }, frame);
     try testing.expectEqual(BOX_CLIP, boxes[boxes.len - 1].flags);
+}
+
+test "browser.screenshot: layout png clips a box's text to its overflow" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const body = try layoutTestBody(frame, "");
+    const Render = struct {
+        frame: *Frame,
+        body: *Node,
+
+        fn draw(self: @This(), html: []const u8) ![]const u8 {
+            while (self.body.firstChild()) |child| {
+                _ = try self.body.removeChild(child, self.frame);
+            }
+            try Frame.parse.htmlAsChildren(self.frame, self.body, html);
+            var aw: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+            _ = try png(testing.arena_allocator, .{ .root = self.frame.document.asNode() }, .{ .width = 320, .mode = .layout }, &aw.writer, self.frame);
+            return aw.written();
+        }
+    };
+    const render: Render = .{ .frame = frame, .body = body };
+
+    // A screen-reader-only heading (GitHub's .sr-only) paints nothing
+    // (after a tall div, so the raster reaches past the 1px box)
+    const tall = "<div style='height: 200px'></div>";
+    const sr_only = "position: absolute; top: 0; width: 1px; height: 1px; overflow: hidden";
+    const blank = try render.draw(tall ++ "<h2 style='" ++ sr_only ++ "'></h2>");
+    const hidden = try render.draw(tall ++ "<h2 style='" ++ sr_only ++ "'><span>Folders and files</span></h2>");
+    try testing.expectEqual(true, std.mem.eql(u8, blank, hidden));
+
+    const boxes = try collectBoxes(testing.arena_allocator, .{ .root = frame.document.asNode() }, .{ .width = 320, .mode = .layout }, frame);
+    try testing.expectEqual(BOX_CLIP_LINES, boxes[boxes.len - 1].flags);
+
+    // A line that fits the height is drawn whole, past the right edge
+    const nowrap = "position: absolute; top: 0; width: 10px; height: 40px; overflow: hidden; white-space: nowrap";
+    const blank_line = try render.draw(tall ++ "<div style='" ++ nowrap ++ "'></div>");
+    const short = try render.draw(tall ++ "<div style='" ++ nowrap ++ "'>add make</div>");
+    const long = try render.draw(tall ++ "<div style='" ++ nowrap ++ "'>add make fmt</div>");
+    try testing.expectEqual(false, std.mem.eql(u8, blank_line, short));
+    try testing.expectEqual(false, std.mem.eql(u8, short, long));
+
+    // Without the overflow, the text spills out of the box and paints
+    const shown = try render.draw(tall ++ "<h2 style='position: absolute; top: 0; width: 1px; height: 1px'><span>Folders and files</span></h2>");
+    try testing.expectEqual(false, std.mem.eql(u8, blank, shown));
 }
 
 test "browser.screenshot: --render-font faces fill what DejaVu lacks" {

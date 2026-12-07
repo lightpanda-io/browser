@@ -104,10 +104,16 @@ pub const BOX_CLIP: u32 = 1 << 1;
 /// (white-space: pre or nowrap).
 pub const BOX_NOWRAP: u32 = 1 << 2;
 
+/// The box's text is drawn only in the lines that fit inside the box's
+/// height; a line that does is drawn whole, even past the box's right edge
+/// (overflow: hidden, where a glyph wider than the layout measured it
+/// shouldn't be lost).
+pub const BOX_CLIP_LINES: u32 = 1 << 3;
+
 /// A box placed by the page's own layout (`lp_render_boxes_png`), in CSS px
 /// from the top-left of the output. Its text starts at the box's top-left
 /// corner and wraps at its width (unless BOX_NOWRAP), but isn't clipped to
-/// it unless BOX_CLIP.
+/// it unless BOX_CLIP or BOX_CLIP_LINES.
 #[repr(C)]
 pub struct LpBox {
     pub x: f32,
@@ -334,6 +340,7 @@ pub struct LpAbi {
     pub box_outline: u32,
     pub box_clip: u32,
     pub box_nowrap: u32,
+    pub box_clip_lines: u32,
 
     pub opts_size: u32,
     pub opts_align: u32,
@@ -492,6 +499,7 @@ pub unsafe extern "C" fn lp_render_abi(out: *mut LpAbi) {
         box_outline: BOX_OUTLINE,
         box_clip: BOX_CLIP,
         box_nowrap: BOX_NOWRAP,
+        box_clip_lines: BOX_CLIP_LINES,
 
         opts_size: size_of::<LpRenderOpts>() as u32,
         opts_align: align_of::<LpRenderOpts>() as u32,
@@ -1092,7 +1100,7 @@ struct BoxItem {
     /// How far a glyph can reach past its line box
     slop: f32,
     outline: bool,
-    clip: bool,
+    fit: Option<Fit>,
     text: Option<Layout<Rgba>>,
 }
 
@@ -1601,7 +1609,16 @@ impl Renderer {
             if !spans_from_ffi(&mut spans, b.spans, b.spans_len) {
                 return (0, RC_INVALID);
             }
-            let clip = b.flags & BOX_CLIP != 0;
+            let fit = if b.flags & BOX_CLIP != 0 {
+                Some(Fit { width, height })
+            } else if b.flags & BOX_CLIP_LINES != 0 {
+                Some(Fit {
+                    width: f32::INFINITY,
+                    height,
+                })
+            } else {
+                None
+            };
             let mut text = None;
             let mut extent = height;
             if !spans.is_empty() {
@@ -1618,7 +1635,7 @@ impl Renderer {
                 let wrap = b.flags & BOX_NOWRAP == 0;
                 layout.break_all_lines(wrap.then_some(width.max(1.0)));
                 layout.align(Alignment::Start, AlignmentOptions::default());
-                if !clip {
+                if fit.is_none() {
                     extent = extent.max(layout.height());
                 }
                 text = Some(layout);
@@ -1632,7 +1649,7 @@ impl Renderer {
                     extent,
                     slop: font_size * BOX_LINE_HEIGHT * scale,
                     outline: b.flags & BOX_OUTLINE != 0,
-                    clip,
+                    fit,
                     text,
                 });
             }
@@ -1670,11 +1687,7 @@ impl Renderer {
                     }
                 }
                 if let Some(layout) = &item.text {
-                    let fit = item.clip.then_some(Fit {
-                        width: item.width,
-                        height: item.height,
-                    });
-                    self.draw_layout(band, layout, x, y, item.slop, fit);
+                    self.draw_layout(band, layout, x, y, item.slop, item.fit);
                 }
             }
         });
