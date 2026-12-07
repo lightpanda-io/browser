@@ -140,6 +140,9 @@ pub fn Pool(comptime queries: anytype) type {
         }
 
         pub fn release(self: *Self, conn: Conn) void {
+            const zone = lp.tracy.traceNamed(@src(), "Conn.release");
+            defer zone.end();
+
             const order = self.order;
 
             self.mutex.lockUncancelable(lp.io);
