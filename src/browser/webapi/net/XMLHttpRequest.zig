@@ -875,13 +875,14 @@ fn httpHeaderDoneCallback(transfer: *Transfer) !Transfer.HeaderResult {
     }
 
     if (transfer.contentType()) |ct| {
+        // An invalid Content-Type leaves the response MIME type unset (the
+        // spec falls back to text/xml); it must not fail the request.
         self.applyContentType(ct) catch |e| {
             log.info(.http, "invalid content type", .{
                 .content_Type = ct,
                 .err = e,
                 .url = self._url,
             });
-            return .abort;
         };
     }
 
