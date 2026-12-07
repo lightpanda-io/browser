@@ -27,7 +27,10 @@ const Selector = @import("../webapi/selector/Selector.zig");
 const SelectorList = @import("../webapi/selector/List.zig");
 const SelectorParser = @import("../webapi/selector/Parser.zig");
 
+const color = @import("../color.zig");
+const grammar = @import("grammar.zig");
 const properties = @import("properties.zig");
+const shorthands = @import("shorthands.zig");
 const DeclarationBlock = @import("DeclarationBlock.zig");
 
 const log = lp.log;
@@ -40,12 +43,67 @@ const Cascade = @This();
 // The rules as the rebuild met them, i.e. in document order
 sources: std.ArrayList(Source) = .empty,
 
-// Built on the first read. Uses StyleManager's arena. Both the arena and cascade
-// are reset in every StyleManager rebuild.
-index: ?Index = null,
+// Whether `kept` has caught up with `sources`: false after every rebuild,
+// until the next read.
+synced: bool = false,
 
 winners_version: usize = 0,
 winners: std.AutoHashMapUnmanaged(WinnerKey, Winner) = .empty,
+
+// Kept across rebuilds, unlike the rest: StyleManager.rebuild carries it over.
+kept: Kept = .{},
+
+// The index, and the rules it files, from one rebuild to the next. A rebuild
+// reads every rule again, most of them unchanged: catching up stamps their new
+// order and rank, and only indexes the new ones (the style perf scenario's
+// insertRule + read went +27% instructions when every rebuild re-indexed every
+// rule, and +8% re-indexing them without parsing their selectors again).
+const Kept = struct {
+    // Acquired on the first read: most pages never read the cascade
+    arena: ?*lp.Arena = null,
+    known: std.ArrayList(Known) = .empty,
+    // A rule by its block's declarations, which stay put while the rule lives
+    by_block: std.AutoHashMapUnmanaged(usize, u32) = .empty,
+    index: Index = .{},
+    // Rules gone from the sheets: still filed in the index, skipped
+    dead: u32 = 0,
+    // Of the last catch-up, which stamps every rule it finds
+    generation: u32 = 0,
+
+    pub fn deinit(self: *Kept) void {
+        if (self.arena) |arena| {
+            arena.release();
+        }
+    }
+
+    fn reset(self: *Kept) void {
+        const arena = self.arena orelse return;
+        arena.resetRetain();
+        self.* = .{ .arena = arena };
+    }
+};
+
+// A rule as the index knows it.
+const Known = struct {
+    // A copy: a rule removed and another added can share an address
+    selector_text: []const u8,
+    declarations: []const DeclarationBlock.Entry,
+    container: u16,
+    rank: u16,
+    // Document order, from 1. 0 for a rule gone from the sheets, whose
+    // declarations are then empty: lookups skip it without asking.
+    order: u32,
+    generation: u32,
+
+    fn kill(self: *Known) void {
+        self.order = 0;
+        self.declarations = &.{};
+    }
+
+    fn priority(self: *const Known, specificity: u32) u64 {
+        return (@as(u64, self.rank) << RANK_SHIFT) | (@as(u64, specificity) << SPEC_SHIFT) | self.order;
+    }
+};
 
 pub const Source = struct {
     selector_text: []const u8,
@@ -62,9 +120,9 @@ pub const Source = struct {
 
 const Rule = struct {
     selector: Selector.Selector,
-    source: u32,
-    // Of the rule's normal declarations, see importantPriority
-    priority: u64,
+    // Into Kept.known
+    known: u32,
+    specificity: u32,
 };
 
 const RuleIds = std.ArrayList(u32);
@@ -75,8 +133,15 @@ const WinnerKey = struct {
 };
 
 const Winner = struct {
-    value: ?[]const u8,
+    declared: ?Declared,
     priority: u64,
+};
+
+const Declared = struct {
+    value: []const u8,
+    // The shorthand `value` is a declaration of, when it uses var(): its
+    // longhand is known once that's substituted.
+    shorthand: ?properties.Id = null,
 };
 
 // Rules by the id, class or tag their subject must have: an element only
@@ -103,27 +168,31 @@ const MAX_ORDER: u32 = std.math.maxInt(u22);
 const INLINE_PRIORITY: u64 = IMPORTANT_BIT - 1;
 const INLINE_IMPORTANT_PRIORITY: u64 = std.math.maxInt(u64);
 
-pub fn addRule(self: *Cascade, arena: Allocator, selector_text: []const u8, block: *const DeclarationBlock, layer: ?u16, container: u16) !void {
+pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []const u8, block: *const DeclarationBlock, layer: ?u16, container: u16) !void {
     if (block.length() == 0) {
         return;
     }
-    try self.sources.append(arena, .{
+    try self.sources.append(style_manager.arena.allocator(), .{
         .selector_text = selector_text,
         .declarations = block.entries(),
         .layer = layer,
         .container = container,
     });
-    if (self.index) |*index| {
+    if (self.synced) {
         // A rule appended without a rebuild, which moves no version when it
         // declares nothing the StyleManager tracks.
-        try self.indexSource(arena, index, self.sources.items.len - 1);
+        const order: u32 = @intCast(@min(self.sources.items.len, MAX_ORDER));
+        try self.keep(&self.sources.items[self.sources.items.len - 1], order);
         self.winners.clearRetainingCapacity();
     }
 }
 
 /// Whether writing attribute `name` can change what a rule's selector matches.
 pub fn readsAttribute(self: *const Cascade, name: []const u8) bool {
-    const index = &(self.index orelse return false);
+    if (self.kept.arena == null) {
+        return false;
+    }
+    const index = &self.kept.index;
     if (std.ascii.eqlIgnoreCase(name, "class")) {
         return true;
     }
@@ -137,32 +206,31 @@ pub fn readsAttribute(self: *const Cascade, name: []const u8) bool {
     return index.attribute_names.contains(name);
 }
 
-/// The value of the declaration of `id` that wins on `el` itself, as written:
-/// no inheritance, no var() substitution. Null when nothing declares it.
-/// Callers have run the StyleManager's rebuildIfDirty.
-pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: *StyleManager) ?[]const u8 {
+/// The declaration of `id` that wins on `el` itself, as written: no
+/// inheritance, no var() substitution. A shorthand that sets `id` competes as
+/// if it declared it, and an invalid declaration doesn't compete. Null when
+/// nothing declares it. Callers have run the StyleManager's rebuildIfDirty.
+pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: *StyleManager) ?Declared {
     const frame = style_manager.frame;
-    if (self.index == null) {
-        const arena = style_manager.arena.allocator();
-        var index: Index = .{};
-        for (0..self.sources.items.len) |i| {
-            self.indexSource(arena, &index, i) catch |err| {
-                log.err(.browser, "Cascade index", .{ .err = err });
-                return null;
-            };
-        }
-        self.index = index;
+    if (self.synced == false) {
+        self.sync(style_manager) catch |err| {
+            log.err(.browser, "Cascade index", .{ .err = err });
+            // Half caught up: start over next time
+            self.kept.reset();
+            return null;
+        };
     }
     const winner = self.sheetWinner(el, id, style_manager);
     if (el.inlineStyle(frame)) |style| {
-        if (style.asCSSStyleDeclaration().storedDeclaration(id)) |inline_declaration| {
-            const priority = if (inline_declaration.important) INLINE_IMPORTANT_PRIORITY else INLINE_PRIORITY;
-            if (priority > winner.priority) {
-                return inline_declaration.value;
+        const entries = style.asCSSStyleDeclaration().declarationBlock().entries();
+        const wanted: Wanted = .init(id);
+        if (wanted.find(entries)) |first| {
+            if (pick(entries[first..], wanted, INLINE_PRIORITY, INLINE_IMPORTANT_PRIORITY, winner.priority)) |inline_winner| {
+                return inline_winner.declared;
             }
         }
     }
-    return winner.value;
+    return winner.declared;
 }
 
 // The inline style apart: a write to it moves no version.
@@ -181,10 +249,10 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *
         .cascade = self,
         .style_manager = style_manager,
         .el = el,
-        .id = id,
+        .wanted = .init(id),
         .nth = style_manager.nthCache(),
     };
-    const index = &self.index.?;
+    const index = &self.kept.index;
     lookup.check(index.other.items);
     if (el.getId()) |el_id| {
         if (index.id.get(el_id)) |rules| {
@@ -203,7 +271,7 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *
         lookup.check(rules.items);
     }
 
-    const winner: Winner = .{ .value = lookup.value, .priority = lookup.priority };
+    const winner = lookup.winner;
     if (lookup.read_container == false) {
         // The StyleManager's arena: reset with the cascade, and a version
         // change keeps the capacity. Unmemoized on failure, still right.
@@ -223,55 +291,215 @@ const Lookup = struct {
     cascade: *const Cascade,
     style_manager: *StyleManager,
     el: *Element,
-    id: properties.Id,
+    wanted: Wanted,
     nth: *SelectorList.NthCache,
-    value: ?[]const u8 = null,
-    priority: u64 = 0,
+    winner: Winner = .{ .declared = null, .priority = 0 },
     // A container's size moves no version, so the answer isn't memoized
     read_container: bool = false,
 
     fn check(self: *Lookup, rule_ids: []const u32) void {
+        // A loop per id count: it runs for every candidate rule
+        switch (self.wanted.len) {
+            inline 1...self.wanted.ids.len => |n| self.checkAmong(n, rule_ids),
+            else => unreachable,
+        }
+    }
+
+    fn checkAmong(self: *Lookup, comptime n: usize, rule_ids: []const u32) void {
         const frame = self.style_manager.frame;
-        const rules = self.cascade.index.?.rules.items;
+        const kept = &self.cascade.kept;
+        const rules = kept.index.rules.items;
         for (rule_ids) |rule_id| {
             const rule = &rules[rule_id];
-            const source = &self.cascade.sources.items[rule.source];
+            const known = &kept.known.items[rule.known];
             // Before the selector: few of an element's rules declare the one
-            // property asked for.
-            const entry = for (source.declarations) |*entry| {
-                if (entry._id == self.id) {
-                    break entry;
-                }
-            } else continue;
-            const priority = if (entry._important) importantPriority(rule.priority, source.rank) else rule.priority;
-            if (priority <= self.priority) {
-                continue;
-            }
+            // property asked for. None for a rule that's gone.
+            const first = self.wanted.findAmong(n, known.declarations) orelse continue;
+            const normal = known.priority(rule.specificity);
+            // Before the selector too: matching after would mean a second scan
+            // of the block (computed perf scenario +1%), and a shorthand's
+            // parse is memoized with the winner.
+            const candidate = pick(known.declarations[first..], self.wanted, normal, importantPriority(normal, known.rank), self.winner.priority) orelse continue;
             // Outside @scope, a stylesheet's :scope is the root element.
             if (SelectorList.matches(self.el.asNode(), rule.selector, frame.document.asNode(), self.nth, frame) == false) {
                 continue;
             }
-            if (source.container != 0) {
+            if (known.container != 0) {
                 self.read_container = true;
-                if (self.style_manager.containerRuleMatches(self.el, source.container) == false) {
+                if (self.style_manager.containerRuleMatches(self.el, known.container) == false) {
                     continue;
                 }
             }
-            self.value = entry.value();
-            self.priority = priority;
+            self.winner = candidate;
         }
     }
 };
 
-// Files one rule per selector of the source's list, each with its own
-// specificity.
-fn indexSource(self: *const Cascade, arena: Allocator, index: *Index, source_index: usize) !void {
-    const source = &self.sources.items[source_index];
-    const selectors = SelectorParser.parseList(arena, source.selector_text) catch |err| switch (err) {
+// The property read, then the shorthands that set it.
+const Wanted = struct {
+    ids: [1 + shorthands.max_covering]properties.Id,
+    len: u8,
+
+    fn init(id: properties.Id) Wanted {
+        const covering = shorthands.covering(id);
+        var ids: [1 + shorthands.max_covering]properties.Id = @splat(id);
+        @memcpy(ids[1..][0..covering.len], covering);
+        return .{ .ids = ids, .len = @intCast(1 + covering.len) };
+    }
+
+    fn matches(self: Wanted, entry_id: properties.Id) bool {
+        return std.mem.findScalar(properties.Id, self.ids[0..self.len], entry_id) != null;
+    }
+
+    // Of the first declaration it wants
+    fn find(self: Wanted, entries: []const DeclarationBlock.Entry) ?usize {
+        return switch (self.len) {
+            inline 1...self.ids.len => |n| self.findAmong(n, entries),
+            else => unreachable,
+        };
+    }
+
+    // Most rules have none, so this scans every declaration of every
+    // candidate rule: the ids compared unrolled.
+    fn findAmong(self: Wanted, comptime n: usize, entries: []const DeclarationBlock.Entry) ?usize {
+        for (entries, 0..) |*entry, i| {
+            inline for (self.ids[0..n]) |id| {
+                if (entry._id == id) {
+                    return i;
+                }
+            }
+        }
+        return null;
+    }
+};
+
+// The declaration of what `wanted` reads that wins in one block, `entries`
+// starting at the first one it wants: the last of the most important valid
+// ones, if it beats `floor`. `normal` and `important` are the block's
+// priorities.
+fn pick(entries: []const DeclarationBlock.Entry, wanted: Wanted, normal: u64, important: u64, floor: u64) ?Winner {
+    const id = wanted.ids[0];
+    if (wanted.len == 1) {
+        // A block declares a property once: the first is the only one
+        const entry = &entries[0];
+        const priority = if (entry._important) important else normal;
+        if (priority <= floor) {
+            return null;
+        }
+        return .{ .declared = readable(id, null, entry.value()) orelse return null, .priority = priority };
+    }
+    var best: ?Winner = null;
+    for (entries) |*entry| {
+        if (wanted.matches(entry._id) == false) {
+            continue;
+        }
+        const shorthand: ?properties.Id = if (entry._id == id) null else entry._id;
+        const priority = if (entry._important) important else normal;
+        if (priority <= floor) {
+            continue;
+        }
+        if (best) |b| {
+            if (priority < b.priority) {
+                continue;
+            }
+        }
+        const value = readable(id, shorthand, entry.value()) orelse continue;
+        best = .{ .declared = value, .priority = priority };
+    }
+    return best;
+}
+
+// What a declaration as written gives `id`, null when it's invalid. A value
+// using var() is checked once substituted.
+fn readable(id: properties.Id, shorthand: ?properties.Id, value: []const u8) ?Declared {
+    if (shorthand) |s| {
+        // What a var() stands for can be any part of the shorthand. Other
+        // substitutions stand for one, which the grammar leaves unchecked.
+        if (grammar.usesVar(value)) {
+            return .{ .value = value, .shorthand = s };
+        }
+        return .{ .value = shorthands.longhand(s, id, value) orelse return null };
+    }
+    if (grammar.accepts(id, value) or color.usesSubstitution(value)) {
+        return .{ .value = value };
+    }
+    return null;
+}
+
+// Catches `kept` up with the rebuild's sources.
+fn sync(self: *Cascade, style_manager: *StyleManager) !void {
+    const kept = &self.kept;
+    if (kept.arena == null) {
+        kept.arena = try style_manager.frame.getArena(.medium, "Cascade");
+    }
+    const live = kept.known.items.len - kept.dead;
+    if (kept.dead > live + 64) {
+        // The dead ones outnumber the rest: index again from scratch
+        kept.reset();
+    }
+    kept.generation +%= 1;
+    for (self.sources.items, 0..) |*source, i| {
+        try self.keep(source, @intCast(@min(i + 1, MAX_ORDER)));
+    }
+    // What the rebuild didn't meet is gone
+    for (kept.known.items, 0..) |*known, i| {
+        if (known.order == 0 or known.generation == kept.generation) {
+            continue;
+        }
+        const key = @intFromPtr(known.declarations.ptr);
+        if (kept.by_block.get(key) == @as(u32, @intCast(i))) {
+            _ = kept.by_block.remove(key);
+        }
+        known.kill();
+        kept.dead += 1;
+    }
+    self.synced = true;
+}
+
+// Stamps the rule `source` is with its order, or indexes it if it's new: one
+// rule per selector of its list, each with its own specificity.
+fn keep(self: *Cascade, source: *const Source, order: u32) !void {
+    const kept = &self.kept;
+    const arena = kept.arena.?.allocator();
+    const gop = try kept.by_block.getOrPut(arena, @intFromPtr(source.declarations.ptr));
+    if (gop.found_existing) {
+        const known = &kept.known.items[gop.value_ptr.*];
+        if (known.order != 0 and known.generation == kept.generation and known.rank == source.rank and known.container == source.container and std.mem.eql(u8, known.selector_text, source.selector_text)) {
+            // The same block twice in one rebuild (a sheet adopted twice): the
+            // later one wins whatever the earlier does
+            known.order = order;
+            return;
+        }
+        if (known.order != 0 and known.generation != kept.generation) {
+            if (known.container == source.container and std.mem.eql(u8, known.selector_text, source.selector_text)) {
+                known.order = order;
+                known.rank = source.rank;
+                known.declarations = source.declarations;
+                known.generation = kept.generation;
+                return;
+            }
+            // Another rule where a removed one was
+            known.kill();
+            kept.dead += 1;
+        }
+    }
+    const known_id: u32 = @intCast(kept.known.items.len);
+    gop.value_ptr.* = known_id;
+    const selector_text = try arena.dupe(u8, source.selector_text);
+    try kept.known.append(arena, .{
+        .selector_text = selector_text,
+        .declarations = source.declarations,
+        .container = source.container,
+        .rank = source.rank,
+        .order = order,
+        .generation = kept.generation,
+    });
+
+    const index = &kept.index;
+    const selectors = SelectorParser.parseList(arena, selector_text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return, // a rule whose selector doesn't parse is none
     };
-    const order: u64 = @min(source_index + 1, MAX_ORDER);
     for (selectors) |selector| {
         try collectAttributeNames(arena, index, selector);
         const matched = StyleManager.unwrapWhere(selector);
@@ -280,8 +508,8 @@ fn indexSource(self: *const Cascade, arena: Allocator, index: *Index, source_ind
         const rule_id: u32 = @intCast(index.rules.items.len);
         try index.rules.append(arena, .{
             .selector = matched,
-            .source = @intCast(source_index),
-            .priority = (@as(u64, source.rank) << RANK_SHIFT) | (@as(u64, StyleManager.computeSpecificity(selector)) << SPEC_SHIFT) | order,
+            .known = known_id,
+            .specificity = StyleManager.computeSpecificity(selector),
         });
         const list = switch (key) {
             .id => |id| (try index.id.getOrPutValue(arena, id, .empty)).value_ptr,

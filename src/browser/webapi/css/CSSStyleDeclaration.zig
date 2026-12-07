@@ -26,6 +26,7 @@ const CssParser = @import("../../css/Parser.zig");
 const Tokenizer = @import("../../css/Tokenizer.zig");
 const escape = @import("../../css/escape.zig");
 const properties = @import("../../css/properties.zig");
+const shorthands = @import("../../css/shorthands.zig");
 const position_area = @import("../../css/position_area.zig");
 const DeclarationBlock = @import("../../css/DeclarationBlock.zig");
 const StyleManager = @import("../../StyleManager.zig");
@@ -595,7 +596,8 @@ pub fn setProperty(self: *CSSStyleDeclaration, property_name: []const u8, value:
     const normalized = normalizePropertyName(frame.local_arena, property_name);
     const id = (try writeId(normalized, value, frame)) orelse return;
     if (try self.setPropertyImpl(id, value, important, frame)) {
-        try self.syncStyleAttribute(id, frame);
+        // Such a shorthand can take out the longhands it overrides
+        try self.syncStyleAttribute(if (shorthands.isShorthand(id)) null else id, frame);
     }
 }
 
@@ -676,6 +678,16 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
         return false;
     }
 
+    // A shorthand kept as written, rather than as its longhands
+    var overrode = false;
+    if (shorthands.isShorthand(id)) {
+        if (color.usesSubstitution(value) == false and shorthands.accepts(id, value) == false) {
+            // An invalid value leaves the declaration as it was
+            return false;
+        }
+        overrode = self.removeOverridden(id, important, frame);
+    }
+
     // Normalize the value for canonical serialization
     const normalized_value = blk: {
         if (isColorProperty(id)) {
@@ -706,7 +718,7 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
         if (!std.mem.eql(u8, existing.value(), normalized_value)) {
             try existing.setValue(allocator, normalized_value);
         } else if (existing._important == important) {
-            return false;
+            return overrode;
         }
         existing._important = important;
         return true;
@@ -748,6 +760,24 @@ fn removePropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, frame: *Fra
         return old_value;
     }
     return self.removeDeclared(id, frame);
+}
+
+/// Removes what `shorthand` sets, declared before it: it overwrites them, an
+/// !important one only when it's !important too.
+fn removeOverridden(self: *CSSStyleDeclaration, shorthand: properties.Id, important: bool, frame: *Frame) bool {
+    const block = self.storage();
+    var removed = false;
+    var i: usize = 0;
+    while (i < block.length()) {
+        const entry = &block.entries()[i];
+        if (shorthands.overrides(shorthand, entry._id) and (important or entry._important == false)) {
+            block.removeAt(frame.page.recycling, i);
+            removed = true;
+            continue;
+        }
+        i += 1;
+    }
+    return removed;
 }
 
 /// Removes the declaration of exactly `id`, without expanding a shorthand.
