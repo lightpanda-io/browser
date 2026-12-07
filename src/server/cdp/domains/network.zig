@@ -2194,3 +2194,85 @@ test "cdp.Network: worker requests emit network events" {
         .request = .{ .url = api_url },
     }, .{ .session_id = "SID-NW" });
 }
+
+test "cdp.Network: events go to each session that enabled Network" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-NS", .session_id = "SID-NS", .url = "cdp/dom1.html" });
+    const target = try testing.firstTarget(bc);
+    _ = try bc.attachSession(target, "SID-AUX", null);
+
+    // Only the second session enables Network.
+    try ctx.processMessage(.{ .id = 1, .method = "Network.enable", .sessionId = "SID-AUX" });
+    var from = try navigateForNetwork(&ctx, target, 2, "?aux");
+    try testing.expectEqual(3, (try sessionNetworkEvents(&ctx, from, "SID-AUX")).len);
+    try testing.expectEqual(0, (try sessionNetworkEvents(&ctx, from, "SID-NS")).len);
+
+    // Both enable it: each gets its own copy.
+    try ctx.processMessage(.{ .id = 3, .method = "Network.enable", .sessionId = "SID-NS" });
+    from = try navigateForNetwork(&ctx, target, 4, "?both");
+    const aux = try sessionNetworkEvents(&ctx, from, "SID-AUX");
+    try testing.expectEqual(3, aux.len);
+    const primary = try sessionNetworkEvents(&ctx, from, "SID-NS");
+    try testing.expectEqual(aux.len, primary.len);
+    for (aux, primary) |a, p| {
+        try testing.expectEqualSlices(u8, a, p);
+    }
+
+    // The first disables it: the second keeps its events and the bodies.
+    try ctx.processMessage(.{ .id = 5, .method = "Network.disable", .sessionId = "SID-NS" });
+    from = try navigateForNetwork(&ctx, target, 6, "?disabled");
+    const events = try sessionNetworkEvents(&ctx, from, "SID-AUX");
+    try testing.expectEqual(3, events.len);
+    try testing.expectEqual(0, (try sessionNetworkEvents(&ctx, from, "SID-NS")).len);
+
+    const request_id = events[0][std.mem.findScalar(u8, events[0], ' ').? + 1 ..];
+    try ctx.processMessage(.{ .id = 7, .method = "Network.getResponseBody", .sessionId = "SID-AUX", .params = .{ .requestId = request_id } });
+    try ctx.expectSentResult(.{ .body = "<p>1</p> <p>2</p>\n", .base64Encoded = false }, .{ .id = 7, .session_id = "SID-AUX" });
+}
+
+test "cdp.Network: a session that never enabled Network gets no events" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-NS", .session_id = "SID-NS", .url = "cdp/dom1.html" });
+    const target = try testing.firstTarget(bc);
+    _ = try bc.attachSession(target, "SID-AUX", null);
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.enable", .sessionId = "SID-AUX" });
+    try ctx.processMessage(.{ .id = 2, .method = "Target.detachFromTarget", .params = .{ .sessionId = "SID-AUX" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+
+    const from = try navigateForNetwork(&ctx, target, 3, "?detached");
+    try testing.expectEqual(0, (try sessionNetworkEvents(&ctx, from, "SID-NS")).len);
+}
+
+// Navigates the target to cdp/dom1.html plus `query` from its first session.
+// Returns the index of the first message received after the command.
+fn navigateForNetwork(ctx: *testing.TestContext, target: *CDP.Target, msg_id: usize, comptime query: []const u8) !usize {
+    var from: usize = 0;
+    while (try ctx.getSentMessage(from)) |_| : (from += 1) {}
+    try ctx.processMessage(.{ .id = msg_id, .method = "Page.navigate", .sessionId = target.session_id.?, .params = .{
+        .url = "http://127.0.0.1:9582/src/browser/tests/cdp/dom1.html" ++ query,
+    } });
+    var runner = target.session.runner(.{});
+    try runner.waitForFrame(target.frame_id.?, 2000, .{ .until = .done });
+    return from;
+}
+
+// The Network events received on `session_id` from message `from` on, as
+// "method requestId".
+fn sessionNetworkEvents(ctx: *testing.TestContext, from: usize, session_id: []const u8) ![]const []const u8 {
+    var events: std.ArrayList([]const u8) = .empty;
+    var i = from;
+    while (try ctx.getSentMessage(i)) |msg| : (i += 1) {
+        const method = msg.object.get("method") orelse continue;
+        if (!std.mem.startsWith(u8, method.string, "Network.")) continue;
+        const sid = msg.object.get("sessionId") orelse continue;
+        if (!std.mem.eql(u8, sid.string, session_id)) continue;
+        const request_id = msg.object.get("params").?.object.get("requestId").?.string;
+        try events.append(testing.arena_allocator, try std.fmt.allocPrint(testing.arena_allocator, "{s} {s}", .{ method.string, request_id }));
+    }
+    return events.items;
+}
