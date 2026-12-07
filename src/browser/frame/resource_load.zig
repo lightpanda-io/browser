@@ -20,14 +20,17 @@
 // nothing in the document consumes the body, we fetch so that the element's
 // load/error event reflects the real HTTP status.
 
+const std = @import("std");
 const lp = @import("lightpanda");
+
+const CorsGate = @import("../../network/CorsGate.zig");
+const HttpClient = @import("../../network/HttpClient.zig");
 
 const URL = @import("../URL.zig");
 const Frame = @import("../Frame.zig");
 const Element = @import("../webapi/Element.zig");
+const media_duration = @import("../media_duration.zig");
 const image_dimensions = @import("../image_dimensions.zig");
-const HttpClient = @import("../../network/HttpClient.zig");
-const CorsGate = @import("../../network/CorsGate.zig");
 
 const log = lp.log;
 
@@ -106,6 +109,52 @@ pub fn image(frame: *Frame, img: *Element.Html.Image, src: []const u8) !void {
     // ImageLoad and gives the pending-load slot back.
     transfer.submit() catch |err| {
         log.debug(.http, "image fetch", .{ .err = err, .url = resolved });
+    };
+}
+
+// An <audio> or <video> source, for its status and, from the container's
+// headers, its duration when possible.
+pub fn media(frame: *Frame, element: *Element.Html.Media, url: [:0]const u8, offset: u64) !void {
+    const session = frame._session;
+
+    const load = try frame._factory.create(MediaLoad{
+        .frame = frame,
+        .media = element,
+        .offset = offset,
+        .generation = element._generation,
+        .url_hash = std.hash.Wyhash.hash(0, url),
+    });
+    errdefer frame._factory.destroy(load);
+
+    const cross_origin = element.asElement().getAttributeInterned("crossorigin");
+    const transfer = try session.browser.http_client.newRequest(.{
+        .ctx = load,
+        .url = url,
+        .method = .GET,
+        .origin = frame.origin,
+        .request_mode = if (cross_origin == null) .no_cors else .cors,
+        .credentials_mode = if (cross_origin) |value| (if (std.ascii.eqlIgnoreCase(value, "use-credentials")) .include else .same_origin) else .include,
+        .resource_type = if (element._type == .audio) .audio else .video,
+        .partial = media_duration.prefix_size,
+        .header_callback = MediaLoad.headerCallback,
+        .done_callback = MediaLoad.doneCallback,
+        .error_callback = MediaLoad.errorCallback,
+        .shutdown_callback = MediaLoad.shutdownCallback,
+    }, &frame._http_owner);
+    {
+        errdefer transfer.deinit();
+        var buf: [64]u8 = undefined;
+        const last = try std.math.add(u64, offset, media_duration.prefix_size - 1);
+        const range = try std.fmt.bufPrint(&buf, "bytes={d}-{d}", .{ offset, last });
+        try transfer.setHeader("Range", range, .{});
+        try transfer.setHeader("Accept", "*/*", .{});
+        try transfer.setHeader("Accept-Encoding", "identity;q=1, *;q=0", .{});
+        try frame.headersForRequest(transfer, .{});
+    }
+
+    // From here the transfer owns `load`, and settles it on failure too.
+    transfer.submit() catch |err| {
+        log.debug(.http, "media fetch", .{ .err = err, .url = url });
     };
 }
 
@@ -281,5 +330,94 @@ const ImageLoad = struct {
         }
 
         frame.pendingLoadCompleted();
+    }
+};
+
+const MediaLoad = struct {
+    frame: *Frame,
+    media: *Element.Html.Media,
+    generation: u32,
+    offset: u64,
+    url_hash: u64,
+    status: u16 = 0,
+
+    fn headerCallback(transfer: *HttpClient.Transfer) !HttpClient.Transfer.HeaderResult {
+        const self: *MediaLoad = @ptrCast(@alignCast(transfer.req.ctx));
+        self.status = transfer.responseStatus() orelse 0;
+        return .proceed;
+    }
+
+    fn doneCallback(transfer: *HttpClient.Transfer) !void {
+        const self: *MediaLoad = @ptrCast(@alignCast(transfer.req.ctx));
+        const status = self.status;
+        if (status < 200 or status >= 300) {
+            return self.settle(.failed);
+        }
+        const body = transfer.responseBody();
+        if (self.offset > 0 and status != 206) {
+            // The range was ignored: this is the start of the file again.
+            return self.settle(.{ .duration = null });
+        }
+        // The body is only the partial prefix the request asked for.
+        const result = media_duration.parse(body, self.offset, totalSize(transfer, status));
+        self.settle(switch (result) {
+            .duration => |seconds| .{ .duration = seconds },
+            // A server that ignored the first range would ignore this one.
+            .seek => |offset| if (status == 206) .{ .seek = .{
+                .offset = offset,
+                .url = self.url_hash,
+            } } else .{ .duration = null },
+            .unknown => if (isDocument(transfer.contentType(), body)) .undecodable else .{ .duration = null },
+        });
+    }
+
+    fn errorCallback(ctx: *anyopaque, err: anyerror) void {
+        const self: *MediaLoad = @ptrCast(@alignCast(ctx));
+        log.info(.http, "media fetch", .{ .err = err, .status = self.status });
+        self.settle(.failed);
+    }
+
+    fn shutdownCallback(ctx: *anyopaque) void {
+        const self: *MediaLoad = @ptrCast(@alignCast(ctx));
+        const frame = self.frame;
+        frame._factory.destroy(self);
+        // As for an image: no load event for a frame that's being dismantled.
+        frame._pending_loads -|= 1;
+    }
+
+    fn settle(self: *MediaLoad, result: Element.Html.Media.Fetched) void {
+        const frame = self.frame;
+        const element = self.media;
+        const generation = self.generation;
+        frame._factory.destroy(self);
+
+        if (frame.isGoingAway()) {
+            frame._pending_loads -|= 1;
+            return;
+        }
+        // Events are for a task: `submit` can fail synchronously.
+        element.fetched(frame, generation, result);
+    }
+
+    // A format we don't read plays for the fallback time, but an error page
+    // or an API answer is one Chrome can't open either. An HLS playlist is
+    // often text/plain.
+    fn isDocument(content_type: ?[]const u8, body: []const u8) bool {
+        const value = content_type orelse return false;
+        const essence = std.mem.trim(u8, value[0 .. std.mem.findScalar(u8, value, ';') orelse value.len], " \t");
+        const document = std.ascii.startsWithIgnoreCase(essence, "text/") or std.ascii.eqlIgnoreCase(essence, "application/json");
+        return document and std.mem.startsWith(u8, body, "#EXTM3U") == false;
+    }
+
+    // The file's size: a 206's Content-Range says it, a 200's Content-Length.
+    fn totalSize(transfer: *const HttpClient.Transfer, status: u16) ?u64 {
+        if (status == 206) {
+            const range = for (transfer.responseHeaders()) |h| {
+                if (std.ascii.eqlIgnoreCase(h.name, "content-range")) break h.value;
+            } else return null;
+            const slash = std.mem.findScalarLast(u8, range, '/') orelse return null;
+            return std.fmt.parseInt(u64, std.mem.trim(u8, range[slash + 1 ..], " "), 10) catch null;
+        }
+        return transfer.getContentLength();
     }
 };

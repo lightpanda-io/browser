@@ -37,6 +37,7 @@ pub const Skipped = enum {
     image,
     stylesheet,
     beacon,
+    media,
 };
 
 // The sub-resources the page itself asks for, and which we load.
@@ -117,7 +118,7 @@ pub fn noteSkipped(self: *PageStatus, what: Skipped) void {
 
     const level: log.Level = switch (what) {
         .iframe, .worker => .warn,
-        .image, .stylesheet, .beacon => .debug,
+        .image, .stylesheet, .beacon, .media => .debug,
     };
 
     switch (what) {
@@ -311,5 +312,5 @@ test "PageStatus: counts serialize as an object with every tag" {
     try testing.expectEqual("{\"webgl\":2,\"canvas2d\":0}", json);
 
     const skipped = try std.json.Stringify.valueAlloc(testing.arena_allocator, status.skipped, .{});
-    try testing.expectEqual("{\"iframe\":1,\"worker\":0,\"image\":0,\"stylesheet\":0,\"beacon\":0}", skipped);
+    try testing.expectEqual("{\"iframe\":1,\"worker\":0,\"image\":0,\"stylesheet\":0,\"beacon\":0,\"media\":0}", skipped);
 }

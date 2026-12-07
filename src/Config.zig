@@ -231,13 +231,15 @@ pub const HttpVersion = enum {
     @"1.1",
 };
 
-pub const LoadResources = packed struct(u6) {
+pub const LoadResources = packed struct(u7) {
     image: bool = false,
     iframe: bool = false,
     worker: bool = false,
     stylesheet: bool = false,
     // navigator.sendBeacon sends its request (otherwise it only validates).
     beacon: bool = false,
+    // <audio>/<video> sources are requested, for their status and duration.
+    media: bool = false,
     // Only marks the option as given, so `--load-resources none` turns off a
     // mode's default.
     none: bool = false,

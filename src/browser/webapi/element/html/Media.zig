@@ -116,6 +116,13 @@ _text_track_list: ?*TextTrackList = null,
 // added via addTextTrack. <track> children are found by a normal tree walk
 _added_text_tracks: std.ArrayList(*TextTrack) = .empty,
 _track_selection: enum { none, pending, done } = .none,
+// With --load-resources media: while the current source is requested.
+_fetching: bool = false,
+_source_index: u32 = 0,
+// # of requests made for the current source, to limit how much we try to load
+_requests: u8 = 0,
+// play() was called before a source loaded.
+_waiting: bool = false,
 
 pub fn asElement(self: *Media) *Element {
     return Factory.protoOf(self).asElement();
@@ -254,6 +261,15 @@ pub fn play(self: *Media, frame: *Frame) !js.Promise {
     }
     const was_paused = self._paused;
     self._paused = false;
+    if (std.math.isNan(self._duration) and frame._session.load_resources.media) {
+        // "playing" follows once a source has loaded.
+        self._waiting = true;
+        if (was_paused) {
+            try self.dispatchEvent("play", frame);
+            try self.dispatchEvent("waiting", frame);
+        }
+        return frame.js.local.?.resolvePromise(js.Undefined{});
+    }
     self._ready_state = .HAVE_ENOUGH_DATA;
     self._network_state = .NETWORK_IDLE;
     if (was_paused) {
@@ -288,6 +304,9 @@ fn resetForLoad(self: *Media) void {
     self._ready_state = .HAVE_NOTHING;
     self._network_state = .NETWORK_LOADING;
     self._error = null;
+    self._fetching = false;
+    self._waiting = false;
+    self._source_index = 0;
 }
 
 // The frame whose scheduler runs the element's tasks: its document's, not the
@@ -302,7 +321,8 @@ fn dispatchEvent(self: *Media, name: []const u8, frame: *Frame) !void {
     try frame._event_manager.dispatch(self.asElement().asEventTarget(), event);
 }
 
-// Resource selection runs in a task.
+// Resource selection runs in a task. With --load-resources media, it holds
+// the window load event until the source has loaded or failed.
 // https://html.spec.whatwg.org/multipage/media.html#concept-media-load-algorithm
 fn selectResource(self: *Media, frame: *Frame) !void {
     // A document without a browsing context (DOMParser et al.) loads nothing.
@@ -310,7 +330,11 @@ fn selectResource(self: *Media, frame: *Frame) !void {
     if (self.asElement().getAttributeInterned("src") == null and self.firstSource(null) == null) {
         return;
     }
-    try Task.schedule(self, owner, .load);
+    const should_delay_load = owner._session.load_resources.media;
+    try Task.schedule(self, owner, self._generation, .load, should_delay_load);
+    if (should_delay_load) {
+        owner._pending_loads += 1;
+    }
 }
 
 fn firstSource(self: *Media, after: ?*Node) ?*Source {
@@ -330,58 +354,253 @@ pub fn sourceInserted(parent: *Node, frame: *Frame) !void {
     if (self.asElement().getAttributeInterned("src") != null or std.math.isNan(self._duration) == false) {
         return;
     }
+    if (self._fetching or self._source_index > 0) {
+        return;
+    }
     self._generation +%= 1;
     try self.selectResource(frame);
 }
 
-fn loadResource(self: *Media, frame: *Frame) !void {
+fn loadResource(self: *Media, frame: *Frame, should_delay_load: bool) !void {
+    var holds_load = should_delay_load;
+    defer if (holds_load) frame.pendingLoadCompleted();
+
+    // selectResource took the pending load for --load-resources media
+    if (should_delay_load) {
+        const generation = self._generation;
+        self._network_state = .NETWORK_LOADING;
+        try self.dispatchEvent("loadstart", frame);
+        if (self._generation != generation) {
+            return;
+        }
+        return self.selectCandidate(frame, &holds_load);
+    }
+
     const arena = try frame._session.getArena(.medium, "Media.loadResource");
     defer arena.release();
 
-    self._duration = self.readDuration(arena.allocator(), frame) orelse return;
+    const duration = self.readDuration(arena.allocator(), frame) orelse return;
+    const generation = self._generation;
+    try self.dispatchEvent("loadstart", frame);
+    if (self._generation != generation) {
+        return;
+    }
+    try self.resourceLoaded(duration, frame);
+}
+
+// The source has a timeline now.
+fn resourceLoaded(self: *Media, duration: f64, frame: *Frame) !void {
+    self._duration = duration;
     self._current_time = std.math.clamp(self._current_time, 0, self._duration);
     self._ready_state = .HAVE_ENOUGH_DATA;
     self._network_state = .NETWORK_IDLE;
 
     const generation = self._generation;
-    inline for (.{ "loadstart", "durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough" }) |name| {
+    inline for (.{ "durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough" }) |name| {
         try self.dispatchEvent(name, frame);
         if (self._generation != generation) {
             // a listener loaded another source
             return;
         }
     }
+    if (self._waiting) {
+        self._waiting = false;
+        if (self._paused == false) {
+            try self.dispatchEvent("playing", frame);
+            if (self._generation != generation) {
+                return;
+            }
+        }
+    }
     // play() might not have waited for us.
     try self.startClock(frame);
+}
+
+const fallback_seconds = 5;
+
+const Candidate = struct {
+    src: []const u8,
+    source: ?*Source,
+};
+
+// The src attribute, else the <source> child at `_source_index`.
+fn candidate(self: *Media) ?Candidate {
+    if (self.asElement().getAttributeInterned("src")) |src| {
+        return if (self._source_index == 0) .{ .src = src, .source = null } else null;
+    }
+    var index: u32 = 0;
+    var source = self.firstSource(null);
+    while (source) |s| : (source = self.firstSource(s.asNode())) {
+        if (index == self._source_index) {
+            return .{ .src = s.asElement().getAttributeInterned("src") orelse "", .source = s };
+        }
+        index += 1;
+    }
+    return null;
+}
+
+fn selectCandidate(self: *Media, frame: *Frame, holds_load: *bool) !void {
+    const generation = self._generation;
+    while (self.candidate()) |c| {
+        if (try self.tryCandidate(c, frame, holds_load)) {
+            return;
+        }
+        const more = try self.candidateFailed(c, .unplayable, frame);
+        if (more == false or self._generation != generation) {
+            return;
+        }
+    }
+    self._network_state = .NETWORK_NO_SOURCE;
+}
+
+// False if the candidate can't be played.
+fn tryCandidate(self: *Media, c: Candidate, frame: *Frame, holds_load: *bool) !bool {
+    if (c.src.len == 0) {
+        return false;
+    }
+    const arena = try frame._session.getArena(.medium, "Media.tryCandidate");
+    defer arena.release();
+
+    const url = URL.resolve(arena.allocator(), frame.base(), c.src, .{ .encoding = frame.charset }) catch return false;
+    if (URL.isRemoteScheme(url) == false) {
+        const duration = sourceDuration(arena.allocator(), url) catch return false;
+        try self.resourceLoaded(duration orelse fallback_seconds, frame);
+        return true;
+    }
+
+    self._requests = 1;
+    self.fetch(url, 0, frame) catch |err| {
+        log.info(.http, "media fetch", .{ .err = err, .url = url });
+        return false;
+    };
+    holds_load.* = false;
+    return true;
+}
+
+// Takes over one of the frame's pending loads, unless it fails.
+fn fetch(self: *Media, url: [:0]const u8, offset: u64, frame: *Frame) !void {
+    try Frame.resource_load.media(frame, self, url, offset);
+    self._fetching = true;
+}
+
+fn candidateFailed(self: *Media, c: Candidate, reason: Failure, frame: *Frame) !bool {
+    const source = c.source orelse {
+        const message = if (c.src.len == 0) "MEDIA_ELEMENT_ERROR: Empty src attribute" else switch (reason) {
+            .unplayable => "MEDIA_ELEMENT_ERROR: Format error",
+            .undecodable => "PipelineStatus::DEMUXER_ERROR_COULD_NOT_OPEN: FFmpegDemuxer: open context failed",
+        };
+        self._error = try frame._factory.create(MediaError{ ._code = 4, ._message = message });
+        self._network_state = .NETWORK_NO_SOURCE;
+        try self.dispatchEvent("error", frame);
+        return false;
+    };
+    self._source_index += 1;
+    const more = self.candidate() != null;
+    if (more == false) {
+        self._network_state = .NETWORK_NO_SOURCE;
+    }
+    const event = try Event.init("error", .{ .bubbles = false, .cancelable = false }, frame.page);
+    try frame._event_manager.dispatch(source.asElement().asEventTarget(), event);
+    return more;
+}
+
+pub const Fetched = union(enum) {
+    // null: a format we don't read
+    duration: ?f64,
+    // An MP4's moov is at `offset` of the file at the URL with this hash.
+    seek: struct { offset: u64, url: u64 },
+    failed,
+    // a successful response that isn't media
+    undecodable,
+};
+
+const Failure = enum { unplayable, undecodable };
+
+// A request of `fetch` is done. It hands the frame's pending load over.
+pub fn fetched(self: *Media, frame: *Frame, generation: u32, result: Fetched) void {
+    Task.schedule(self, frame, generation, .{ .fetched = result }, true) catch |err| {
+        log.warn(.frame, "media fetched", .{ .err = err });
+        frame.pendingLoadCompleted();
+    };
+}
+
+fn fetchSettled(self: *Media, result: Fetched, frame: *Frame, should_delay_load: bool) !void {
+    var holds_load = should_delay_load;
+    defer if (holds_load) frame.pendingLoadCompleted();
+
+    self._fetching = false;
+    switch (result) {
+        .duration => |duration| try self.resourceLoaded(duration orelse fallback_seconds, frame),
+        .seek => |moov| {
+            // A third request is one too many: play it for the fallback time.
+            if (self._requests >= 2) {
+                return self.resourceLoaded(fallback_seconds, frame);
+            }
+            const c = self.candidate() orelse return self.resourceLoaded(fallback_seconds, frame);
+            const arena = try frame._session.getArena(.small, "Media.fetchSettled");
+            defer arena.release();
+            const url = URL.resolve(arena.allocator(), frame.base(), c.src, .{ .encoding = frame.charset }) catch {
+                return self.resourceLoaded(fallback_seconds, frame);
+            };
+            if (std.hash.Wyhash.hash(0, url) != moov.url) {
+                // The <source> changed: the offset is another file's.
+                return self.resourceLoaded(fallback_seconds, frame);
+            }
+            self._requests += 1;
+            self.fetch(url, moov.offset, frame) catch |err| {
+                log.info(.http, "media fetch", .{ .err = err, .url = url });
+                return self.resourceLoaded(fallback_seconds, frame);
+            };
+            holds_load = false;
+        },
+        inline .failed, .undecodable => |_, tag| {
+            const c = self.candidate() orelse return;
+            const generation = self._generation;
+            const reason: Failure = if (tag == .failed) .unplayable else .undecodable;
+            const more = try self.candidateFailed(c, reason, frame);
+            if (more == false or self._generation != generation) {
+                return;
+            }
+            return self.selectCandidate(frame, &holds_load);
+        },
+    }
 }
 
 // Use a decoded WAV duration when available, and simulate other non-empty
 // sources without fetching them. A missing source has no timeline.
 fn readDuration(self: *Media, arena: Allocator, frame: *Frame) ?f64 {
-    const fallback_seconds = 5;
     if (self.asElement().getAttributeInterned("src")) |src| {
         if (src.len == 0) return null;
-        const duration = sourceDuration(arena, src, frame) catch return null;
-        return duration orelse fallback_seconds;
+        const url = URL.resolve(arena, frame.base(), src, .{ .encoding = frame.charset }) catch return null;
+        const duration = sourceDuration(arena, url) catch return null;
+        return duration orelse simulated(url, frame);
     }
-    var fallback: ?f64 = null;
+    var fallback: ?[]const u8 = null;
     var source = self.firstSource(null);
     while (source) |s| : (source = self.firstSource(s.asNode())) {
         const src = s.asElement().getAttributeInterned("src") orelse continue;
         if (src.len == 0) continue;
-        const duration = sourceDuration(arena, src, frame) catch continue;
+        const url = URL.resolve(arena, frame.base(), src, .{ .encoding = frame.charset }) catch continue;
+        const duration = sourceDuration(arena, url) catch continue;
         if (duration) |d| {
             return d;
         }
-        fallback = fallback_seconds;
+        fallback = fallback orelse url;
     }
-    return fallback;
+    return simulated(fallback orelse return null, frame);
+}
+
+// --load-resources media would read an http(s) source.
+fn simulated(url: []const u8, frame: *Frame) f64 {
+    if (URL.isRemoteScheme(url)) {
+        frame.page.status.noteSkipped(.media);
+    }
+    return fallback_seconds;
 }
 
 // In seconds, for a WAV file in a data: URL. Nothing is fetched: null for any
 // other source, an error for one that can't be played.
-fn sourceDuration(arena: Allocator, src: []const u8, frame: *Frame) error{Unplayable}!?f64 {
-    const url = URL.resolve(arena, frame.base(), src, .{ .encoding = frame.charset }) catch return error.Unplayable;
+fn sourceDuration(arena: Allocator, url: []const u8) error{Unplayable}!?f64 {
     if (isWavDataUrl(url) == false) {
         return null;
     }
@@ -517,7 +736,7 @@ fn seek(self: *Media, to: f64, frame: *Frame) !void {
         return;
     }
     const owner = self.taskFrame(frame) orelse return;
-    try Task.schedule(self, owner, .seek);
+    try Task.schedule(self, owner, self._generation, .seek, false);
     self._seeking = true;
 }
 
@@ -542,15 +761,18 @@ const Task = struct {
     frame: *Frame,
     generation: u32,
     step: Step,
+    // Holds one of the frame's pending loads, given back by the step.
+    should_delay_load: bool,
 
-    const Step = enum { load, seek, removed };
+    const Step = union(enum) { load, seek, removed, fetched: Fetched };
 
-    fn schedule(media: *Media, frame: *Frame, step: Step) !void {
+    fn schedule(media: *Media, frame: *Frame, generation: u32, step: Step, should_delay_load: bool) !void {
         const self = try frame._factory.create(Task{
             .media = media,
             .frame = frame,
-            .generation = media._generation,
+            .generation = generation,
             .step = step,
+            .should_delay_load = should_delay_load,
         });
         errdefer frame._factory.destroy(self);
         try frame.js.scheduler.add(self, Task.run, 0, .{
@@ -565,23 +787,35 @@ const Task = struct {
         task.frame._factory.destroy(self);
 
         const media = task.media;
-        if (task.generation != media._generation or task.frame.isGoingAway()) {
+        const frame = task.frame;
+        if (frame.isGoingAway()) {
+            if (task.should_delay_load) frame._pending_loads -|= 1;
+            return null;
+        }
+        if (task.generation != media._generation) {
+            if (task.should_delay_load) frame.pendingLoadCompleted();
             return null;
         }
         switch (task.step) {
-            .load => try media.loadResource(task.frame),
-            .seek => try media.finishSeek(task.frame),
+            .load => try media.loadResource(frame, task.should_delay_load),
+            .fetched => |result| try media.fetchSettled(result, frame, task.should_delay_load),
+            .seek => try media.finishSeek(frame),
             // "When a media element is removed from a document [...] if the
             // media element is in a document, return", else pause.
-            .removed => if (media.asNode().isConnected() == false) try media.pause(task.frame),
+            .removed => if (media.asNode().isConnected() == false) try media.pause(frame),
         }
         return null;
     }
 
+    // Teardown: the frame's load event won't run, its pending loads are
+    // given back without it.
     fn finalizer(ctx: *anyopaque) void {
         const self: *Task = @ptrCast(@alignCast(ctx));
         if (self.step == .seek and self.generation == self.media._generation) {
             self.media._seeking = false;
+        }
+        if (self.should_delay_load) {
+            self.frame._pending_loads -|= 1;
         }
         self.frame._factory.destroy(self);
     }
@@ -786,6 +1020,8 @@ pub const Build = struct {
         if (std.math.isNan(self._duration)) {
             // nothing loaded to reset, only a pending load to drop
             self._generation +%= 1;
+            self._fetching = false;
+            self._source_index = 0;
         } else {
             self.resetForLoad();
         }
@@ -800,7 +1036,7 @@ pub const Build = struct {
             return;
         }
         const owner = self.taskFrame(frame) orelse return;
-        try Task.schedule(self, owner, .removed);
+        try Task.schedule(self, owner, self._generation, .removed, false);
     }
 };
 
@@ -857,6 +1093,10 @@ pub const JsApi = struct {
 const testing = @import("../../../../testing.zig");
 test "WebApi: Media" {
     try testing.htmlRunner("element/html/media.html", .{});
+}
+
+test "WebApi: Media fetch" {
+    try testing.htmlRunner("element/html/media_fetch.html", .{ .load_resources = .{ .media = true } });
 }
 
 test "WebApi: Media clock" {

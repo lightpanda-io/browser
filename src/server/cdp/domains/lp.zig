@@ -119,6 +119,7 @@ fn configureLoading(cmd: *CDP.Command) !void {
         externalStylesheets: ?bool = null,
         images: ?bool = null,
         beacon: ?bool = null,
+        media: ?bool = null,
     })) orelse return error.InvalidParams;
 
     const bc = cmd.browser_context orelse return error.NoBrowserContext;
@@ -127,6 +128,7 @@ fn configureLoading(cmd: *CDP.Command) !void {
     if (params.subFrame) |v| bc.session.load_resources.iframe = v;
     if (params.externalStylesheets) |v| bc.session.load_resources.stylesheet = v;
     if (params.beacon) |v| bc.session.load_resources.beacon = v;
+    if (params.media) |v| bc.session.load_resources.media = v;
     return cmd.sendResult(null, .{});
 }
 
@@ -1353,6 +1355,33 @@ test "cdp.lp: configureLoading toggles beacon independently" {
     try testing.expectEqual(false, bc.session.load_resources.stylesheet);
     try testing.expectEqual(true, bc.session.load_resources.iframe);
     try testing.expectEqual(true, bc.session.load_resources.worker);
+}
+
+test "cdp.lp: configureLoading toggles media independently" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{});
+    _ = try bc.session.createPage();
+    try testing.expectEqual(false, bc.session.load_resources.media);
+
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "LP.configureLoading",
+        .params = .{ .media = true },
+    });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try testing.expectEqual(true, bc.session.load_resources.media);
+    try testing.expectEqual(false, bc.session.load_resources.beacon);
+    try testing.expectEqual(false, bc.session.load_resources.image);
+
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "LP.configureLoading",
+        .params = .{ .media = false },
+    });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try testing.expectEqual(false, bc.session.load_resources.media);
 }
 
 fn dumpReply(ctx: *testing.TestContext, id: i64) !std.json.ObjectMap {
