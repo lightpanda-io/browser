@@ -667,6 +667,7 @@ test "tests:beforeAll" {
             .insecure_disable_tls_host_verification = true,
             .user_agent_suffix = "internal-tester",
             .ws_max_concurrent = 50,
+            .http_max_host_open = 16,
             .load_resources = .{ .worker = true, .iframe = true },
             .watchdog_ms = 0,
         },
