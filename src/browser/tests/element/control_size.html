@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .bare { padding: 0; border: 0; margin: 0 }
+</style>
+<div><input id=size1 class=bare size=1></div>
+<div><input id=size20 class=bare></div>
+<div><input id=size40 class=bare size=40></div>
+<div><input id=bad_size class=bare size=0></div>
+<div><input id=live class=bare></div>
+<div><input id=padded class=bare style="padding:0 10px"></div>
+<div><input id=declared class=bare style="width:100px"></div>
+<div style="width:300px"><input id=percent class=bare style="width:100%"></div>
+<div style="display:flex; width:600px"><input id=grows class=bare style="flex:1"><div style="width:200px"></div></div>
+<div id=wrapper style="display:inline-block"><input id=wrapped class=bare></div>
+<div><input id=checkbox class=bare type=checkbox><input id=radio class=bare type=radio></div>
+<div><textarea id=cols20 class=bare></textarea></div>
+<div><textarea id=cols30 class=bare cols=30></textarea></div>
+<div><textarea id=cols40 class=bare cols=40></textarea></div>
+<div><textarea id=rows4 class=bare rows=4></textarea></div>
+<div><textarea id=long_text class=bare>a value long enough to need many more lines than the two rows the textarea shows, so it scrolls instead of growing</textarea></div>
+
+<script id=text_field>
+{
+  const width = (id) => document.getElementById(id).getBoundingClientRect().width;
+  // size characters plus a constant: linear in size
+  testing.expectTrue(width('size20') > 100);
+  testing.expectEqual(true, Math.abs((width('size40') - width('size20')) - (width('size20') - width('size1')) * 20 / 19) < 1);
+  // size must be positive, else it's 20
+  testing.expectEqual(width('size20'), width('bad_size'));
+
+  const height = document.getElementById('size20').getBoundingClientRect().height;
+  testing.expectTrue(height > 10 && height < 40);
+
+  const live = document.getElementById('live');
+  live.size = 40;
+  testing.expectEqual(width('size40'), width('live'));
+
+  testing.expectEqual(width('size20') + 20, width('padded'));
+  testing.expectEqual(100, width('declared'));
+  testing.expectEqual(300, width('percent'));
+  testing.expectEqual(400, width('grows'));
+  testing.expectEqual(width('wrapped'), width('wrapper'));
+}
+</script>
+
+<script id=widgets>
+{
+  for (const id of ['checkbox', 'radio']) {
+    const rect = document.getElementById(id).getBoundingClientRect();
+    testing.expectEqual(13, rect.width);
+    testing.expectEqual(13, rect.height);
+  }
+}
+</script>
+
+<script id=textarea>
+{
+  const rect = (id) => document.getElementById(id).getBoundingClientRect();
+  testing.expectTrue(rect('cols20').width > 100);
+  // Chrome rounds each width to a whole pixel, so the steps can differ by up to 2
+  testing.expectEqual(true, Math.abs((rect('cols40').width - rect('cols30').width) - (rect('cols30').width - rect('cols20').width)) < 2);
+  testing.expectEqual(rect('cols20').height * 2, rect('rows4').height);
+  // Its value scrolls, it doesn't grow the box
+  testing.expectEqual(rect('cols20').height, rect('long_text').height);
+}
+</script>

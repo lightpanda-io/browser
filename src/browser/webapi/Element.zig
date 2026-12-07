@@ -1729,9 +1729,26 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
 
     // An empty box, which a size-contained one is whatever it holds
     if (self.ownerFrame(frame)) |owner| {
-        const kind = owner._style_manager.sizeContainment(self);
+        const style_manager = &owner._style_manager;
+        const kind = style_manager.sizeContainment(self);
         if (kind == .size or (axis == .width and kind == .inline_size)) {
             return .{ .value = 0 };
+        }
+
+        // some controls have a natural size
+        const natural = switch (tag) {
+            .input => blk: {
+                const input = self.as(Html.Input);
+                if (input.widgetSize(axis)) |size| {
+                    return .{ .value = size };
+                }
+                break :blk input.naturalSize(axis, style_manager.computedFontSize(self));
+            },
+            .textarea => self.as(Html.TextArea).naturalSize(axis, style_manager.computedFontSize(self)),
+            else => null,
+        };
+        if (natural) |size| {
+            return .{ .value = size + style_manager.boxEdges(self, axis).padding.px };
         }
     }
     return .{ .value = 5.0 };

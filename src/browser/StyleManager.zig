@@ -1085,6 +1085,7 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
 const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
     .{"class"}, .{"id"},      .{"style"}, .{"hidden"}, .{"type"},
     .{"open"},  .{"popover"}, .{"width"}, .{"height"}, .{"font-size"},
+    .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
 });
 
 /// When an attribute changes, we only want to invalidate the caches if we care
