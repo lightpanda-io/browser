@@ -4775,7 +4775,9 @@ pub fn wrapsOwnText(self: *StyleManager, el: *Element) bool {
 }
 
 /// How el lays its children out (see layout.Flow).
-pub fn childFlow(self: *StyleManager, el: *Element) ChildFlow {
+// Inline: Flow.of and contentWidth read it for every box, and LLVM stops
+// inlining it once contentsFlow is called from it (flex +0.4%)
+pub inline fn childFlow(self: *StyleManager, el: *Element) ChildFlow {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .block;
     const vis = self.visibilityProps(el);
@@ -4786,8 +4788,23 @@ pub fn childFlow(self: *StyleManager, el: *Element) ChildFlow {
             .row => .row,
             .wrap => .grid,
         },
-        else => if (vis.box == .table_row) .row else .block,
+        else => switch (vis.box) {
+            .table_row => .row,
+            .contents => self.contentsFlow(el),
+            else => .block,
+        },
     };
+}
+
+// A display: contents element's ChildFlow, from its box parent's. A wrapping
+// row's line is walked from the row's own children
+noinline fn contentsFlow(self: *StyleManager, el: *Element) ChildFlow {
+    const parent = self.boxParent(el) orelse return .block;
+    const vis = self.visibilityProps(parent);
+    if (vis.display == .flex and vis.flex_column == false and vis.flex_wrap == false) {
+        return .row;
+    }
+    return .block;
 }
 
 const GridFlow = enum {
