@@ -387,6 +387,16 @@ fn getTargetInfo(cmd: *CDP.Command) !void {
         return cmd.sendResult(.{ .targetInfo = targetInfo(target).? }, .{});
     }
 
+    // Like Chrome, describe the target of the session the command came
+    // through. Clients such as Playwright's CDPSession find their page this way.
+    if (cmd.browser_context) |bc| {
+        if (cmd.routing_session_id) |session_id| {
+            if (bc.attached_sessions.get(session_id)) |attached| {
+                return cmd.sendResult(.{ .targetInfo = targetInfo(attached.target).? }, .{});
+            }
+        }
+    }
+
     return cmd.sendResult(.{
         .targetInfo = TargetInfo{
             .targetId = "TID-STARTUP",
