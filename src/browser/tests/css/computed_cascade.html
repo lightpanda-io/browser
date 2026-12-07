@@ -51,6 +51,31 @@
   [data-mode=dark] { caret-color: rgb(1, 1, 1); }
   .fw:focus-within .fw-target { cursor: not-allowed; }
   .first + .follows { cursor: row-resize; }
+
+  .font { font: italic small-caps 700 12px/30px Georgia, serif; }
+  .font-then-style { font: 12px serif; font-style: italic; }
+  .style-then-font { font-style: italic; font: 12px serif; }
+  .font-important { font-style: oblique !important; font: 12px serif; }
+  .font-var { --f: 13px/20px Arial; font: var(--f); }
+  .font-broken { font: var(--missing); }
+  .flex-two { flex: 2; }
+  .flex-none { flex: none; }
+  .flex-zero { flex: 1 3 0; }
+  .flow { flex-flow: column wrap; }
+  .gaps { gap: 5px 2%; }
+  .bordered { border: 2px dotted rgb(1, 2, 3); }
+  .bordered-top { border-top: dashed; }
+
+  .valid { row-gap: 10px; flex-grow: 3; order: 2; align-items: center; }
+  .valid.invalid { row-gap: -10px; flex-grow: -1; order: 1.5; align-items: filler; flex-direction: filler; text-combine-upright: digits calc(1 + 2); shape-outside: inset(-50 -50px 50px 50px); }
+  .gap-var { --neg: -5px; row-gap: var(--neg); }
+
+  .redeclared-1 { font-style: italic; font: 12px serif; font-style: oblique; }
+  .redeclared-2 { font: 12px serif; font-style: italic; font: 14px x; }
+  .redeclared-3 { border-top-color: rgb(1, 1, 1); border: 1px solid rgb(2, 2, 2); border-top-color: rgb(3, 3, 3); }
+  .border-zero { border: 0; }
+  .font-calc { font: calc(700) 12px serif; }
+  .flex-calc { flex: calc(2) calc(3); }
 </style>
 
 <div id=outer>
@@ -78,6 +103,33 @@
 
 <div id=theme><div id=themed class=themed></div></div>
 <div id=fw class=fw><input id=fw-input><div id=fw-target class=fw-target></div></div>
+<div id=font class=font><span id=font-child></span></div>
+<div id=font-then-style class=font-then-style></div>
+<div id=style-then-font class=style-then-font></div>
+<div id=font-important class=font-important></div>
+<div id=font-inline style="font: oblique 12px monospace"></div>
+<div id=font-inline-then style="font: 12px monospace; font-family: serif"></div>
+<div id=font-var class=font-var></div>
+<div style="font-style: italic"><div id=font-broken class=font-broken></div></div>
+<div id=flex-two class=flex-two></div>
+<div id=flex-none class=flex-none></div>
+<div id=flex-zero class=flex-zero></div>
+<div id=flow class=flow></div>
+<div id=gaps class=gaps></div>
+<div id=bordered class=bordered></div>
+<div id=bordered-top class=bordered-top></div>
+<div id=invalid class="valid invalid"></div>
+<div id=gap-var class=gap-var></div>
+<div id=redeclared-1 class=redeclared-1></div>
+<div id=redeclared-2 class=redeclared-2></div>
+<div id=redeclared-3 class=redeclared-3></div>
+<div id=redeclared-js></div>
+<div id=border-zero class=border-zero></div>
+<div id=font-calc class=font-calc></div>
+<div id=flex-calc class=flex-calc></div>
+<style id=kept-first>.kept { cursor: text; } .kept-tie { caret-color: rgb(1, 1, 1); }</style>
+<style id=kept-second>.kept { cursor: cell; } .kept-tie { caret-color: rgb(2, 2, 2); }</style>
+<div id=kept class="kept kept-tie"></div>
 <div id=siblings><div id=first class=first></div><div id=follows class=follows></div></div>
 
 <script id=selectors>
@@ -228,6 +280,12 @@
   sheet.cssRules[index].selectorText = '#other';
   testing.expectEqual('auto', cs.cursor);
 
+  // A selector rewritten more times than the page has rules, each read
+  for (let i = 0; i < 300; i++) {
+    sheet.cssRules[index].selectorText = i % 2 ? '#dynamic' : `#dynamic-${i}`;
+    testing.expectEqual(i % 2 ? 'alias' : 'auto', cs.cursor);
+  }
+
   sheet.deleteRule(index);
   $('#outer').id = 'renamed';
   testing.expectEqual('rgb(0, 0, 0)', getComputedStyle($('#leaf')).color);
@@ -274,5 +332,126 @@
   $('#siblings').prepend(document.createElement('div'));
   $('#follows').before(Object.assign(document.createElement('div'), { className: 'first' }));
   testing.expectEqual('row-resize', follows.cursor);
+}
+</script>
+
+<script id=shorthands>
+{
+  const font = getComputedStyle($('#font'));
+  testing.expectEqual('italic', font.fontStyle);
+  testing.expectEqual('small-caps', font.fontVariantCaps);
+  testing.expectEqual('700', font.fontWeight);
+  testing.expectEqual('30px', font.lineHeight);
+  testing.expectEqual('Georgia, serif', font.fontFamily);
+  // reset by the shorthand
+  testing.expectEqual('auto', font.fontKerning);
+  testing.expectEqual('Georgia, serif', getComputedStyle($('#font-child')).fontFamily);
+
+  // the later declaration in a rule, unless the earlier is !important
+  testing.expectEqual('italic', getComputedStyle($('#font-then-style')).fontStyle);
+  testing.expectEqual('normal', getComputedStyle($('#style-then-font')).fontStyle);
+  testing.expectEqual('oblique', getComputedStyle($('#font-important')).fontStyle);
+
+  testing.expectEqual('oblique', getComputedStyle($('#font-inline')).fontStyle);
+  testing.expectEqual('monospace', getComputedStyle($('#font-inline')).fontFamily);
+  testing.expectEqual('serif', getComputedStyle($('#font-inline-then')).fontFamily);
+
+  testing.expectEqual('Arial', getComputedStyle($('#font-var')).fontFamily);
+  testing.expectEqual('20px', getComputedStyle($('#font-var')).lineHeight);
+  // invalid at computed-value time: unset, so font-style inherits
+  testing.expectEqual('italic', getComputedStyle($('#font-broken')).fontStyle);
+
+  const two = getComputedStyle($('#flex-two'));
+  testing.expectEqual('2', two.flexGrow);
+  testing.expectEqual('1', two.flexShrink);
+  testing.expectEqual('0%', two.flexBasis);
+  const none = getComputedStyle($('#flex-none'));
+  testing.expectEqual('0', none.flexGrow);
+  testing.expectEqual('0', none.flexShrink);
+  testing.expectEqual('auto', none.flexBasis);
+  testing.expectEqual('3', getComputedStyle($('#flex-zero')).flexShrink);
+  testing.expectEqual('0px', getComputedStyle($('#flex-zero')).flexBasis);
+
+  testing.expectEqual('column', getComputedStyle($('#flow')).flexDirection);
+  testing.expectEqual('wrap', getComputedStyle($('#flow')).flexWrap);
+  testing.expectEqual('5px', getComputedStyle($('#gaps')).rowGap);
+  testing.expectEqual('2%', getComputedStyle($('#gaps')).columnGap);
+
+  const bordered = getComputedStyle($('#bordered'));
+  testing.expectEqual('2px', bordered.borderLeftWidth);
+  testing.expectEqual('dotted', bordered.borderTopStyle);
+  testing.expectEqual('rgb(1, 2, 3)', bordered.borderBottomColor);
+  testing.expectEqual('dashed', getComputedStyle($('#bordered-top')).borderTopStyle);
+  testing.expectEqual('none', getComputedStyle($('#bordered-top')).borderLeftStyle);
+}
+</script>
+
+<script id=invalid_values>
+{
+  // an invalid declaration doesn't compete: the valid one it'd beat wins
+  const cs = getComputedStyle($('#invalid'));
+  testing.expectEqual('10px', cs.rowGap);
+  testing.expectEqual('3', cs.flexGrow);
+  testing.expectEqual('2', cs.order);
+  testing.expectEqual('center', cs.alignItems);
+  testing.expectEqual('row', cs.flexDirection);
+  testing.expectEqual('none', cs.textCombineUpright);
+  testing.expectEqual('none', cs.shapeOutside);
+
+  // invalid once substituted: unset
+  testing.expectEqual('normal', getComputedStyle($('#gap-var')).rowGap);
+}
+</script>
+
+<script id=redeclared>
+{
+  // A shorthand overwrites the longhands declared before it
+  testing.expectEqual('oblique', getComputedStyle($('#redeclared-1')).fontStyle);
+  testing.expectEqual('normal', getComputedStyle($('#redeclared-2')).fontStyle);
+  testing.expectEqual('rgb(3, 3, 3)', getComputedStyle($('#redeclared-3')).borderTopColor);
+
+  const el = $('#redeclared-js');
+  el.style.font = '12px serif';
+  el.style.fontStyle = 'italic';
+  testing.expectEqual('italic', getComputedStyle(el).fontStyle);
+  el.style.font = '14px a';
+  testing.expectEqual('normal', getComputedStyle(el).fontStyle);
+  testing.expectEqual('font: 14px a;', el.style.cssText);
+  // an invalid value leaves it as it was
+  el.style.font = 'italic';
+  testing.expectEqual('font: 14px a;', el.style.cssText);
+
+  testing.expectEqual('0px', getComputedStyle($('#border-zero')).borderTopWidth);
+  testing.expectEqual('serif', getComputedStyle($('#font-calc')).fontFamily);
+  testing.expectEqual('0%', getComputedStyle($('#flex-calc')).flexBasis);
+}
+</script>
+
+<script id=kept_index>
+{
+  // Rebuilds keep the rules the index knows, and stamp their new order
+  const cs = getComputedStyle($('#kept'));
+  const first = $('#kept-first').sheet;
+  const second = $('#kept-second').sheet;
+  testing.expectEqual('cell', cs.cursor);
+
+  // a rule in between shifts the order of every rule after it
+  first.insertRule('.kept { cursor: wait; }', 1);
+  testing.expectEqual('cell', cs.cursor);
+  second.deleteRule(0);
+  testing.expectEqual('wait', cs.cursor);
+  first.insertRule('.kept { cursor: help; }', 0);
+  testing.expectEqual('wait', cs.cursor);
+  second.insertRule('.kept { cursor: move; }', 0);
+  testing.expectEqual('move', cs.cursor);
+  testing.expectEqual('rgb(2, 2, 2)', cs.caretColor);
+
+  // gone with the sheet, back with it
+  second.disabled = true;
+  testing.expectEqual('wait', cs.cursor);
+  testing.expectEqual('rgb(1, 1, 1)', cs.caretColor);
+  second.disabled = false;
+  testing.expectEqual('move', cs.cursor);
+  testing.expectEqual('rgb(2, 2, 2)', cs.caretColor);
 }
 </script>
