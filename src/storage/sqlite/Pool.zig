@@ -184,7 +184,7 @@ pub fn Pool(comptime queries: anytype) type {
             }
 
             pub fn exec(self: Conn, comptime name: Query, values: anytype) !void {
-                const zone = lp.tracy.traceNamed(@src(), @tagName(name));
+                const zone = lp.tracy.traceNamed(@src(), "Conn." ++ @tagName(name));
                 defer zone.end();
 
                 const stmt = try self.prepared(name);
@@ -196,7 +196,7 @@ pub fn Pool(comptime queries: anytype) type {
             }
 
             pub fn row(self: Conn, comptime name: Query, values: anytype) !?Row {
-                const zone = lp.tracy.traceNamed(@src(), @tagName(name));
+                const zone = lp.tracy.traceNamed(@src(), "Conn." ++ @tagName(name));
                 defer zone.end();
 
                 const stmt = try self.prepared(name);
