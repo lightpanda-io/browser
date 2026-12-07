@@ -285,7 +285,7 @@ pub fn getScrollHeight(self: *TextArea, frame: *Frame) f64 {
     const font_size = style_manager.computedFontSize(el);
     const width = el.getElementAxis(frame, .width);
     // Without a CSS width, the cols attribute sets the line width.
-    const line_width = if (width.explicit) width.value else text_measure.width("0", font_size) * @as(f64, @floatFromInt(self.cols()));
+    const line_width = if (width.explicit) width.value else self.naturalSize(.width, font_size);
 
     const value = self.getValue(frame.local_arena) catch return height;
     const lines = text_measure.layout(value, font_size, line_width, style_manager.whiteSpace(el));
@@ -296,12 +296,20 @@ pub fn getScrollHeight(self: *TextArea, frame: *Frame) f64 {
     return @max(height, text_height);
 }
 
-// As the cols IDL attribute reflects it: positive, else 20.
-fn cols(self: *const TextArea) u32 {
-    const value = self.asConstElement().getAttributeSafe(comptime .wrap("cols")) orelse return 20;
-    const parsed = reflection.parseInteger(value) orelse return 20;
+/// The content box without a CSS size. `cols` characters wide and `rows` lines tall
+pub fn naturalSize(self: *const TextArea, comptime axis: Element.Axis, font_size: f64) f64 {
+    return switch (axis) {
+        .width => text_measure.width("0", font_size) * @as(f64, @floatFromInt(self.dimension("cols", 20))),
+        .height => font_size * text_measure.LINE_HEIGHT * @as(f64, @floatFromInt(self.dimension("rows", 2))),
+    };
+}
+
+// As the cols and rows IDL attributes reflect them: positive, else the default.
+fn dimension(self: *const TextArea, comptime name: []const u8, default: u32) u32 {
+    const value = self.asConstElement().getAttributeSafe(comptime .wrap(name)) orelse return default;
+    const parsed = reflection.parseInteger(value) orelse return default;
     if (parsed <= 0 or parsed > std.math.maxInt(u32)) {
-        return 20;
+        return default;
     }
     return @intCast(parsed);
 }

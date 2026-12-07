@@ -22,6 +22,7 @@ const lp = @import("lightpanda");
 const js = @import("../../../js/js.zig");
 const Factory = @import("../../../Factory.zig");
 const Frame = @import("../../../Frame.zig");
+const text_measure = @import("../../../text_measure.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
@@ -141,6 +142,43 @@ pub fn asNode(self: *Input) *Node {
 
 pub fn getType(self: *const Input) []const u8 {
     return self._input_type.toString();
+}
+
+/// A text field's content box without a CSS size
+pub fn naturalSize(self: *const Input, comptime axis: Element.Axis, font_size: f64) ?f64 {
+    return switch (self._input_type) {
+        .text, .password, .email, .url, .tel, .search, .number => switch (axis) {
+            .width => text_measure.width("0", font_size) * @as(f64, @floatFromInt(self.size())) + font_size * 1.25,
+            .height => font_size * text_measure.LINE_HEIGHT,
+        },
+        else => null,
+    };
+}
+
+/// A widget's box without a CSS size
+pub fn widgetSize(self: *const Input, comptime axis: Element.Axis) ?f64 {
+    return switch (self._input_type) {
+        .checkbox, .radio => 13,
+        .range => switch (axis) {
+            .width => 129,
+            .height => 16,
+        },
+        .color => switch (axis) {
+            .width => 50,
+            .height => 27,
+        },
+        else => null,
+    };
+}
+
+// As the size IDL attribute reflects it: positive, else 20.
+fn size(self: *const Input) u32 {
+    const value = self.asConstElement().getAttributeSafe(comptime .wrap("size")) orelse return 20;
+    const parsed = reflection.parseInteger(value) orelse return 20;
+    if (parsed <= 0 or parsed > std.math.maxInt(u32)) {
+        return 20;
+    }
+    return @intCast(parsed);
 }
 
 fn setType(self: *Input, typ: []const u8, frame: *Frame) !void {

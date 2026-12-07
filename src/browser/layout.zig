@@ -351,7 +351,7 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
         const limit = if (own.explicit) edges.outer(own.value) else switch (sizing) {
             .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
             .fixed => |width| edges.outer(width),
-            else => if (self.getTag().isReplacedOrControl()) edges.outer(own.value) else std.math.inf(f64),
+            else => if (self.getTag().isReplacedOrControl()) @max(own.value, edges.padding) else std.math.inf(f64),
         };
         const min = flexMinWidth(self, limit, edges.padding, owner);
         const width = clampWidth(self, @max(edges.padding, min), .box, edges, owner);
