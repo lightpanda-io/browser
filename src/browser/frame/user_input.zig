@@ -50,6 +50,7 @@ const KeyboardEvent = @import("../webapi/event/KeyboardEvent.zig");
 const DragEvent = @import("../webapi/event/DragEvent.zig");
 const DataTransfer = @import("../webapi/DataTransfer.zig");
 
+const popover = @import("../webapi/element/popover.zig");
 const inline_format = @import("inline_format.zig");
 
 const log = lp.log;
@@ -1358,13 +1359,6 @@ fn hasClickActivationBehavior(node: *Node) bool {
     };
 }
 
-// Clicks on editable content are for editing: they don't activate the
-// element or any enclosing link.
-fn isEditingHost(node: *Node) bool {
-    const element = node.is(Element) orelse return false;
-    return element.isEditingHost();
-}
-
 pub fn outermostEditingHost(target: *Element) ?*Element {
     var host: ?*Element = null;
     var current: ?*Element = target;
@@ -1482,24 +1476,19 @@ fn lastCaretPosition(root: *Node) struct { *Node, u32 } {
 // events only — the nearest ancestor that has one. It never lies past where
 // the event path stops at a disabled form control.
 pub fn findClickActivationTarget(target: *Node, event: *Event) ?*Node {
+    if (!event._type_string.eql(comptime .wrap("click")) or event.is(MouseEvent) == null) return null;
+
     const stop_at_disabled = EventManager.stopsAtDisabledFormControl(event);
-    if (isEditingHost(target) or (stop_at_disabled and EventManager.isDisabledFormControl(target))) {
-        return null;
-    }
-    if (hasClickActivationBehavior(target)) {
-        return target;
-    }
-    if (!event._bubbles) {
-        return null;
-    }
-    var node = target._parent;
+    var node: ?*Node = target;
     while (node) |n| : (node = n._parent) {
-        if (isEditingHost(n) or (stop_at_disabled and EventManager.isDisabledFormControl(n))) {
-            return null;
+        if (stop_at_disabled and EventManager.isDisabledFormControl(n)) return null;
+        if (n.is(Element)) |element| {
+            // An editable button still activates. Other editing hosts stop
+            // the search so editing inside a link doesn't follow the link.
+            if (element.isEditingHost() and element.is(Element.Html.Button) == null) return null;
         }
-        if (hasClickActivationBehavior(n)) {
-            return n;
-        }
+        if (hasClickActivationBehavior(n)) return n;
+        if (!event._bubbles) break;
     }
     return null;
 }
@@ -1581,42 +1570,30 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
         },
         .input => {
             const input = html_element.subtype(Element.Html.Input);
-            // Per HTML §4.10.18.6.4 "Image Button state (type=image)", clicking an
-            // image button submits its form. The form-data set already gets the
-            // submitter's coordinate fields appended via FormData.collectForm
-            // (see src/browser/webapi/net/FormData.zig).
-            // A disabled submit button has no activation behavior; isDisabled
-            // also covers an ancestor <fieldset disabled>, which a synthetic
-            // dispatchEvent click does not otherwise check.
-            if (input._input_type == .submit or input._input_type == .image) {
-                if (element.isDisabled()) {
-                    return;
-                }
-                return frame.submitForm(element, input.getForm(), .{ .user_initiated = user_initiated });
+            switch (input._input_type) {
+                .submit, .image, .reset, .button => {},
+                else => return,
             }
-            if (input._input_type == .reset) {
-                if (element.isDisabled()) {
-                    return;
+            if (element.isDisabled()) return;
+            if (input._input_type != .button) {
+                if (input.getForm()) |form| {
+                    if (input._input_type == .reset) return form.reset(frame);
+                    return frame.submitForm(element, form, .{ .user_initiated = user_initiated });
                 }
-                const form = input.getForm() orelse return;
-                return form.reset(frame);
             }
+            return popover.runInvokerActivation(html_element, input._popover_target, frame);
         },
         .button => {
+            if (element.isDisabled()) return;
             const button = html_element.subtype(Element.Html.Button);
-            if (std.mem.eql(u8, button.getType(), "submit")) {
-                if (element.isDisabled()) {
-                    return;
+            const typ = button.getType();
+            if (!std.mem.eql(u8, typ, "button")) {
+                if (button.getForm()) |form| {
+                    if (std.mem.eql(u8, typ, "reset")) return form.reset(frame);
+                    return frame.submitForm(element, form, .{ .user_initiated = user_initiated });
                 }
-                return frame.submitForm(element, button.getForm(), .{ .user_initiated = user_initiated });
             }
-            if (std.mem.eql(u8, button.getType(), "reset")) {
-                if (element.isDisabled()) {
-                    return;
-                }
-                const form = button.getForm() orelse return;
-                return form.reset(frame);
-            }
+            return popover.runInvokerActivation(html_element, button._popover_target, frame);
         },
         .label => {
             const label = html_element.subtype(Element.Html.Label);
