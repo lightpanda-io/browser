@@ -208,6 +208,18 @@ pub fn isBufferSource(self: Value) bool {
     return !js.arrayBufferIsShared(v8.v8__ArrayBufferView__Buffer(view).?);
 }
 
+/// Whether this is an ArrayBuffer, or a view onto one, that has been detached.
+pub fn isDetachedBufferSource(self: Value) bool {
+    if (self.isArrayBuffer()) {
+        return self.isDetachedArrayBuffer();
+    }
+    if (!self.isArrayBufferView()) {
+        return false;
+    }
+    const view: *const v8.ArrayBufferView = @ptrCast(self.handle);
+    return v8.v8__ArrayBuffer__WasDetached(v8.v8__ArrayBufferView__Buffer(view).?);
+}
+
 pub fn taggedOpaque(self: Value) ?TaggedOpaque {
     // caller must ensure self.isObject()
     return TaggedOpaque.fromObject(self.local.isolate.handle, @ptrCast(self.handle));
