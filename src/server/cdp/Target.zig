@@ -276,7 +276,9 @@ pub fn close(self: *Target) !void {
             if (session.target != self) {
                 continue;
             }
-            self.fetchDisableForSession(session.id);
+            // Unlike a detach, closing the page doesn't release what Fetch
+            // holds: like Chrome, the page's requests are cancelled with it.
+            self.fetchDisable();
             try cdp.sendEvent("Inspector.detached", .{
                 .reason = "Render process gone.",
             }, .{ .session_id = session.id });
@@ -526,6 +528,7 @@ pub fn fetchDisableForSession(self: *Target, session_id: []const u8) void {
     const active_session_id = self.fetch_session_id orelse return;
     if (std.mem.eql(u8, active_session_id, session_id)) {
         self.fetchDisable();
+        fetch.releaseIntercepts(self);
     }
 }
 
