@@ -190,3 +190,37 @@
   }));
 }
 </script>
+
+<script id=transfer_ignores_detached_property>
+{
+  // Page code can define a buffer's `detached` property. The transfer list is
+  // checked against the buffer itself, so no getter runs once the data is read.
+  const init = {format: 'RGBA', codedWidth: 64, codedHeight: 64, timestamp: 0};
+  let calls = 0;
+
+  const data = new Uint8Array(16384);
+  Object.defineProperty(data.buffer, 'detached', {get() { calls += 1; data.buffer.transfer(0); return false; }});
+  new VideoFrame(data, {...init, transfer: [data.buffer]}).close();
+  testing.expectEqual(0, data.byteLength);
+
+  // Nor the getter of another buffer in the list.
+  const source = new Uint8Array(16384);
+  const other = new ArrayBuffer(8);
+  Object.defineProperty(other, 'detached', {get() { calls += 1; source.buffer.transfer(0); return false; }});
+  new VideoFrame(source, {...init, transfer: [other]}).close();
+  testing.expectEqual(16384, source.byteLength);
+  testing.expectEqual(0, other.byteLength);
+  testing.expectEqual(0, calls);
+
+  // The property's value doesn't count either.
+  const attached = new ArrayBuffer(8);
+  Object.defineProperty(attached, 'detached', {value: true});
+  new VideoFrame(new Uint8Array(16384), {...init, transfer: [attached]}).close();
+  testing.expectEqual(0, attached.byteLength);
+
+  const detached = new ArrayBuffer(8);
+  detached.transfer();
+  Object.defineProperty(detached, 'detached', {value: false});
+  testing.expectError('DataCloneError', () => new VideoFrame(new Uint8Array(16384), {...init, transfer: [detached]}));
+}
+</script>
