@@ -1537,6 +1537,14 @@ pub const Worker = struct {
     // The origin travels as an argument: the loop owns session_id and may
     // clear it while the thread starts up.
     fn start(self: *Worker, origin: Origin) void {
+        if (comptime lp.tracy.enable) {
+            // The slot index, so a row in Tracy reads as one connection.
+            var buf: [16]u8 = undefined;
+            const slot = (@intFromPtr(self) - @intFromPtr(self.server.worker_pool.slab.ptr)) / @sizeOf(Worker);
+            if (std.fmt.bufPrintSentinel(&buf, "worker {d}", .{slot}, 0)) |name| {
+                lp.tracy.setThreadName(name);
+            } else |_| {}
+        }
         defer self.server.worker_wg.finish();
         self._start(origin) catch |err| {
             log.err(.serve, "worker init", .{ .err = err });

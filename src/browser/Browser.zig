@@ -116,6 +116,9 @@ frame_id_gen: u32 = 0,
 
 foreground_task_posted: std.atomic.Value(bool) = .init(false),
 
+// Open for the lifetime of the Browser: begun in init, ended in deinit.
+tracy_zone: lp.tracy.Ctx,
+
 const InitOpts = struct {
     env: js.Env.InitOpts = .{},
 };
@@ -132,6 +135,9 @@ pub fn nextFrameId(self: *Browser) u32 {
 }
 
 pub fn init(self: *Browser, app: *App, opts: InitOpts) !void {
+    const zone = lp.tracy.traceNamed(@src(), "Browser");
+    errdefer zone.end();
+
     const allocator = app.allocator;
 
     var env = try js.Env.init(app, opts.env);
@@ -149,6 +155,7 @@ pub fn init(self: *Browser, app: *App, opts: InitOpts) !void {
         .fc_identity_pool = .empty,
         .selector_cache = .init(allocator),
         .watchdog_entry = undefined,
+        .tracy_zone = zone,
     };
     self.env.protectHeapLimit();
     try self.http_client.init(app);
@@ -163,6 +170,9 @@ pub fn init(self: *Browser, app: *App, opts: InitOpts) !void {
 }
 
 pub fn deinit(self: *Browser) void {
+    const zone = self.tracy_zone;
+    defer zone.end();
+
     const allocator = self.allocator;
 
     self.prepareForTeardown();

@@ -84,6 +84,9 @@ service_workers: std.StringHashMapUnmanaged(*ServiceWorkerGlobalScope) = .empty,
 
 _page_destruction_queue: std.ArrayList(*Page) = .empty,
 
+// Open for the lifetime of the Session: begun in init, ended in deinit.
+tracy_zone: lp.tracy.Ctx,
+
 // Round-robin cursor for fair page iteration (processQueuedNavigation)
 _nav_cursor: usize = 0,
 
@@ -165,6 +168,9 @@ pub fn isCancelled(self: *const Session) bool {
 const max_console_bytes = 64 * 1024;
 
 pub fn init(self: *Session, browser: *Browser, notification: *Notification) !void {
+    const zone = lp.tracy.traceNamed(@src(), "Session");
+    errdefer zone.end();
+
     const allocator = browser.app.allocator;
     const arena_pool = browser.arena_pool;
 
@@ -183,11 +189,15 @@ pub fn init(self: *Session, browser: *Browser, notification: *Notification) !voi
         ._console_messages = .init(allocator),
         .load_resources = browser.app.config.loadResources(),
         .experimental_features = browser.app.config.experimentalFeatures(),
+        .tracy_zone = zone,
     };
     errdefer self._console_messages.deinit();
 }
 
 pub fn deinit(self: *Session) void {
+    const zone = self.tracy_zone;
+    defer zone.end();
+
     if (self._console_capture) {
         self.notification.unregister(.console_message, self);
     }

@@ -93,6 +93,16 @@ pub inline fn traceNamed(comptime src: std.builtin.SourceLocation, comptime name
     }, 1);
 }
 
+extern fn ___tracy_set_thread_name(name: [*:0]const u8) void;
+
+// Names the calling thread's row in Tracy (and the OS thread, truncated to 15
+// bytes). Tracy copies `name`, so it only has to outlive the call.
+pub inline fn setThreadName(name: [:0]const u8) void {
+    if (!enable) return;
+
+    ___tracy_set_thread_name(name.ptr);
+}
+
 extern fn ___tracy_emit_message(txt: [*]const u8, size: usize, callstack: c_int) void;
 
 // A timestamped point marker, not a zone: no begin/end pairing.
