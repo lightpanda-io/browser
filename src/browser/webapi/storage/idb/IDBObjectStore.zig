@@ -320,7 +320,9 @@ pub const PreparedKey = union(enum) {
     explicit: struct { encoded: []const u8, bump: ?f64 },
 };
 
-fn write(self: *IDBObjectStore, value: js.Value, key_arg: ?js.Value, kind: WriteKind, exec: *Execution) !*IDBRequest {
+fn write(self: *IDBObjectStore, value: js.Value, key_or_undefined: ?js.Value, kind: WriteKind, exec: *Execution) !*IDBRequest {
+    const key_arg = if (key_or_undefined) |k| (if (k.isUndefined()) null else k) else null;
+
     try self.assertLive();
     const txn = self._txn;
     try txn.assertActive();
