@@ -57,6 +57,9 @@ const State = struct {
     table_row_index: usize = 0,
     table_col_count: usize = 0,
     last_char_was_newline: bool = true,
+    after_list_marker: bool = false,
+    after_heading_marker: bool = false,
+    in_heading: bool = false,
 };
 
 fn shouldAddSpacing(tag: Element.Tag) bool {
@@ -101,6 +104,55 @@ fn listStart(ol: *Element) usize {
     const start = ol.getAttributeSafe(comptime .wrap("start")) orelse return 1;
     const value = std.fmt.parseInt(u32, std.mem.trim(u8, start, &std.ascii.whitespace), 10) catch return 1;
     return @min(value, max_list_start);
+}
+
+/// The index of the `.` or `)` that ends an ordered list marker
+fn orderedListMarker(word: []const u8) ?usize {
+    if (word.len < 2 or word.len > 10) {
+        return null;
+    }
+    const last = word.len - 1;
+    if (word[last] != '.' and word[last] != ')') {
+        return null;
+    }
+    for (word[0..last]) |c| {
+        if (std.ascii.isDigit(c) == false) {
+            return null;
+        }
+    }
+    return last;
+}
+
+/// Whether text starting right after a `&` could read as an entity or
+/// numeric character reference (`&amp;`, `&#38;`):
+fn isEntity(text: []const u8, at_end: bool) bool {
+    if (text.len == 0) {
+        return at_end;
+    }
+    for (text, 0..) |c, i| {
+        if (c == ';') {
+            return i > 0;
+        }
+        if (std.ascii.isAlphanumeric(c) == false and c != '#') {
+            return false;
+        }
+    }
+    return false;
+}
+
+/// Whether every byte of text is `c`.
+fn allOf(text: []const u8, c: u8) bool {
+    for (text) |b| {
+        if (b != c) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn isAsciiAlnum(c: ?u8) bool {
+    const b = c orelse return false;
+    return std.ascii.isAlphanumeric(b);
 }
 
 fn longestBacktickRun(text: []const u8) usize {
@@ -313,12 +365,20 @@ const Context = struct {
         }
 
         switch (tag) {
-            .h1 => try self.writer.writeAll("# "),
-            .h2 => try self.writer.writeAll("## "),
-            .h3 => try self.writer.writeAll("### "),
-            .h4 => try self.writer.writeAll("#### "),
-            .h5 => try self.writer.writeAll("##### "),
-            .h6 => try self.writer.writeAll("###### "),
+            .h1, .h2, .h3, .h4, .h5, .h6 => {
+                const level: usize = switch (tag) {
+                    .h1 => 1,
+                    .h2 => 2,
+                    .h3 => 3,
+                    .h4 => 4,
+                    .h5 => 5,
+                    else => 6,
+                };
+                try self.writer.splatByteAll('#', level);
+                try self.writer.writeByte(' ');
+                self.state.in_heading = true;
+                self.state.after_heading_marker = true;
+            },
             .ul => {
                 if (self.state.list_depth < self.state.list_stack.len) {
                     self.state.list_stack[self.state.list_depth] = .{ .type = .unordered, .index = 0 };
@@ -343,6 +403,7 @@ const Context = struct {
                     try self.writer.writeAll("- ");
                 }
                 self.state.last_char_was_newline = false;
+                self.state.after_list_marker = true;
             },
             .table => {
                 self.state.in_table = true;
@@ -424,13 +485,15 @@ const Context = struct {
                 } else {
                     try self.writer.writeByte('\n');
                     self.state.last_char_was_newline = true;
+                    self.state.after_heading_marker = false;
                 }
                 return;
             },
             .img => {
                 try self.writer.writeAll("![");
                 if (el.getAttributeInterned("alt")) |alt| {
-                    try self.escape(alt);
+                    // The text sits directly between `[` and `]`.
+                    try self.escape(alt, .{ .at_start = true, .at_end = true });
                 }
                 try self.writer.writeAll("](");
                 if (el.getAttributeInterned("src")) |src| {
@@ -535,6 +598,11 @@ const Context = struct {
         };
 
         switch (tag) {
+            .h1, .h2, .h3, .h4, .h5, .h6 => {
+                // A heading without text never cleared it.
+                self.state.in_heading = false;
+                self.state.after_heading_marker = false;
+            },
             .pre => {
                 try self.ensureNewline();
                 try self.writer.writeAll("```\n");
@@ -603,6 +671,13 @@ const Context = struct {
             return;
         }
 
+        // A table cell or a heading holds only inline content.
+        const line_start = !self.state.in_table and !self.state.after_heading_marker and
+            (self.state.last_char_was_newline or self.state.after_list_marker);
+        // Whether the text runs straight on from what was written before it.
+        const leading = !self.state.last_char_was_newline and !std.ascii.isWhitespace(text[0]);
+        const trailing_space = std.ascii.isWhitespace(text[text.len - 1]);
+
         // Collapse whitespace
         var it = std.mem.tokenizeAny(u8, text, " \t\n\r");
         var first = true;
@@ -614,9 +689,15 @@ const Context = struct {
             if (self.state.in_code) {
                 try self.writeCode(word);
             } else {
-                try self.escape(word);
+                try self.escape(word, .{
+                    .line_start = first and line_start,
+                    .at_start = first and leading,
+                    .at_end = !trailing_space and it.peek() == null,
+                });
             }
             self.state.last_char_was_newline = false;
+            self.state.after_list_marker = false;
+            self.state.after_heading_marker = false;
             first = false;
         }
 
@@ -640,20 +721,78 @@ const Context = struct {
         if (start < text.len) try self.writer.writeAll(text[start..]);
     }
 
-    fn escape(self: *Context, text: []const u8) !void {
+    const EscapeOpts = struct {
+        // The text starts a line or block, where `-`, `#`, `>`, `1.`, etc
+        line_start: bool = false,
+        // The text runs on directly from whatever was written before it
+        at_start: bool = false,
+        // The text is followed directly by whatever is written next
+        at_end: bool = false,
+    };
+
+    // Escapes a character only where a CommonMark/GFM reader could take it
+    // as syntax. A word's edges are whitespace, unless at_start or at_end.
+    //
+    // `!` is never escaped: it only matters before a `[`, which the text's
+    // own `[` never is, being escaped. A link written right after a text
+    // ending in `!` reads as an image; knowing one follows would mean
+    // holding the `!` back across every write.
+    fn escape(self: *Context, text: []const u8, opts: EscapeOpts) !void {
+        if (text.len == 0) {
+            return;
+        }
+        const list_marker = if (opts.line_start) orderedListMarker(text) else null;
+        // A GFM table needs a delimiter row (`|---|`, `:--|`, `---`), made
+        // only of these and starting with one of them.
+        const delimiter_like = for (text) |c| {
+            if (c != '|' and c != '-' and c != ':') {
+                break false;
+            }
+        } else true;
+        // A run of `*`, `_` or `~` with whitespace on both sides can neither
+        // open nor close emphasis or strikethrough.
+        const lone_run = !opts.line_start and !opts.at_start and !opts.at_end and allOf(text, text[0]);
+
         var start: usize = 0;
         for (text, 0..) |c, i| {
-            switch (c) {
-                '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '!', '|' => {
-                    if (i > start) try self.writer.writeAll(text[start..i]);
-                    try self.writer.writeByte('\\');
-                    try self.writer.writeByte(c);
-                    start = i + 1;
-                },
-                else => {},
+            const prev: ?u8 = if (i > 0) text[i - 1] else null;
+            const next: ?u8 = if (i + 1 < text.len) text[i + 1] else null;
+            const line_start = i == 0 and opts.line_start;
+            const needed = switch (c) {
+                '`', '[', ']' => true,
+                '*', '~' => !lone_run,
+                // Inside a word an underscore can't open or close emphasis.
+                '_' => !lone_run and !(isAsciiAlnum(prev) and isAsciiAlnum(next)),
+                // Before punctuation it would escape that, at the end it
+                // could escape the markup written next.
+                '\\' => if (next) |n| std.ascii.isPunctuation(n) else opts.at_end,
+                // Raw HTML or an autolink.
+                '<' => if (next) |n| std.ascii.isAlphabetic(n) or n == '/' or n == '!' or n == '?' else opts.at_end,
+                '&' => isEntity(text[i + 1 ..], opts.at_end),
+                '|' => self.state.in_table or (line_start and delimiter_like),
+                // List item, thematic break, setext underline, table.
+                '-', ':' => line_start and delimiter_like,
+                '+', '=' => line_start and allOf(text, c),
+                // A heading's opening, or its closing sequence, which takes
+                // any word of `#`s ending the heading.
+                '#' => allOf(text, '#') and ((line_start and text.len <= 6) or self.state.in_heading),
+                '>' => line_start,
+                '.', ')' => list_marker == i,
+                else => false,
+            };
+            if (needed == false) {
+                continue;
             }
+            if (i > start) {
+                try self.writer.writeAll(text[start..i]);
+            }
+            try self.writer.writeByte('\\');
+            try self.writer.writeByte(c);
+            start = i + 1;
         }
-        if (start < text.len) try self.writer.writeAll(text[start..]);
+        if (start < text.len) {
+            try self.writer.writeAll(text[start..]);
+        }
     }
 };
 
@@ -792,7 +931,47 @@ test "browser.markdown: whitespace" {
 }
 
 test "browser.markdown: escaping" {
-    try testMarkdownHTML("<p># Not a header</p>", "\n\\# Not a header\n");
+    const cases = [_]struct { []const u8, []const u8 }{
+        // Never syntax.
+        .{ "<p>Human copy-and-paste (Top) {x} C# a+b a=b a>b 1. 2) wow! a|b</p>", "\nHuman copy-and-paste (Top) {x} C# a+b a=b a>b 1. 2) wow! a|b\n" },
+        // Always syntax.
+        .{ "<p>a*b `c` [d] ~e~</p>", "\na\\*b \\`c\\` \\[d\\] \\~e\\~\n" },
+        // A lone run between spaces can't open or close emphasis.
+        .{ "<p>2 * 3 ** 4 _ ~ 5</p>", "\n2 * 3 ** 4 _ ~ 5\n" },
+        .{ "<p><b>x</b>* y *<i>z</i></p>", "\n**x**\\* y \\**z*\n" },
+        .{ "<p>* a</p><p>___</p>", "\n\\* a\n\n\\_\\_\\_\n" },
+        // Line start: heading, list, thematic break, setext, blockquote.
+        .{ "<p># Not a header</p>", "\n\\# Not a header\n" },
+        .{ "<p>- a</p><p>+ b</p><p>---</p><p>===</p><p>> q</p>", "\n\\- a\n\n\\+ b\n\n\\---\n\n\\===\n\n\\> q\n" },
+        .{ "<p>#hashtag</p><p>-5 degrees</p><p>+1 for that</p><p>=x</p><p>####### seven</p>", "\n#hashtag\n\n-5 degrees\n\n+1 for that\n\n=x\n\n####### seven\n" },
+        // Heading text is inline, but a trailing word of `#`s would close it.
+        .{ "<h2>- dash</h2><h2>foo #</h2><h2>C#</h2>", "\n## - dash\n\n## foo \\#\n\n## C#\n" },
+        .{ "<h2>a<br>- b</h2><h2><div>Title</div><div>1. sub</div></h2>", "\n## a\n\\- b\n\n## Title\n1\\. sub\n" },
+        .{ "<h1><img alt=\"Logo\" src=\"/l.png\"></h1><p>- a</p><h2></h2><p>1. b</p>", "\n# ![Logo](http://localhost/l.png)\n\n\\- a\n\n## \n1\\. b\n" },
+        .{ "<p>2026. A year</p><p>1) one</p><p>1.5 x</p>", "\n2026\\. A year\n\n1\\) one\n\n1.5 x\n" },
+        .{ "<p>a<br>- b</p>", "\na\n\\- b\n" },
+        .{ "<ul><li>- a</li><li># b</li><li>1. c</li></ul>", "- \\- a\n- \\# b\n- 1\\. c\n" },
+        .{ "<p><b>- a</b></p>", "\n**- a**\n" },
+        .{ "<table><tr><td>- a</td><td>b|c</td></tr></table>", "\n| - a | b\\|c |\n|---|---|\n" },
+        // Underscore: only where it could open or close emphasis.
+        .{ "<p>snake_case _a_ b_ 1_2</p>", "\nsnake_case \\_a\\_ b\\_ 1_2\n" },
+        // Backslash: before punctuation, or before markup written next.
+        .{ "<p>C:\\Users a\\*b c\\<b>d</b></p>", "\nC:\\Users a\\\\\\*b c\\\\**d**\n" },
+        // `!` is never escaped, so one right before a link makes it an image.
+        .{ "<p>Hello world!</p><p><b>Warning!</b> read this</p>", "\nHello world!\n\n**Warning!** read this\n" },
+        .{ "<p>See this!<a href=\"/x\">y</a></p>", "\nSee this![y](http://localhost/x)\n" },
+        // HTML and entities.
+        .{ "<p>&lt;div&gt; a &lt; b &amp;amp; AT&amp;T &amp;#38; &amp;x y</p>", "\n\\<div> a < b \\&amp; AT&T \\&#38; &x y\n" },
+        .{ "<p><span>&lt;</span>div&gt; <span>&amp;</span>amp;</p>", "\n\\<div> \\&amp;\n" },
+        .{ "<p>Q&amp;A <b>AT&amp;T</b> <a href=\"/x\">R&amp;D</a></p>", "\nQ&A **AT&T** [R&D](http://localhost/x)\n" },
+        // GFM delimiter row.
+        .{ "<p>a | b<br>|---|---|<br>:-- | --<br>---|---<br>| x<br>:-)</p>", "\na | b\n\\|---|---|\n\\:-- | --\n\\---|---\n\\| x\n:-)\n" },
+        // Image alt: its `]` follows directly.
+        .{ "<img alt=\"a] b\\\" src=\"/i\"><img alt=\"wow!\" src=\"/i\">", "![a\\] b\\\\](http://localhost/i)![wow!](http://localhost/i)\n" },
+    };
+    for (cases) |case| {
+        try testMarkdownHTML(case[0], case[1]);
+    }
 }
 
 test "browser.markdown: definition list" {
