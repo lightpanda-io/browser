@@ -60,9 +60,6 @@ pub fn asNode(self: *Link) *Node {
 pub fn getHref(self: *Link, frame: *Frame) ![]const u8 {
     const element = self.asElement();
     const href = element.getAttributeInterned("href") orelse return "";
-    if (href.len == 0) {
-        return "";
-    }
     return element.asNode().resolveURLReflect(href, frame, .{});
 }
 

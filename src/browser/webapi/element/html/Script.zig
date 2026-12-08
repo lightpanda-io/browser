@@ -58,7 +58,6 @@ pub fn asNode(self: *Script) *Node {
 
 pub fn getSrc(self: *Script, frame: *Frame) ![]const u8 {
     const src = self._src orelse return "";
-    if (src.len == 0) return "";
     return self.asNode().resolveURLReflect(src, frame, .{});
 }
 

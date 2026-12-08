@@ -993,9 +993,6 @@ fn setPreload(self: *Media, value: []const u8, frame: *Frame) !void {
 pub fn getSrc(self: *const Media, frame: *Frame) ![]const u8 {
     const element = self.asConstElement();
     const src = element.getAttributeInterned("src") orelse return "";
-    if (src.len == 0) {
-        return "";
-    }
     return element.asConstNode().resolveURLReflect(src, frame, .{});
 }
 

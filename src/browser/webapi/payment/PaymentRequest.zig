@@ -527,8 +527,12 @@ fn srcOrigin(iframe: *IFrame, parent: *Frame, arena: std.mem.Allocator) !?[]cons
     if (iframe.hasSrcdoc()) {
         return parent.origin;
     }
+    // An empty src is about:blank, though it reflects as the parent's URL
+    if (iframe.srcAttribute().len == 0) {
+        return parent.origin;
+    }
     const src = try iframe.getSrc(parent);
-    if (src.len == 0 or std.mem.startsWith(u8, src, "about:")) {
+    if (std.mem.startsWith(u8, src, "about:")) {
         return parent.origin;
     }
     return URL.getOrigin(arena, try arena.dupeSentinel(u8, src, 0));

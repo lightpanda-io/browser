@@ -46,9 +46,6 @@ pub fn asNode(self: *Area) *Node {
 
 pub fn getHref(self: *Area, frame: *Frame) ![]const u8 {
     const href = self.asElement().getAttributeInterned("href") orelse return "";
-    if (href.len == 0) {
-        return "";
-    }
     return self.asNode().resolveURL(href, frame, .{}) catch |err| switch (err) {
         // Per spec the getter must not throw; it returns the content attribute.
         error.TypeError => href,
@@ -209,9 +206,6 @@ fn setRelList(self: *Area, value: String, frame: *Frame) !void {
 
 fn getResolvedHref(self: *Area, frame: *Frame) !?[:0]const u8 {
     const href = self.asElement().getAttributeInterned("href") orelse return null;
-    if (href.len == 0) {
-        return null;
-    }
     return self.asNode().resolveURL(href, frame, .{}) catch |err| switch (err) {
         // Unparseable against the base: treat as no resolved URL so the
         // component getters return "" instead of throwing.
