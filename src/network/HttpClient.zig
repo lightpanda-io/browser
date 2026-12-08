@@ -2884,7 +2884,6 @@ pub const Transfer = struct {
     _conn_reused: bool = false,
     _timing: ResourceTiming = .{},
 
-
     // Set by the first deinit. A retired transfer is unlinked from
     // everything and sits on client.graveyard
     _retired: bool = false,
@@ -3106,6 +3105,9 @@ pub const Transfer = struct {
     }
 
     pub fn submitSync(self: *Transfer, opts: SyncOptions) !SyncResponse {
+        const zone = lp.tracy.trace(@src());
+        defer zone.end();
+
         const client = self.client;
 
         if (client.disconnected) {
