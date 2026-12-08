@@ -31,8 +31,6 @@ const Viewport = @import("Viewport.zig");
 const DocumentRegistry = @import("DocumentRegistry.zig");
 
 const Selector = @import("webapi/selector/Selector.zig");
-const Geolocation = @import("webapi/geolocation/Geolocation.zig");
-const PermissionState = @import("webapi/Permissions.zig").State;
 
 const log = lp.log;
 const ArenaPool = App.ArenaPool;
@@ -60,13 +58,6 @@ arena_account: lp.Arena.Account = .{},
 last_reported_js_bytes: usize = 0,
 last_js_heap_sample_ms: u64 = 0,
 
-// Permission state set via CDP Browser.grantPermissions / setPermission /
-// resetPermissions, keyed by permission name (e.g. "geolocation"). Read back
-// by navigator.permissions.query(). Scoped to the Browser so it persists
-// across page navigations, mirroring how Chrome scopes permissions to the
-// browser context. Keys are owned by `allocator`; values are enum tags.
-permissions: std.StringHashMapUnmanaged(PermissionState) = .empty,
-
 // What navigator.clipboard.writeText last wrote, owned by `allocator`. Never
 // the system clipboard: each Browser (a CDP connection, an MCP session) has
 // its own, kept across navigations.
@@ -77,9 +68,6 @@ viewport_override: ?Viewport = null,
 
 // Screenshot renderer (fonts, glyph cache); created on the first screenshot.
 renderer: ?*lp.screenshot.Renderer = null,
-
-// Runtime geolocation override
-geolocation_override: ?Geolocation.Override = null,
 
 // Set while Emulation.setTimezoneOverride has moved ICU's default time zone,
 // so closing the session knows to put the host's zone back.
@@ -183,8 +171,6 @@ pub fn deinit(self: *Browser) void {
     self.documents.deinit();
     self.http_client.deinit();
     if (self.renderer) |r| r.deinit();
-    self.clearPermissions();
-    self.permissions.deinit(allocator);
     allocator.free(self.clipboard);
     self.selector_cache.deinit();
 }
@@ -202,7 +188,7 @@ fn onForegroundTaskPosted(ctx: ?*anyopaque, delay_in_seconds: f64) callconv(.c) 
     }
 
     // wakeup is thread-safe
-    self.http_client.handles.wakeup() catch |err| {
+    self.http_client.wakeup() catch |err| {
         log.err(.browser, "foreground task wakeup", .{ .err = err });
     };
 }
@@ -213,34 +199,10 @@ pub fn prepareForTeardown(self: *Browser) void {
     self.env.cancelTerminate();
 }
 
-// Set (or overwrite) the stored state for a permission. The name is duped into
-// `allocator`; the state is a plain enum tag. Used by CDP
-// Browser.grantPermissions / setPermission.
-pub fn setPermission(self: *Browser, name: []const u8, state: PermissionState) !void {
-    const gop = try self.permissions.getOrPut(self.allocator, name);
-    if (!gop.found_existing) {
-        gop.key_ptr.* = self.allocator.dupe(u8, name) catch |err| {
-            _ = self.permissions.remove(name);
-            return err;
-        };
-    }
-    gop.value_ptr.* = state;
-}
-
 pub fn setClipboard(self: *Browser, text: []const u8) !void {
     const copy = try self.allocator.dupe(u8, text);
     self.allocator.free(self.clipboard);
     self.clipboard = copy;
-}
-
-// Clear all stored permissions, freeing the keys. Used by CDP
-// Browser.resetPermissions and on teardown.
-pub fn clearPermissions(self: *Browser) void {
-    var it = self.permissions.keyIterator();
-    while (it.next()) |key| {
-        self.allocator.free(key.*);
-    }
-    self.permissions.clearRetainingCapacity();
 }
 
 // The viewport every consumer should read: the runtime override if set,
@@ -294,7 +256,6 @@ pub fn closeSession(self: *Browser) void {
         session.deinit();
         self.session = null;
         self.viewport_override = null;
-        self.geolocation_override = null;
     }
     self.clearTimezoneOverride();
     self.flushArenaMemory();
@@ -352,7 +313,7 @@ pub fn waitForBackgroundTasks(self: *Browser) void {
 }
 
 pub fn hasMacrotasks(self: *Browser) bool {
-    return self.env.hasMacrotasks();
+    return self.env.hasMacrotasks(null);
 }
 
 pub fn msToNextTask(self: *Browser) ?u64 {
