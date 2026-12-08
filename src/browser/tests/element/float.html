@@ -278,3 +278,14 @@
   box.remove();
 }
 </script>
+
+<script id=in-relative-inline>
+{
+  // The inline's shift moves its float with it, once
+  const box = make('x<span style="position:relative;left:20px;top:5px">y<i style="float:left;width:30px;height:30px"></i></span>');
+  const float = box.querySelector('i');
+  const top = box.getBoundingClientRect().top;
+  testing.expectEqual([20, top + 5, 30, 30].join(','), rect(float));
+  box.remove();
+}
+</script>

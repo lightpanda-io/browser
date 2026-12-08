@@ -2703,7 +2703,12 @@ const Flow = struct {
         // Not two horizontalPositions: block's own reads the line it sits on,
         // which a wrapping flex row lays out from its items' heights, and this
         // runs while measuring one of them
-        const parent_left = parent.horizontalPositionIn(block, owner) + contentStart(parent, .width, owner);
+        var parent_left = parent.horizontalPositionIn(block, owner) + contentStart(parent, .width, owner);
+        var inline_el = parent;
+        while (inline_el != block) {
+            parent_left -= relativeShift(inline_el, .horizontal, owner);
+            inline_el = inline_el.asNode().flatTreeParentElement(owner) orelse break;
+        }
         return .{ .width = innerWidth(block, owner), .origin = parent_left - contentStart(block, .width, owner) };
     }
 
