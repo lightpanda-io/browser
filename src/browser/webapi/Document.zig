@@ -1182,7 +1182,7 @@ fn hitWalk(self: *Document, comptime scrolled: bool, scrollers: ?[]const layout.
                 if (inside and HitLevel.clippedAt(levels.items, level, element, facts, .{ .x = x, .y = y, .ignore_x = ignore_x }, owner, frame) == false) {
                     const own = try HitLevel.stackingOf(frame.local_arena, levels.items, level, element, facts, style_manager);
                     const order = own.order();
-                    if (hit == null or order.covers(hit_order)) {
+                    if (hit == null or order.covers(hit_order, owner)) {
                         hit = element;
                         hit_order = order;
                     }

@@ -4032,9 +4032,9 @@ pub fn zIndex(self: *StyleManager, el: *Element) ZIndex {
 pub const Stacking = struct {
     // The contexts the subtree is in, outermost first (the root's isn't listed)
     contexts: []const PaintOrder.Context = &.{},
-    // A box in the innermost context since it started is positioned: the
-    // subtree paints above the flow
-    above_flow: bool = false,
+    // The nearest positioned box since the innermost context started: the
+    // subtree paints above the flow, at its place
+    anchor: ?*Element = null,
     // The box makes the innermost context
     root: bool = false,
 
@@ -4042,11 +4042,11 @@ pub const Stacking = struct {
     /// and allocates for one with a z-index.
     pub fn of(allocator: Allocator, above: Stacking, el: *Element, facts: HitFacts, style_manager: *StyleManager) !Stacking {
         if (facts.positioned() == false) {
-            return .{ .contexts = above.contexts, .above_flow = above.above_flow };
+            return .{ .contexts = above.contexts, .anchor = above.anchor };
         }
         const z = style_manager.zIndex(el);
         if (z == .auto) {
-            return .{ .contexts = above.contexts, .above_flow = true };
+            return .{ .contexts = above.contexts, .anchor = el };
         }
         const contexts = try allocator.alloc(PaintOrder.Context, above.contexts.len + 1);
         @memcpy(contexts[0..above.contexts.len], above.contexts);
@@ -4058,8 +4058,10 @@ pub const Stacking = struct {
     /// Where the box itself paints
     pub fn order(self: Stacking) PaintOrder {
         // A context's own box paints at its bottom, under all it holds
-        const level: i64 = if (self.root) std.math.minInt(i64) else if (self.above_flow) 0 else -1;
-        return .{ .contexts = self.contexts, .level = level };
+        if (self.root) {
+            return .{ .contexts = self.contexts, .level = std.math.minInt(i64) };
+        }
+        return .{ .contexts = self.contexts, .level = if (self.anchor == null) -1 else 0, .anchor = self.anchor };
     }
 };
 
@@ -4069,6 +4071,8 @@ pub const PaintOrder = struct {
     contexts: []const Context,
     // In the innermost
     level: i64,
+    // On level 0: the positioned box whose place in tree order it paints at
+    anchor: ?*Element = null,
 
     pub const Context = struct {
         box: ?*Element, // null: the box's own level
@@ -4076,7 +4080,7 @@ pub const PaintOrder = struct {
     };
 
     /// Paints over `other`, the earlier of the two in tree order
-    pub fn covers(self: PaintOrder, other: PaintOrder) bool {
+    pub fn covers(self: PaintOrder, other: PaintOrder, frame: *const Frame) bool {
         var i: usize = 0;
         while (true) : (i += 1) {
             const mine = self.at(i);
@@ -4084,11 +4088,25 @@ pub const PaintOrder = struct {
             if (mine.level != theirs.level) {
                 return mine.level > theirs.level;
             }
-            // Inside the same context, the order in it decides. Otherwise
-            // the two are on one level, and the later in tree order paints on top
-            if (mine.box == null or mine.box != theirs.box) {
+            if (mine.box != null and mine.box == theirs.box) {
+                // Inside the same context, the order in it decides
+                continue;
+            }
+            // On one level, the later in tree order paints on top. A box
+            // above the flow paints at its anchor's place, which is earlier
+            // than a positioned box (or context) in the anchor's subtree.
+            if (mine.box != null) {
                 return true;
             }
+            const anchor = self.anchor orelse return true;
+            const placed = theirs.box orelse other.anchor orelse return true;
+            var up = placed.asNode().flatTreeParentElement(frame);
+            while (up) |el| : (up = el.asNode().flatTreeParentElement(frame)) {
+                if (el == anchor) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 
@@ -14120,7 +14138,7 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
                 var expected_order: PaintOrder = undefined;
                 for (placed.items) |p| {
                     if (y >= p.top and y <= p.bottom and x >= p.left and x <= p.right) {
-                        if (expected == null or p.order.covers(expected_order)) {
+                        if (expected == null or p.order.covers(expected_order, frame)) {
                             expected = p.el;
                             expected_order = p.order;
                         }
