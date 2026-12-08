@@ -76,10 +76,15 @@ session_id_gen: SessionIdGen = .{},
 browser_session_id_gen: BrowserSessionIdGen = .{},
 browser_context_id_gen: BrowserContextIdGen = .{},
 
-// Session from Target.attachToBrowserTarget. Distinct from the page
-// session (BrowserContext.session_id) as it targets the browser itself and
-// outlives any browser context.
-browser_session_id: ?[]const u8 = null,
+// Sessions from Target.attachToBrowserTarget, one per call. Distinct from
+// the page sessions (BrowserContext.attached_sessions) as they target the
+// browser itself and outlive any browser context.
+browser_sessions: std.StringArrayHashMapUnmanaged(void) = .empty,
+
+// Owns the browser session ids until the connection closes: page sessions
+// attached through a browser session, and the download events it asked for,
+// keep its id after it detaches.
+browser_session_arena: std.heap.ArenaAllocator,
 
 browser_context: ?BrowserContext,
 disable_set_cache_disabled: bool = false,
@@ -115,6 +120,7 @@ pub fn init(self: *CDP, app: *App, socket: posix.socket_t, inbox: *Inbox) !void 
             .message_arena = std.heap.ArenaAllocator.init(allocator),
             .notification_arena = std.heap.ArenaAllocator.init(allocator),
             .browser_context_arena = std.heap.ArenaAllocator.init(allocator),
+            .browser_session_arena = std.heap.ArenaAllocator.init(allocator),
             .streams = .{ .allocator = allocator },
         };
     }
@@ -134,6 +140,8 @@ pub fn deinit(self: *CDP) void {
     self.message_arena.deinit();
     self.notification_arena.deinit();
     self.browser_context_arena.deinit();
+    self.browser_sessions.deinit(self.allocator);
+    self.browser_session_arena.deinit();
     self.streams.deinit();
     self.link.deinit();
 }
@@ -370,10 +378,8 @@ fn dispatchCommand(command: *Command, method: []const u8) !void {
 }
 
 pub fn resolveSessionId(self: *const CDP, input_session_id: []const u8) ?[]const u8 {
-    if (self.browser_session_id) |browser_session_id| {
-        if (std.mem.eql(u8, browser_session_id, input_session_id)) {
-            return browser_session_id;
-        }
+    if (self.browser_sessions.getKey(input_session_id)) |browser_session_id| {
+        return browser_session_id;
     }
     const browser_context = if (self.browser_context) |*bc| bc else return null;
     return browser_context.attached_sessions.getKey(input_session_id);
