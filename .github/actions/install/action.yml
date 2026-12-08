@@ -38,8 +38,55 @@ runs:
         sudo apt-get update
         sudo apt-get install -y wget xz-utils ca-certificates clang make git
 
-    # Zig version used from the `minimum_zig_version` field in build.zig.zon
+    # Zig version used from the `minimum_zig_version` field in build.zig.zon.
+    # setup-zig still points ZIG_GLOBAL_CACHE_DIR and ZIG_LOCAL_CACHE_DIR at
+    # .zig-cache, but its own cache is off: it saves a new ~400MB entry on
+    # every run, PRs included, and a PR then restores its own last entry
+    # (sometimes saved empty) rather than main's.
     - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      with:
+        use-cache: false
+
+    # The Zig cache is saved on main only, and PRs restore it (a PR can read
+    # main's caches, not other PRs'). The key holds:
+    # - the runner's OS and arch, and the os/arch/debug inputs, so a cache is
+    #   never restored on another platform or with another v8 lib
+    # - the job id: jobs build with different flags (release, debug, tsan)
+    # - the files that decide what the cache can reuse across commits (C and
+    #   Rust deps, build runner): build.zig, build.zig.zon, Cargo.lock
+    # The Lightpanda code itself changes with every commit, so it isn't in
+    # the key: its objects in the cache are never reused anyway.
+    - name: Zig cache key
+      id: zig-cache-key
+      shell: bash
+      env:
+        PREFIX: zig-cache-${{ runner.os }}_${{ runner.arch }}-${{ inputs.os }}_${{ inputs.arch }}${{ inputs.debug == 'true' && '_debug' || '' }}-${{ github.job }}-
+        HASH: ${{ hashFiles('build.zig', 'build.zig.zon', 'src/rust/Cargo.lock') }}
+      run: |
+        echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
+        echo "key=$PREFIX$HASH" >> "$GITHUB_OUTPUT"
+
+    # On main: exact key only. A hit means the cache is up to date and the
+    # post step doesn't save it again. A miss builds from an empty cache and
+    # saves it, so the cache never collects the objects of older builds.
+    - name: Cache zig (main)
+      if: github.ref == 'refs/heads/main'
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .zig-cache
+        key: ${{ steps.zig-cache-key.outputs.key }}
+
+    # Elsewhere (PRs, tags): restore only. When the PR changes build.zig,
+    # build.zig.zon or Cargo.lock, fall back to main's latest cache for the
+    # same platform and job: Zig hashes every object with its inputs, so an
+    # older cache can't give wrong objects, only fewer hits.
+    - name: Restore zig cache
+      if: github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .zig-cache
+        key: ${{ steps.zig-cache-key.outputs.key }}
+        restore-keys: ${{ steps.zig-cache-key.outputs.prefix }}
 
     # Zig fetches packages into zig-pkg/ in the project, not into the global
     # cache that setup-zig saves, so without this every job downloads them
