@@ -360,7 +360,6 @@ fn navigate(cmd: *CDP.Command) !void {
         return error.SessionIdNotLoaded;
     }
 
-    const session = target.session;
     const frame = target.mainFrame() orelse return error.FrameNotLoaded;
 
     const encoded_url = try URL.resolveNavigation(frame.call_arena, params.url, .{});
@@ -376,7 +375,14 @@ fn navigate(cmd: *CDP.Command) !void {
     if (canNavigateInPlace(target, frame)) {
         return frame.navigate(encoded_url, opts);
     }
-    try session.initiateRootNavigation(frame._frame_id, encoded_url, opts);
+    try navigateFrame(target, frame, encoded_url, opts);
+}
+
+fn navigateFrame(target: *CDP.Target, frame: *Frame, url: [:0]const u8, opts: Frame.NavigateOpts) !void {
+    if (target.opener_id != null) {
+        return frame.scheduleNavigation(url, opts, .{ .script = null });
+    }
+    return target.session.initiateRootNavigation(frame._frame_id, url, opts);
 }
 
 const cdp_referrer_policies = std.StaticStringMap(referrer.Policy).initComptime(.{
@@ -393,7 +399,11 @@ const cdp_referrer_policies = std.StaticStringMap(referrer.Policy).initComptime(
 fn stopLoading(cmd: *CDP.Command) !void {
     const target = try cmd.target();
     const frame = target.mainFrame() orelse return error.FrameNotLoaded;
-    target.session.stopLoading(frame._frame_id);
+    if (target.opener_id != null) {
+        frame.stopLoading();
+    } else {
+        target.session.stopLoading(frame._frame_id);
+    }
     return cmd.sendResult(null, .{});
 }
 
@@ -445,7 +455,6 @@ fn doReload(cmd: *CDP.Command) !void {
         return error.SessionIdNotLoaded;
     }
 
-    const session = target.session;
     const frame = target.mainFrame() orelse return error.FrameNotLoaded;
 
     // Capture URL plus the prior navigation's method/body/header before
@@ -462,7 +471,7 @@ fn doReload(cmd: *CDP.Command) !void {
         };
     };
 
-    try session.initiateRootNavigation(frame._frame_id, reload_url, .{
+    try navigateFrame(target, frame, reload_url, .{
         .reason = .address_bar,
         .cdp_id = cmd.input.id,
         .kind = .reload,
@@ -565,7 +574,7 @@ fn navigateToHistoryEntry(cmd: *CDP.Command) !void {
         return frame.navigate(url, opts);
     }
 
-    try session.initiateRootNavigation(frame._frame_id, url, opts);
+    try navigateFrame(target, frame, url, opts);
 }
 
 pub fn frameNavigate(target: *CDP.Target, event: *const Notification.FrameNavigate) !void {
@@ -819,6 +828,11 @@ pub fn frameNavigated(arena: Allocator, target: *CDP.Target, event: *const Notif
         frame.js.localScope(&ls);
         defer ls.deinit();
 
+        if (target.opener_id != null and is_root_frame) {
+            // The first popup navigation reuses the context announced at open.
+            // Retire that registration before publishing its document context.
+            target.bc.inspector().contextDestroyed(ls.local.handle);
+        }
         try target.bc.inspector().contextCreated(
             target.group_id,
             &ls.local,

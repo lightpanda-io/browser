@@ -904,6 +904,7 @@ fn processPopupNavigation(_: *Session, frame: *Frame, qn: *QueuedNavigation) !vo
 
     errdefer {
         // If re-init fails, drop from popups so we don't leave a corpse.
+        page.session.notification.dispatch(.popup_closed, frame_id);
         for (page.popups.items, 0..) |p, i| {
             if (p == frame) {
                 _ = page.popups.swapRemove(i);
@@ -917,6 +918,8 @@ fn processPopupNavigation(_: *Session, frame: *Frame, qn: *QueuedNavigation) !vo
 
     frame.window._name = saved_name;
     frame.window._opener = saved_opener;
+
+    page.session.notification.dispatch(.frame_created, frame);
 
     frame.navigate(qn.url, qn.opts) catch |err| {
         log.debug(.browser, "queued popup navigation error", .{ .err = err });

@@ -74,6 +74,8 @@ const EventListeners = struct {
     frame_remove: List = .{},
     frame_destroyed: List = .{},
     frame_created: List = .{},
+    popup_opened: List = .{},
+    popup_closed: List = .{},
     frame_navigate: List = .{},
     frame_navigated: List = .{},
     frame_navigated_within_document: List = .{},
@@ -110,6 +112,8 @@ const Events = union(enum) {
     frame_remove: FrameRemove,
     frame_destroyed: *const Frame,
     frame_created: *Frame,
+    popup_opened: *const PopupOpened,
+    popup_closed: u32,
     frame_navigate: *const FrameNavigate,
     frame_navigated: *const FrameNavigated,
     frame_navigated_within_document: *const FrameNavigatedWithinDocument,
@@ -246,6 +250,11 @@ pub const FrameLoaded = struct {
     frame_id: u32,
     loader_id: u32,
     timestamp: u64,
+};
+
+pub const PopupOpened = struct {
+    frame: *Frame,
+    opener_frame_id: u32,
 };
 
 pub const RequestStart = struct {

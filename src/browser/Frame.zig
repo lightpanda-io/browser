@@ -1447,6 +1447,9 @@ pub fn discard(self: *Frame) !void {
     self.neuter();
     self.abortTransfers();
     page.closed_frames.appendAssumeCapacity(self);
+    if (self.parent == null) {
+        self._session.notification.dispatch(.popup_closed, self._frame_id);
+    }
 }
 
 fn neuter(self: *Frame) void {
@@ -2587,6 +2590,9 @@ pub fn openPopup(self: *Frame, opts: OpenPopupOpts) !*Frame {
     try page.popups.append(page.arena, popup);
     // not impossible that navigate adds popups, so remove by index
     errdefer _ = page.popups.swapRemove(popup_index);
+
+    session.notification.dispatch(.popup_opened, &.{ .frame = popup, .opener_frame_id = self._frame_id });
+    errdefer session.notification.dispatch(.popup_closed, frame_id);
 
     popup.navigate(resolved_url, .{ .reason = .script, .initiator_origin = self.origin }) catch |err| {
         log.debug(.frame, "popup navigate failure", .{ .url = resolved_url, .err = err });

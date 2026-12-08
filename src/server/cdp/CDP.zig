@@ -96,6 +96,7 @@ message_arena: std.heap.ArenaAllocator,
 // Retained until the outermost notification handler returns.
 notification_arena: std.heap.ArenaAllocator,
 notification_depth: u32 = 0,
+command_depth: u32 = 0,
 
 // Valid for the entire lifetime of the BrowserContext. Should minimize
 // (or altogether eliminate) our use of this.
@@ -210,6 +211,13 @@ pub fn dispatch(self: *CDP, arena: Allocator, sender: Command.Sender, str: []con
 // keeping `str` and the backing storage for `input`'s string slices
 // alive for the duration of the call.
 fn dispatchParsed(self: *CDP, arena: Allocator, sender: Command.Sender, str: []const u8, input: InputMessage, target_session_id: ?[]const u8) !void {
+    self.command_depth += 1;
+    defer {
+        self.command_depth -= 1;
+        if (self.command_depth == 0) {
+            if (self.browser_context) |*bc| bc.removeClosedTargets();
+        }
+    }
     lp.metrics.serve_commands.incr(.cdp);
 
     var command = Command{
@@ -477,8 +485,7 @@ pub const BrowserContext = struct {
     // request->response, and thus don't have a cmd and don't have an arena.
     notification_arena: Allocator,
 
-    // The page targets, in creation order. Each maps to one top-level Page
-    // of `session`.
+    // The page targets, in creation order. Each maps to a Page root or popup.
     targets: std.ArrayList(*Target) = .empty,
 
     // Inspector context group of the next target. Never 0.
@@ -526,6 +533,8 @@ pub const BrowserContext = struct {
 
         try notification.register(.frame_remove, self, onFrameRemove);
         try notification.register(.frame_created, self, onFrameCreated);
+        try notification.register(.popup_opened, self, onPopupOpened);
+        try notification.register(.popup_closed, self, onPopupClosed);
         try notification.register(.frame_navigate, self, onFrameNavigate);
         try notification.register(.frame_navigated, self, onFrameNavigated);
         try notification.register(.frame_navigated_within_document, self, onFrameNavigatedWithinDocument);
@@ -600,6 +609,10 @@ pub const BrowserContext = struct {
 
     // Closes `target` and its page, then frees it.
     pub fn closeTarget(self: *BrowserContext, target: *Target) !void {
+        if (target.opener_id != null) {
+            if (target.mainFrame()) |frame| frame.window.close();
+            return;
+        }
         defer self.removeTarget(target);
         try target.close();
     }
@@ -615,9 +628,23 @@ pub const BrowserContext = struct {
         target.deinit();
     }
 
+    pub fn removeClosedTargets(self: *BrowserContext) void {
+        var i: usize = 0;
+        while (i < self.targets.items.len) {
+            const target = self.targets.items[i];
+            if (!target.closed) {
+                i += 1;
+                continue;
+            }
+            self.detachTargetSessions(target);
+            self.removeTarget(target);
+        }
+    }
+
     // The target the client knows by `target_id`.
     pub fn findTarget(self: *const BrowserContext, target_id: []const u8) ?*Target {
         for (self.targets.items) |target| {
+            if (target.closed) continue;
             const tid = target.target_id orelse continue;
             if (std.mem.eql(u8, &tid, target_id)) {
                 return target;
@@ -626,10 +653,10 @@ pub const BrowserContext = struct {
         return null;
     }
 
-    // The target whose page has `root_frame_id` as root frame. Unlike
-    // targetForFrame, a child frame or a popup doesn't match.
+    // The target whose top-level frame has `root_frame_id`.
     pub fn findTargetByRootFrameId(self: *const BrowserContext, root_frame_id: u32) ?*Target {
         for (self.targets.items) |target| {
+            if (target.closed) continue;
             if (target.frame_id == root_frame_id) {
                 return target;
             }
@@ -637,19 +664,37 @@ pub const BrowserContext = struct {
         return null;
     }
 
-    // The target whose page `frame_id` belongs to: its root frame, a child
-    // frame or a popup.
+    // The target of a top-level browsing frame or one of its child frames.
     pub fn targetForFrame(self: *const BrowserContext, frame_id: u32) ?*Target {
         if (self.findTargetByRootFrameId(frame_id)) |target| {
             return target;
         }
-        const frame = self.session.findFrameByFrameId(frame_id) orelse return null;
-        return self.findTargetByRootFrameId(frame.page.frame._frame_id);
+        var frame = self.session.findFrameByFrameId(frame_id) orelse return null;
+        while (frame.parent) |parent| frame = parent;
+        return self.findTargetByRootFrameId(frame._frame_id);
+    }
+
+    fn onPopupOpened(ctx: *anyopaque, event: *const Notification.PopupOpened) !void {
+        const self: *BrowserContext = @ptrCast(@alignCast(ctx));
+        return @import("domains/target.zig").popupOpened(self, event);
+    }
+
+    fn onPopupClosed(ctx: *anyopaque, frame_id: u32) !void {
+        const self: *BrowserContext = @ptrCast(@alignCast(ctx));
+        const target = self.findTargetByRootFrameId(frame_id) orelse return;
+        target.closed = true;
+        defer if (self.cdp.command_depth == 0) self.removeClosedTargets();
+        try target.sendClosedEvents();
     }
 
     fn onFrameRemove(ctx: *anyopaque, event: Notification.FrameRemove) !void {
         const self: *BrowserContext = @ptrCast(@alignCast(ctx));
         const target = self.findTargetByRootFrameId(event.frame_id) orelse return;
+        if (target.mainPage()) |page| {
+            for (page.popups.items) |popup| {
+                try onPopupClosed(ctx, popup._frame_id);
+            }
+        }
         @import("domains/page.zig").frameRemove(target);
     }
 
@@ -699,7 +744,12 @@ pub const BrowserContext = struct {
 
     fn onFrameDestroyed(ctx: *anyopaque, frame: *const Frame) !void {
         const self: *BrowserContext = @ptrCast(@alignCast(ctx));
-        const target = self.findTargetByRootFrameId(frame.page.frame._frame_id) orelse return;
+        var root = frame;
+        while (root.parent) |parent| root = parent;
+        const target = self.findTargetByRootFrameId(root._frame_id) orelse return;
+        if (target.opener_id != null and target.frame_id == frame._frame_id) {
+            @import("domains/page.zig").frameRemove(target);
+        }
         @import("domains/page.zig").frameDestroyed(target, frame);
     }
 
