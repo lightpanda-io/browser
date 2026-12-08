@@ -36,6 +36,27 @@
 }
 </script>
 
+<script id=detached_description>
+{
+  const audio = new AudioDecoder({output: () => {}, error: () => {}});
+  const video = new VideoDecoder({output: () => {}, error: () => {}});
+
+  const detached = new Uint8Array(2);
+  detached.buffer.transfer();
+  testing.expectError('TypeError', () => audio.configure({codec: 'opus', sampleRate: 48000, numberOfChannels: 2, description: detached}));
+  testing.expectError('TypeError', () => video.configure({codec: 'mp4v.20.9', description: detached.buffer}));
+
+  // The buffer itself is checked, whatever page code makes of its properties.
+  let calls = 0;
+  const description = new Uint8Array(2);
+  Object.defineProperty(description.buffer, 'detached', {get() { calls += 1; return true; }});
+  Object.defineProperty(description, 'buffer', {get() { calls += 1; return detached.buffer; }});
+  video.configure({codec: 'mp4v.20.9', description});
+  testing.expectEqual('configured', video.state);
+  testing.expectEqual(0, calls);
+}
+</script>
+
 <script id=unsupported type=module>
   const state = await testing.async();
 

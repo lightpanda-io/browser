@@ -45,6 +45,18 @@
   testing.expectError('DataCloneError', () => new EncodedAudioChunk({type: 'key', timestamp: 0, data: other, transfer: [other, other]}));
   testing.expectEqual(false, other.detached);
   testing.expectError('DataCloneError', () => new EncodedAudioChunk({type: 'key', timestamp: 0, data: other, transfer: [buffer]}));
+
+  // A WebAssembly.Memory's buffer can't be detached.
+  const memory = new WebAssembly.Memory({initial: 1});
+  testing.expectError('DataCloneError', () => new EncodedAudioChunk({type: 'key', timestamp: 0, data: other, transfer: [memory.buffer]}));
+  testing.expectEqual(65536, memory.buffer.byteLength);
+
+  // The buffer itself is detached, whatever page code makes of its `transfer`.
+  let calls = 0;
+  Object.defineProperty(other, 'transfer', {value() { calls += 1; }});
+  new EncodedAudioChunk({type: 'key', timestamp: 0, data: other, transfer: [other]});
+  testing.expectEqual(0, calls);
+  testing.expectEqual(true, other.detached);
 }
 </script>
 
