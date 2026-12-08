@@ -207,7 +207,7 @@ fn dump(cmd: anytype) !void {
     switch (params.format) {
         .html, .markdown => {
             var failure: ?anyerror = null;
-            const content = TextDump{
+            const content = lp.dump.JsonText{
                 .state = state,
                 .frame = frame,
                 .failure = &failure,
@@ -236,37 +236,6 @@ fn dump(cmd: anytype) !void {
         },
     }
 }
-
-// Renders straight into the reply
-const TextDump = struct {
-    markdown: bool,
-    max_bytes: ?u32,
-    with_frames: bool,
-    frame: *lp.Frame,
-    failure: *?anyerror,
-    state: lp.RenderTree.State,
-
-    pub fn jsonStringify(self: *const TextDump, jws: *std.json.Stringify) std.Io.Writer.Error!void {
-        try jws.beginWriteRaw();
-        try jws.writer.writeByte('"');
-        var buf: [4096]u8 = undefined;
-        var escaped = lp.JsonEscapingWriter.init(jws.writer, &buf);
-        self.render(&escaped.writer) catch |err| {
-            self.failure.* = err;
-            return error.WriteFailed;
-        };
-        try escaped.writer.flush();
-        try jws.writer.writeByte('"');
-        jws.endWriteRaw();
-    }
-
-    fn render(self: *const TextDump, writer: *std.Io.Writer) !void {
-        if (self.markdown) {
-            return markdown.dump(self.state, .{ .max_bytes = self.max_bytes }, writer, self.frame);
-        }
-        return lp.dump.render(self.state, .{ .max_bytes = self.max_bytes, .with_frames = self.with_frames }, writer, self.frame);
-    }
-};
 
 // Deprecated: LP.dump with format "markdown". Kept for existing callers.
 fn getMarkdown(cmd: anytype) !void {

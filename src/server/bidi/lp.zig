@@ -19,20 +19,103 @@
 // Lightpanda-specific BiDi commands, called as "lp:<module>.<command>".
 
 const std = @import("std");
+const lp = @import("lightpanda");
 
-const Notification = @import("../../Notification.zig");
+const Selector = @import("../../browser/webapi/selector/Selector.zig");
 
 const BiDi = @import("BiDi.zig");
+const remote_value = @import("remote_value.zig");
 const browsing_context = @import("browsing_context.zig");
 
 pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
     const command = std.meta.stringToEnum(enum {
+        dump,
         handleUserPrompt,
     }, action) orelse return error.UnknownCommand;
 
     switch (command) {
+        .dump => return dump(cmd),
         .handleUserPrompt => return handleUserPrompt(cmd),
     }
+}
+
+// The BiDi version of CDP's LP.dump: the page, or one node of it, as html,
+// markdown, png or pdf. png and pdf come back base64.
+//
+// The root is `node` (a SharedReference), else the first match of
+// `selector`, else the document.
+fn dump(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        context: []const u8,
+        format: enum { html, markdown, png, pdf },
+        strip: lp.dump.Opts.Strip = .{},
+        selector: ?[]const u8 = null,
+        node: ?struct { sharedId: std.json.Value = .null } = null,
+        maxBytes: ?u32 = null,
+        withFrames: bool = false,
+    });
+    if (p.withFrames and p.format != .html) {
+        return cmd.sendError("invalid argument", "withFrames is only for the html format");
+    }
+    if (p.maxBytes != null and (p.format == .png or p.format == .pdf)) {
+        return cmd.sendError("invalid argument", "maxBytes is only for the html and markdown formats");
+    }
+
+    _ = (try browsing_context.requireContext(cmd, p.context)) orelse return;
+
+    const bidi = cmd.bidi;
+    const frame = bidi.user_context.session.currentFrame() orelse {
+        return cmd.sendError("no such frame", "no frame");
+    };
+    defer frame.resetLocalArena();
+
+    const root = blk: {
+        if (p.node) |node| {
+            break :blk remote_value.nodeFromSharedId(&bidi.node_registry, node.sharedId) catch {
+                return cmd.sendError("no such node", "unknown node");
+            };
+        }
+        if (p.selector) |selector| {
+            const el = Selector.querySelector(frame.document.asNode(), selector, frame) catch {
+                return cmd.sendError("invalid selector", "invalid selector");
+            };
+            break :blk (el orelse return cmd.sendError("no such element", "no element matches the selector")).asNode();
+        }
+        break :blk frame.document.asNode();
+    };
+
+    const state = try lp.RenderTree.resolve(cmd.arena, root, p.strip, frame);
+
+    // Every format renders while the reply is serialized, so a render error
+    // comes out of sendResult.
+    var failure: ?anyerror = null;
+    const sent = switch (p.format) {
+        .html, .markdown => cmd.sendResult(.{ .format = p.format, .content = lp.dump.JsonText{
+            .state = state,
+            .frame = frame,
+            .failure = &failure,
+            .max_bytes = p.maxBytes,
+            .with_frames = p.withFrames,
+            .markdown = p.format == .markdown,
+        } }),
+        .png => blk: {
+            const opts: lp.screenshot.Opts = .fromViewport(bidi.browser.getViewport(), true, .layout);
+            const prepared = try lp.screenshot.preparePng(cmd.arena, state, opts, frame);
+            break :blk cmd.sendResult(.{ .format = p.format, .content = prepared });
+        },
+        .pdf => blk: {
+            const prepared = try lp.pdf.prepare(cmd.arena, state, .{}, frame);
+            break :blk cmd.sendResult(.{ .format = p.format, .content = prepared });
+        },
+    };
+    sent catch |err| {
+        // sendResult already marked the command answered, so the dispatcher
+        // wouldn't send the error. Nothing went out yet: the message is
+        // serialized in full before it's sent.
+        const real = failure orelse err;
+        lp.log.err(.bidi, "dump failed", .{ .err = real });
+        return cmd.sendError("unknown error", @errorName(real));
+    };
 }
 
 // The BiDi version of CDP's LP.handleJavaScriptDialog.
@@ -123,4 +206,109 @@ test "bidi.lp: handleUserPrompt" {
         try ctx.expectSentResult(.{ .type = "success", .result = .{ .type = "string", .value = case.expected } }, .{ .id = id });
         id += 1;
     }
+}
+
+test "bidi.lp: dump formats, strip and scoping" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{ .url = "cdp/strip.html" });
+
+    // markdown, no strip: chrome and content both present.
+    try ctx.processMessage(.{ .id = 1, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "markdown" } });
+    var content = try dumpContent(&ctx, 1, "markdown");
+    try testing.expect(std.mem.find(u8, content, "Site menu") != null);
+    try testing.expect(std.mem.find(u8, content, "Article body") != null);
+
+    // markdown + shell: chrome gone, the article's own header kept.
+    try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "markdown", .strip = .{ .shell = true } } });
+    content = try dumpContent(&ctx, 2, "markdown");
+    try testing.expectEqual("Byline\n\nArticle body\n", content);
+
+    // html + shell, scoped by selector.
+    try ctx.processMessage(.{ .id = 3, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html", .selector = "main", .strip = .{ .shell = true, .js = true } } });
+    content = try dumpContent(&ctx, 3, "html");
+    try testing.expectEqual("<main><article><header>Byline</header><p>Article body</p></article></main>", content);
+
+    // html, whole document, capped.
+    try ctx.processMessage(.{ .id = 4, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html", .maxBytes = 20 } });
+    content = try dumpContent(&ctx, 4, "html");
+    try testing.expect(std.mem.startsWith(u8, content, "<!DOCTYPE html>"));
+    try testing.expect(content.len < 100);
+
+    // png and pdf come back base64.
+    try ctx.processMessage(.{ .id = 5, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "png", .strip = .{ .shell = true } } });
+    content = try dumpContent(&ctx, 5, "png");
+    try testing.expect(std.mem.startsWith(u8, content, "iVBOR"));
+
+    try ctx.processMessage(.{ .id = 6, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "pdf" } });
+    content = try dumpContent(&ctx, 6, "pdf");
+    try testing.expect(std.mem.startsWith(u8, content, "JVBER"));
+
+    // scoped by a node reference, same output as the selector.
+    try ctx.processMessage(.{
+        .id = 7,
+        .method = "browsingContext.locateNodes",
+        .params = .{ .context = context_id, .locator = .{ .type = "css", .value = "main" } },
+    });
+    try ctx.expectSentResult(.{ .nodes = .{.{ .type = "node", .sharedId = "1" }} }, .{ .id = 7 });
+    try ctx.processMessage(.{ .id = 8, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html", .node = .{ .sharedId = "1" }, .strip = .{ .shell = true, .js = true } } });
+    content = try dumpContent(&ctx, 8, "html");
+    try testing.expectEqual("<main><article><header>Byline</header><p>Article body</p></article></main>", content);
+}
+
+test "bidi.lp: dump errors" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{ .url = "cdp/strip.html" });
+
+    try ctx.processMessage(.{ .id = 1, .method = "lp:browsingContext.dump", .params = .{ .context = "nope", .format = "html" } });
+    try ctx.expectSentError("no such frame", null, .{ .id = 1 });
+
+    // format is required
+    try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.dump", .params = .{ .context = context_id } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 2 });
+
+    // maxBytes is text only, withFrames html only
+    try ctx.processMessage(.{ .id = 3, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "png", .maxBytes = 10 } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 3 });
+    try ctx.processMessage(.{ .id = 4, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "markdown", .withFrames = true } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 4 });
+
+    try ctx.processMessage(.{ .id = 5, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html", .selector = "#nope" } });
+    try ctx.expectSentError("no such element", null, .{ .id = 5 });
+    try ctx.processMessage(.{ .id = 6, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html", .selector = "[[" } });
+    try ctx.expectSentError("invalid selector", null, .{ .id = 6 });
+
+    try ctx.processMessage(.{ .id = 7, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html", .node = .{ .sharedId = "999" } } });
+    try ctx.expectSentError("no such node", null, .{ .id = 7 });
+}
+
+test "bidi.lp: dump withFrames" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{ .url = "dump_frames.html" });
+
+    // Without withFrames, an iframe dumps its own (ignored) children.
+    try ctx.processMessage(.{ .id = 1, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html" } });
+    var content = try dumpContent(&ctx, 1, "html");
+    try testing.expect(std.mem.find(u8, content, ">ignored</iframe>") != null);
+    try testing.expect(std.mem.find(u8, content, "<p>inner</p>") == null);
+
+    // With it, each iframe holds its content document, nested ones too.
+    try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html", .withFrames = true } });
+    content = try dumpContent(&ctx, 2, "html");
+    try testing.expect(std.mem.find(u8, content, "ignored") == null);
+    try testing.expect(std.mem.find(u8, content, "<p>inner</p>") != null);
+    try testing.expect(std.mem.find(u8, content, "<b>deep</b>") != null);
+}
+
+fn dumpContent(ctx: *testing.TestContext, id: i64, format: []const u8) ![]const u8 {
+    // matching first reads every pending message into ctx.received
+    try ctx.expectSent(.{ .type = "success", .id = id, .result = .{ .format = format } });
+    for (ctx.received.items) |msg| {
+        const got = msg.object.get("id") orelse continue;
+        if (got != .integer or got.integer != id) continue;
+        return msg.object.get("result").?.object.get("content").?.string;
+    }
+    return error.MessageNotFound;
 }
