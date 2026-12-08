@@ -64,7 +64,7 @@ pub const Config = struct {
         if (pairIsInvalid(self.codedWidth, self.codedHeight)) return false;
         if (pairIsInvalid(self.displayAspectWidth, self.displayAspectHeight)) return false;
         if (self.description) |d| {
-            if (codec.isDetachedBuffer(d)) return false;
+            if (d.isDetachedBufferSource()) return false;
         }
         return true;
     }

@@ -49,7 +49,7 @@ pub const Config = struct {
     pub fn isValid(self: Config) bool {
         if (codec.isEmptyCodec(self.codec)) return false;
         if (self.description) |d| {
-            if (codec.isDetachedBuffer(d)) return false;
+            if (d.isDetachedBufferSource()) return false;
         }
         const channels = self.numberOfChannels.value;
         const sample_rate = self.sampleRate.value;
