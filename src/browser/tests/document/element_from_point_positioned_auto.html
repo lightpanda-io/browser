@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .row { height: 40px }
+  .box { position: absolute; width: 40px; height: 40px; margin: 0 }
+  label, .fill { display: block; height: 40px }
+</style>
+<body>
+<div class="row"><input id="static_box" class="box" type="checkbox"><label>parent: static</label></div>
+<div class="row" style="position: relative"><input id="relative_box" class="box" type="checkbox"><label>parent: relative</label></div>
+<div class="row" style="position: relative; z-index: 0"><input id="context_box" class="box" type="checkbox"><label>parent: relative, z-index: 0</label></div>
+<div class="row" style="position: relative"><div id="child_box" class="box"><span id="child_fill" class="fill"></span></div><label>in-flow child of the absolute box</label></div>
+<div class="row" style="position: relative"><div id="zero_box" class="box" style="z-index: 0"><span id="zero_fill" class="fill"></span></div><label>absolute box, z-index: 0</label></div>
+<div class="row" style="position: relative"><div class="box"></div><label>covered</label><div id="later_box" class="box" style="top: 0"></div></div>
+<div style="position: relative"><div id="early_box" class="box"></div></div>
+<div class="row" style="position: relative"><label id="late_label">a later positioned parent</label></div>
+<div id="host" class="row" style="position: relative"></div>
+</body>
+
+<script id="positioned_auto_parent">
+{
+  const hit = (id) => {
+    const r = document.getElementById(id).getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.id;
+  };
+  testing.expectEqual('static_box', hit('static_box'));
+  // The relative parent paints its in-flow label first, then the absolute
+  // box in it: CSS 2.1 Appendix E, as if the parent made a stacking context
+  testing.expectEqual('relative_box', hit('relative_box'));
+  testing.expectEqual('context_box', hit('context_box'));
+  // The absolute box's in-flow content paints with it, over the label
+  testing.expectEqual('child_fill', hit('child_box'));
+  // As does a stacking context with z-index: 0 in the relative parent
+  testing.expectEqual('zero_fill', hit('zero_box'));
+  // Two positioned boxes in the parent: the later one is on top
+  testing.expectEqual('later_box', hit('later_box'));
+  // A later positioned parent paints its in-flow label over an earlier
+  // positioned box it doesn't contain
+  testing.expectEqual('late_label', hit('early_box'));
+}
+</script>
+
+<script id="positioned_auto_shadow_host">
+{
+  // The host is the parent in the flat tree
+  const shadow = document.getElementById('host').attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<input id="shadow_box" type="checkbox" style="position: absolute; width: 40px; height: 40px; margin: 0"><label style="display: block; height: 40px">in a shadow tree</label>';
+  const box = shadow.getElementById('shadow_box');
+  const r = box.getBoundingClientRect();
+  testing.expectEqual(box, shadow.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+}
+</script>
