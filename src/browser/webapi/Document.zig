@@ -846,16 +846,8 @@ fn getReadyState(self: *const Document) []const u8 {
 }
 
 pub fn getActiveElement(self: *Document) ?*Element {
-    if (self._active_element) |el| {
-        // A focused element inside a shadow tree is exposed as its outermost
-        // host; one in a detached tree isn't exposed at all.
-        var candidate = el;
-        while (candidate.asNode().containingShadowRoot()) |shadow| {
-            candidate = shadow._host;
-        }
-        if (candidate.asNode().getRootNode(.{}) == self.asNode()) {
-            return candidate;
-        }
+    if (self.focusedHost()) |host| {
+        return host;
     }
 
     // Default to body if it exists
@@ -867,6 +859,23 @@ pub fn getActiveElement(self: *Document) ?*Element {
 
     // Fallback to document element
     return self.getDocumentElement();
+}
+
+/// The focused element itself, inside any shadow tree, where `activeElement`
+/// gives its outermost host. Null when nothing in this document has focus.
+pub fn getFocusedElement(self: *Document) ?*Element {
+    _ = self.focusedHost() orelse return null;
+    return self._active_element;
+}
+
+/// A focused element inside a shadow tree is exposed as its outermost host;
+/// one in a detached tree isn't exposed at all.
+fn focusedHost(self: *Document) ?*Element {
+    var candidate = self._active_element orelse return null;
+    while (candidate.asNode().containingShadowRoot()) |shadow| {
+        candidate = shadow._host;
+    }
+    return if (candidate.asNode().getRootNode(.{}) == self.asNode()) candidate else null;
 }
 
 /// Focus takes part in the cascade (`:focus`, `:focus-within`), so every write

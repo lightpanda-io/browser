@@ -496,6 +496,50 @@ test "cdp.input: keyboard input goes to the focused element inside an iframe" {
     try testing.expectEqual("", try outer.toStringSlice());
 }
 
+test "cdp.input: keyboard input goes to the focused element inside a shadow root" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{});
+    const page = try bc.session.createPage();
+    const frame = page.frame().?;
+
+    const url = "http://localhost:9582/src/browser/tests/input_shadow_keys.html";
+    try frame.navigate(url, .{ .reason = .address_bar, .kind = .{ .push = null } });
+    try testing.waitForPage(bc);
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    var try_catch: lp.js.TryCatch = undefined;
+    try_catch.init(&ls.local);
+    defer try_catch.deinit();
+
+    _ = try ls.local.compileAndRun("input.focus()", null);
+
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyDown", .key = "a", .text = "a" },
+    });
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyUp", .key = "a" },
+    });
+    try ctx.processMessage(.{
+        .id = 3,
+        .method = "Input.insertText",
+        .params = .{ .text = "bc" },
+    });
+
+    try testing.expect((try ls.local.compileAndRun(
+        "input.value === 'abc' && keys.join() === 'a' && document.activeElement.id === 'host'",
+        null,
+    )).isTrue());
+}
+
 test "cdp.input: dispatchMouseEvent mouseMoved fires hover events" {
     var ctx = try testing.context();
     defer ctx.deinit();
