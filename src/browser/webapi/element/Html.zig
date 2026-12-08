@@ -1423,3 +1423,6 @@ test "WebApi: HTMLElement.props" {
 test "WebApi: HTMLElement.contenteditable" {
     try testing.htmlRunner("element/html/contenteditable.html", .{});
 }
+test "WebApi: HTMLElement.empty_url_reflect" {
+    try testing.htmlRunner("element/html/empty_url_reflect.html", .{});
+}

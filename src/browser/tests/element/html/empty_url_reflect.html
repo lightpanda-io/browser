@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+
+<!--
+  An empty URL attribute is a valid relative URL: it reflects as the
+  document's URL without its fragment. Only an absent one reflects as "".
+-->
+<a id="anchor" href="">reload</a>
+<a id="no_href">no href</a>
+<img id="img" src="" alt="">
+
+<script id="empty_resolves_to_document">
+{
+  history.replaceState(null, '', location.pathname + '?q=1#frag');
+  const page = location.href.split('#')[0];
+  const make = (tag, attr) => {
+    const el = document.createElement(tag);
+    el.setAttribute(attr, '');
+    return el;
+  };
+
+  const a = document.getElementById('anchor');
+  testing.expectEqual(page, a.href);
+  testing.expectEqual(location.pathname, a.pathname);
+  testing.expectEqual(location.host, a.host);
+  testing.expectEqual('?q=1', a.search);
+  testing.expectEqual('', a.hash);
+  testing.expectEqual(page, a.toString());
+
+  testing.expectEqual(page, make('area', 'href').href);
+  testing.expectEqual(location.pathname, make('area', 'href').pathname);
+  testing.expectEqual(page, make('link', 'href').href);
+  testing.expectEqual(page, document.getElementById('img').src);
+  testing.expectEqual(page, make('iframe', 'src').src);
+  testing.expectEqual(page, make('script', 'src').src);
+  testing.expectEqual(page, make('embed', 'src').src);
+  testing.expectEqual(page, make('source', 'src').src);
+  testing.expectEqual(page, make('video', 'src').src);
+  testing.expectEqual(page, make('audio', 'src').src);
+  testing.expectEqual(page, make('video', 'poster').poster);
+  testing.expectEqual(page, make('q', 'cite').cite);
+  testing.expectEqual(page, make('blockquote', 'cite').cite);
+  testing.expectEqual(page, make('del', 'cite').cite);
+  testing.expectEqual(page, make('object', 'data').data);
+  const input = document.createElement('input');
+  input.type = 'image';
+  input.src = '';
+  testing.expectEqual(page, input.src);
+}
+</script>
+
+<script id="absent_is_empty">
+{
+  const a = document.getElementById('no_href');
+  testing.expectEqual('', a.href);
+  testing.expectEqual('', a.pathname);
+  testing.expectEqual('', document.createElement('img').src);
+  testing.expectEqual('', document.createElement('iframe').src);
+  testing.expectEqual('', document.createElement('script').src);
+  testing.expectEqual('', document.createElement('link').href);
+}
+</script>
+
+<script id="empty_img_current_src" type=module>
+  // An empty src selects no image: currentSrc stays empty
+  const state = await testing.async();
+  const img = document.getElementById('img');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('', img.currentSrc);
+  });
+</script>
+
+<script id="empty_href_setters">
+{
+  // The URL is the document's, so the component setters update it
+  const a = document.createElement('a');
+  a.setAttribute('href', '');
+  a.pathname = '/other';
+  testing.expectEqual(location.origin + '/other?q=1', a.href);
+}
+</script>
+
+<script id="base_href">
+{
+  const base = document.createElement('base');
+  base.setAttribute('href', '');
+  testing.expectEqual(location.href.split('#')[0], base.href);
+}
+</script>

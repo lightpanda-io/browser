@@ -45,7 +45,6 @@ pub fn asNode(self: *Quote) *Node {
 
 fn getCite(self: *Quote, frame: *Frame) ![]const u8 {
     const attr = self.asElement().getAttributeSafe(comptime .wrap("cite")) orelse return "";
-    if (attr.len == 0) return "";
     return self.asNode().resolveURLReflect(attr, frame, .{});
 }
 

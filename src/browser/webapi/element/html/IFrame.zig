@@ -72,8 +72,7 @@ pub fn srcAttribute(self: *IFrame) []const u8 {
 }
 
 pub fn getSrc(self: *IFrame, frame: *Frame) ![]const u8 {
-    const src = self.srcAttribute();
-    if (src.len == 0) return "";
+    const src = self.asElement().getAttributeInterned("src") orelse return "";
     return self.asNode().resolveURLReflect(src, frame, .{});
 }
 

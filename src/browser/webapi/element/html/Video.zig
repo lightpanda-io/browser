@@ -56,9 +56,6 @@ fn getVideoHeight(_: *const Video) u32 {
 fn getPoster(self: *const Video, frame: *Frame) ![]const u8 {
     const element = self.asConstElement();
     const poster = element.getAttributeSafe(comptime .wrap("poster")) orelse return "";
-    if (poster.len == 0) {
-        return "";
-    }
     return element.asConstNode().resolveURLReflect(poster, frame, .{});
 }
 
