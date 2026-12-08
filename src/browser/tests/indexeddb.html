@@ -478,11 +478,16 @@
         let threw = null;
         try { store.add({ isbn: "222" }, "extra"); } catch (err) { threw = err; }
 
-        const g = store.get("111");
-        g.onsuccess = () => state.resolve({ title: g.result.title, threw: threw && threw.name });
+        // An explicit undefined key is the same as no key (Playwright's
+        // storageState restore passes one).
+        store.add({ isbn: "333", title: "C" }, undefined);
+        store.put({ isbn: "444", title: "D" }, undefined);
+
+        const g = store.getAll();
+        g.onsuccess = () => state.resolve({ titles: g.result.map((r) => r.title).join(), threw: threw && threw.name });
     };
     await state.done((got) => {
-        testing.expectEqual("A", got.title);
+        testing.expectEqual("A,C,D", got.titles);
         testing.expectEqual("DataError", got.threw);
     });
 }
@@ -517,12 +522,14 @@
         const b = store.add("second");  // key 2
         store.add("tenth", 10);         // explicit key bumps the generator
         const c = store.add("eleventh"); // key 11
-        c.onsuccess = () => state.resolve({ a: a.result, b: b.result, c: c.result });
+        const d = store.put("twelfth", undefined); // undefined = no key: key 12
+        d.onsuccess = () => state.resolve({ a: a.result, b: b.result, c: c.result, d: d.result });
     };
     await state.done((got) => {
         testing.expectEqual(1, got.a);
         testing.expectEqual(2, got.b);
         testing.expectEqual(11, got.c);
+        testing.expectEqual(12, got.d);
     });
 }
 </script>
