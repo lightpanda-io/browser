@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .row { display: flex; width: 600px }
+  .row > * { height: 10px }
+</style>
+<!-- A growing item takes its share of the free space on top of its base,
+     whatever sets the base (CSS Flexbox §9.7) -->
+<div class=row id=fixed><div style="flex-grow: 1; width: 100px"></div><div style="width: 200px"></div></div>
+<div class=row id=percent style="flex-wrap: wrap"><div style="flex: 1 1 auto; width: 1%; min-width: 0"></div><div style="width: 50px"></div></div>
+<div class=row id=two><div style="flex-grow: 1; width: 100px"></div><div style="flex-grow: 1; width: 200px"></div></div>
+<div class=row id=control><input style="flex-grow: 1; padding: 0; border: 0; box-sizing: border-box"><div style="width: 200px"></div></div>
+<div class=row id=content><div style="flex-grow: 1"><div style="width: 100px"></div></div><div style="flex-grow: 1"><div style="width: 200px"></div></div></div>
+<div class=row id=mixed><div style="flex-grow: 1; width: 100px"></div><div style="flex: 1"></div><div style="width: 100px"></div></div>
+<div class=row id=padded><div style="flex-grow: 1; width: 100px; padding: 0 20px"></div><div style="width: 200px; margin-left: 50px"></div></div>
+<script id=grows-from-base>
+  const widths = (id) => [...document.getElementById(id).children].map(el => el.getBoundingClientRect().width).join(',');
+  testing.expectEqual('400,200', widths('fixed'));
+  testing.expectEqual('550,50', widths('percent'));
+  testing.expectEqual('250,350', widths('two'));
+  testing.expectEqual('400,200', widths('control'));
+  testing.expectEqual('250,350', widths('content'));
+  testing.expectEqual('300,200,100', widths('mixed'));
+  testing.expectEqual('350,200', widths('padded'));
+</script>
+<script id=share-follows-row>
+{
+  const row = document.getElementById('two');
+  row.style.width = '400px';
+  testing.expectEqual(150, row.children[0].offsetWidth);
+  testing.expectEqual(250, row.children[1].offsetWidth);
+  row.style.width = '600px';
+  testing.expectEqual(250, row.children[0].offsetWidth);
+}
+</script>
+<script id=overflowing-row-shrinks>
+{
+  // No free space: the growing item shrinks with the rest
+  const row = document.getElementById('fixed');
+  row.style.width = '150px';
+  const [grower, fixed] = row.children;
+  testing.expectEqual(50, grower.offsetWidth);
+  testing.expectEqual(100, fixed.offsetWidth);
+}
+</script>
+<script id=contents-item-does-not-grow>
+{
+  // A display: contents item has no box: its flex-grow is ignored, and its
+  // child, the row's item, doesn't grow
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = '<div style="display: contents; flex-grow: 1"><div style="width: 100px"></div></div><div style="width: 200px"></div>';
+  document.body.appendChild(row);
+  testing.expectEqual(100, row.firstChild.firstChild.offsetWidth);
+  testing.expectEqual(200, row.lastChild.offsetWidth);
+  row.remove();
+}
+</script>
