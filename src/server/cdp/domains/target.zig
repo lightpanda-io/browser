@@ -387,6 +387,16 @@ fn getTargetInfo(cmd: *CDP.Command) !void {
         return cmd.sendResult(.{ .targetInfo = targetInfo(target).? }, .{});
     }
 
+    // Like Chrome, describe the target of the session the command came
+    // through. Clients such as Playwright's CDPSession find their page this way.
+    if (cmd.browser_context) |bc| {
+        if (cmd.routing_session_id) |session_id| {
+            if (bc.attached_sessions.get(session_id)) |attached| {
+                return cmd.sendResult(.{ .targetInfo = targetInfo(attached.target).? }, .{});
+            }
+        }
+    }
+
     return cmd.sendResult(.{
         .targetInfo = TargetInfo{
             .targetId = "TID-STARTUP",
@@ -1178,6 +1188,31 @@ test "cdp.target: getTargetInfo" {
             },
         }, .{ .id = 11 });
     }
+}
+
+test "cdp.target: getTargetInfo without targetId describes the session's target" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const targets = try createTargets(&ctx, 2);
+    for (targets, 0..) |target, i| {
+        try ctx.processMessage(.{ .id = 10 + i, .method = "Target.getTargetInfo", .sessionId = target.session_id.? });
+        try ctx.expectSentResult(.{ .targetInfo = .{ .targetId = target.target_id.?, .type = "page" } }, .{ .id = 10 + i, .session_id = target.session_id.? });
+    }
+
+    // Playwright's newCDPSession(page) attaches through its browser session.
+    const page = targets[1];
+    try ctx.processMessage(.{ .id = 20, .method = "Target.attachToBrowserTarget" });
+    try ctx.processMessage(.{ .id = 21, .method = "Target.attachToTarget", .sessionId = "BSID-1", .params = .{ .targetId = page.target_id.?, .flatten = true } });
+    const session_id = (try sentResult(&ctx, 21)).?.object.get("sessionId").?.string;
+    try ctx.processMessage(.{ .id = 22, .method = "Target.getTargetInfo", .sessionId = session_id });
+    try ctx.expectSentResult(.{ .targetInfo = .{ .targetId = page.target_id.?, .type = "page" } }, .{ .id = 22, .session_id = session_id });
+
+    // The browser connection and the browser session describe the browser.
+    try ctx.processMessage(.{ .id = 23, .method = "Target.getTargetInfo" });
+    try ctx.expectSentResult(.{ .targetInfo = .{ .type = "browser" } }, .{ .id = 23 });
+    try ctx.processMessage(.{ .id = 24, .method = "Target.getTargetInfo", .sessionId = "BSID-1" });
+    try ctx.expectSentResult(.{ .targetInfo = .{ .type = "browser" } }, .{ .id = 24, .session_id = "BSID-1" });
 }
 
 test "cdp.target: issue#474: attach to just created target" {
