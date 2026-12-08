@@ -28,6 +28,10 @@ inputs:
     description: 'Retention of the uploaded artifact'
     required: false
     default: '1'
+  dev-fast-snapshot:
+    description: 'Build the v8 snapshot creator with -Ddev_fast: seconds to compile instead of minutes, on a snapshot cache miss'
+    required: false
+    default: 'false'
 
 outputs:
   reused-run-id:
@@ -84,6 +88,8 @@ runs:
       uses: ./.github/actions/install
     - if: steps.main.outputs.run_id == ''
       uses: ./.github/actions/v8-snapshot
+      with:
+        dev-fast: ${{ inputs.dev-fast-snapshot }}
 
     - name: zig build release
       if: steps.main.outputs.run_id == ''

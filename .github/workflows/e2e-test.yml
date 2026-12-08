@@ -58,6 +58,7 @@ jobs:
       - uses: ./.github/actions/build-release
         with:
           retention-days: ${{ github.event_name == 'push' && 3 || 1 }}
+          dev-fast-snapshot: true
 
   zig-build-base:
     name: zig build base
@@ -85,6 +86,7 @@ jobs:
           ref: HEAD^1
           reuse-main: true
           artifact-name: lightpanda-linux-x86-build-base
+          dev-fast-snapshot: true
 
   demo-runner:
     strategy:

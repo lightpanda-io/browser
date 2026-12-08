@@ -128,3 +128,27 @@ runs:
       run: |
         mkdir -p v8
         ln -s ${{ inputs.cache-dir }}/v8/libc_v8.a v8/libc_v8${{inputs.debug == 'true' && '_debug' || '' }}.a
+
+    # The shared V8 lib, for -Ddev_fast builds (the v8 snapshot creator).
+    # zig-v8-fork only publishes it for linux x86_64. Its own cache: the .a
+    # cache above would hit and skip the download. It must be named
+    # libc_v8.so; the exe finds it at runtime through an rpath to its
+    # directory (the symlink's target, under cache-dir).
+    - name: Cache v8 shared lib
+      id: cache-v8-so
+      if: ${{ inputs.os == 'linux' && inputs.arch == 'x86_64' }}
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ inputs.cache-dir }}/v8-so
+        key: libc_v8_${{ inputs.v8 }}_${{ inputs.os }}_${{ inputs.arch }}_${{ inputs.zig-v8 }}.so
+
+    - if: ${{ inputs.os == 'linux' && inputs.arch == 'x86_64' && steps.cache-v8-so.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        mkdir -p ${{ inputs.cache-dir }}/v8-so
+        wget -O ${{ inputs.cache-dir }}/v8-so/libc_v8.so https://github.com/lightpanda-io/zig-v8-fork/releases/download/${{ inputs.zig-v8 }}/libc_v8_${{ inputs.v8 }}_${{ inputs.os }}_${{ inputs.arch }}.so
+
+    - name: install v8 shared lib
+      if: ${{ inputs.os == 'linux' && inputs.arch == 'x86_64' }}
+      shell: bash
+      run: ln -s ${{ inputs.cache-dir }}/v8-so/libc_v8.so v8/libc_v8.so
