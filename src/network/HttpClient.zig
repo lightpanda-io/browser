@@ -2441,7 +2441,7 @@ fn continueTransfer(self: *Client, transfer: *Transfer) !void {
 // Drops the challenge a transfer is parked on, and delivers the 401/407
 // response that raised it, materialized before the transfer was parked. A
 // refused CONNECT has no such response and fails.
-fn cancelAuthChallenge(self: *Client, transfer: *Transfer) !void {
+pub fn cancelAuthChallenge(self: *Client, transfer: *Transfer) !void {
     if (comptime lp.IS_DEBUG) {
         log.debug(.http, "cancel auth challenge", .{ .intercepted = self.intercepted });
     }
