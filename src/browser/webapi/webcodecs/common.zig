@@ -25,13 +25,15 @@ const js = @import("../../js/js.zig");
 pub const Transfer = struct {
     buffers: []const js.Value,
 
-    // DataCloneError for a duplicate or an already detached ArrayBuffer.
+    // DataCloneError for a duplicate, or an ArrayBuffer that is already
+    // detached or can't be. Runs no page code: callers read their data's bytes
+    // before it and copy them after it.
     pub fn check(self: Transfer) !void {
         for (self.buffers, 0..) |buffer, i| {
             if (buffer.isArrayBuffer() == false) {
                 return error.TypeError;
             }
-            if (isDetached(buffer)) {
+            if (buffer.isDetachedArrayBuffer() or buffer.isDetachableArrayBuffer() == false) {
                 return error.DataClone;
             }
             for (self.buffers[0..i]) |previous| {
@@ -45,14 +47,7 @@ pub const Transfer = struct {
     // We always copy the data, so transferring is just detaching.
     pub fn detach(self: Transfer) !void {
         for (self.buffers) |buffer| {
-            // ArrayBuffer.prototype.transfer() detaches the receiver. The
-            // new buffer it returns is simply dropped.
-            _ = try buffer.toObject().callMethod(js.Value, "transfer", .{@as(u32, 0)});
+            try buffer.detachArrayBuffer();
         }
-    }
-
-    fn isDetached(buffer: js.Value) bool {
-        const detached = buffer.toObject().get("detached") catch return false;
-        return detached.isTrue();
     }
 };
