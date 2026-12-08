@@ -403,3 +403,36 @@
   el.innerHTML = 'x\uFEFFy';
   testing.expectEqual('x\uFEFFy', el.textContent);
 </script>
+
+<div id=slots><div id=no_slot><p>no slot</p>loose</div><div id=hidden_slot><p>slot in display:none</p></div><div id=shown_slot><p>slotted</p>text</div><div id=named_slot><p slot=missing>no such slot</p><p slot=here>named</p></div></div>
+<script id=innerTextShadowHost>
+{
+  const shadow = (id, html) => {
+    const root = document.getElementById(id).attachShadow({ mode: 'open' });
+    root.innerHTML = html;
+    return root;
+  };
+  shadow('no_slot', 'shadow only');
+  shadow('hidden_slot', "<div style='display: none'><slot></slot></div>");
+  shadow('shown_slot', '<slot></slot>');
+  shadow('named_slot', "<slot name=here></slot>");
+  // Only what a rendered slot takes; the shadow tree's own text isn't included
+  testing.expectEqual('slotted\n\ntext\n\nnamed', $('#slots').innerText);
+  testing.expectEqual('', $('#no_slot').innerText);
+}
+</script>
+
+<div id=fallback_host><b>assigned</b></div>
+<div id=fallback_empty_host></div>
+<script id=innerTextSlotFallback>
+{
+  // innerText inside the shadow tree walks the slot's own children, not what
+  // is assigned to it: its fallback, which renders only when nothing is
+  const used = $('#fallback_host').attachShadow({ mode: 'open' });
+  used.innerHTML = '<div><slot>fallback</slot></div>';
+  testing.expectEqual('', used.firstElementChild.innerText);
+  const unused = $('#fallback_empty_host').attachShadow({ mode: 'open' });
+  unused.innerHTML = '<div><slot>fallback</slot></div>';
+  testing.expectEqual('fallback', unused.firstElementChild.innerText);
+}
+</script>

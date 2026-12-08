@@ -823,6 +823,18 @@ fn collectInnerText(self: *HtmlElement, state: *InnerTextState, row_group: bool)
 
     var it = el.asNode().childrenIterator();
     while (it.next()) |child| {
+        // A shadow host's child renders only through the slot it's assigned
+        // to, and only if that slot is rendered. A slot's fallback renders
+        // only when nothing is assigned to it.
+        if (child.isOutsideFlatTree()) {
+            continue;
+        }
+        if (el._flags.shadow_host) {
+            const slot = child.assignedSlot(state.style_manager.frame).?;
+            if (state.style_manager.isHidden(slot.asElement(), .{})) {
+                continue;
+            }
+        }
         switch (child._type) {
             .element => {
                 const e = child.subtype(Node.Element);
