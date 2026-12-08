@@ -240,6 +240,26 @@ pub fn parseLenient(input: []const u8) !Mime {
     return parse(input[comma + 1 ..]) catch parse(input);
 }
 
+/// The header value up to its first comma outside a quoted string: Chrome's
+/// XHR takes its MIME type from the first of comma-joined values.
+pub fn firstValue(input: []const u8) []const u8 {
+    var in_quotes = false;
+    var i: usize = 0;
+    while (i < input.len) : (i += 1) {
+        switch (input[i]) {
+            '"' => in_quotes = !in_quotes,
+            '\\' => if (in_quotes) {
+                i += 1;
+            },
+            ',' => if (in_quotes == false) {
+                return input[0..i];
+            },
+            else => {},
+        }
+    }
+    return input;
+}
+
 pub fn bomCharset(body: []const u8) ?[]const u8 {
     if (std.mem.startsWith(u8, body, &.{ 0xEF, 0xBB, 0xBF })) {
         return "UTF-8";
@@ -1067,6 +1087,13 @@ test "Mime: parseLenient takes the last comma-joined value" {
     }
     try testing.expectError(error.Invalid, parseLenient("text, html"));
     try testing.expectError(error.Invalid, parseLenient("garbage"));
+}
+
+test "Mime: firstValue" {
+    try testing.expectString("application/json", firstValue("application/json, charset=utf-8"));
+    try testing.expectString("text/plain; charset=gbk", firstValue("text/plain; charset=gbk"));
+    try testing.expectString("text/html;x=\"a,\\\"b\"", firstValue("text/html;x=\"a,\\\"b\", text/xml"));
+    try testing.expectString("", firstValue(", text/xml"));
 }
 
 test "Mime: malformed parameters are ignored" {

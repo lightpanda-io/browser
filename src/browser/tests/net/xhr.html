@@ -90,6 +90,45 @@
   }
 </script>
 
+<script id=xhr_invalid_content_type type=module>
+  {
+    // A malformed Content-Type does not fail the request.
+    const state = await testing.async();
+
+    const req = new XMLHttpRequest();
+    req.onload = () => { state.resolve() };
+    req.onerror = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/invalid_content_type');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual(4, req.readyState);
+      testing.expectEqual(200, req.status);
+      testing.expectEqual('{"over":"9000!!!"}', req.responseText);
+      testing.expectEqual('application/json, charset=utf-8', req.getResponseHeader('Content-Type'));
+    });
+  }
+</script>
+
+<script id=xhr_invalid_content_type_first_value type=module>
+  {
+    // The MIME type comes from the first of comma-joined values.
+    const state = await testing.async();
+
+    const req = new XMLHttpRequest();
+    req.responseType = 'blob';
+    req.onload = () => { state.resolve() };
+    req.onerror = () => { state.resolve() };
+    req.open('GET', 'http://127.0.0.1:9582/xhr/invalid_content_type');
+    req.send();
+
+    await state.done(() => {
+      testing.expectEqual(200, req.status);
+      testing.expectEqual('application/json', req.response.type);
+    });
+  }
+</script>
+
 <script id=xhr4 type=module>
   {
     const state = await testing.async();

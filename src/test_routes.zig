@@ -268,6 +268,14 @@ pub fn handle(req: *std.http.Server.Request) !void {
         return systemOne(req, req_allocator);
     }
 
+    if (std.mem.eql(u8, path, "/xhr/invalid_content_type")) {
+        return req.respond("{\"over\":\"9000!!!\"}", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "application/json, charset=utf-8" },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/xhr/redirect")) {
         return req.respond("", .{
             .status = .found,

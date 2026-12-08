@@ -454,13 +454,7 @@ pub fn send(self: *XMLHttpRequest, body_: ?BodyInit, exec_: *const Execution) !v
 
     for (resp.headers) |hdr| {
         if (std.mem.eql(u8, hdr.name, "content-type")) {
-            self.applyContentType(hdr.value) catch |e| {
-                log.info(.http, "invalid content type", .{
-                    .content_Type = hdr.value,
-                    .err = e,
-                    .url = self._url,
-                });
-            };
+            try self.applyContentType(hdr.value);
             break;
         }
     }
@@ -801,8 +795,19 @@ fn getResponseXML(self: *XMLHttpRequest, exec: *const Execution) !?*Node.Documen
 }
 
 fn applyContentType(self: *XMLHttpRequest, content_type: []const u8) !void {
-    self._response_mime = try Mime.parse(content_type);
-    self._response_mime_raw = try self._arena.dupe(u8, std.mem.trim(u8, content_type, &std.ascii.whitespace));
+    // Like Chrome, the MIME type comes from the first of comma-joined values.
+    const value = std.mem.trim(u8, Mime.firstValue(content_type), &std.ascii.whitespace);
+    // An invalid one leaves the response MIME type unset, so it falls back to
+    // text/xml; it does not fail the request.
+    self._response_mime = Mime.parse(value) catch |err| {
+        log.info(.http, "invalid content type", .{
+            .content_type = content_type,
+            .err = err,
+            .url = self._url,
+        });
+        return;
+    };
+    self._response_mime_raw = try self._arena.dupe(u8, value);
 }
 
 fn applyResponseHeaders(self: *XMLHttpRequest, headers: []const http.Header, cross_origin: bool, allow_wildcard: bool) !void {
@@ -875,14 +880,7 @@ fn httpHeaderDoneCallback(transfer: *Transfer) !Transfer.HeaderResult {
     }
 
     if (transfer.contentType()) |ct| {
-        self.applyContentType(ct) catch |e| {
-            log.info(.http, "invalid content type", .{
-                .content_Type = ct,
-                .err = e,
-                .url = self._url,
-            });
-            return .abort;
-        };
+        try self.applyContentType(ct);
     }
 
     try self.applyResponseHeaders(transfer.responseHeaders(), transfer._cors_cross_origin, !transfer.req.credentialsAllowed());
