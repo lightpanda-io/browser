@@ -152,14 +152,14 @@
     ok: await derive(256),
     nullLength: await derive(null),
     // [EnforceRange]: -8 used to wrap to 2^32 - 8 bits.
+    negative: await derive(-8),
     nan: await derive(NaN),
     infinity: await derive(Infinity),
     tooLarge: await derive(2 ** 32 + 8),
   };
-  // Lightpanda only: Chrome has neither [EnforceRange] here nor a PBKDF2 cost
-  // limit, so each of these is a huge job that stalls its crypto thread.
+  // Lightpanda only: Chrome has no PBKDF2 cost limit, so each of these is a
+  // huge job that stalls its crypto thread.
   const costly = testing.IS_TEST_RUNNER ? {
-    negative: await derive(-8),
     // Valid lengths whose cost (blocks * iterations) is over the PBKDF2 limit.
     hugeLength: await derive(2 ** 32 - 8, 100000),
     hugeIterations: await derive(256, 2 ** 24 + 1),
@@ -169,13 +169,10 @@
   await state.done(() => {
     testing.expectEqual(null, results.ok);
     testing.expectEqual("OperationError", results.nullLength);
-    testing.diverges("Chrome doesn't apply [EnforceRange] to deriveBits' length", () => {
-      for (const name of ["nan", "infinity", "tooLarge"]) {
-        testing.expectEqual(`${name}: TypeError`, `${name}: ${results[name]}`);
-      }
-    });
+    for (const name of ["negative", "nan", "infinity", "tooLarge"]) {
+      testing.expectEqual(`${name}: TypeError`, `${name}: ${results[name]}`);
+    }
     if (costly) {
-      testing.expectEqual("TypeError", costly.negative);
       testing.expectEqual("OperationError", costly.hugeLength);
       testing.expectEqual("OperationError", costly.hugeIterations);
     }
