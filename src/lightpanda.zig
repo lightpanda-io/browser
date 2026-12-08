@@ -595,6 +595,7 @@ fn writeJsonEnvelope(writer: *std.Io.Writer, frame: ?*Frame, dump_mode: ?Config.
     try std.json.Stringify.value(.{
         .url = if (meta) |m| m.url else "",
         .http_status = if (meta) |m| m.status orelse 0 else 0,
+        .title = if (frame) |f| try f.getTitle() else null,
         .headers = if (meta) |m| m.headers else &.{},
         .dump = if (dump_mode) |mode| @tagName(mode) else "",
         .content = content,
@@ -733,6 +734,18 @@ test "writeJsonEnvelope: null frame" {
     }, aw.written());
     try testing.expect(std.mem.find(u8, aw.written(), "\"error\":null") != null);
     try testing.expect(std.mem.find(u8, aw.written(), "\"page_status\":null") != null);
+    try testing.expect(std.mem.find(u8, aw.written(), "\"title\":null") != null);
+}
+
+test "writeJsonEnvelope: title" {
+    var page = try testing.pageTest("structured_data.html", .{});
+    defer page.close();
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+
+    try writeJsonEnvelope(&aw.writer, page.frame().?, .markdown, "", null);
+    try testing.expectJson(.{ .title = "Blue Kettle", .dump = "markdown" }, aw.written());
 }
 
 test "writeJsonEnvelope: page status" {
