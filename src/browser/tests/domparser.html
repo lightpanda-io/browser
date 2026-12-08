@@ -619,18 +619,19 @@
     '<?1x?><a/>',
     '<?xml version="2.0"?><a/>', // only 1.x versions are accepted
     '<?xml version="10.0"?><a/>',
-    '<?xml version="1."?><a/>',  // VersionNum is '1.' [0-9]+
     '<?xml version=1.0?><a/>',
     '<?xml encoding="UTF-8"?><a/>', // version is required
     '<a>&undefined;</a>',        // no DTD declares the entity
   ]) {
     testing.expectEqual(bad + ' -> error', bad + (isError(p.parseFromString(bad, 'text/xml')) ? ' -> error' : ' -> ok'));
   }
+  // VersionNum is '1.' [0-9]+
+  testing.diverges("Chrome 159 accepts version=\"1.\"", () => {
+    testing.expectEqual(true, isError(p.parseFromString('<?xml version="1."?><a/>', 'text/xml')));
+  });
   // An external DTD the parser doesn't read could declare it, so it isn't a
   // well-formedness error.
-  testing.diverges("Chrome rejects an entity an unread external DTD could declare", () => {
-    testing.expectEqual(false, isError(p.parseFromString('<!DOCTYPE a SYSTEM "a.dtd"><a>&undefined;</a>', 'text/xml')));
-  });
+  testing.expectEqual(false, isError(p.parseFromString('<!DOCTYPE a SYSTEM "a.dtd"><a>&undefined;</a>', 'text/xml')));
 
   // legal documents must not be flagged
   for (const good of [

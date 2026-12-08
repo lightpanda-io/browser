@@ -1583,11 +1583,18 @@
   testing.expectEqual(['BODY:true:true:true'], selectstarts);
   testing.expectEqual(true, bodySelected());
 
-  // focus alone doesn't count
+  // with no selection, the focused host
   reset();
   host.innerHTML = 'abc';
   host.focus();
   getSelection().removeAllRanges();
+  testing.expectEqual(true, selectAll());
+  testing.expectEqual(['host:true:true:true'], selectstarts);
+  testing.expectEqual('abc', getSelection().toString());
+
+  // a selection outside it wins over focus
+  host.focus();
+  getSelection().collapse($('#plain').firstChild, 1);
   testing.expectEqual(true, selectAll());
   testing.expectEqual(['BODY:true:true:true'], selectstarts);
   testing.expectEqual(true, bodySelected());
