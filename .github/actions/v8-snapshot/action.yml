@@ -14,6 +14,10 @@ inputs:
     description: 'zig-v8 release tag the prebuilt lib came from'
     required: false
     default: 'v0.6.4'
+  dev-fast:
+    description: 'Build the snapshot creator with -Ddev_fast (linux x86_64 only, needs v8/libc_v8.so from the install action)'
+    required: false
+    default: 'false'
 
 runs:
   using: "composite"
@@ -23,7 +27,7 @@ runs:
       # snapshot.
     - name: V8 snapshot cache key
       id: snapshot_cache_key
-      run: echo "hash=v8-snapshot-${{ inputs.os }}_${{ inputs.arch }}-${{ inputs.zig-v8 }}-$(git log -n 1 --pretty=format:%H --
+      run: echo "hash=v8-snapshot-${{ inputs.os }}_${{ inputs.arch }}${{ inputs.dev-fast == 'true' && '-dev_fast' || '' }}-${{ inputs.zig-v8 }}-$(git log -n 1 --pretty=format:%H --
                  src/browser/js/bridge.zig
                  src/browser/js/Snapshot.zig
                  src/browser/webapi
@@ -43,5 +47,15 @@ runs:
     # Generate snapshot on cache miss.
     - name: v8 snapshot
       shell: bash
-      if: hashFiles('src/snapshot.bin') == ''
+      if: hashFiles('src/snapshot.bin') == '' && inputs.dev-fast != 'true'
       run: zig build -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast snapshot_creator -- src/snapshot.bin
+
+    # The dev_fast creator compiles in seconds instead of minutes. Its
+    # snapshot isn't byte-identical to a ReleaseFast one (hence the own cache
+    # key), but a release binary embedding it passed the same
+    # src/browser/tests fixtures as one embedding a ReleaseFast snapshot.
+    # The .so path is absolute: it becomes the creator's rpath.
+    - name: v8 snapshot (dev_fast)
+      shell: bash
+      if: hashFiles('src/snapshot.bin') == '' && inputs.dev-fast == 'true'
+      run: zig build -Ddev_fast -Dprebuilt_v8_path="$PWD/v8/libc_v8.so" snapshot_creator -- src/snapshot.bin
