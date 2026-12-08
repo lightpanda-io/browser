@@ -88,6 +88,8 @@ const Known = struct {
     // A copy: a rule removed and another added can share an address
     selector_text: []const u8,
     declarations: []const DeclarationBlock.Entry,
+    // idBit of every id `declarations` has, gives lookup a quick skip path
+    declared: u64,
     container: u16,
     rank: u16,
     // Document order, from 1. 0 for a rule gone from the sheets, whose
@@ -98,6 +100,7 @@ const Known = struct {
     fn kill(self: *Known) void {
         self.order = 0;
         self.declarations = &.{};
+        self.declared = 0;
     }
 
     fn priority(self: *const Known, specificity: u32) u64 {
@@ -139,8 +142,8 @@ const Winner = struct {
 
 const Declared = struct {
     value: []const u8,
-    // The shorthand `value` is a declaration of, when it uses var(): its
-    // longhand is known once that's substituted.
+    // The shorthand `value` is a declaration of, when it uses var() (its
+    // longhand is known once that's substituted) or is layered.
     shorthand: ?properties.Id = null,
 };
 
@@ -314,6 +317,9 @@ const Lookup = struct {
             const known = &kept.known.items[rule.known];
             // Before the selector: few of an element's rules declare the one
             // property asked for. None for a rule that's gone.
+            if (known.declared & self.wanted.bits == 0) {
+                continue;
+            }
             const first = self.wanted.findAmong(n, known.declarations) orelse continue;
             const normal = known.priority(rule.specificity);
             // Before the selector too: matching after would mean a second scan
@@ -339,12 +345,17 @@ const Lookup = struct {
 const Wanted = struct {
     ids: [1 + shorthands.max_covering]properties.Id,
     len: u8,
+    bits: u64, // idBit of each
 
     fn init(id: properties.Id) Wanted {
         const covering = shorthands.covering(id);
         var ids: [1 + shorthands.max_covering]properties.Id = @splat(id);
         @memcpy(ids[1..][0..covering.len], covering);
-        return .{ .ids = ids, .len = @intCast(1 + covering.len) };
+        var bits = idBit(id);
+        for (covering) |shorthand| {
+            bits |= idBit(shorthand);
+        }
+        return .{ .ids = ids, .len = @intCast(1 + covering.len), .bits = bits };
     }
 
     fn matches(self: Wanted, entry_id: properties.Id) bool {
@@ -372,6 +383,20 @@ const Wanted = struct {
         return null;
     }
 };
+
+// A rule declares a few of hundreds of ids: one bit each, shared mod 64, tells
+// most rules apart from those declaring what a read wants.
+fn idBit(id: properties.Id) u64 {
+    return @as(u64, 1) << @intCast(@backingInt(id) % 64);
+}
+
+fn declaredBits(entries: []const DeclarationBlock.Entry) u64 {
+    var bits: u64 = 0;
+    for (entries) |*entry| {
+        bits |= idBit(entry._id);
+    }
+    return bits;
+}
 
 // The declaration of what `wanted` reads that wins in one block, `entries`
 // starting at the first one it wants: the last of the most important valid
@@ -416,6 +441,13 @@ fn readable(id: properties.Id, shorthand: ?properties.Id, value: []const u8) ?De
         // What a var() stands for can be any part of the shorthand. Other
         // substitutions stand for one, which the grammar leaves unchecked.
         if (grammar.usesVar(value)) {
+            return .{ .value = value, .shorthand = s };
+        }
+        if (shorthands.isLayered(s)) {
+            if (shorthands.accepts(s, value) == false) {
+                // layers are only joined on read
+                return null;
+            }
             return .{ .value = value, .shorthand = s };
         }
         return .{ .value = shorthands.longhand(s, id, value) orelse return null };
@@ -475,6 +507,7 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
                 known.order = order;
                 known.rank = source.rank;
                 known.declarations = source.declarations;
+                known.declared = declaredBits(source.declarations);
                 known.generation = kept.generation;
                 return;
             }
@@ -489,6 +522,7 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
     try kept.known.append(arena, .{
         .selector_text = selector_text,
         .declarations = source.declarations,
+        .declared = declaredBits(source.declarations),
         .container = source.container,
         .rank = source.rank,
         .order = order,

@@ -10293,12 +10293,22 @@ pub fn cascadedValue(self: *StyleManager, allocator: Allocator, el: *Element, id
         return declared.value;
     }
     var buf: Var.Buffer = undefined;
-    var out: Var.Out = .{ .buf = &buf };
-    // No memo keeps the result: the variables it reads reach nothing
-    if (self.expandVars(el, .empty, declared.value, &out, 0) == false) {
-        return Var.invalid;
+    var expanded = declared.value;
+    if (Var.in(declared.value)) {
+        var out: Var.Out = .{ .buf = &buf };
+        // No memo keeps the result: the variables it reads reach nothing
+        if (self.expandVars(el, .empty, declared.value, &out, 0) == false) {
+            return Var.invalid;
+        }
+        expanded = std.mem.trim(u8, buf[0..out.len], &std.ascii.whitespace);
     }
-    const expanded = std.mem.trim(u8, buf[0..out.len], &std.ascii.whitespace);
+    if (declared.shorthand) |shorthand| {
+        if (shorthands.isLayered(shorthand)) {
+            // Already in `allocator`
+            const value = shorthands.layeredLonghand(allocator, shorthand, id, expanded) catch return null;
+            return value orelse Var.invalid;
+        }
+    }
     // Invalid once substituted, the declaration still wins: as `unset`
     const value = if (declared.shorthand) |shorthand|
         shorthands.longhand(shorthand, id, expanded) orelse return Var.invalid

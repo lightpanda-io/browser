@@ -28,6 +28,7 @@ const grammar = @import("grammar.zig");
 const properties = @import("properties.zig");
 
 const Id = properties.Id;
+const Allocator = std.mem.Allocator;
 const Component = grammar.Component;
 
 const Shorthand = struct {
@@ -51,6 +52,13 @@ const border_longhands = [_]Id{
     .@"border-image-repeat",
 };
 
+// background-position is itself a shorthand of its two axes
+const background_longhands = [_]Id{
+    .@"background-color",    .@"background-image", .@"background-position-x", .@"background-position-y",
+    .@"background-position", .@"background-size",  .@"background-repeat",     .@"background-attachment",
+    .@"background-origin",   .@"background-clip",
+};
+
 const table = [_]Shorthand{
     .{ .name = .font, .longhands = &font_longhands },
     .{ .name = .flex, .longhands = &.{ .@"flex-grow", .@"flex-shrink", .@"flex-basis" } },
@@ -61,6 +69,8 @@ const table = [_]Shorthand{
     .{ .name = .@"border-right", .longhands = &.{ .@"border-right-width", .@"border-right-style", .@"border-right-color" } },
     .{ .name = .@"border-bottom", .longhands = &.{ .@"border-bottom-width", .@"border-bottom-style", .@"border-bottom-color" } },
     .{ .name = .@"border-left", .longhands = &.{ .@"border-left-width", .@"border-left-style", .@"border-left-color" } },
+    .{ .name = .background, .longhands = &background_longhands },
+    .{ .name = .@"background-position", .longhands = &.{ .@"background-position-x", .@"background-position-y" } },
 };
 
 pub const max_covering = 2;
@@ -129,12 +139,22 @@ pub fn overrides(shorthand: Id, other: Id) bool {
 
 /// Whether `value`, with no var() in it, is valid for shorthand `shorthand`.
 pub fn accepts(shorthand: Id, value: []const u8) bool {
+    if (isLayered(shorthand)) {
+        return validLayers(shorthand, value);
+    }
     const first = (find(shorthand) orelse return true).longhands[0];
     return longhand(shorthand, first, value) != null;
 }
 
+/// Whether shorthand takes comma-separated layers: the value of
+/// each longhand is one per layer, from layeredLonghand.
+pub fn isLayered(shorthand: Id) bool {
+    return shorthand == .background or shorthand == .@"background-position";
+}
+
 /// The value shorthand `shorthand`, declared as `value` with no var() left in
-/// it, gives its longhand `id`; null when `value` is invalid.
+/// it, gives its longhand `id`; null when `value` is invalid. Not for a
+/// layered one.
 pub fn longhand(shorthand: Id, id: Id, value: []const u8) ?[]const u8 {
     const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
     if (grammar.isCssWideKeyword(trimmed)) {
@@ -146,8 +166,43 @@ pub fn longhand(shorthand: Id, id: Id, value: []const u8) ?[]const u8 {
         .@"flex-flow" => flexFlow(id, trimmed),
         .gap => gap(id, trimmed),
         .border, .@"border-top", .@"border-right", .@"border-bottom", .@"border-left" => border(id, trimmed),
+        .background, .@"background-position" => unreachable,
         else => null,
     };
+}
+
+/// longhand for a layered shorthand: its layers' values, joined by commas,
+/// in `allocator` (never a slice of `value`).
+pub fn layeredLonghand(allocator: Allocator, shorthand: Id, id: Id, value: []const u8) Allocator.Error!?[]const u8 {
+    const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+    if (grammar.isCssWideKeyword(trimmed)) {
+        return try allocator.dupe(u8, trimmed);
+    }
+    // A color before the last layer voids them all: check every one first
+    if (validLayers(shorthand, trimmed) == false) {
+        return null;
+    }
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    var it: grammar.Components = .init(trimmed);
+    var first = true;
+    while (nextLayer(shorthand, &it)) |parsed| {
+        if (id == .@"background-color") {
+            // Only the last layer has one
+            if (parsed.final) {
+                return try allocator.dupe(u8, parsed.layer.color orelse initial(id));
+            }
+            continue;
+        }
+        if (first == false) {
+            out.writer.writeAll(", ") catch return error.OutOfMemory;
+        }
+        first = false;
+        parsed.layer.write(id, &out.writer) catch return error.OutOfMemory;
+        if (parsed.final) {
+            break;
+        }
+    }
+    return out.written();
 }
 
 fn initial(id: Id) []const u8 {
@@ -400,6 +455,413 @@ fn border(id: Id, value: []const u8) ?[]const u8 {
     };
 }
 
+// `<bg-layer>#, <final-bg-layer>`
+fn validLayers(shorthand: Id, value: []const u8) bool {
+    var it: grammar.Components = .init(value);
+    while (nextLayer(shorthand, &it)) |parsed| {
+        if (parsed.final) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const Parsed = struct {
+    layer: Layer,
+    // no comma after it
+    final: bool,
+};
+
+// The layer `it` is at, up to the comma after it; null when it's invalid or
+// there's none.
+fn nextLayer(shorthand: Id, it: *grammar.Components) ?Parsed {
+    var layer: Layer = .{};
+    var boxes: [2]Component = undefined;
+    var box_count: usize = 0;
+    var empty = true;
+    const final = while (it.next()) |c| {
+        if (c.token == .comma) {
+            break false;
+        }
+        empty = false;
+        if (isPositionPart(c)) {
+            if (layer.position != null) {
+                return null;
+            }
+            var parts: [4]Component = undefined;
+            parts[0] = c;
+            var len: usize = 1;
+            while (true) {
+                var peek = it.*;
+                const part = peek.next() orelse break;
+                if (isPositionPart(part) == false) {
+                    break;
+                }
+                if (len == parts.len) {
+                    return null;
+                }
+                parts[len] = part;
+                len += 1;
+                it.* = peek;
+            }
+            layer.position = Position.init(parts[0..len]) orelse return null;
+            if (shorthand == .background) {
+                var peek = it.*;
+                if (peek.next()) |slash| {
+                    if (slash.isDelim('/')) {
+                        it.* = peek;
+                        layer.size = Size.init(it) orelse return null;
+                    }
+                }
+            }
+            continue;
+        }
+        if (shorthand == .@"background-position") {
+            return null;
+        }
+        if (c.isKeyword(&.{ "repeat-x", "repeat-y" }) or c.isKeyword(&repeat_styles)) {
+            if (layer.repeat != null) {
+                return null;
+            }
+            layer.repeat = .{ .first = c };
+            if (c.isKeyword(&repeat_styles)) {
+                var peek = it.*;
+                if (peek.next()) |second| {
+                    if (second.isKeyword(&repeat_styles)) {
+                        layer.repeat.?.second = second;
+                        it.* = peek;
+                    }
+                }
+            }
+            continue;
+        }
+        if (c.isKeyword(&.{ "scroll", "fixed", "local" })) {
+            if (layer.attachment != null) return null;
+            layer.attachment = c.text;
+            continue;
+        }
+        if (c.isKeyword(&visual_boxes) or c.isKeyword(&clip_only_boxes)) {
+            if (box_count == boxes.len) return null;
+            boxes[box_count] = c;
+            box_count += 1;
+            continue;
+        }
+        if (c.token == .url or c.isKeyword(&.{"none"}) or (c.token == .function and isColor(c.text) == false)) {
+            if (layer.image != null) return null;
+            layer.image = c.text;
+            continue;
+        }
+        if (layer.color == null and isColor(c.text)) {
+            layer.color = c.text;
+            continue;
+        }
+        return null;
+    } else true;
+
+    if (empty or (layer.color != null and final == false)) {
+        return null;
+    }
+    switch (box_count) {
+        0 => {},
+        1 => {
+            const box = boxes[0];
+            if (box.isKeyword(&visual_boxes)) {
+                layer.origin = box.text;
+                layer.clip = box.text;
+            } else {
+                // `text` clips only; `border-area` draws from the border box
+                if (box.isKeyword(&.{"border-area"})) {
+                    layer.origin = "border-box";
+                }
+                layer.clip = box.text;
+            }
+        },
+        else => {
+            // A box only clip takes is the clip, in either order
+            const swap = boxes[0].isKeyword(&clip_only_boxes);
+            const origin = if (swap) boxes[1] else boxes[0];
+            if (origin.isKeyword(&visual_boxes) == false) {
+                return null;
+            }
+            layer.origin = origin.text;
+            layer.clip = if (swap) boxes[0].text else boxes[1].text;
+        },
+    }
+    return .{ .layer = layer, .final = final };
+}
+
+const repeat_styles = [_][]const u8{ "repeat", "space", "round", "no-repeat" };
+const visual_boxes = [_][]const u8{ "border-box", "padding-box", "content-box" };
+const clip_only_boxes = [_][]const u8{ "text", "border-area" };
+
+const Layer = struct {
+    image: ?[]const u8 = null,
+    position: ?Position = null,
+    size: ?Size = null,
+    repeat: ?Repeat = null,
+    attachment: ?[]const u8 = null,
+    origin: ?[]const u8 = null,
+    clip: ?[]const u8 = null,
+    color: ?[]const u8 = null,
+
+    // Its value for `id`, as Chrome computes it where that's the same text
+    fn write(self: *const Layer, id: Id, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const position = self.position orelse Position.initial;
+        switch (id) {
+            .@"background-image" => try w.writeAll(self.image orelse "none"),
+            .@"background-position-x" => try position.x.write(w),
+            .@"background-position-y" => try position.y.write(w),
+            .@"background-position" => {
+                try position.x.write(w);
+                try w.writeByte(' ');
+                try position.y.write(w);
+            },
+            .@"background-size" => if (self.size) |size| try size.write(w) else try w.writeAll("auto"),
+            .@"background-repeat" => if (self.repeat) |repeat| try repeat.write(w) else try w.writeAll("repeat"),
+            .@"background-attachment" => try w.writeAll(self.attachment orelse "scroll"),
+            .@"background-origin" => try w.writeAll(self.origin orelse "padding-box"),
+            .@"background-clip" => try w.writeAll(self.clip orelse "border-box"),
+            else => unreachable,
+        }
+    }
+};
+
+fn isPositionPart(c: Component) bool {
+    return Side.of(c) != null or c.isLengthPercentage(.any);
+}
+
+const Side = enum {
+    left,
+    right,
+    top,
+    bottom,
+    center,
+
+    fn of(c: Component) ?Side {
+        inline for (.{ Side.left, Side.right, Side.top, Side.bottom, Side.center }) |side| {
+            if (c.isKeyword(&.{@tagName(side)})) {
+                return side;
+            }
+        }
+        return null;
+    }
+
+    fn edge(self: Side, offset: ?Component) Edge {
+        return .{
+            .from = switch (self) {
+                .left, .top => .start,
+                .right, .bottom => .end,
+                .center => .center,
+            },
+            .offset = offset,
+        };
+    }
+};
+
+// Where an axis's position is, from one of its edges
+const Edge = struct {
+    from: enum { start, center, end },
+    offset: ?Component = null,
+
+    fn write(self: Edge, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const offset = self.offset orelse return w.writeAll(switch (self.from) {
+            .start => "0%",
+            .center => "50%",
+            .end => "100%",
+        });
+        if (self.from == .start) {
+            return writeLength(offset, w);
+        }
+        if (isZero(offset)) {
+            return w.writeAll("100%");
+        }
+        if (offset.token == .percentage) {
+            const percent = std.fmt.parseFloat(f64, offset.text[0 .. offset.text.len - 1]) catch 0;
+            return w.print("{d}%", .{100 - percent});
+        }
+        try w.writeAll("calc(100% - ");
+        try writeLength(offset, w);
+        try w.writeByte(')');
+    }
+};
+
+// `<bg-position>`: 1 to 4 components
+const Position = struct {
+    x: Edge,
+    y: Edge,
+
+    const initial: Position = .{ .x = .{ .from = .start }, .y = .{ .from = .start } };
+
+    fn init(parts: []const Component) ?Position {
+        return switch (parts.len) {
+            1 => one(parts[0]),
+            2 => two(parts[0], parts[1]),
+            else => withOffsets(parts),
+        };
+    }
+
+    fn one(c: Component) Position {
+        const center: Edge = .{ .from = .center };
+        const side = Side.of(c) orelse return .{ .x = .{ .from = .start, .offset = c }, .y = center };
+        return switch (side) {
+            .top, .bottom => .{ .x = center, .y = side.edge(null) },
+            else => .{ .x = side.edge(null), .y = center },
+        };
+    }
+
+    // `[left | center | right | <lp>] [top | center | bottom | <lp>]`, or two
+    // keywords the other way round
+    fn two(a: Component, b: Component) ?Position {
+        var first = a;
+        var second = b;
+        const side_a = Side.of(a);
+        const side_b = Side.of(b);
+        if (side_a == .top or side_a == .bottom or side_b == .left or side_b == .right) {
+            if (side_a == null or side_b == null) {
+                return null;
+            }
+            first = b;
+            second = a;
+        }
+        const x = Side.of(first);
+        const y = Side.of(second);
+        if (x == .top or x == .bottom or y == .left or y == .right) {
+            return null;
+        }
+        return .{
+            .x = if (x) |side| side.edge(null) else .{ .from = .start, .offset = first },
+            .y = if (y) |side| side.edge(null) else .{ .from = .start, .offset = second },
+        };
+    }
+
+    // Two keywords, at least one with an offset: `right 5px top`
+    fn withOffsets(parts: []const Component) ?Position {
+        var x: ?Edge = null;
+        var y: ?Edge = null;
+        var centered = false;
+        var i: usize = 0;
+        for (0..2) |_| {
+            if (i == parts.len) {
+                return null;
+            }
+            const side = Side.of(parts[i]) orelse return null;
+            i += 1;
+            var offset: ?Component = null;
+            if (i < parts.len and Side.of(parts[i]) == null) {
+                if (side == .center) {
+                    return null;
+                }
+                offset = parts[i];
+                i += 1;
+            }
+            const edge = side.edge(offset);
+            switch (side) {
+                .left, .right => {
+                    if (x != null) return null;
+                    x = edge;
+                },
+                .top, .bottom => {
+                    if (y != null) return null;
+                    y = edge;
+                },
+                .center => {
+                    if (centered) return null;
+                    centered = true;
+                },
+            }
+        }
+        if (i != parts.len) {
+            return null;
+        }
+        return .{ .x = x orelse .{ .from = .center }, .y = y orelse .{ .from = .center } };
+    }
+};
+
+// `<bg-size>`: after the position's `/`
+const Size = struct {
+    first: Component,
+    second: ?Component = null,
+
+    fn init(it: *grammar.Components) ?Size {
+        const first = it.next() orelse return null;
+        if (first.isKeyword(&.{ "cover", "contain" })) {
+            return .{ .first = first };
+        }
+        if (isSizeLength(first) == false) {
+            return null;
+        }
+        var peek = it.*;
+        if (peek.next()) |second| {
+            if (isSizeLength(second)) {
+                it.* = peek;
+                return .{ .first = first, .second = second };
+            }
+        }
+        return .{ .first = first };
+    }
+
+    fn isSizeLength(c: Component) bool {
+        return c.isKeyword(&.{"auto"}) or c.isLengthPercentage(.non_negative);
+    }
+
+    // `auto auto` is `auto`, and `10px` is `10px auto`
+    fn write(self: Size, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.first.isKeyword(&.{ "cover", "contain" })) {
+            return w.writeAll(self.first.text);
+        }
+        const first_auto = self.first.isKeyword(&.{"auto"});
+        const second_auto = if (self.second) |second| second.isKeyword(&.{"auto"}) else true;
+        if (first_auto and second_auto) {
+            return w.writeAll("auto");
+        }
+        try writeLength(self.first, w);
+        try w.writeByte(' ');
+        if (self.second) |second| {
+            try writeLength(second, w);
+        } else {
+            try w.writeAll("auto");
+        }
+    }
+};
+
+// `repeat-x | repeat-y | <repeat-style>{1,2}`
+const Repeat = struct {
+    first: Component,
+    second: ?Component = null,
+
+    // As Chrome serializes it: `repeat no-repeat` is `repeat-x`
+    fn write(self: Repeat, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const second = self.second orelse return w.writeAll(self.first.text);
+        if (std.ascii.eqlIgnoreCase(self.first.text, second.text)) {
+            return w.writeAll(self.first.text);
+        }
+        if (self.first.isKeyword(&.{"repeat"}) and second.isKeyword(&.{"no-repeat"})) {
+            return w.writeAll("repeat-x");
+        }
+        if (self.first.isKeyword(&.{"no-repeat"}) and second.isKeyword(&.{"repeat"})) {
+            return w.writeAll("repeat-y");
+        }
+        try w.print("{s} {s}", .{ self.first.text, second.text });
+    }
+};
+
+fn isZero(c: Component) bool {
+    return switch (c.token) {
+        .number => |n| n.value == 0,
+        .dimension => |d| d.value == 0,
+        .percentage => |p| p.unit_value == 0,
+        else => false,
+    };
+}
+
+// A unitless 0 (the only number a length takes) as the length it is
+fn writeLength(c: Component, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    if (c.token == .number) {
+        return w.writeAll("0px");
+    }
+    try w.writeAll(c.text);
+}
+
 fn isColor(text: []const u8) bool {
     var buf: [1024]u8 = undefined;
     var fba: std.heap.FixedBufferAllocator = .init(&buf);
@@ -498,4 +960,110 @@ test "shorthands: flex-flow, gap, border" {
     try expectLonghand("0px", .border, .@"border-top-width", "0");
     try expectLonghand("env(safe-area-inset-top)", .gap, .@"row-gap", "env(safe-area-inset-top)");
     try expectLonghand(null, .border, .@"border-top-style", "nope");
+}
+
+fn expectLayered(expected: ?[]const u8, shorthand: Id, id: Id, value: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const actual = try layeredLonghand(arena.allocator(), shorthand, id, value);
+    if (expected) |e| {
+        try testing.expectEqualStrings(e, actual orelse return error.TestExpectedValue);
+    } else {
+        try testing.expect(actual == null);
+    }
+    try testing.expectEqual(expected != null, accepts(shorthand, value));
+}
+
+// Each value as Chrome 157 computes it
+test "shorthands: background" {
+    try expectLayered("#00ff00", .background, .@"background-color", "#00ff00");
+    try expectLayered("none", .background, .@"background-image", "#00ff00");
+    try expectLayered("linear-gradient(red, blue)", .background, .@"background-image", "linear-gradient(red, blue)");
+    try expectLayered("rgba(0, 0, 0, 0)", .background, .@"background-color", "linear-gradient(red, blue)");
+
+    const v = "url(x.png) no-repeat center / cover red";
+    try expectLayered("red", .background, .@"background-color", v);
+    try expectLayered("url(x.png)", .background, .@"background-image", v);
+    try expectLayered("50%", .background, .@"background-position-x", v);
+    try expectLayered("50% 50%", .background, .@"background-position", v);
+    try expectLayered("cover", .background, .@"background-size", v);
+    try expectLayered("no-repeat", .background, .@"background-repeat", v);
+    try expectLayered("scroll", .background, .@"background-attachment", v);
+    try expectLayered("padding-box", .background, .@"background-origin", v);
+    try expectLayered("border-box", .background, .@"background-clip", v);
+
+    const layers = "url(a.png) 10px 20px repeat-x fixed padding-box content-box, linear-gradient(red, blue) blue";
+    try expectLayered("blue", .background, .@"background-color", layers);
+    try expectLayered("url(a.png), linear-gradient(red, blue)", .background, .@"background-image", layers);
+    try expectLayered("10px, 0%", .background, .@"background-position-x", layers);
+    try expectLayered("20px, 0%", .background, .@"background-position-y", layers);
+    try expectLayered("repeat-x, repeat", .background, .@"background-repeat", layers);
+    try expectLayered("fixed, scroll", .background, .@"background-attachment", layers);
+    try expectLayered("content-box, border-box", .background, .@"background-clip", layers);
+    try expectLayered("inherit", .background, .@"background-image", "inherit");
+    try expectLayered("rgb(1 2 3 / 50%)", .background, .@"background-color", "rgb(1 2 3 / 50%) no-repeat");
+    try expectLayered("paint(foo)", .background, .@"background-image", "paint(foo)");
+    try expectLayered("light-dark(red, blue)", .background, .@"background-color", "light-dark(red, blue)");
+}
+
+test "shorthands: background boxes, size, repeat" {
+    try expectLayered("border-box", .background, .@"background-origin", "border-box");
+    try expectLayered("padding-box", .background, .@"background-origin", "text");
+    try expectLayered("text", .background, .@"background-clip", "text");
+    try expectLayered("content-box", .background, .@"background-origin", "text content-box");
+    try expectLayered("text", .background, .@"background-clip", "text content-box");
+    try expectLayered("border-box", .background, .@"background-origin", "border-area");
+
+    try expectLayered("10px 20px", .background, .@"background-size", "left top / 10px 20px");
+    try expectLayered("10px auto", .background, .@"background-size", "center / 10px");
+    try expectLayered("auto", .background, .@"background-size", "center / auto auto");
+    try expectLayered("0px auto", .background, .@"background-size", "center / 0");
+    try expectLayered("auto 10px", .background, .@"background-size", "center / auto 10px");
+
+    try expectLayered("space round", .background, .@"background-repeat", "space round");
+    try expectLayered("repeat-x", .background, .@"background-repeat", "repeat no-repeat");
+    try expectLayered("repeat-y", .background, .@"background-repeat", "no-repeat repeat");
+    try expectLayered("space", .background, .@"background-repeat", "space space");
+}
+
+test "shorthands: background positions" {
+    try expectLayered("50%", .background, .@"background-position-x", "top");
+    try expectLayered("0%", .background, .@"background-position-y", "top");
+    try expectLayered("10px 50%", .background, .@"background-position", "10px");
+    try expectLayered("0px 0px", .background, .@"background-position", "0 0");
+    try expectLayered("10px 0%", .background, .@"background-position", "10px top");
+    try expectLayered("100% 10%", .background, .@"background-position", "right 10%");
+    try expectLayered("100% 100%", .background, .@"background-position", "bottom right");
+    try expectLayered("calc(100% - 5px) 3px", .background, .@"background-position", "right 5px top 3px");
+    try expectLayered("10px 50%", .background, .@"background-position", "center left 10px");
+    try expectLayered("10px 50%", .background, .@"background-position", "left 10px center");
+    try expectLayered("87.5% 0%", .background, .@"background-position", "right 12.5% top");
+    try expectLayered("100% 100%", .background, .@"background-position", "right 0 bottom 0");
+
+    try expectLayered("calc(100% - 5px), 50%", .@"background-position", .@"background-position-x", "right 5px bottom, center");
+    try expectLayered("100%, 50%", .@"background-position", .@"background-position-y", "right 5px bottom, center");
+    try expectLayered(null, .@"background-position", .@"background-position-x", "red");
+}
+
+test "shorthands: background invalid" {
+    const invalid = [_][]const u8{
+        "top 10px",    "red blue",               "url(a.png) url(b.png)", "red, url(a.png)",                  "/ 10px",
+        "nope",        "10px 20px 30px",         "left top left",         "none none",                        "url(a.png) / 10px",
+        "10px / -5px", "center / cover contain", "repeat-x repeat",       "rgb(1,2,3) url(a.png) rgb(1,2,3)", "",
+        "url(a.png),", "text border-area",
+    };
+    for (invalid) |value| {
+        expectLayered(null, .background, .@"background-image", value) catch |err| {
+            std.debug.print("valid: {s}\n", .{value});
+            return err;
+        };
+    }
+}
+
+test "shorthands: background covering" {
+    try testing.expectEqualSlices(Id, &.{.background}, covering(.@"background-color"));
+    try testing.expectEqualSlices(Id, &.{ .background, .@"background-position" }, covering(.@"background-position-x"));
+    try testing.expectEqualSlices(Id, &.{.background}, covering(.@"background-position"));
+    try testing.expect(overrides(.background, .@"background-position"));
+    try testing.expect(overrides(.@"background-position", .background) == false);
 }

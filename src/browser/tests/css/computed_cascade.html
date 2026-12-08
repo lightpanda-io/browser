@@ -76,6 +76,16 @@
   .border-zero { border: 0; }
   .font-calc { font: calc(700) 12px serif; }
   .flex-calc { flex: calc(2) calc(3); }
+
+  .bg-sheet { background: #00ff00; }
+  .bg-full { background: linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) no-repeat right 5px top / 10px fixed content-box rgb(1, 2, 3); }
+  .bg-layers { background: linear-gradient(rgb(1, 1, 1), rgb(2, 2, 2)) 0 0 repeat no-repeat, rgb(4, 5, 6) text; }
+  .bg-then-color { background: rgb(1, 1, 1); background-color: rgb(2, 2, 2); }
+  .bg-color-then { background-color: rgb(2, 2, 2); background: center; }
+  .bg-invalid { background-color: rgb(7, 7, 7); }
+  .bg-invalid.bg-invalid { background: rgb(1, 1, 1), none; }
+  .bg-var { --bg: rgb(8, 9, 10) bottom; background: var(--bg); }
+  .bg-position { background-position: right 10% bottom; }
 </style>
 
 <div id=outer>
@@ -127,6 +137,17 @@
 <div id=border-zero class=border-zero></div>
 <div id=font-calc class=font-calc></div>
 <div id=flex-calc class=flex-calc></div>
+<div id=bg-sheet class=bg-sheet></div>
+<div id=bg-inline style="background: #ffffff"></div>
+<div id=bg-gradient style="background: linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"></div>
+<div id=bg-full class=bg-full></div>
+<div id=bg-layers class=bg-layers></div>
+<div id=bg-then-color class=bg-then-color></div>
+<div id=bg-color-then class=bg-color-then></div>
+<div id=bg-invalid class=bg-invalid></div>
+<div id=bg-var class=bg-var></div>
+<div id=bg-position class=bg-position></div>
+<div id=bg-js></div>
 <style id=kept-first>.kept { cursor: text; } .kept-tie { caret-color: rgb(1, 1, 1); }</style>
 <style id=kept-second>.kept { cursor: cell; } .kept-tie { caret-color: rgb(2, 2, 2); }</style>
 <div id=kept class="kept kept-tie"></div>
@@ -424,6 +445,62 @@
   testing.expectEqual('0px', getComputedStyle($('#border-zero')).borderTopWidth);
   testing.expectEqual('serif', getComputedStyle($('#font-calc')).fontFamily);
   testing.expectEqual('0%', getComputedStyle($('#flex-calc')).flexBasis);
+}
+</script>
+
+<script id=background>
+{
+  testing.expectEqual('rgb(0, 255, 0)', getComputedStyle($('#bg-sheet')).backgroundColor);
+  testing.expectEqual('none', getComputedStyle($('#bg-sheet')).backgroundImage);
+  testing.expectEqual('rgb(255, 255, 255)', getComputedStyle($('#bg-inline')).backgroundColor);
+  const gradient = getComputedStyle($('#bg-gradient'));
+  testing.expectEqual('linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))', gradient.backgroundImage);
+  testing.expectEqual('rgba(0, 0, 0, 0)', gradient.backgroundColor);
+
+  const full = getComputedStyle($('#bg-full'));
+  testing.expectEqual('rgb(1, 2, 3)', full.backgroundColor);
+  testing.expectEqual('linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))', full.backgroundImage);
+  testing.expectEqual('no-repeat', full.backgroundRepeat);
+  testing.expectEqual('calc(100% - 5px)', full.backgroundPositionX);
+  testing.expectEqual('0%', full.backgroundPositionY);
+  testing.expectEqual('calc(100% - 5px) 0%', full.backgroundPosition);
+  testing.expectEqual('10px auto', full.backgroundSize);
+  testing.expectEqual('fixed', full.backgroundAttachment);
+  testing.expectEqual('content-box', full.backgroundOrigin);
+  testing.expectEqual('content-box', full.backgroundClip);
+
+  // one value per layer; the color is the last layer's
+  const layers = getComputedStyle($('#bg-layers'));
+  testing.expectEqual('rgb(4, 5, 6)', layers.backgroundColor);
+  testing.expectEqual('linear-gradient(rgb(1, 1, 1), rgb(2, 2, 2)), none', layers.backgroundImage);
+  testing.expectEqual('0px 0px, 0% 0%', layers.backgroundPosition);
+  testing.expectEqual('repeat-x, repeat', layers.backgroundRepeat);
+  testing.expectEqual('padding-box, padding-box', layers.backgroundOrigin);
+  testing.expectEqual('border-box, text', layers.backgroundClip);
+
+  // the later declaration in a rule
+  testing.expectEqual('rgb(2, 2, 2)', getComputedStyle($('#bg-then-color')).backgroundColor);
+  testing.expectEqual('rgba(0, 0, 0, 0)', getComputedStyle($('#bg-color-then')).backgroundColor);
+  testing.expectEqual('50% 50%', getComputedStyle($('#bg-color-then')).backgroundPosition);
+  // a color before the last layer: invalid, so the rule it'd beat wins
+  testing.expectEqual('rgb(7, 7, 7)', getComputedStyle($('#bg-invalid')).backgroundColor);
+
+  testing.expectEqual('rgb(8, 9, 10)', getComputedStyle($('#bg-var')).backgroundColor);
+  testing.expectEqual('100%', getComputedStyle($('#bg-var')).backgroundPositionY);
+
+  const position = getComputedStyle($('#bg-position'));
+  testing.expectEqual('90%', position.backgroundPositionX);
+  testing.expectEqual('100%', position.backgroundPositionY);
+
+  const el = $('#bg-js');
+  el.style.backgroundColor = 'rgb(1, 1, 1)';
+  el.style.background = 'rgb(2, 2, 2)';
+  testing.expectEqual('rgb(2, 2, 2)', getComputedStyle(el).backgroundColor);
+  // an invalid value leaves it as it was
+  el.style.background = 'rgb(3, 3, 3), none';
+  testing.expectEqual('rgb(2, 2, 2)', getComputedStyle(el).backgroundColor);
+  el.style.backgroundColor = 'rgb(4, 4, 4)';
+  testing.expectEqual('rgb(4, 4, 4)', getComputedStyle(el).backgroundColor);
 }
 </script>
 
