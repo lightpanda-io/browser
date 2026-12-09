@@ -216,3 +216,28 @@
   testing.expectEqual(true, target.checkVisibility());
 }
 </script>
+
+<div id="inner-html-target" class="inner-html">x</div>
+<div id="inner-html-host"></div>
+<script id="inner-html-applies">
+{
+  // A <style> inserted by innerHTML is connected like an appended one
+  const target = document.getElementById('inner-html-target');
+  const host = document.getElementById('inner-html-host');
+  const before = document.styleSheets.length;
+  host.innerHTML = '<style>.inner-html { display: none; }</style>';
+  testing.expectEqual(false, target.checkVisibility());
+  testing.expectEqual(before + 1, document.styleSheets.length);
+  testing.expectEqual(true, document.styleSheets[before] === host.firstChild.sheet);
+
+  host.innerHTML = '';
+  testing.expectEqual(true, target.checkVisibility());
+  testing.expectEqual(before, document.styleSheets.length);
+
+  // nothing happens in a detached element
+  const detached = document.createElement('div');
+  detached.innerHTML = '<style>.inner-html { display: none; }</style>';
+  testing.expectEqual(true, target.checkVisibility());
+  testing.expectEqual(null, detached.firstChild.sheet);
+}
+</script>

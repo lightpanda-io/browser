@@ -3807,7 +3807,7 @@ fn updateRangesForNodeRemoval(self: *Frame, parent: *Node, child: *Node, child_i
 // Runs the "ready" work for an inserted node and, when it's an element with
 // children, for its descendants in tree order: appending a subtree
 // containing scripts must execute them all, after the whole insertion.
-fn nodeIsReadySubtree(self: *Frame, node: *Node) !void {
+pub fn nodeIsReadySubtree(self: *Frame, node: *Node) !void {
     if (node._type != .element) {
         return self.nodeIsReady(false, node);
     }
