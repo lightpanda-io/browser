@@ -22,6 +22,7 @@ const lp = @import("lightpanda");
 const JS = @import("js/js.zig");
 const Mime = @import("Mime.zig");
 const Page = @import("Page.zig");
+const PageState = @import("PageState.zig");
 const Factory = @import("Factory.zig");
 const Session = @import("Session.zig");
 const DocumentRegistry = @import("DocumentRegistry.zig");
@@ -106,6 +107,10 @@ _loader_id: u32,
 _history_document_id: u32,
 
 page: *Page,
+
+// `page.state`, one load shorter: the layout memo checks read its versions on
+// every style lookup.
+page_state: *PageState,
 
 _session: *Session,
 
@@ -363,7 +368,7 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     const local_arena = try session.getArena(.medium, "local_arena");
     errdefer local_arena.release();
 
-    const factory = &page.factory;
+    const factory = page.factory;
     const document = (try factory.document(Node.Document.HTMLDocument{
         ._proto = undefined,
     })).asDocument();
@@ -375,6 +380,7 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
         .js = undefined,
         .main_js = undefined,
         .page = page,
+        .page_state = page.state,
         .page_arena = page_arena,
         .parent = parent,
         .document = document,
@@ -394,7 +400,7 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
         ._style_manager = undefined,
         ._script_manager = undefined,
         ._ce_reactions = .{ .allocator = page_arena },
-        ._event_manager = EventManager.init(&page.event_listeners, self),
+        ._event_manager = EventManager.init(&page.state.event_listeners, self),
         ._http_owner = undefined,
     };
     self._queued_events = &self._queued_events_1;
@@ -446,7 +452,7 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     errdefer self._script_manager.deinit();
 
     self.js = try browser.env.createContext(self, .{
-        .identity = &page.identity,
+        .identity = &page.state.identity,
         .identity_arena = page_arena,
         .call_arena = self.call_arena,
         .local_arena = self.local_arena,
@@ -541,7 +547,7 @@ pub fn deinit(self: *Frame) void {
         observers.deinit(self, page);
 
         self.window.deinit(page);
-        page.event_listeners.removeTarget(self.window.asEventTarget());
+        page.state.event_listeners.removeTarget(self.window.asEventTarget());
     }
 
     const browser = page.session.browser;
@@ -826,7 +832,7 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
         // Content injection
         if (is_blob) {
             const blob = blk: {
-                if (self.page.blob_urls.get(request_url)) |entry| break :blk entry.blob;
+                if (self.page_state.blob_urls.get(request_url)) |entry| break :blk entry.blob;
                 log.debug(.js, "invalid blob", .{ .url = request_url });
                 return error.BlobNotFound;
             };
@@ -3511,7 +3517,7 @@ fn _insertNodeRelative(self: *Frame, comptime from_parser: bool, parent: *Node, 
         }
     }
 
-    if (self.page.element_shadow_roots.count() != 0) {
+    if (self.page_state.element_shadow_roots.count() != 0) {
         // html5ever wraps fragment parses in a temporary <html> element that
         // gets unwrapped later; it must not take part in slot assignment.
         const in_fragment_parse = from_parser and self._parse_mode == .fragment;

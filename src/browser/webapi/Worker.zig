@@ -149,7 +149,7 @@ pub fn deinit(self: *Worker) void {
         self._worker_scope = null;
         scope.deinit();
     }
-    self._frame.page().event_listeners.removeTarget(self.asEventTarget());
+    self._frame.page().state.event_listeners.removeTarget(self.asEventTarget());
     self._arena.release();
 }
 

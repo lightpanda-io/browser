@@ -316,7 +316,7 @@ const alignment: std.mem.Alignment = .fromByteUnits(HEADER);
 
 fn alloc(raw_page: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque {
     const page: *const Page = @ptrCast(@alignCast(raw_page));
-    const allocator = page.recycling;
+    const allocator = page.state.recycling;
 
     const total = std.math.add(usize, size, HEADER) catch return null;
     const block = allocator.alignedAlloc(u8, alignment, total) catch return null;
@@ -330,7 +330,7 @@ fn free(raw_page: ?*anyopaque, maybe_address: ?*anyopaque) callconv(.c) void {
     const address = maybe_address orelse return;
 
     const page: *const Page = @ptrCast(@alignCast(raw_page));
-    const allocator = page.recycling;
+    const allocator = page.state.recycling;
 
     const block: [*]align(HEADER) u8 = @ptrCast(@alignCast(@as([*]u8, @ptrCast(address)) - HEADER));
     const total = std.mem.readInt(usize, block[0..@sizeOf(usize)], .native);

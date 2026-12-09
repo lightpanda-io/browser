@@ -85,7 +85,7 @@ pub fn readData(reader: *js.StructuredReader) !Data {
 }
 
 pub fn structuredDeserialize(reader: *js.StructuredReader, page: *Page) !*DOMRectReadOnly {
-    return createBare(try readData(reader), &page.factory);
+    return createBare(try readData(reader), page.factory);
 }
 
 pub fn getTop(self: *const DOMRectReadOnly) f64 {

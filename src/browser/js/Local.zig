@@ -1526,12 +1526,12 @@ noinline fn wrapNew(self: *const Local, js_obj_handle: ?*const v8.Object, resolv
 
         const page = ctx.page;
         const session = page.session;
-        const finalizer_gop = try page.finalizer_callbacks.getOrPut(page.arena, finalizer_ptr_id);
+        const finalizer_gop = try page.state.finalizer_callbacks.getOrPut(page.arena, finalizer_ptr_id);
         if (finalizer_gop.found_existing == false) {
             // This is the first context (and very likely only one) to
             // see this Zig instance. We need to create the FinalizerCallback
             // so that we can cleanup on Page teardown if v8 doesn't finalize.
-            errdefer _ = page.finalizer_callbacks.remove(finalizer_ptr_id);
+            errdefer _ = page.state.finalizer_callbacks.remove(finalizer_ptr_id);
             finalizer.acquire_ref(finalizer_ptr_id);
             finalizer_gop.value_ptr.* = createFinalizerCallback(identity_key, finalizer_ptr_id, finalizer.release_ref_from_zig);
         }
@@ -1598,7 +1598,7 @@ fn resolveT(comptime T: type, value: *T) Resolved {
                     }
 
                     const finalizer_ptr_id = identity_finalizer.finalizer_ptr_id;
-                    const fc = page.finalizer_callbacks.getPtr(finalizer_ptr_id) orelse return;
+                    const fc = page.state.finalizer_callbacks.getPtr(finalizer_ptr_id) orelse return;
 
                     {
                         // Unlink this identity from the FC's intrusive list
@@ -1626,7 +1626,7 @@ fn resolveT(comptime T: type, value: *T) Resolved {
                     if (fc.identity_count == 0) {
                         // Last identity - clean up the FC.
                         // Remove from map before releaseRef to prevent address reuse issues.
-                        _ = page.finalizer_callbacks.remove(finalizer_ptr_id);
+                        _ = page.state.finalizer_callbacks.remove(finalizer_ptr_id);
                         FT.releaseRef(@ptrFromInt(finalizer_ptr_id), page);
                     }
                 }

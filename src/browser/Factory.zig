@@ -58,7 +58,7 @@ pub fn init(page: *Page, arena: Allocator, document_registry: *DocumentRegistry)
     return .{
         ._page = page,
         ._arena = arena,
-        ._recycling = page.recycling,
+        ._recycling = page.state.recycling,
         ._document_registry = document_registry,
     };
 }
