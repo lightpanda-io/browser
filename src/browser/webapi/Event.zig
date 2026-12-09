@@ -49,6 +49,9 @@ _dispatch_related_target: ?*EventTarget = null,
 // event keeps it alive, since `target` can be read after the target's own JS
 // wrapper is collected (e.g. an error event a promise was rejected with).
 _held_target: ?*EventTarget = null,
+/// Ditto for `MouseEvent` or `FocusEvent`; kept alive the same way. Apart from
+/// the subtype's own pointer, which dispatch retargets and can reset.
+_held_related_target: ?*EventTarget = null,
 _prevent_default: bool = false,
 _stop_propagation: bool = false,
 _stop_immediate_propagation: bool = false,
@@ -179,14 +182,22 @@ fn initEvent(
 }
 
 pub fn holdTarget(self: *Event, target: *EventTarget, page: *Page) void {
-    if (self._held_target == target) {
+    hold(&self._held_target, target, page);
+}
+
+pub fn holdRelatedTarget(self: *Event, related: ?*EventTarget, page: *Page) void {
+    hold(&self._held_related_target, related, page);
+}
+
+fn hold(held: *?*EventTarget, target: ?*EventTarget, page: *Page) void {
+    if (held.* == target) {
         return;
     }
-    const held = target.retain(page);
-    if (self._held_target) |previous| {
+    const retained = if (target) |t| t.retain(page) else false;
+    if (held.*) |previous| {
         previous.releaseRetained(page);
     }
-    self._held_target = if (held) target else null;
+    held.* = if (retained) target else null;
 }
 
 pub fn acquireRef(self: *Event) void {
@@ -196,6 +207,9 @@ pub fn acquireRef(self: *Event) void {
 pub fn deinit(self: *Event, page: *Page) void {
     if (self._held_target) |target| {
         target.releaseRetained(page);
+    }
+    if (self._held_related_target) |related| {
+        related.releaseRetained(page);
     }
     deinitSubtypes(self, page);
     self._arena.release();

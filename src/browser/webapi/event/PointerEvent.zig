@@ -137,6 +137,7 @@ fn initWithTrusted(typ: []const u8, _opts: ?Options, trusted: bool, frame: *Fram
     );
 
     Event.populatePrototypes(event, opts, trusted);
+    event.asEvent().holdRelatedTarget(opts.relatedTarget, frame.page);
     return event;
 }
 
