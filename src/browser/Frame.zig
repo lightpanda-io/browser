@@ -62,6 +62,7 @@ const Worker = @import("webapi/Worker.zig");
 const TreeWalker = @import("webapi/TreeWalker.zig");
 const MessagePort = @import("webapi/MessagePort.zig");
 const CSSStyleSheet = @import("webapi/css/CSSStyleSheet.zig");
+const StyleSheetList = @import("webapi/css/StyleSheetList.zig");
 const CustomElementDefinition = @import("webapi/CustomElementDefinition.zig");
 const PageTransitionEvent = @import("webapi/event/PageTransitionEvent.zig");
 const SubmitEvent = @import("webapi/event/SubmitEvent.zig");
@@ -2892,8 +2893,12 @@ pub fn loadExternalStylesheet(self: *Frame, link: *Element.Html.Link, href: []co
     // `document.styleSheets`).
     const sheet = link._sheet orelse blk: {
         const new_sheet = try CSSStyleSheet.initWithOwner(element, self);
-        const sheets = try self.document.getStyleSheets(self);
-        try sheets.add(new_sheet, self);
+        if (try StyleSheetList.forNode(element.asNode(), self)) |sheets| {
+            try sheets.add(new_sheet, self);
+        } else {
+            // parser-created, not inserted yet: Link.Build.connected lists it
+            link._sheet_unlisted = true;
+        }
         link._sheet = new_sheet;
         break :blk new_sheet;
     };
@@ -3212,6 +3217,8 @@ pub fn removeNode(self: *Frame, parent: *Node, child: *Node, opts: RemoveNodeOpt
             if (old_id_map) |id_map| {
                 unregisterSubtreeIds(child, id_map);
             }
+            // and its sheets from the old root's list to the new one's
+            self.moveStyleSheets(child, old_root, dest);
             // but it isn't a REAL disconnect (more like a move), so there's
             // nothing else to do, e.g. no disconnectedCallback
             return;
@@ -3265,7 +3272,6 @@ pub fn removeNode(self: *Frame, parent: *Node, child: *Node, opts: RemoveNodeOpt
             log.err(.bug, "build.disconnected", .{ .tag = el.getTag(), .err = err, .type = self._type, .url = self.url });
         };
 
-        // If a <style> element is being removed, remove its sheet from the list.
         // `self` is the calling frame — Node.removeChild passes its own — so
         // both the list and the rebuild belong to the element's frame, which is
         // the one holding the sheet in its cascade.
@@ -3273,46 +3279,94 @@ pub fn removeNode(self: *Frame, parent: *Node, child: *Node, opts: RemoveNodeOpt
         if (sheet_owner) |owner| {
             owner._style_manager.releaseSlot(el);
         }
-        if (el.is(Element.Html.Style)) |style| {
-            if (style._sheet) |sheet| {
-                removeStyleSheet(sheet_owner, sheet);
-                style._sheet = null;
-            }
-            // Unconditional: a <style> whose `type` changed lost its `_sheet`
-            // while the sheet stayed in the list (and so in the cascade).
+        releaseStyleSheet(el, old_root, sheet_owner);
+    }
+    self.disconnectShadowTrees(&shadow_roots);
+}
+
+fn moveStyleSheets(self: *Frame, subtree: *Node, old_root: *Node, dest: *Node) void {
+    var tw = TreeWalker.Full.Elements.init(subtree, .{});
+    while (tw.next()) |el| {
+        const sheet = if (el.is(Element.Html.Style)) |style|
+            style._sheet orelse continue
+        else if (el.is(Element.Html.Link)) |link|
+            link._sheet orelse continue
+        else
+            continue;
+        removeStyleSheet(old_root, sheet);
+        // dest's root is connected: a document or a shadow root
+        const sheets = (StyleSheetList.forNode(dest, self) catch |err| {
+            log.err(.bug, "moveStyleSheets", .{ .err = err, .type = self._type, .url = self.url });
+            continue;
+        }).?;
+        sheets.add(sheet, self) catch |err| {
+            log.err(.bug, "moveStyleSheets", .{ .err = err, .type = self._type, .url = self.url });
+        };
+        sheet.rulesModified(self);
+    }
+}
+
+fn releaseStyleSheet(el: *Element, root: *Node, sheet_owner: ?*Frame) void {
+    if (el.is(Element.Html.Style)) |style| {
+        if (style._sheet) |sheet| {
+            removeStyleSheet(root, sheet);
+            style._sheet = null;
+        }
+        // Unconditional: a <style> whose `type` changed lost its `_sheet`
+        // while the sheet stayed in the list (and so in the cascade).
+        if (sheet_owner) |owner| {
+            owner._style_manager.sheetModified();
+        }
+    } else if (el.is(Element.Html.Link)) |link| {
+        if (link._sheet) |sheet| {
+            removeStyleSheet(root, sheet);
+            link._sheet = null;
             if (sheet_owner) |owner| {
                 owner._style_manager.sheetModified();
             }
-        } else if (el.is(Element.Html.Link)) |link| {
-            // External stylesheet links registered via Frame.loadExternalStylesheet
-            // must be symmetrically deregistered on disconnect, or
-            // `document.styleSheets` accumulates phantom entries and the
-            // visibility cascade keeps honoring rules from removed links —
-            // exactly the SPA theme-switch pattern (append new sheet,
-            // remove old) the feature exists to serve.
-            if (link._sheet) |sheet| {
-                removeStyleSheet(sheet_owner, sheet);
-                link._sheet = null;
-                if (sheet_owner) |owner| {
-                    owner._style_manager.sheetModified();
+        }
+    }
+}
+
+fn removeStyleSheet(root: *Node, sheet: *CSSStyleSheet) void {
+    const sheets = if (root.is(ShadowRoot)) |shadow|
+        shadow._style_sheets
+    else if (root.is(Document)) |doc|
+        doc._style_sheets
+    else
+        null;
+    (sheets orelse return).remove(sheet);
+}
+
+// What's in the shadow trees hanging off a removed subtree, which the
+// TreeWalker doesn't enter: iframes unload, and <style> and <link> sheets
+// leave their shadow root's list.
+fn disconnectShadowTrees(self: *Frame, shadow_roots: *std.ArrayList(*ShadowRoot)) void {
+    var iframes: std.ArrayList(*Node) = .empty;
+    var i: usize = 0;
+    while (i < shadow_roots.items.len) : (i += 1) {
+        const shadow = shadow_roots.items[i];
+        var tw = TreeWalker.FullExcludeSelf.Elements.init(shadow.asNode(), .{});
+        while (tw.next()) |el| {
+            if (el.is(IFrame) != null) {
+                iframes.append(self.call_arena, el.asNode()) catch |err| {
+                    log.err(.bug, "shadow.disconnect", .{ .err = err, .type = self._type, .url = self.url });
+                };
+            } else if (el.is(Element.Html.Style) != null or el.is(Element.Html.Link) != null) {
+                releaseStyleSheet(el, shadow.asNode(), el.ownerFrame(self));
+                if (el.is(Element.Html.Link) != null) {
+                    // drops its pending load/error event
+                    Element.Html.Link.Build.disconnected(el, self) catch {};
                 }
+            }
+            if (el.hostedShadowRoot(self)) |inner| {
+                shadow_roots.append(self.call_arena, inner) catch |err| {
+                    log.err(.bug, "shadow.disconnect", .{ .err = err, .type = self._type, .url = self.url });
+                };
             }
         }
     }
-    self.disconnectShadowIFrames(&shadow_roots);
-}
-
-fn removeStyleSheet(owner: ?*Frame, sheet: *CSSStyleSheet) void {
-    const frame = owner orelse return;
-    const sheets = frame.document._style_sheets orelse return;
-    sheets.remove(sheet);
-}
-
-fn disconnectShadowIFrames(self: *Frame, shadow_roots: *std.ArrayList(*ShadowRoot)) void {
-    var iframes: std.ArrayList(*Node) = .empty;
-    self.collectShadowIFrames(shadow_roots, &iframes) catch |err| {
-        log.err(.bug, "shadow.disconnect", .{ .err = err, .type = self._type, .url = self.url });
-    };
+    // after the walk: unloading runs script
     for (iframes.items) |node| {
         const el = node.as(Element);
         IFrame.Build.disconnected(el, self) catch |err| {
@@ -3321,15 +3375,16 @@ fn disconnectShadowIFrames(self: *Frame, shadow_roots: *std.ArrayList(*ShadowRoo
     }
 }
 
-// TreeWalker doesn't enter a shadow trees. So when we connect/disconnect a
-// subtree, this function lets us reach through it. `shadow_roots` is a list
-// to visit (and we might discover new ones while visiting those).
-fn collectShadowIFrames(self: *Frame, shadow_roots: *std.ArrayList(*ShadowRoot), out: *std.ArrayList(*Node)) !void {
+// TreeWalker doesn't enter shadow trees. So when we connect a subtree, this
+// function lets us reach through it. `shadow_roots` is a list to visit (and we
+// might discover new ones while visiting those).
+fn collectShadowReady(self: *Frame, shadow_roots: *std.ArrayList(*ShadowRoot), out: *std.ArrayList(*Node)) !void {
     var i: usize = 0;
     while (i < shadow_roots.items.len) : (i += 1) {
         var tw = TreeWalker.FullExcludeSelf.Elements.init(shadow_roots.items[i].asNode(), .{});
         while (tw.next()) |el| {
-            if (el.is(IFrame) != null) {
+            // Not its scripts: those aren't run from here
+            if (el.is(IFrame) != null or el.is(Element.Html.Style) != null or el.is(Element.Html.Link) != null) {
                 try out.append(self.call_arena, el.asNode());
             }
             if (el.hostedShadowRoot(self)) |shadow| {
@@ -3834,7 +3889,7 @@ pub fn nodeIsReadySubtree(self: *Frame, node: *Node) !void {
             try shadow_roots.append(self.call_arena, shadow);
         }
     }
-    try self.collectShadowIFrames(&shadow_roots, &elements);
+    try self.collectShadowReady(&shadow_roots, &elements);
     for (elements.items) |el| {
         try self.nodeIsReady(false, el);
     }

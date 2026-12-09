@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body></body>
+
+<script id="style_in_shadow_root">
+{
+    const before = document.styleSheets.length;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    testing.expectEqual(0, shadow.styleSheets.length);
+
+    const style = document.createElement('style');
+    style.textContent = '.style-in-shadow { display: none }';
+    shadow.appendChild(style);
+    testing.expectEqual(1, shadow.styleSheets.length);
+    testing.expectEqual(true, shadow.styleSheets[0] === style.sheet);
+    testing.expectEqual(style, style.sheet.ownerNode);
+    testing.expectEqual(before, document.styleSheets.length);
+
+    // the shadow tree's rules don't reach the document
+    const light = document.createElement('p');
+    light.className = 'style-in-shadow';
+    document.body.appendChild(light);
+    testing.expectEqual(true, light.checkVisibility());
+
+    style.remove();
+    testing.expectEqual(0, shadow.styleSheets.length);
+    testing.expectEqual(null, style.sheet);
+
+    host.remove();
+    light.remove();
+}
+</script>
+
+<script id="inner_html">
+{
+    const before = document.styleSheets.length;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<style>p { color: red }</style><p>x</p>';
+    testing.expectEqual(1, shadow.styleSheets.length);
+    testing.expectEqual(before, document.styleSheets.length);
+    host.remove();
+}
+</script>
+
+<script id="host_disconnect_and_reconnect">
+{
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<style>p { color: red }</style>';
+    const style = shadow.firstChild;
+    testing.expectEqual(1, shadow.styleSheets.length);
+
+    host.remove();
+    testing.expectEqual(0, shadow.styleSheets.length);
+    testing.expectEqual(null, style.sheet);
+
+    document.body.appendChild(host);
+    testing.expectEqual(1, shadow.styleSheets.length);
+    testing.expectEqual(true, shadow.styleSheets[0] === style.sheet);
+
+    // and from an ancestor of the host
+    const wrapper = document.createElement('div');
+    document.body.appendChild(wrapper);
+    wrapper.appendChild(host);
+    testing.expectEqual(1, shadow.styleSheets.length);
+    wrapper.remove();
+    testing.expectEqual(0, shadow.styleSheets.length);
+}
+</script>
+
+<script id="detached_host">
+{
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<style>p { color: red }</style>';
+    testing.expectEqual(0, shadow.styleSheets.length);
+    testing.expectEqual(null, shadow.firstChild.sheet);
+
+    document.body.appendChild(host);
+    testing.expectEqual(1, shadow.styleSheets.length);
+    host.remove();
+}
+</script>
+
+<script id="nested_shadow_roots">
+{
+    const before = document.styleSheets.length;
+    const outer = document.createElement('div');
+    const outerShadow = outer.attachShadow({ mode: 'open' });
+    outerShadow.innerHTML = '<style>a { color: red }</style><div></div>';
+    const innerShadow = outerShadow.lastChild.attachShadow({ mode: 'open' });
+    innerShadow.innerHTML = '<style>b { color: red }</style><style>i { color: red }</style>';
+
+    document.body.appendChild(outer);
+    testing.expectEqual(1, outerShadow.styleSheets.length);
+    testing.expectEqual(2, innerShadow.styleSheets.length);
+    testing.expectEqual(before, document.styleSheets.length);
+
+    outer.remove();
+    testing.expectEqual(0, outerShadow.styleSheets.length);
+    testing.expectEqual(0, innerShadow.styleSheets.length);
+}
+</script>
+
+<script id="declarative_shadow_root">
+{
+    const before = document.styleSheets.length;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    container.setHTMLUnsafe('<div><template shadowrootmode="open"><style>p { color: red }</style></template></div>');
+    const shadow = container.firstChild.shadowRoot;
+    testing.expectEqual(1, shadow.styleSheets.length);
+    testing.expectEqual(before, document.styleSheets.length);
+    container.remove();
+}
+</script>
+
+<script id="move_between_roots">
+{
+    const before = document.styleSheets.length;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+
+    const style = document.createElement('style');
+    style.textContent = 'p { color: red }';
+    document.body.appendChild(style);
+    testing.expectEqual(before + 1, document.styleSheets.length);
+
+    // document -> shadow root
+    shadow.appendChild(style);
+    testing.expectEqual(before, document.styleSheets.length);
+    testing.expectEqual(1, shadow.styleSheets.length);
+    testing.expectEqual(true, shadow.styleSheets[0] === style.sheet);
+
+    // shadow root -> document
+    document.body.appendChild(style);
+    testing.expectEqual(0, shadow.styleSheets.length);
+    testing.expectEqual(before + 1, document.styleSheets.length);
+    testing.expectEqual(true, document.styleSheets[before] === style.sheet);
+
+    // a subtree holding it
+    const wrapper = document.createElement('div');
+    document.body.appendChild(wrapper);
+    wrapper.appendChild(style);
+    testing.expectEqual(before + 1, document.styleSheets.length);
+    shadow.appendChild(wrapper);
+    testing.expectEqual(before, document.styleSheets.length);
+    testing.expectEqual(1, shadow.styleSheets.length);
+
+    // moveBefore too
+    document.body.moveBefore(wrapper, null);
+    testing.expectEqual(0, shadow.styleSheets.length);
+    testing.expectEqual(before + 1, document.styleSheets.length);
+
+    wrapper.remove();
+    host.remove();
+    testing.expectEqual(before, document.styleSheets.length);
+}
+</script>
