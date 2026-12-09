@@ -133,6 +133,39 @@ pub fn render(state: RenderTree.State, opts: Opts, writer: *std.Io.Writer, frame
     return deep(state.root, o, writer, frame);
 }
 
+// An html or markdown dump that renders straight into a JSON reply, as a
+// string. std.json only knows WriteFailed: the real render error is saved
+// in `failure`.
+pub const JsonText = struct {
+    markdown: bool,
+    max_bytes: ?u32,
+    with_frames: bool,
+    frame: *Frame,
+    failure: *?anyerror,
+    state: RenderTree.State,
+
+    pub fn jsonStringify(self: *const JsonText, jws: *std.json.Stringify) std.Io.Writer.Error!void {
+        try jws.beginWriteRaw();
+        try jws.writer.writeByte('"');
+        var buf: [4096]u8 = undefined;
+        var escaped = lp.JsonEscapingWriter.init(jws.writer, &buf);
+        self.write(&escaped.writer) catch |err| {
+            self.failure.* = err;
+            return error.WriteFailed;
+        };
+        try escaped.writer.flush();
+        try jws.writer.writeByte('"');
+        jws.endWriteRaw();
+    }
+
+    fn write(self: *const JsonText, writer: *std.Io.Writer) !void {
+        if (self.markdown) {
+            return lp.markdown.dump(self.state, .{ .max_bytes = self.max_bytes }, writer, self.frame);
+        }
+        return render(self.state, .{ .max_bytes = self.max_bytes, .with_frames = self.with_frames }, writer, self.frame);
+    }
+};
+
 const Error = error{ WriteFailed, OutOfMemory };
 
 // Very large trees can stackoverflow, hence we switch to an iterative walk
