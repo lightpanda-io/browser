@@ -2434,12 +2434,7 @@ fn continueTransfer(self: *Client, transfer: *Transfer) !void {
     // The retry goes out with credentials the lookup/revalidation above
     // didn't know about, so the first attempt's cache intent no longer
     // applies, as with a redirect.
-    if (transfer._cache_intent == .revalidate) {
-        transfer._cache_intent.revalidate.data.deinit(transfer.client.allocator);
-        transfer.removeHeader("If-None-Match");
-        transfer.removeHeader("If-Modified-Since");
-    }
-    transfer._cache_intent = .none;
+    transfer.dropCacheIntent();
 
     transfer.unpark();
     self.processTransfer(transfer) catch |err| {
@@ -4222,12 +4217,7 @@ pub const Transfer = struct {
             return error.TooManyRedirects;
         }
 
-        if (transfer._cache_intent == .revalidate) {
-            transfer._cache_intent.revalidate.data.deinit(transfer.client.allocator);
-            transfer.removeHeader("If-None-Match");
-            transfer.removeHeader("If-Modified-Since");
-        }
-        transfer._cache_intent = .none;
+        transfer.dropCacheIntent();
 
         // resolve the redirect target.
         const url: [:0]const u8 = blk: {
@@ -4405,6 +4395,15 @@ pub const Transfer = struct {
             headers.appendAssumeCapacity(.{ .name = "cookie", .value = c });
         }
         return headers.items;
+    }
+
+    fn dropCacheIntent(self: *Transfer) void {
+        if (self._cache_intent == .revalidate) {
+            self._cache_intent.revalidate.data.deinit(self.client.allocator);
+            self.removeHeader("If-None-Match");
+            self.removeHeader("If-Modified-Since");
+        }
+        self._cache_intent = .none;
     }
 
     fn removeHeader(self: *Transfer, name: []const u8) void {
