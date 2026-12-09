@@ -378,6 +378,25 @@ pub fn getType(self: *const Select) []const u8 {
     return if (self.getMultiple()) "select-multiple" else "select-one";
 }
 
+// select[index] and select.item(index): the select's option at that index.
+fn getOptionAt(self: *Select, index: usize, frame: *Frame) ?*Element {
+    var options = collections.NodeLive(.select_options).init(self.asNode(), {}, frame);
+    return options.getAtIndex(index, frame);
+}
+
+fn item(self: *Select, index: i32, frame: *Frame) ?*Element {
+    if (index < 0) {
+        return null;
+    }
+    return self.getOptionAt(@intCast(index), frame);
+}
+
+// select.namedItem(name): the first option whose id or name is `name`.
+fn namedItem(self: *Select, name: []const u8, frame: *Frame) ?*Element {
+    var options = collections.NodeLive(.select_options).init(self.asNode(), {}, frame);
+    return options.getByName(name);
+}
+
 fn getOptions(self: *Select, frame: *Frame) !*collections.HTMLOptionsCollection {
     // select_options mode is the select's list of options
     const node_live = collections.NodeLive(.select_options).init(self.asNode(), {}, frame);
@@ -584,6 +603,9 @@ pub const JsApi = struct {
     pub const willValidate = bridge.accessor(Select.getWillValidate, null, .{});
     pub const validity = bridge.accessor(Select.getValidity, null, .{});
     pub const validationMessage = bridge.accessor(Select.getValidationMessage, null, .{});
+    pub const @"[int]" = bridge.indexed(Select.getOptionAt, null, .{ .null_as_undefined = true });
+    pub const item = bridge.function(Select.item, .{});
+    pub const namedItem = bridge.function(Select.namedItem, .{});
     pub const add = bridge.function(Select.add, .{ .ce_reactions = true });
     pub const remove = bridge.function(Select.remove, .{ .ce_reactions = true });
     pub const checkValidity = bridge.function(Select.checkValidity, .{});
