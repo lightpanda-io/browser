@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html>
+<body>
+<div id="host"></div>
+<script>
+const root = document.getElementById("host").attachShadow({ mode: "open" });
+root.innerHTML = "<input>";
+const input = root.querySelector("input");
+window.keys = [];
+input.addEventListener("keydown", (e) => keys.push(e.key));
+</script>
+</body>
+</html>

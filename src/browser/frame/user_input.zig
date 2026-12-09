@@ -1687,10 +1687,13 @@ pub fn triggerKeyUp(frame: *Frame, keyup: *KeyboardEvent) !void {
     try frame._event_manager.dispatch(element.asEventTarget(), keyup.asEvent());
 }
 
-/// Where a key event goes: `document.activeElement`, so with nothing focused
-/// a key still fires on <body> and Tab's focus navigation can run.
+/// Where a key event goes: the focused element, inside a shadow tree too
+/// (`document.activeElement` would give its host). With nothing focused it
+/// falls back to `activeElement`, so a key still fires on <body> and Tab's
+/// focus navigation can run.
 pub fn focusedElement(frame: *Frame) ?*Element {
-    return frame.window._document.getActiveElement();
+    const document = frame.window._document;
+    return document.getFocusedElement() orelse document.getActiveElement();
 }
 
 /// The frame keyboard input goes to. Starting from `frame`, descend while the

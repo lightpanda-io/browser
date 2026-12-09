@@ -879,10 +879,11 @@ fn elementSendKeys(cmd: *BiDi.Command, p: SendKeys) !void {
     }
     element.scrollIntoView(null, frame);
 
+    // the focused element itself: activeElement gives a shadow tree's host
     const document = frame.window._document;
-    if (document.getActiveElement() != element) {
+    if (document.getFocusedElement() != element) {
         try element.focus(frame);
-        if (document.getActiveElement() != element) {
+        if (document.getFocusedElement() != element) {
             return cmd.sendError("element not interactable", "element can't be focused");
         }
         if (element.is(Html.Input)) |input_element| {

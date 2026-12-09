@@ -2368,6 +2368,17 @@ test "server: HTTP shadow roots" {
         try testing.expectEqual(open_root, try shadowRootReference(res));
     }
 
+    // send keys focuses an input inside a shadow tree, then types into it;
+    // the second call finds it already focused
+    {
+        const res = try shadowFind(&c, &session_id, open_root, "/element", "css selector", "#shadow_input");
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, testing.arena_allocator, res, .{});
+        const input = parsed.object.get("value").?.object.get(http_command.element_key).?.string;
+        try testing.expectEqual("{\"value\":null}", responseBody(try elementPost(&c, &session_id, input, "/value", "{\"text\":\"ab\"}")));
+        try testing.expectEqual("{\"value\":null}", responseBody(try elementPost(&c, &session_id, input, "/value", "{\"text\":\"c\"}")));
+        try testing.expectEqual("{\"value\":\"abc\"}", try elementCommand(&c, &session_id, input, "/property/value"));
+    }
+
     // the host leaving the document detaches its root
     {
         _ = try sessionCommand(&c, "POST", &session_id, "/execute/sync", "{\"script\":\"document.getElementById('open_host').remove()\",\"args\":[]}");
