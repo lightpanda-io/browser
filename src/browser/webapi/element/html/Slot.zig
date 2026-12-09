@@ -136,12 +136,12 @@ pub fn assign(self: *Slot, nodes: js.Variadic(*Node), frame: *Frame) !void {
 
     const page = frame.page;
     for (self._manually_assigned.items) |node| {
-        _ = page._manual_slot_assignments.remove(node);
+        _ = page.state._manual_slot_assignments.remove(node);
     }
     self._manually_assigned.clearRetainingCapacity();
 
     for (nodes.values) |node| {
-        const gop = try page._manual_slot_assignments.getOrPut(page.arena, node);
+        const gop = try page.state._manual_slot_assignments.getOrPut(page.arena, node);
         if (gop.found_existing) {
             const other = gop.value_ptr.*;
             if (other == self) {

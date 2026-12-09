@@ -69,7 +69,7 @@ pub fn init(timeline: ?*DocumentTimeline, frame: *Frame) !*Animation {
 }
 
 pub fn deinit(self: *Animation, page: *Page) void {
-    page.event_listeners.removeTarget(self.asEventTarget());
+    page.state.event_listeners.removeTarget(self.asEventTarget());
     self._arena.release();
 }
 

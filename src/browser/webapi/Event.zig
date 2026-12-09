@@ -559,7 +559,7 @@ test "WebApi: Event subtype cleanup runs when dispatch drops the last ref" {
     // onerror gets the ErrorEvent's fields, not the event, so no JS wrapper
     // ever holds the event: the Zig side drops the last reference.
     _ = try ls.local.exec("window.onerror = () => true;", null);
-    const before = frame.page.globals.list.items.len;
+    const before = frame.page_state.globals.list.items.len;
     _ = try ls.local.exec("for (let i = 0; i < 10; i++) reportError(new Error('x'));", null);
-    try testing.expectEqual(before, frame.page.globals.list.items.len);
+    try testing.expectEqual(before, frame.page_state.globals.list.items.len);
 }

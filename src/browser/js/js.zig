@@ -147,7 +147,7 @@ pub fn newTrackedSlot(ctx: *Context, handle: anytype) !*GlobalSlot {
     var global: v8.Global = undefined;
     v8.v8__Global__New(ctx.isolate.handle, handle, &global);
     errdefer v8.v8__Global__Reset(&global);
-    return ctx.page.globals.track(global);
+    return ctx.page.state.globals.track(global);
 }
 
 // If a function returns a []i32, should that map to a plain-old

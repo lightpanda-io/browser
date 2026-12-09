@@ -94,7 +94,7 @@ pub const StreamConsumer = struct {
             .reader = reader,
             .resolver = try resolver.persist(),
         };
-        exec.page._body_reads.append(&self.node);
+        exec.page.state._body_reads.append(&self.node);
 
         // The body settles a microtask later at the earliest. Allows the caller
         // to attach its handlers first.
@@ -110,7 +110,7 @@ pub const StreamConsumer = struct {
     // Releases the reads still pending when their page goes away. Their JS is
     // gone by then, so only the memory is left to free.
     pub fn releasePending(page: *Page) void {
-        while (page._body_reads.popFirst()) |node| {
+        while (page.state._body_reads.popFirst()) |node| {
             const self: *StreamConsumer = @fieldParentPtr("node", node);
             self.arena.release();
         }
@@ -188,7 +188,7 @@ pub const StreamConsumer = struct {
 
     fn release(self: *StreamConsumer) void {
         self.resolver.release();
-        self.execution.page()._body_reads.remove(&self.node);
+        self.execution.page().state._body_reads.remove(&self.node);
         self.arena.release();
     }
 };

@@ -289,7 +289,7 @@ test "ReadableStreamDefaultController: chunks and pending reads release their gl
     frame.js.localScope(&ls);
     defer ls.deinit();
 
-    const tracker = &frame.js.page.globals;
+    const tracker = &frame.js.page.state.globals;
     const base = tracker.list.items.len;
 
     _ = try ls.local.exec(

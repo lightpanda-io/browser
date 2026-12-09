@@ -432,7 +432,7 @@ pub fn createElementNS(self: *Document, namespace: ?[]const u8, name: []const u8
     if (ns == .unknown) {
         if (namespace) |uri| {
             const duped = try frame.dupeString(uri);
-            try self._page.element_namespace_uris.put(self._page.arena, node.as(Element), duped);
+            try self._page.state.element_namespace_uris.put(self._page.arena, node.as(Element), duped);
         }
     }
     return node.as(Element);
@@ -1077,7 +1077,7 @@ fn hitTestImpl(self: *Document, viewport_x: f64, viewport_y: f64, ignore_x: bool
     // The elements whose scroll moves their content, compared with each box
     // the walk opens. Null: too many to compare, each box is looked up.
     var scroller_buf: [layout.max_scrollers]layout.Scroller = undefined;
-    const scrollers: ?[]const layout.Scroller = if (owner.page.element_scroll_positions.count() == 0) &.{} else layout.scrollers(owner, &scroller_buf);
+    const scrollers: ?[]const layout.Scroller = if (owner.page_state.element_scroll_positions.count() == 0) &.{} else layout.scrollers(owner, &scroller_buf);
     // Most pages scroll no element: their walk has no scroll shift in it,
     // which every box a recording walk visits would pay for
     if (scrollers) |list| {
@@ -1872,7 +1872,7 @@ pub fn open(self: *Document, call_frame: *Frame) !*Document {
         // Erase all event listeners and handlers of the document
         try frame._event_manager.removeShadowIncludingDescendants(call_frame.local_arena, doc_node);
         if (frame.document == self) {
-            frame.page.event_listeners.removeTarget(frame.window.asEventTarget());
+            frame.page_state.event_listeners.removeTarget(frame.window.asEventTarget());
         }
     }
 

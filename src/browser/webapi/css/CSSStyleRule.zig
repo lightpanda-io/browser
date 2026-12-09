@@ -51,7 +51,7 @@ fn getSelectorText(self: *CSSStyleRule) []const u8 {
 
 fn setSelectorText(self: *CSSStyleRule, text: []const u8, frame: *Frame) !void {
     const rule = self.asCSSRule();
-    try rule.entry().setText(frame.page.recycling, text);
+    try rule.entry().setText(frame.page_state.recycling, text);
     rule.changed(frame);
 }
 

@@ -51,7 +51,7 @@ pub fn deinit(self: *FontFaceSet, page: *Page) void {
     for (self._faces.items) |face| {
         face.releaseRef(page);
     }
-    page.event_listeners.removeTarget(self.asEventTarget());
+    page.state.event_listeners.removeTarget(self.asEventTarget());
     self._arena.release();
 }
 

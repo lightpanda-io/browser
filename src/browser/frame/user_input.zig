@@ -5140,7 +5140,7 @@ test "user_input: wheel listener removing its iframe prevents the scroll default
 
     try testing.expect(child.window._closed);
     try testing.expect((try main_ls.local.compileAndRun("wheelEvents === 1 && parentWheels === 0 && window.scrollY === 0", null)).isTrue());
-    const scroll: Element.ScrollPosition = main.page.element_scroll_positions.get(box) orelse .{};
+    const scroll: Element.ScrollPosition = main.page_state.element_scroll_positions.get(box) orelse .{};
     try testing.expectEqual(@as(u32, 0), scroll.y);
 }
 
@@ -5670,10 +5670,10 @@ test "user_input: moving between controls restyles a hover sibling and preserves
     const inside = frame.document.getElementById("child").?.asNode();
     try actions.hover(outside, frame);
     try testing.expect((try ls.local.compileAndRun("!visible('tip') && visible('other')", null)).isTrue());
-    const version = frame.page.style_version;
+    const version = frame.page_state.style_version;
     try actions.hover(inside, frame);
     try testing.expect((try ls.local.compileAndRun("visible('tip')", null)).isTrue());
-    try testing.expectEqual(version, frame.page.style_version);
+    try testing.expectEqual(version, frame.page_state.style_version);
     const sm = &frame._style_manager;
     const cascades = sm.visibility.cascades;
     try testing.expect((try ls.local.compileAndRun("visible('other')", null)).isTrue());
@@ -5710,7 +5710,7 @@ test "user_input: hover in a selector-list argument preserves unrelated styles a
     const inside = frame.document.getElementById("child").?.asNode();
     try actions.hover(outside, frame);
     try testing.expect((try ls.local.compileAndRun("!visible('tip') && visible('idle') && visible('unrelated')", null)).isTrue());
-    const version = frame.page.style_version;
+    const version = frame.page_state.style_version;
     try actions.hover(inside, frame);
     try testing.expect((try ls.local.compileAndRun("visible('tip') && !visible('idle')", null)).isTrue());
     const sm = &frame._style_manager;
@@ -5719,7 +5719,7 @@ test "user_input: hover in a selector-list argument preserves unrelated styles a
     try testing.expectEqual(cascades, sm.visibility.cascades);
     try actions.hover(outside, frame);
     try testing.expect((try ls.local.compileAndRun("!visible('tip') && visible('idle')", null)).isTrue());
-    try testing.expectEqual(version, frame.page.style_version);
+    try testing.expectEqual(version, frame.page_state.style_version);
 }
 
 test "user_input: opacity hover keeps container answers while a hover width change updates them" {
@@ -5831,10 +5831,10 @@ test "user_input: hover reports the element's centre point" {
     const actions = @import("../actions.zig");
     const target = frame.document.getElementById("hoverme").?;
     const rect = target.boundingClientRectValues(frame);
-    const version = frame.page.style_version;
+    const version = frame.page_state.style_version;
     try actions.hover(target.asNode(), frame);
     // Pointer events on a page without hover selectors preserve cached styles.
-    try testing.expectEqual(version, frame.page.style_version);
+    try testing.expectEqual(version, frame.page_state.style_version);
     const hovered = try std.fmt.allocPrint(frame.local_arena,
         \\events.filter(e => ['pointerover','mouseover','pointerenter','mouseenter','pointermove','mousemove'].includes(e.type))
     , .{});

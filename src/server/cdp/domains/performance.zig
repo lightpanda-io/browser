@@ -62,7 +62,7 @@ fn getMetrics(cmd: *CDP.Command) !void {
             frames += countFrames(popup);
         }
         metrics.appendAssumeCapacity(.{ .name = "Frames", .value = @floatFromInt(frames) });
-        metrics.appendAssumeCapacity(.{ .name = "JSEventListeners", .value = @floatFromInt(page.event_listeners.listenerCount()) });
+        metrics.appendAssumeCapacity(.{ .name = "JSEventListeners", .value = @floatFromInt(page.state.event_listeners.listenerCount()) });
     }
 
     metrics.appendAssumeCapacity(.{ .name = "JSHeapUsedSize", .value = @floatFromInt(stats.used_heap_size) });
