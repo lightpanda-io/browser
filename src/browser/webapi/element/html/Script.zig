@@ -37,6 +37,9 @@ _src: ?[]const u8 = null,
 _executed: bool = false,
 // dynamic scripts are forced to be async by default
 _force_async: bool = true,
+// Created by the document parser and not yet prepared (the spec's "parser
+// document"): setting src doesn't prepare it, the parser will.
+_parser_inserted: bool = false,
 // Where the document parser found the script's text.
 _text_position: js.Local.SourcePosition = .{},
 
@@ -129,6 +132,19 @@ pub const JsApi = struct {
 };
 
 pub const Build = struct {
+    // The parser sets attributes before inserting the element, and a
+    // MutationObserver can read src before the parser completes the element.
+    pub fn created(node: *Node, _: *Frame) !void {
+        const self = node.as(Script);
+        self._src = self.asElement().getAttributeInterned("src");
+    }
+
+    pub fn parserCreated(node: *Node) void {
+        const self = node.as(Script);
+        self._parser_inserted = true;
+        self._force_async = false;
+    }
+
     pub fn complete(node: *Node, _: *Frame) !void {
         const self = node.as(Script);
         const element = self.asElement();
@@ -151,7 +167,7 @@ pub const Build = struct {
         const src = self._src orelse return;
         // Unlike the spec, Chrome doesn't prepare the script when src is set
         // to empty.
-        if (src.len > 0 and element.asNode().isConnected()) {
+        if (src.len > 0 and !self._parser_inserted and element.asNode().isConnected()) {
             try frame.scriptAddedCallback(false, self);
         }
     }

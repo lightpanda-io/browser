@@ -2355,9 +2355,8 @@ pub fn scriptAddedCallback(self: *Frame, comptime from_parser: bool, script: *El
         }
         // parser-inserted scripts have force-async set to false, but only if
         // they have src or non-empty content
-        if (script._src != null or script_node.firstChild() != null) {
-            script._force_async = false;
-        }
+        script._force_async = script._src == null and script_node.firstChild() == null;
+        script._parser_inserted = false;
     }
 
     self._script_manager.addFromElement(from_parser, script, "parsing") catch |err| {

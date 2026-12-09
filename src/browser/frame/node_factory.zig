@@ -1259,6 +1259,9 @@ fn createHtmlElementT(document: *const Node.Document, comptime E: type, namespac
     element._namespace = namespace;
     element._attributes._bits.normalize = namespace == .html;
     try populateElementAttributes(frame, element, attribute_iterator);
+    if (comptime (@TypeOf(attribute_iterator) == Parser.AttributeIterator or @TypeOf(attribute_iterator) == Parser.RebuiltAttributes) and @hasDecl(E, "Build") and @hasDecl(E.Build, "parserCreated")) {
+        E.Build.parserCreated(element.asNode());
+    }
 
     // Check for customized built-in element via "is" attribute. A document
     // without a browsing context has no registry.

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../../testing.js"></script>
+
+<!--
+Consent managers observe the parser and look at each <script> before it is
+prepared: they read its src and async, and may set src again. The script is
+still parser-inserted, so it stays parser-blocking and runs in order.
+-->
+
+<script>
+  window.seen = [];
+  window.ran = [];
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeName === 'SCRIPT' && node.dataset.watched) {
+          window.seen.push(node.src.split('/').pop(), node.async);
+          node.src = node.getAttribute('src');
+        }
+      }
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true });
+</script>
+
+<script data-watched=1 src="observer_sees_src.js"></script>
+<script>window.ran.push('next inline');</script>
+
+<script id=observer_sees_src>
+  testing.expectEqual(['observer_sees_src.js', false], window.seen);
+  testing.expectEqual(['ran', 'next inline'], window.ran);
+</script>
