@@ -33,6 +33,7 @@ const properties = @import("css/properties.zig");
 
 const Blob = @import("webapi/Blob.zig");
 const FileList = @import("webapi/FileList.zig");
+const FontFaceSet = @import("webapi/css/FontFaceSet.zig");
 const StreamConsumer = @import("webapi/net/body_consume.zig").StreamConsumer;
 const Node = @import("webapi/Node.zig");
 const Element = @import("webapi/Element.zig");
@@ -191,6 +192,8 @@ origins: std.StringHashMapUnmanaged(*js.Origin) = .empty,
 blob_urls: Blob.UrlMap = .empty,
 
 _file_lists: std.ArrayList(*FileList) = .empty,
+
+_font_face_sets: std.ArrayList(*FontFaceSet) = .empty,
 
 // Stream bodies still being read by text(), json() and the like.
 _body_reads: std.DoublyLinkedList = .{},
@@ -417,6 +420,11 @@ pub fn deinit(self: *Page) void {
     }
     self._file_lists = .empty;
 
+    for (self._font_face_sets.items) |fonts| {
+        fonts.releaseRef(self);
+    }
+    self._font_face_sets = .empty;
+
     StreamConsumer.releasePending(self);
 
     const session = self.session;
@@ -505,6 +513,10 @@ pub fn createBlobUrl(self: *Page, blob: *Blob, origin: ?[]const u8, creator_fram
 
 pub fn trackFileList(self: *Page, file_list: *FileList) !void {
     try self._file_lists.append(self.arena, file_list);
+}
+
+pub fn trackFontFaceSet(self: *Page, fonts: *FontFaceSet) !void {
+    try self._font_face_sets.append(self.arena, fonts);
 }
 
 pub fn revokeBlobUrl(self: *Page, url: []const u8) void {
