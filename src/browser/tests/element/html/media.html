@@ -372,3 +372,34 @@
   testing.expectEqual(false, Object.keys(window).includes('Audio'))
   testing.expectEqual(false, Object.keys(window).includes('HTMLAudioElement'))
 </script>
+
+<script id="time_ranges_empty">
+  // https://github.com/lightpanda-io/browser/issues/5045
+  {
+    const video = document.createElement('video');
+    for (const name of ['buffered', 'seekable', 'played']) {
+      const ranges = video[name];
+      testing.expectEqual(true, ranges instanceof TimeRanges);
+      testing.expectEqual(0, ranges.length);
+      testing.expectError('IndexSizeError', () => ranges.start(0));
+      testing.expectError('IndexSizeError', () => ranges.end(0));
+      // a new object on every read
+      testing.expectEqual(false, ranges === video[name]);
+    }
+    testing.expectEqual('function', typeof TimeRanges);
+    testing.expectError('TypeError', () => new TimeRanges());
+  }
+</script>
+
+<script id="time_ranges_no_timeline">
+  // play() without a source: nothing to buffer or seek in
+  {
+    const audio = new Audio();
+    // Chrome rejects it on the pause()
+    audio.play().catch(() => {});
+    testing.expectEqual(0, audio.buffered.length);
+    testing.expectEqual(0, audio.seekable.length);
+    testing.expectEqual(0, audio.played.length);
+    audio.pause();
+  }
+</script>
