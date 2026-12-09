@@ -3821,7 +3821,9 @@ pub fn nodeIsReadySubtree(self: *Frame, node: *Node) !void {
     var shadow_roots: std.ArrayList(*ShadowRoot) = .empty;
     var tw = TreeWalker.Full.Elements.init(node, .{});
     while (tw.next()) |el| {
-        try elements.append(self.call_arena, el.asNode());
+        if (hasReadyWork(el.asNode())) {
+            try elements.append(self.call_arena, el.asNode());
+        }
         if (el.hostedShadowRoot(self)) |shadow| {
             try shadow_roots.append(self.call_arena, shadow);
         }
@@ -3830,6 +3832,17 @@ pub fn nodeIsReadySubtree(self: *Frame, node: *Node) !void {
     for (elements.items) |el| {
         try self.nodeIsReady(false, el);
     }
+}
+
+// Most inserted nodes have no ready work, so we can skip them early and avoid
+// some of the insered code (e.g. isConnected).
+fn hasReadyWork(node: *Node) bool {
+    const el = node.is(Element) orelse return false;
+    return switch (el.getTag()) {
+        // base: its Build.connected
+        .script, .iframe, .meta, .link, .style, .base => true,
+        else => false,
+    };
 }
 
 fn nodeIsReady(self: *Frame, comptime from_parser: bool, node: *Node) !void {
@@ -3856,14 +3869,15 @@ fn nodeIsReady(self: *Frame, comptime from_parser: bool, node: *Node) !void {
     // Scripts, iframes, links and styles activate on becoming connected;
     // appending them to a detached parent does nothing (they run/load later
     // if the subtree gets inserted into the document).
-    if (node._type == .element) {
-        if (comptime from_parser) {
-            if (node.getDocument(self)._frame == null) {
-                return;
-            }
-        } else if (!node.isConnected()) {
+    if (hasReadyWork(node) == false) {
+        return;
+    }
+    if (comptime from_parser) {
+        if (node.getDocument(self)._frame == null) {
             return;
         }
+    } else if (!node.isConnected()) {
+        return;
     }
 
     // Build.connected, JS side. The parser calls it in _insertNodeRelative.
