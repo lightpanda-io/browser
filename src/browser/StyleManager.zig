@@ -23,6 +23,7 @@ const Frame = @import("Frame.zig");
 const Viewport = @import("Viewport.zig");
 const text_measure = @import("text_measure.zig");
 
+const image = @import("css/image.zig");
 const units = @import("css/units.zig");
 const Cascade = @import("css/Cascade.zig");
 const CssParser = @import("css/Parser.zig");
@@ -148,6 +149,12 @@ keyframes: std.StringHashMapUnmanaged(void) = .empty,
 container_rules: std.ArrayList(ContainerRule) = .empty,
 
 current_container: u16 = 0,
+
+// The urls of the sheets that have one (a <link>'s), which a relative url() in
+// their rules resolves against. A rule's `base` is an index + 1, 0 for the
+// document's.
+sheet_bases: std.ArrayList([]const u8) = .empty,
+current_base: u16 = 0,
 
 // Containers whose query is being evaluated: reaching one again is a cycle
 querying: std.ArrayList(*Element) = .empty,
@@ -469,7 +476,27 @@ pub const MAX_AT_RULE_NESTING: u8 = 32;
 fn parseSheet(self: *StyleManager, build_arena: Allocator, sheet: *CSSStyleSheet) !void {
     // A <style> is parsed into its store on first use
     try sheet.ensureParsed(self.frame);
+    self.current_base = try self.sheetBase(sheet);
     try self.addStoredRules(build_arena, &sheet._store, 0, NO_LAYER, null);
+}
+
+// `sheet`'s url as a rule's `base`
+fn sheetBase(self: *StyleManager, sheet: *const CSSStyleSheet) !u16 {
+    if (self.frame._session.experimental_features.computedstyle == false) {
+        return 0;
+    }
+    const href = sheet._href orelse return 0;
+    for (self.sheet_bases.items, 1..) |base, i| {
+        if (base.ptr == href.ptr) {
+            return @intCast(i);
+        }
+    }
+    if (self.sheet_bases.items.len == std.math.maxInt(u16)) {
+        // Past what a rule can number: the document's (wrong, and unseen)
+        return 0;
+    }
+    try self.sheet_bases.append(self.arena.allocator(), href);
+    return @intCast(self.sheet_bases.items.len);
 }
 
 /// Adds a store's rules in cascade order.
@@ -3830,6 +3857,8 @@ fn rebuild(self: *StyleManager) !void {
     self.keyframes = .empty;
     self.container_rules = .empty;
     self.current_container = 0;
+    self.sheet_bases = .empty;
+    self.current_base = 0;
     self.querying = .empty;
     self.query_results = .empty;
     self.queries_stale = false;
@@ -6610,7 +6639,7 @@ fn addStoredRule(self: *StyleManager, entry: *const RuleStore.Entry, selector_te
         return false;
     }
     if (self.frame._session.experimental_features.computedstyle) {
-        try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container);
+        try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container, self.current_base);
     }
     const folded = extractDeclared(Declarations, &entry._block, self.frame);
     const lazy = try self.extractLazyDeclarations(&entry._block);
@@ -6667,6 +6696,7 @@ pub fn ruleInserted(self: *StyleManager, sheet: *CSSStyleSheet, index: u32) void
     }
     const before = self.next_doc_order;
     const animations = self.animationRuleCount();
+    self.current_base = self.sheetBase(sheet) catch return self.sheetModified();
     const changed = self.addStoredRule(entry, entry.text(), NO_LAYER) catch return self.sheetModified();
     if (self.next_doc_order != before) {
         self.last_rule_sheet = sheet;
@@ -10307,6 +10337,16 @@ pub fn cascadedValue(self: *StyleManager, allocator: Allocator, el: *Element, id
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
     const declared = self.cascade.declared(el, id, self) orelse return null;
+    const value = self.substituted(allocator, el, id, declared) orelse return null;
+    if (declared.base != 0 and id == .@"background-image") {
+        // Its relative url()s are its sheet's: getComputedStyle resolves
+        // what's left against the document's.
+        return image.computed(allocator, value, self.sheet_bases.items[declared.base - 1]);
+    }
+    return value;
+}
+
+fn substituted(self: *StyleManager, allocator: Allocator, el: *Element, id: properties.Id, declared: Cascade.Declared) ?[]const u8 {
     if (declared.shorthand == null and Var.in(declared.value) == false) {
         return declared.value;
     }
