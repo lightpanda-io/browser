@@ -92,3 +92,31 @@
     testing.expectError('SecurityError', () => { loc.hash = 'x'; });
   });
 </script>
+
+<script id=cross_origin_top_parent type=module>
+  const state = await testing.async();
+
+  // From a cross-origin frame, the top window is its own parent, with the same
+  // cross-origin view as top: a "walk up to the top" loop ends there.
+  let result = null;
+  window.addEventListener('message', (e) => {
+    if (e.data && e.data.kind === 'top_parent') {
+      result = e.data;
+      state.resolve();
+    }
+  });
+  const iframe = document.createElement('iframe');
+  iframe.src = testing.BASE_URL.replace('127.0.0.1', 'localhost') + 'window/support/top_parent.html';
+  document.documentElement.appendChild(iframe);
+
+  await state.done(() => {
+    testing.expectEqual(true, result.parent_of_top_is_top);
+    testing.expectEqual(true, result.parent_of_parent_is_parent);
+    testing.expectEqual('function', result.post_message);
+    testing.expectEqual(window.length, result.length);
+    testing.expectEqual(false, result.closed);
+    testing.expectEqual(true, result.document.startsWith('SecurityError'));
+    testing.expectEqual(1, result.walk_up);
+  });
+</script>
+

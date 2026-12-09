@@ -184,7 +184,9 @@ fn getParent(self: *Window, frame: *Frame) ?Access {
     if (target.parent) |p| {
         return Access.init(frame.window, p.window);
     }
-    return .{ .window = self };
+    // A top-level window is its own parent. Seen from another origin it is
+    // the same cross-origin view as `top`, not the window itself.
+    return Access.init(frame.window, self);
 }
 
 pub fn getDocument(self: *Window) *Document {
