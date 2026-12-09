@@ -51,7 +51,7 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
         }
         const edges: Edges = .of(self, .width, true, owner);
         if (style_manager.gridOf(self)) |grid| {
-            const width = if (own.explicit) edges.outer(own.value) else gridItemWidth(self, grid, owner);
+            const width = if (own.explicit) edges.outer(own.value) else gridItemWidth(self, grid, edges, owner);
             break :blk clampWidth(self, width, .box, edges, owner);
         }
         if (style_manager.isFlexRowItem(self)) {
@@ -69,7 +69,7 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
         const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
             .fixed => |width| edges.outer(width),
             .percent => |percent| edges.outer(@max(0, percent.of(containingBlockWidth(self, owner)))),
-            .fill => fillWidth(self, owner),
+            .fill => if (style_manager.gridItemFits(self)) fitContent(self, fillWidth(self, owner), edges, owner) else fillWidth(self, owner),
             .grow, .shrink => shrunk: {
                 // The boxes inside it take their width from its content's
                 style_manager.setSizesOthers(self);
@@ -2855,14 +2855,28 @@ const Flow = struct {
 };
 
 // A wrapping grid's item is as wide as the columns it spans and the gaps
-// between them, less its margins.
-fn gridItemWidth(item: *Element, grid: *Element, owner: *Frame) f64 {
+// between them, less its margins; one that doesn't stretch fits in that.
+fn gridItemWidth(item: *Element, grid: *Element, edges: Edges, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     const tracks = gridTrackCount(grid, owner);
     const gap = style_manager.gap(grid, .width);
-    const span: f64 = @floatFromInt(Flow.gridSpan(style_manager.gridColumn(item), tracks));
+    const placed = style_manager.gridItem(item, grid);
+    const span: f64 = @floatFromInt(Flow.gridSpan(placed.column, tracks));
     const area = gridTrackWidth(grid, tracks, gap, owner) * span + gap * (span - 1);
-    return @max(0, area - style_manager.inlineMargins(item, area));
+    const width = @max(0, area - style_manager.inlineMargins(item, area));
+    return if (placed.fits) fitContent(item, width, edges, owner) else width;
+}
+
+// fit-content (CSS Sizing §5.1): its content's width, but no wider than
+// `available` unless its longest word needs it.
+fn fitContent(self: *Element, available: f64, edges: Edges, owner: *Frame) f64 {
+    // The boxes inside it take their width from its content's
+    owner._style_manager.setSizesOthers(self);
+    const width = contentWidth(self, .clipped, owner) + edges.padding;
+    if (width <= available) {
+        return width;
+    }
+    return @max(available, contentWidth(self, .min, owner) + edges.padding);
 }
 
 // The columns share the grid's width, less the gaps between them, evenly: fr

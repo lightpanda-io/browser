@@ -4577,8 +4577,12 @@ const SelfAlignment = enum(u2) {
     other,
 
     fn parse(value: []const u8) SelfAlignment {
-        if (std.ascii.eqlIgnoreCase(value, "auto")) return .auto;
-        if (std.ascii.eqlIgnoreCase(value, "normal") or std.ascii.eqlIgnoreCase(value, "stretch")) return .stretch;
+        if (std.ascii.eqlIgnoreCase(value, "auto")) {
+            return .auto;
+        }
+        if (std.ascii.eqlIgnoreCase(value, "normal") or std.ascii.eqlIgnoreCase(value, "stretch") or std.ascii.eqlIgnoreCase(value, "legacy")) {
+            return .stretch;
+        }
         return .other;
     }
 };
@@ -4851,6 +4855,26 @@ pub fn gridOf(self: *StyleManager, el: *Element) ?*Element {
     return if (self.gridFlow(parent) == .wrap) parent else null;
 }
 
+pub fn gridItemFits(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    // Every block in normal flow asks: most aren't a grid's or a flex column's
+    const vis = self.visibilityProps(el);
+    if (vis.item_of != .other or vis.position.outOfFlow()) {
+        return false;
+    }
+    const parent = el.asNode().flatTreeParentElement(self.frame) orelse return false;
+    if (self.visibilityProps(parent).display != .grid) {
+        return false;
+    }
+    return self.justifiedIn(self.gridProps(el), parent);
+}
+
+fn justifiedIn(self: *StyleManager, item: Grid.Computed, grid: *Element) bool {
+    const alignment = if (item.justify_self == .auto) self.gridProps(grid).justify_items else item.justify_self;
+    return alignment == .other;
+}
+
 pub const Alongside = enum {
     // on a line of its own, at its parent's left (isBlockLevel)
     block,
@@ -4926,8 +4950,26 @@ pub const GridColumn = struct {
 
 /// Where a grid item's grid-column puts it.
 pub fn gridColumn(self: *StyleManager, el: *Element) GridColumn {
-    const grid = self.gridProps(el);
-    return .{ .start = grid.column_start, .end = grid.column_end, .span = grid.column_span };
+    return columnOf(self.gridProps(el));
+}
+
+fn columnOf(item: Grid.Computed) GridColumn {
+    return .{ .start = item.column_start, .end = item.column_end, .span = item.column_span };
+}
+
+pub const GridItem = struct {
+    column: GridColumn,
+    // see gridItemFits
+    fits: bool,
+};
+
+/// gridColumn and gridItemFits for an item of wrapping grid `grid` (gridOf),
+/// from one read of its props.
+pub fn gridItem(self: *StyleManager, item: *Element, grid: *Element) GridItem {
+    self.assertOwns(item);
+    self.rebuildIfDirty() catch return .{ .column = .{ .start = 0, .end = 0, .span = 0 }, .fits = false };
+    const props = self.gridProps(item);
+    return .{ .column = columnOf(props), .fits = self.justifiedIn(props, grid) };
 }
 
 /// Whether the margins of el's stacked children collapse where they meet
@@ -8255,7 +8297,7 @@ const Calc = struct {
 const Visibility = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content", "place-items", "align-items", "place-self", "align-self", "position", "float" };
+        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "position", "float" };
 
         // Null for an invalid value: the declaration is dropped
         keyword: ?DisplayKeyword = null,
@@ -8288,9 +8330,6 @@ const Visibility = struct {
                 },
                 .@"align-items" => self.stretch_items = SelfAlignment.parse(value) == .stretch,
                 .@"align-self" => self.align_self = SelfAlignment.parse(value),
-                // Their first value is align-items' or align-self's
-                .@"place-items" => self.stretch_items = SelfAlignment.parse(firstValue(value)) == .stretch,
-                .@"place-self" => self.align_self = SelfAlignment.parse(firstValue(value)),
                 .@"justify-content" => {
                     self.justify = Justify.parse(value);
                 },
@@ -8329,11 +8368,6 @@ const Visibility = struct {
                 },
                 else => {},
             }
-        }
-
-        fn firstValue(value: []const u8) []const u8 {
-            var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
-            return it.next() orelse value;
         }
 
         fn isColumnDirection(value: []const u8) bool {
@@ -9408,7 +9442,7 @@ pub const Container = struct {
 const Grid = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap" };
+        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self" };
 
         tracks: ?u8 = null,
         fill_px: ?u16 = null,
@@ -9418,9 +9452,13 @@ const Grid = struct {
         column_span: ?u8 = null,
         row_gap: ?Length = null,
         column_gap: ?Length = null,
+        justify_items: ?SelfAlignment = null,
+        justify_self: ?SelfAlignment = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
+                .@"justify-items" => self.justify_items = SelfAlignment.parse(value),
+                .@"justify-self" => self.justify_self = SelfAlignment.parse(value),
                 // row [column]
                 .gap, .@"grid-gap" => {
                     var it: Geometry.Declared.Components = .{ .value = value };
@@ -9613,7 +9651,7 @@ const Grid = struct {
         }
     };
 
-    const Computed = packed struct(u121) {
+    const Computed = packed struct(u125) {
         tracks: u8 = 0,
         fill_px: u16 = 0,
         flow_column: bool = false,
@@ -9623,6 +9661,9 @@ const Grid = struct {
         // `normal` is auto: no gap
         row_gap: Length = .{},
         column_gap: Length = .{},
+        // `normal` stretches
+        justify_items: SelfAlignment = .stretch,
+        justify_self: SelfAlignment = .auto,
     };
 };
 
@@ -10184,6 +10225,9 @@ fn Slots(comptime Declared: type) type {
         }
 
         fn tracks(id: properties.Id) bool {
+            if (properties.axisShorthand(id)) |longhands| {
+                return tracks(longhands.x) or tracks(longhands.y);
+            }
             const index = @backingInt(id);
             return index < slot_of.len and slot_of[index] != untracked;
         }
