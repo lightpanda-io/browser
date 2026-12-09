@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body></body>
+
+<script id="same_rules_other_url" type=module>
+  const state = await testing.async();
+  function host(html) {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    el.attachShadow({ mode: 'open' }).innerHTML = html;
+    return el;
+  }
+  // the same text at two urls: each tree's url() is its own sheet's
+  const linked = (href) => new Promise(resolve => {
+    const h = host(`<link rel=stylesheet href="${href}"><p class=ext-bg></p>`);
+    h.shadowRoot.querySelector('link').addEventListener('load', () => resolve(h));
+  });
+  const a = await linked('/styles/images.css');
+  const b = await linked('/styles/copy/images.css');
+  const image = (h) => getComputedStyle(h.shadowRoot.querySelector('p')).backgroundImage;
+  const here = (path) => new URL(path, location.href).href;
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(`url("${here('/styles/rel.png')}")`, image(a));
+    testing.expectEqual(`url("${here('/styles/copy/rel.png')}")`, image(b));
+  });
+</script>

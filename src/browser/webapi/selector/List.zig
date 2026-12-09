@@ -467,15 +467,17 @@ fn matchNextSibling(node: *Node, compound: Selector.Compound, ctx: Context, nth:
 }
 
 // The parent for a combinator: past a shadow tree's top, its host when the
-// selector is that tree's.
+// selector is that tree's, and nothing past the host: its ancestors are in
+// another tree.
 fn parentIn(node: *Node, ctx: Context) ?*Node {
-    const parent = node._parent orelse return null;
     if (ctx.tree) |tree| {
-        if (parent == tree.asNode()) {
-            return tree._host.asNode();
+        if (node == tree._host.asNode()) {
+            return null;
         }
+        const parent = node._parent orelse return null;
+        return if (parent == tree.asNode()) tree._host.asNode() else parent;
     }
-    return parent;
+    return node._parent;
 }
 
 fn matchesCompound(el: *Node.Element, compound: Selector.Compound, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
@@ -1553,6 +1555,10 @@ test "Selector.List: matching in a shadow tree's context" {
         .{ "div > .top", top, false, false },
         .{ "div b", b, false, false },
         .{ ".top b", b, true, true },
+        // not past the host: its ancestors are the document's
+        .{ "body .top", top, false, false },
+        .{ "body :host", host.asNode(), false, false },
+        .{ "body > :host", host.asNode(), false, false },
     };
     for (cases) |case| {
         const selector = (try SelectorParser.parseAll(testing.arena_allocator, case[0]))[0];

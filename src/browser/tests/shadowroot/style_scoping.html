@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .page-hides { display: none }
+  #outer-wins { display: block }
+  #inner-wins { display: block !important }
+  #important-wins { display: block }
+</style>
+<body></body>
+
+<script>
+  function host(html) {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    el.attachShadow({ mode: 'open' }).innerHTML = html;
+    return el;
+  }
+  const display = (el) => getComputedStyle(el).display;
+</script>
+
+<script id="shadow_rules_stay_in_their_tree">
+{
+  const h = host('<style>p { display: none }</style><p>in</p>');
+  const light = document.createElement('p');
+  document.body.appendChild(light);
+
+  testing.expectEqual('none', display(h.shadowRoot.querySelector('p')));
+  testing.expectEqual(false, h.shadowRoot.querySelector('p').checkVisibility());
+  testing.expectEqual('block', display(light));
+  testing.expectEqual(true, light.checkVisibility());
+
+  // gone with its <style>
+  h.shadowRoot.querySelector('style').remove();
+  testing.expectEqual('block', display(h.shadowRoot.querySelector('p')));
+
+  h.remove();
+  light.remove();
+}
+</script>
+
+<script id="document_rules_stay_out">
+{
+  const h = host('<span class="page-hides">x</span>');
+  const span = h.shadowRoot.firstChild;
+  testing.expectEqual('inline', display(span));
+  testing.expectEqual(true, span.checkVisibility());
+  h.remove();
+}
+</script>
+
+<script id="slotted_content_is_the_documents">
+{
+  // the host's children are in the document's tree, even slotted
+  const h = host('<style>p { display: none }</style><slot></slot>');
+  const p = document.createElement('p');
+  h.appendChild(p);
+  testing.expectEqual('block', display(p));
+  testing.expectEqual(true, p.checkVisibility());
+  h.remove();
+}
+</script>
+
+<script id="host">
+{
+  const h = host('<style>:host { display: none }</style>x');
+  testing.expectEqual('none', display(h));
+  testing.expectEqual(false, h.checkVisibility());
+  h.remove();
+}
+</script>
+
+<script id="host_matching">
+{
+  const h = host('<style>:host(.closed) { display: none }</style>x');
+  testing.expectEqual('block', display(h));
+  h.classList.add('closed');
+  testing.expectEqual('none', display(h));
+  h.classList.remove('closed');
+  testing.expectEqual('block', display(h));
+  h.remove();
+}
+</script>
+
+<script id="through_the_host">
+{
+  // the host is the parent of the tree's top-level elements
+  const h = host('<style>.body { display: none } :host(.open) .body { display: block } :host > .top { display: inline }</style>' +
+    '<div class="top"></div><section><div class="body"></div></section>');
+  const body = h.shadowRoot.querySelector('.body');
+  const top = h.shadowRoot.querySelector('.top');
+  testing.expectEqual('none', display(body));
+  testing.expectEqual('inline', display(top));
+
+  h.classList.add('open');
+  testing.expectEqual('block', display(body));
+  testing.expectEqual(true, body.checkVisibility());
+  h.classList.remove('open');
+  testing.expectEqual('none', display(body));
+
+  // featureless: the host's tag doesn't match from inside
+  const tagged = host('<style>div > .top { display: none }</style><div class="top"></div>');
+  testing.expectEqual('block', display(tagged.shadowRoot.querySelector('.top')));
+
+  h.remove();
+  tagged.remove();
+}
+</script>
+
+<script id="cascade_context">
+{
+  // a normal declaration: the document's rule wins over :host, whatever the
+  // specificity
+  const outer = host('<style>:host { display: none }</style>');
+  outer.id = 'outer-wins';
+  testing.expectEqual('block', display(outer));
+
+  // an important one: :host wins
+  const inner = host('<style>:host { display: none !important }</style>');
+  inner.id = 'inner-wins';
+  testing.expectEqual('none', display(inner));
+
+  // and important beats normal
+  const important = host('<style>:host { display: none !important }</style>');
+  important.id = 'important-wins';
+  testing.expectEqual('none', display(important));
+
+  outer.remove();
+  inner.remove();
+  important.remove();
+}
+</script>
+
+<script id="nested_trees">
+{
+  const outer = host('<style>p { display: none }</style><div></div><p>outer</p>');
+  const inner = outer.shadowRoot.querySelector('div').attachShadow({ mode: 'open' });
+  inner.innerHTML = '<p>inner</p>';
+  testing.expectEqual('none', display(outer.shadowRoot.querySelector('p')));
+  testing.expectEqual('block', display(inner.querySelector('p')));
+
+  // the inner tree's :host styles the outer tree's div
+  inner.innerHTML = '<style>:host { display: inline }</style>';
+  testing.expectEqual('inline', display(outer.shadowRoot.querySelector('div')));
+  outer.remove();
+}
+</script>
+
+<script id="custom_properties">
+{
+  const h = host('<style>:host { --from-host: red } p { --in-tree: blue }</style><p></p>');
+  const light = document.createElement('p');
+  document.body.appendChild(light);
+  testing.expectEqual('red', getComputedStyle(h).getPropertyValue('--from-host').trim());
+  testing.expectEqual('blue', getComputedStyle(h.shadowRoot.querySelector('p')).getPropertyValue('--in-tree').trim());
+  testing.expectEqual('', getComputedStyle(light).getPropertyValue('--in-tree'));
+  h.remove();
+  light.remove();
+}
+</script>
+
+<script id="host_reconnected">
+{
+  const h = host('<style>p { display: none }</style><p></p>');
+  const p = h.shadowRoot.querySelector('p');
+  h.remove();
+  document.body.appendChild(h);
+  testing.expectEqual('none', display(p));
+  h.remove();
+}
+</script>
+
+<script id="instances_share_then_diverge">
+{
+  // identical sheets in two trees, then one edited
+  const css = '<style>p { display: none }</style><p></p>';
+  const a = host(css);
+  const b = host(css);
+  const pa = a.shadowRoot.querySelector('p');
+  const pb = b.shadowRoot.querySelector('p');
+  testing.expectEqual('none', display(pa));
+  testing.expectEqual('none', display(pb));
+
+  b.shadowRoot.querySelector('style').sheet.insertRule('p { display: inline }', 1);
+  testing.expectEqual('none', display(pa));
+  testing.expectEqual('inline', display(pb));
+
+  // and the other way: a third tree, another sheet's rules
+  const c = host('<style>p { display: flex }</style><p></p>');
+  testing.expectEqual('flex', display(c.shadowRoot.querySelector('p')));
+  testing.expectEqual('none', display(pa));
+  a.remove();
+  b.remove();
+  c.remove();
+}
+</script>
+
+<script id="component_in_its_own_kind">
+{
+  // a host in a tree whose sheets are the same as the tree it hosts
+  const css = '<style>:host { display: inline } .x { display: flex }</style><div class="x"></div>';
+  const outer = host(css);
+  const innerHost = outer.shadowRoot.querySelector('.x');
+  innerHost.attachShadow({ mode: 'open' }).innerHTML = css;
+  // its own tree's .x, the tree it hosts' :host: the outer rule wins
+  testing.expectEqual('flex', display(innerHost));
+  testing.expectEqual('inline', display(outer));
+  testing.expectEqual('flex', display(innerHost.shadowRoot.querySelector('.x')));
+  outer.remove();
+}
+</script>
+
+<script id="moved_between_trees">
+{
+  // read in one tree, then moved: its tree is found again
+  const h = host('<style>p { display: none }</style>');
+  const wrapper = document.createElement('div');
+  wrapper.innerHTML = '<section><p></p></section>';
+  document.body.appendChild(wrapper);
+  const p = wrapper.querySelector('p');
+  testing.expectEqual('block', display(p));
+
+  h.shadowRoot.appendChild(wrapper);
+  testing.expectEqual('none', display(p));
+
+  document.body.appendChild(wrapper);
+  testing.expectEqual('block', display(p));
+
+  // removed from the tree, then back
+  h.shadowRoot.appendChild(wrapper);
+  testing.expectEqual('none', display(p));
+  wrapper.remove();
+  h.shadowRoot.appendChild(wrapper);
+  testing.expectEqual('none', display(p));
+
+  wrapper.remove();
+  h.remove();
+}
+</script>
+
+<script id="not_past_the_host">
+{
+  // the host's own ancestors are in the document's tree
+  document.body.dataset.theme = 'dark';
+  const h = host('<style>body p { display: none } [data-theme=dark] p { display: none } body :host { display: none }</style><p></p>');
+  const p = h.shadowRoot.querySelector('p');
+  testing.expectEqual('block', display(p));
+  testing.expectEqual(true, p.checkVisibility());
+  testing.expectEqual('block', display(h));
+  delete document.body.dataset.theme;
+  h.remove();
+}
+</script>
+
+<style>@layer y, x;</style>
+<script id="layers_are_the_trees">
+{
+  // the document's `y, x` doesn't order the tree's layers of the same names
+  const h = host('<style>@layer x { p { display: none } } @layer y { p { display: inline } }</style><p></p>');
+  testing.expectEqual('inline', display(h.shadowRoot.querySelector('p')));
+  h.remove();
+}
+</script>

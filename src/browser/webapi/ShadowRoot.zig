@@ -65,6 +65,7 @@ _available_to_internals: bool = false,
 _ids: IdMap,
 _adopted_style_sheets: ?js.Object.Global = null,
 _style_sheets: ?*StyleSheetList = null,
+_order: u32, // PageState.next_shadow_root_order when it was attached
 
 pub fn init(host: *Element, opts: AttachOptions, frame: *Frame) !*ShadowRoot {
     return frame._factory.documentFragment(host.getDocument(frame), ShadowRoot{
@@ -77,6 +78,11 @@ pub fn init(host: *Element, opts: AttachOptions, frame: *Frame) !*ShadowRoot {
         ._serializable = opts.serializable,
         ._declarative = opts.declarative,
         ._ids = .init(frame.page_arena),
+        ._order = blk: {
+            const order = frame.page_state.next_shadow_root_order;
+            frame.page_state.next_shadow_root_order +%= 1;
+            break :blk order;
+        },
     });
 }
 

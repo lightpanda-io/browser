@@ -93,6 +93,7 @@ const Known = struct {
     container: u16,
     // StyleManager.sheet_bases index + 1, 0 for the document's
     base: u16,
+    tree: u16,
     rank: u16,
     // Document order, from 1. 0 for a rule gone from the sheets, whose
     // declarations are then empty: lookups skip it without asking.
@@ -123,6 +124,8 @@ pub const Source = struct {
     container: u16,
     // StyleManager.sheet_bases index + 1, 0 for the document's
     base: u16,
+    // See StyleManager.trees
+    tree: u16,
 };
 
 const Rule = struct {
@@ -130,6 +133,8 @@ const Rule = struct {
     // Into Kept.known
     known: u32,
     specificity: u32,
+    // StyleManager.subjectIsHost, for the context bit
+    host: bool,
 };
 
 const RuleIds = std.ArrayList(u32);
@@ -166,19 +171,21 @@ const Index = struct {
     attribute_names: std.HashMapUnmanaged([]const u8, void, StyleManager.AttributeNameContext, std.hash_map.default_max_load_percentage) = .empty,
 };
 
-// Packed like the StyleManager's: important:1 | layer rank:11 |
-// specificity:30 | document order:22.
+// Packed like the StyleManager's: important:1 | context:1 | layer rank:11 |
+// specificity:30 | document order:21.
 const UNLAYERED_RANK: u16 = std.math.maxInt(u11);
-const SPEC_SHIFT: u6 = 22;
-const RANK_SHIFT: u6 = 52;
+const SPEC_SHIFT: u6 = 21;
+const RANK_SHIFT: u6 = 51;
 const RANK_MASK: u64 = @as(u64, UNLAYERED_RANK) << RANK_SHIFT;
 const IMPORTANT_BIT: u64 = 1 << 63;
-const MAX_ORDER: u32 = std.math.maxInt(u22);
+// StyleManager.CONTEXT_BIT
+const CONTEXT_BIT: u64 = 1 << 62;
+const MAX_ORDER: u32 = std.math.maxInt(u21);
 // The style attribute beats every rule, and an !important rule beats it
 const INLINE_PRIORITY: u64 = IMPORTANT_BIT - 1;
 const INLINE_IMPORTANT_PRIORITY: u64 = std.math.maxInt(u64);
 
-pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []const u8, block: *const DeclarationBlock, layer: ?u16, container: u16, base: u16) !void {
+pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []const u8, block: *const DeclarationBlock, layer: ?u16, container: u16, base: u16, tree: u16) !void {
     if (block.length() == 0) {
         return;
     }
@@ -188,6 +195,7 @@ pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []co
         .layer = layer,
         .container = container,
         .base = base,
+        .tree = tree,
     });
     if (self.synced) {
         // A rule appended without a rebuild, which moves no version when it
@@ -262,6 +270,7 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *
         .el = el,
         .wanted = .init(id),
         .nth = style_manager.nthCache(),
+        .trees = style_manager.elementTrees(el),
     };
     const index = &self.kept.index;
     lookup.check(index.other.items);
@@ -304,6 +313,7 @@ const Lookup = struct {
     el: *Element,
     wanted: Wanted,
     nth: *SelectorList.NthCache,
+    trees: ?StyleManager.Trees,
     winner: Winner = .{ .declared = null, .priority = 0 },
     // A container's size moves no version, so the answer isn't memoized
     read_container: bool = false,
@@ -328,14 +338,21 @@ const Lookup = struct {
             if (known.declared & self.wanted.bits == 0) {
                 continue;
             }
+            if (self.trees) |trees| {
+                if (trees.has(known.tree) == false) {
+                    continue;
+                }
+            }
             const first = self.wanted.findAmong(n, known.declarations) orelse continue;
-            const normal = known.priority(rule.specificity);
+            const normal = known.priority(rule.specificity) | if (rule.host) 0 else CONTEXT_BIT;
             // Before the selector too: matching after would mean a second scan
             // of the block (computed perf scenario +1%), and a shorthand's
             // parse is memoized with the winner.
-            var candidate = pick(known.declarations[first..], self.wanted, normal, importantPriority(normal, known.rank), self.winner.priority) orelse continue;
+            var candidate = pick(known.declarations[first..], self.wanted, normal, importantPriority(normal, known.rank, rule.host), self.winner.priority) orelse continue;
             // Outside @scope, a stylesheet's :scope is the root element.
-            if (SelectorList.matches(self.el.asNode(), rule.selector, frame.document.asNode(), self.nth, frame) == false) {
+            const document = frame.document.asNode();
+            const ctx: SelectorList.Context = if (self.trees) |trees| trees.context(known.tree, rule.selector, document) else .{ .scope = document };
+            if (SelectorList.matchesIn(self.el.asNode(), rule.selector, ctx, self.nth, frame) == false) {
                 continue;
             }
             if (known.container != 0) {
@@ -505,14 +522,14 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
     const gop = try kept.by_block.getOrPut(arena, @intFromPtr(source.declarations.ptr));
     if (gop.found_existing) {
         const known = &kept.known.items[gop.value_ptr.*];
-        if (known.order != 0 and known.generation == kept.generation and known.rank == source.rank and known.container == source.container and std.mem.eql(u8, known.selector_text, source.selector_text)) {
+        if (known.order != 0 and known.generation == kept.generation and known.rank == source.rank and known.container == source.container and known.tree == source.tree and std.mem.eql(u8, known.selector_text, source.selector_text)) {
             // The same block twice in one rebuild (a sheet adopted twice): the
             // later one wins whatever the earlier does
             known.order = order;
             return;
         }
         if (known.order != 0 and known.generation != kept.generation) {
-            if (known.container == source.container and std.mem.eql(u8, known.selector_text, source.selector_text)) {
+            if (known.container == source.container and known.tree == source.tree and std.mem.eql(u8, known.selector_text, source.selector_text)) {
                 known.order = order;
                 known.rank = source.rank;
                 known.base = source.base;
@@ -535,6 +552,7 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
         .declared = declaredBits(source.declarations),
         .container = source.container,
         .base = source.base,
+        .tree = source.tree,
         .rank = source.rank,
         .order = order,
         .generation = kept.generation,
@@ -555,6 +573,7 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
             .selector = matched,
             .known = known_id,
             .specificity = StyleManager.computeSpecificity(selector),
+            .host = StyleManager.subjectIsHost(selector),
         });
         const list = switch (key) {
             .id => |id| (try index.id.getOrPutValue(arena, id, .empty)).value_ptr,
@@ -603,8 +622,10 @@ fn collectCompoundAttributeNames(arena: Allocator, index: *Index, compound: Sele
 
 // Important declarations win over every normal one, and cascade their layers
 // in reverse: the unlayered ones lose to any layer's.
-fn importantPriority(priority: u64, rank: u16) u64 {
-    return IMPORTANT_BIT | (priority & ~RANK_MASK) | (@as(u64, UNLAYERED_RANK - rank) << RANK_SHIFT);
+// The context bit too: a :host rule wins an important declaration.
+fn importantPriority(priority: u64, rank: u16, host: bool) u64 {
+    const context: u64 = if (host) CONTEXT_BIT else 0;
+    return IMPORTANT_BIT | (priority & ~(RANK_MASK | CONTEXT_BIT)) | context | (@as(u64, UNLAYERED_RANK - rank) << RANK_SHIFT);
 }
 
 const testing = @import("../../testing.zig");
@@ -614,5 +635,16 @@ test "Cascade: getComputedStyle reads the sheets" {
         .experimental_features = .{ .computedstyle = true },
         // a sheet with a url, for the url()s in its rules
         .load_resources = .{ .worker = true, .iframe = true, .stylesheet = true },
+    });
+}
+
+test "Cascade: shadow tree scoping" {
+    try testing.htmlRunner("shadowroot/style_scoping.html", .{ .experimental_features = .{ .computedstyle = true } });
+}
+
+test "Cascade: shadow trees with the same rules at other urls" {
+    try testing.htmlRunner("css/shadow_sheet_url.html", .{
+        .experimental_features = .{ .computedstyle = true },
+        .load_resources = .{ .stylesheet = true },
     });
 }
