@@ -2,6 +2,7 @@
 <head>
   <meta name=lp-mode content=test>
   <script src="../testing.js"></script>
+  <link rel=stylesheet href="/styles/images.css">
 </head>
 
 <!--
@@ -86,6 +87,8 @@
   .bg-invalid.bg-invalid { background: rgb(1, 1, 1), none; }
   .bg-var { --bg: rgb(8, 9, 10) bottom; background: var(--bg); }
   .bg-position { background-position: right 10% bottom; }
+  .img-url { background-image: url(doc.png); }
+  .img-gradients { background-image: Linear-Gradient(to top right, RED 0 50%, #00f), radial-gradient(circle at left top, red, blue), conic-gradient(from 0.25turn, red, blue); }
 </style>
 
 <div id=outer>
@@ -140,6 +143,11 @@
 <div id=bg-sheet class=bg-sheet></div>
 <div id=bg-inline style="background: #ffffff"></div>
 <div id=bg-gradient style="background: linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))"></div>
+<div id=ext-bg class=ext-bg></div>
+<div id=ext-bg-short class=ext-bg-short></div>
+<div id=img-url class=img-url></div>
+<div id=img-inline style="background-image: url('a b.png'), image-set('x.png' 2x)"></div>
+<div id=img-gradients class=img-gradients></div>
 <div id=bg-full class=bg-full></div>
 <div id=bg-layers class=bg-layers></div>
 <div id=bg-then-color class=bg-then-color></div>
@@ -445,6 +453,21 @@
   testing.expectEqual('0px', getComputedStyle($('#border-zero')).borderTopWidth);
   testing.expectEqual('serif', getComputedStyle($('#font-calc')).fontFamily);
   testing.expectEqual('0%', getComputedStyle($('#flex-calc')).flexBasis);
+}
+</script>
+
+<script id=background_image>
+{
+  // a relative url() resolves against its sheet's url, else the document's
+  const here = (path) => new URL(path, location.href).href;
+  testing.expectEqual(`url("${here('/styles/rel.png')}")`, getComputedStyle($('#ext-bg')).backgroundImage);
+  testing.expectEqual(`url("${here('/up.png')}")`, getComputedStyle($('#ext-bg-short')).backgroundImage);
+  testing.expectEqual(`url("${here('doc.png')}")`, getComputedStyle($('#img-url')).backgroundImage);
+  testing.expectEqual(`url("${here('a%20b.png')}"), image-set(url("${here('x.png')}") 2dppx)`, getComputedStyle($('#img-inline')).backgroundImage);
+  testing.expectEqual(
+    'linear-gradient(to right top, rgb(255, 0, 0) 0px, rgb(255, 0, 0) 50%, rgb(0, 0, 255)), radial-gradient(circle at 0% 0%, rgb(255, 0, 0), rgb(0, 0, 255)), conic-gradient(from 90deg, rgb(255, 0, 0), rgb(0, 0, 255))',
+    getComputedStyle($('#img-gradients')).backgroundImage,
+  );
 }
 </script>
 

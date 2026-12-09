@@ -73,14 +73,23 @@ pub fn decode(input: []const u8) Escape {
 /// https://drafts.csswg.org/cssom/#serialize-a-string
 pub fn writeString(writer: *std.Io.Writer, raw: []const u8) std.Io.Writer.Error!void {
     try writer.writeByte('"');
+    try writeResolved(raw, true, writer);
+    try writer.writeByte('"');
+}
+
+pub fn writeUnescaped(raw: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    return writeResolved(raw, false, writer);
+}
+
+fn writeResolved(raw: []const u8, comptime quoted: bool, writer: *std.Io.Writer) std.Io.Writer.Error!void {
     var i: usize = 0;
     while (i < raw.len) {
         const c = raw[i];
         i += 1;
         if (c != '\\') {
             // A multi-byte code point's bytes are copied as they come.
-            if (c < 0x80) {
-                try writeStringCodepoint(writer, c);
+            if ((comptime quoted) and c < 0x80) {
+                try writeStringCodepoint(c, writer);
             } else {
                 try writer.writeByte(c);
             }
@@ -98,12 +107,17 @@ pub fn writeString(writer: *std.Io.Writer, raw: []const u8) std.Io.Writer.Error!
         }
         const escape = decode(raw[i..]);
         i += escape.len;
-        try writeStringCodepoint(writer, escape.codepoint);
+        if (comptime quoted) {
+            try writeStringCodepoint(escape.codepoint, writer);
+        } else {
+            var utf8: [4]u8 = undefined;
+            const len = std.unicode.utf8Encode(escape.codepoint, &utf8) catch unreachable;
+            try writer.writeAll(utf8[0..len]);
+        }
     }
-    try writer.writeByte('"');
 }
 
-fn writeStringCodepoint(writer: *std.Io.Writer, codepoint: u21) std.Io.Writer.Error!void {
+fn writeStringCodepoint(codepoint: u21, writer: *std.Io.Writer) std.Io.Writer.Error!void {
     switch (codepoint) {
         0 => try writer.writeAll("\u{FFFD}"),
         0x01...0x1F, 0x7F => try writer.print("\\{x} ", .{codepoint}),
@@ -158,6 +172,6 @@ test "css escape: writeString" {
         var buf: std.Io.Writer.Allocating = .init(testing.allocator);
         defer buf.deinit();
         try writeString(&buf.writer, case[0]);
-        try testing.expectString(case[1], buf.written());
+        try testing.expectEqual(case[1], buf.written());
     }
 }

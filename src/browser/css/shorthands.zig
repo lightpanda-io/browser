@@ -777,6 +777,23 @@ const Position = struct {
     }
 };
 
+/// Writes a `<bg-position>` (1 to 4 components)
+pub fn writePosition(parts: []const Component, w: *std.Io.Writer) std.Io.Writer.Error!bool {
+    if (parts.len == 0 or parts.len > 4) {
+        return false;
+    }
+    for (parts) |part| {
+        if (isPositionPart(part) == false) {
+            return false;
+        }
+    }
+    const position = Position.init(parts) orelse return false;
+    try position.x.write(w);
+    try w.writeByte(' ');
+    try position.y.write(w);
+    return true;
+}
+
 // `<bg-size>`: after the position's `/`
 const Size = struct {
     first: Component,

@@ -91,6 +91,8 @@ const Known = struct {
     // idBit of every id `declarations` has, gives lookup a quick skip path
     declared: u64,
     container: u16,
+    // StyleManager.sheet_bases index + 1, 0 for the document's
+    base: u16,
     rank: u16,
     // Document order, from 1. 0 for a rule gone from the sheets, whose
     // declarations are then empty: lookups skip it without asking.
@@ -119,6 +121,8 @@ pub const Source = struct {
     rank: u16 = UNLAYERED_RANK,
     // StyleManager.container_rules index + 1, 0 for none
     container: u16,
+    // StyleManager.sheet_bases index + 1, 0 for the document's
+    base: u16,
 };
 
 const Rule = struct {
@@ -140,11 +144,14 @@ const Winner = struct {
     priority: u64,
 };
 
-const Declared = struct {
+pub const Declared = struct {
     value: []const u8,
     // The shorthand `value` is a declaration of, when it uses var() (its
     // longhand is known once that's substituted) or is layered.
     shorthand: ?properties.Id = null,
+    // The url its sheet resolves a relative url() against: an index + 1 in
+    // StyleManager.sheet_bases, 0 for the document's.
+    base: u16 = 0,
 };
 
 // Rules by the id, class or tag their subject must have: an element only
@@ -171,7 +178,7 @@ const MAX_ORDER: u32 = std.math.maxInt(u22);
 const INLINE_PRIORITY: u64 = IMPORTANT_BIT - 1;
 const INLINE_IMPORTANT_PRIORITY: u64 = std.math.maxInt(u64);
 
-pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []const u8, block: *const DeclarationBlock, layer: ?u16, container: u16) !void {
+pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []const u8, block: *const DeclarationBlock, layer: ?u16, container: u16, base: u16) !void {
     if (block.length() == 0) {
         return;
     }
@@ -180,6 +187,7 @@ pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []co
         .declarations = block.entries(),
         .layer = layer,
         .container = container,
+        .base = base,
     });
     if (self.synced) {
         // A rule appended without a rebuild, which moves no version when it
@@ -325,7 +333,7 @@ const Lookup = struct {
             // Before the selector too: matching after would mean a second scan
             // of the block (computed perf scenario +1%), and a shorthand's
             // parse is memoized with the winner.
-            const candidate = pick(known.declarations[first..], self.wanted, normal, importantPriority(normal, known.rank), self.winner.priority) orelse continue;
+            var candidate = pick(known.declarations[first..], self.wanted, normal, importantPriority(normal, known.rank), self.winner.priority) orelse continue;
             // Outside @scope, a stylesheet's :scope is the root element.
             if (SelectorList.matches(self.el.asNode(), rule.selector, frame.document.asNode(), self.nth, frame) == false) {
                 continue;
@@ -336,6 +344,7 @@ const Lookup = struct {
                     continue;
                 }
             }
+            candidate.declared.?.base = known.base;
             self.winner = candidate;
         }
     }
@@ -506,6 +515,7 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
             if (known.container == source.container and std.mem.eql(u8, known.selector_text, source.selector_text)) {
                 known.order = order;
                 known.rank = source.rank;
+                known.base = source.base;
                 known.declarations = source.declarations;
                 known.declared = declaredBits(source.declarations);
                 known.generation = kept.generation;
@@ -524,6 +534,7 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
         .declarations = source.declarations,
         .declared = declaredBits(source.declarations),
         .container = source.container,
+        .base = source.base,
         .rank = source.rank,
         .order = order,
         .generation = kept.generation,
@@ -599,5 +610,9 @@ fn importantPriority(priority: u64, rank: u16) u64 {
 const testing = @import("../../testing.zig");
 
 test "Cascade: getComputedStyle reads the sheets" {
-    try testing.htmlRunner("css/computed_cascade.html", .{ .experimental_features = .{ .computedstyle = true } });
+    try testing.htmlRunner("css/computed_cascade.html", .{
+        .experimental_features = .{ .computedstyle = true },
+        // a sheet with a url, for the url()s in its rules
+        .load_resources = .{ .worker = true, .iframe = true, .stylesheet = true },
+    });
 }

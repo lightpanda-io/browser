@@ -20,19 +20,21 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Frame = @import("../../Frame.zig");
 const color = @import("../../color.zig");
+const Frame = @import("../../Frame.zig");
+const layout = @import("../../layout.zig");
+const StyleManager = @import("../../StyleManager.zig");
+
+const image = @import("../../css/image.zig");
+const escape = @import("../../css/escape.zig");
 const CssParser = @import("../../css/Parser.zig");
 const Tokenizer = @import("../../css/Tokenizer.zig");
-const escape = @import("../../css/escape.zig");
 const properties = @import("../../css/properties.zig");
 const shorthands = @import("../../css/shorthands.zig");
 const position_area = @import("../../css/position_area.zig");
 const DeclarationBlock = @import("../../css/DeclarationBlock.zig");
-const StyleManager = @import("../../StyleManager.zig");
 
 const Element = @import("../Element.zig");
-const layout = @import("../../layout.zig");
 const DOMMatrixReadOnly = @import("../DOMMatrixReadOnly.zig");
 
 const CSSStyleRule = @import("CSSStyleRule.zig");
@@ -131,6 +133,12 @@ pub fn getKnownPropertyValue(self: *const CSSStyleDeclaration, id: properties.Id
 
     if (isColorProperty(id)) {
         return computedColor(value, frame);
+    }
+
+    if (id == .@"background-image") {
+        const element = self._owner.computed;
+        const owner = element.ownerFrame(frame) orelse frame;
+        return image.computed(frame.local_arena, value, owner.base());
     }
 
     if (id == .@"position-area") {
