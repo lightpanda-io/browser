@@ -188,19 +188,22 @@ fn dump(cmd: anytype) !void {
     }
 
     const target = try cmd.target();
-    const frame = target.mainFrame() orelse return error.FrameNotLoaded;
-    defer frame.resetLocalArena();
+    const main_frame = target.mainFrame() orelse return error.FrameNotLoaded;
 
     const root = blk: {
         if (params.backendNodeId) |id| {
             break :blk (target.node_registry.lookup_by_id.get(id) orelse return error.InvalidNodeId).dom;
         }
         if (params.selector) |selector| {
-            const el = Selector.querySelector(frame.document.asNode(), selector, frame) catch return error.InvalidParams;
+            const el = Selector.querySelector(main_frame.document.asNode(), selector, main_frame) catch return error.InvalidParams;
             break :blk (el orelse return error.InvalidParams).asNode();
         }
-        break :blk frame.document.asNode();
+        break :blk main_frame.document.asNode();
     };
+    // A node in an iframe renders with its own frame: its base URL, styles
+    // and layout.
+    const frame = root.ownerFrame(main_frame) orelse return error.InvalidNodeId;
+    defer frame.resetLocalArena();
 
     const state = try lp.RenderTree.resolve(cmd.arena, root, params.strip, frame);
 
@@ -705,6 +708,24 @@ test "cdp.lp: dump withFrames" {
     // html only.
     try ctx.processMessage(.{ .id = 3, .method = "LP.dump", .params = .{ .format = "markdown", .withFrames = true } });
     try testing.expect((try dumpReply(&ctx, 3)).get("error") != null);
+}
+
+// A node in a child frame renders with that frame: its links resolve against
+// the child's URL, not the root's.
+test "cdp.lp: dump a node in a child frame" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-T", .url = "cdp/interactive_iframe.html", .target_id = "FID-000000000T".* });
+    const target = try testing.firstTarget(bc);
+    const root = target.mainFrame() orelse unreachable;
+    const child = root.child_frames.items[0];
+    const body = (child.document.getBody() orelse unreachable).asNode();
+    const body_id = (try target.node_registry.register(body)).id;
+
+    try ctx.processMessage(.{ .id = 1, .method = "LP.dump", .params = .{ .format = "markdown", .backendNodeId = body_id } });
+    const content = try dumpContent(&ctx, 1, "markdown");
+    try testing.expect(std.mem.find(u8, content, "(http://127.0.0.1:9582/src/browser/tests/cdp/iframe/target.html)") != null);
 }
 
 // A backendNodeId can name a node in a child frame while the handler only

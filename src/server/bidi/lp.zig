@@ -64,10 +64,9 @@ fn dump(cmd: *BiDi.Command) !void {
     _ = (try browsing_context.requireContext(cmd, p.context)) orelse return;
 
     const bidi = cmd.bidi;
-    const frame = bidi.user_context.session.currentFrame() orelse {
+    const top = bidi.user_context.session.currentFrame() orelse {
         return cmd.sendError("no such frame", "no frame");
     };
-    defer frame.resetLocalArena();
 
     const root = blk: {
         if (p.node) |node| {
@@ -76,13 +75,21 @@ fn dump(cmd: *BiDi.Command) !void {
             };
         }
         if (p.selector) |selector| {
-            const el = Selector.querySelector(frame.document.asNode(), selector, frame) catch {
+            const el = Selector.querySelector(top.document.asNode(), selector, top) catch {
                 return cmd.sendError("invalid selector", "invalid selector");
             };
             break :blk (el orelse return cmd.sendError("no such element", "no element matches the selector")).asNode();
         }
-        break :blk frame.document.asNode();
+        break :blk top.document.asNode();
     };
+
+    // A node in an iframe renders with its own frame: its base URL, styles
+    // and layout. A document without a frame (one built by script, or a
+    // removed iframe's) is refused.
+    const frame = root.ownerFrame(top) orelse {
+        return cmd.sendError("no such node", "node is not in a frame");
+    };
+    defer frame.resetLocalArena();
 
     const state = try lp.RenderTree.resolve(cmd.arena, root, p.strip, frame);
 
@@ -300,6 +307,36 @@ test "bidi.lp: dump withFrames" {
     try testing.expect(std.mem.find(u8, content, "ignored") == null);
     try testing.expect(std.mem.find(u8, content, "<p>inner</p>") != null);
     try testing.expect(std.mem.find(u8, content, "<b>deep</b>") != null);
+}
+
+test "bidi.lp: dump a node in a child frame" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{ .url = "cdp/interactive_iframe.html" });
+
+    // Its links resolve against the child's URL, not the root's.
+    try ctx.processMessage(.{ .id = 1, .method = "script.evaluate", .params = .{ .expression = "document.querySelector('iframe').contentDocument.body", .target = .{ .context = context_id }, .awaitPromise = false } });
+    const body_id = try sharedId(&ctx, 1);
+    try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "markdown", .node = .{ .sharedId = body_id } } });
+    const content = try dumpContent(&ctx, 2, "markdown");
+    try testing.expect(std.mem.find(u8, content, "(http://127.0.0.1:9582/src/browser/tests/cdp/iframe/target.html)") != null);
+
+    // A document without a frame has nothing to render it with.
+    try ctx.processMessage(.{ .id = 3, .method = "script.evaluate", .params = .{ .expression = "document.implementation.createHTMLDocument('x').body", .target = .{ .context = context_id }, .awaitPromise = false } });
+    const frameless_id = try sharedId(&ctx, 3);
+    try ctx.processMessage(.{ .id = 4, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html", .node = .{ .sharedId = frameless_id } } });
+    try ctx.expectSentError("no such node", "node is not in a frame", .{ .id = 4 });
+}
+
+// The sharedId of the node script.evaluate `id` returned.
+fn sharedId(ctx: *testing.TestContext, id: i64) ![]const u8 {
+    try ctx.expectSent(.{ .type = "success", .id = id, .result = .{ .type = "success", .result = .{ .type = "node" } } });
+    for (ctx.received.items) |msg| {
+        const got = msg.object.get("id") orelse continue;
+        if (got != .integer or got.integer != id) continue;
+        return msg.object.get("result").?.object.get("result").?.object.get("sharedId").?.string;
+    }
+    return error.MessageNotFound;
 }
 
 fn dumpContent(ctx: *testing.TestContext, id: i64, format: []const u8) ![]const u8 {
