@@ -126,9 +126,6 @@ _throw_on_dynamic_markup_insertion_counter: u32 = 0,
 
 pub fn deinit(self: *Document, group: *PageGroup) void {
     self._selection.releaseRef(group);
-    if (self._fonts) |f| {
-        f.releaseRef(group);
-    }
 }
 
 pub const Type = union(enum) {
@@ -906,7 +903,11 @@ fn getFonts(self: *Document, frame: *Frame) !*FontFaceSet {
         return fonts;
     }
     const fonts = try FontFaceSet.init(frame);
+    // Success path results `FontFaceSet` outliving its `Frame`; which is fine,
+    // we expect `PageGroup` to release it anyway.
     fonts.acquireRef();
+    errdefer fonts.releaseRef(self._page_group);
+    try self._page_group.trackFontFaceSet(fonts);
     self._fonts = fonts;
     return fonts;
 }
