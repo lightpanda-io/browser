@@ -35,8 +35,9 @@ kind: union(enum) {
     noop: void,
     sqlite: SqliteCache,
 },
-/// Whether responses with a Set-Cookie are stored (with it stripped).
-set_cookie: bool = false,
+/// Act as a private cache (RFC 9111): store Set-Cookie responses (with it
+/// stripped) and responses marked private or sent with Authorization.
+private_cache: bool = false,
 
 pub fn init(allocator: std.mem.Allocator, config: *const lp.Config) !Cache {
     const cache_path = config.httpCacheDir() orelse {
@@ -59,7 +60,7 @@ pub fn init(allocator: std.mem.Allocator, config: *const lp.Config) !Cache {
 
     return .{
         .kind = .{ .sqlite = sqlite },
-        .set_cookie = config.experimentalFeatures().privatecache,
+        .private_cache = config.experimentalFeatures().privatecache,
     };
 }
 
@@ -90,7 +91,7 @@ pub fn put(self: *Cache, arena: std.mem.Allocator, candidate: CacheCandidate, bo
     switch (self.kind) {
         .noop => return false,
         inline else => |*c| {
-            const req = try tryCache(arena, candidate, self.set_cookie) orelse return false;
+            const req = try tryCache(arena, candidate, self.private_cache) orelse return false;
             log.debug(.cache, "put", .{ .put = req });
             try c.put(req, body);
             return true;
@@ -837,7 +838,7 @@ test "Cache: renew strips a 304's Set-Cookie" {
 
         var cache: Cache = .{
             .kind = .{ .sqlite = try SqliteCache.init(testing.allocator, .memory, 0, false) },
-            .set_cookie = mode,
+            .private_cache = mode,
         };
         defer cache.deinit();
 
