@@ -373,6 +373,18 @@ fn navigate(cmd: *CDP.Command) !void {
         .referrer_policy = policy,
     };
 
+    // A URL that only changes the fragment of the current document is a
+    // same-document navigation: Chrome scrolls to the fragment instead of
+    // reloading, reports Page.navigatedWithinDocument and answers without a
+    // loaderId, which Puppeteer and Playwright read as "no new document".
+    // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
+    if (std.mem.findScalar(u8, encoded_url, '#') != null and URL.eqlDocument(frame.url, encoded_url)) {
+        var fragment_opts = opts;
+        fragment_opts.cdp_id = null;
+        try frame.scheduleNavigation(encoded_url, fragment_opts, .{ .script = null });
+        return cmd.sendResult(.{ .frameId = &id.toFrameId(frame._frame_id) }, .{});
+    }
+
     if (canNavigateInPlace(target, frame)) {
         return frame.navigate(encoded_url, opts);
     }
@@ -3490,6 +3502,45 @@ test "cdp.frame: a fragment navigation to the current URL emits Page.navigatedWi
         "http://127.0.0.1:9582/src/browser/tests/hi.html#a",
         "http://127.0.0.1:9582/src/browser/tests/hi.html#a",
     });
+}
+
+test "cdp.frame: Page.navigate to a new fragment of the current URL stays in the document" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-NF", .session_id = "SID-NF", .target_id = "TID-NF-0000000".*, .url = "hi.html" });
+    const target = try testing.firstTarget(bc);
+    const live = target.mainPage() orelse unreachable;
+
+    {
+        const frame = target.mainFrame() orelse unreachable;
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec("window.kept = 1", null);
+    }
+
+    try ctx.processMessage(.{ .id = 60, .method = "Page.navigate", .params = .{ .url = "http://127.0.0.1:9582/src/browser/tests/hi.html#a" } });
+
+    // Chrome answers a same-document navigation without a loaderId.
+    try ctx.expectSentResult(.{ .frameId = "FID-0000000001" }, .{ .id = 60 });
+    try ctx.expectSentEvent("Page.navigatedWithinDocument", .{
+        .frameId = "FID-0000000001",
+        .navigationType = "fragment",
+        .url = "http://127.0.0.1:9582/src/browser/tests/hi.html#a",
+    }, .{ .session_id = "SID-NF" });
+
+    // No new page: the document, and its script state, stay.
+    try testing.expectEqual(null, bc.session.replacementOf(live));
+    try testing.expect(live == target.mainPage().?);
+    const frame = target.mainFrame() orelse unreachable;
+    try testing.expect(std.mem.endsWith(u8, frame.url, "/hi.html#a"));
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const v = try ls.local.exec("window.kept === 1 && location.hash === '#a'", null);
+    try testing.expect(v.toBool());
 }
 
 test "cdp.frame: Page.navigatedWithinDocument precedes navigations from listeners" {
