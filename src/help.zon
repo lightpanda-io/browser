@@ -511,10 +511,14 @@
     \\                           the stylesheets, not only the ones layout
     \\                           uses. Shorthands and lengths are currently
     \\                           returned as written.
-    \\             privatecache  Let the HTTP cache (--http-cache-dir) store
-    \\                           responses with a Set-Cookie header, removing
-    \\                           the header. The cache and the cookie store
-    \\                           have different lifetimes and are shared
+    \\             privatecache  Let the HTTP cache (--http-cache-dir) act as a
+    \\                           private cache: it also stores responses with a
+    \\                           Set-Cookie header (removing the header),
+    \\                           responses marked Cache-Control: private, and
+    \\                           responses to requests with an Authorization
+    \\                           header. Runs without this feature ignore those
+    \\                           entries. The cache and the cookie store have
+    \\                           different lifetimes and are shared
     \\                           differently, so a cached response without its
     \\                           Set-Cookie can make later requests fail.
     \\             webgl         getContext returns a WebGL context that draws
