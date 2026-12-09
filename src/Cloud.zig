@@ -141,25 +141,30 @@ fn agentEndpoint(arena: std.mem.Allocator, gateway: zenai.gateway.Gateway, confi
     return gateway.endpoint(arena, route);
 }
 
+/// The agent's route lends its path but not its model: the agent's model
+/// (or the agent's `default`) is no decision model, so the decision client
+/// asks for its own.
 fn decisionRoute(config: Config, forced: ?zenai.decisions.Provider) ?Route {
     if (forced != .gemini) return config.decisions;
-    for ([_]Route{ config.decisions, config.agent }) |r| {
-        if (std.mem.eql(u8, r.protocol, "gemini")) return r;
-    }
-    return null;
+    if (std.mem.eql(u8, config.decisions.protocol, "gemini")) return config.decisions;
+    if (!std.mem.eql(u8, config.agent.protocol, "gemini")) return null;
+    var route = config.agent;
+    route.model = null;
+    return route;
 }
 
 /// What to tell the user about a failure the gateway itself reported, or
 /// null when it came from the provider behind it.
 pub fn describeError(buf: []u8, headers: zenai.http.CapturedHeaders) ?[]const u8 {
     const code = headers.get("x-lightpanda-error") orelse return null;
-    const Code = enum { unauthorized, llm_not_enabled, model_not_allowed, rate_limited, quota_exceeded, upstream_rate_limited, route_removed };
+    const Code = enum { unauthorized, llm_not_enabled, model_not_allowed, plan_required, rate_limited, quota_exceeded, upstream_rate_limited, route_removed };
     const known = std.meta.stringToEnum(Code, code) orelse return std.mem.print(buf, "Lightpanda gateway: {s}", .{code}) catch code;
     const used_up = "Lightpanda Cloud allowance used up";
     return switch (known) {
         .unauthorized => "Lightpanda rejected the token; check " ++ token_env_var_name,
         .llm_not_enabled => "model access is off for this Lightpanda token; turn it on in the Lightpanda console",
         .model_not_allowed => "Lightpanda Cloud doesn't serve this model; run /model default",
+        .plan_required => "this model needs a paid Lightpanda plan; run /model default",
         .rate_limited => "too many requests to Lightpanda Cloud; wait a moment and retry",
         .quota_exceeded => if (headers.get("x-lightpanda-resets-at")) |at|
             std.mem.print(buf, used_up ++ "; it resets at {s}", .{at}) catch used_up
@@ -196,6 +201,16 @@ test "Cloud.agentEndpoint: the client the gateway names, on its default alias" {
 test "Cloud.decisionRoute: TypeSafe by default, a Gemini route when forced" {
     try testing.expectEqualStrings("/typesafe", decisionRoute(test_config, null).?.path);
     try testing.expectEqualStrings("/gemini", decisionRoute(test_config, .gemini).?.path);
+
+    // Borrowing the agent's route doesn't send the agent's model.
+    var named = test_config;
+    named.agent.model = "default";
+    try testing.expectEqual(null, decisionRoute(named, .gemini).?.model);
+    // The decisions route, when it speaks Gemini, keeps its own.
+    named.decisions = .{ .protocol = "gemini", .path = "/decisions", .model = "default" };
+    try testing.expectEqualStrings("/decisions", decisionRoute(named, .gemini).?.path);
+    try testing.expectEqualStrings("default", decisionRoute(named, .gemini).?.model.?);
+
     var no_gemini = test_config;
     no_gemini.agent.protocol = "anthropic";
     try testing.expectEqual(null, decisionRoute(no_gemini, .gemini));
@@ -209,6 +224,7 @@ test "Cloud.describeError: gateway codes get a message, provider errors don't" {
     var buf: [256]u8 = undefined;
     try testing.expectEqual(null, describeError(&buf, .{}));
     try testing.expectStringStartsWith(describeError(&buf, captured(&.{.{ .name = "x-lightpanda-error", .value = "llm_not_enabled" }})).?, "model access is off");
+    try testing.expectStringStartsWith(describeError(&buf, captured(&.{.{ .name = "x-lightpanda-error", .value = "plan_required" }})).?, "this model needs a paid");
     try testing.expectEqualStrings(
         "Lightpanda Cloud allowance used up; it resets at 2026-12-01T00:00:00Z",
         describeError(&buf, captured(&.{

@@ -427,15 +427,17 @@ pub fn reconcileModel(
     // A subscription provider can't list models via the provider API; trust the
     // desired model as-is rather than error against `/models`.
     if (auth.descriptorFor(credential.tag()) != null) return try allocator.dupe(u8, desired);
+    const endpoint = credential.endpoint(base_url);
+    // A cloud provider's default is trusted whatever the listing says, so
+    // don't spend a request on it at startup.
+    if (!explicit and !zenai.provider.info(endpoint.tag()).local) return try allocator.dupe(u8, desired);
 
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
-    const endpoint = credential.endpoint(base_url);
     const ids: []const []const u8 = zenai.provider.listChatModelIds(lp.io, allocator, arena.allocator(), endpoint, .{}) catch &.{};
     if (ids.len == 0 or string.isOneOf(desired, ids)) return try allocator.dupe(u8, desired);
 
     if (!explicit) {
-        if (!zenai.provider.info(endpoint.tag()).local) return try allocator.dupe(u8, desired);
         std.debug.print("Default {s} model '{s}' is not loaded; using '{s}'.\n", .{ @tagName(credential.provider), desired, ids[0] });
         return try allocator.dupe(u8, ids[0]);
     }
