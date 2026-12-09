@@ -99,10 +99,10 @@ pub fn put(self: *Cache, arena: std.mem.Allocator, candidate: CacheCandidate, bo
     }
 }
 
-pub fn putScriptCache(self: *Cache, url: []const u8, body: []const u8, bytes: []const u8) !void {
+pub fn putScriptCache(self: *Cache, url: []const u8, body: []const u8, bytes: []const u8, muted: bool) !void {
     return switch (self.kind) {
         .noop => {},
-        inline else => |*c| c.putScriptCache(url, body, bytes),
+        inline else => |*c| c.putScriptCache(url, body, bytes, muted),
     };
 }
 
@@ -323,6 +323,9 @@ pub const CachedResponse = struct {
     last_modified: ?[]const u8,
     headers: []const Http.Header,
     script_cache: ?[]const u8 = null,
+    // The `muted` the script_cache bytes were compiled with. See
+    // HttpClient.ScriptCache.muted.
+    script_cache_muted: bool = false,
     data: CachedData,
 
     pub fn format(self: *const CachedResponse, writer: *std.Io.Writer) !void {

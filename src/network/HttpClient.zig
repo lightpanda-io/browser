@@ -1575,6 +1575,7 @@ const SyncContext = struct {
             self.script_cache = .{
                 .key = try allocator.dupe(u8, sc.key),
                 .bytes = if (sc.bytes) |b| try allocator.dupe(u8, b) else null,
+                .muted = sc.muted,
             };
         }
 
@@ -3950,7 +3951,7 @@ pub const Transfer = struct {
         self.setResponseHead(cached.status, cached.content_type);
         self.setResponseHeaders(cached.headers);
         self._from_cache = true;
-        self.script_cache = .{ .key = self._cache_key, .bytes = cached.script_cache };
+        self.script_cache = .{ .key = self._cache_key, .bytes = cached.script_cache, .muted = cached.script_cache_muted };
         self._timing.cache = cache_state;
         self._content_length = body.len;
         // A revalidated entry keeps the size of the 304 that crossed the wire.
@@ -5189,6 +5190,12 @@ pub const ScriptCache = struct {
     // existing cached script bytes. When null, ScriptManagerBase will
     // potentially create it and then use `key` to update the database
     bytes: ?[]const u8,
+
+    // The `muted` (muted errors) the bytes were compiled with. V8 ignores the
+    // ScriptOrigin's muted flag when it consumes a code cache and keeps the
+    // one baked into the bytes, so a classic script whose muted differs must
+    // not consume them. Meaningless when bytes is null.
+    muted: bool = false,
 };
 
 // Non-network URL schemes whose response is synthesized in-process rather than

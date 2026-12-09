@@ -706,6 +706,8 @@ const PreloadedScript = struct {
 };
 
 const testing = @import("../testing.zig");
+const Cache = @import("../network/cache/Cache.zig");
+const SqliteCache = @import("../network/cache/SqliteCache.zig");
 const Inbox = @import("../Inbox.zig");
 
 test "ScriptManager: PreloadedScript.shutdownCallback drops a .loading preload" {
@@ -962,4 +964,70 @@ test "ScriptManager: adopting a preload recomputes muted for the consuming eleme
         "{\"message\":\"Error: boom\",\"filename\":\"http://localhost:9582/src/browser/tests/throws.js\",\"error\":false}",
         try caught.toStringSlice(),
     );
+}
+
+// V8 keeps the muted flag baked into a code cache rather than the one the
+// consuming compile asks for, so the cached bytes carry the `muted` they were
+// compiled with and a load whose `muted` differs must compile past them.
+// Loading the same cached cross-origin script without, with, then without
+// `crossorigin` must mute, unmute, then mute again.
+test "ScriptManager: a cached cross-origin script's code cache doesn't carry muted across CORS modes" {
+    testing.silenceLog(&.{.page_error});
+
+    const client = &testing.test_session.browser.http_client;
+    var cache: Cache = .{ .kind = .{ .sqlite = try SqliteCache.init(testing.allocator, .memory, 0, false) } };
+    defer cache.deinit();
+    const previous = client.cache;
+    client.cache = &cache;
+    defer client.cache = previous;
+
+    const page = try testing.pageTest("mcp_nav.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    try ls.local.eval(
+        \\window.caught = null;
+        \\window.addEventListener('error', (e) => {
+        \\  window.caught = { message: e.message, error: e.error == null };
+        \\});
+        \\window.load = (crossorigin) => {
+        \\  window.caught = null;
+        \\  const s = document.createElement('script');
+        \\  if (crossorigin) s.crossOrigin = 'anonymous';
+        \\  s.src = 'http://localhost:9582/src/browser/tests/throws_cacheable.js';
+        \\  document.head.appendChild(s);
+        \\};
+    , null);
+
+    const muted = "{\"message\":\"Script error.\",\"error\":true}";
+    const unmuted = "{\"message\":\"Error: boom\",\"error\":false}";
+    const steps = [_]struct { load: [:0]const u8, expected: []const u8 }{
+        // Fetched and compiled muted; stores muted bytes.
+        .{ .load = "load(false)", .expected = muted },
+        // A cache hit with muted bytes: must not consume them.
+        .{ .load = "load(true)", .expected = unmuted },
+        // Now unmuted bytes are cached: must not consume them either.
+        .{ .load = "load(false)", .expected = muted },
+    };
+
+    var runner = testing.test_session.runner(.{});
+    for (steps) |step| {
+        try ls.local.eval(step.load, null);
+        try runner.waitForScript(page.frame_id, "window.caught !== null", 2000);
+        const caught = try ls.local.exec("JSON.stringify(window.caught)", null);
+        try testing.expectEqual(step.expected, try caught.toStringSlice());
+    }
+
+    // The last load replaced the bytes again: stored muted.
+    const hit = try cache.get(testing.arena_allocator, testing.arena_allocator, .{
+        .url = "http://localhost:9582/src/browser/tests/throws_cacheable.js",
+        .timestamp = @intCast(std.Io.Timestamp.now(testing.io, .boot).toSeconds()),
+        .request_headers = &.{},
+    });
+    try testing.expect(hit.hit.script_cache != null);
+    try testing.expectEqual(true, hit.hit.script_cache_muted);
 }

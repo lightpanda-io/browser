@@ -43,7 +43,7 @@ privatecache: bool,
 
 // When the schema changes, change this value, and the DB will be deleted and
 // re-created with the schema
-const schema_version = 4;
+const schema_version = 5;
 
 // body stays last so that reading columns before it hopefully doesn't visit
 // overflow pages.
@@ -62,6 +62,7 @@ const schema = [_][:0]const u8{
     \\      vary_headers      blob not null,
     \\      headers           blob not null,
     \\      script_cache      blob,
+    \\      script_cache_muted integer not null default 0,
     \\      body              blob not null
     \\ ) strict
     ,
@@ -90,7 +91,7 @@ const evict_overflow_sql =
 const select_sql =
     \\ select status, stored_at, age_at_store, max_age, must_revalidate,
     \\     content_type, etag, last_modified, vary_headers, headers,
-    \\     script_cache, body
+    \\     script_cache, script_cache_muted, body
     \\ from cache where url = $1 and (private = 0 or $2)
 ;
 
@@ -101,7 +102,7 @@ const insert_sql =
     \\ values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 ;
 
-const put_script_cache_sql = "update cache set script_cache = $1 where url = $2 and body = $3";
+const put_script_cache_sql = "update cache set script_cache = $1, script_cache_muted = $2 where url = $3 and body = $4";
 const delete_sql = "delete from cache where url = $1";
 const keep_stored_headers_sql = "select headers from cache where url = $1 and (private = 0 or $2)";
 const renew_update_sql =
@@ -343,8 +344,9 @@ fn readEntry(
         .etag = if (raw_etag) |v| try arena.dupe(u8, v) else null,
         .last_modified = if (raw_last_modified) |v| try arena.dupe(u8, v) else null,
         .script_cache = if (entry.get(?Blob, 10)) |b| try arena.dupe(u8, b.data) else null,
+        .script_cache_muted = entry.get(bool, 11),
         // Last, so nothing after it can fail and leak it.
-        .data = .{ .buffer = try body_allocator.dupe(u8, entry.get(Blob, 11).data) },
+        .data = .{ .buffer = try body_allocator.dupe(u8, entry.get(Blob, 12).data) },
     };
     return if (expired) .{ .revalidate = resp } else .{ .hit = resp };
 }
@@ -380,7 +382,7 @@ pub fn put(self: *SqliteCache, req: CachePutRequest, body: []const u8) !void {
     log.debug(.cache, "put", .{ .url = req.url, .body_len = body.len });
 }
 
-pub fn putScriptCache(self: *SqliteCache, url: []const u8, body: []const u8, bytes: []const u8) !void {
+pub fn putScriptCache(self: *SqliteCache, url: []const u8, body: []const u8, bytes: []const u8, muted: bool) !void {
     var conn = try self.pool.acquire();
     defer self.pool.release(conn);
 
@@ -388,7 +390,7 @@ pub fn putScriptCache(self: *SqliteCache, url: []const u8, body: []const u8, byt
     // the right body. It is possible, though unlikely, that this row has been
     // updated since we read it with a new body. If so, our cached script would
     // no longer be valid.
-    try conn.exec(.put_script_cache, .{ Blob{ .data = bytes }, url, Blob{ .data = body } });
+    try conn.exec(.put_script_cache, .{ Blob{ .data = bytes }, muted, url, Blob{ .data = body } });
 }
 
 pub fn clear(self: *SqliteCache) !void {
@@ -1152,26 +1154,42 @@ test "SqliteCache: script cache is kept by renew and cleared by put" {
     try testing.expectEqual(null, try getScriptCache(&cache, now));
 
     // Not written when the stored body isn't the one the bytes came from.
-    try cache.putScriptCache(req.url, "var a = 2;", "stale");
+    try cache.putScriptCache(req.url, "var a = 2;", "stale", false);
     try testing.expectEqual(null, try getScriptCache(&cache, now));
 
-    try cache.putScriptCache(req.url, "var a = 1;", "compiled");
+    try cache.putScriptCache(req.url, "var a = 1;", "compiled", true);
     try testing.expectEqual("compiled", (try getScriptCache(&cache, now)).?);
+    try testing.expectEqual(true, try getScriptCacheMuted(&cache, now));
 
     try cache.renew(testing.arena_allocator, .{ .url = req.url, .timestamp = now + 100, .headers = &.{}, .request_headers = &.{} });
     try testing.expectEqual("compiled", (try getScriptCache(&cache, now + 100)).?);
+    try testing.expectEqual(true, try getScriptCacheMuted(&cache, now + 100));
 
+    try cache.putScriptCache(req.url, "var a = 1;", "unmuted", false);
+    try testing.expectEqual("unmuted", (try getScriptCache(&cache, now)).?);
+    try testing.expectEqual(false, try getScriptCacheMuted(&cache, now));
+
+    try cache.putScriptCache(req.url, "var a = 1;", "compiled", true);
     try cache.put(req, "var a = 1;");
     try testing.expectEqual(null, try getScriptCache(&cache, now));
+    try testing.expectEqual(false, try getScriptCacheMuted(&cache, now));
 }
 
-fn getScriptCache(cache: *SqliteCache, now: u64) !?[]const u8 {
+fn getScriptCacheHit(cache: *SqliteCache, now: u64) !CachedResponse {
     const result = try cache.get(testing.arena_allocator, testing.arena_allocator, .{
         .url = "https://example.com/a.js",
         .timestamp = now,
         .request_headers = &.{},
     });
-    return result.hit.script_cache;
+    return result.hit;
+}
+
+fn getScriptCache(cache: *SqliteCache, now: u64) !?[]const u8 {
+    return (try getScriptCacheHit(cache, now)).script_cache;
+}
+
+fn getScriptCacheMuted(cache: *SqliteCache, now: u64) !bool {
+    return (try getScriptCacheHit(cache, now)).script_cache_muted;
 }
 
 test "SqliteCache: renew merges the 304's headers into the stored ones" {

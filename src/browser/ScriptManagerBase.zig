@@ -889,6 +889,7 @@ pub const Script = struct {
             self.script_cache = .{
                 .key = try allocator.dupe(u8, sc.key),
                 .bytes = if (sc.bytes) |b| try allocator.dupe(u8, b) else null,
+                .muted = sc.muted,
             };
         }
         return .proceed;
@@ -1192,10 +1193,15 @@ pub const Script = struct {
             return;
         }
 
-        const result = try local.compile(text, self.url, .{ .cached_data = sc.bytes, .muted = self.muted });
+        // V8 keeps the muted flag baked into the bytes rather than
+        // self.muted, so bytes compiled with a different muted (e.g. a
+        // no-cors load, then a crossorigin one) are compiled past and
+        // replaced, as if V8 had rejected them.
+        const bytes_match = sc.bytes != null and sc.muted == self.muted;
+        const result = try local.compile(text, self.url, .{ .cached_data = if (bytes_match) sc.bytes else null, .muted = self.muted });
         _ = try result.script.run();
 
-        if (sc.bytes != null) {
+        if (bytes_match) {
             log.debug(.browser, "script cache", .{ .url = self.url, .rejected = result.cache_rejected });
             if (result.cache_rejected == false) {
                 // We already have cached bytes and v8 didn't rectect them.
@@ -1214,7 +1220,7 @@ pub const Script = struct {
             return;
         };
         defer allocator.free(bytes);
-        self.manager.client.cache.putScriptCache(sc.key, text, bytes) catch |err| {
+        self.manager.client.cache.putScriptCache(sc.key, text, bytes, self.muted) catch |err| {
             log.warn(.cache, "put script cache", .{ .url = self.url, .err = err });
         };
     }
