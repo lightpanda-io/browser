@@ -517,6 +517,10 @@
     \\                           have different lifetimes and are shared
     \\                           differently, so a cached response without its
     \\                           Set-Cookie can make later requests fail.
+    \\             sharedbrowser serve only: every CDP connection joins one
+    \\                           browser instead of getting its own. When
+    \\                           the first connection, the one that started
+    \\                           the browser, ends, the others are closed.
     \\             webgl         getContext returns a WebGL context that draws
     \\                           nothing, instead of null. Renderers without a
     \\                           fallback (Compose for Web) then run, and their

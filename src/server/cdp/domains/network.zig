@@ -2134,7 +2134,7 @@ test "cdp.Network: worker requests emit network events" {
     _ = try cdp.createBrowserContext();
     var bc = &cdp.browser_context.?;
     bc.id = "BID-NW";
-    _ = try (try bc.createTarget()).attachPrimarySession("SID-NW");
+    _ = try (try bc.createTarget()).attachPrimarySession("SID-NW", &bc.cdp.link);
     (try testing.firstTarget(bc)).target_id = "TID-NW-0000000".*;
 
     try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
@@ -2192,7 +2192,7 @@ test "cdp.Network: events go to each session that enabled Network" {
 
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-NS", .session_id = "SID-NS", .url = "cdp/dom1.html" });
     const target = try testing.firstTarget(bc);
-    _ = try bc.attachSession(target, "SID-AUX", null);
+    _ = try bc.attachSession(target, "SID-AUX", null, &bc.cdp.link);
 
     // Only the second session enables Network.
     try ctx.processMessage(.{ .id = 1, .method = "Network.enable", .sessionId = "SID-AUX" });
@@ -2229,7 +2229,7 @@ test "cdp.Network: a session that never enabled Network gets no events" {
 
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-NS", .session_id = "SID-NS", .url = "cdp/dom1.html" });
     const target = try testing.firstTarget(bc);
-    _ = try bc.attachSession(target, "SID-AUX", null);
+    _ = try bc.attachSession(target, "SID-AUX", null, &bc.cdp.link);
 
     try ctx.processMessage(.{ .id = 1, .method = "Network.enable", .sessionId = "SID-AUX" });
     try ctx.processMessage(.{ .id = 2, .method = "Target.detachFromTarget", .params = .{ .sessionId = "SID-AUX" } });

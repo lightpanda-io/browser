@@ -104,12 +104,12 @@ pub const TestContext = struct {
         }
 
         if (opts.session_id) |sid| {
-            _ = try target.attachPrimarySession(sid);
+            _ = try target.attachPrimarySession(sid, &bc.cdp.link);
         }
 
         if (opts.url) |url| {
             if (target.session_id == null) {
-                _ = try target.attachPrimarySession("SID-X");
+                _ = try target.attachPrimarySession("SID-X", &bc.cdp.link);
             }
             if (target.target_id == null) {
                 target.target_id = "TID-000000000Z".*;
@@ -150,7 +150,7 @@ pub const TestContext = struct {
         const input = try json_input.parseLeaky(CDP.InputMessage, arena.allocator(), &raw, .{
             .ignore_unknown_fields = true,
         });
-        self.inbox.push(arena, .{ .cdp = .{ .raw = raw, .input = input } });
+        self.inbox.push(arena, .{ .cdp = .{ .raw = raw, .input = input, .link = &self.cdp_.link } });
     }
 
     pub fn expectSentCount(self: *TestContext, expected: usize) !void {
