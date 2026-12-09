@@ -19,3 +19,35 @@
     testing.expectEqual(true, p === e.promise);
   }
 </script>
+
+<script id=rejection_handled_reason type=module>
+  const state = await testing.async();
+
+  // A rejection handled after it was reported: rejectionhandled carries the
+  // same promise and reason as unhandledrejection did.
+  const reason = new Error('handled late');
+  const events = [];
+  window.addEventListener('unhandledrejection', (e) => {
+    if (e.reason === reason) {
+      events.push(e);
+      e.preventDefault();
+    }
+  });
+  window.addEventListener('rejectionhandled', (e) => {
+    if (e.promise === promise) {
+      events.push(e);
+      state.resolve();
+    }
+  });
+  const promise = Promise.reject(reason);
+  setTimeout(() => setTimeout(() => promise.catch(() => {}), 50), 50);
+
+  await state.done(() => {
+    testing.expectEqual(2, events.length);
+    testing.expectEqual('unhandledrejection', events[0].type);
+    testing.expectEqual('rejectionhandled', events[1].type);
+    testing.expectEqual(true, events[1].promise === promise);
+    testing.expectEqual(true, events[1].reason === reason);
+  });
+</script>
+
