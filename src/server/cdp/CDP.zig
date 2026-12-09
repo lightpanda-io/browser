@@ -432,6 +432,7 @@ pub const BrowserContext = struct {
         target: *Target,
         inspector_session: js.Inspector.Session,
         log_enabled: bool = false,
+        network_enabled: bool = false,
 
         /// V8 -> this session. Stamp OUR id on responses and events.
         pub fn onInspectorResponse(ctx: *anyopaque, _: u32, msg: []const u8) void {
@@ -813,6 +814,9 @@ pub const BrowserContext = struct {
                 target.session_id = null;
             }
         }
+        if (kv.value.network_enabled) {
+            target.networkDisable(kv.value);
+        }
         self.destroySession(kv.value);
         return true;
     }
@@ -1087,6 +1091,15 @@ pub const Command = struct {
             }
         }
         return if (bc.targets.items.len > 0) bc.targets.items[0] else error.TargetNotLoaded;
+    }
+
+    // The page session the command was sent through, else its target's
+    // first session. Null without a page target or session.
+    pub fn attachedSession(self: *const Command) ?*BrowserContext.AttachedSession {
+        const bc = self.browser_context orelse return null;
+        const t = self.target() catch return null;
+        const session_id = self.routing_session_id orelse t.session_id orelse return null;
+        return bc.attached_sessions.get(session_id);
     }
 
     pub fn createBrowserContext(self: *Command) !*BrowserContext {
