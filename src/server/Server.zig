@@ -3545,6 +3545,14 @@ test "server: cdp shared browser" {
     const browser_session = (try cdpCommand(&b, 8, "Target.attachToBrowserTarget", "{}", null, null)).get("sessionId").?.string;
     _ = try cdpCommand(&b, 9, "Target.getTargets", "{}", browser_session, null);
 
+    // Page commands need one of its own page sessions: without one they'd
+    // land on the owner's session, e.g. requestPaused going to the owner and
+    // an interception outliving the guest.
+    for ([_][]const u8{ "Fetch.enable", "Page.enable", "Runtime.enable", "Runtime.evaluate", "Input.insertText" }) |method| {
+        try testing.expectError(error.CommandFailed, cdpCommand(&b, 12, method, "{}", null, null));
+        try testing.expectError(error.CommandFailed, cdpCommand(&b, 13, method, "{}", browser_session, null));
+    }
+
     // pings are answered on the guest's own connection
     try sys_net.writeAll(b.socket, &.{ 137, 128, 0, 0, 0, 0 });
     try testing.expectEqual(.pong, (try b.readWebsocketMessage() orelse return error.NoMessage).type);

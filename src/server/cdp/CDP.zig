@@ -481,7 +481,9 @@ fn isValidSessionId(self: *const CDP, input_session_id: []const u8) bool {
 // takes it over (Hermes' dialog bridge needs it).
 const GuestScope = enum {
     any,
-    // only on one of its page sessions: on the browser, it's the browser's
+    // Only on one of its own page sessions. Without one, the command lands on
+    // the first target and the owner's session: its events (requestPaused
+    // too) go to the owner, and an interception the guest enabled outlives it.
     page_session,
 };
 const guest_commands = std.StaticStringMap(GuestScope).initComptime(.{
@@ -493,19 +495,19 @@ const guest_commands = std.StaticStringMap(GuestScope).initComptime(.{
     .{ "Target.attachToBrowserTarget", .any },
     .{ "Target.detachFromTarget", .any },
     .{ "Target.setAutoAttach", .page_session },
-    .{ "Runtime.enable", .any },
-    .{ "Runtime.disable", .any },
-    .{ "Runtime.evaluate", .any },
-    .{ "Page.enable", .any },
-    .{ "Page.disable", .any },
-    .{ "Page.getFrameTree", .any },
-    .{ "Page.addScriptToEvaluateOnNewDocument", .any },
-    .{ "Page.handleJavaScriptDialog", .any },
-    .{ "Input.insertText", .any },
-    .{ "Fetch.enable", .any },
-    .{ "Fetch.disable", .any },
-    .{ "Fetch.continueRequest", .any },
-    .{ "Fetch.fulfillRequest", .any },
+    .{ "Runtime.enable", .page_session },
+    .{ "Runtime.disable", .page_session },
+    .{ "Runtime.evaluate", .page_session },
+    .{ "Page.enable", .page_session },
+    .{ "Page.disable", .page_session },
+    .{ "Page.getFrameTree", .page_session },
+    .{ "Page.addScriptToEvaluateOnNewDocument", .page_session },
+    .{ "Page.handleJavaScriptDialog", .page_session },
+    .{ "Input.insertText", .page_session },
+    .{ "Fetch.enable", .page_session },
+    .{ "Fetch.disable", .page_session },
+    .{ "Fetch.continueRequest", .page_session },
+    .{ "Fetch.fulfillRequest", .page_session },
 });
 
 fn guestAllowed(self: *const CDP, cmd: *const Command, method: []const u8) bool {
