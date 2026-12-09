@@ -37,7 +37,8 @@ config: Config,
 agent: error{UnsupportedProtocol}!zenai.provider.Endpoint,
 /// The decisions route; null when this version can't speak it.
 decisions: ?zenai.decisions.Pool.Credentials,
-/// A route that speaks Gemini, for when the decision provider is forced to it.
+/// The decisions route in Gemini, for when the decision provider is forced
+/// to it; null when the gateway doesn't serve decisions in Gemini.
 gemini_decisions: ?zenai.decisions.Pool.Credentials,
 
 pub const token_env_var_name = "LIGHTPANDA_TOKEN";
@@ -141,16 +142,11 @@ fn agentEndpoint(arena: std.mem.Allocator, gateway: zenai.gateway.Gateway, confi
     return gateway.endpoint(arena, route);
 }
 
-/// The agent's route lends its path but not its model: the agent's model
-/// (or the agent's `default`) is no decision model, so the decision client
-/// asks for its own.
+/// The decisions route, in Gemini when forced to it; null when the gateway
+/// doesn't serve decisions in Gemini.
 fn decisionRoute(config: Config, forced: ?zenai.decisions.Provider) ?Route {
-    if (forced != .gemini) return config.decisions;
-    if (std.mem.eql(u8, config.decisions.protocol, "gemini")) return config.decisions;
-    if (!std.mem.eql(u8, config.agent.protocol, "gemini")) return null;
-    var route = config.agent;
-    route.model = null;
-    return route;
+    if (forced == .gemini) return config.decisions.speaking("gemini");
+    return config.decisions;
 }
 
 /// What to tell the user about a failure the gateway itself reported, or
@@ -198,22 +194,18 @@ test "Cloud.agentEndpoint: the client the gateway names, on its default alias" {
     try testing.expectError(error.UnsupportedProtocol, agentEndpoint(arena.allocator(), test_gateway, unknown));
 }
 
-test "Cloud.decisionRoute: TypeSafe by default, a Gemini route when forced" {
-    try testing.expectEqualStrings("/typesafe", decisionRoute(test_config, null).?.path);
-    try testing.expectEqualStrings("/gemini", decisionRoute(test_config, .gemini).?.path);
+test "Cloud.decisionRoute: the decisions route, in Gemini when forced" {
+    try testing.expectEqualDeep(test_config.decisions, decisionRoute(test_config, null).?);
+    // Not served in Gemini: the env keys answer.
+    try testing.expectEqual(null, decisionRoute(test_config, .gemini));
 
-    // Borrowing the agent's route doesn't send the agent's model.
-    var named = test_config;
-    named.agent.model = "default";
-    try testing.expectEqual(null, decisionRoute(named, .gemini).?.model);
-    // The decisions route, when it speaks Gemini, keeps its own.
-    named.decisions = .{ .protocol = "gemini", .path = "/decisions", .model = "default" };
-    try testing.expectEqualStrings("/decisions", decisionRoute(named, .gemini).?.path);
-    try testing.expectEqualStrings("default", decisionRoute(named, .gemini).?.model.?);
-
-    var no_gemini = test_config;
-    no_gemini.agent.protocol = "anthropic";
-    try testing.expectEqual(null, decisionRoute(no_gemini, .gemini));
+    var served = test_config;
+    served.decisions.model = "default";
+    served.decisions.alternatives = &.{.{ .protocol = "gemini", .path = "/decisions/gemini" }};
+    const forced = decisionRoute(served, .gemini).?;
+    try testing.expectEqualStrings("gemini", forced.protocol);
+    try testing.expectEqualStrings("/decisions/gemini", forced.path);
+    try testing.expectEqualStrings("default", forced.model.?);
 }
 
 fn captured(comptime pairs: []const std.http.Header) zenai.http.CapturedHeaders {
