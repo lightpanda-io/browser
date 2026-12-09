@@ -170,6 +170,13 @@ pub fn setUserAgentOverride(cmd: *CDP.Command) !void {
         try http_client.setAcceptLanguageOverride(accept_language);
     }
 
+    // An empty user agent means "keep the browser's own", as in Chrome:
+    // Playwright sends one whenever a context has a locale and no user agent.
+    if (ua.len == 0) {
+        http_client.clearUserAgentOverride();
+        return cmd.sendResult(null, .{});
+    }
+
     if (reserved) {
         log.warn(.cdp, "Emulation.setUserAgentOverride", .{ .param = "userAgent", .value = ua, .info = "User agent must not contain Mozilla. The `userAgent` parameter was ignored." });
         try log_domain.sendWarning(cmd, "User agent override ignored: it must not contain Mozilla.");
@@ -494,6 +501,30 @@ test "cdp.Emulation: setUserAgentOverride with valid user agent" {
     });
 
     try ctx.expectSentResult(null, .{ .id = 1 });
+}
+
+test "cdp.Emulation: setUserAgentOverride with an empty user agent keeps the default" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-UA6" });
+    const http_client = &ctx.cdp().browser.http_client;
+    const default = http_client.getUserAgent();
+
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "Emulation.setUserAgentOverride",
+        .params = .{ .userAgent = "CustomBot/1.0" },
+    });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try testing.expectEqual("CustomBot/1.0", http_client.getUserAgent());
+
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "Emulation.setUserAgentOverride",
+        .params = .{ .userAgent = "", .acceptLanguage = "sv-SE" },
+    });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try testing.expectEqual(default, http_client.getUserAgent());
 }
 
 test "cdp.Emulation: setUserAgentOverride ignores mozilla" {
