@@ -34,6 +34,7 @@ _rc: lp.RC = .{},
 // touch's target across shadow boundaries the same way it retargets
 // Event.target (see TouchEvent.touchTargetPtr / EventManager's AdjustedTargets).
 _target: ?*EventTarget,
+_held_target: ?*EventTarget = null,
 _point: Point,
 _page_x: f64,
 _page_y: f64,
@@ -74,7 +75,7 @@ fn init(opts: Init, frame: *Frame) !*Touch {
             return frame.js.typeError("TouchInit member is not a finite number");
         }
     }
-    return frame._factory.create(Touch{
+    const touch = try frame._factory.create(Touch{
         ._target = opts.target,
         ._point = .{
             .x = opts.clientX,
@@ -90,6 +91,10 @@ fn init(opts: Init, frame: *Frame) !*Touch {
         ._screen_x = opts.screenX,
         ._screen_y = opts.screenY,
     });
+    if (opts.target.retain(frame.page)) {
+        touch._held_target = opts.target;
+    }
+    return touch;
 }
 
 /// A touch from input. This engine has no layout, so its page and screen
@@ -107,6 +112,9 @@ pub fn initTrusted(target: *EventTarget, point: Point, frame: *Frame) !*Touch {
 }
 
 pub fn deinit(self: *Touch, page: *Page) void {
+    if (self._held_target) |target| {
+        target.releaseRetained(page);
+    }
     page.factory.destroy(self);
 }
 

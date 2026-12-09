@@ -81,6 +81,7 @@ fn initWithTrusted(typ: []const u8, _opts: ?Options, trusted: bool, frame: *Fram
     );
 
     Event.populatePrototypes(event, opts, trusted);
+    event.asEvent().holdRelatedTarget(opts.relatedTarget, frame.page);
 
     // Hold a ref on the DataTransfer so its arena outlives this event even if the
     // JS wrapper is collected first; released in deinit (mirrors MessageEvent's

@@ -115,6 +115,7 @@ fn initWithTrusted(arena: *lp.Arena, typ: String, _opts: ?Options, trusted: bool
     );
 
     Event.populatePrototypes(event, opts, trusted);
+    event.asEvent().holdRelatedTarget(opts.relatedTarget, frame.page);
     return event;
 }
 
@@ -228,6 +229,7 @@ fn initMouseEvent(
     meta_key: ?bool,
     button: ?i16,
     related_target: ?*EventTarget,
+    frame: *Frame,
 ) !void {
     const ui = self._proto;
     const event = ui._proto;
@@ -251,6 +253,7 @@ fn initMouseEvent(
     self._meta_key = meta_key orelse false;
     self._button = button orelse 0;
     self._related_target = related_target;
+    event.holdRelatedTarget(related_target, frame.page);
 }
 
 pub const JsApi = struct {
