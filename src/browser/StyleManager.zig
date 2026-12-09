@@ -1046,6 +1046,11 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
                     }
                     break :blk selectors;
                 },
+                .host_matching => |argument| {
+                    // tests the host, the element this compound tests
+                    try self.collectCompoundAttributeNames(argument, true, deep, .{ .sizes = hover.sizes, .following = hover.following, .enclosing = compound });
+                    continue;
+                },
                 .nth_child_of => |of| blk: {
                     self.siblings.later.any = true;
                     break :blk of.selectors;
@@ -1101,7 +1106,7 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
         // Element state, the tree, or always_read (:target reads id)
         .modal, .popover_open, .indeterminate, .placeholder_shown, .hover, .active, .focus, .focus_within, .focus_visible, .visited, .host, .target, .root, .scope, .empty, .first_child, .last_child, .only_child, .first_of_type, .last_of_type, .only_of_type, .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .defined => &.{},
         // Walked by collectCompoundAttributeNames
-        .not, .is, .where, .has, .nth_child_of, .nth_last_child_of => unreachable,
+        .not, .is, .where, .has, .nth_child_of, .nth_last_child_of, .host_matching => unreachable,
     };
 }
 
@@ -6584,7 +6589,7 @@ fn Group(comptime Spec: type) type {
                     }
                     if (matched == false) {
                         count(.matches);
-                        switch (SelectorList.matchSides(el, selector, frame.document.asNode(), nth, frame)) {
+                        switch (SelectorList.matchSides(el, selector, .{ .scope = frame.document.asNode() }, nth, frame)) {
                             .both => {},
                             .subject_failed => continue :rules,
                             .left_failed => {
@@ -7271,6 +7276,11 @@ fn countCompoundSpecificity(compound: Selector.Compound, ids: *u32, classes: *u3
                         ids.* += (max_nested >> 20) & 0x3FF;
                         classes.* += 1 + ((max_nested >> 10) & 0x3FF);
                         elements.* += max_nested & 0x3FF;
+                    },
+                    // :host(<compound>) is a pseudo-class plus its argument
+                    .host_matching => |argument| {
+                        classes.* += 1;
+                        countCompoundSpecificity(argument, ids, classes, elements);
                     },
                     // All other pseudo-classes count as class-level specificity
                     else => classes.* += 1,

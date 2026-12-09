@@ -241,8 +241,13 @@ fn compoundNeverMatches(compound: Selector.Compound) bool {
         switch (part) {
             .never => return true,
             .pseudo_class => |pseudo| switch (pseudo) {
-                // Unsupported interaction states, history, and tree-scoped sheets
-                .active, .focus_visible, .visited, .host => return true,
+                // Unsupported interaction states and history
+                .active, .focus_visible, .visited => return true,
+                .host_matching => |argument| {
+                    if (compoundNeverMatches(argument)) {
+                        return true;
+                    }
+                },
                 // One argument has to match. Not :not(): it matches when
                 // its arguments don't.
                 .is, .where, .has => |list| {
@@ -686,6 +691,19 @@ fn pseudoClass(self: *Parser, arena: Allocator) !Selector.PseudoClass {
 
             if (selectors.len == 0) return error.InvalidPseudoClass;
             return .{ .not = try selectors.toSlice(arena) };
+        }
+
+        if (std.mem.eql(u8, name, "host")) {
+            // :host(<compound-selector>)
+            _ = self.skipSpaces();
+            const selector = try parse(arena, self.consumeUntilCommaOrParen());
+            if (selector.segments().len != 0 or selector.hasPseudoElement()) {
+                return error.InvalidPseudoClass;
+            }
+            _ = self.skipSpaces();
+            if (self.peek() != ')') return error.InvalidPseudoClass;
+            self.input = self.input[1..];
+            return .{ .host_matching = selector.first() };
         }
 
         if (std.mem.eql(u8, name, "is")) {
@@ -2433,7 +2451,10 @@ test "Selector: Parser flags a selector no element can match" {
         .{ ".a:active", true },
         .{ ":focus-visible", true },
         .{ "a:visited", true },
-        .{ ":host", true },
+        // the host, from its shadow tree's sheets
+        .{ ":host", false },
+        .{ ":host(.a) .b", false },
+        .{ ":host(:active)", true },
         // in any compound
         .{ ".menu:hover .item", false },
         .{ ".menu:active .item", true },

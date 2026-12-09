@@ -23,6 +23,7 @@ const Page = @import("../../Page.zig");
 const Frame = @import("../../Frame.zig");
 
 const Node = @import("../Node.zig");
+const ShadowRoot = @import("../ShadowRoot.zig");
 const CustomElementRegistry = @import("../CustomElementRegistry.zig");
 const ValidityState = @import("../element/html/ValidityState.zig");
 const Part = @import("Selector.zig").Part;
@@ -81,7 +82,7 @@ pub fn collectAny(
     var tw = TreeWalker.init(root, .{});
     _ = tw.next(); // only descendants match
     while (tw.next()) |node| {
-        if (matchesAny(node, selectors, root, nth, frame)) {
+        if (matchesAny(node, selectors, .{ .scope = root }, nth, frame)) {
             try nodes.append(allocator, node);
         }
     }
@@ -91,7 +92,7 @@ pub fn initOneAny(root: *Node, selectors: []const Selector.Selector, nth: *NthCa
     var tw = TreeWalker.init(root, .{});
     _ = tw.next(); // only descendants match
     while (tw.next()) |node| {
-        if (matchesAny(node, selectors, root, nth, frame)) {
+        if (matchesAny(node, selectors, .{ .scope = root }, nth, frame)) {
             return node;
         }
     }
@@ -297,30 +298,42 @@ fn findIdSelector(selector: *const Selector.Selector) ?IdAnchor {
     return null;
 }
 
+// Where a selector is matched. `scope` is what :scope matches: a query's root,
+// or the document for a sheet. `tree` is the shadow root or document (when null)
+// whose sheet holds the selector.
+pub const Context = struct {
+    scope: *Node,
+    tree: ?*ShadowRoot = null,
+};
+
 pub fn matches(node: *Node, selector: Selector.Selector, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
+    return matchesIn(node, selector, .{ .scope = scope }, nth, frame);
+}
+
+pub fn matchesIn(node: *Node, selector: Selector.Selector, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
     const el = node.is(Node.Element) orelse return false;
-    return matchSides(el, selector, scope, nth, frame) == .both;
+    return matchSides(el, selector, ctx, nth, frame) == .both;
 }
 
 /// `matches`, telling where it failed: the rightmost compound, or what's
 /// left of it, which depends on the element alone and not on that compound.
 pub const Sides = enum { both, subject_failed, left_failed };
 
-pub fn matchSides(el: *Node.Element, selector: Selector.Selector, scope: *Node, nth: ?*NthCache, frame: *Frame) Sides {
-    if (!matchesCompound(el, selector.rightmost(), scope, nth, frame)) {
+pub fn matchSides(el: *Node.Element, selector: Selector.Selector, ctx: Context, nth: ?*NthCache, frame: *Frame) Sides {
+    if (!matchesCompound(el, selector.rightmost(), ctx, nth, frame)) {
         return .subject_failed;
     }
     if (selector.segments().len == 0) {
         return .both;
     }
-    if (matchSegments(el.asNode(), selector, selector.segments().len - 1, null, scope, nth, frame)) {
+    if (matchSegments(el.asNode(), selector, selector.segments().len - 1, null, ctx, nth, frame)) {
         return .both;
     }
     return .left_failed;
 }
 
 // Match segments backward, with support for backtracking on subsequent_sibling
-fn matchSegments(node: *Node, selector: Selector.Selector, segment_index: usize, root: ?*Node, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
+fn matchSegments(node: *Node, selector: Selector.Selector, segment_index: usize, root: ?*Node, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
     const segment = selector.segments()[segment_index];
     const target_compound = if (segment_index == 0)
         selector.first()
@@ -328,9 +341,9 @@ fn matchSegments(node: *Node, selector: Selector.Selector, segment_index: usize,
         selector.segments()[segment_index - 1].compound();
 
     const matched: ?*Node = switch (segment.combinator) {
-        .descendant => matchDescendant(node, target_compound, root, scope, nth, frame),
-        .child => matchChild(node, target_compound, root, scope, nth, frame),
-        .next_sibling => matchNextSibling(node, target_compound, scope, nth, frame),
+        .descendant => matchDescendant(node, target_compound, root, ctx, nth, frame),
+        .child => matchChild(node, target_compound, root, ctx, nth, frame),
+        .next_sibling => matchNextSibling(node, target_compound, ctx, nth, frame),
         .subsequent_sibling => {
             // For subsequent_sibling, try all matching siblings with backtracking.
             const first_decides = blk: {
@@ -352,13 +365,13 @@ fn matchSegments(node: *Node, selector: Selector.Selector, segment_index: usize,
                     continue;
                 };
 
-                if (matchesCompound(sibling_el, target_compound, scope, nth, frame)) {
+                if (matchesCompound(sibling_el, target_compound, ctx, nth, frame)) {
                     // If we're at the first segment, we found a match
                     if (segment_index == 0) {
                         return true;
                     }
                     // Try to match remaining segments from this sibling
-                    if (matchSegments(s, selector, segment_index - 1, root, scope, nth, frame)) {
+                    if (matchSegments(s, selector, segment_index - 1, root, ctx, nth, frame)) {
                         return true;
                     }
                     if (first_decides) {
@@ -378,7 +391,7 @@ fn matchSegments(node: *Node, selector: Selector.Selector, segment_index: usize,
         if (segment_index == 0) {
             return true;
         }
-        return matchSegments(current, selector, segment_index - 1, root, scope, nth, frame);
+        return matchSegments(current, selector, segment_index - 1, root, ctx, nth, frame);
     }
 
     // subsequent_sibling already handled its recursion above
@@ -386,12 +399,12 @@ fn matchSegments(node: *Node, selector: Selector.Selector, segment_index: usize,
 }
 
 // Find an ancestor that matches the compound (any distance up the tree)
-fn matchDescendant(node: *Node, compound: Selector.Compound, root: ?*Node, scope: *Node, nth: ?*NthCache, frame: *Frame) ?*Node {
-    var current = node._parent;
+fn matchDescendant(node: *Node, compound: Selector.Compound, root: ?*Node, ctx: Context, nth: ?*NthCache, frame: *Frame) ?*Node {
+    var current = parentIn(node, ctx);
 
     while (current) |ancestor| {
         if (ancestor.is(Node.Element)) |ancestor_el| {
-            if (matchesCompound(ancestor_el, compound, scope, nth, frame)) {
+            if (matchesCompound(ancestor_el, compound, ctx, nth, frame)) {
                 return ancestor;
             }
         }
@@ -403,15 +416,15 @@ fn matchDescendant(node: *Node, compound: Selector.Compound, root: ?*Node, scope
             }
         }
 
-        current = ancestor._parent;
+        current = parentIn(ancestor, ctx);
     }
 
     return null;
 }
 
 // Find the direct parent if it matches the compound
-fn matchChild(node: *Node, compound: Selector.Compound, root: ?*Node, scope: *Node, nth: ?*NthCache, frame: *Frame) ?*Node {
-    const parent = node._parent orelse return null;
+fn matchChild(node: *Node, compound: Selector.Compound, root: ?*Node, ctx: Context, nth: ?*NthCache, frame: *Frame) ?*Node {
+    const parent = parentIn(node, ctx) orelse return null;
 
     // Don't match beyond the root boundary
     // If there's a boundary, check if parent is outside (an ancestor of) the boundary
@@ -423,7 +436,7 @@ fn matchChild(node: *Node, compound: Selector.Compound, root: ?*Node, scope: *No
 
     const parent_el = parent.is(Node.Element) orelse return null;
 
-    if (matchesCompound(parent_el, compound, scope, nth, frame)) {
+    if (matchesCompound(parent_el, compound, ctx, nth, frame)) {
         return parent;
     }
 
@@ -431,7 +444,7 @@ fn matchChild(node: *Node, compound: Selector.Compound, root: ?*Node, scope: *No
 }
 
 // Find the immediately preceding sibling if it matches the compound
-fn matchNextSibling(node: *Node, compound: Selector.Compound, scope: *Node, nth: ?*NthCache, frame: *Frame) ?*Node {
+fn matchNextSibling(node: *Node, compound: Selector.Compound, ctx: Context, nth: ?*NthCache, frame: *Frame) ?*Node {
     var sibling = node.previousSibling();
 
     // For next_sibling (+), we need the immediately preceding element sibling
@@ -443,7 +456,7 @@ fn matchNextSibling(node: *Node, compound: Selector.Compound, scope: *Node, nth:
         };
 
         // Found an element - check if it matches
-        if (matchesCompound(sibling_el, compound, scope, nth, frame)) {
+        if (matchesCompound(sibling_el, compound, ctx, nth, frame)) {
             return s;
         }
         // we found an element, it wasn't a match, we're done
@@ -453,18 +466,59 @@ fn matchNextSibling(node: *Node, compound: Selector.Compound, scope: *Node, nth:
     return null;
 }
 
-fn matchesCompound(el: *Node.Element, compound: Selector.Compound, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
+// The parent for a combinator: past a shadow tree's top, its host when the
+// selector is that tree's.
+fn parentIn(node: *Node, ctx: Context) ?*Node {
+    const parent = node._parent orelse return null;
+    if (ctx.tree) |tree| {
+        if (parent == tree.asNode()) {
+            return tree._host.asNode();
+        }
+    }
+    return parent;
+}
+
+fn matchesCompound(el: *Node.Element, compound: Selector.Compound, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
+    if (ctx.tree) |tree| {
+        if (el == tree._host) {
+            return matchesFeaturelessHost(el, compound, ctx, nth, frame);
+        }
+    }
     // For compound selectors, ALL parts must match
     for (compound.parts) |*part| {
-        if (!matchesPart(el, part, scope, nth, frame)) {
+        if (!matchesPart(el, part, ctx, nth, frame)) {
             return false;
         }
     }
     return true;
 }
 
+// Seen from its shadow tree, the host has no tag, class or attribute: only
+// :host and :host(<compound>) match it, the latter when the host, seen as
+// any element, matches the compound.
+fn matchesFeaturelessHost(el: *Node.Element, compound: Selector.Compound, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
+    var host = false;
+    for (compound.parts) |part| {
+        switch (part) {
+            .universal => {},
+            .pseudo_class => |pseudo| switch (pseudo) {
+                .host => host = true,
+                .host_matching => |argument| {
+                    if (matchesCompound(el, argument, .{ .scope = ctx.scope }, nth, frame) == false) {
+                        return false;
+                    }
+                    host = true;
+                },
+                else => return false,
+            },
+            else => return false,
+        }
+    }
+    return host;
+}
+
 /// As this changes, we need to review Parser.neverMatches to make sure it's still in sync.
-fn matchesPart(el: *Node.Element, part: *const Part, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
+fn matchesPart(el: *Node.Element, part: *const Part, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
     switch (part.*) {
         .id => |id| {
             const element_id = el.getAttributeInterned("id") orelse return false;
@@ -490,7 +544,7 @@ fn matchesPart(el: *Node.Element, part: *const Part, scope: *Node, nth: ?*NthCac
             return std.ascii.eqlIgnoreCase(el.getLocalName(), tag_name);
         },
         .universal => return true,
-        .pseudo_class => |pseudo| return matchesPseudoClass(el, pseudo, scope, nth, frame),
+        .pseudo_class => |pseudo| return matchesPseudoClass(el, pseudo, ctx, nth, frame),
         .attribute => |attr| return matchesAttribute(el, attr),
         .pseudo_element, .never => return false,
     }
@@ -701,7 +755,7 @@ fn isHovered(node: *Node, frame: *Frame) bool {
     return false;
 }
 
-fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
+fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
     const node = el.asNode();
     switch (pseudo) {
         // State pseudo-classes
@@ -784,7 +838,9 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
             if (tag != .a and tag != .area) return false;
             return el.hasAttributeInterned("href");
         },
-        .visited, .host => return false,
+        .visited => return false,
+        // Only the host matches them, featureless (matchesFeaturelessHost)
+        .host, .host_matching => return false,
         .target => {
             const element_id = el.getAttributeInterned("id") orelse return false;
             const doc = node.ownerDocument(frame) orelse return false;
@@ -802,6 +858,7 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
         .scope => {
             // :scope matches the reference element (querySelector root);
             // for a document that is its root element
+            const scope = ctx.scope;
             if (scope._type == .document) {
                 const parent = node.parentNode() orelse return false;
                 return parent == scope;
@@ -834,8 +891,8 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
         .only_of_type => return isFirstOfType(el) and isLastOfType(el),
         .nth_child => |pattern| return matchesNthChild(el, pattern, nth),
         .nth_last_child => |pattern| return matchesNthLastChild(el, pattern, nth),
-        .nth_child_of => |nth_of| return matchesNthChildOf(el, nth_of, false, scope, nth, frame),
-        .nth_last_child_of => |nth_of| return matchesNthChildOf(el, nth_of, true, scope, nth, frame),
+        .nth_child_of => |nth_of| return matchesNthChildOf(el, nth_of, false, ctx, nth, frame),
+        .nth_last_child_of => |nth_of| return matchesNthChildOf(el, nth_of, true, ctx, nth, frame),
         .nth_of_type => |pattern| return matchesNthOfType(el, pattern, nth),
         .nth_last_of_type => |pattern| return matchesNthLastOfType(el, pattern, nth),
 
@@ -878,7 +935,7 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
         },
         .not => |selectors| {
             for (selectors) |selector| {
-                if (matches(node, selector, scope, nth, frame)) {
+                if (matchesIn(node, selector, ctx, nth, frame)) {
                     return false;
                 }
             }
@@ -886,7 +943,7 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
         },
         .is => |selectors| {
             for (selectors) |selector| {
-                if (matches(node, selector, scope, nth, frame)) {
+                if (matchesIn(node, selector, ctx, nth, frame)) {
                     return true;
                 }
             }
@@ -894,7 +951,7 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
         },
         .where => |selectors| {
             for (selectors) |selector| {
-                if (matches(node, selector, scope, nth, frame)) {
+                if (matchesIn(node, selector, ctx, nth, frame)) {
                     return true;
                 }
             }
@@ -915,7 +972,7 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, scope: *N
                 var tw = TreeWalker.init(search_root, .{});
                 _ = tw.next(); // the search root itself is never a candidate
                 while (tw.next()) |candidate| {
-                    if (matches(candidate, selector, node, nth, frame)) {
+                    if (matchesIn(candidate, selector, .{ .scope = node, .tree = ctx.tree }, nth, frame)) {
                         return true;
                     }
                 }
@@ -1039,7 +1096,7 @@ fn matchesNthLastChild(el: *Node.Element, pattern: Selector.NthPattern, nth: ?*N
     return matchesNthPattern(getChildIndexFromEnd(el, nth), pattern);
 }
 
-fn matchesNthChildOf(el: *Node.Element, nth_of: Selector.NthOf, from_end: bool, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
+fn matchesNthChildOf(el: *Node.Element, nth_of: Selector.NthOf, from_end: bool, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
     // With a <= 0 (":nth-child(2 of .y)", "-n+3 of .y") only indexes up to b
     // can match, so stop counting once past it.
     const max_index: usize = if (nth_of.pattern.a > 0) std.math.maxInt(usize) else blk: {
@@ -1048,14 +1105,14 @@ fn matchesNthChildOf(el: *Node.Element, nth_of: Selector.NthOf, from_end: bool, 
     };
 
     const node = el.asNode();
-    if (!matchesAny(node, nth_of.selectors, scope, nth, frame)) {
+    if (!matchesAny(node, nth_of.selectors, ctx, nth, frame)) {
         return false;
     }
 
     var index: usize = 1;
     var sibling = if (from_end) node.nextSibling() else node.previousSibling();
     while (sibling) |s| {
-        if (s.is(Node.Element) != null and matchesAny(s, nth_of.selectors, scope, nth, frame)) {
+        if (s.is(Node.Element) != null and matchesAny(s, nth_of.selectors, ctx, nth, frame)) {
             index += 1;
             if (index > max_index) return false;
         }
@@ -1064,9 +1121,9 @@ fn matchesNthChildOf(el: *Node.Element, nth_of: Selector.NthOf, from_end: bool, 
     return matchesNthPattern(index, nth_of.pattern);
 }
 
-fn matchesAny(node: *Node, selectors: []const Selector.Selector, scope: *Node, nth: ?*NthCache, frame: *Frame) bool {
+fn matchesAny(node: *Node, selectors: []const Selector.Selector, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
     for (selectors) |selector| {
-        if (matches(node, selector, scope, nth, frame)) {
+        if (matchesIn(node, selector, ctx, nth, frame)) {
             return true;
         }
     }
@@ -1456,5 +1513,50 @@ test "Selector.List: matchesNthPattern" {
                 try testing.expectEqual(expected, matchesNthPattern(index, .{ .a = a, .b = b }));
             }
         }
+    }
+}
+
+test "Selector.List: matching in a shadow tree's context" {
+    const Frame_ = @import("../../Frame.zig");
+    const SelectorParser = @import("Parser.zig");
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const doc = frame.document;
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(body, frame);
+    const host = try doc.createElement("div", null, frame);
+    try host.setAttributeSafe(comptime .wrap("class"), .wrap("open"), frame);
+    _ = try body.appendChild(host.asNode(), frame);
+    const shadow = try host.attachShadow(.{ .mode = .open }, frame);
+    try Frame_.parse.htmlAsChildren(frame, shadow.asNode(), "<p class=\"top\"><b>x</b></p>");
+    const top = shadow.asNode().firstChild().?;
+    const b = top.firstChild().?;
+
+    const in_tree: Context = .{ .scope = doc.asNode(), .tree = shadow };
+    const in_document: Context = .{ .scope = doc.asNode() };
+    const cases = [_]struct { []const u8, *Node, bool, bool }{
+        // selector, element, in its tree, in the document's
+        .{ ":host", host.asNode(), true, false },
+        .{ ":host(.open)", host.asNode(), true, false },
+        .{ ":host(.closed)", host.asNode(), false, false },
+        .{ ":host(div)", host.asNode(), true, false },
+        // featureless: nothing but :host matches the host
+        .{ "div", host.asNode(), false, true },
+        .{ ".open", host.asNode(), false, true },
+        .{ ":host.open", host.asNode(), false, false },
+        .{ "*", host.asNode(), false, true },
+        // the walk goes past the tree's top to its host
+        .{ ":host > .top", top, true, false },
+        .{ ":host(.open) b", b, true, false },
+        .{ ":host .top > b", b, true, false },
+        .{ "div > .top", top, false, false },
+        .{ "div b", b, false, false },
+        .{ ".top b", b, true, true },
+    };
+    for (cases) |case| {
+        const selector = (try SelectorParser.parseAll(testing.arena_allocator, case[0]))[0];
+        try testing.expectEqual(case[2], matchesIn(case[1], selector, in_tree, null, frame));
+        try testing.expectEqual(case[3], matchesIn(case[1], selector, in_document, null, frame));
     }
 }
