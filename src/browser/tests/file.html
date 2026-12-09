@@ -51,3 +51,19 @@
   testing.expectEqual(0, fEmpty.size);
   testing.expectEqual("", fEmpty.type);
 </script>
+
+<script id=part_changed_after_conversion>
+{
+  // As for a Blob, a buffer's bytes are read once the parts, the name and the
+  // options are converted: page code that detaches it leaves it empty.
+  const named = new Uint8Array(4096).fill(0x41);
+  const by_name = new File([named], {toString() { named.buffer.transfer(0); return 'n.bin'; }});
+  testing.expectEqual('n.bin', by_name.name);
+  testing.expectEqual(0, by_name.size);
+
+  const dated = new Uint8Array(4096).fill(0x41);
+  const by_getter = new File([dated, 'z'], 'n.bin', {get lastModified() { dated.buffer.transfer(0); return 1; }});
+  testing.expectEqual(1, by_getter.lastModified);
+  testing.expectEqual(1, by_getter.size);
+}
+</script>

@@ -276,3 +276,29 @@
     testing.expectEqual("honied", sliceMidText);
   });
 </script>
+
+<script id=part_changed_after_conversion>
+{
+  // The parts and the options are converted first, which runs page code (the
+  // parts' iterator, the options' getters). A buffer's bytes are read after
+  // that, so it contributes what it holds then: nothing once detached.
+  const detached = new Uint8Array(4096).fill(0x41);
+  const by_getter = new Blob([detached], {get type() { detached.buffer.transfer(0); return ''; }});
+  testing.expectEqual(0, by_getter.size);
+
+  const yielded = new Uint8Array(4096).fill(0x41);
+  const by_iterator = new Blob({*[Symbol.iterator]() {
+    yield yielded;
+    yielded.buffer.transfer(0);
+    yield 'z';
+  }});
+  testing.expectEqual(1, by_iterator.size);
+
+  const resizable = new ArrayBuffer(4096, {maxByteLength: 4096});
+  const view = new Uint8Array(resizable).fill(0x41);
+  testing.diverges('Chrome rejects a view on a resizable buffer', () => {
+    const shrunk = new Blob([view], {get endings() { resizable.resize(2); return 'transparent'; }});
+    testing.expectEqual(2, shrunk.size);
+  });
+}
+</script>
