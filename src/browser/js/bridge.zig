@@ -1258,6 +1258,7 @@ pub const PageJsApis = flattenTypes(&.{
     @import("../webapi/ServiceWorkerContainer.zig"),
     @import("../webapi/ServiceWorkerRegistration.zig"),
     @import("../webapi/media/MediaError.zig"),
+    @import("../webapi/media/TimeRanges.zig"),
     @import("../webapi/media/TextTrack.zig"),
     @import("../webapi/media/TextTrackCue.zig"),
     @import("../webapi/media/TextTrackCueList.zig"),

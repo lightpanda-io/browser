@@ -65,6 +65,48 @@
   });
 </script>
 
+<script id="time_ranges" type=module>
+  const state = await testing.async();
+  const audio = new Audio(wav(2));
+  const before = [audio.buffered.length, audio.seekable.length];
+  await once(audio, 'loadedmetadata');
+  const loaded = [audio.buffered.length, audio.buffered.start(0), audio.buffered.end(0),
+                  audio.seekable.length, audio.seekable.start(0), audio.seekable.end(0),
+                  audio.played.length];
+
+  audio.currentTime = 1;
+  await once(audio, 'seeked');
+  const seeked = audio.played.length;
+
+  await audio.play();
+  await sleep(50);
+  const playing = audio.played;
+  const position = audio.currentTime;
+  audio.pause();
+  const paused = audio.played;
+
+  audio.load();
+  const reloaded = audio.played.length;
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual([0, 0], before);
+    testing.expectEqual([1, 0, 2, 1, 0, 2, 0], loaded);
+    testing.expectEqual(0, seeked);
+    testing.expectError('IndexSizeError', () => audio.buffered.end(1));
+    // Chrome's clock starts with the audio output, which takes a while
+    if (testing.IS_TEST_RUNNER) {
+      testing.expectEqual(1, playing.length);
+      testing.expectEqual(1, playing.start(0));
+      testing.expectEqual(true, playing.end(0) > 1 && playing.end(0) <= position);
+      testing.expectEqual(1, paused.length);
+      testing.expectEqual(1, paused.start(0));
+      testing.expectEqual(true, paused.end(0) >= playing.end(0));
+    }
+    testing.expectEqual(0, reloaded);
+  });
+</script>
+
 <script id="zero_duration" type=module>
   // A file with no samples: a timeline of length 0, ended from the start.
   // https://html.spec.whatwg.org/multipage/media.html#ended-playback

@@ -33,8 +33,9 @@ const reflection = @import("../reflection.zig");
 
 const HtmlElement = @import("../Html.zig");
 const wav = @import("../../webaudio/dsp/wav.zig");
-const MediaError = @import("../../media/MediaError.zig");
 const TextTrack = @import("../../media/TextTrack.zig");
+const MediaError = @import("../../media/MediaError.zig");
+const TimeRanges = @import("../../media/TimeRanges.zig");
 const TextTrackList = @import("../../media/TextTrackList.zig");
 
 const Source = @import("Source.zig");
@@ -102,6 +103,8 @@ _duration: f64 = std.math.nan(f64),
 _seeking: bool = false,
 // When the position started advancing, on the scheduler's clock.
 _clock_started: ?u64 = null,
+// What the clock has moved through as one range.
+_played: ?TimeRanges.Range = null,
 // While the clock's scheduler entry is queued
 _clock: ?*Frame = null,
 // bumped by each load. Drops the pending tasks of the previous one
@@ -301,6 +304,7 @@ fn resetForLoad(self: *Media) void {
     self._clock_started = null;
     self._current_time = 0;
     self._duration = std.math.nan(f64);
+    self._played = null;
     self._ready_state = .HAVE_NOTHING;
     self._network_state = .NETWORK_LOADING;
     self._error = null;
@@ -632,8 +636,21 @@ fn position(self: *const Media) f64 {
 }
 
 fn stopClock(self: *Media) void {
+    const from = self._current_time;
     self._current_time = self.position();
+    if (self._clock_started != null) {
+        self._played = addPlayed(self._played, from, self._current_time);
+    }
     self._clock_started = null;
+}
+
+fn addPlayed(played_: ?TimeRanges.Range, from: f64, to: f64) ?TimeRanges.Range {
+    if ((to > from) == false) {
+        return played_;
+    }
+    // A range is only added once time has moved.
+    const played = played_ orelse return .{ .start = from, .end = to };
+    return .{ .start = @min(played.start, from), .end = @max(played.end, to) };
 }
 
 // (Re)starts the clock from the current position, if the element is playing
@@ -728,7 +745,7 @@ const Clock = struct {
 // There's no data to wait for: the new position is current at once, and the
 // events follow in a task.
 fn seek(self: *Media, to: f64, frame: *Frame) !void {
-    self._clock_started = null;
+    self.stopClock();
     self._current_time = std.math.clamp(to, 0, self._duration);
     try self.startClock(frame);
     if (self._seeking) {
@@ -831,6 +848,26 @@ fn getCurrentTime(self: *const Media) f64 {
 
 pub fn getDuration(self: *const Media) f64 {
     return self._duration;
+}
+
+// buffered and seekable: we have all of a source once it has a timeline.
+fn getTimeline(self: *const Media, frame: *Frame) !js.NoIdentity(TimeRanges) {
+    if (std.math.isFinite(self._duration) == false or @backingInt(self._ready_state) < @backingInt(ReadyState.HAVE_METADATA)) {
+        return timeRanges(null, frame);
+    }
+    return timeRanges(.{ .start = 0, .end = self._duration }, frame);
+}
+
+fn getPlayed(self: *const Media, frame: *Frame) !js.NoIdentity(TimeRanges) {
+    if (self._clock_started == null) {
+        return timeRanges(self._played, frame);
+    }
+    // up to the current position
+    return timeRanges(addPlayed(self._played, self._current_time, self.position()), frame);
+}
+
+fn timeRanges(range: ?TimeRanges.Range, frame: *Frame) !js.NoIdentity(TimeRanges) {
+    return .wrap(try frame._factory.create(TimeRanges{ ._range = range }));
 }
 
 fn getReadyState(self: *const Media) u16 {
@@ -1077,6 +1114,9 @@ pub const JsApi = struct {
     pub const readyState = bridge.accessor(Media.getReadyState, null, .{});
     pub const networkState = bridge.accessor(Media.getNetworkState, null, .{});
     pub const @"error" = bridge.accessor(Media.getError, null, .{});
+    pub const buffered = bridge.accessor(Media.getTimeline, null, .{});
+    pub const seekable = bridge.accessor(Media.getTimeline, null, .{});
+    pub const played = bridge.accessor(Media.getPlayed, null, .{});
 
     pub const textTracks = bridge.accessor(Media.getTextTracks, null, .{});
     pub const addTextTrack = bridge.function(Media.addTextTrack, .{});
