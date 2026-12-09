@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<style>
+  .gj-grid { display: grid; grid-template-columns: 1fr 1fr; width: 200px; }
+  .gj-stack { display: grid; width: 200px; }
+  .gj-box { width: 50px; height: 10px; }
+  .gj-var { --gj-place: center; place-items: var(--gj-place); }
+</style>
+
+<div id="gj-body"></div>
+
+<script id="justifyWidth">
+{
+  const width = (id) => $('#' + id).getBoundingClientRect().width;
+  const grid = (cls, style, items) => {
+    const el = document.createElement('div');
+    el.className = cls;
+    el.style.cssText = style;
+    el.innerHTML = items;
+    $('#gj-body').appendChild(el);
+    return el;
+  };
+  const box = '<div class="gj-box"></div>';
+
+  // An item that doesn't stretch is as wide as its content
+  grid('gj-grid', 'justify-items: center', `<div id="gj-center">${box}</div><div id="gj-center-b">${box}</div>`);
+  testing.expectEqual(50, width('gj-center'));
+  testing.expectEqual(50, width('gj-center-b'));
+
+  // justify-self wins over the grid's justify-items, either way
+  grid('gj-grid', '', `<div id="gj-start" style="justify-self: start">${box}</div><div id="gj-auto">${box}</div>`);
+  testing.expectEqual(50, width('gj-start'));
+  testing.expectEqual(100, width('gj-auto'));
+  grid('gj-grid', 'justify-items: end', `<div id="gj-stretch" style="justify-self: stretch">${box}</div><div id="gj-normal" style="justify-self: normal">${box}</div>`);
+  testing.expectEqual(100, width('gj-stretch'));
+  testing.expectEqual(100, width('gj-normal'));
+
+  // place-items: align-items, then justify-items
+  grid('gj-grid', 'place-items: center', `<div id="gj-place">${box}</div>`);
+  testing.expectEqual(50, width('gj-place'));
+  grid('gj-grid', 'place-items: stretch center', `<div id="gj-place-justify">${box}</div>`);
+  testing.expectEqual(50, width('gj-place-justify'));
+  grid('gj-grid', 'place-items: center stretch', `<div id="gj-place-align">${box}</div>`);
+  testing.expectEqual(100, width('gj-place-align'));
+  grid('gj-grid', '', `<div id="gj-place-self" style="place-self: center">${box}</div>`);
+  testing.expectEqual(50, width('gj-place-self'));
+  grid('gj-grid gj-var', '', `<div id="gj-place-var">${box}</div>`);
+  testing.expectEqual(50, width('gj-place-var'));
+
+  // A one-column grid too: the usual way to center a box
+  grid('gj-stack', 'place-items: center', `<div id="gj-stack-item">${box}</div>`);
+  testing.expectEqual(50, width('gj-stack-item'));
+  grid('gj-stack', 'justify-items: legacy', `<div id="gj-legacy">${box}</div>`);
+  testing.expectEqual(200, width('gj-legacy'));
+
+  // Its padding, but no more than its area unless its content needs it
+  grid('gj-grid', 'justify-items: start', `<div id="gj-padded" style="padding: 0 10px">${box}</div><div id="gj-wide"><div style="width: 300px; height: 10px"></div></div>`);
+  testing.expectEqual(70, width('gj-padded'));
+  testing.expectEqual(300, width('gj-wide'));
+
+  // A declared width stays
+  grid('gj-grid', 'justify-items: center', `<div id="gj-explicit" style="width: 80px">${box}</div>`);
+  testing.expectEqual(80, width('gj-explicit'));
+
+  // A change to the grid's justify-items re-sizes a width already read
+  const changed = grid('gj-grid', '', `<div id="gj-changed">${box}</div>`);
+  testing.expectEqual(100, width('gj-changed'));
+  changed.style.justifyItems = 'center';
+  testing.expectEqual(50, width('gj-changed'));
+  changed.style.placeItems = 'stretch';
+  testing.expectEqual(100, width('gj-changed'));
+
+  // Only the grid's own items
+  grid('gj-stack', 'justify-items: center', `<div id="gj-child">${box}<div id="gj-grandchild">${box}</div></div>`);
+  testing.expectEqual(50, width('gj-child'));
+  testing.expectEqual(50, width('gj-grandchild'));
+}
+</script>
+
+<script id="placeShorthandCSSOM">
+{
+  const el = document.createElement('div');
+  el.style.placeItems = 'center';
+  testing.expectEqual('center', el.style.alignItems);
+  testing.expectEqual('center', el.style.justifyItems);
+  testing.expectEqual('center', el.style.placeItems);
+  el.style.justifyItems = 'start';
+  testing.expectEqual('center start', el.style.placeItems);
+  testing.expectEqual('place-items: center start;', el.style.cssText);
+
+  el.style.cssText = 'place-self: end';
+  testing.expectEqual('end', el.style.alignSelf);
+  testing.expectEqual('end', el.style.justifySelf);
+}
+</script>

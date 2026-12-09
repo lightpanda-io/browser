@@ -99,6 +99,8 @@ pub const AxisShorthand = struct {
 pub const axis_shorthands = [_]AxisShorthand{
     .{ .name = .overflow, .x = .@"overflow-x", .y = .@"overflow-y" },
     .{ .name = .@"overscroll-behavior", .x = .@"overscroll-behavior-x", .y = .@"overscroll-behavior-y" },
+    .{ .name = .@"place-items", .x = .@"align-items", .y = .@"justify-items" },
+    .{ .name = .@"place-self", .x = .@"align-self", .y = .@"justify-self" },
 };
 
 /// The axis shorthand `id` is, if it is one.
