@@ -118,38 +118,40 @@ let
       runHook postInstall
     '';
   };
+  # The browser compiles against the lightpanda module only: the snapshot is a
+  # separate derivation, so Nix can build both LLVM compiles at once and the
+  # browser loads snapshot.bin beside its executable at runtime.
+  browser = mkZigDerivation {
+    pname = "lightpanda-browser";
+    version = "${version}-nix";
+
+    nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
+
+    buildPhase = ''
+      runHook preBuild
+
+      TERM=dumb zig build \
+        -Doptimize=ReleaseFast \
+        -Dtarget=${zigTargetTriple} \
+        -Dprebuilt_v8_path=${v8} \
+        -Dprebuilt_rust_path=${rustFfiLib} \
+        -Dpackaged_snapshot=true \
+        -Dversion=${version}
+
+      runHook postBuild
+    '';
+
+    installPhase = ''
+      runHook preInstall
+
+      mkdir -p $out
+      cp zig-out/bin/lightpanda $out/lightpanda
+
+      runHook postInstall
+    '';
+  };
 in
-mkZigDerivation {
-  pname = "lightpanda";
-  version = "${version}-nix";
-
-  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
-
-  buildPhase = ''
-    runHook preBuild
-
-    cp ${snapshot}/snapshot.bin src/snapshot.bin
-
-    TERM=dumb zig build \
-      -Doptimize=ReleaseFast \
-      -Dtarget=${zigTargetTriple} \
-      -Dprebuilt_v8_path=${v8} \
-      -Dprebuilt_rust_path=${rustFfiLib} \
-      -Dsnapshot_path=../../snapshot.bin \
-      -Dversion=${version}
-
-    runHook postBuild
-  '';
-
-  installPhase = ''
-    runHook preInstall
-
-    mkdir -p $out/bin
-    cp zig-out/bin/lightpanda $out/bin/lightpanda
-
-    runHook postInstall
-  '';
-
+pkgs.runCommand "lightpanda-${version}-nix" {
   meta = {
     description = "Headless browser designed for AI and automation";
     homepage = "https://lightpanda.io";
@@ -160,4 +162,12 @@ mkZigDerivation {
       "aarch64-linux"
     ];
   };
-}
+} ''
+  mkdir -p $out/bin
+
+  # `executableDirPath` resolves the real executable (`/proc/self/exe` on
+  # Linux), so snapshot.bin must sit next to the copied browser rather than a
+  # symlink target somewhere else in the store.
+  cp ${browser}/lightpanda $out/bin/lightpanda
+  cp ${snapshot}/snapshot.bin $out/bin/snapshot.bin
+''

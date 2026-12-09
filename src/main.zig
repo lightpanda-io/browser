@@ -129,7 +129,7 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
 
     switch (args.mode) {
         .serve => |opts| {
-            log.debug(.app, "startup", .{ .mode = "serve", .snapshot = app.snapshot.fromEmbedded() });
+            log.debug(.app, "startup", .{ .mode = "serve", .snapshot = app.snapshot.isPrebuilt() });
             const address: lp.Server.Address = if (opts.unix_socket) |path| .{ .unix = path } else .{
                 .ip = std.Io.net.IpAddress.parse(args.serveHost(), args.port()) catch |err| {
                     log.fatal(.app, "invalid server address", .{ .err = err, .host = args.serveHost(), .port = args.port() });
@@ -170,7 +170,7 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
                     .mode = "fetch",
                     .dump_mode = opts.dump,
                     .url = urls[0],
-                    .snapshot = app.snapshot.fromEmbedded(),
+                    .snapshot = app.snapshot.isPrebuilt(),
                 });
             } else {
                 if (opts.json == false) {
@@ -181,7 +181,7 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
                     .mode = "fetch",
                     .dump_mode = opts.dump,
                     .url_count = urls.len,
-                    .snapshot = app.snapshot.fromEmbedded(),
+                    .snapshot = app.snapshot.isPrebuilt(),
                 });
             }
 

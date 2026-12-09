@@ -91,6 +91,11 @@ pub fn build(b: *Build) !void {
     // download-v8` cached rather than building V8 from source.
     const prebuilt_v8_path = prebuilt_v8_path_option orelse if (enable_tsan or enable_asan) null else findPrebuiltV8(b, target, dev_fast);
     const snapshot_path = b.option([]const u8, "snapshot_path", "Path to v8 snapshot");
+    const packaged_snapshot = b.option(bool, "packaged_snapshot", "Load snapshot.bin from the executable's directory at runtime instead of embedding it") orelse false;
+    if (packaged_snapshot and snapshot_path != null) {
+        std.debug.print("-Dpackaged_snapshot and -Dsnapshot_path are mutually exclusive: a packaged snapshot is not embedded\n", .{});
+        return error.ConflictingSnapshotOptions;
+    }
     const wpt_extensions = b.option(bool, "wpt_extensions", "Extend WebAPI with WPT driver behavior") orelse false;
     const shared_v8 = b.option(bool, "shared_v8", "Link V8 as a shared library") orelse (dev_fast or (prebuilt_v8_path != null and std.mem.endsWith(u8, prebuilt_v8_path.?, ".so")));
     const use_llvm = b.option(bool, "use_llvm", "Use the LLVM backend") orelse !dev_fast;
@@ -108,6 +113,7 @@ pub fn build(b: *Build) !void {
     opts.addOption([]const u8, "version", version_string);
     opts.addOption([]const u8, "version_encoded", version_encoded);
     opts.addOption(?[]const u8, "snapshot_path", snapshot_path);
+    opts.addOption(bool, "packaged_snapshot", packaged_snapshot);
     opts.addOption(bool, "wpt_extensions", wpt_extensions);
 
     const lightpanda_module = b.addModule("lightpanda", .{
