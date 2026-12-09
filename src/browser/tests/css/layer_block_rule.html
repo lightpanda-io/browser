@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+
+<!--
+  CSSLayerBlockRule → CSSGroupingRule → CSSRule: an @layer block. The statement
+  form, `@layer a, b;`, holds no rules and is not one.
+-->
+
+<style id="styles">
+  @layer base { .a { color: red; } }
+  @media screen { @layer inner { .b { color: blue; } } }
+</style>
+
+<script id=block>
+{
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`@layer defaults { .a { color: red } .b { color: blue } }
+@layer { .anon { color: green } }
+@layer a, b;`);
+  const [named, anonymous, statement] = sheet.cssRules;
+
+  testing.expectTrue(named instanceof CSSLayerBlockRule);
+  testing.expectTrue(named instanceof CSSGroupingRule);
+  testing.expectTrue(named instanceof CSSRule);
+  testing.expectEqual('CSSLayerBlockRule', named.constructor.name);
+  testing.expectEqual('defaults', named.name);
+  testing.expectEqual(0, named.type);
+  testing.expectEqual(2, named.cssRules.length);
+  testing.expectEqual('@layer defaults {\n  .a { color: red; }\n  .b { color: blue; }\n}', named.cssText);
+
+  testing.expectTrue(anonymous instanceof CSSLayerBlockRule);
+  testing.expectEqual('', anonymous.name);
+
+  testing.expectFalse(statement instanceof CSSLayerBlockRule);
+  testing.expectEqual('@layer a, b;', statement.cssText);
+}
+</script>
+
+<script id=grouping>
+{
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@layer base { .a { color: red } }');
+  const layer = sheet.cssRules[0];
+  testing.expectEqual(0, layer.insertRule('.c { color: green }'));
+  testing.expectEqual(2, layer.cssRules.length);
+  testing.expectEqual(layer, layer.cssRules[0].parentRule);
+  layer.deleteRule(0);
+  testing.expectEqual(1, layer.cssRules.length);
+}
+</script>
+
+<script id=parsed_and_nested>
+{
+  const rules = document.getElementById('styles').sheet.cssRules;
+  testing.expectTrue(rules[0] instanceof CSSLayerBlockRule);
+  testing.expectEqual('base', rules[0].name);
+  const inner = rules[1].cssRules[0];
+  testing.expectTrue(inner instanceof CSSLayerBlockRule);
+  testing.expectEqual('inner', inner.name);
+}
+</script>
+
+<script id=copy_a_layer>
+{
+  // Pick a layer out of one sheet by name and copy it into another
+  const from = new CSSStyleSheet();
+  from.replaceSync('.x { color: red } @layer defaults { .d { color: blue } } @layer other { .o { color: red } }');
+  const to = new CSSStyleSheet();
+  for (const rule of from.cssRules) {
+    if (rule instanceof CSSLayerBlockRule && rule.name == 'defaults') {
+      to.insertRule(rule.cssText);
+    }
+  }
+  testing.expectEqual(1, to.cssRules.length);
+  testing.expectEqual('defaults', to.cssRules[0].name);
+}
+</script>
