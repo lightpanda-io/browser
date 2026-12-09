@@ -1662,14 +1662,28 @@ pub fn setHTML(self: *Node, html: []const u8, opts: Frame.parse.FragmentParseOpt
         style.childrenChanged(frame);
     }
 
-    if (notify) {
-        var added: std.ArrayList(*Node) = .empty;
-        var child_it = self.childrenIterator();
-        while (child_it.next()) |child| {
-            try added.append(frame.local_arena, child);
+    // Collected before the ready work: it can run script (an iframe's load)
+    // that moves them.
+    const connected = self.isConnected();
+    var added: std.ArrayList(*Node) = .empty;
+    if (notify or connected) {
+        var it = self.childrenIterator();
+        while (it.next()) |child| {
+            try added.append(frame.call_arena, child);
         }
-        if (removed.items.len > 0 or added.items.len > 0) {
-            Frame.observers.notifyChildListChange(frame, self, added.items, removed.items, null, null);
+    }
+
+    // The record is queued at insertion, before any script runs, as when
+    // moving children.
+    if (notify and (removed.items.len > 0 or added.items.len > 0)) {
+        Frame.observers.notifyChildListChange(frame, self, added.items, removed.items, null, null);
+    }
+
+    // and the ready work: a <style>, <link> or <iframe> becoming connected
+    // through innerHTML applies or loads, like an appended one.
+    if (connected) {
+        for (added.items) |child| {
+            try frame.nodeIsReadySubtree(child);
         }
     }
 }

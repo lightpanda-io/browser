@@ -186,3 +186,15 @@
   });
 }
 </script>
+
+<script id="inner-html-loads">
+{
+  // A <link> inserted by innerHTML loads like an appended one
+  const host = document.createElement('div');
+  document.head.appendChild(host);
+  host.innerHTML = '<link rel="stylesheet" href="/styles/visibility.css">';
+  let result = false;
+  host.firstChild.onload = () => result = true;
+  testing.onload(() => testing.expectEqual(true, result));
+}
+</script>
