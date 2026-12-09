@@ -49,8 +49,9 @@ pub fn deinit(self: *RobotsGate) void {
 pub fn check(self: *RobotsGate, transfer: *Transfer) !Result {
     const url = transfer.req.url;
     const robots_url = try URL.getRobotsUrl(transfer.arena.allocator(), url);
+    const path = try robotsPath(transfer.arena.allocator(), url);
 
-    if (self.network.robot_store.checkPath(robots_url, URL.getPathname(url))) |decision| {
+    if (self.network.robot_store.checkPath(robots_url, path)) |decision| {
         switch (decision) {
             .allowed => return .allowed,
             .blocked => {
@@ -66,6 +67,16 @@ pub fn check(self: *RobotsGate, transfer: *Transfer) !Result {
 
     try self.fetchThenResume(robots_url, transfer);
     return .pending;
+}
+
+// RFC 9309 2.2.2: rules match the path and the query, never the fragment.
+fn robotsPath(allocator: std.mem.Allocator, url: [:0]const u8) ![]const u8 {
+    const path = URL.getPathname(url);
+    const search = URL.getSearch(url);
+    if (search.len == 0) {
+        return path;
+    }
+    return std.mem.concat(allocator, u8, &.{ path, search });
 }
 
 // A parked transfer is dying out-of-band (abort, owner teardown) — unlink
@@ -149,7 +160,13 @@ fn flushPending(self: *RobotsGate, robots_url: []const u8, outcome: Outcome) voi
         const decision: Robots.RobotStore.Decision = switch (outcome) {
             .allowed => .allowed,
             .robots_unreachable => .robots_unreachable,
-            .robots => |r| if (r.isAllowed(URL.getPathname(transfer.req.url))) .allowed else .blocked,
+            .robots => |r| blk: {
+                const path = robotsPath(transfer.arena.allocator(), transfer.req.url) catch |err| {
+                    transfer.failAsync(err);
+                    continue;
+                };
+                break :blk if (r.isAllowed(path)) .allowed else .blocked;
+            },
             .challenged => {
                 lp.metrics.robots_access.incr(.deny);
                 transfer.failAsync(error.BotChallenge);
@@ -513,6 +530,26 @@ test "RobotsGate: each waiter is judged against its own path" {
 
     const cached = try gate.newTransfer("http://example.com/private/other");
     try testing.expectEqual(.blocked, try gate.client.robots.check(cached));
+}
+
+test "RobotsGate: rules match the query string" {
+    var gate: TestGate = undefined;
+    try gate.init();
+    defer gate.deinit();
+
+    const by_query = try gate.park("http://example.com/page?title=X#frag");
+    const allowed_query = try gate.park("http://example.com/w/load.php?modules=site");
+    const no_query = try gate.park("http://example.com/w/load.php");
+    try gate.respond(200, &.{}, "User-Agent: *\nDisallow: /*?title=\nAllow: /w/load.php?\nDisallow: /w/\n");
+
+    try gate.expectSettled(by_query, error.RobotsBlocked);
+    try gate.expectSettled(allowed_query, null);
+    try gate.expectSettled(no_query, error.RobotsBlocked);
+
+    const cached = try gate.newTransfer("http://example.com/other?title=Y");
+    try testing.expectEqual(.blocked, try gate.client.robots.check(cached));
+    const cached_plain = try gate.newTransfer("http://example.com/other");
+    try testing.expectEqual(.allowed, try gate.client.robots.check(cached_plain));
 }
 
 test "RobotsGate: failed robots.txt fetch allows without caching" {

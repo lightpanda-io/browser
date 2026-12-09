@@ -359,6 +359,8 @@ fn parseRulesWithUserAgent(
                     .in_other_entry => {
                         if (std.ascii.eqlIgnoreCase(product_token, productToken(value))) {
                             state.entry = .in_our_entry;
+                        } else if (std.mem.eql(u8, "*", value)) {
+                            state.entry = .in_wildcard_entry;
                         }
                     },
                     .in_our_entry => {},
@@ -1142,6 +1144,51 @@ test "Robots: user-agent after rules starts new entry" {
     try std.testing.expect(robots3.isAllowed("/admin/") == true);
     try std.testing.expect(robots3.isAllowed("/public/") == true);
     try std.testing.expect(robots3.isAllowed("/private/") == false);
+}
+
+test "Robots: wildcard after another agent in the same entry" {
+    const allocator = std.testing.allocator;
+
+    const file =
+        \\User-agent: OtherBot
+        \\User-agent: *
+        \\Disallow: /w/
+        \\
+    ;
+
+    var robots = try Robots.fromBytes(allocator, "MyBot", file);
+    defer robots.deinit(allocator);
+    try std.testing.expect(robots.isAllowed("/w/index.php") == false);
+    try std.testing.expect(robots.isAllowed("/wiki/page") == true);
+
+    var other = try Robots.fromBytes(allocator, "OtherBot", file);
+    defer other.deinit(allocator);
+    try std.testing.expect(other.isAllowed("/w/index.php") == false);
+}
+
+test "Robots: unknown directive doesn't end an entry" {
+    const allocator = std.testing.allocator;
+
+    // Shape of wikipedia.org/robots.txt: an agent with only a Crawl-delay,
+    // then the wildcard group. Like Google's parser, the two agents form one
+    // entry, so the wildcard rules still apply.
+    var robots = try Robots.fromBytes(allocator, "MyBot",
+        \\User-agent: WebReaper
+        \\Disallow: /
+        \\User-agent: SemrushBot
+        \\Crawl-delay: 5
+        \\
+        \\User-agent: *
+        \\Allow: /w/load.php?
+        \\Disallow: /w/
+        \\
+    );
+    defer robots.deinit(allocator);
+
+    try std.testing.expect(robots.isAllowed("/w/index.php?title=X") == false);
+    try std.testing.expect(robots.isAllowed("/w/load.php?modules=site") == true);
+    try std.testing.expect(robots.isAllowed("/w/load.php") == false);
+    try std.testing.expect(robots.isAllowed("/wiki/Main_Page") == true);
 }
 
 test "Robots: blank lines don't end entries" {
