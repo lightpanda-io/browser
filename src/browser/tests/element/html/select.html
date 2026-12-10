@@ -8,6 +8,10 @@
   <option value="val3">Option 3</option>
 </select>
 
+<div id=bee>nope</div>
+
+<select id="sel_items"><option value="a">A</option><optgroup label="g"><option value="b" id="bee">B</option></optgroup><option value="c" name="sea">C</option></select>
+
 <select id="select_named" autocomplete="off">
   <option id="opt_first" value="1">First</option>
   <option name="second" value="2">Second</option>
@@ -1120,5 +1124,26 @@
   testing.expectEqual(3, s.length);
   s.options.length = NaN;
   testing.expectEqual(0, s.length);
+}
+</script>
+
+<script id=indexed_item_named_item>
+{
+  // select[i], select.item(i) and select.namedItem(name) are the select's options
+  const s = document.getElementById('sel_items');
+  testing.expectEqual('a', s[0].value);
+  testing.expectEqual('b', s[1].value);
+  testing.expectEqual('c', s[2].value);
+  testing.expectEqual(undefined, s[3]);
+  testing.expectEqual(true, s[1] === s.options[1]);
+  testing.expectEqual('b', s.item(1).value);
+  testing.expectEqual(true, s.item(0) === s[0]);
+  testing.expectEqual(null, s.item(3));
+  testing.expectEqual(null, s.item(-1));
+  testing.expectEqual('b', s.namedItem('bee').value);
+  testing.expectEqual('b', s.options.namedItem('bee').value);
+  testing.expectEqual('b', s.options['bee'].value);
+  testing.expectEqual('c', s.namedItem('sea').value);
+  testing.expectEqual(null, s.namedItem('nope'));
 }
 </script>

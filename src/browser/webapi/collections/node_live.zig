@@ -234,21 +234,36 @@ pub fn NodeLive(comptime mode: Mode) type {
         }
 
         pub fn getByName(self: *Self, name: []const u8) ?*Element {
-            if (Frame.getElementByIdFromNode(self._tw._root, name)) |element| {
+            // The id map holds the root's first element with that id.
+            const by_id = Frame.getElementByIdFromNode(self._tw._root, name);
+            if (by_id) |element| {
                 const node = element.asNode();
                 if (self._tw.contains(node) and self.matches(node)) {
                     return element;
                 }
             }
 
-            // Element not found by id, fallback to search by name. This isn't
-            // efficient!
+            // Walk the collection. That first element can be outside it while a
+            // later one with the same id is inside, so ids are checked here too
+            // (only when the id exists at all). An id match wins over a name match.
 
             // Gives us a TreeWalker based on the original, but reset to the
             // root. Doing this preserves any cache data we have for other calls
             // (like length or getAtIndex)
+            const check_id = by_id != null;
+            var first_named: ?*Element = null;
             var tw = self._tw.clone();
             while (self.nextTw(&tw)) |element| {
+                if (check_id) {
+                    if (element.getId()) |id| {
+                        if (std.mem.eql(u8, id, name)) {
+                            return element;
+                        }
+                    }
+                }
+                if (first_named != null) {
+                    continue;
+                }
                 // Per spec, only HTML-namespace elements are exposed via
                 // their name attribute (ids expose any element).
                 if (element._namespace != .html) {
@@ -256,10 +271,13 @@ pub fn NodeLive(comptime mode: Mode) type {
                 }
                 const element_name = element.getName() orelse continue;
                 if (std.mem.eql(u8, element_name, name)) {
-                    return element;
+                    if (check_id == false) {
+                        return element;
+                    }
+                    first_named = element;
                 }
             }
-            return null;
+            return first_named;
         }
 
         // Advances the shared TreeWalker, keeping the cursor in step with it so
