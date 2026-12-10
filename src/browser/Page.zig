@@ -106,10 +106,6 @@ input_touch: @import("frame/user_input.zig").TouchInput = .{},
 // user_input.PointerButtons.
 input_pointer: @import("frame/user_input.zig").PointerButtons = .{},
 
-// Pointer capture for the mouse and the touch contact; see
-// user_input.PointerCapture.
-input_capture: @import("frame/user_input.zig").PointerCapture = .{},
-
 // A drag from outside the page a CDP client is driving; see
 // user_input.DragInput.
 input_drag: @import("frame/user_input.zig").DragInput = .{},

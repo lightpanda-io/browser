@@ -3433,7 +3433,7 @@ test "cdp.input: re-navigating an iframe drops the pointer state on its elements
     try Frame.user_input.setPointerCapture(text, 1, child);
     try testing.expect(page.input_hover_target == text);
     try testing.expect(page.input_pointer.down_target == text);
-    try testing.expect(page.input_capture.mouse.pending == text);
+    try testing.expect(page.input_pointer.capture.pending == text);
 
     var ls: lp.js.Local.Scope = undefined;
     main.js.localScope(&ls);
@@ -3444,7 +3444,7 @@ test "cdp.input: re-navigating an iframe drops the pointer state on its elements
     try testing.expect(page.input_hover_target == null);
     try testing.expect(page.input_pointer.down_target == null);
     try testing.expectEqual(0, page.input_pointer.held);
-    try testing.expect(page.input_capture.mouse.pending == null);
+    try testing.expect(page.input_pointer.capture.pending == null);
 }
 
 test "cdp.input: a rejected touchEnd keeps the touch contact and an empty touchEnd recovers it" {
@@ -3509,8 +3509,7 @@ test "cdp.input: navigating an iframe clears a touch contact on its child docume
     _ = try bc.session.processQueuedNavigation();
     try testing.expect(std.mem.endsWith(u8, main.child_frames.items[0].url, "?touch-nav"));
     try testing.expect(main.page.input_touch.contact == null);
-    try testing.expect(main.page.input_capture.touch_id == null);
-    try testing.expect(main.page.input_capture.touch.pending == null);
+    try testing.expect(main.page.input_touch.pointer == null);
     // A fresh contact is accepted: aim at the parent's own #text input so the
     // hit-test does not depend on where the iframe is laid out.
     const x = try (try ls.local.compileAndRun("document.getElementById('text').getBoundingClientRect().x", null)).toF64();
