@@ -264,6 +264,44 @@
   }
 </script>
 
+<script id=innerTextPreLine>
+{
+  // white-space: pre-line keeps newlines, collapses spaces and tabs, and drops
+  // the spaces around a newline (values from Chrome 158).
+  const style = document.createElement('style');
+  style.textContent = '.pl { white-space: pre-line }';
+  document.head.appendChild(style);
+  const cases = [
+    ["a\n  b", "a\nb"],
+    ["  a   b  \n  c  ", "a b\nc"],
+    ["\na", "\na"],
+    ["a\n", "a\n"],
+    ["a\n\n\nb", "a\n\n\nb"],
+    ["a\r\nb", "a\nb"],
+    ["a\t\t\n\tb", "a\nb"],
+  ];
+  for (const [text, expected] of cases) {
+    const d = document.createElement('div');
+    d.className = 'pl';
+    d.textContent = text;
+    document.body.appendChild(d);
+    testing.expectEqual(expected, d.innerText);
+    d.remove();
+  }
+
+  // It inherits, and a descendant can set it back
+  const d = document.createElement('div');
+  d.className = 'pl';
+  document.body.appendChild(d);
+  d.innerHTML = "<span>one\ntwo</span> <b>three</b>\nfour";
+  testing.expectEqual("one\ntwo three\nfour", d.innerText);
+  d.innerHTML = "<span style='white-space: normal'>x\ny</span>\nz";
+  testing.expectEqual("x y\nz", d.innerText);
+  d.remove();
+  style.remove();
+}
+</script>
+
 <script id=innerTextDisplay>
   // Line breaks follow the element's used display, not its tag. Values from
   // Chrome 157.

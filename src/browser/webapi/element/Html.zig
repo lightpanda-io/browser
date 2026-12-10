@@ -382,6 +382,7 @@ pub fn getRenderedText(self: *HtmlElement, writer: *std.Io.Writer, frame: *Frame
         .scratch = .init(frame.local_arena),
         .style_manager = style_manager,
         .preserve = !style_manager.whiteSpace(el).collapse,
+        .newlines = style_manager.whiteSpace(el).newlines,
         .transform = style_manager.textTransform(el),
     };
     defer state.scratch.deinit();
@@ -743,6 +744,10 @@ const InnerTextState = struct {
     // computed white-space keeps spaces (pre, pre-wrap, break-spaces)
     preserve: bool = false,
 
+    // computed white-space keeps newlines; with preserve false, that's
+    // pre-line: spaces collapse, newlines stay
+    newlines: bool = false,
+
     // text-transform of the element whose text is being written
     transform: TextTransform = .none,
 
@@ -941,6 +946,11 @@ fn handleChildElement(
     if (state.style_manager.ownKeepsSpaces(el)) |keeps| {
         state.preserve = keeps;
     }
+    const parent_newlines = state.newlines;
+    defer state.newlines = parent_newlines;
+    if (state.style_manager.ownKeepsOnlyNewlines(el)) |keeps| {
+        state.newlines = keeps;
+    }
 
     switch (display) {
         .skip, .replaced, .replaced_block => unreachable,
@@ -1071,6 +1081,10 @@ fn writeRenderedText(c: *Node.CData, state: *InnerTextState) !void {
         return;
     }
 
+    if (state.newlines) {
+        return writePreLine(s, state);
+    }
+
     if (isAllAsciiWhitespace(s)) {
         state.pre_w = state.wrote_any and state.trim_left == false;
         state.in_word = false;
@@ -1087,6 +1101,46 @@ fn writeRenderedText(c: *Node.CData, state: *InnerTextState) !void {
     state.trim_left = state.pre_w;
     // A trailing space is pending, so the word has ended.
     state.in_word = state.pre_w == false and endsInWord(s, state.in_word);
+}
+
+// white-space: pre-line. Spaces and tabs collapse to one space, a newline is
+// kept, and the spaces on either side of it are removed (CSS Text §4.1.2).
+fn writePreLine(s: []const u8, state: *InnerTextState) !void {
+    const writer = state.writer;
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const ch = s[i];
+        if (ch == '\n' or ch == '\r') {
+            if (ch == '\r' and i + 1 < s.len and s[i + 1] == '\n') {
+                i += 1;
+            }
+            try state.flushBreaks();
+            try writer.writeByte('\n');
+            state.wrote_any = true;
+            state.pre_w = false;
+            state.trim_left = true;
+            state.in_word = false;
+        } else if (std.ascii.isWhitespace(ch)) {
+            if (state.wrote_any and state.trim_left == false) {
+                state.pre_w = true;
+            }
+            state.in_word = false;
+        } else {
+            const start = i;
+            while (i + 1 < s.len and !std.ascii.isWhitespace(s[i + 1])) : (i += 1) {}
+            const word = s[start .. i + 1];
+            try state.flushBreaks();
+            if (state.pre_w) {
+                try writer.writeByte(' ');
+                state.in_word = false;
+            }
+            try writer.writeAll(word);
+            state.wrote_any = true;
+            state.pre_w = false;
+            state.trim_left = false;
+            state.in_word = endsInWord(word, state.in_word);
+        }
+    }
 }
 
 // Maps `text` in place. For `capitalize`, `in_word_before` says whether the

@@ -4443,6 +4443,17 @@ pub fn ownKeepsSpaces(self: *StyleManager, el: *Element) ?bool {
     return ua.collapse.keepsSpaces();
 }
 
+/// Like ownKeepsSpaces, for pre-line (white-space-collapse: preserve-breaks):
+/// spaces collapse, but newlines are kept.
+pub fn ownKeepsOnlyNewlines(self: *StyleManager, el: *Element) ?bool {
+    self.rebuildIfDirty() catch return null;
+    if (self.text_wrap.hasRules() or el._flags.has_inline_style) {
+        return self.textWrapProps(el).white_space_collapse == .preserve_breaks;
+    }
+    const ua = WhiteSpace.uaDefault(el.getTag()) orelse return null;
+    return ua.collapse == .preserve_breaks;
+}
+
 // el's resolved white-space. Most pages declare none: then the UA's is found
 // up the ancestors without the cascade, up to one with an inline style.
 fn textWrap(self: *StyleManager, el: *Element) TextWrap.Computed {
