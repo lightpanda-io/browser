@@ -1203,6 +1203,8 @@ pub const PageJsApis = flattenTypes(&.{
     @import("../webapi/svg/AnimatedEnumeration.zig"),
     @import("../webapi/svg/PreserveAspectRatio.zig"),
     @import("../webapi/svg/AnimatedPreserveAspectRatio.zig"),
+    @import("../webapi/svg/Rect.zig"),
+    @import("../webapi/svg/AnimatedRect.zig"),
     @import("../webapi/svg/PointList.zig"),
     @import("../webapi/svg/TransformList.zig"),
     @import("../webapi/svg/AnimatedTransformList.zig"),

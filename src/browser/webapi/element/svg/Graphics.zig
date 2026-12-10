@@ -25,6 +25,7 @@ const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 const Factory = @import("../../../Factory.zig");
 const DOMRect = @import("../../DOMRect.zig");
+const SvgRect = @import("../../svg/Rect.zig");
 const DOMMatrix = @import("../../DOMMatrix.zig");
 const DOMMatrixReadOnly = @import("../../DOMMatrixReadOnly.zig");
 const SvgElement = @import("../Svg.zig");
@@ -128,8 +129,10 @@ pub const JsApi = struct {
     pub const requiredExtensions = bridge.accessor(Graphics.getRequiredExtensions, null, .{});
     pub const systemLanguage = bridge.accessor(Graphics.getSystemLanguage, null, .{});
     pub const getBBox = bridge.function(struct {
-        fn wrap(self: *Graphics, frame: *Frame) !js.NoIdentity(DOMRect) {
-            return .wrap(try DOMRect.create(try self.bbox(frame), frame._factory));
+        // An SVGRect, as in Chrome (SVG 2 says DOMRect)
+        fn wrap(self: *Graphics, frame: *Frame) !*SvgRect {
+            const b = try self.bbox(frame);
+            return SvgRect.detached(.{ .x = b.x, .y = b.y, .width = b.width, .height = b.height }, frame);
         }
     }.wrap, .{});
     pub const getCTM = bridge.function(Graphics.getCTM, .{});
