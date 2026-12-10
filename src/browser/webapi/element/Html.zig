@@ -360,7 +360,14 @@ pub fn getRenderedText(self: *HtmlElement, writer: *std.Io.Writer, frame: *Frame
     // An element that isn't being rendered returns its text content
     const owner = el.ownerFrame(frame) orelse return self.asNode().getTextContent(writer);
     const style_manager = &owner._style_manager;
-    if (self.asNode().isConnected() == false or style_manager.isHidden(el, .{})) {
+    if (self.asNode().isConnected() == false) {
+        return self.asNode().getTextContent(writer);
+    }
+    if (style_manager.contentSkip(el) != .no) {
+        // content-visibility's skipped contents are rendered but not shown.
+        return;
+    }
+    if (style_manager.isHidden(el, .{})) {
         return self.asNode().getTextContent(writer);
     }
 
@@ -787,6 +794,11 @@ const ChildFilter = enum { none, select, optgroup };
 fn collectInnerText(self: *HtmlElement, state: *InnerTextState, row_group: bool) std.Io.Writer.Error!void {
     const el = self.asElement();
     const self_tag = el.getTag();
+
+    if (state.style_manager.contentSkip(el) == .contents) {
+        // content-visibility: hidden renders the box without its children
+        return;
+    }
 
     // special filtering type applied to children based on the tag
     const child_filter: ChildFilter = switch (self_tag) {

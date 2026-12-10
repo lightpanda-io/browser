@@ -243,6 +243,9 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
             .@"pointer-events" => if (style_manager.hasPointerEventsNone(element)) {
                 return "none";
             },
+            .@"content-visibility" => if (style_manager.hasContentVisibilityHidden(element)) {
+                return "hidden";
+            },
             // Inherited: the nearest declaration up the tree wins.
             .@"text-transform" => return style_manager.textTransform(element).keyword(),
             .position => return style_manager.position(element).keyword(),
@@ -1668,6 +1671,10 @@ test "WebApi: CSSStyleDeclaration computed display" {
 
 test "WebApi: CSSStyleDeclaration computed inheritance" {
     try testing.htmlRunner("css/computed_inheritance.html", .{});
+}
+
+test "WebApi: CSSStyleDeclaration content-visibility" {
+    try testing.htmlRunner("css/content_visibility.html", .{});
 }
 
 test "writeCssNumber: six significant digits" {

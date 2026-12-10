@@ -591,6 +591,12 @@ fn visitNode(
         }
     } else if (node.is(CData.Text)) |text_node| {
         if (parent_invisible or controls_only) return;
+        if (node.parentElement()) |parent| {
+            if (self.frame._style_manager.contentSkip(parent) == .contents) {
+                // content-visibility: hidden renders the parent but not its text
+                return;
+            }
+        }
         const text = text_node.ownData();
         if (isAllWhitespace(text)) {
             return;
@@ -1577,6 +1583,30 @@ test "SemanticTree: visibility:hidden drops the element, not a visible descendan
         try testing.expect(std.mem.find(u8, text, "Accept all") == null);
         try testing.expect(std.mem.find(u8, text, "Inherited hidden") == null);
         try testing.expect(std.mem.find(u8, text, "Shown again") != null);
+        try testing.expect(std.mem.find(u8, text, "Page content") != null);
+    }
+}
+
+test "SemanticTree: content-visibility: hidden drops the element's contents" {
+    var registry: NodeRegistry = .init(testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("cdp/skipped_contents.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    for ([_]bool{ false, true }) |prune| {
+        const st: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .persisted = &registry }, frame, .{ .prune = prune });
+
+        var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer aw.deinit();
+        try st.textStringify(&aw.writer);
+        const text = aw.written();
+
+        try testing.expect(std.mem.find(u8, text, "Skipped") == null);
+        try testing.expect(std.mem.find(u8, text, "Collapsed section") == null);
+        // Not on a plain inline box
+        try testing.expect(std.mem.find(u8, text, "Inline still shown") != null);
         try testing.expect(std.mem.find(u8, text, "Page content") != null);
     }
 }

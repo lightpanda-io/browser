@@ -1650,7 +1650,11 @@ fn hiddenState(node: *DOMNode, frame: *Frame) Hidden {
     }
     const owner = elt.ownerFrame(frame) orelse return .visible;
     const style_manager = &owner._style_manager;
-    if (style_manager.isHidden(elt, .{})) {
+    if (style_manager.isHidden(elt, .{ .check_skipped = true })) {
+        return .pruned;
+    }
+    // content-visibility: hidden renders elt, but not its text
+    if (node != elt.asNode() and style_manager.contentSkip(elt) == .contents) {
         return .pruned;
     }
     return if (style_manager.hasVisibilityHiddenInherited(elt)) .invisible else .visible;
@@ -2081,6 +2085,9 @@ test "AXNode: writer prunes hidden and resolves labels" {
         "under-aria-hidden",
         "under-inert",
         "in-inert-shadow",
+        "under-content-visibility",
+        "under-content-visibility-text",
+        "under-until-found",
     };
     for (hidden_texts) |bad| {
         try testing.expect(findNode(nodes, null, bad) == null);

@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>.sheet { content-visibility: hidden }</style>
+<body>
+<div id=block style="content-visibility: hidden">direct<p id=block_c>child</p></div>
+<div id=sheet class=sheet><p id=sheet_c>stylesheet</p></div>
+<span id=inl style="content-visibility: hidden">direct<b id=inl_c>child</b></span>
+<span id=inlb style="content-visibility: hidden; display: inline-block">direct<b id=inlb_c>child</b></span>
+<span id=fl style="content-visibility: hidden; float: left"><b id=fl_c>float</b></span>
+<div id=cont style="content-visibility: hidden; display: contents">direct<b id=cont_c>child</b></div>
+<table id=tbl style="content-visibility: hidden"><tr><td id=tbl_c>table</td></tr></table>
+<table>
+  <caption id=cap style="content-visibility: hidden"><b id=cap_c>caption</b></caption>
+  <tbody id=tb style="content-visibility: hidden"><tr id=tr style="content-visibility: hidden"><td>row</td></tr></tbody>
+  <tbody><tr><td id=td style="content-visibility: hidden"><b id=td_c>cell</b></td></tr></tbody>
+</table>
+<div id=flex style="display: flex"><div id=fi style="content-visibility: hidden; display: inline"><p id=fi_c>item</p></div></div>
+<div id=nest style="content-visibility: hidden"><div id=nest_c style="content-visibility: visible"><p id=nest_cc>nested</p></div></div>
+<div id=dn style="content-visibility: hidden"><p id=dn_c style="display: none">display none</p></div>
+
+<div id=uf hidden=UNTIL-FOUND><p id=uf_c>until-found</p></div>
+<div id=ufn hidden=until-found style="display: none"><p id=ufn_c>none</p></div>
+<div id=ufv hidden=until-found style="content-visibility: visible"><p id=ufv_c>visible</p></div>
+<span id=ufi hidden=until-found><b id=ufi_c>inline</b></span>
+<table>
+  <tr id=uf_tr hidden=until-found><td id=uf_tr_c>row</td></tr>
+  <tr id=uf_trb hidden=until-found style="display: block"><td id=uf_trb_c>block row</td></tr>
+</table>
+<div id=plain hidden><p id=plain_c>hidden</p></div>
+</body>
+
+<script id=content_visibility_hidden>
+  {
+    // [computed content-visibility, display, checkVisibility(), innerText]
+    const expected = {
+      block: ["hidden", "block", true, ""], block_c: ["visible", "block", false, ""],
+      sheet: ["hidden", "block", true, ""], sheet_c: ["visible", "block", false, ""],
+      // A plain inline box isn't skipped, nor is a table or its rows
+      inl: ["hidden", "inline", true, "directchild"], inl_c: ["visible", "inline", true, "child"],
+      inlb: ["hidden", "inline-block", true, ""], inlb_c: ["visible", "inline", false, ""],
+      // Floated, so blockified
+      fl: ["hidden", "block", true, ""], fl_c: ["visible", "inline", false, ""],
+      cont_c: ["visible", "inline", true, "child"],
+      tbl: ["hidden", "table", true, "table"], tbl_c: ["visible", "table-cell", true, "table"],
+      cap: ["hidden", "table-caption", true, "caption"], cap_c: ["visible", "inline", true, "caption"],
+      tb: ["hidden", "table-row-group", true, "row"], tr: ["hidden", "table-row", true, "row"],
+      td: ["hidden", "table-cell", true, ""], td_c: ["visible", "inline", false, ""],
+      // A flex item is blockified
+      fi: ["hidden", "block", true, ""], fi_c: ["visible", "block", false, ""],
+      nest: ["hidden", "block", true, ""], nest_c: ["visible", "block", false, ""], nest_cc: ["visible", "block", false, ""],
+      // Skipped wins over display: none, which gives its text content
+      dn_c: ["visible", "none", false, ""],
+    };
+    for (const [id, values] of Object.entries(expected)) {
+      const el = document.getElementById(id);
+      const style = getComputedStyle(el);
+      const actual = [style.contentVisibility, style.display, el.checkVisibility(), el.innerText.trim()];
+      testing.expectEqual(JSON.stringify([id, ...values]), JSON.stringify([id, ...actual]));
+    }
+  }
+</script>
+
+<script id=hidden_until_found>
+  {
+    const expected = {
+      // content-visibility: hidden, not display: none
+      uf: ["hidden", "block", true, ""], uf_c: ["visible", "block", false, ""],
+      ufn: ["hidden", "none", false, "none"], ufn_c: ["visible", "block", false, "none"],
+      ufv: ["visible", "block", true, "visible"], ufv_c: ["visible", "block", true, "visible"],
+      ufi: ["hidden", "inline", true, "inline"], ufi_c: ["visible", "inline", true, "inline"],
+      uf_tr: ["hidden", "table-row", true, "row"], uf_tr_c: ["visible", "table-cell", true, "row"],
+      uf_trb: ["hidden", "block", true, ""], uf_trb_c: ["visible", "table-cell", false, ""],
+      plain: ["visible", "none", false, "hidden"],
+    };
+    for (const [id, values] of Object.entries(expected)) {
+      const el = document.getElementById(id);
+      const style = getComputedStyle(el);
+      const actual = [style.contentVisibility, style.display, el.checkVisibility(), el.innerText.trim()];
+      testing.expectEqual(JSON.stringify([id, ...values]), JSON.stringify([id, ...actual]));
+    }
+  }
+</script>
+
+<script id=dynamic>
+  {
+    const div = document.createElement("div");
+    div.innerHTML = "<p>dynamic</p>";
+    document.body.appendChild(div);
+    const p = div.firstChild;
+    testing.expectEqual("dynamic", div.innerText);
+
+    div.setAttribute("hidden", "until-found");
+    testing.expectEqual("", div.innerText);
+    testing.expectEqual(true, div.checkVisibility());
+    testing.expectEqual(false, p.checkVisibility());
+
+    div.setAttribute("hidden", "");
+    testing.expectEqual(false, div.checkVisibility());
+    testing.expectEqual("dynamic", div.innerText);
+
+    div.removeAttribute("hidden");
+    div.style.contentVisibility = "hidden";
+    testing.expectEqual("", div.innerText);
+    testing.expectEqual(false, p.checkVisibility());
+
+    div.style.contentVisibility = "visible";
+    testing.expectEqual("dynamic", div.innerText);
+    testing.expectEqual(true, p.checkVisibility());
+    div.remove();
+  }
+</script>
+
+<script id=skipped_contents_keep_geometry>
+  {
+    // Skipped contents still have boxes, which Chrome lays out when asked
+    const p = document.getElementById("block_c");
+    testing.expectEqual(true, p.offsetHeight > 0);
+    testing.expectEqual(true, p.getBoundingClientRect().height > 0);
+  }
+</script>
+
+<script id=body_text>
+  {
+    const text = document.body.innerText;
+    testing.expectEqual(false, text.includes("until-found"));
+    testing.expectEqual(false, text.includes("stylesheet"));
+    testing.expectEqual(false, text.includes("block row"));
+    testing.expectEqual(true, text.includes("directchild"));
+    testing.expectEqual(true, text.includes("visible"));
+  }
+</script>

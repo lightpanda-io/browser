@@ -4097,15 +4097,36 @@ pub fn isHidden(self: *StyleManager, el: *Element, options: CheckVisibilityOptio
 
 pub const Rendering = enum { visible, invisible, none };
 
-/// `.none` hides `el` and its subtree (display:none, here or above).
+/// `.none` hides `el` and its subtree (display:none, here or above, or
+/// content-visibility's skipped contents).
 /// `.invisible` hides `el` alone: visibility:hidden inherits, but a
 /// descendant can set it back to visible.
 pub fn rendering(self: *StyleManager, el: *Element) Rendering {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .visible;
     const props = self.visibilityProps(el);
-    if (props.isHidden(.{})) return .none;
+    if (props.isHidden(.{ .check_skipped = true })) return .none;
     return if (props.visibility_hidden) .invisible else .visible;
+}
+
+/// Computed content-visibility: hidden, which needn't apply (see contentSkip).
+pub fn hasContentVisibilityHidden(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    return self.visibilityProps(el).content_hidden;
+}
+
+/// content-visibility: hidden. `.contents`: el is rendered but its children
+/// aren't. `.all`: el is inside an ancestor's skipped contents, which
+/// isHidden reports with check_skipped.
+pub const ContentSkip = enum { no, contents, all };
+
+pub fn contentSkip(self: *StyleManager, el: *Element) ContentSkip {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .no;
+    const props = self.visibilityProps(el);
+    if (props.in_skipped_contents) return .all;
+    return if (props.skips_contents) .contents else .no;
 }
 
 /// The element's own display:none. Use `isHidden` to see if it's hidden by an ancestor
@@ -6886,7 +6907,8 @@ fn matchesUaDisplayNoneRule(el: *Element, frame: *Frame) bool {
     const tag = el.getTag();
     if (tag.isHiddenByUaStylesheet()) return true;
 
-    if (el.hasAttributeInterned("hidden")) return true;
+    // until-found hides with content-visibility instead, see Visibility.finish
+    if (el.hasAttributeInterned("hidden") and el.isHiddenUntilFound() == false) return true;
 
     // input[type="hidden" i] { display: none !important }
     // _input_type is parsed case-insensitively at attribute-set time.
@@ -8645,7 +8667,7 @@ const Calc = struct {
 const Visibility = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "position", "float" };
+        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "position", "float", "content-visibility" };
 
         // Null for an invalid value: the declaration is dropped
         keyword: ?DisplayKeyword = null,
@@ -8660,6 +8682,8 @@ const Visibility = struct {
         pointer_events_none: ??bool = null,
         position: ?Position = null,
         float: ?Float = null,
+        // TODO (maybe): model 'auto' (we treat it as visible).
+        content_hidden: ?bool = null,
 
         pub fn accepts(id: properties.Id, value: []const u8) bool {
             return id != .display or DisplayKeyword.parse(value) != null;
@@ -8714,6 +8738,14 @@ const Visibility = struct {
                 .float => {
                     self.float = Float.parse(value);
                 },
+                .@"content-visibility" => {
+                    const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+                    if (std.ascii.eqlIgnoreCase(trimmed, "hidden")) {
+                        self.content_hidden = true;
+                    } else if (std.ascii.eqlIgnoreCase(trimmed, "visible") or std.ascii.eqlIgnoreCase(trimmed, "auto") or std.ascii.eqlIgnoreCase(trimmed, "initial") or std.ascii.eqlIgnoreCase(trimmed, "unset")) {
+                        self.content_hidden = false;
+                    }
+                },
                 else => {},
             }
         }
@@ -8751,6 +8783,10 @@ const Visibility = struct {
         outside_flat_tree: bool = false,
         position: Position = .static,
         float: Float = .none,
+        // Declared, or the UA's for hidden=until-found, see finish
+        content_hidden: bool = false,
+        // A caption's box is block_level, but content-visibility doesn't apply
+        caption: bool = false,
     };
 
     // What a box's children are to it: a flex or grid container's are its
@@ -8761,7 +8797,7 @@ const Visibility = struct {
         other,
     };
 
-    const Computed = packed struct(u32) {
+    const Computed = packed struct(u64) {
         display: Display = .other,
         // Blockified for a flex or grid item, see resolve
         box: Box = .inline_level,
@@ -8786,14 +8822,22 @@ const Visibility = struct {
         children_are: Items = .none,
         // What it is to its box parent: its parent's children_are
         item_of: Items = .none,
+        // content-visibility: hidden, applying or not, for getComputedStyle
+        content_hidden: bool = false,
+        // content-visibility: hidden on a box it applies to: its children
+        // aren't rendered, but it is
+        skips_contents: bool = false,
+        in_skipped_contents: bool = false, // An ancestor's skips_contents
+        _: u29 = 0,
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
             const kind = if (inherits) parent.display else own.display;
             const box = if (inherits) parent.box else own.box;
+            const used_box = if (parent.children_are != .none) box.blockified() else box;
             return .{
                 .display = kind,
-                .box = if (parent.children_are != .none) box.blockified() else box,
+                .box = used_box,
                 .keyword = own.keyword,
                 .flex_column = own.flex_column,
                 .flex_wrap = own.flex_wrap,
@@ -8814,11 +8858,27 @@ const Visibility = struct {
                     .none, .other => .none,
                 },
                 .item_of = parent.children_are,
+                .content_hidden = own.content_hidden,
+                .skips_contents = own.content_hidden and kind != .none and skipsContentsOf(used_box, own),
+                .in_skipped_contents = parent.skips_contents or parent.in_skipped_contents,
+            };
+        }
+
+        // The boxes content-visibility applies to. Not a table, a table's row
+        // or group, nor a plain inline box, unless a float or out-of-flow
+        // position blockifies it.
+        fn skipsContentsOf(box: Box, own: Cascaded) bool {
+            return switch (box) {
+                .block_level => own.caption == false,
+                .atomic_inline, .table_cell => true,
+                .inline_level, .table_row, .table_row_group => own.float != .none or own.position.outOfFlow(),
+                .table, .contents => false,
             };
         }
 
         fn isHidden(self: Computed, options: CheckVisibilityOptions) bool {
             return self.in_display_none or
+                (options.check_skipped and self.in_skipped_contents) or
                 (options.check_visibility and self.visibility_hidden) or
                 (options.check_opacity and self.in_opacity_zero);
         }
@@ -8829,8 +8889,13 @@ const Visibility = struct {
     // element — per CSS Cascade §6.1 any normal-origin author rule beats UA
     // origin regardless of specificity, so `.x { display: flex }` on a
     // `<div class="x" hidden>` must report visible.
-    pub fn finish(p: *Cascaded, el: *Element, frame: *Frame, _: *const Priorities(Declared)) void {
+    pub fn finish(p: *Cascaded, el: *Element, frame: *Frame, priorities: *const Priorities(Declared)) void {
         p.outside_flat_tree = el.asNode().isOutsideFlatTree();
+        // [hidden=until-found i]:not(embed) { content-visibility: hidden }
+        if (priorities.get(.content_hidden) == 0 and el.isHiddenUntilFound()) {
+            p.content_hidden = true;
+        }
+        p.caption = p.keyword == .table_caption or (p.keyword == .ua and el.getTag() == .caption);
         // `revert` is the UA's value, as if nothing declared one
         p.author_display = p.keyword != .ua;
         p.display = p.keyword.display();
@@ -10369,6 +10434,7 @@ const MAX_DOC_ORDER: u32 = std.math.maxInt(u21) - 1;
 const CheckVisibilityOptions = struct {
     check_visibility: bool = false,
     check_opacity: bool = false,
+    check_skipped: bool = false, //content-visiblity's skipped content
 };
 
 // Inline styles win over the stylesheets of the same importance, and the
