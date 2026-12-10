@@ -159,6 +159,26 @@
     });
   </script>
 
+  <div id="dsd-link-host"><template shadowrootmode="open"><link rel="stylesheet" href="/styles/visibility.css"><p>x</p></template></div>
+  <script id="ext_stylesheet_parsed_in_declarative_shadow_root">
+  {
+    // A parser-created link loads before it's inserted: its sheet still goes
+    // to its shadow root's list, not the document's
+    const host = document.getElementById('dsd-link-host');
+    const shadow = host.shadowRoot;
+    const link = shadow.querySelector('link');
+    const inDocument = () => Array.from(document.styleSheets).some(s => s.ownerNode === link);
+
+    testing.expectEqual(1, shadow.styleSheets.length);
+    testing.expectEqual(link, shadow.styleSheets[0].ownerNode);
+    testing.expectEqual(false, inDocument());
+
+    host.remove();
+    testing.expectEqual(0, shadow.styleSheets.length);
+    testing.expectEqual(false, inDocument());
+  }
+  </script>
+
   <script id="ext_stylesheet_fragment_parse_skipped">
   {
     // Stylesheet links parsed via innerHTML / outerHTML /
@@ -222,6 +242,38 @@
       testing.expectEqual(baseline + 1, afterAppend);
       testing.expectEqual(baseline, afterRemove);
       testing.expectEqual(baseline + 1, afterReappend);
+    });
+  </script>
+
+  <script id="ext_stylesheet_in_shadow_root" type=module>
+    // A link in a shadow tree adds its sheet to the shadow root's list, and
+    // removing the host takes it out
+    const state = await testing.async();
+    const baseline = document.styleSheets.length;
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/styles/visibility.css';
+    await new Promise(resolve => {
+      link.addEventListener('load', () => resolve(), { once: true });
+      shadow.appendChild(link);
+    });
+    const shadowAfterLoad = shadow.styleSheets.length;
+    const listed = shadow.styleSheets[0].ownerNode === link;
+    const documentAfterLoad = document.styleSheets.length;
+
+    host.remove();
+    const shadowAfterRemove = shadow.styleSheets.length;
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual(1, shadowAfterLoad);
+      testing.expectEqual(true, listed);
+      testing.expectEqual(baseline, documentAfterLoad);
+      testing.expectEqual(0, shadowAfterRemove);
     });
   </script>
 </body>

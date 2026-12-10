@@ -16,14 +16,16 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-const lp = @import("lightpanda");
 const std = @import("std");
+const lp = @import("lightpanda");
+
 const js = @import("../../../js/js.zig");
-const Factory = @import("../../../Factory.zig");
 const Frame = @import("../../../Frame.zig");
+const Factory = @import("../../../Factory.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
+const StyleSheetList = @import("../../css/StyleSheetList.zig");
 const DOMTokenList = @import("../../collections.zig").DOMTokenList;
 
 const HtmlElement = @import("../Html.zig");
@@ -43,6 +45,9 @@ _sheet: ?*@import("../../css/CSSStyleSheet.zig") = null,
 // load/error from an earlier pass no longer matches and is dropped.
 _generation: u32 = 0,
 _processed_rel: []const u8 = "",
+// A parser-created link loads before it's inserted and its sheet joins a list
+// once it's in a tree
+_sheet_unlisted: bool = false,
 
 pub fn asHtml(self: *Link) *HtmlElement {
     return Factory.protoOf(self);
@@ -237,6 +242,18 @@ pub const Build = struct {
 
     pub fn disconnected(element: *Element, _: *Frame) !void {
         element.as(Link)._generation +%= 1;
+    }
+
+    pub fn connected(element: *Element, frame: *Frame) !void {
+        const link = element.as(Link);
+        if (link._sheet_unlisted == false) {
+            return;
+        }
+        const sheet = link._sheet orelse return;
+        const sheets = try StyleSheetList.forNode(element.asNode(), frame) orelse return;
+        try sheets.add(sheet, frame);
+        link._sheet_unlisted = false;
+        sheet.rulesModified(frame);
     }
 
     pub fn created(node: *Node, frame: *Frame) !void {

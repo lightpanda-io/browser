@@ -876,8 +876,9 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
-    if (std.mem.eql(u8, path, "/styles/images.css")) {
-        // css/computed_cascade.html: a relative url() is the sheet's
+    if (std.mem.eql(u8, path, "/styles/images.css") or std.mem.eql(u8, path, "/styles/copy/images.css")) {
+        // css/computed_cascade.html: a relative url() is the sheet's. The
+        // copy: css/shadow_sheet_url.html, the same rules at another url
         return req.respond(".ext-bg { background-image: url(rel.png); } .ext-bg-short { background: url('../up.png') no-repeat; }", .{
             .extra_headers = &.{
                 .{ .name = "Content-Type", .value = "text/css" },

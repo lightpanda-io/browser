@@ -77,6 +77,9 @@ cascade_version: usize = 0,
 // The next Element._style_slot to hand out.
 next_style_slot: u32 = 1,
 
+// ShadowRoot._order of the next one attached
+next_shadow_root_order: u32 = 0,
+
 // The slots of elements that left their document (see
 // StyleManager.releaseSlot), handed out again before next_style_slot grows:
 // the records are indexed by slot and never shrink.

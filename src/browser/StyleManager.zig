@@ -37,6 +37,8 @@ const properties = @import("css/properties.zig");
 const shorthands = @import("css/shorthands.zig");
 const DeclarationBlock = @import("css/DeclarationBlock.zig");
 const Node = @import("webapi/Node.zig");
+const ShadowRoot = @import("webapi/ShadowRoot.zig");
+const StyleSheetList = @import("webapi/css/StyleSheetList.zig");
 const Element = @import("webapi/Element.zig");
 const TreeWalker = @import("webapi/TreeWalker.zig");
 const popover = @import("webapi/element/popover.zig");
@@ -155,6 +157,15 @@ current_container: u16 = 0,
 // document's.
 sheet_bases: std.ArrayList([]const u8) = .empty,
 current_base: u16 = 0,
+
+// The rulesets of the shadow trees whose sheets are in the cascade: trees
+// with the same rules share one. A rule's `tree` is an index + 1 here, 0 for
+// the document's: it only matches in a tree of that ruleset, or the tree's
+// host for a :host rule. Each holds the tree whose sheets it was built from.
+trees: std.ArrayList(*ShadowRoot) = .empty,
+// Each tree's ruleset
+tree_ids: std.AutoHashMapUnmanaged(*ShadowRoot, u16) = .empty,
+current_tree: u16 = 0,
 
 // Containers whose query is being evaluated: reaching one again is a cycle
 querying: std.ArrayList(*Element) = .empty,
@@ -682,7 +693,12 @@ fn internAnonymousLayer(self: *StyleManager, build_arena: Allocator, parent: u16
 }
 
 fn internLayer(self: *StyleManager, build_arena: Allocator, parent: u16, name: []const u8) Allocator.Error!u16 {
-    const path = if (parent == NO_LAYER)
+    // Layer names are a tree's own: a shadow tree's `base` isn't the
+    // document's. \x01 isn't in a valid name either. Between trees, the
+    // context bit decides before layers do.
+    const path = if (parent == NO_LAYER and self.current_tree != 0)
+        try build_arena.print("\x01{d}.{s}", .{ self.current_tree, name })
+    else if (parent == NO_LAYER)
         try build_arena.dupe(u8, name)
     else
         try build_arena.print("{s}.{s}", .{ self.layers.items[parent].path, name });
@@ -822,7 +838,7 @@ fn finalizeLayerRanks(self: *StyleManager, build_arena: Allocator) Allocator.Err
 /// The rank finalizeLayerRanks still has to stamp for a packed priority, via
 /// its doc_order: 0 for an unlayered rule, which packed its rank at creation.
 fn layerRank(self: *const StyleManager, priority: u64) u64 {
-    const doc_order: u32 = @as(u22, @truncate(priority));
+    const doc_order: u32 = @as(u21, @truncate(priority));
     const layer = self.rule_layers.items[doc_order - 1];
     if (layer == NO_LAYER) {
         return 0;
@@ -889,15 +905,15 @@ fn addSelectorRules(
             if (gop.found_existing == false) {
                 gop.value_ptr.* = .{};
             }
-            try gop.value_ptr.append(arena, selector_text, declaration.value, if (declaration.important) important_priority else priority, self.current_container);
+            try gop.value_ptr.append(arena, selector_text, declaration.value, if (declaration.important) important_priority else priority, self.current_container, self.current_tree);
         }
         for (std.enums.values(Animation.Property)) |property| {
             const rules = self.animation_rules.getPtr(property);
             if (lazy.animation.normal.get(property)) |value| {
-                try rules.append(arena, selector_text, value, priority, self.current_container);
+                try rules.append(arena, selector_text, value, priority, self.current_container, self.current_tree);
             }
             if (lazy.animation.important.get(property)) |value| {
-                try rules.append(arena, selector_text, value, important_priority, self.current_container);
+                try rules.append(arena, selector_text, value, important_priority, self.current_container, self.current_tree);
             }
         }
     }
@@ -948,8 +964,9 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
         }
     }
     const rank_and_order = try self.nextPriority(layer);
-    const priority = rank_and_order | (@as(u64, computeSpecificity(selector)) << SPEC_SHIFT);
-    const important_priority = IMPORTANT_BIT | (priority & ~RANK_MASK);
+    const rank_order_spec = rank_and_order | (@as(u64, computeSpecificity(selector)) << SPEC_SHIFT);
+    const priority = rank_order_spec | contextBit(selector, false);
+    const important_priority = IMPORTANT_BIT | (rank_order_spec & ~RANK_MASK) | contextBit(selector, true);
     const parent_needs = if (parentCompound(matched)) |compound| KeyBits.needed(compound) else 0;
     const ancestor_needs = try self.ancestors.needed(self.arena.allocator(), matched);
     inline for (group_fields, 0..) |field, group| {
@@ -959,7 +976,7 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
             // group declares without var() too
             const in_block = if (unresolved) |blocks| blocks[importance][group].len != 0 else false;
             if (in_block == false and declaresAny(declared)) {
-                try @field(self, field).bucket(self.arena.allocator(), placement, .{
+                try @field(self, field).bucket(self.arena.allocator(), self.current_tree, placement, .{
                     .props = .init(declared),
                     .selector = matched,
                     .priority = p,
@@ -976,7 +993,7 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
             const block = blocks[importance][group];
             if (block.len != 0) {
                 try self.var_blocks.append(self.arena.allocator(), block);
-                try @field(self, field).bucket(self.arena.allocator(), placement, .{
+                try @field(self, field).bucket(self.arena.allocator(), self.current_tree, placement, .{
                     .props = .{ .set = .full, .unresolved = @intCast(self.var_blocks.items.len) },
                     .selector = matched,
                     .priority = p,
@@ -1046,6 +1063,11 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
                     }
                     break :blk selectors;
                 },
+                .host_matching => |argument| {
+                    // tests the host, the element this compound tests
+                    try self.collectCompoundAttributeNames(argument, true, deep, .{ .sizes = hover.sizes, .following = hover.following, .enclosing = compound });
+                    continue;
+                },
                 .nth_child_of => |of| blk: {
                     self.siblings.later.any = true;
                     break :blk of.selectors;
@@ -1101,7 +1123,7 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
         // Element state, the tree, or always_read (:target reads id)
         .modal, .popover_open, .indeterminate, .placeholder_shown, .hover, .active, .focus, .focus_within, .focus_visible, .visited, .host, .target, .root, .scope, .empty, .first_child, .last_child, .only_child, .first_of_type, .last_of_type, .only_of_type, .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .defined => &.{},
         // Walked by collectCompoundAttributeNames
-        .not, .is, .where, .has, .nth_child_of, .nth_last_child_of => unreachable,
+        .not, .is, .where, .has, .nth_child_of, .nth_last_child_of, .host_matching => unreachable,
     };
 }
 
@@ -1840,6 +1862,8 @@ fn collectCompoundClassReach(self: *StyleManager, compound: Selector.Compound, r
                 .has => |selectors| for (selectors) |selector| {
                     try self.collectClassReach(selector, .full, false, null, effect);
                 },
+                // tests the host, the element this compound tests
+                .host_matching => |argument| try self.collectCompoundClassReach(argument, reach, own, rule_subject, effect),
                 .focus => self.focus_reach = if (self.focus_reach) |current| current.widest(reach) else reach,
                 .focus_within => self.focus_within_reach = if (self.focus_within_reach) |current| current.widest(reach) else reach,
                 else => {},
@@ -3866,23 +3890,192 @@ fn rebuild(self: *StyleManager) !void {
     self.attribute_names = .empty;
     try self.attribute_names.ensureTotalCapacity(arena, attribute_names_count);
 
-    const sheets = self.frame.document._style_sheets orelse return;
-    for (sheets._sheets.items) |sheet| {
-        if (!self.sheetApplies(sheet)) {
-            continue;
+    self.trees = .empty;
+    self.tree_ids = .empty;
+    if (self.frame.document._style_sheets) |sheets| {
+        for (sheets._sheets.items) |sheet| {
+            if (try self.parseSheetIfApplies(build_arena.allocator(), sheet)) {
+                self.last_rule_sheet = sheet;
+            }
         }
-        const before = self.next_doc_order;
-        self.parseSheet(build_arena.allocator(), sheet) catch |err| {
-            log.err(.browser, "StyleManager parseSheet", .{ .err = err });
-            return err;
-        };
-        if (self.next_doc_order != before) {
-            self.last_rule_sheet = sheet;
+    }
+
+    // Trees with the same rules share them: a component's <style>, copied
+    // into each of its instances, adds its rules once. By hash, then
+    // compared; a collision just doesn't share.
+    var rulesets: std.AutoHashMapUnmanaged(u64, u16) = .empty;
+    // In the order they were attached: one added later doesn't renumber the
+    // rulesets, which Cascade.keep would otherwise re-index
+    var ordered: std.ArrayList(*ShadowRoot) = .empty;
+    var trees = self.cascadeTrees();
+    while (trees.next()) |shadow| {
+        try ordered.append(build_arena.allocator(), shadow);
+    }
+    std.mem.sort(*ShadowRoot, ordered.items, {}, struct {
+        fn lessThan(_: void, a: *ShadowRoot, b: *ShadowRoot) bool {
+            return a._order < b._order;
+        }
+    }.lessThan);
+    for (ordered.items) |shadow| {
+        const sheets = shadow._style_sheets.?._sheets.items;
+        const hash = try self.rulesHash(sheets);
+        const gop = try rulesets.getOrPut(build_arena.allocator(), hash);
+        if (gop.found_existing) {
+            const id = gop.value_ptr.*;
+            if (self.sameRules(self.trees.items[id - 1]._style_sheets.?._sheets.items, sheets)) {
+                try self.tree_ids.put(arena, shadow, id);
+                continue;
+            }
+        }
+        if (self.trees.items.len == MAX_TREES) {
+            break;
+        }
+        try self.trees.append(arena, shadow);
+        self.current_tree = @intCast(self.trees.items.len);
+        defer self.current_tree = 0;
+        if (gop.found_existing == false) {
+            gop.value_ptr.* = self.current_tree;
+        }
+        try self.tree_ids.put(arena, shadow, self.current_tree);
+        for (sheets) |sheet| {
+            _ = try self.parseSheetIfApplies(build_arena.allocator(), sheet);
         }
     }
 
     try self.finalizeLayerRanks(build_arena.allocator());
 }
+
+// Whether the sheet added a rule
+fn parseSheetIfApplies(self: *StyleManager, build_arena: Allocator, sheet: *CSSStyleSheet) !bool {
+    if (!self.sheetApplies(sheet)) {
+        return false;
+    }
+    const before = self.next_doc_order;
+    self.parseSheet(build_arena, sheet) catch |err| {
+        log.err(.browser, "StyleManager parseSheet", .{ .err = err });
+        return err;
+    };
+    return self.next_doc_order != before;
+}
+
+// What the applying sheets hold, for sharing their rules (see rebuild)
+fn rulesHash(self: *StyleManager, sheets: []const *CSSStyleSheet) !u64 {
+    var hasher = std.hash.Wyhash.init(0);
+    for (sheets) |sheet| {
+        if (!self.sheetApplies(sheet)) {
+            continue;
+        }
+        try sheet.ensureParsed(self.frame);
+        hashStore(&hasher, &sheet._store);
+        // the url its rules' url()s resolve against
+        hasher.update(sheet._href orelse "");
+        // a sheet's end
+        hasher.update(&.{0});
+    }
+    return hasher.final();
+}
+
+fn hashStore(hasher: *std.hash.Wyhash, store: *const RuleStore) void {
+    for (store.entries()) |*entry| {
+        hasher.update(std.mem.asBytes(&entry._kind));
+        hasher.update(entry.text());
+        for (entry._block.entries()) |*declaration| {
+            hasher.update(std.mem.asBytes(&declaration._id));
+            hasher.update(std.mem.asBytes(&declaration._important));
+            hasher.update(declaration.value());
+        }
+        if (entry._children) |children| {
+            hasher.update("{");
+            hashStore(hasher, children);
+            hasher.update("}");
+        }
+    }
+}
+
+// Both parsed by rulesHash
+fn sameRules(self: *const StyleManager, a: []const *CSSStyleSheet, b: []const *CSSStyleSheet) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < a.len and !self.sheetApplies(a[i])) i += 1;
+        while (j < b.len and !self.sheetApplies(b[j])) j += 1;
+        if (i == a.len or j == b.len) {
+            return i == a.len and j == b.len;
+        }
+        if (sameStore(&a[i]._store, &b[j]._store) == false) {
+            return false;
+        }
+        if (std.mem.eql(u8, a[i]._href orelse "", b[j]._href orelse "") == false) {
+            return false;
+        }
+        i += 1;
+        j += 1;
+    }
+}
+
+fn sameStore(a: *const RuleStore, b: *const RuleStore) bool {
+    const as = a.entries();
+    const bs = b.entries();
+    if (as.len != bs.len) {
+        return false;
+    }
+    for (as, bs) |*x, *y| {
+        if (x._kind != y._kind or std.mem.eql(u8, x.text(), y.text()) == false) {
+            return false;
+        }
+        const xd = x._block.entries();
+        const yd = y._block.entries();
+        if (xd.len != yd.len) {
+            return false;
+        }
+        for (xd, yd) |*dx, *dy| {
+            if (dx._id != dy._id or dx._important != dy._important or std.mem.eql(u8, dx.value(), dy.value()) == false) {
+                return false;
+            }
+        }
+        if (x._children) |xc| {
+            const yc = y._children orelse return false;
+            if (sameStore(xc, yc) == false) {
+                return false;
+            }
+        } else if (y._children != null) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A rule's tree is a u16, 0 the document's, and NO_TREE no tree.
+const MAX_TREES = std.math.maxInt(u16) - 1;
+const NO_TREE: u16 = std.math.maxInt(u16);
+
+// The shadow roots whose sheets join this frame's cascade: those with sheets,
+// in this frame's document.
+fn cascadeTrees(self: *const StyleManager) CascadeTrees {
+    return .{
+        .it = self.frame.page_state.element_shadow_roots.valueIterator(),
+        .document = self.frame.document.asNode(),
+    };
+}
+
+const CascadeTrees = struct {
+    it: Element.ShadowRootLookup.ValueIterator,
+    document: *Node,
+
+    fn next(self: *CascadeTrees) ?*ShadowRoot {
+        while (self.it.next()) |shadow_ptr| {
+            const shadow = shadow_ptr.*;
+            const sheets = shadow._style_sheets orelse continue;
+            if (sheets._sheets.items.len == 0) {
+                continue;
+            }
+            if (shadow._host.asNode().getRootNode(.{ .composed = true }) == self.document) {
+                return shadow;
+            }
+        }
+        return null;
+    }
+};
 
 /// A sheet is in the cascade unless it's disabled or its owner's media
 /// attribute doesn't match: `<link rel=stylesheet media=print>` is fetched and
@@ -6210,11 +6403,11 @@ fn Group(comptime Spec: type) type {
 
             // Checks the rules filed under `keyed`'s id, classes and tag
             // against `el`: the same element, or its parent.
-            fn apply(self: *const Buckets, keyed: *Element, p: *Cascaded, priorities: *Priorities(Declared), el: *Element, has: *ElementHas, frame: *Frame) void {
+            fn apply(self: *const Buckets, keyed: *Element, p: *Cascaded, priorities: *Priorities(Declared), el: *Element, has: *ElementHas, ctx: SelectorList.Context, frame: *Frame) void {
                 if (keyed.getId()) |id| {
                     count(.probes);
                     if (self.id.get(id)) |rules| {
-                        checkRules(&rules, p, priorities, el, has, frame);
+                        checkRules(&rules, p, priorities, el, has, ctx, frame);
                     }
                 }
 
@@ -6223,28 +6416,61 @@ fn Group(comptime Spec: type) type {
                     while (it.next()) |class| {
                         count(.probes);
                         if (self.class.get(class)) |rules| {
-                            checkRules(&rules, p, priorities, el, has, frame);
+                            checkRules(&rules, p, priorities, el, has, ctx, frame);
                         }
                     }
                 }
 
                 count(.probes);
                 if (self.tag.get(keyed.getTag())) |rules| {
-                    checkRules(&rules, p, priorities, el, has, frame);
+                    checkRules(&rules, p, priorities, el, has, ctx, frame);
                 }
             }
         };
 
-        // Rules keyed by their rightmost compound's id, class or tag
-        subject: Buckets = .{},
+        // One tree's rules, bucketed
+        const Rules = struct {
+            // Rules keyed by their rightmost compound's id, class or tag
+            subject: Buckets = .{},
 
-        // Rules with no such key whose `>` pins the subject's parent, keyed by
-        // that parent compound (Tailwind's `.space-x-4 > * ~ *`, `.row > *`)
-        parent: Buckets = .{},
+            // Rules with no such key whose `>` pins the subject's parent, keyed by
+            // that parent compound (Tailwind's `.space-x-4 > * ~ *`, `.row > *`)
+            parent: Buckets = .{},
 
-        // the whole point of the parent/subject optimization is to try to keep
-        // rules out of here, because it's the slowest and largest.
-        other_rules: RuleList = .empty,
+            // the whole point of the parent/subject optimization is to try to keep
+            // rules out of here, because it's the slowest and largest.
+            other_rules: RuleList = .empty,
+
+            fn stamp(self: *Rules, sm: *const StyleManager) void {
+                stampRuleList(sm, &self.other_rules);
+                self.parent.stamp(sm);
+                self.subject.stamp(sm);
+            }
+
+            // The rules of `ctx`'s tree that can match el
+            fn apply(self: *const Rules, p: *Cascaded, priorities: *Priorities(Declared), el: *Element, has: *ElementHas, ctx: SelectorList.Context, frame: *Frame) void {
+                self.subject.apply(el, p, priorities, el, has, ctx, frame);
+
+                if (self.parent.isEmpty() == false) {
+                    // The DOM parent, as `>` matches: a shadow root's children have
+                    // none, and no parent-keyed rule can match them.
+                    if (el.asNode()._parent) |parent| {
+                        if (parent.is(Element)) |parent_el| {
+                            self.parent.apply(parent_el, p, priorities, el, has, ctx, frame);
+                        }
+                    }
+                }
+
+                checkRules(&self.other_rules, p, priorities, el, has, ctx, frame);
+            }
+        };
+
+        // The document's rules
+        document: Rules = .{},
+
+        // Each shadow tree ruleset's (StyleManager.trees), by id - 1. Its
+        // elements match these, not the document's.
+        shadows: std.ArrayList(Rules) = .empty,
 
         // Whether any bucketed rule is !important, so importantRuleWins can
         // skip the cascade on the many pages without one.
@@ -6271,11 +6497,12 @@ fn Group(comptime Spec: type) type {
             return self.has_rules;
         }
 
+        // The document's, which the next rebuild's mostly are
         fn capacities(self: *const Self) Capacities {
             return .{
-                .parent = self.parent.capacities(),
-                .subject = self.subject.capacities(),
-                .other_rules = self.other_rules.len,
+                .parent = self.document.parent.capacities(),
+                .subject = self.document.subject.capacities(),
+                .other_rules = self.document.other_rules.len,
             };
         }
 
@@ -6283,20 +6510,28 @@ fn Group(comptime Spec: type) type {
             self.memo = .{};
             self.path = .empty;
 
-            try self.parent.reset(allocator, caps.parent);
-            try self.subject.reset(allocator, caps.subject);
+            try self.document.parent.reset(allocator, caps.parent);
+            try self.document.subject.reset(allocator, caps.subject);
 
-            self.other_rules = .{};
+            self.document.other_rules = .{};
+            self.shadows = .empty;
             self.has_important = false;
             self.has_rules = false;
-            try self.other_rules.ensureTotalCapacity(allocator, caps.other_rules);
+            try self.document.other_rules.ensureTotalCapacity(allocator, caps.other_rules);
         }
 
-        fn bucket(self: *Self, allocator: Allocator, placement: Placement, rule: Rule) !void {
+        // `tree`: the rule's, see StyleManager.trees
+        fn bucket(self: *Self, allocator: Allocator, tree: u16, placement: Placement, rule: Rule) !void {
+            const rules = if (tree == 0) &self.document else blk: {
+                if (self.shadows.items.len < tree) {
+                    try self.shadows.appendNTimes(allocator, .{}, tree - self.shadows.items.len);
+                }
+                break :blk &self.shadows.items[tree - 1];
+            };
             const list: *RuleList = switch (placement) {
-                .parent => |key| try self.parent.list(allocator, key),
-                .subject => |key| try self.subject.list(allocator, key),
-                .other => &self.other_rules,
+                .parent => |key| try rules.parent.list(allocator, key),
+                .subject => |key| try rules.subject.list(allocator, key),
+                .other => &rules.other_rules,
             };
             var placed = rule;
             placed.run = @intCast(list.len);
@@ -6311,9 +6546,10 @@ fn Group(comptime Spec: type) type {
         }
 
         fn stampRules(self: *Self, sm: *const StyleManager) void {
-            stampRuleList(sm, &self.other_rules);
-            self.parent.stamp(sm);
-            self.subject.stamp(sm);
+            self.document.stamp(sm);
+            for (self.shadows.items) |*rules| {
+                rules.stamp(sm);
+            }
         }
 
         fn stampRuleList(sm: *const StyleManager, rules: *RuleList) void {
@@ -6502,19 +6738,28 @@ fn Group(comptime Spec: type) type {
                 return;
             }
             var has: ElementHas = .{};
-            self.subject.apply(el, p, priorities, el, &has, frame);
-
-            if (self.parent.isEmpty() == false) {
-                // The DOM parent, as `>` matches: a shadow root's children have
-                // none, and no parent-keyed rule can match them.
-                if (el.asNode()._parent) |parent| {
-                    if (parent.is(Element)) |parent_el| {
-                        self.parent.apply(parent_el, p, priorities, el, &has, frame);
-                    }
-                }
+            const document = frame.document.asNode();
+            const trees = frame._style_manager.elementTrees(el) orelse {
+                return self.document.apply(p, priorities, el, &has, .{ .scope = document }, frame);
+            };
+            if (trees.own == 0) {
+                self.document.apply(p, priorities, el, &has, .{ .scope = document }, frame);
+            } else if (self.shadowRules(trees.own)) |rules| {
+                rules.apply(p, priorities, el, &has, .{ .scope = document, .tree = trees.own_root }, frame);
             }
+            // A host, matched by the :host rules of the tree it hosts. A
+            // compound with a class or tag never matches the featureless host:
+            // they're all in other_rules.
+            if (self.shadowRules(trees.hosted)) |rules| {
+                checkRules(&rules.other_rules, p, priorities, el, &has, .{ .scope = document, .tree = trees.hosted_root }, frame);
+            }
+        }
 
-            checkRules(&self.other_rules, p, priorities, el, &has, frame);
+        fn shadowRules(self: *const Self, tree: u16) ?*const Rules {
+            if (tree == 0 or tree > self.shadows.items.len) {
+                return null;
+            }
+            return &self.shadows.items[tree - 1];
         }
 
         inline fn count(comptime field: std.meta.FieldEnum(Work)) void {
@@ -6525,17 +6770,18 @@ fn Group(comptime Spec: type) type {
 
         // Where rule i's run starts (see Rule.run): what rejected it for el
         // rejects the rest, which the walk then steps over.
-        fn skipRun(all: *const RuleList.Slice, i: usize, el: *Element, nth: *SelectorList.NthCache, frame: *Frame) usize {
+        fn skipRun(all: *const RuleList.Slice, i: usize, el: *Element, ctx: SelectorList.Context, nth: *SelectorList.NthCache, frame: *Frame) usize {
             const start = all.items(.run)[i];
             if (comptime lp.IS_DEBUG) {
                 for (all.items(.selector)[start .. i + 1]) |skipped| {
-                    std.debug.assert(matchesSelector(el, skipped, nth, frame) == false);
+                    std.debug.assert(matchesSelector(el, skipped, ctx, nth, frame) == false);
                 }
             }
             return start;
         }
 
-        fn checkRules(rules: *const RuleList, p: *Cascaded, priorities: *Priorities(Declared), el: *Element, has: *ElementHas, frame: *Frame) void {
+        // `rules` are of ctx's tree
+        fn checkRules(rules: *const RuleList, p: *Cascaded, priorities: *Priorities(Declared), el: *Element, has: *ElementHas, ctx: SelectorList.Context, frame: *Frame) void {
             const nth = frame._style_manager.nthCache();
             const all = rules.slice();
             // Last first: among rules of equal specificity the later one is
@@ -6557,7 +6803,7 @@ fn Group(comptime Spec: type) type {
                     // A parent without one of them fails the `>`, whatever
                     // the rest of the selector says.
                     if (parent_needs & ~parent != 0) {
-                        i = skipRun(&all, i, el, nth, frame);
+                        i = skipRun(&all, i, el, ctx, nth, frame);
                         continue;
                     }
                 }
@@ -6569,7 +6815,7 @@ fn Group(comptime Spec: type) type {
                     };
                     // No ancestor carries one of the tokens the selector needs
                     if (ancestor_needs & ~ancestors != 0) {
-                        i = skipRun(&all, i, el, nth, frame);
+                        i = skipRun(&all, i, el, ctx, nth, frame);
                         continue;
                     }
                 }
@@ -6584,11 +6830,11 @@ fn Group(comptime Spec: type) type {
                     }
                     if (matched == false) {
                         count(.matches);
-                        switch (SelectorList.matchSides(el, selector, frame.document.asNode(), nth, frame)) {
+                        switch (SelectorList.matchSides(el, selector, ctx, nth, frame)) {
                             .both => {},
                             .subject_failed => continue :rules,
                             .left_failed => {
-                                i = skipRun(&all, i, el, nth, frame);
+                                i = skipRun(&all, i, el, ctx, nth, frame);
                                 continue :rules;
                             },
                         }
@@ -6681,7 +6927,7 @@ fn addStoredRule(self: *StyleManager, entry: *const RuleStore.Entry, selector_te
         return false;
     }
     if (self.frame._session.experimental_features.computedstyle) {
-        try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container, self.current_base);
+        try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container, self.current_base, self.current_tree);
     }
     const folded = extractDeclared(Declarations, &entry._block, self.frame);
     const lazy = try self.extractLazyDeclarations(&entry._block);
@@ -6867,6 +7113,53 @@ const ElementHas = struct {
     parent: ?u64 = null,
     ancestors: ?AncestorFilter.Bits = null,
 };
+
+// The rulesets whose rules can match an element: its tree's, and for a host
+// the shadow tree's it hosts (:host rules). NO_TREE for a tree without
+// sheets. The roots are what the selectors match in.
+pub const Trees = struct {
+    own: u16,
+    hosted: u16,
+    own_root: ?*ShadowRoot,
+    hosted_root: ?*ShadowRoot,
+
+    pub fn has(self: Trees, tree: u16) bool {
+        return tree == self.own or tree == self.hosted;
+    }
+
+    // How a rule of `tree`, which `has`, is matched. Outside @scope, a
+    // stylesheet's :scope is the root element.
+    pub fn context(self: Trees, tree: u16, selector: Selector.Selector, document: *Node) SelectorList.Context {
+        const root = if (tree != self.own)
+            self.hosted_root
+        else if (tree == self.hosted and subjectIsHost(selector))
+            self.hosted_root
+        else
+            self.own_root;
+        return .{ .scope = document, .tree = root };
+    }
+};
+
+// Null without shadow roots: every rule and element is the document's, which
+// the hot loops then don't check.
+pub fn elementTrees(self: *const StyleManager, el: *Element) ?Trees {
+    // Small enough to inline: called for every element and var() lookup
+    if (self.frame.page_state.element_shadow_roots.count() == 0) {
+        return null;
+    }
+    return self.scopedTrees(el);
+}
+
+noinline fn scopedTrees(self: *const StyleManager, el: *Element) Trees {
+    const own_root = el.asNode().containingShadowRoot();
+    const hosted_root = el.hostedShadowRoot(self.frame);
+    return .{
+        .own = if (own_root) |shadow| self.tree_ids.get(shadow) orelse NO_TREE else 0,
+        .hosted = if (hosted_root) |shadow| self.tree_ids.get(shadow) orelse NO_TREE else NO_TREE,
+        .own_root = own_root,
+        .hosted_root = hosted_root,
+    };
+}
 
 /// A Bloom filter, per element, of the classes, ids and tags its
 /// ancestors carry, limited to those some selector needs on an ancestor of its
@@ -7212,6 +7505,26 @@ fn extractDeclared(comptime Declared: type, block: *const DeclarationBlock, fram
     return slots;
 }
 
+// See CONTEXT_BIT
+fn contextBit(selector: Selector.Selector, important: bool) u64 {
+    return if (subjectIsHost(selector) == important) CONTEXT_BIT else 0;
+}
+
+// A :host rule matches the host from inside its shadow tree; any other rule
+// matches an element from its own tree.
+pub fn subjectIsHost(selector: Selector.Selector) bool {
+    for (selector.rightmost().parts) |part| {
+        switch (part) {
+            .pseudo_class => |pseudo| switch (pseudo) {
+                .host, .host_matching => return true,
+                else => {},
+            },
+            else => {},
+        }
+    }
+    return false;
+}
+
 // Computes CSS specificity for a selector.
 // Returns packed value: (id_count << 20) | (class_count << 10) | element_count
 pub fn computeSpecificity(selector: Selector.Selector) u32 {
@@ -7271,6 +7584,11 @@ fn countCompoundSpecificity(compound: Selector.Compound, ids: *u32, classes: *u3
                         ids.* += (max_nested >> 20) & 0x3FF;
                         classes.* += 1 + ((max_nested >> 10) & 0x3FF);
                         elements.* += max_nested & 0x3FF;
+                    },
+                    // :host(<compound>) is a pseudo-class plus its argument
+                    .host_matching => |argument| {
+                        classes.* += 1;
+                        countCompoundSpecificity(argument, ids, classes, elements);
                     },
                     // All other pseudo-classes count as class-level specificity
                     else => classes.* += 1,
@@ -7362,9 +7680,9 @@ fn deepEql(a: anytype, b: @TypeOf(a)) bool {
 
 // `nth` is nthCache(), fetched once for the rules of a list: this runs for
 // every one of them.
-fn matchesSelector(el: *Element, selector: Selector.Selector, nth: *SelectorList.NthCache, frame: *Frame) bool {
-    // Outside @scope, a stylesheet's :scope is the root element.
-    return SelectorList.matches(el.asNode(), selector, frame.document.asNode(), nth, frame);
+// `ctx` is Trees.context() of the rule's tree.
+fn matchesSelector(el: *Element, selector: Selector.Selector, ctx: SelectorList.Context, nth: *SelectorList.NthCache, frame: *Frame) bool {
+    return SelectorList.matchesIn(el.asNode(), selector, ctx, nth, frame);
 }
 
 // Valid while no element enters or leaves a tree: a parser insert only stamps
@@ -9900,7 +10218,7 @@ const LazyRules = struct {
     rules: std.ArrayList(LazyRule) = .empty,
     parsed: ?[]const ParsedRule = null, // lazily parsed
 
-    fn append(self: *LazyRules, arena: Allocator, selector_text: []const u8, value: []const u8, priority: u64, container: u16) !void {
+    fn append(self: *LazyRules, arena: Allocator, selector_text: []const u8, value: []const u8, priority: u64, container: u16, tree: u16) !void {
         // An appended rule joins rules that may already be parsed
         self.parsed = null;
         try self.rules.append(arena, .{
@@ -9908,6 +10226,7 @@ const LazyRules = struct {
             .priority = priority,
             .selector_text = selector_text,
             .container = container,
+            .tree = tree,
         });
     }
 
@@ -9928,6 +10247,7 @@ const LazyRule = struct {
     value: []const u8,
     priority: u64,
     container: u16,
+    tree: u16,
 };
 
 /// Some frameworks define hundreds+ of custom properties, 99% of which are
@@ -9940,6 +10260,7 @@ const ParsedRule = struct {
     // walks every ancestor, and needn't match it on each.
     root: bool,
     container: u16,
+    tree: u16,
 };
 
 /// A lazy declaration on its way from a rule block into lazy_rules.
@@ -10029,14 +10350,21 @@ const UNLAYERED_RANK: u32 = std.math.maxInt(u11);
 // its 11 bits of VisibleRule.priority
 const MAX_LAYERS: usize = 1024;
 
-// Group Rule.priority field offsets (important:1 | layer_rank:11 | spec:30 | doc:22).
-const SPEC_SHIFT: u6 = 22;
-const RANK_SHIFT: u6 = 52;
+// Group Rule.priority field offsets
+// (important:1 | context:1 | layer_rank:11 | spec:30 | doc:21).
+const SPEC_SHIFT: u6 = 21;
+const RANK_SHIFT: u6 = 51;
 const RANK_MASK: u64 = @as(u64, UNLAYERED_RANK) << RANK_SHIFT;
 const IMPORTANT_BIT: u64 = 1 << 63;
 
+// Above layers: between a shadow tree's :host rule and the rules of the tree
+// around its host, the outer one wins a normal declaration and the inner one
+// an important one. Set on a normal rule but a :host one, and the reverse for
+// important ones (contextBit).
+const CONTEXT_BIT: u64 = 1 << 62;
+
 // - 1 since the INLINE_* sentinels are _always_ higher
-const MAX_DOC_ORDER: u32 = std.math.maxInt(u22) - 1;
+const MAX_DOC_ORDER: u32 = std.math.maxInt(u21) - 1;
 
 const CheckVisibilityOptions = struct {
     check_visibility: bool = false,
@@ -10546,24 +10874,14 @@ fn expandVar(self: *StyleManager, el: *Element, reach: Memos, name: []const u8, 
 // lazyWinner for expandVar: a style attribute is read as written, where
 // lazyWinner parses it into the element's style object.
 fn varDeclared(self: *StyleManager, el: *Element, id: properties.Id, name: []const u8, rules: []const ParsedRule) ?[]const u8 {
-    const nth = self.nthCache();
-    const is_root = if (el.asNode()._parent) |parent| parent._type == .document else false;
-    var value: ?[]const u8 = null;
-    var priority: u64 = 0;
-    for (rules) |rule| {
-        if (rule.priority <= priority) {
-            continue;
-        }
-        const matches = if (rule.root) is_root else matchesSelector(el, rule.selector, nth, self.frame);
-        if (matches == false) {
-            continue;
-        }
-        if (rule.container != 0 and self.containerRuleMatches(el, rule.container) == false) {
-            continue;
-        }
-        value = rule.value;
-        priority = rule.priority;
-    }
+    // Hot: every var() lookup asks each ancestor. Without shadow roots, a loop
+    // that doesn't check trees.
+    const winner = if (self.elementTrees(el)) |trees|
+        self.ruleDeclared(true, el, trees, rules)
+    else
+        self.ruleDeclared(false, el, undefined, rules);
+    const value = winner.value;
+    const priority = winner.priority;
     if (el._flags.has_inline_style == false) {
         return value;
     }
@@ -10586,6 +10904,37 @@ fn varDeclared(self: *StyleManager, el: *Element, id: properties.Id, name: []con
     const inline_value = slot.value orelse return value;
     const inline_priority = if (slot.important) INLINE_IMPORTANT_PRIORITY else INLINE_PRIORITY;
     return if (inline_priority > priority) inline_value else value;
+}
+
+const RuleDeclared = struct {
+    value: ?[]const u8 = null,
+    priority: u64 = 0,
+};
+
+// varDeclared's winning rule. `trees` only when `scoped`.
+fn ruleDeclared(self: *StyleManager, comptime scoped: bool, el: *Element, trees: Trees, rules: []const ParsedRule) RuleDeclared {
+    const nth = self.nthCache();
+    const is_root = if (el.asNode()._parent) |parent| parent._type == .document else false;
+    const document_ctx: SelectorList.Context = .{ .scope = self.frame.document.asNode() };
+    var winner: RuleDeclared = .{};
+    for (rules) |rule| {
+        if (rule.priority <= winner.priority) {
+            continue;
+        }
+        if (scoped and trees.has(rule.tree) == false) {
+            continue;
+        }
+        const ctx = if (scoped) trees.context(rule.tree, rule.selector, document_ctx.scope) else document_ctx;
+        const matches = if (rule.root) is_root else matchesSelector(el, rule.selector, ctx, nth, self.frame);
+        if (matches == false) {
+            continue;
+        }
+        if (rule.container != 0 and self.containerRuleMatches(el, rule.container) == false) {
+            continue;
+        }
+        winner = .{ .value = rule.value, .priority = rule.priority };
+    }
+    return winner;
 }
 
 // A property reaching `reach` read custom property `id`, which `rules`
@@ -10783,7 +11132,21 @@ fn sheetsMentionKeyframes(self: *StyleManager) bool {
 }
 
 fn searchSheetsForKeyframes(self: *StyleManager) !bool {
-    const sheets = self.frame.document._style_sheets orelse return false;
+    if (self.frame.document._style_sheets) |sheets| {
+        if (try self.listMentionsKeyframes(sheets)) {
+            return true;
+        }
+    }
+    var trees = self.cascadeTrees();
+    while (trees.next()) |shadow| {
+        if (try self.listMentionsKeyframes(shadow._style_sheets.?)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn listMentionsKeyframes(self: *StyleManager, sheets: *const StyleSheetList) !bool {
     for (sheets._sheets.items) |sheet| {
         if (!self.sheetApplies(sheet)) {
             continue;
@@ -10835,27 +11198,12 @@ fn layerOrder(priority: u64) u16 {
 /// rules and its inline style. With `before`, only those from earlier layers.
 fn lazyWinner(self: *StyleManager, el: *Element, id: properties.Id, rules: []const ParsedRule, before: ?u16) ?LazyWinner {
     const limit = before orelse std.math.maxInt(u16);
-    const nth = self.nthCache();
-
-    var winner: ?LazyWinner = null;
-    var priority: u64 = 0;
-    for (rules) |rule| {
-        if (rule.priority <= priority) {
-            continue;
-        }
-        const layer = layerOrder(rule.priority);
-        if (layer >= limit) {
-            continue;
-        }
-        if (matchesSelector(el, rule.selector, nth, self.frame) == false) {
-            continue;
-        }
-        if (rule.container != 0 and self.containerRuleMatches(el, rule.container) == false) {
-            continue;
-        }
-        winner = .{ .value = rule.value, .layer = layer, .priority = rule.priority };
-        priority = rule.priority;
-    }
+    // Without shadow roots, a loop that doesn't check trees
+    var winner = if (self.elementTrees(el)) |trees|
+        self.lazyRuleWinner(true, el, trees, rules, limit)
+    else
+        self.lazyRuleWinner(false, el, undefined, rules, limit);
+    const priority: u64 = if (winner) |w| w.priority else 0;
 
     if (limit > INLINE_LAYER) {
         if (el.inlineStyle(self.frame)) |style| {
@@ -10867,6 +11215,36 @@ fn lazyWinner(self: *StyleManager, el: *Element, id: properties.Id, rules: []con
                 }
             }
         }
+    }
+    return winner;
+}
+
+// lazyWinner among the rules. `trees` only when `scoped`.
+fn lazyRuleWinner(self: *StyleManager, comptime scoped: bool, el: *Element, trees: Trees, rules: []const ParsedRule, limit: u16) ?LazyWinner {
+    const nth = self.nthCache();
+    const document_ctx: SelectorList.Context = .{ .scope = self.frame.document.asNode() };
+    var winner: ?LazyWinner = null;
+    var priority: u64 = 0;
+    for (rules) |rule| {
+        if (rule.priority <= priority) {
+            continue;
+        }
+        if (scoped and trees.has(rule.tree) == false) {
+            continue;
+        }
+        const layer = layerOrder(rule.priority);
+        if (layer >= limit) {
+            continue;
+        }
+        const ctx = if (scoped) trees.context(rule.tree, rule.selector, document_ctx.scope) else document_ctx;
+        if (matchesSelector(el, rule.selector, ctx, nth, self.frame) == false) {
+            continue;
+        }
+        if (rule.container != 0 and self.containerRuleMatches(el, rule.container) == false) {
+            continue;
+        }
+        winner = .{ .value = rule.value, .layer = layer, .priority = rule.priority };
+        priority = rule.priority;
     }
     return winner;
 }
@@ -10897,9 +11275,10 @@ fn parsedRules(self: *StyleManager, maybe_property: ?*LazyRules) ![]const Parsed
             try parsed.append(arena, .{
                 .selector = selector,
                 .value = rule.value,
-                .priority = rule.priority | (@as(u64, computeSpecificity(selector)) << SPEC_SHIFT),
+                .priority = rule.priority | (@as(u64, computeSpecificity(selector)) << SPEC_SHIFT) | contextBit(selector, rule.priority & IMPORTANT_BIT != 0),
                 .root = selector.segments().len == 0 and first.parts.len == 1 and first.parts[0] == .pseudo_class and first.parts[0].pseudo_class == .root,
                 .container = rule.container,
+                .tree = rule.tree,
             });
         }
     }
@@ -11374,14 +11753,16 @@ test "StyleManager: document order tie-breaking" {
 }
 
 test "StyleManager: packed priority bounds" {
-    // The four fields fill the u64 exactly, without overlap.
-    try testing.expectEqual(IMPORTANT_BIT, @as(u64, 1) << (RANK_SHIFT + 11));
+    // The five fields fill the u64 exactly, without overlap.
+    try testing.expectEqual(IMPORTANT_BIT, CONTEXT_BIT << 1);
+    try testing.expectEqual(CONTEXT_BIT, @as(u64, 1) << (RANK_SHIFT + 11));
     try testing.expectEqual(RANK_SHIFT, @as(u32, SPEC_SHIFT) + 30);
+    try testing.expectEqual(SPEC_SHIFT, 21);
 
     // The maximum packable rule priority (unlayered rank, fully-clamped
     // specificity, saturated doc_order) stays below its tier's inline sentinel,
     // and every important rule above INLINE_PRIORITY.
-    const max_packed = (@as(u64, UNLAYERED_RANK) << RANK_SHIFT) |
+    const max_packed = CONTEXT_BIT | (@as(u64, UNLAYERED_RANK) << RANK_SHIFT) |
         (@as(u64, std.math.maxInt(u30)) << SPEC_SHIFT) |
         MAX_DOC_ORDER;
     try testing.expect(max_packed < INLINE_PRIORITY);
@@ -11942,8 +12323,8 @@ test "StyleManager: a selector no element can match isn't tracked" {
     try testing.expectEqual(true, sm.hasDisplayNone(y));
 
     // Only the last rule is filed, and only what it reads is watched
-    try testing.expectEqual(true, sm.visibility.parent.isEmpty());
-    try testing.expectEqual(0, sm.visibility.other_rules.len);
+    try testing.expectEqual(true, sm.visibility.document.parent.isEmpty());
+    try testing.expectEqual(0, sm.visibility.document.other_rules.len);
     try testing.expectEqual(null, sm.class_reach.get("menu"));
     try testing.expectEqual(null, sm.class_reach.get("item"));
     try testing.expectEqual(false, sm.attribute_names.contains("data-open"));
@@ -15048,8 +15429,8 @@ test "StyleManager: parent-keyed and :where rules keep their priority" {
     try testing.expectEqual(Length{ .unit = .px }, sm.geometryProps(after_x).margin_right);
 
     // `*`
-    try testing.expectEqual(1, sm.geometry.other_rules.len);
-    try testing.expectEqual(1, sm.geometry.parent.tag.count());
-    try testing.expectEqual(1, sm.geometry.parent.class.count());
-    try testing.expectEqual(2, sm.geometry.parent.class.get("a").?.len);
+    try testing.expectEqual(1, sm.geometry.document.other_rules.len);
+    try testing.expectEqual(1, sm.geometry.document.parent.tag.count());
+    try testing.expectEqual(1, sm.geometry.document.parent.class.count());
+    try testing.expectEqual(2, sm.geometry.document.parent.class.get("a").?.len);
 }

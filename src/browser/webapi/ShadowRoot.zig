@@ -20,14 +20,15 @@ const std = @import("std");
 const js = @import("../js/js.zig");
 
 const dump = @import("../dump.zig");
-const EventTarget = @import("EventTarget.zig");
 const Frame = @import("../Frame.zig");
 const IdMap = @import("../IdMap.zig");
 
 const Node = @import("Node.zig");
 const Element = @import("Element.zig");
 const Sanitizer = @import("Sanitizer.zig");
+const EventTarget = @import("EventTarget.zig");
 const DocumentFragment = @import("DocumentFragment.zig");
+const StyleSheetList = @import("css/StyleSheetList.zig");
 
 const ShadowRoot = @This();
 
@@ -63,6 +64,8 @@ _declarative: bool,
 _available_to_internals: bool = false,
 _ids: IdMap,
 _adopted_style_sheets: ?js.Object.Global = null,
+_style_sheets: ?*StyleSheetList = null,
+_order: u32, // PageState.next_shadow_root_order when it was attached
 
 pub fn init(host: *Element, opts: AttachOptions, frame: *Frame) !*ShadowRoot {
     return frame._factory.documentFragment(host.getDocument(frame), ShadowRoot{
@@ -75,6 +78,11 @@ pub fn init(host: *Element, opts: AttachOptions, frame: *Frame) !*ShadowRoot {
         ._serializable = opts.serializable,
         ._declarative = opts.declarative,
         ._ids = .init(frame.page_arena),
+        ._order = blk: {
+            const order = frame.page_state.next_shadow_root_order;
+            frame.page_state.next_shadow_root_order +%= 1;
+            break :blk order;
+        },
     });
 }
 
@@ -138,6 +146,15 @@ pub fn getElementById(self: *ShadowRoot, id: []const u8) ?*Element {
     return self._ids.get(self.asNode(), id);
 }
 
+pub fn getStyleSheets(self: *ShadowRoot, frame: *Frame) !*StyleSheetList {
+    if (self._style_sheets) |sheets| {
+        return sheets;
+    }
+    const sheets = try StyleSheetList.init(frame);
+    self._style_sheets = sheets;
+    return sheets;
+}
+
 fn getAdoptedStyleSheets(self: *ShadowRoot, frame: *Frame) !js.Object.Global {
     if (self._adopted_style_sheets) |ass| {
         return ass;
@@ -188,6 +205,7 @@ pub const JsApi = struct {
         }
         return self.getElementById(try value.toZig([]const u8));
     }
+    pub const styleSheets = bridge.accessor(ShadowRoot.getStyleSheets, null, .{});
     pub const adoptedStyleSheets = bridge.accessor(ShadowRoot.getAdoptedStyleSheets, ShadowRoot.setAdoptedStyleSheets, .{});
     pub const elementFromPoint = bridge.function(ShadowRoot.elementFromPoint, .{});
     pub const elementsFromPoint = bridge.function(ShadowRoot.elementsFromPoint, .{});

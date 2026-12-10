@@ -391,10 +391,11 @@ pub const PseudoClass = union(enum) {
     any_link,
     target,
 
-    // A shadow host, from a sheet in its shadow tree. Sheets aren't scoped to
-    // a tree, so it matches nothing; parsed because `:root, :host` (Tailwind)
-    // would otherwise lose its :root too.
+    // The shadow host, from a sheet in its shadow tree, and :host(<compound>)
+    // when the host also matches the compound. Nothing else matches them:
+    // not a document's sheet, nor querySelector.
     host,
+    host_matching: Compound,
 
     // Tree structural
     root,

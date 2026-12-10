@@ -25,8 +25,12 @@ const Factory = @import("../../../Factory.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
-const HtmlElement = @import("../Html.zig");
+const CSSStyleSheet = @import("../../css/CSSStyleSheet.zig");
+const StyleSheetList = @import("../../css/StyleSheetList.zig");
 const DOMTokenList = @import("../../collections.zig").DOMTokenList;
+
+const HtmlElement = @import("../Html.zig");
+
 const String = lp.String;
 
 const Style = @This();
@@ -49,8 +53,6 @@ pub fn asNode(self: *Style) *Node {
 }
 
 // Attribute-backed properties
-
-const CSSStyleSheet = @import("../../css/CSSStyleSheet.zig");
 fn getSheet(self: *Style, frame: *Frame) !?*CSSStyleSheet {
     // Per spec, sheet is null for disconnected elements or non-CSS types.
     // Valid types: absent (defaults to "text/css"), empty string, or
@@ -71,8 +73,8 @@ fn getSheet(self: *Style, frame: *Frame) !?*CSSStyleSheet {
     const sheet = try CSSStyleSheet.initWithOwner(self.asElement(), frame);
     self._sheet = sheet;
 
-    const owner = self.asNode().ownerDocument(frame) orelse frame.document;
-    const sheets = try owner.getStyleSheets(frame);
+    // connected, so in a document or a shadow tree
+    const sheets = (try StyleSheetList.forNode(self.asNode(), frame)).?;
     try sheets.add(sheet, frame);
 
     return sheet;
