@@ -966,14 +966,15 @@ fn promiseRejectCallback(message_handle: v8.PromiseRejectMessage) callconv(.c) v
         }
     }
 
+    // V8 only gives the reason with the rejection itself: read it off the promise.
     switch (ctx.global) {
         .frame => |frame| {
-            _ = frame.window.unhandledPromiseRejection(false, promise, rejection.reason(), frame) catch |err| {
+            _ = frame.window.unhandledPromiseRejection(false, promise, promise.result(), frame) catch |err| {
                 log.debug(.browser, "unhandled rejection handler", .{ .err = err, .target = "window" });
             };
         },
         .worker => |wsg| {
-            _ = wsg.unhandledPromiseRejection(false, promise, rejection.reason()) catch |err| {
+            _ = wsg.unhandledPromiseRejection(false, promise, promise.result()) catch |err| {
                 log.debug(.browser, "unhandled rejection handler", .{ .err = err, .target = "worker" });
             };
         },
