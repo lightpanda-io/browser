@@ -178,12 +178,12 @@ pub fn consoleMessage(arena: Allocator, target: *CDP.Target, event: *const Notif
         for (event.values, args) |value, *arg| {
             arg.* = try .init(arena, &attached.inspector_session, local, value);
         }
-        try target.cdp.sendEvent("Runtime.consoleAPICalled", ConsoleMessage{
+        target.emitTo(attached, "Runtime.consoleAPICalled", ConsoleMessage{
             .type = @tagName(event.type),
             .timestamp = event.timestamp,
             .executionContextId = context_id,
             .args = args,
-        }, .{ .session_id = attached.id });
+        });
     }
 }
 
@@ -227,7 +227,8 @@ pub fn exceptionThrown(arena: Allocator, target: *CDP.Target, event: *const Noti
 
     var it = target.sessionsWith(.runtime);
     while (it.next()) |attached| {
-        try target.cdp.sendEvent("Runtime.exceptionThrown", .{
+        const exception: RemoteObject = try .init(arena, &attached.inspector_session, local, value);
+        target.emitTo(attached, "Runtime.exceptionThrown", .{
             .timestamp = event.timestamp,
             .exceptionDetails = ExceptionDetails{
                 .exceptionId = exception_id,
@@ -238,10 +239,10 @@ pub fn exceptionThrown(arena: Allocator, target: *CDP.Target, event: *const Noti
                 .lineNumber = location.line -| 1,
                 .columnNumber = location.column -| 1,
                 .url = if (location.url.len == 0) null else location.url,
-                .exception = try .init(arena, &attached.inspector_session, local, value),
+                .exception = exception,
                 .executionContextId = context_id,
             },
-        }, .{ .session_id = attached.id });
+        });
     }
 }
 

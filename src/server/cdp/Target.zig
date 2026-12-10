@@ -517,11 +517,19 @@ pub fn enabled(self: *const Target, domain: AttachedSession.Domain) bool {
 }
 
 // Sends the event to each session on this target that enabled `domain`.
-pub fn emit(self: *Target, domain: AttachedSession.Domain, method: []const u8, params: anytype) !void {
+pub fn emit(self: *Target, domain: AttachedSession.Domain, method: []const u8, params: anytype) void {
     var it = self.sessionsWith(domain);
     while (it.next()) |attached| {
-        try self.cdp.sendEvent(method, params, .{ .session_id = attached.id });
+        self.emitTo(attached, method, params);
     }
+}
+
+// A session's connection can be a guest's that is going away: failing to
+// reach it mustn't stop the event from reaching the other sessions.
+pub fn emitTo(self: *Target, attached: *const AttachedSession, method: []const u8, params: anytype) void {
+    self.cdp.sendEvent(method, params, .{ .session_id = attached.id }) catch |err| {
+        log.debug(.cdp, "session event", .{ .err = err, .method = method, .session_id = attached.id });
+    };
 }
 
 pub fn clearCapturedResponses(self: *Target) void {
