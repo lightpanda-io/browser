@@ -358,8 +358,11 @@ test "classify: a page that navigates while the model is asked is not answered f
     var registry: NodeRegistry = .init(std.testing.allocator);
     defer registry.deinit();
 
-    var page = try testing.pageTest("late_redirect.html", .{});
+    // Only to load: `done` would wait out the 50ms redirect.
+    var page = try testing.pageTest("late_redirect.html", .{ .wait_until_done = false });
     defer page.close();
+    var runner = page.session.runner(.{});
+    try runner.waitForFrame(page.frame_id, 2000, .{ .until = .load });
 
     const aa = testing.arena_allocator;
     const mock = try testing.MockDecisions.startSlow(aa);

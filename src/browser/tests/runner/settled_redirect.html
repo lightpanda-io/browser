@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<script>
+  // Load work that ends in a top-level navigation: settled is the new page.
+  window.addEventListener('load', () => {
+    // From a timer: it runs before the tick's settled check, which must not
+    // pass with the navigation still queued.
+    fetch('/xhr/slow').then(() => setTimeout(() => {
+      location.href = 'runner1.html';
+    }, 0));
+  });
+</script>
