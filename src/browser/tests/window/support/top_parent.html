@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<script>
+  // Loaded cross-origin: the top window, reached through its own parent.
+  const result = { kind: 'top_parent' };
+  const check = (name, fn) => {
+    try {
+      result[name] = fn();
+    } catch (e) {
+      result[name] = e.name + ': ' + e.message;
+    }
+  };
+  check('parent_of_top_is_top', () => top.parent === top);
+  check('parent_of_parent_is_parent', () => parent.parent === parent);
+  check('post_message', () => typeof top.parent.postMessage);
+  check('length', () => top.parent.length);
+  check('closed', () => top.parent.closed);
+  check('document', () => { top.parent.document; return 'no error'; });
+  check('walk_up', () => {
+    let w = window;
+    let steps = 0;
+    while (w !== w.parent && steps < 10) {
+      w = w.parent;
+      steps += 1;
+    }
+    return w === top ? steps : -1;
+  });
+  top.postMessage(result, '*');
+</script>
