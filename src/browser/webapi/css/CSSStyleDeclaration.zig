@@ -26,6 +26,7 @@ const StyleManager = @import("../../StyleManager.zig");
 
 const image = @import("../../css/image.zig");
 const escape = @import("../../css/escape.zig");
+const lengths = @import("../../css/lengths.zig");
 const CssParser = @import("../../css/Parser.zig");
 const Tokenizer = @import("../../css/Tokenizer.zig");
 const properties = @import("../../css/properties.zig");
@@ -274,7 +275,7 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
         .content => return cascadedContent(style_manager, element, owner, frame),
         .@"font-size" => {
             var buf = std.Io.Writer.Allocating.init(frame.local_arena);
-            writeCssNumber(&buf.writer, style_manager.cascadedFontSize(frame.local_arena, element)) catch return "16px";
+            lengths.writeNumber(&buf.writer, style_manager.cascadedFontSize(frame.local_arena, element)) catch return "16px";
             buf.writer.writeAll("px") catch return "16px";
             return buf.written();
         },
@@ -302,8 +303,55 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
         },
         else => {},
     }
-    return declaredOrInherited(frame.local_arena, style_manager, element, id, owner);
+    const inherited = declaredOrInherited(frame.local_arena, style_manager, element, id, owner);
+    if (lengths.kind(id) != null) {
+        return computedLength(id, inherited, element, style_manager, owner, frame);
+    }
+    return inherited.value;
 }
+
+/// A length property's value in px
+fn computedLength(id: properties.Id, inherited: Inherited, element: *Element, style_manager: *StyleManager, owner: *Frame, frame: *Frame) []const u8 {
+    const arena = frame.local_arena;
+    if (lengths.lineStyle(id)) |style_id| {
+        if (lengths.isNoLine(declaredOrInherited(arena, style_manager, element, style_id, owner).value)) {
+            return "0px";
+        }
+    }
+    // A line-height number is inherited as it is, then sized by each element
+    const is_number = id == .@"line-height" and if (std.fmt.parseFloat(f64, std.mem.trim(u8, inherited.value, &std.ascii.whitespace))) |_| true else |_| false;
+    const ctx: LengthContext = .{
+        .style_manager = style_manager,
+        .element = if (is_number) element else inherited.from,
+        .arena = arena,
+        .owner = owner,
+    };
+    return lengths.computed(arena, id, inherited.value, ctx) catch inherited.value;
+}
+
+const LengthContext = struct {
+    owner: *Frame,
+    arena: Allocator,
+    element: *Element,
+    style_manager: *StyleManager,
+
+    pub fn em(self: LengthContext) f64 {
+        return self.style_manager.cascadedFontSize(self.arena, self.element);
+    }
+
+    pub fn rem(self: LengthContext) f64 {
+        const root = self.owner.document.getDocumentElement() orelse return StyleManager.DEFAULT_FONT_SIZE;
+        return self.style_manager.cascadedFontSize(self.arena, root);
+    }
+
+    pub fn vw(self: LengthContext) f64 {
+        return self.style_manager.viewportUnit(.width);
+    }
+
+    pub fn vh(self: LengthContext) f64 {
+        return self.style_manager.viewportUnit(.height);
+    }
+};
 
 const CssWideKeyword = enum {
     initial,
@@ -346,9 +394,13 @@ fn cascadedContent(style_manager: *StyleManager, element: *Element, owner: *Fram
     }
 }
 
-/// The value `element` declares, as written, or the one it inherits: from its
-/// inline style, and from the sheets with `--experimental-features computedstyle`.
-fn declaredOrInherited(arena: Allocator, style_manager: *StyleManager, element: *Element, id: properties.Id, frame: *Frame) []const u8 {
+/// The value `element` declares, as written, or the one it inherits
+const Inherited = struct {
+    value: []const u8,
+    from: *Element, // The element whose value it is
+};
+
+fn declaredOrInherited(arena: Allocator, style_manager: *StyleManager, element: *Element, id: properties.Id, frame: *Frame) Inherited {
     const inherited = if (properties.propertyOf(id)) |p| p.inherited else false;
     var current = element;
     while (true) {
@@ -356,22 +408,22 @@ fn declaredOrInherited(arena: Allocator, style_manager: *StyleManager, element: 
         // the property does by default.
         const keyword: CssWideKeyword = blk: {
             const value = style_manager.cascadedValue(arena, current, id) orelse break :blk .revert;
-            break :blk CssWideKeyword.parse(value) orelse return value;
+            break :blk CssWideKeyword.parse(value) orelse return .{ .value = value, .from = current };
         };
         switch (keyword) {
-            .initial => return initialValue(id),
+            .initial => return .{ .value = initialValue(id), .from = current },
             .inherit => {},
-            .unset => if (inherited == false) return initialValue(id),
+            .unset => if (inherited == false) return .{ .value = initialValue(id), .from = current },
             .revert => {
                 if (uaDefaultValue(current, id)) |value| {
-                    return value;
+                    return .{ .value = value, .from = current };
                 }
                 if (inherited == false) {
-                    return initialValue(id);
+                    return .{ .value = initialValue(id), .from = current };
                 }
             },
         }
-        current = current.asNode().flatTreeParentElement(frame) orelse return initialValue(id);
+        current = current.asNode().flatTreeParentElement(frame) orelse return .{ .value = initialValue(id), .from = current };
     }
 }
 
@@ -533,40 +585,13 @@ fn resolvedTransform(value: []const u8, frame: *Frame) []const u8 {
     const components: []const usize = if (is_2d) &.{ 0, 1, 4, 5, 12, 13 } else &.{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
     writer.writeAll(if (is_2d) "matrix(" else "matrix3d(") catch return "none";
     for (components, 0..) |c, i| {
-        if (i > 0) writer.writeAll(", ") catch return "none";
-        writeCssNumber(writer, m[c]) catch return "none";
+        if (i > 0) {
+            writer.writeAll(", ") catch return "none";
+        }
+        lengths.writeNumber(writer, m[c]) catch return "none";
     }
     writer.writeByte(')') catch return "none";
     return buf.written();
-}
-
-// Six significant digits with trailing zeros dropped, as Chrome serializes
-// computed numbers (JS toPrecision(6), trimmed): 0.707107, 6.12323e-17.
-fn writeCssNumber(writer: *std.Io.Writer, value: f64) !void {
-    if (value == 0 or !std.math.isFinite(value)) {
-        return writer.writeAll("0");
-    }
-    const exponent: i32 = @intFromFloat(@floor(std.math.log10(@abs(value))));
-    var tmp: [64]u8 = undefined;
-    if (exponent < -6 or exponent >= 6) {
-        const str = try std.fmt.bufPrint(&tmp, "{e:.5}", .{value});
-        const e_index = std.mem.indexOfScalar(u8, str, 'e').?;
-        try writer.writeAll(trimFraction(str[0..e_index]));
-        try writer.writeByte('e');
-        const exp_str = str[e_index + 1 ..];
-        if (exp_str[0] != '-') try writer.writeByte('+');
-        return writer.writeAll(exp_str);
-    }
-    const decimals: usize = @intCast(5 - exponent);
-    const str = try std.fmt.bufPrint(&tmp, "{d:.[1]}", .{ value, decimals });
-    const trimmed = trimFraction(str);
-    // a value that rounds to zero at this precision has no sign
-    try writer.writeAll(if (std.mem.eql(u8, trimmed, "-0")) "0" else trimmed);
-}
-
-fn trimFraction(str: []const u8) []const u8 {
-    if (std.mem.indexOfScalar(u8, str, '.') == null) return str;
-    return std.mem.trimEnd(u8, std.mem.trimEnd(u8, str, "0"), ".");
 }
 
 pub fn getPropertyPriority(self: *const CSSStyleDeclaration, property_name: []const u8, frame: *Frame) []const u8 {
@@ -1678,30 +1703,6 @@ test "WebApi: CSSStyleDeclaration computed inheritance" {
 
 test "WebApi: CSSStyleDeclaration content-visibility" {
     try testing.htmlRunner("css/content_visibility.html", .{});
-}
-
-test "writeCssNumber: six significant digits" {
-    const cases = [_]struct { f64, []const u8 }{
-        .{ 0, "0" },
-        .{ -0.0, "0" },
-        .{ 1, "1" },
-        .{ 10, "10" },
-        .{ -2.5, "-2.5" },
-        .{ 0.7071067811865476, "0.707107" },
-        .{ -0.7071067811865476, "-0.707107" },
-        .{ 6.123233995736766e-17, "6.12323e-17" },
-        .{ 123456.7, "123457" },
-        .{ 1234567, "1.23457e+6" },
-        .{ 0.0001, "0.0001" },
-        .{ 0.000001, "0.000001" },
-        .{ -1e-7, "-1e-7" },
-    };
-    for (cases) |c| {
-        var buf: [64]u8 = undefined;
-        var writer = std.Io.Writer.fixed(&buf);
-        try writeCssNumber(&writer, c[0]);
-        try testing.expectEqual(c[1], writer.buffered());
-    }
 }
 
 test "CSS property value storage is reused" {
