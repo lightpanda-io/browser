@@ -74,7 +74,7 @@
   testing.expectEqual(20, box.y);
   testing.expectEqual(35, box.width);
   testing.expectEqual(40, box.height);
-  // SVG2 and Chrome return a DOMRect. Firefox returns its own legacy SVGRect,
+  // SVG 2 says DOMRect; Chrome and Firefox return their legacy SVGRect,
   // which does not inherit from DOMRect.
   testing.expectEqual(true, box instanceof (window.SVGRect ?? DOMRect));
 

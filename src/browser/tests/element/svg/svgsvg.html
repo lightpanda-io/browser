@@ -224,12 +224,16 @@
   const rect = svg.createSVGRect();
   testing.expectEqual(0, rect.x);
   testing.expectEqual(0, rect.width);
-  testing.diverges('SVG 2 aliases; Chrome keeps the legacy SVGPoint/SVGMatrix/SVGRect', () => {
+  // As in Chrome, the legacy SVGRect rather than SVG 2's DOMRect
+  testing.expectEqual(true, rect instanceof SVGRect);
+  testing.expectEqual(false, rect instanceof DOMRect);
+  rect.width = 3;
+  testing.expectEqual(3, rect.width);
+  testing.diverges('SVG 2 aliases; Chrome keeps the legacy SVGPoint/SVGMatrix', () => {
     testing.expectEqual(true, point instanceof DOMPoint);
     testing.expectEqual(1, point.w);
     testing.expectEqual(true, matrix instanceof DOMMatrix);
     testing.expectEqual(true, matrix.is2D);
-    testing.expectEqual(true, rect instanceof DOMRect);
   });
 
   const number = svg.createSVGNumber();
@@ -257,5 +261,49 @@
   // A foreignObject starts a new SVG document fragment.
   first.innerHTML += '<foreignObject><div><svg id=foreign-svg></svg></div></foreignObject>';
   testing.expectEqual(null, $('#foreign-svg').ownerSVGElement);
+}
+</script>
+
+<script id=viewBox>
+{
+  // Values from Chrome 158
+  const NS = 'http://www.w3.org/2000/svg';
+  const make = (tag, viewBox) => {
+    const el = document.createElementNS(NS, tag);
+    if (viewBox !== null) el.setAttribute('viewBox', viewBox);
+    return el;
+  };
+  const rect = (r) => [r.x, r.y, r.width, r.height];
+
+  const svg = make('svg', '0 5 100 50');
+  testing.expectEqual('[object SVGAnimatedRect]', String(svg.viewBox));
+  testing.expectEqual('[object SVGRect]', Object.prototype.toString.call(svg.viewBox.baseVal));
+  testing.expectEqual([0, 5, 100, 50], rect(svg.viewBox.baseVal));
+  testing.expectEqual([0, 5, 100, 50], rect(svg.viewBox.animVal));
+  testing.expectEqual(true, svg.viewBox === svg.viewBox);
+  testing.expectEqual(true, svg.viewBox.baseVal === svg.viewBox.baseVal);
+  testing.expectEqual(false, svg.viewBox.baseVal === svg.viewBox.animVal);
+
+  // Missing or invalid: the zero rect; commas and a negative size are fine
+  testing.expectEqual([0, 0, 0, 0], rect(make('svg', null).viewBox.baseVal));
+  testing.expectEqual([0, 0, 0, 0], rect(make('svg', 'junk').viewBox.baseVal));
+  testing.expectEqual([1, 2, 3, 4], rect(make('svg', '1,2 , 3 4').viewBox.baseVal));
+  testing.expectEqual([0, 0, -1, 10], rect(make('svg', '0 0 -1 10').viewBox.baseVal));
+
+  // symbol, marker and pattern have it too, a g doesn't
+  testing.expectEqual([0, 0, 24, 24], rect(make('symbol', '0 0 24 24').viewBox.baseVal));
+  testing.expectEqual([0, 0, 8, 8], rect(make('marker', '0 0 8 8').viewBox.baseVal));
+  testing.expectEqual([0, 0, 2, 2], rect(make('pattern', '0 0 2 2').viewBox.baseVal));
+  testing.expectEqual(false, 'viewBox' in make('g', null));
+
+  // baseVal is live and writes the attribute back; animVal is read-only
+  const base = svg.viewBox.baseVal;
+  svg.setAttribute('viewBox', '1 1 2 2');
+  testing.expectEqual([1, 1, 2, 2], rect(base));
+  base.width = 9;
+  testing.expectEqual('1 1 9 2', svg.getAttribute('viewBox'));
+  testing.expectError('NoModificationAllowedError', () => { svg.viewBox.animVal.width = 7; });
+  svg.removeAttribute('viewBox');
+  testing.expectEqual([0, 0, 0, 0], rect(base));
 }
 </script>
