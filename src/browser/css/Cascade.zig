@@ -605,6 +605,10 @@ fn collectCompoundAttributeNames(arena: Allocator, index: *Index, compound: Sele
             .pseudo_class => |pseudo| switch (pseudo) {
                 .not, .is, .where, .has => |selectors| selectors,
                 .nth_child_of, .nth_last_child_of => |of| of.selectors,
+                .host_matching => |argument| {
+                    try collectCompoundAttributeNames(arena, index, argument);
+                    continue;
+                },
                 else => {
                     for (StyleManager.pseudoClassAttributes(pseudo)) |name| {
                         try index.attribute_names.put(arena, name, {});

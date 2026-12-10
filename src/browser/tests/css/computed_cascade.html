@@ -555,3 +555,18 @@
   testing.expectEqual('rgb(2, 2, 2)', cs.caretColor);
 }
 </script>
+
+<script id="host_matching_cascaded">
+{
+  // a property the cascade resolves, with an attribute inside :host()
+  const h = document.createElement('div');
+  document.body.appendChild(h);
+  h.attachShadow({ mode: 'open' }).innerHTML = '<style>:host([data-on]) { color: green }</style>x';
+  testing.expectEqual('rgb(0, 0, 0)', getComputedStyle(h).color);
+  h.dataset.on = '';
+  testing.expectEqual('rgb(0, 128, 0)', getComputedStyle(h).color);
+  delete h.dataset.on;
+  testing.expectEqual('rgb(0, 0, 0)', getComputedStyle(h).color);
+  h.remove();
+}
+</script>
