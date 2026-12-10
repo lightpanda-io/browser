@@ -38,7 +38,6 @@ const shorthands = @import("css/shorthands.zig");
 const DeclarationBlock = @import("css/DeclarationBlock.zig");
 const Node = @import("webapi/Node.zig");
 const ShadowRoot = @import("webapi/ShadowRoot.zig");
-const StyleSheetList = @import("webapi/css/StyleSheetList.zig");
 const Element = @import("webapi/Element.zig");
 const TreeWalker = @import("webapi/TreeWalker.zig");
 const popover = @import("webapi/element/popover.zig");
@@ -3899,11 +3898,18 @@ fn rebuild(self: *StyleManager) !void {
             }
         }
     }
+    for (self.frame.document._adopted_style_sheets.items()) |sheet| {
+        if (try self.parseSheetIfApplies(build_arena.allocator(), sheet)) {
+            self.last_rule_sheet = sheet;
+        }
+    }
 
     // Trees with the same rules share them: a component's <style>, copied
     // into each of its instances, adds its rules once. By hash, then
     // compared; a collision just doesn't share.
     var rulesets: std.AutoHashMapUnmanaged(u64, u16) = .empty;
+    // each ruleset's sheets, by id - 1
+    var ruleset_sheets: std.ArrayList([]const *CSSStyleSheet) = .empty;
     // In the order they were attached: one added later doesn't renumber the
     // rulesets, which Cascade.keep would otherwise re-index
     var ordered: std.ArrayList(*ShadowRoot) = .empty;
@@ -3917,12 +3923,12 @@ fn rebuild(self: *StyleManager) !void {
         }
     }.lessThan);
     for (ordered.items) |shadow| {
-        const sheets = shadow._style_sheets.?._sheets.items;
+        const sheets = try treeSheets(build_arena.allocator(), shadow);
         const hash = try self.rulesHash(sheets);
         const gop = try rulesets.getOrPut(build_arena.allocator(), hash);
         if (gop.found_existing) {
             const id = gop.value_ptr.*;
-            if (self.sameRules(self.trees.items[id - 1]._style_sheets.?._sheets.items, sheets)) {
+            if (self.sameRules(ruleset_sheets.items[id - 1], sheets)) {
                 try self.tree_ids.put(arena, shadow, id);
                 continue;
             }
@@ -3931,6 +3937,7 @@ fn rebuild(self: *StyleManager) !void {
             break;
         }
         try self.trees.append(arena, shadow);
+        try ruleset_sheets.append(build_arena.allocator(), sheets);
         self.current_tree = @intCast(self.trees.items.len);
         defer self.current_tree = 0;
         if (gop.found_existing == false) {
@@ -3943,6 +3950,19 @@ fn rebuild(self: *StyleManager) !void {
     }
 
     try self.finalizeLayerRanks(build_arena.allocator());
+}
+
+// A shadow root's sheets in cascade order: its own, then its adopted ones
+fn treeSheets(build_arena: Allocator, shadow: *const ShadowRoot) ![]const *CSSStyleSheet {
+    const own: []const *CSSStyleSheet = if (shadow._style_sheets) |list| list._sheets.items else &.{};
+    const adopted = shadow._adopted_style_sheets.items();
+    if (adopted.len == 0) {
+        return own;
+    }
+    if (own.len == 0) {
+        return adopted;
+    }
+    return std.mem.concat(build_arena, *CSSStyleSheet, &.{ own, adopted });
 }
 
 // Whether the sheet added a rule
@@ -4002,11 +4022,14 @@ fn sameRules(self: *const StyleManager, a: []const *CSSStyleSheet, b: []const *C
         if (i == a.len or j == b.len) {
             return i == a.len and j == b.len;
         }
-        if (sameStore(&a[i]._store, &b[j]._store) == false) {
-            return false;
-        }
-        if (std.mem.eql(u8, a[i]._href orelse "", b[j]._href orelse "") == false) {
-            return false;
+        // one constructed sheet adopted by both
+        if (a[i] != b[j]) {
+            if (sameStore(&a[i]._store, &b[j]._store) == false) {
+                return false;
+            }
+            if (std.mem.eql(u8, a[i]._href orelse "", b[j]._href orelse "") == false) {
+                return false;
+            }
         }
         i += 1;
         j += 1;
@@ -4049,8 +4072,8 @@ fn sameStore(a: *const RuleStore, b: *const RuleStore) bool {
 const MAX_TREES = std.math.maxInt(u16) - 1;
 const NO_TREE: u16 = std.math.maxInt(u16);
 
-// The shadow roots whose sheets join this frame's cascade: those with sheets,
-// in this frame's document.
+// The shadow roots whose sheets join this frame's cascade: those with sheets
+// (their own or adopted), in this frame's document.
 fn cascadeTrees(self: *const StyleManager) CascadeTrees {
     return .{
         .it = self.frame.page_state.element_shadow_roots.valueIterator(),
@@ -4065,8 +4088,8 @@ const CascadeTrees = struct {
     fn next(self: *CascadeTrees) ?*ShadowRoot {
         while (self.it.next()) |shadow_ptr| {
             const shadow = shadow_ptr.*;
-            const sheets = shadow._style_sheets orelse continue;
-            if (sheets._sheets.items.len == 0) {
+            const own = if (shadow._style_sheets) |sheets| sheets._sheets.items.len else 0;
+            if (own == 0 and shadow._adopted_style_sheets.items().len == 0) {
                 continue;
             }
             if (shadow._host.asNode().getRootNode(.{ .composed = true }) == self.document) {
@@ -7003,14 +7026,25 @@ fn appendable(self: *const StyleManager, sheet: *CSSStyleSheet, index: u32) bool
     if (index + 1 != sheet._store.length()) {
         return false;
     }
-    const sheets = self.frame.document._style_sheets orelse return false;
+    const document = self.frame.document;
+    const own: []const *CSSStyleSheet = if (document._style_sheets) |sheets| sheets._sheets.items else &.{};
     var past_last = self.last_rule_sheet == null;
-    for (sheets._sheets.items) |s| {
+    for (own) |s| {
         if (s == self.last_rule_sheet) {
             past_last = true;
         }
         if (s == sheet) {
             return past_last;
+        }
+    }
+    const adopted = &document._adopted_style_sheets;
+    for (adopted.items()) |s| {
+        if (s == self.last_rule_sheet) {
+            past_last = true;
+        }
+        if (s == sheet) {
+            // A shadow root adopting it too needs the rule in its tree
+            return past_last and adopted.count(sheet) == sheet._adoptions;
         }
     }
     return false;
@@ -11132,22 +11166,31 @@ fn sheetsMentionKeyframes(self: *StyleManager) bool {
 }
 
 fn searchSheetsForKeyframes(self: *StyleManager) !bool {
-    if (self.frame.document._style_sheets) |sheets| {
-        if (try self.listMentionsKeyframes(sheets)) {
+    const document = self.frame.document;
+    if (document._style_sheets) |sheets| {
+        if (try self.listMentionsKeyframes(sheets._sheets.items)) {
             return true;
         }
     }
+    if (try self.listMentionsKeyframes(document._adopted_style_sheets.items())) {
+        return true;
+    }
     var trees = self.cascadeTrees();
     while (trees.next()) |shadow| {
-        if (try self.listMentionsKeyframes(shadow._style_sheets.?)) {
+        if (shadow._style_sheets) |sheets| {
+            if (try self.listMentionsKeyframes(sheets._sheets.items)) {
+                return true;
+            }
+        }
+        if (try self.listMentionsKeyframes(shadow._adopted_style_sheets.items())) {
             return true;
         }
     }
     return false;
 }
 
-fn listMentionsKeyframes(self: *StyleManager, sheets: *const StyleSheetList) !bool {
-    for (sheets._sheets.items) |sheet| {
+fn listMentionsKeyframes(self: *StyleManager, sheets: []const *CSSStyleSheet) !bool {
+    for (sheets) |sheet| {
         if (!self.sheetApplies(sheet)) {
             continue;
         }
