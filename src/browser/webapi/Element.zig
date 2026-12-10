@@ -812,6 +812,11 @@ pub fn hasAttributeInterned(self: *const Element, comptime name: []const u8) boo
     return self._attributes.hasInterned(name);
 }
 
+pub fn isHiddenUntilFound(self: *const Element) bool {
+    const value = self.getAttributeInterned("hidden") orelse return false;
+    return std.ascii.eqlIgnoreCase(value, "until-found") and self.getTag() != .embed;
+}
+
 /// Only HTML elements take the inert attribute. This is the element's own
 /// attribute; Node.isInert also checks its flat-tree ancestors.
 pub fn hasInertAttribute(self: *const Element) bool {
@@ -1663,6 +1668,7 @@ pub fn checkVisibility(self: *Element, opts_: ?CheckVisibilityOpts, frame: *Fram
     const opts = opts_ orelse CheckVisibilityOpts{};
     const owner = self.ownerFrame(frame) orelse return false;
     return !owner._style_manager.isHidden(self, .{
+        .check_skipped = true,
         .check_opacity = opts.checkOpacity or opts.opacityProperty,
         .check_visibility = opts.visibilityProperty or opts.checkVisibilityCSS,
     });

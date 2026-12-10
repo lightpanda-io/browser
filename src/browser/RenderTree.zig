@@ -120,15 +120,22 @@ fn recordSkipped(self: *const RenderTree, node: *Node) void {
 }
 
 pub fn children(self: *const RenderTree, parent: *Node, boxed: bool) Children {
-    return .{ .tree = self, .next_node = parent.firstChild(), .boxed = boxed };
+    const skips = if (parent.is(Element)) |el| self.skipsContents(el) else false;
+    return .{ .tree = self, .next_node = if (skips) null else parent.firstChild(), .boxed = boxed };
+}
+
+// content-visibility: hidden renders the element, but not its children
+fn skipsContents(self: *const RenderTree, el: *Element) bool {
+    const owner = el.ownerFrame(self.frame) orelse return false;
+    return owner._style_manager.contentSkip(el) == .contents;
 }
 
 /// An element's content in the composed tree: a shadow host renders its
 /// shadow tree in place of its light-DOM children (those are visible only
 /// through <slot>). Applies to open and closed roots alike.
 pub fn content(self: *const RenderTree, el: *Element, boxed: bool) Children {
-    const parent = if (el.hostedShadowRoot(self.frame)) |shadow| shadow.asNode() else el.asNode();
-    return self.children(parent, boxed);
+    const shadow = el.hostedShadowRoot(self.frame) orelse return self.children(el.asNode(), boxed);
+    return .{ .tree = self, .next_node = if (self.skipsContents(el)) null else shadow.asNode().firstChild(), .boxed = boxed };
 }
 
 pub fn slotted(self: *const RenderTree, slot: *Slot) Slotted {

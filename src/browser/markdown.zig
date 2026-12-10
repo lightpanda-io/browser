@@ -926,6 +926,13 @@ test "browser.markdown: XHTML CDATA" {
     try testing.expect(std.mem.find(u8, aw.written(), "Visible CDATA") != null);
 }
 
+test "browser.markdown: content-visibility: hidden skips the contents" {
+    try testMarkdownHTML(
+        \\<p>before</p><div style="content-visibility: hidden">skipped<p>skipped too</p></div>
+        \\<section hidden="until-found"><p>collapsed</p></section><p>after</p>
+    , "\nbefore\n\nafter\n");
+}
+
 test "browser.markdown: whitespace" {
     try testMarkdownHTML("<span>A</span> <span>B</span>", "A B\n");
 }
