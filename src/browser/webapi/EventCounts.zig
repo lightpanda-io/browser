@@ -85,11 +85,17 @@ pub fn increment(self: *EventCounts, event_type: []const u8) void {
     }
 }
 
-pub fn get(self: *const EventCounts, event_type: []const u8) u32 {
+const Count = union(enum) {
+    count: u32,
+    // A maplike's get() for a key it doesn't hold.
+    untracked: js.Undefined,
+};
+
+pub fn get(self: *const EventCounts, event_type: []const u8) Count {
     if (getIndex(event_type)) |idx| {
-        return self._counts[idx];
+        return .{ .count = self._counts[idx] };
     }
-    return 0;
+    return .{ .untracked = .{} };
 }
 
 pub fn has(_: *const EventCounts, event_type: []const u8) bool {

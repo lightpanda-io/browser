@@ -42,6 +42,24 @@ self.onmessage = async function(e) {
       return;
     }
 
+    if (cmd.kind === 'timing_names') {
+      // Timing attribute names are a window thing: in a worker, a mark may
+      // take one, and measure() resolves only such a mark.
+      const attempt = (fn) => {
+        try {
+          return fn().startTime;
+        } catch (err) {
+          return err.name;
+        }
+      };
+      performance.clearMarks();
+      const no_mark = attempt(() => performance.measure('w', 'fetchStart'));
+      const mark = performance.mark('fetchStart', { startTime: 3 });
+      const with_mark = attempt(() => performance.measure('w', 'fetchStart'));
+      postMessage({ ok: true, mark_name: mark.name, no_mark, with_mark });
+      return;
+    }
+
     if (cmd.kind === 'window_only_partials_hidden') {
       // eventCounts, timing and navigation are [Exposed=Window] partials —
       // they must not exist on a worker's performance object.

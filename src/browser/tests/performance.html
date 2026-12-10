@@ -184,12 +184,124 @@
     performance.clearMeasures();
 
     let measure = performance.measure("fixed-duration", {
+      start: 10,
       duration: 100.5
     });
 
     testing.expectEqual('fixed-duration', measure.name);
     testing.expectEqual(100.5, measure.duration);
+    testing.expectEqual(10, measure.startTime);
+
+    // end and duration: the start is worked back from the end
+    measure = performance.measure("fixed-end", {end: 50, duration: 20});
+    testing.expectEqual(30, measure.startTime);
+    testing.expectEqual(20, measure.duration);
+  }
+</script>
+
+<script id=measure_end_before_start>
+  {
+    performance.clearMeasures();
+
+    // An end before the start (e.g. a loadEventEnd still 0) is a negative
+    // duration, not an error.
+    let measure = performance.measure("backwards", {start: 100, end: 0});
+    testing.expectEqual(100, measure.startTime);
+    testing.expectEqual(-100, measure.duration);
+
+    // A negative timestamp is.
+    testing.expectError('TypeError', () => performance.measure("neg-start", {start: -1, end: 10}));
+    testing.expectError('TypeError', () => performance.measure("neg-end", {start: 1, end: -10}));
+  }
+</script>
+
+<script id=measure_option_errors>
+  {
+    // A non-empty options object needs a start or an end, and can't also
+    // take an end mark or all three of start, end and duration.
+    testing.expectError('TypeError', () => performance.measure("a", {duration: 1}));
+    testing.expectError('TypeError', () => performance.measure("a", {detail: "x"}));
+    testing.expectError('TypeError', () => performance.measure("a", {start: 1, duration: 2, end: 3}));
+    testing.expectError('TypeError', () => performance.measure("a", {start: 1}, "mark"));
+    testing.expectError('SyntaxError', () => performance.measure("a", "no-such-mark"));
+
+    // A duration is taken as is, like Chrome (the spec would reject a
+    // negative one).
+    testing.expectEqual(-1, performance.measure("a", {start: 1, duration: -1}).duration);
+
+    // An empty options object is no options at all.
+    testing.expectEqual(0, performance.measure("empty", {}).startTime);
+  }
+</script>
+
+<script id=measure_end_mark_only>
+  {
+    performance.clearMarks();
+    performance.mark("end-only", {startTime: 123});
+    const measure = performance.measure("to-end", undefined, "end-only");
     testing.expectEqual(0, measure.startTime);
+    testing.expectEqual(123, measure.duration);
+  }
+</script>
+
+<script id=measure_most_recent_mark>
+  {
+    performance.clearMarks();
+    performance.mark("twice", {startTime: 10});
+    performance.mark("twice", {startTime: 20});
+    testing.expectEqual(20, performance.measure("recent", "twice").startTime);
+  }
+</script>
+
+<script id=measure_timing_attribute_names>
+  {
+    // Relative to navigationStart; a step that hasn't happened yet throws.
+    testing.expectEqual(0, performance.measure("nav", "navigationStart").startTime);
+    const fetchStart = performance.timing.fetchStart - performance.timing.navigationStart;
+    testing.expectEqual(fetchStart, performance.measure("fetch", "fetchStart").startTime);
+    testing.expectError('InvalidAccessError', () => performance.measure("unload", "unloadEventStart"));
+    testing.expectError('InvalidAccessError', () => performance.measure("load", "navigationStart", "loadEventEnd"));
+  }
+</script>
+
+<script id=mark_timing_attribute_names>
+  {
+    testing.expectError('SyntaxError', () => performance.mark("navigationStart"));
+    testing.expectError('SyntaxError', () => new PerformanceMark("loadEventEnd"));
+  }
+</script>
+
+<script id=mark_constructor>
+  {
+    performance.clearMarks();
+    testing.expectEqual(1, PerformanceMark.length);
+    const m = new PerformanceMark("made", {startTime: 5, detail: {a: 1}});
+    testing.expectEqual("made", m.name);
+    testing.expectEqual("mark", m.entryType);
+    testing.expectEqual(5, m.startTime);
+    testing.expectEqual(0, m.duration);
+    testing.expectEqual(1, m.detail.a);
+    testing.expectEqual(null, new PerformanceMark("no-detail").detail);
+    testing.expectError('TypeError', () => new PerformanceMark("neg", {startTime: -1}));
+    // Not added to the timeline.
+    testing.expectEqual(0, performance.getEntriesByName("made").length);
+  }
+</script>
+
+<script id=detail_is_cloned>
+  {
+    const detail = {n: 1};
+    const mark = performance.mark("cloned", {detail});
+    detail.n = 2;
+    testing.expectEqual(1, mark.detail.n);
+    testing.expectEqual(false, mark.detail === detail);
+
+    const measure = performance.measure("cloned", {start: 0, detail});
+    testing.expectEqual(2, measure.detail.n);
+    testing.expectEqual(false, measure.detail === detail);
+
+    testing.expectError('DataCloneError', () => performance.mark("sym", {detail: Symbol()}));
+    testing.expectError('DataCloneError', () => performance.measure("sym", {start: 0, detail: Symbol()}));
   }
 </script>
 
@@ -200,6 +312,7 @@
 
     let detail = { foo: "bar", count: 42 };
     let measure = performance.measure("with-detail", {
+      start: 0,
       detail: detail
     });
 
@@ -288,7 +401,8 @@
     // navigationStart must be a number (sites access performance.timing.navigationStart)
     const timing = performance.timing;
     testing.expectEqual('number', typeof timing.navigationStart);
-    testing.expectEqual(0, timing.navigationStart);
+    // epoch milliseconds, like the time origin
+    testing.expectEqual(Math.floor(performance.timeOrigin), timing.navigationStart);
   }
 </script>
 
@@ -353,14 +467,6 @@
     // Navigation Timing Level 1: performance.timing must be an object, not undefined
     testing.expectEqual('object', typeof performance.timing);
     testing.expectEqual(false, performance.timing === null);
-  }
-</script>
-
-<script id=performance_timing_navigationStart>
-  {
-    // The most commonly used property — must be a number (not undefined)
-    testing.expectEqual('number', typeof performance.timing.navigationStart);
-    testing.expectEqual(0, performance.timing.navigationStart);
   }
 </script>
 
@@ -456,12 +562,13 @@
   }
 </script>
 
-<script id=eventCounts_get_returns_zero_for_non_tracked>
+<script id=eventCounts_get_non_tracked>
   {
     const ec = performance.eventCounts;
-    // get() should return 0 for non-tracked events (not undefined)
-    testing.expectEqual(0, ec.get("load"));
-    testing.expectEqual(0, ec.get("nonexistent"));
+    // A maplike: get() is undefined for an event type it doesn't track.
+    testing.expectEqual(undefined, ec.get("load"));
+    testing.expectEqual(undefined, ec.get("nonexistent"));
+    testing.expectEqual(0, ec.get("click"));
   }
 </script>
 
@@ -568,6 +675,22 @@
       testing.expectEqual(2, data.mark_count);
       testing.expectEqual(1, data.measure_count);
       testing.expectEqual(1, data.by_name_count);
+    });
+  }
+</script>
+
+<script id=worker_timing_names type=module>
+  {
+    const state = await testing.async();
+    const worker = new Worker('./performance-worker.js');
+    worker.onmessage = (e) => state.resolve(e.data);
+    worker.postMessage({ kind: 'timing_names' });
+
+    await state.done((data) => {
+      testing.expectTrue(data.ok, 'worker error: ' + data.err);
+      testing.expectEqual('fetchStart', data.mark_name);
+      testing.expectEqual('TypeError', data.no_mark);
+      testing.expectEqual(3, data.with_mark);
     });
   }
 </script>
