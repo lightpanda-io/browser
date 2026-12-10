@@ -30,7 +30,6 @@ const PageStatus = @import("PageStatus.zig");
 
 const Blob = @import("webapi/Blob.zig");
 const FileList = @import("webapi/FileList.zig");
-const StreamConsumer = @import("webapi/net/body_consume.zig").StreamConsumer;
 const Element = @import("webapi/Element.zig");
 const SharedWorkerGlobalScope = @import("webapi/SharedWorkerGlobalScope.zig");
 const ServiceWorkerGlobalScope = @import("webapi/ServiceWorkerGlobalScope.zig");
@@ -225,18 +224,6 @@ pub fn deinit(self: *Page) void {
         self.session.removeNavigation(frame_id);
     }
 
-    {
-        var svg_point_lists = self.group._svg_point_lists.valueIterator();
-        while (svg_point_lists.next()) |list| {
-            list.*.deinit(self.group);
-        }
-
-        var svg_transform_lists = self.group.svg_animated_transform_lists.valueIterator();
-        while (svg_transform_lists.next()) |list| {
-            list.*.deinit(self.group);
-        }
-    }
-
     for (self.shared_workers.items) |scope| {
         scope.deinit();
     }
@@ -247,61 +234,7 @@ pub fn deinit(self: *Page) void {
     }
     self.service_workers = .empty;
 
-    {
-        if (comptime lp.IS_DEBUG) {
-            std.debug.assert(self.group.blob_urls.count() == 0);
-        }
-
-        // Defensive cleanup
-        var it = self.group.blob_urls.valueIterator();
-        while (it.next()) |entry| {
-            entry.blob.releaseRef(self.group);
-        }
-        self.group.blob_urls = .empty;
-    }
-
-    for (self.group._file_lists.items) |file_list| {
-        for (file_list._files) |file| {
-            file._proto.releaseRef(self.group);
-        }
-    }
-    self.group._file_lists = .empty;
-
-    StreamConsumer.releasePending(self.group);
-
-    const session = self.session;
-    lp.metrics.js_heap_size_bytes.observe(session.browser.env.isolate.getHeapStatistics().total_physical_size);
-    session.browser.reportJsHeap();
-    defer session.browser.env.memoryPressureNotification(.moderate);
-
-    self.group.identity.deinit();
-
-    // Force cleanup all remaining finalized objects.
-    {
-        var it = self.group.finalizer_callbacks.valueIterator();
-        while (it.next()) |fc| {
-            fc.deinit(self.group);
-        }
-        self.group.finalizer_callbacks = .empty;
-    }
-
-    self.group.globals.deinit();
-
-    if (comptime lp.IS_DEBUG) {
-        std.debug.assert(self.group.origins.count() == 0);
-    }
-    // Defensive cleanup in case origins leaked.
-    {
-        const app = session.browser.app;
-        var it = self.group.origins.valueIterator();
-        while (it.next()) |value| {
-            value.*.deinit(app);
-        }
-        self.group.origins = .empty;
-    }
-
-    self.factory.deinit();
-    self.group._arena.release();
+    self.group.removePage(self);
 }
 
 pub fn recordJsError(self: *Page, err: anyerror) void {

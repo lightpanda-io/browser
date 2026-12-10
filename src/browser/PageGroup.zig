@@ -44,6 +44,7 @@ const WorkerGlobalScope = @import("webapi/WorkerGlobalScope.zig");
 const AnimatedEnumeration = @import("webapi/svg/AnimatedEnumeration.zig");
 const AnimatedTransformList = @import("webapi/svg/AnimatedTransformList.zig");
 const AnimatedPreserveAspectRatio = @import("webapi/svg/AnimatedPreserveAspectRatio.zig");
+const StreamConsumer = @import("webapi/net/body_consume.zig").StreamConsumer;
 
 const Allocator = std.mem.Allocator;
 
@@ -204,7 +205,7 @@ event_listeners: EventManagerBase,
 // individually. See js.GlobalTracker.
 globals: js.GlobalTracker,
 
-// Allocated in its own arena, which Page.deinit releases last.
+// Allocated in its own arena, which deinit releases last.
 pub fn init(session: *Session) !*PageGroup {
     const arena = try session.arena_pool.acquire(.large, "Page.arena");
     errdefer arena.release();
@@ -223,6 +224,85 @@ pub fn init(session: *Session) !*PageGroup {
     };
     self.recycling = self._recycling.allocator();
     return self;
+}
+
+// Called by Page.deinit, once the Page's frames are gone. The last Page out
+// tears the group down.
+pub fn removePage(self: *PageGroup, page: *Page) void {
+    self.pages.remove(&page._group_node);
+    if (self.pages.first == null) {
+        self.deinit();
+    }
+}
+
+fn deinit(self: *PageGroup) void {
+    {
+        var svg_point_lists = self._svg_point_lists.valueIterator();
+        while (svg_point_lists.next()) |list| {
+            list.*.deinit(self);
+        }
+
+        var svg_transform_lists = self.svg_animated_transform_lists.valueIterator();
+        while (svg_transform_lists.next()) |list| {
+            list.*.deinit(self);
+        }
+    }
+
+    {
+        if (comptime lp.IS_DEBUG) {
+            std.debug.assert(self.blob_urls.count() == 0);
+        }
+
+        // Defensive cleanup
+        var it = self.blob_urls.valueIterator();
+        while (it.next()) |entry| {
+            entry.blob.releaseRef(self);
+        }
+        self.blob_urls = .empty;
+    }
+
+    for (self._file_lists.items) |file_list| {
+        for (file_list._files) |file| {
+            file._proto.releaseRef(self);
+        }
+    }
+    self._file_lists = .empty;
+
+    StreamConsumer.releasePending(self);
+
+    const session = self.session;
+    lp.metrics.js_heap_size_bytes.observe(session.browser.env.isolate.getHeapStatistics().total_physical_size);
+    session.browser.reportJsHeap();
+    defer session.browser.env.memoryPressureNotification(.moderate);
+
+    self.identity.deinit();
+
+    // Force cleanup all remaining finalized objects.
+    {
+        var it = self.finalizer_callbacks.valueIterator();
+        while (it.next()) |fc| {
+            fc.deinit(self);
+        }
+        self.finalizer_callbacks = .empty;
+    }
+
+    self.globals.deinit();
+
+    if (comptime lp.IS_DEBUG) {
+        std.debug.assert(self.origins.count() == 0);
+    }
+    // Defensive cleanup in case origins leaked.
+    {
+        const app = session.browser.app;
+        var it = self.origins.valueIterator();
+        while (it.next()) |value| {
+            value.*.deinit(app);
+        }
+        self.origins = .empty;
+    }
+
+    self.factory.deinit();
+    self._arena.release();
 }
 
 // Called when an EventTarget is eagerly freed. Any listener it installed need
