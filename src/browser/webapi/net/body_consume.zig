@@ -40,7 +40,14 @@ pub fn package(kind: Package, body: []const u8, content_type: ?[]const u8, resol
         .text => resolver.resolve("text", body_init.stripUtf8Bom(body)),
         .json => {
             const local = exec.js.local.?;
+            // JSON.parse's SyntaxError rejects the promise rather than escaping json()
+            var try_catch: js.TryCatch = undefined;
+            try_catch.init(local);
+            defer try_catch.deinit();
             const value = local.parseJSON(body_init.stripUtf8Bom(body)) catch {
+                if (try_catch.exceptionValue()) |exception| {
+                    return resolver.reject("json", exception);
+                }
                 return resolver.rejectError("json", .{ .syntax_error = "failed to parse" });
             };
             resolver.resolve("json", value);
