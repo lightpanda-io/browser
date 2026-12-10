@@ -528,12 +528,15 @@
   try { promise = new Response('').json(); } catch (e) { threw = e; }
   const rejected = await promise.then(() => null, (e) => e);
   const fromText = await new Response('{"a":').json().catch((e) => e);
+  const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{"a":')); c.close(); } });
+  const fromStream = await new Response(stream).json().catch((e) => e);
 
   state.resolve();
   await state.done(() => {
     testing.expectEqual(null, threw);
     testing.expectEqual(true, rejected instanceof SyntaxError);
     testing.expectEqual(true, fromText instanceof SyntaxError);
+    testing.expectEqual(true, fromStream instanceof SyntaxError);
   });
 </script>
 
