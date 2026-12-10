@@ -27,6 +27,7 @@ const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 const TreeWalker = @import("../../TreeWalker.zig");
 const DOMRect = @import("../../DOMRect.zig");
+const SvgRect = @import("../../svg/Rect.zig");
 const DOMPoint = @import("../../DOMPoint.zig");
 const DOMMatrix = @import("../../DOMMatrix.zig");
 const SvgNumber = @import("../../svg/Number.zig");
@@ -35,6 +36,7 @@ const SvgAngle = @import("../../svg/Angle.zig");
 const SvgTransform = @import("../../svg/Transform.zig");
 const AnimatedLength = @import("../../svg/AnimatedLength.zig");
 const AnimatedPreserveAspectRatio = @import("../../svg/AnimatedPreserveAspectRatio.zig");
+const AnimatedRect = @import("../../svg/AnimatedRect.zig");
 
 const Graphics = @import("Graphics.zig");
 
@@ -81,6 +83,10 @@ pub fn getHeight(self: *Svg, frame: *Frame) !*AnimatedLength {
     return AnimatedLength.getOrCreate(self.asElement(), .svg_height, frame);
 }
 
+fn getViewBox(self: *Svg, frame: *Frame) !*AnimatedRect {
+    return AnimatedRect.getOrCreate(self.asElement(), frame);
+}
+
 fn getPreserveAspectRatio(self: *Svg, frame: *Frame) !*AnimatedPreserveAspectRatio {
     return AnimatedPreserveAspectRatio.getOrCreate(self.asElement(), frame);
 }
@@ -101,8 +107,8 @@ fn createSVGMatrix(_: *Svg, frame: *Frame) !*DOMMatrix {
     return DOMMatrix.create(identity, true, frame.page);
 }
 
-fn createSVGRect(_: *Svg, frame: *Frame) !*DOMRect {
-    return DOMRect.create(.{}, frame._factory);
+fn createSVGRect(_: *Svg, frame: *Frame) !*SvgRect {
+    return SvgRect.detached(.{}, frame);
 }
 
 fn createSVGNumber(_: *Svg, frame: *Frame) !*SvgNumber {
@@ -139,6 +145,7 @@ pub const JsApi = struct {
     pub const y = bridge.accessor(Svg.getY, null, .{});
     pub const width = bridge.accessor(Svg.getWidth, null, .{});
     pub const height = bridge.accessor(Svg.getHeight, null, .{});
+    pub const viewBox = bridge.accessor(Svg.getViewBox, null, .{});
     pub const preserveAspectRatio = bridge.accessor(Svg.getPreserveAspectRatio, null, .{});
 
     pub const createSVGPoint = bridge.function(Svg.createSVGPoint, .{});

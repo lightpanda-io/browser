@@ -46,6 +46,7 @@ const AnimatedEnumeration = @import("webapi/svg/AnimatedEnumeration.zig");
 const AnimatedTransformList = @import("webapi/svg/AnimatedTransformList.zig");
 const AnimatedPreserveAspectRatio = @import("webapi/svg/AnimatedPreserveAspectRatio.zig");
 const StreamConsumer = @import("webapi/net/body_consume.zig").StreamConsumer;
+const AnimatedRect = @import("webapi/svg/AnimatedRect.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -167,6 +168,7 @@ svg_animated_enumerations: AnimatedEnumeration.Lookup = .empty,
 svg_animated_lengths: AnimatedLength.Lookup = .empty,
 svg_animated_numbers: AnimatedNumber.Lookup = .empty,
 svg_animated_preserve_aspect_ratios: AnimatedPreserveAspectRatio.Lookup = .empty,
+svg_animated_rects: AnimatedRect.Lookup = .empty,
 svg_animated_strings: AnimatedString.Lookup = .empty,
 svg_animated_transform_lists: AnimatedTransformList.Lookup = .empty,
 _svg_point_lists: PointList.Lookup = .empty,
