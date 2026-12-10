@@ -1047,9 +1047,15 @@ pub const Script = struct {
         const previous_is_module = document._current_script_is_module;
         document._current_script = fe.script_element;
         document._current_script_is_module = fe.kind == .module;
+        const external = self.source == .remote or fe.kind == .module;
+        if (external) document._ignore_destructive_writes_counter += 1;
+        const previous_blocking = document._current_script_parser_blocking;
+        document._current_script_parser_blocking = fe.mode == .normal;
         defer {
             document._current_script = previous_script;
             document._current_script_is_module = previous_is_module;
+            if (external) document._ignore_destructive_writes_counter -= 1;
+            document._current_script_parser_blocking = previous_blocking;
         }
 
         // inline scripts aren't cached. remote ones are.
