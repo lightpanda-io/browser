@@ -147,6 +147,8 @@ pub fn preloadScript(self: *ScriptManager, element: ?*Element.Html, url: []const
 
     const owned_url = try arena.dupeSentinel(u8, url, 0);
 
+    const settings = corsSettings(if (element) |e| e.asElement() else null, false);
+
     const script = try arena.create(Script);
     script.* = .{
         .arena = arena,
@@ -157,6 +159,7 @@ pub fn preloadScript(self: *ScriptManager, element: ?*Element.Html, url: []const
         .source = .{ .remote = .empty },
         .extra = .preload,
         .hint_element = element,
+        .mute_request_mode = settings.request_mode,
     };
 
     try self.preloaded_scripts.putNoClobber(self.base.allocator, owned_url, .{ .state = .{ .loading = script } });
@@ -165,8 +168,6 @@ pub fn preloadScript(self: *ScriptManager, element: ?*Element.Html, url: []const
     if (comptime lp.IS_DEBUG) {
         log.debug(.http, "script queue", .{ .url = owned_url, .ctx = "preload" });
     }
-
-    const settings = corsSettings(if (element) |e| e.asElement() else null, false);
 
     try frame.makeRequest(.{
         .ctx = script,
@@ -321,6 +322,8 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
         .frame = frame,
     } };
 
+    const settings = corsSettings(element, kind == .module);
+
     if (mode != .normal) {
         var preloaded = self.takePreload(remote_url);
         if (preloaded == null and kind == .module) {
@@ -331,6 +334,14 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
                 log.debug(.http, "script adopt", .{ .url = remote_url, .ctx = ctx, .state = if (pre.complete) "done" else "loading" });
             }
             pre.extra = frame_extra;
+
+            // The preload/prescan hint doesn't necessarily know this element's
+            // final `crossorigin` attribute, so recompute `muted` against the
+            // actual consuming <script> now.
+            pre.mute_request_mode = settings.request_mode;
+            if (pre.complete) {
+                pre.muted = settings.request_mode == .no_cors and pre.cors_cross_origin;
+            }
 
             // The adopted Script has its own arena; ours held only the URL
             // resolution, which nothing below needs.
@@ -365,6 +376,7 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
         .complete = false,
         .url = remote_url,
         .extra = frame_extra,
+        .mute_request_mode = settings.request_mode,
     };
 
     if (mode == .normal) {
@@ -391,10 +403,12 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
                 script.encoding = pre.encoding;
                 script.script_cache = pre.script_cache;
                 script.status = pre.status;
+                // Recompute against this element's crossorigin attribute
+                // rather than trusting pre.muted, since the preload/prescan
+                // hint may have assumed different CORS settings.
+                script.muted = settings.request_mode == .no_cors and pre.cors_cross_origin;
                 script.complete = true;
             } else {
-                const settings = corsSettings(script_element.asElement(), kind == .module);
-
                 const transfer = try self.base.client.newRequest(.{
                     .url = remote_url,
                     .method = .GET,
@@ -418,6 +432,8 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
                 script.setContentType(response.content_type);
                 script.script_cache = response.script_cache;
                 script.status = response.status;
+                script.cors_cross_origin = response.cross_origin;
+                script.muted = settings.request_mode == .no_cors and script.cors_cross_origin;
                 script.complete = true;
             }
             handover = true;
@@ -444,8 +460,6 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
 
     const transfer = blk: {
         errdefer self.base.scriptList(script).remove(&script.node);
-
-        const settings = corsSettings(script_element.asElement(), kind == .module);
 
         const transfer = try frame.newRequest(.{
             .ctx = script,
@@ -692,6 +706,8 @@ const PreloadedScript = struct {
 };
 
 const testing = @import("../testing.zig");
+const Cache = @import("../network/cache/Cache.zig");
+const SqliteCache = @import("../network/cache/SqliteCache.zig");
 const Inbox = @import("../Inbox.zig");
 
 test "ScriptManager: PreloadedScript.shutdownCallback drops a .loading preload" {
@@ -853,4 +869,165 @@ test "ScriptManager: a failed preload is consumed, not refetched" {
         \\window.classic_error && window.module_error && window.import_error &&
         \\!window.failed_classic_ran && !window.failed_module_ran
     , 2000);
+}
+
+// https://html.spec.whatwg.org/multipage/webappapis.html#muted-errors
+// A classic script fetched cross-origin without a `crossorigin` attribute
+// is fetched in no-cors mode: its response is opaque, so an uncaught
+// exception must be reported to window.onerror as "Script error." with no
+// location, stack, or error object.
+test "ScriptManager: a cross-origin classic script's exceptions are muted" {
+    testing.silenceLog(&.{.page_error});
+
+    const page = try testing.pageTest("mcp_nav.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    try ls.local.eval(
+        \\window.caught = null;
+        \\window.addEventListener('error', (e) => {
+        \\  window.caught = { message: e.message, filename: e.filename, lineno: e.lineno, colno: e.colno, error: e.error };
+        \\});
+        \\const s = document.createElement('script');
+        \\s.src = 'http://localhost:9582/src/browser/tests/throws.js';
+        \\document.head.appendChild(s);
+    , null);
+
+    var runner = testing.test_session.runner(.{});
+    try runner.waitForScript(page.frame_id, "window.caught !== null", 2000);
+
+    const caught = try ls.local.exec("JSON.stringify({ ...window.caught, error: window.caught.error == null })", null);
+    try testing.expectEqual(
+        "{\"message\":\"Script error.\",\"filename\":\"\",\"lineno\":0,\"colno\":0,\"error\":true}",
+        try caught.toStringSlice(),
+    );
+}
+
+test "ScriptManager: a same-origin classic script's exceptions are not muted" {
+    testing.silenceLog(&.{.page_error});
+
+    const page = try testing.pageTest("mcp_nav.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    try ls.local.eval(
+        \\window.caught = null;
+        \\window.addEventListener('error', (e) => {
+        \\  window.caught = { message: e.message, filename: e.filename, error: e.error };
+        \\});
+        \\const s = document.createElement('script');
+        \\s.src = 'http://127.0.0.1:9582/src/browser/tests/throws.js';
+        \\document.head.appendChild(s);
+    , null);
+
+    var runner = testing.test_session.runner(.{});
+    try runner.waitForScript(page.frame_id, "window.caught !== null", 2000);
+
+    const caught = try ls.local.exec("JSON.stringify({ ...window.caught, error: window.caught.error == null })", null);
+    try testing.expectEqual(
+        "{\"message\":\"Error: boom\",\"filename\":\"http://127.0.0.1:9582/src/browser/tests/throws.js\",\"error\":false}",
+        try caught.toStringSlice(),
+    );
+}
+
+// https://html.spec.whatwg.org/multipage/webappapis.html#muted-errors
+// The raw-HTML prescan preloads a <script src=...> before the parser has
+// seen its attributes, so a cross-origin script's preload fetch always runs
+// in no-cors mode (muted=true). When the actual <script crossorigin=...>
+// element is parsed and adopts that preload, `muted` must be recomputed
+// against this element's real CORS settings, not copied from the preload's
+// no-cors guess.
+test "ScriptManager: adopting a preload recomputes muted for the consuming element's CORS mode" {
+    testing.silenceLog(&.{.page_error});
+
+    const page = try testing.pageTest("fixtures/preload_cors_mismatch.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    var runner = testing.test_session.runner(.{});
+    try runner.waitForScript(page.frame_id, "window.caught !== null", 2000);
+
+    const caught = try ls.local.exec("JSON.stringify({ ...window.caught, error: window.caught.error == null })", null);
+    try testing.expectEqual(
+        "{\"message\":\"Error: boom\",\"filename\":\"http://localhost:9582/src/browser/tests/throws.js\",\"error\":false}",
+        try caught.toStringSlice(),
+    );
+}
+
+// V8 keeps the muted flag baked into a code cache rather than the one the
+// consuming compile asks for, so the cached bytes carry the `muted` they were
+// compiled with and a load whose `muted` differs must compile past them.
+// Loading the same cached cross-origin script without, with, then without
+// `crossorigin` must mute, unmute, then mute again.
+test "ScriptManager: a cached cross-origin script's code cache doesn't carry muted across CORS modes" {
+    testing.silenceLog(&.{.page_error});
+
+    const client = &testing.test_session.browser.http_client;
+    var cache: Cache = .{ .kind = .{ .sqlite = try SqliteCache.init(testing.allocator, .memory, 0, false) } };
+    defer cache.deinit();
+    const previous = client.cache;
+    client.cache = &cache;
+    defer client.cache = previous;
+
+    const page = try testing.pageTest("mcp_nav.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    try ls.local.eval(
+        \\window.caught = null;
+        \\window.addEventListener('error', (e) => {
+        \\  window.caught = { message: e.message, error: e.error == null };
+        \\});
+        \\window.load = (crossorigin) => {
+        \\  window.caught = null;
+        \\  const s = document.createElement('script');
+        \\  if (crossorigin) s.crossOrigin = 'anonymous';
+        \\  s.src = 'http://localhost:9582/src/browser/tests/throws_cacheable.js';
+        \\  document.head.appendChild(s);
+        \\};
+    , null);
+
+    const muted = "{\"message\":\"Script error.\",\"error\":true}";
+    const unmuted = "{\"message\":\"Error: boom\",\"error\":false}";
+    const steps = [_]struct { load: [:0]const u8, expected: []const u8 }{
+        // Fetched and compiled muted; stores muted bytes.
+        .{ .load = "load(false)", .expected = muted },
+        // A cache hit with muted bytes: must not consume them.
+        .{ .load = "load(true)", .expected = unmuted },
+        // Now unmuted bytes are cached: must not consume them either.
+        .{ .load = "load(false)", .expected = muted },
+    };
+
+    var runner = testing.test_session.runner(.{});
+    for (steps) |step| {
+        try ls.local.eval(step.load, null);
+        try runner.waitForScript(page.frame_id, "window.caught !== null", 2000);
+        const caught = try ls.local.exec("JSON.stringify(window.caught)", null);
+        try testing.expectEqual(step.expected, try caught.toStringSlice());
+    }
+
+    // The last load replaced the bytes again: stored muted.
+    const hit = try cache.get(testing.arena_allocator, testing.arena_allocator, .{
+        .url = "http://localhost:9582/src/browser/tests/throws_cacheable.js",
+        .timestamp = @intCast(std.Io.Timestamp.now(testing.io, .boot).toSeconds()),
+        .request_headers = &.{},
+    });
+    try testing.expect(hit.hit.script_cache != null);
+    try testing.expectEqual(true, hit.hit.script_cache_muted);
 }
