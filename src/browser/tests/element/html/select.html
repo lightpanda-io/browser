@@ -8,6 +8,8 @@
   <option value="val3">Option 3</option>
 </select>
 
+<div id=bee>nope</div>
+
 <select id="sel_items"><option value="a">A</option><optgroup label="g"><option value="b" id="bee">B</option></optgroup><option value="c" name="sea">C</option></select>
 
 <select id="select_named" autocomplete="off">
@@ -1139,6 +1141,8 @@
   testing.expectEqual(null, s.item(3));
   testing.expectEqual(null, s.item(-1));
   testing.expectEqual('b', s.namedItem('bee').value);
+  testing.expectEqual('b', s.options.namedItem('bee').value);
+  testing.expectEqual('b', s.options['bee'].value);
   testing.expectEqual('c', s.namedItem('sea').value);
   testing.expectEqual(null, s.namedItem('nope'));
 }
