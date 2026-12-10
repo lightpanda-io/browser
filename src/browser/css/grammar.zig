@@ -40,6 +40,7 @@ pub fn accepts(id: properties.Id, value: []const u8) bool {
         .@"align-self" => isAlignSelf,
         .@"text-combine-upright" => isTextCombineUpright,
         .@"shape-outside" => isShapeOutside,
+        .@"font-size" => isFontSize,
         // Most reads: nothing to tokenize
         else => return true,
     };
@@ -49,6 +50,11 @@ pub fn accepts(id: properties.Id, value: []const u8) bool {
 fn isGap(value: []const u8) bool {
     const c = single(value) orelse return false;
     return c.isKeyword(&.{"normal"}) or c.isLengthPercentage(.non_negative);
+}
+
+fn isFontSize(value: []const u8) bool {
+    const c = single(value) orelse return false;
+    return c.isKeyword(&.{ "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger", "smaller", "math" }) or c.isLengthPercentage(.non_negative);
 }
 
 fn isFlexFactor(value: []const u8) bool {
@@ -438,6 +444,14 @@ test "grammar: accepts" {
     try testing.expect(accepts(.@"shape-outside", "invalid(50px,50px)") == false);
     try testing.expect(accepts(.@"shape-outside", "inset(-50 -50px 50px 50px)") == false);
     try testing.expect(accepts(.@"shape-outside", "ellipse(50px, 50px)") == false);
+
+    try testing.expect(accepts(.@"font-size", "x-Large"));
+    try testing.expect(accepts(.@"font-size", "1.5em"));
+    try testing.expect(accepts(.@"font-size", "0"));
+    try testing.expect(accepts(.@"font-size", "calc(1em - 2px)"));
+    try testing.expect(accepts(.@"font-size", "1.5") == false);
+    try testing.expect(accepts(.@"font-size", "-1px") == false);
+    try testing.expect(accepts(.@"font-size", "bogus") == false);
 
     try testing.expect(accepts(.cursor, "anything at all"));
 }
