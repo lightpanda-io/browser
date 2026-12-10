@@ -78,7 +78,7 @@ fn send(target: *CDP.Target, session_id: []const u8, transfer: *const Transfer, 
 
 pub fn sendWarning(cmd: *CDP.Command, text: []const u8) !void {
     const attached = cmd.attachedSession() orelse return;
-    if (attached.log_enabled == false) {
+    if (!attached.domains.contains(.log)) {
         return;
     }
     return cmd.sendEvent("Log.entryAdded", .{ .entry = .{
