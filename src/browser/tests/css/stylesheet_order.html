@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<head>
+  <script src="../testing.js"></script>
+</head>
+<body>
+  <div id="target" class="order-target">x</div>
+
+<script>
+  // The position of each element's sheet in a StyleSheetList
+  function positions(list, ...els) {
+    const sheets = Array.from(list);
+    return els.map(el => sheets.findIndex(s => s.ownerNode === el));
+  }
+  function style(css) {
+    const el = document.createElement('style');
+    el.textContent = css;
+    return el;
+  }
+  // offsetWidth, as layout reads sheets without --experimental-features computedstyle
+  function width() {
+    return document.getElementById('target').offsetWidth;
+  }
+</script>
+
+<script id="insert_before_existing">
+{
+  // A sheet inserted before another comes first in the list and in the
+  // cascade: of two equally specific rules, the later sheet's wins.
+  const blue = style('.order-target { width: 20px; }');
+  document.head.appendChild(blue);
+  const red = style('.order-target { width: 10px; }');
+  document.head.insertBefore(red, blue);
+
+  const [r, b] = positions(document.styleSheets, red, blue);
+  testing.expectTrue(r >= 0 && r < b);
+  testing.expectEqual(20, width());
+
+  red.remove();
+  blue.remove();
+}
+</script>
+
+<script id="prepend">
+{
+  const blue = style('.order-target { width: 20px; }');
+  document.head.appendChild(blue);
+  const red = style('.order-target { width: 10px; }');
+  document.head.prepend(red);
+
+  testing.expectEqual(0, positions(document.styleSheets, red)[0]);
+  testing.expectEqual(20, width());
+
+  red.remove();
+  blue.remove();
+}
+</script>
+
+<script id="move_same_root">
+{
+  const red = style('.order-target { width: 10px; }');
+  const blue = style('.order-target { width: 20px; }');
+  document.head.append(red, blue);
+  testing.expectEqual(20, width());
+
+  // moving red after blue makes it win
+  document.head.appendChild(red);
+  const [r, b] = positions(document.styleSheets, red, blue);
+  testing.expectTrue(b >= 0 && b < r);
+  testing.expectEqual(10, width());
+
+  // and moving it back makes it lose
+  document.head.insertBefore(red, blue);
+  const [r2, b2] = positions(document.styleSheets, red, blue);
+  testing.expectTrue(r2 >= 0 && r2 < b2);
+  testing.expectEqual(20, width());
+
+  red.remove();
+  blue.remove();
+}
+</script>
+
+<script id="move_inside_subtree">
+{
+  // The style isn't the node moved: its container is
+  const red = style('.order-target { width: 10px; }');
+  const box = document.createElement('div');
+  box.appendChild(red);
+  const blue = style('.order-target { width: 20px; }');
+  document.body.append(box, blue);
+  testing.expectEqual(20, width());
+
+  document.body.appendChild(box);
+  testing.expectEqual(10, width());
+  const [r, b] = positions(document.styleSheets, red, blue);
+  testing.expectTrue(b >= 0 && b < r);
+
+  box.remove();
+  blue.remove();
+}
+</script>
+
+<script id="move_before">
+{
+  const red = style('.order-target { width: 10px; }');
+  const blue = style('.order-target { width: 20px; }');
+  document.head.append(red, blue);
+
+  document.head.moveBefore(blue, red);
+  const [r, b] = positions(document.styleSheets, red, blue);
+  testing.expectTrue(b >= 0 && b < r);
+  testing.expectEqual(10, width());
+
+  red.remove();
+  blue.remove();
+}
+</script>
+
+<script id="move_into_shadow_root">
+{
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const shadow = host.attachShadow({ mode: 'open' });
+  const first = style('p { width: 10px; }');
+  const last = style('p { width: 20px; }');
+  const p = document.createElement('p');
+  shadow.append(first, p);
+
+  // moved from the document into the shadow root, before `first`'s sibling
+  document.body.appendChild(last);
+  shadow.insertBefore(last, first);
+  testing.expectEqual(-1, positions(document.styleSheets, last)[0]);
+  testing.expectEqual([0, 1], positions(shadow.styleSheets, last, first));
+  testing.expectEqual(10, p.offsetWidth);
+
+  // and back out
+  document.body.appendChild(last);
+  testing.expectEqual([0, -1], positions(shadow.styleSheets, first, last));
+  testing.expectTrue(positions(document.styleSheets, last)[0] >= 0);
+
+  host.remove();
+  last.remove();
+}
+</script>
+
+<script id="type_change">
+{
+  // A type that isn't CSS drops the sheet from the list and the cascade
+  // right away, CSS again brings a sheet back
+  const before = document.styleSheets.length;
+  const s = style('.order-target { width: 10px; }');
+  document.head.appendChild(s);
+  testing.expectEqual(before + 1, document.styleSheets.length);
+  testing.expectEqual(10, width());
+
+  s.type = 'text/plain';
+  testing.expectEqual(before, document.styleSheets.length);
+  testing.expectEqual(null, s.sheet);
+  testing.expectTrue(width() != 10);
+
+  s.type = '';
+  testing.expectEqual(before + 1, document.styleSheets.length);
+  testing.expectEqual(10, width());
+
+  // removed while its type isn't CSS, it leaves nothing behind
+  s.type = 'text/plain';
+  s.remove();
+  testing.expectEqual(before, document.styleSheets.length);
+}
+</script>
+
+<script id="link_loaded_before_existing_sheet" type=module>
+  // A link's sheet joins the list when its load completes: it still takes
+  // its place in tree order, not the completion order.
+  const state = await testing.async();
+  const after = style('.order-other { width: 20px; }');
+  document.head.appendChild(after);
+
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = '/styles/visibility.css';
+  const loaded = new Promise(resolve => link.addEventListener('load', resolve));
+  document.head.insertBefore(link, after);
+  await loaded;
+
+  state.resolve();
+  await state.done(() => {
+    const [l, a] = positions(document.styleSheets, link, after);
+    testing.expectTrue(l >= 0 && l < a);
+
+    // moving the loaded link after the style moves its sheet
+    document.head.appendChild(link);
+    const [l2, a2] = positions(document.styleSheets, link, after);
+    testing.expectTrue(a2 >= 0 && a2 < l2);
+
+    link.remove();
+    after.remove();
+  });
+</script>
+</body>
