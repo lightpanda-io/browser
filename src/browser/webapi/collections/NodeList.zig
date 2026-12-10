@@ -19,7 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 
 const Node = @import("../Node.zig");
@@ -64,17 +64,17 @@ pub fn initByName(root: *Node, name: []const u8, frame: *Frame) !*NodeList {
     return list;
 }
 
-pub fn deinit(self: *NodeList, page: *Page) void {
+pub fn deinit(self: *NodeList, group: *PageGroup) void {
     switch (self._data) {
-        .child_nodes => page.factory.destroy(self),
-        .selector_list => |list| list.deinit(page),
-        .radio_node_list => |rnl| rnl._form_collection.releaseRef(page),
+        .child_nodes => group.factory.destroy(self),
+        .selector_list => |list| list.deinit(group),
+        .radio_node_list => |rnl| rnl._form_collection.releaseRef(group),
         .name => |by_name| by_name.arena.release(),
     }
 }
 
-pub fn releaseRef(self: *NodeList, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *NodeList, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *NodeList) void {
@@ -140,12 +140,12 @@ const Iterator = struct {
 
     const Entry = struct { u32, *Node };
 
-    pub fn deinit(self: *Iterator, page: *Page) void {
-        self.list.deinit(page);
+    pub fn deinit(self: *Iterator, group: *PageGroup) void {
+        self.list.deinit(group);
     }
 
-    pub fn releaseRef(self: *Iterator, page: *Page) void {
-        self.list.releaseRef(page);
+    pub fn releaseRef(self: *Iterator, group: *PageGroup) void {
+        self.list.releaseRef(group);
     }
 
     pub fn acquireRef(self: *Iterator) void {

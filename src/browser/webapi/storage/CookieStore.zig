@@ -55,7 +55,7 @@ pub fn attach(self: *CookieStore, exec: *Execution) !void {
 /// Removes this CookieStore from the notification list.
 pub fn detach(self: *CookieStore) void {
     const handle = self._exec orelse return;
-    handle.page().session.notification.unregisterAll(self);
+    handle.pageGroup().session.notification.unregisterAll(self);
     self._exec = null;
 }
 

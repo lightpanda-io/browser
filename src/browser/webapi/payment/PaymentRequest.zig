@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const URL = @import("../../URL.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 
 const EventTarget = @import("../EventTarget.zig");
@@ -156,7 +156,7 @@ pub const Pending = struct {
         const base = event.asEvent();
         // dispatchDirect drops its reference before returning.
         base.acquireRef();
-        defer base.releaseRef(exec.page);
+        defer base.releaseRef(exec.page.group);
         request.acquireRef();
         self._changing = true;
         frame._event_manager.dispatchDirect(request.asEventTarget(), base, .{ .context = "payment.methodchange" }) catch {};
@@ -212,7 +212,7 @@ pub const Pending = struct {
 
     // Answers the change and drops the reference changeMethod took.
     fn finishUpdate(self: *Pending, details_json: ?[]const u8) void {
-        defer self.owner().releaseRef(self._exec.page());
+        defer self.owner().releaseRef(self._exec.pageGroup());
         self.answerChange(details_json);
     }
 
@@ -224,11 +224,11 @@ pub const Pending = struct {
     /// Like Chrome, a rejected or invalid update ends the payment.
     fn failUpdate(self: *Pending, local: *const js.Local, failure: Failure) void {
         const request = self.owner();
-        defer request.releaseRef(self._exec.page());
+        defer request.releaseRef(self._exec.pageGroup());
         std.debug.assert(self._changing);
         self._changing = false;
         const resolver = self.dismiss() orelse return self.unwatchWhenIdle();
-        defer request.releaseRef(self._exec.page());
+        defer request.releaseRef(self._exec.pageGroup());
         defer resolver.release();
         const promise = resolver.local(local);
         switch (failure) {
@@ -240,7 +240,7 @@ pub const Pending = struct {
     // A pending update whose frame goes away never settles.
     fn unwatchWhenIdle(self: *Pending) void {
         if (self._resolver != null or self._changing) return;
-        self._exec.page().session.notification.unregister(.frame_destroyed, self.owner());
+        self._exec.pageGroup().session.notification.unregister(.frame_destroyed, self.owner());
     }
 
     fn answerChange(self: *Pending, details_json: ?[]const u8) void {
@@ -258,7 +258,7 @@ pub const Pending = struct {
     pub fn settle(self: *Pending, result: Hook.ShowResult) void {
         const resolver = self.end() orelse return;
         const request = self.owner();
-        defer request.releaseRef(self._exec.page());
+        defer request.releaseRef(self._exec.pageGroup());
         defer resolver.release();
         const exec = self._exec.get() orelse return;
 
@@ -306,7 +306,7 @@ pub const Pending = struct {
     fn end(self: *Pending) ?js.PromiseResolver.Global {
         const resolver = self._resolver orelse return null;
         self._resolver = null;
-        self._exec.page().session.payment_showing = false;
+        self._exec.pageGroup().session.payment_showing = false;
         self.unwatchWhenIdle();
         return resolver;
     }
@@ -453,14 +453,14 @@ pub fn isInteractive(self: *const PaymentRequest) bool {
     return self._pending._resolver != null;
 }
 
-pub fn deinit(self: *PaymentRequest, page: *Page) void {
-    page.session.notification.unregister(.frame_destroyed, self);
-    page.removeTarget(self._proto);
+pub fn deinit(self: *PaymentRequest, group: *PageGroup) void {
+    group.session.notification.unregister(.frame_destroyed, self);
+    group.removeTarget(self._proto);
     self._arena.release();
 }
 
-pub fn releaseRef(self: *PaymentRequest, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *PaymentRequest, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *PaymentRequest) void {
@@ -717,7 +717,7 @@ pub fn show(self: *PaymentRequest, _: ?js.Value, exec: *const Execution) !js.Pro
         // Unless the host already settled it, against the contract.
         if (self._pending.end()) |unsettled| {
             unsettled.release();
-            self.releaseRef(exec.page);
+            self.releaseRef(exec.page.group);
         }
         return error.NotSupported;
     }
@@ -726,7 +726,7 @@ pub fn show(self: *PaymentRequest, _: ?js.Value, exec: *const Execution) !js.Pro
 
 pub fn abort(self: *PaymentRequest, exec: *const Execution) !js.Promise {
     const resolver = self._pending.dismiss() orelse return error.InvalidStateError;
-    defer self.releaseRef(exec.page);
+    defer self.releaseRef(exec.page.group);
     defer resolver.release();
     const local = exec.js.local.?;
     // Settled without a microtask checkpoint: the caller is still running.
@@ -744,10 +744,10 @@ fn onFrameDestroyed(ctx: *anyopaque, frame: *const Frame) !void {
     }
     const changing = pending._changing;
     pending._changing = false;
-    defer if (changing) self.releaseRef(frame.page);
+    defer if (changing) self.releaseRef(frame.page_group);
     if (pending.dismiss()) |resolver| {
         resolver.release();
-        self.releaseRef(frame.page);
+        self.releaseRef(frame.page_group);
     } else {
         pending.unwatchWhenIdle();
     }
@@ -877,7 +877,7 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
             self.update_count += 1;
             if (self.update_count == 1) {
                 self.change_json = "{\"callbackTrigger\":\"SHIPPING_ADDRESS\"}";
-                pending._exec.page().frame.js.scheduler.add(self, change, 0, .{ .name = "payment change" }) catch unreachable;
+                pending._exec.page().?.frame.js.scheduler.add(self, change, 0, .{ .name = "payment change" }) catch unreachable;
                 return;
             }
             self.scheduleSettle(pending, .{ .ok = .{ .method_name = "https://google.com/pay", .details_json = "{}" } }, 0);
@@ -887,7 +887,7 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
             const s = &self.settles[self.settle_count];
             self.settle_count += 1;
             s.* = .{ .pending = pending, .result = result };
-            pending._exec.page().frame.js.scheduler.add(s, Settle.run, delay, .{ .name = "payment settle" }) catch unreachable;
+            pending._exec.page().?.frame.js.scheduler.add(s, Settle.run, delay, .{ .name = "payment settle" }) catch unreachable;
         }
 
         const Settle = struct {
@@ -923,14 +923,14 @@ test "WebApi: PaymentRequest with Session.payment_hook" {
             if (std.mem.eql(u8, id, "wait")) return true;
             if (std.mem.eql(u8, id, "change")) {
                 self.change_pending = pending;
-                pending._exec.page().frame.js.scheduler.add(self, change, 0, .{ .name = "payment change" }) catch unreachable;
+                pending._exec.page().?.frame.js.scheduler.add(self, change, 0, .{ .name = "payment change" }) catch unreachable;
                 return true;
             }
             if (std.mem.startsWith(u8, id, "change-")) {
                 const once = &self.once[self.once_count];
                 self.once_count += 1;
                 once.* = .{ .pending = pending };
-                pending._exec.page().frame.js.scheduler.add(once, Once.run, 0, .{ .name = "payment change" }) catch unreachable;
+                pending._exec.page().?.frame.js.scheduler.add(once, Once.run, 0, .{ .name = "payment change" }) catch unreachable;
                 return true;
             }
             const result: Hook.ShowResult = if (std.mem.eql(u8, id, "abort"))

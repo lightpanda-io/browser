@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
 const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 
 const String = lp.String;
 const Execution = js.Execution;
@@ -119,13 +120,13 @@ fn validateDimension(value: usize) !void {
     }
 }
 
-pub fn deinit(self: *ImageData, page: *Page) void {
+pub fn deinit(self: *ImageData, group: *PageGroup) void {
     self._data.release();
-    page.factory.destroy(self);
+    group.factory.destroy(self);
 }
 
-pub fn releaseRef(self: *ImageData, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *ImageData, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *ImageData) void {

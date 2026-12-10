@@ -373,7 +373,7 @@ const DeliverCallback = struct {
     }
 
     fn deinit(self: *DeliverCallback) void {
-        self.port._exec.page().factory.destroy(self);
+        self.port._exec.pageGroup().factory.destroy(self);
     }
 
     fn run(ctx: *anyopaque) !?u32 {

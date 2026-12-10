@@ -28,6 +28,7 @@ const js = @import("../js/js.zig");
 
 const Frame = @import("../Frame.zig");
 const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 
 const Node = @import("../webapi/Node.zig");
 const Event = @import("../webapi/Event.zig");
@@ -115,24 +116,24 @@ pub const Rendering = struct {
 
 // Releases the frame's references to its registered observers. Called from
 // Frame.deinit.
-pub fn deinit(frame: *Frame, page: *Page) void {
+pub fn deinit(frame: *Frame, group: *PageGroup) void {
     var node: ?*std.DoublyLinkedList.Node = frame._mutation.observers.first;
     while (node) |n| {
         node = n.next; // capture before we potentially delete observer
         const observer: *MutationObserver = @fieldParentPtr("node", n);
         // Another realm can keep the observer, and disconnect it later.
         observer._frame = null;
-        observer.releaseRef(page);
+        observer.releaseRef(group);
     }
     frame._mutation.observers = .{};
 
     for (frame._intersection.observers.items) |observer| {
-        observer.releaseRef(page);
+        observer.releaseRef(group);
     }
     frame._intersection.observers.clearRetainingCapacity();
 
     for (frame._resize.observers.items) |observer| {
-        observer.releaseRef(page);
+        observer.releaseRef(group);
     }
     frame._resize.observers.clearRetainingCapacity();
 }
@@ -149,7 +150,7 @@ pub fn unregisterMutationObserver(observer: *MutationObserver, page: *Page) void
     observer._frame = null;
     const frame = handle.get() orelse return;
     frame._mutation.observers.remove(&observer.node);
-    observer.releaseRef(page);
+    observer.releaseRef(page.group);
 }
 
 pub fn registerIntersectionObserver(frame: *Frame, observer: *IntersectionObserver) !void {
@@ -160,7 +161,7 @@ pub fn registerIntersectionObserver(frame: *Frame, observer: *IntersectionObserv
 pub fn unregisterIntersectionObserver(frame: *Frame, observer: *IntersectionObserver) void {
     for (frame._intersection.observers.items, 0..) |obs, i| {
         if (obs == observer) {
-            observer.releaseRef(frame.page);
+            observer.releaseRef(frame.page_group);
             _ = frame._intersection.observers.orderedRemove(i);
             return;
         }
@@ -175,7 +176,7 @@ pub fn registerResizeObserver(frame: *Frame, observer: *ResizeObserver) !void {
 pub fn unregisterResizeObserver(frame: *Frame, observer: *ResizeObserver) void {
     for (frame._resize.observers.items, 0..) |obs, i| {
         if (obs == observer) {
-            observer.releaseRef(frame.page);
+            observer.releaseRef(frame.page_group);
             _ = frame._resize.observers.orderedRemove(i);
             return;
         }
@@ -333,7 +334,7 @@ fn deliverResizes(frame: *Frame, local: *const js.Local) void {
                 observer.acquireRef();
             }
             defer for (observers) |observer| {
-                observer.releaseRef(frame.page);
+                observer.releaseRef(frame.page_group);
             };
 
             const attribution = frame.js.attribution;
@@ -436,7 +437,7 @@ fn disconnectRunawayIntersectionObservers(frame: *Frame) void {
 
     for (frame._intersection.observers.items) |observer| {
         observer.reset(frame.page);
-        observer.releaseRef(frame.page);
+        observer.releaseRef(frame.page_group);
     }
     frame._intersection.observers.clearRetainingCapacity();
 }
@@ -477,7 +478,7 @@ pub fn deliverIntersections(frame: *Frame) void {
         observer.acquireRef();
     }
     defer for (observers) |observer| {
-        observer.releaseRef(frame.page);
+        observer.releaseRef(frame.page_group);
     };
 
     const attribution = frame.js.attribution;
@@ -554,7 +555,7 @@ pub fn deliverMutations(frame: *Frame) void {
     // get records during this phase will only be processed on the next microtask tick.
     var notify: std.ArrayList(*MutationObserver) = .empty;
     defer for (notify.items) |observer| {
-        observer.releaseRef(frame.page);
+        observer.releaseRef(frame.page_group);
     };
     var it: ?*std.DoublyLinkedList.Node = frame._mutation.observers.first;
     while (it) |node| : (it = node.next) {

@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 
 const Node = @import("Node.zig");
 const Range = @import("Range.zig");
@@ -49,7 +49,7 @@ pub fn acquireRef(self: *AbstractRange) void {
     self._rc.acquire();
 }
 
-pub fn deinit(self: *AbstractRange, _: *Page) void {
+pub fn deinit(self: *AbstractRange, _: *PageGroup) void {
     // StaticRanges are never registered in the live-range list
     if (self._type != .static_range) {
         // A frame whose context is gone doesn't walk its list anymore.
@@ -60,8 +60,8 @@ pub fn deinit(self: *AbstractRange, _: *Page) void {
     self._arena.release();
 }
 
-pub fn releaseRef(self: *AbstractRange, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *AbstractRange, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub const Type = union(enum) {

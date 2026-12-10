@@ -73,8 +73,8 @@ const parsererror_ns = "http://www.mozilla.org/newlayout/xml/parsererror.xml";
 fn parserErrorDocument(frame: *Frame) !*Document.XMLDocument {
     const doc = try frame._factory.document(Document.XMLDocument{ ._proto = undefined });
     const root = try Frame.node_factory.createElementNS(doc.asDocument(), .unknown, "parsererror", null);
-    const page = doc.asDocument()._page;
-    try page.state.element_namespace_uris.put(page.arena, root.as(Node.Element), parsererror_ns);
+    const group = doc.asDocument()._page_group;
+    try group.element_namespace_uris.put(group.arena, root.as(Node.Element), parsererror_ns);
     const text = try Frame.node_factory.createTextNode(doc.asDocument(), "error");
     _ = try root.appendChild(text, frame);
     _ = try doc.asNode().appendChild(root, frame);

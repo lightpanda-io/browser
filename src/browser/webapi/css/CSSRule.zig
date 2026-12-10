@@ -179,7 +179,7 @@ pub fn childStore(self: *CSSRule, frame: *Frame) !*RuleStore {
     const own = self.entry();
     // A style rule's is only created when something is nested in it
     const store = own._children orelse blk: {
-        const store = try RuleStore.init(frame.page_state.recycling, self._store._sheet, self._store._depth + 1);
+        const store = try RuleStore.init(frame.page_group.recycling, self._store._sheet, self._store._depth + 1);
         store._detached = self._store._detached;
         own._children = store;
         break :blk store;

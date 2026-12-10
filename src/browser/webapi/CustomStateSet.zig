@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 
 const log = lp.log;
@@ -103,7 +103,7 @@ fn forEach(self: *CustomStateSet, cb_: js.Function, js_this_: ?js.Object, exec: 
 
     var it = Iterator{ .set = self };
     it.acquireRef();
-    defer it.releaseRef(exec.page);
+    defer it.releaseRef(exec.page.group);
 
     while (it.next(exec)) |entry| {
         var caught: js.TryCatch.Caught = .{};
@@ -142,7 +142,7 @@ pub const Iterator = struct {
         self.set._iterators += 1;
     }
 
-    pub fn releaseRef(self: *Iterator, _: *Page) void {
+    pub fn releaseRef(self: *Iterator, _: *PageGroup) void {
         self.set._iterators -= 1;
     }
 };

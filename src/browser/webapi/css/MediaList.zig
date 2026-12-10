@@ -45,7 +45,7 @@ fn setMediaText(self: *const MediaList, value: js.Value, frame: *Frame) !void {
 
 pub fn setText(media_rule: *CSSMediaRule, value: []const u8, frame: *Frame) !void {
     const rule = media_rule.asCSSRule();
-    try rule.entry().setPrelude(frame.page_state.recycling, try normalize(frame.local_arena, value));
+    try rule.entry().setPrelude(frame.page_group.recycling, try normalize(frame.local_arena, value));
     rule.changed(frame);
 }
 

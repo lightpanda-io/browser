@@ -22,6 +22,7 @@ const crypto = @import("../../sys/libcrypto.zig");
 
 const js = @import("../js/js.zig");
 const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const common = @import("crypto/common.zig");
 
 const Execution = js.Execution;
@@ -122,7 +123,7 @@ pub fn init(exec: *const Execution, key: CryptoKey) !*CryptoKey {
     return self;
 }
 
-pub fn deinit(self: *CryptoKey, _: *Page) void {
+pub fn deinit(self: *CryptoKey, _: *PageGroup) void {
     switch (self._vary) {
         .pkey => |pkey| crypto.EVP_PKEY_free(pkey),
         .none, .digest => {},
@@ -232,8 +233,8 @@ fn readOptionalUint32(reader: *js.StructuredReader) !?u32 {
     return try reader.readUint32();
 }
 
-pub fn releaseRef(self: *CryptoKey, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *CryptoKey, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *CryptoKey) void {

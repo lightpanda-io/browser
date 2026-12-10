@@ -66,7 +66,7 @@ pub fn attributeRemoved(element: *Element, name: String, old: String, frame: *Fr
 
 fn attributeChanged(element: *Element, name: String, old: ?[]const u8, new: ?[]const u8, frame: *Frame) void {
     if (liveCollectionsRead(element, name)) {
-        frame.page_state.dom_version += 1;
+        frame.page_group.dom_version += 1;
     }
     // A frameless document (DOMParser, XHR) has no styles
     const owner = element.ownerFrame(frame) orelse return;
@@ -129,7 +129,7 @@ fn hoverDetached(parent: *Node, child: *Node, frame: *Frame) void {
 }
 
 fn treeChanged(parent: *Node, child: *Node, previous: ?*Node, next: ?*Node, op: StyleManager.TreeChange, frame: *Frame) void {
-    frame.page_state.dom_version += 1;
+    frame.page_group.dom_version += 1;
     if (op == .inserted) {
         // Attached or not: a subtree moved into a detached one is one more
         // move away from being inserted back
@@ -159,7 +159,7 @@ fn treeChanged(parent: *Node, child: *Node, previous: ?*Node, next: ?*Node, op: 
 /// parser's root memo stays valid (an insertion never changes an existing
 /// node's root).
 pub fn parserInserted(parent: *Node, child: *Node, frame: *Frame) void {
-    frame.page_state.parser_inserts += 1;
+    frame.page_group.parser_inserts += 1;
     // The adoption agency moves elements the parser already inserted
     frame._style_manager.ancestorsMoved(child);
     // During a parse insert, only a fragment can be detached.
@@ -181,7 +181,7 @@ pub fn parserInserted(parent: *Node, child: *Node, frame: *Frame) void {
 /// inserts through the leaves anyway.
 pub fn fragmentParsed(parent: *Node, frame: *Frame) void {
     if (detachedHandled(parent, frame)) {
-        frame.page_state.dom_version += 1;
+        frame.page_group.dom_version += 1;
         return;
     }
     domChanged(frame);
@@ -213,7 +213,7 @@ pub fn stateChanged(element: *Element, state: State, frame: *Frame) void {
         .value, .checked, .indeterminate => if (handled == false) styleChanged(frame),
         .defined => {
             if (joinsFormControls(element)) {
-                frame.page_state.dom_version += 1;
+                frame.page_group.dom_version += 1;
             }
             if (handled == false) {
                 styleChanged(frame);
@@ -221,7 +221,7 @@ pub fn stateChanged(element: *Element, state: State, frame: *Frame) void {
         },
         .popover_open => if (handled == false) renderingChanged(frame),
         .selectedness => if (handled) {
-            frame.page_state.dom_version += 1;
+            frame.page_group.dom_version += 1;
         } else domChanged(frame),
     }
 }
@@ -244,7 +244,7 @@ pub fn hoverChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
         frame._style_manager.hoverChanged(old.?, new.?))
     {
         // getComputedStyle also caches declarations the layout manager never tracks.
-        frame.page_state.cascade_version += 1;
+        frame.page_group.cascade_version += 1;
         layoutObserversChanged(frame);
         return;
     }
@@ -258,7 +258,7 @@ pub fn focusChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
     const owner = element.ownerFrame(frame) orelse return;
     // StyleManager only tracks this in the rules it tracks, so we have to
     // invalidate the entire cascade cache for this.
-    frame.page_state.cascade_version += 1;
+    frame.page_group.cascade_version += 1;
     if (owner._style_manager.focusChanged(old, new) == false) {
         styleChanged(frame);
     }
@@ -305,7 +305,7 @@ fn detachedHandled(node: *Node, frame: *Frame) bool {
     if (node.isConnected()) {
         return false;
     }
-    frame.page_state.cascade_version += 1;
+    frame.page_group.cascade_version += 1;
     // A frameless document (DOMParser, XHR) has no StyleManager
     const owner = node.ownerFrame(frame) orelse return true;
     return owner._style_manager.detachedChanged(node);
@@ -314,7 +314,7 @@ fn detachedHandled(node: *Node, frame: *Frame) bool {
 // An attribute only getComputedStyle's cascade reads moves no other version.
 fn cascadeReads(owner: *Frame, name: String, frame: *Frame) void {
     if (owner._style_manager.cascade.readsAttribute(name.str())) {
-        frame.page_state.cascade_version += 1;
+        frame.page_group.cascade_version += 1;
     }
 }
 
@@ -336,7 +336,7 @@ fn liveCollectionsRead(element: *Element, name: String) bool {
 }
 
 fn domChanged(frame: *Frame) void {
-    frame.page_state.dom_version += 1;
+    frame.page_group.dom_version += 1;
     renderingChanged(frame);
 }
 
@@ -356,7 +356,7 @@ fn layoutObserversChanged(frame: *Frame) void {
 /// Stamps the cascade: any change that can alter a selector match or cascade
 /// result, including non-tree state that live collections never see.
 fn styleChanged(frame: *Frame) void {
-    frame.page_state.style_version += 1;
+    frame.page_group.style_version += 1;
 }
 
 const testing = @import("../../testing.zig");
@@ -370,32 +370,32 @@ test "change: only attributes a live collection reads move dom_version" {
     const div = try doc.createElement("div", null, frame);
     _ = try html.appendChild(div.asNode(), frame);
 
-    const version = frame.page_state.dom_version;
+    const version = frame.page_group.dom_version;
     try div.setAttribute(comptime .wrap("style"), comptime .wrap("color: red"), frame);
     try div.setAttribute(comptime .wrap("data-x"), comptime .wrap("1"), frame);
     try div.setAttribute(comptime .wrap("aria-label"), comptime .wrap("x"), frame);
     try div.removeAttribute(comptime .wrap("data-x"), frame);
-    try testing.expectEqual(version, frame.page_state.dom_version);
+    try testing.expectEqual(version, frame.page_group.dom_version);
 
     inline for (.{ "class", "name", "id", "href", "form", "type" }) |name| {
-        const before = frame.page_state.dom_version;
+        const before = frame.page_group.dom_version;
         try div.setAttribute(comptime .wrap(name), comptime .wrap("v"), frame);
-        try testing.expect(frame.page_state.dom_version != before);
+        try testing.expect(frame.page_group.dom_version != before);
     }
 
     // A parentless element is in no collection, whatever the name
     const fresh = try doc.createElement("a", null, frame);
-    const detached = frame.page_state.dom_version;
+    const detached = frame.page_group.dom_version;
     try fresh.setAttribute(comptime .wrap("class"), comptime .wrap("c"), frame);
     try fresh.setAttribute(comptime .wrap("href"), comptime .wrap("/x"), frame);
-    try testing.expectEqual(detached, frame.page_state.dom_version);
+    try testing.expectEqual(detached, frame.page_group.dom_version);
 
     // and inserting it is the change collections see
     _ = try html.appendChild(fresh.asNode(), frame);
-    try testing.expect(frame.page_state.dom_version != detached);
+    try testing.expect(frame.page_group.dom_version != detached);
 
     // An open popover is no collection's business
-    const popover = frame.page_state.dom_version;
+    const popover = frame.page_group.dom_version;
     stateChanged(div, .popover_open, frame);
-    try testing.expectEqual(popover, frame.page_state.dom_version);
+    try testing.expectEqual(popover, frame.page_group.dom_version);
 }

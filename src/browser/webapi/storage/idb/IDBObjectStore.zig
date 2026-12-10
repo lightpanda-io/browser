@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../../js/js.zig");
-const Page = @import("../../../Page.zig");
+const PageGroup = @import("../../../PageGroup.zig");
 
 const idb = @import("idb.zig");
 const Key = @import("Key.zig");
@@ -78,8 +78,8 @@ pub fn acquireRef(self: *IDBObjectStore) void {
     self._txn.acquireRef();
 }
 
-pub fn releaseRef(self: *IDBObjectStore, page: *Page) void {
-    self._txn.releaseRef(page);
+pub fn releaseRef(self: *IDBObjectStore, group: *PageGroup) void {
+    self._txn.releaseRef(group);
 }
 
 pub fn add(self: *IDBObjectStore, value: js.Value, key: ?js.Value, exec: *Execution) !*IDBRequest {

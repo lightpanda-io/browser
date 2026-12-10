@@ -147,7 +147,7 @@ pub fn newTrackedSlot(ctx: *Context, handle: anytype) !*GlobalSlot {
     var global: v8.Global = undefined;
     v8.v8__Global__New(ctx.isolate.handle, handle, &global);
     errdefer v8.v8__Global__Reset(&global);
-    return ctx.page.state.globals.track(global);
+    return ctx.page.group.globals.track(global);
 }
 
 // If a function returns a []i32, should that map to a plain-old
@@ -733,20 +733,20 @@ fn backingStoreRefs(handle: *const v8.Value) i64 {
 const testing = @import("../../testing.zig");
 
 // Every finalizable instance of Zig gets 1 FinalizerCallback registered in the
-// Page. This is to ensure that, if v8 doesn't finalize the value, we can
-// release on Page teardown.
+// PageGroup. This is to ensure that, if v8 doesn't finalize the value, we can
+// release on PageGroup teardown.
 pub const FinalizerCallback = struct {
     identity_key: usize,
     finalizer_ptr_id: usize,
-    release_ref: *const fn (ptr_id: usize, page: *Page) void,
+    release_ref: *const fn (ptr_id: usize, group: *PageGroup) void,
 
     // Linked list of Identities referencing this FC.
     identities: ?*FinalizerCallback.Identity = null,
     // Count of active identities (for knowing when to clean up FC).
     identity_count: u8 = 0,
 
-    const Page = @import("../Page.zig");
     const Browser = @import("../Browser.zig");
+    const PageGroup = @import("../PageGroup.zig");
 
     // For every FinalizerCallback we'll have 1+ FinalizerCallback.Identity: one
     // for every identity that gets the instance. In most cases, that'll be 1.
@@ -754,10 +754,10 @@ pub const FinalizerCallback = struct {
     // teardowns — V8 may fire the weak callback any time before the Isolate is
     // torn down — and lets the callback safely check the done flag.
     pub const Identity = struct {
-        // The Page that owns the FinalizerCallback this Identity references.
-        // Only safe to dereference when `done == false`. When done is true,
-        // the Page may have been torn down and this pointer is stale.
-        page: *Page,
+        // The PageGroup that owns the FinalizerCallback this Identity
+        // references. Only safe to dereference when `done == false`. When done
+        // is true, the group may have been torn down and this pointer is stale.
+        group: *PageGroup,
 
         // Stable handle to the pool this struct came from. The weak callback
         // reaches the pool through here (not via page/session) so it stays
@@ -773,8 +773,8 @@ pub const FinalizerCallback = struct {
         done: bool = false,
     };
 
-    // Called during Page teardown to force cleanup regardless of identities.
-    pub fn deinit(self: *FinalizerCallback, page: *Page) void {
+    // Called during PageGroup teardown to force cleanup regardless of identities.
+    pub fn deinit(self: *FinalizerCallback, group: *PageGroup) void {
         // Mark all identities as done so stale V8 weak callbacks
         // won't find the wrong FC if identity_key is reused.
         var id = self.identities;
@@ -782,7 +782,7 @@ pub const FinalizerCallback = struct {
             identity.done = true;
             id = identity.next;
         }
-        self.release_ref(self.finalizer_ptr_id, page);
+        self.release_ref(self.finalizer_ptr_id, group);
     }
 };
 

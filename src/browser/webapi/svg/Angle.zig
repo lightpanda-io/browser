@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const units = @import("../../css/units.zig");
 const Element = @import("../Element.zig");
 
@@ -53,7 +53,7 @@ pub fn detached(frame: *Frame) !*Angle {
     return self;
 }
 
-pub fn deinit(self: *Angle, _: *Page) void {
+pub fn deinit(self: *Angle, _: *PageGroup) void {
     self._arena.release();
 }
 
@@ -61,8 +61,8 @@ pub fn acquireRef(self: *Angle) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *Angle, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Angle, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 fn getUnitType(self: *Angle) u16 {

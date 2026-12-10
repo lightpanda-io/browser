@@ -22,6 +22,7 @@ const lp = @import("lightpanda");
 const js = @import("../js/js.zig");
 const Frame = @import("../Frame.zig");
 const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 
 const File = @import("File.zig");
 const FileList = @import("FileList.zig");
@@ -85,7 +86,7 @@ pub fn init(frame: *Frame) !*DataTransfer {
     return self;
 }
 
-pub fn deinit(self: *DataTransfer, _: *Page) void {
+pub fn deinit(self: *DataTransfer, _: *PageGroup) void {
     self._arena.release();
 }
 
@@ -93,8 +94,8 @@ pub fn acquireRef(self: *DataTransfer) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *DataTransfer, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *DataTransfer, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 // https://html.spec.whatwg.org/multipage/dnd.html#dom-datatransfer-getdata
@@ -223,7 +224,7 @@ pub fn clearItems(self: *DataTransfer, frame: *Frame) !void {
 /// goes to the disabled mode.
 fn detach(it: *DataTransferItem, page: *Page) void {
     switch (it._payload) {
-        .file => |file| file._proto.releaseRef(page),
+        .file => |file| file._proto.releaseRef(page.group),
         .string, .removed => {},
     }
     it._payload = .removed;

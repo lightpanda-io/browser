@@ -36,7 +36,6 @@ const ScriptManager = @This();
 
 // Re-exports so Frame / Context callers don't need to import Base directly.
 pub const Script = ScriptManagerBase.Script;
-const ModuleSource = ScriptManagerBase.ModuleSource;
 
 base: ScriptManagerBase,
 frame: *Frame,

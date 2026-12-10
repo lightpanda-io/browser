@@ -22,6 +22,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const Event = @import("../Event.zig");
 const AudioBuffer = @import("AudioBuffer.zig");
@@ -63,8 +64,8 @@ fn initWithTrusted(arena: *lp.Arena, typ: String, options: Options, trusted: boo
     return event;
 }
 
-pub fn deinit(self: *OfflineAudioCompletionEvent, page: *Page) void {
-    self._rendered_buffer.releaseRef(page);
+pub fn deinit(self: *OfflineAudioCompletionEvent, group: *PageGroup) void {
+    self._rendered_buffer.releaseRef(group);
 }
 
 pub fn asEvent(self: *OfflineAudioCompletionEvent) *Event {

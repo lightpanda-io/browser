@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const reflect = @import("reflect.zig");
 
-const Page = @import("Page.zig");
+const PageGroup = @import("PageGroup.zig");
 const Frame = @import("Frame.zig");
 const DocumentRegistry = @import("DocumentRegistry.zig");
 
@@ -45,22 +45,24 @@ const String = lp.String;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 
-// Shared across all frames of a Page.
+// Shared across all frames of the Pages sharing a PageGroup, which embeds it.
 const Factory = @This();
 
-_page: *Page,
 _arena: Allocator,
 _recycling: Allocator,
 _documents: std.ArrayList(u32) = .empty, // ids of the documents _we_ created
 _document_registry: *DocumentRegistry, // &browser.documents
 
-pub fn init(page: *Page, arena: Allocator, document_registry: *DocumentRegistry) Factory {
+pub fn init(group: *PageGroup, document_registry: *DocumentRegistry) Factory {
     return .{
-        ._page = page,
-        ._arena = arena,
-        ._recycling = page.state.recycling,
+        ._arena = group.arena,
+        ._recycling = group.recycling,
         ._document_registry = document_registry,
     };
+}
+
+fn pageGroup(self: *Factory) *PageGroup {
+    return @fieldParentPtr("factory", self);
 }
 
 pub fn deinit(self: *Factory) void {
@@ -388,14 +390,15 @@ fn documentChain(self: *Factory, comptime types: []const type, opts: DocumentOpt
     chain.setRoot();
     chain.get(0)._owner = index;
 
+    const group = self.pageGroup();
     doc.* = .{
         ._proto = undefined,
         ._type = if (comptime types.len == 2) .generic else typeInit(Document, chain.get(2)),
-        ._page = self._page,
+        ._page_group = group,
         ._index = index,
         ._url = opts.url,
         ._charset = opts.charset,
-        ._ids = .init(self._page.session.browser.allocator),
+        ._ids = .init(group.session.browser.allocator),
     };
     setProto(doc, chain.get(0));
     return chain;

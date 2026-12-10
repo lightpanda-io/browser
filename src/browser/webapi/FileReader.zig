@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
 
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Mime = @import("../Mime.zig");
 const html5ever = @import("../parser/html5ever.zig");
 
@@ -71,13 +71,13 @@ pub fn init(exec: *Execution) !*FileReader {
     });
 }
 
-pub fn deinit(self: *FileReader, page: *Page) void {
-    page.removeTarget(self.asEventTarget());
+pub fn deinit(self: *FileReader, group: *PageGroup) void {
+    group.removeTarget(self.asEventTarget());
     self._arena.release();
 }
 
-pub fn releaseRef(self: *FileReader, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *FileReader, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *FileReader) void {
@@ -152,10 +152,10 @@ fn readInternal(self: *FileReader, blob: *Blob, read_type: ReadType, encoding_: 
     errdefer exec._factory.destroy(task);
 
     blob.acquireRef();
-    errdefer blob.releaseRef(exec.page);
+    errdefer blob.releaseRef(exec.page.group);
 
     self.acquireRef();
-    errdefer self.releaseRef(exec.page);
+    errdefer self.releaseRef(exec.page.group);
 
     try exec._scheduler.add(task, ReadTask.run, 0, .{
         .name = "FileReader.read",
@@ -196,11 +196,11 @@ const ReadTask = struct {
 
     fn deinit(self: *ReadTask) void {
         const reader = self.reader;
-        const page = reader._exec.page();
+        const group = reader._exec.pageGroup();
 
-        self.blob.releaseRef(page);
-        reader.releaseRef(page);
-        page.factory.destroy(self);
+        self.blob.releaseRef(group);
+        reader.releaseRef(group);
+        group.factory.destroy(self);
     }
 
     fn cancelled(ctx: *anyopaque) void {

@@ -29,7 +29,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 
 const Node = @import("Node.zig");
@@ -264,7 +264,7 @@ fn create(configuration_: ?js.Value, permissive_defaults: bool, exec: *const Exe
     return self;
 }
 
-pub fn deinit(self: *Sanitizer, _: *Page) void {
+pub fn deinit(self: *Sanitizer, _: *PageGroup) void {
     self._owned_arena.release();
 }
 
@@ -290,8 +290,8 @@ pub fn acquireRef(self: *Sanitizer) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *Sanitizer, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Sanitizer, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 // `new Sanitizer("default")`, uses the built-in safe defaults
@@ -1030,11 +1030,11 @@ const FromOptions = struct {
     owned: bool,
     sanitizer: *Sanitizer,
 
-    fn release(self: FromOptions, page: *Page) void {
+    fn release(self: FromOptions, group: *PageGroup) void {
         if (self.owned) {
             // We have to free a Sanitizer we created, versus a Sanitizer that
             // was passed to use from JS.
-            self.sanitizer.deinit(page);
+            self.sanitizer.deinit(group);
         }
     }
 };
@@ -1071,7 +1071,7 @@ pub fn setAndFilterHTML(target: *Node, context: *Element, html: []const u8, opti
     }
 
     const resolved = try fromOptions(options, safe, frame);
-    defer if (resolved) |r| r.release(frame.page);
+    defer if (resolved) |r| r.release(frame.page_group);
 
     // Parsed into a detached fragment, so that nothing is connected (no fetch,
     // no custom element reaction) until it's been sanitized.
@@ -1085,7 +1085,7 @@ pub fn setAndFilterHTML(target: *Node, context: *Element, html: []const u8, opti
 
 pub fn parseHTML(html: []const u8, options: ?Options, safe: bool, frame: *Frame) !*Node.Document {
     const resolved = try fromOptions(options, safe, frame);
-    defer if (resolved) |r| r.release(frame.page);
+    defer if (resolved) |r| r.release(frame.page_group);
 
     const document = (try Frame.parse.htmlDocument(frame, html, .{ .allow_declarative_shadow = true })).asDocument();
     document._url = "about:blank";

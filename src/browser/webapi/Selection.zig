@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 const inline_format = @import("../frame/inline_format.zig");
 
@@ -43,15 +43,15 @@ _typing_style: inline_format.TypingStyle = .initFill(null),
 
 pub const init: Selection = .{};
 
-pub fn deinit(self: *Selection, page: *Page) void {
+pub fn deinit(self: *Selection, group: *PageGroup) void {
     if (self._range) |r| {
-        r.asAbstractRange().releaseRef(page);
+        r.asAbstractRange().releaseRef(group);
         self._range = null;
     }
 }
 
-pub fn releaseRef(self: *Selection, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Selection, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *Selection) void {
@@ -724,7 +724,7 @@ pub fn toString(self: *const Selection, frame: *Frame) ![]const u8 {
 fn setRange(self: *Selection, new_range: ?*Range, frame: *Frame) void {
     if (self._range) |existing| {
         existing.asAbstractRange()._has_typing_style = false;
-        _ = existing.asAbstractRange().releaseRef(frame.page);
+        _ = existing.asAbstractRange().releaseRef(frame.page_group);
     }
     if (new_range) |nr| {
         nr.asAbstractRange().acquireRef();

@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Element = @import("../Element.zig");
 const TransformList = @import("TransformList.zig");
 
@@ -54,9 +54,9 @@ pub const Lookup = std.AutoHashMapUnmanaged(Key, *AnimatedTransformList);
 pub fn getOrCreate(element: *Element, kind: Kind, frame: *Frame) !*AnimatedTransformList {
     const key: Key = .{ .element = element, .kind = kind };
     const page = frame.page;
-    const gop = try page.state.svg_animated_transform_lists.getOrPut(page.arena, key);
+    const gop = try page.group.svg_animated_transform_lists.getOrPut(page.arena, key);
     if (!gop.found_existing) {
-        errdefer _ = page.state.svg_animated_transform_lists.remove(key);
+        errdefer _ = page.group.svg_animated_transform_lists.remove(key);
         gop.value_ptr.* = try createForAttribute(element, kind.attributeName(), frame);
     }
     return gop.value_ptr.*;
@@ -71,9 +71,9 @@ fn createForAttribute(element: *Element, attr_name: lp.String, frame: *Frame) !*
     });
 }
 
-pub fn deinit(self: *AnimatedTransformList, page: *Page) void {
-    self._base_val.deinit(page);
-    self._anim_val.deinit(page);
+pub fn deinit(self: *AnimatedTransformList, group: *PageGroup) void {
+    self._base_val.deinit(group);
+    self._anim_val.deinit(group);
 }
 
 pub fn getBaseVal(self: *AnimatedTransformList) *TransformList {

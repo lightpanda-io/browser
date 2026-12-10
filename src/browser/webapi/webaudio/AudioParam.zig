@@ -21,7 +21,7 @@
 const std = @import("std");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const Bus = @import("dsp/Bus.zig");
 const Timeline = @import("dsp/Timeline.zig");
@@ -80,8 +80,8 @@ pub fn acquireRef(self: *AudioParam) void {
     self._context.acquireRef();
 }
 
-pub fn releaseRef(self: *AudioParam, page: *Page) void {
-    self._context.releaseRef(page);
+pub fn releaseRef(self: *AudioParam, group: *PageGroup) void {
+    self._context.releaseRef(group);
 }
 
 // For a node's options dictionary: the initial value, as if set before any

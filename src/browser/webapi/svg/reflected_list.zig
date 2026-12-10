@@ -43,17 +43,17 @@
 const std = @import("std");
 
 const Frame = @import("../../Frame.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 pub fn Mixin(comptime List: type, comptime Item: type, comptime hooks: anytype) type {
     return struct {
-        pub fn deinit(self: *List, page: *Page) void {
+        pub fn deinit(self: *List, group: *PageGroup) void {
             for (self._items.items) |item| {
                 hooks.detachItem(item, self);
-                hooks.releaseItem(item, page);
+                hooks.releaseItem(item, group);
             }
             self._items.clearRetainingCapacity();
-            releaseRetired(self, page);
+            releaseRetired(self, group);
         }
 
         pub fn getLength(self: *List, frame: *Frame) !u32 {
@@ -77,7 +77,7 @@ pub fn Mixin(comptime List: type, comptime Item: type, comptime hooks: anytype) 
             try sync(self, frame);
 
             const prepared = try hooks.prepareItem(self, item, frame);
-            errdefer hooks.releaseItem(prepared, frame.page);
+            errdefer hooks.releaseItem(prepared, frame.page_group);
 
             try retireAll(self, frame);
             try self._items.ensureTotalCapacity(frame.page_arena, 1);
@@ -98,7 +98,7 @@ pub fn Mixin(comptime List: type, comptime Item: type, comptime hooks: anytype) 
             try sync(self, frame);
 
             const prepared = try hooks.prepareItem(self, item, frame);
-            errdefer hooks.releaseItem(prepared, frame.page);
+            errdefer hooks.releaseItem(prepared, frame.page_group);
             const at = @min(@as(usize, index), self._items.items.len);
             const next = try frame.local_arena.alloc(*Item, self._items.items.len + 1);
             @memcpy(next[0..at], self._items.items[0..at]);
@@ -118,7 +118,7 @@ pub fn Mixin(comptime List: type, comptime Item: type, comptime hooks: anytype) 
             if (index >= self._items.items.len) return error.IndexSizeError;
 
             const prepared = try hooks.prepareItem(self, item, frame);
-            errdefer hooks.releaseItem(prepared, frame.page);
+            errdefer hooks.releaseItem(prepared, frame.page_group);
             const next = try frame.local_arena.dupe(*Item, self._items.items);
             next[index] = prepared;
 
@@ -158,7 +158,7 @@ pub fn Mixin(comptime List: type, comptime Item: type, comptime hooks: anytype) 
         }
 
         pub fn sync(self: *List, frame: *Frame) !void {
-            releaseRetired(self, frame.page);
+            releaseRetired(self, frame.page_group);
 
             const raw = self._element.getAttributeSafe(hooks.attrName(self)) orelse "";
             if (self._synced and std.mem.eql(u8, self._snapshot.items, raw)) {
@@ -170,7 +170,7 @@ pub fn Mixin(comptime List: type, comptime Item: type, comptime hooks: anytype) 
                 error.SyntaxError => std.ArrayList(*Item).empty,
                 else => return err,
             };
-            errdefer for (parsed.items) |item| hooks.releaseItem(item, frame.page);
+            errdefer for (parsed.items) |item| hooks.releaseItem(item, frame.page_group);
 
             self._snapshot.clearRetainingCapacity();
             try self._snapshot.appendSlice(frame.page_arena, raw);
@@ -188,9 +188,9 @@ pub fn Mixin(comptime List: type, comptime Item: type, comptime hooks: anytype) 
         // removeItem's return value has no JS wrapper until the bridge wraps
         // it after we return. By the next operation, anything still reachable
         // holds its own ref.
-        fn releaseRetired(self: *List, page: *Page) void {
+        fn releaseRetired(self: *List, group: *PageGroup) void {
             for (self._retired.items) |item| {
-                hooks.releaseItem(item, page);
+                hooks.releaseItem(item, group);
             }
             self._retired.clearRetainingCapacity();
         }

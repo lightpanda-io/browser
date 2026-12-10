@@ -28,7 +28,6 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const Frame = @import("../Frame.zig");
-const dump = @import("../dump.zig");
 const Node = @import("../webapi/Node.zig");
 const Range = @import("../webapi/Range.zig");
 const Element = @import("../webapi/Element.zig");
@@ -493,7 +492,7 @@ fn copyOrCut(frame: *Frame, comptime kind: enum { copy, cut }) !bool {
     const browser = frame._session.browser;
     const data_transfer = try DataTransfer.init(frame);
     data_transfer.acquireRef();
-    defer data_transfer.releaseRef(frame.page);
+    defer data_transfer.releaseRef(frame.page_group);
     data_transfer._effect_allowed = "uninitialized";
 
     const event = try ClipboardEvent.initTrusted(@tagName(kind), .{

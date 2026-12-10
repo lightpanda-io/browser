@@ -21,7 +21,7 @@
 const std = @import("std");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Factory = @import("../../Factory.zig");
 
 const EventTarget = @import("../EventTarget.zig");
@@ -111,14 +111,14 @@ fn asNode(self: *AudioBufferSourceNode) *AudioNode {
 }
 
 // The context releases what its nodes hold when it goes away.
-pub fn deinit(self: *AudioBufferSourceNode, page: *Page) void {
-    self.releaseBuffer(page);
+pub fn deinit(self: *AudioBufferSourceNode, group: *PageGroup) void {
+    self.releaseBuffer(group);
 }
 
-fn releaseBuffer(self: *AudioBufferSourceNode, page: *Page) void {
+fn releaseBuffer(self: *AudioBufferSourceNode, group: *PageGroup) void {
     if (self._buffer) |buffer| {
         self._buffer = null;
-        buffer.releaseRef(page);
+        buffer.releaseRef(group);
     }
 }
 
@@ -128,7 +128,7 @@ fn getBuffer(self: *const AudioBufferSourceNode) ?*AudioBuffer {
 
 fn setBuffer(self: *AudioBufferSourceNode, buffer_: ?*AudioBuffer) !void {
     const buffer = buffer_ orelse {
-        self.releaseBuffer(self.asNode()._context._page);
+        self.releaseBuffer(self.asNode()._context._page_group);
         return;
     };
     if (self._buffer_set) {
@@ -136,7 +136,7 @@ fn setBuffer(self: *AudioBufferSourceNode, buffer_: ?*AudioBuffer) !void {
     }
     self._buffer_set = true;
     buffer.acquireRef();
-    self.releaseBuffer(self.asNode()._context._page);
+    self.releaseBuffer(self.asNode()._context._page_group);
     self._buffer = buffer;
 }
 

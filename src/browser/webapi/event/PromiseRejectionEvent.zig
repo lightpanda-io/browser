@@ -19,6 +19,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const Event = @import("../Event.zig");
 
@@ -58,7 +59,7 @@ pub fn init(typ: []const u8, opts: Options, page: *Page) !*PromiseRejectionEvent
     return event;
 }
 
-pub fn deinit(self: *PromiseRejectionEvent, _: *Page) void {
+pub fn deinit(self: *PromiseRejectionEvent, _: *PageGroup) void {
     if (self._reason) |r| {
         r.release();
     }

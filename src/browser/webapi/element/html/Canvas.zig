@@ -177,7 +177,7 @@ const ToBlobCallback = struct {
             blob = b;
         }
         defer if (blob) |b| {
-            b.releaseRef(exec.page);
+            b.releaseRef(exec.page.group);
         };
 
         var ls: js.Local.Scope = undefined;

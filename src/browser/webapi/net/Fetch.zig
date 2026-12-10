@@ -78,7 +78,7 @@ pub fn init(input: Input, options: ?InitOpts, exec: *const Execution) !js.Promis
     // This Request is never exposed to JS. makeRequest dupes the url/body
     // into the transfer, so nothing references it once we return.
     request.acquireRef();
-    defer request.releaseRef(exec.page);
+    defer request.releaseRef(exec.page.group);
 
     if (request._mode == .navigate) {
         return exec.js.typeError("Fetch can't be navigate");
@@ -108,7 +108,7 @@ pub fn start(request: *Request, completion: Completion, exec: *const Execution) 
 
 fn submit(request: *Request, body: ?[]const u8, sink: Sink, exec: *const Execution) !void {
     const response = try Response.initPending(exec);
-    errdefer response.deinit(exec.page);
+    errdefer response.deinit(exec.page.group);
 
     const fetch = try response._arena.create(Fetch);
     fetch.* = .{
@@ -202,7 +202,9 @@ fn httpHeaderDoneCallback(transfer: *Transfer) !Transfer.HeaderResult {
     const is_opaque = self._no_cors and transfer.client.obey_cors and transfer._cors_cross_origin;
 
     const status = transfer.responseStatus().?;
-    self._exec.page().status.noteResponse(.fetch, transfer);
+    if (self._exec.page()) |page| {
+        page.status.noteResponse(.fetch, transfer);
+    }
     if (is_opaque or Response.isNullBodyStatus(status) or (self._manual_redirect and HttpClient.isRedirectStatus(status))) {
         self._null_body = true;
     }
@@ -302,16 +304,15 @@ fn httpDoneCallback(transfer: *Transfer) !void {
         .promise => |resolver| resolver,
         .completion => |completion| {
             self._owns_response = false;
-            defer response.deinit(self._exec.page());
+            defer response.deinit(self._exec.pageGroup());
             return completion.callback(completion.ctx, .{ .done = response });
         },
     };
 
     const context = self._exec.js() orelse {
         // No realm left to hand the response to. `self` is in its arena.
-        const page = self._exec.page();
         self._owns_response = false;
-        return response.deinit(page);
+        return response.deinit(self._exec.pageGroup());
     };
     var ls: js.Local.Scope = undefined;
     context.localScope(&ls);
@@ -336,7 +337,9 @@ fn httpErrorCallback(ctx: *anyopaque, err: anyerror) void {
     });
 
     if (self._headers_done == false) {
-        self._exec.page().status.noteError(.fetch, err);
+        if (self._exec.page()) |page| {
+            page.status.noteError(.fetch, err);
+        }
     }
 
     var response = self._response;
@@ -352,7 +355,7 @@ fn httpErrorCallback(ctx: *anyopaque, err: anyerror) void {
     // clear this. (defer since `self is in the response's arena).
 
     defer if (owns_response) {
-        response.deinit(self._exec.page());
+        response.deinit(self._exec.pageGroup());
     };
 
     const resolver = switch (self._sink) {
@@ -414,7 +417,7 @@ fn httpShutdownCallback(ctx: *anyopaque) void {
         const sink = self._sink;
         var response = self._response;
         response._http_transfer = null;
-        response.deinit(self._exec.page());
+        response.deinit(self._exec.pageGroup());
         // Do not access `self` after this point: the Fetch struct was
         // allocated from response._arena which has been released.
         switch (sink) {

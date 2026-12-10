@@ -48,7 +48,6 @@ const network_domain = @import("domains/network.zig");
 
 const js = lp.js;
 const log = lp.log;
-const Allocator = std.mem.Allocator;
 const BrowserContext = CDP.BrowserContext;
 const IsolatedWorld = CDP.IsolatedWorld;
 const InterceptState = fetch.InterceptState;

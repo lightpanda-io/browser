@@ -191,7 +191,7 @@ fn replaceFiles(self: *ElementInternals, files: []const *File, frame: *Frame) !v
         file._proto.acquireRef();
     }
     for (fl._files) |old| {
-        old._proto.releaseRef(frame.page);
+        old._proto.releaseRef(frame.page_group);
     }
     fl._files = dupe;
 }

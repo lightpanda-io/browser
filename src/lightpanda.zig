@@ -60,6 +60,7 @@ pub const pdf = @import("browser/pdf.zig");
 pub const URL = @import("browser/URL.zig");
 pub const dump = @import("browser/dump.zig");
 pub const Page = @import("browser/Page.zig");
+pub const PageGroup = @import("browser/PageGroup.zig");
 pub const Frame = @import("browser/Frame.zig");
 pub const forms = @import("browser/forms.zig");
 pub const links = @import("browser/links.zig");
@@ -698,7 +699,7 @@ pub const RC = struct {
         _ = self._refs.fetchAdd(1, .monotonic);
     }
 
-    pub fn release(self: *RC, value: anytype, page: *Page) void {
+    pub fn release(self: *RC, value: anytype, group: *PageGroup) void {
         const prev = self._refs.fetchSub(1, .acq_rel);
         assert(prev > 0, "release overflow", .{
             .type = @typeName(@TypeOf(value)),
@@ -711,7 +712,7 @@ pub const RC = struct {
             // weak-callback re-fire reads rc_poison instead of a
             // misleadingly-intact canary.
             self._canary = rc_poison;
-            value.deinit(page);
+            value.deinit(group);
         }
     }
 

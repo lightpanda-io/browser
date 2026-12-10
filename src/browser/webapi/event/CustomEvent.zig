@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const Event = @import("../Event.zig");
 
@@ -83,7 +84,7 @@ fn initCustomEvent(
     self._detail = detail_;
 }
 
-pub fn deinit(self: *CustomEvent, _: *Page) void {
+pub fn deinit(self: *CustomEvent, _: *PageGroup) void {
     if (self._detail) |d| {
         d.release();
     }

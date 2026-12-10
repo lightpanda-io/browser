@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../../js/js.zig");
 
-const Page = @import("../../../Page.zig");
+const PageGroup = @import("../../../PageGroup.zig");
 const Event = @import("../../Event.zig");
 const EventTarget = @import("../../EventTarget.zig");
 const DOMException = @import("../../DOMException.zig");
@@ -182,7 +182,7 @@ pub fn initVersionChange(db: *IDBDatabase, exec: *Execution) !*IDBTransaction {
     return self;
 }
 
-pub fn deinit(self: *IDBTransaction, page: *Page) void {
+pub fn deinit(self: *IDBTransaction, group: *PageGroup) void {
     if (comptime lp.IS_DEBUG) {
         // Pins hold refs, so the last release can't happen while parked (nor
         // while a drain task is scheduled).
@@ -195,9 +195,9 @@ pub fn deinit(self: *IDBTransaction, page: *Page) void {
         slot.release();
     }
     for (self._requests.items) |request| {
-        page.removeTarget(request.asEventTarget());
+        group.removeTarget(request.asEventTarget());
     }
-    page.removeTarget(self.asEventTarget());
+    group.removeTarget(self.asEventTarget());
     self._arena.release();
 }
 
@@ -205,8 +205,8 @@ pub fn acquireRef(self: *IDBTransaction) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *IDBTransaction, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *IDBTransaction, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 // Persist a JS value with the transaction's lifetime: the handle is reset when the
@@ -353,7 +353,7 @@ fn scheduleAbortDelivery(self: *IDBTransaction, exec: *Execution) void {
         .finalizer = abortFinalize,
     }) catch |err| {
         log.debug(.storage, "idb schedule abort", .{ .err = err });
-        self.releaseRef(exec.page);
+        self.releaseRef(exec.page.group);
         return;
     };
     self._abort_pending = true;
@@ -362,7 +362,7 @@ fn scheduleAbortDelivery(self: *IDBTransaction, exec: *Execution) void {
 fn deliverAbort(ctx: *anyopaque) !?u32 {
     const self: *IDBTransaction = @ptrCast(@alignCast(ctx));
     // The task pin; may free the transaction — must be the last touch.
-    defer self.releaseRef(self._exec.page());
+    defer self.releaseRef(self._exec.pageGroup());
     defer self._abort_pending = false;
     const exec = self._exec.get() orelse return null;
 
@@ -389,7 +389,7 @@ fn deliverAbort(ctx: *anyopaque) !?u32 {
 fn abortFinalize(ctx: *anyopaque) void {
     const self: *IDBTransaction = @ptrCast(@alignCast(ctx));
     self._abort_pending = false;
-    self.releaseRef(self._exec.page());
+    self.releaseRef(self._exec.pageGroup());
 }
 
 // The abort event bubbles from the transaction to its connection.
@@ -399,12 +399,12 @@ fn fireAbort(self: *IDBTransaction, exec: *Execution) void {
         return;
     };
     event.acquireRef();
-    defer _ = event.releaseRef(exec.page);
+    defer _ = event.releaseRef(exec.page.group);
 
     const et = self.asEventTarget();
     event._target = et;
     event._dispatch_target = et;
-    event.holdTarget(et, exec.page);
+    event.holdTarget(et, exec.page.group);
     exec.dispatch(et, event, .{ .context = "IDBTransaction.abort", .inject_target = false }) catch |err| {
         log.debug(.storage, "idb abort dispatch", .{ .err = err });
     };
@@ -505,7 +505,7 @@ pub fn ensureBegun(self: *IDBTransaction) !void {
 }
 
 pub fn newRequest(self: *IDBTransaction) !*IDBRequest {
-    const request = try self._exec.page().factory.eventTargetWithAllocator(self._arena.allocator(), IDBRequest{ ._proto = undefined });
+    const request = try self._exec.pageGroup().factory.eventTargetWithAllocator(self._arena.allocator(), IDBRequest{ ._proto = undefined });
     request._txn = .{ .owned = self };
     try self._requests.append(self._arena.allocator(), request);
     return request;
@@ -614,7 +614,7 @@ fn fire(self: *IDBTransaction, exec: *Execution, typ: lp.String) void {
 fn scheduleDrain(self: *IDBTransaction) !void {
     const context = self._exec.js() orelse return error.InvalidStateError;
     self.acquireRef();
-    errdefer self.releaseRef(context.page);
+    errdefer self.releaseRef(context.page.group);
     try context.scheduler.add(self, drain, 0, .{
         .name = "IDBTransaction.drain",
         .finalizer = finalize,
@@ -627,7 +627,7 @@ fn drain(ctx: *anyopaque) !?u32 {
     if (repeat == null) {
         // The drain task is done; drop its pin. May free the transaction —
         // must be the last touch.
-        self.releaseRef(self._exec.page());
+        self.releaseRef(self._exec.pageGroup());
     }
     return repeat;
 }
@@ -676,7 +676,7 @@ fn unpark(self: *IDBTransaction) void {
         std.debug.assert(self._parked);
     }
     self._parked = false;
-    self.releaseRef(self._exec.page());
+    self.releaseRef(self._exec.pageGroup());
 }
 
 // Scheduler wake-up: the gate was handed to us, so run the drain again.
@@ -708,7 +708,7 @@ fn finalize(ctx: *anyopaque) void {
     self._settled = true;
     _ = self._engine.releaseGate(&self._gate_waiter);
     // The task pin; may free the transaction — must be the last touch.
-    self.releaseRef(self._exec.page());
+    self.releaseRef(self._exec.pageGroup());
 }
 
 // Engine.detach cancel: our context is going away; the unlink/hand-off is

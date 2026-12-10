@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 
 const Node = @import("Node.zig");
@@ -85,14 +85,14 @@ pub fn init(callback: js.Function.Global, frame: *Frame) !*MutationObserver {
     return self;
 }
 
-pub fn deinit(self: *MutationObserver, page: *Page) void {
-    releaseAll(self._pending_records.items, page);
+pub fn deinit(self: *MutationObserver, group: *PageGroup) void {
+    releaseAll(self._pending_records.items, group);
     self._callback.release();
     self._arena.release();
 }
 
-pub fn releaseRef(self: *MutationObserver, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *MutationObserver, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *MutationObserver) void {
@@ -172,7 +172,7 @@ pub fn observe(self: *MutationObserver, target: *Node, options: ObserveOptions, 
 }
 
 pub fn disconnect(self: *MutationObserver, frame: *Frame) void {
-    releaseAll(self._pending_records.items, frame.page);
+    releaseAll(self._pending_records.items, frame.page_group);
     self._pending_records.clearRetainingCapacity();
     self._observing.clearRetainingCapacity();
     // This can drop the reference that keeps us alive.
@@ -183,7 +183,7 @@ fn takeRecords(self: *MutationObserver, frame: *Frame) !js.Value {
     const local = frame.js.local orelse return error.NotHandled;
     const records = try self.takePendingRecords(frame);
     // whether we safely deliver these to v8 or not, we're done with these
-    defer releaseAll(records, frame.page);
+    defer releaseAll(records, frame.page_group);
     return local.zigValueToJs(records, .{});
 }
 
@@ -193,9 +193,9 @@ fn takePendingRecords(self: *MutationObserver, frame: *Frame) ![]*MutationRecord
     return records;
 }
 
-fn releaseAll(records: []const *MutationRecord, page: *Page) void {
+fn releaseAll(records: []const *MutationRecord, group: *PageGroup) void {
     for (records) |record| {
-        record.releaseRef(page);
+        record.releaseRef(group);
     }
 }
 
@@ -355,7 +355,7 @@ pub fn deliverRecords(self: *MutationObserver, frame: *Frame) !void {
     // This ensures mutations triggered during the callback go into a fresh list
     const records = try self.takePendingRecords(frame);
     // whether we safely deliver these to v8 or not, we're done with these
-    defer releaseAll(records, frame.page);
+    defer releaseAll(records, frame.page_group);
 
     var ls: js.Local.Scope = undefined;
     frame.js.localScope(&ls);
@@ -385,12 +385,12 @@ pub const MutationRecord = struct {
         characterData,
     };
 
-    pub fn deinit(self: *MutationRecord, _: *Page) void {
+    pub fn deinit(self: *MutationRecord, _: *PageGroup) void {
         self._arena.release();
     }
 
-    pub fn releaseRef(self: *MutationRecord, session: *Page) void {
-        self._rc.release(self, session);
+    pub fn releaseRef(self: *MutationRecord, group: *PageGroup) void {
+        self._rc.release(self, group);
     }
 
     pub fn acquireRef(self: *MutationRecord) void {

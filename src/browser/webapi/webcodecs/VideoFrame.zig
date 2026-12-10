@@ -27,6 +27,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const common = @import("common.zig");
 
 const Element = @import("../Element.zig");
@@ -394,7 +395,7 @@ fn fromBuffer(data: []const u8, init: BufferInit, page: *Page) !*VideoFrame {
     }
 
     const self = try create(resource, page);
-    errdefer self.deinit(page);
+    errdefer self.deinit(page.group);
     self.* = .{
         ._arena = self._arena,
         ._resource = resource,
@@ -451,7 +452,7 @@ fn fromFrame(other: *const VideoFrame, init: ImageInit, page: *Page) !*VideoFram
     const duration = if (init.duration) |d| d.value else other._duration;
 
     const self = try create(resource.acquire(), page);
-    errdefer self.deinit(page);
+    errdefer self.deinit(page.group);
     self.* = .{
         ._arena = self._arena,
         ._resource = resource,
@@ -493,7 +494,7 @@ fn fromCanvas(width: u32, height: u32, init: ImageInit, page: *Page) !*VideoFram
     const resource = try Resource.create(.RGBA, width, height, page);
 
     const self = try create(resource, page);
-    errdefer self.deinit(page);
+    errdefer self.deinit(page.group);
     const visible: Rect = .{ .x = 0, .y = 0, .width = width, .height = height };
     self.* = .{
         ._arena = self._arena,
@@ -567,7 +568,7 @@ fn create(resource: *Resource, page: *Page) !*VideoFrame {
     return self;
 }
 
-pub fn deinit(self: *VideoFrame, _: *Page) void {
+pub fn deinit(self: *VideoFrame, _: *PageGroup) void {
     if (self._resource) |resource| {
         resource.release();
     }
@@ -578,8 +579,8 @@ pub fn acquireRef(self: *VideoFrame) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *VideoFrame, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *VideoFrame, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn isClosed(self: *const VideoFrame) bool {

@@ -22,7 +22,7 @@ const lp = @import("lightpanda");
 const http = @import("../../../network/http.zig");
 const CorsGate = @import("../../../network/CorsGate.zig");
 
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const js = @import("../../js/js.zig");
 const referrer = @import("../../referrer.zig");
 
@@ -263,12 +263,12 @@ pub fn init(input: Input, opts_: ?InitOpts, exec: *const Execution) !*Request {
     return self;
 }
 
-pub fn deinit(self: *Request, _: *Page) void {
+pub fn deinit(self: *Request, _: *PageGroup) void {
     self._arena.release();
 }
 
-pub fn releaseRef(self: *Request, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Request, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *Request) void {

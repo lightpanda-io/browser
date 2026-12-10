@@ -354,7 +354,7 @@ pub fn dispatchDirect(
     }
 
     event.acquireRef();
-    defer _ = event.releaseRef(page);
+    defer _ = event.releaseRef(page.group);
 
     const task_scope = ctx.attribution.enterIfUntagged(.event, event._type_string.str());
     defer if (task_scope) |ts| ts.exit();
@@ -362,7 +362,7 @@ pub fn dispatchDirect(
     if (comptime opts.inject_target) {
         event._target = target;
         event._dispatch_target = target;
-        event.holdTarget(target, page);
+        event.holdTarget(target, page.group);
     }
 
     var ls: js.Local.Scope = undefined;

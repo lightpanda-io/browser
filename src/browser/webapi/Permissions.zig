@@ -19,7 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 
 const EventTarget = @import("EventTarget.zig");
 
@@ -69,13 +69,13 @@ pub const PermissionStatus = struct {
 
     pub const Proto = EventTarget;
 
-    pub fn deinit(self: *PermissionStatus, page: *Page) void {
-        page.removeTarget(self._proto);
+    pub fn deinit(self: *PermissionStatus, group: *PageGroup) void {
+        group.removeTarget(self._proto);
         self._arena.release();
     }
 
-    pub fn releaseRef(self: *PermissionStatus, page: *Page) void {
-        self._rc.release(self, page);
+    pub fn releaseRef(self: *PermissionStatus, group: *PageGroup) void {
+        self._rc.release(self, group);
     }
 
     pub fn acquireRef(self: *PermissionStatus) void {

@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
 const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 const Factory = @import("../Factory.zig");
 const reflect = @import("../reflect.zig");
@@ -204,19 +205,19 @@ pub fn subtype(self: *const EventTarget, comptime T: type) *T {
 // for nodes and windows, which live as long as their frame, and for types
 // that aren't reference-counted. Not named acquireRef: Local.findFinalizerType
 // would make EventTarget the finalizer type of every target.
-pub fn retain(self: *EventTarget, page: *Page) bool {
-    return self.refMostSpecific(.acquire, page);
+pub fn retain(self: *EventTarget, group: *PageGroup) bool {
+    return self.refMostSpecific(.acquire, group);
 }
 
 // Undoes a retain that returned true.
-pub fn releaseRetained(self: *EventTarget, page: *Page) void {
-    _ = self.refMostSpecific(.release, page);
+pub fn releaseRetained(self: *EventTarget, group: *PageGroup) void {
+    _ = self.refMostSpecific(.release, group);
 }
 
-fn refMostSpecific(self: *EventTarget, comptime op: reflect.RefOp, page: *Page) bool {
+fn refMostSpecific(self: *EventTarget, comptime op: reflect.RefOp, group: *PageGroup) bool {
     return switch (self._type) {
         .generic, .node, .window => false,
-        inline else => |tag| reflect.refMostSpecific(self.subtype(Subtype(tag)), op, page),
+        inline else => |tag| reflect.refMostSpecific(self.subtype(Subtype(tag)), op, group),
     };
 }
 
@@ -266,7 +267,7 @@ pub fn dispatchEvent(self: *EventTarget, event: *Event, exec: *js.Execution) !bo
                 else => caller,
             };
             event.acquireRef();
-            defer _ = event.releaseRef(frame.page);
+            defer _ = event.releaseRef(frame.page_group);
             try frame._event_manager.dispatch(self, event);
         },
         .worker => |wgs| try wgs.dispatch(self, event, .{}),

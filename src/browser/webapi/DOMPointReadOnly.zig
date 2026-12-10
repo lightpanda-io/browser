@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
 const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const DOMPoint = @import("DOMPoint.zig");
 const Matrix = @import("DOMMatrixReadOnly.zig");
 
@@ -69,10 +70,10 @@ pub fn init(x_: ?f64, y_: ?f64, z_: ?f64, w_: ?f64, exec: *const js.Execution) !
     return createBare(x_ orelse 0, y_ orelse 0, z_ orelse 0, w_ orelse 1, exec.page);
 }
 
-pub fn deinit(self: *DOMPointReadOnly, page: *Page) void {
+pub fn deinit(self: *DOMPointReadOnly, group: *PageGroup) void {
     switch (self._type) {
-        .generic => page.factory.destroy(self),
-        .mutable => |point| page.factory.destroy(point),
+        .generic => group.factory.destroy(self),
+        .mutable => |point| group.factory.destroy(point),
     }
 }
 
@@ -80,8 +81,8 @@ pub fn acquireRef(self: *DOMPointReadOnly) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *DOMPointReadOnly, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *DOMPointReadOnly, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 fn createBare(x: f64, y: f64, z: f64, w: f64, page: *Page) !*DOMPointReadOnly {

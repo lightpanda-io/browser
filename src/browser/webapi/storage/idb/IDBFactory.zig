@@ -93,7 +93,7 @@ const OpenContext = struct {
         if (self._upgrade) |txn| {
             self.request._txn = .none;
             txn._db._txn = null;
-            txn.releaseRef(self.exec.page);
+            txn.releaseRef(self.exec.page.group);
         }
         self.exec._factory.destroy(self);
     }
@@ -186,7 +186,7 @@ const OpenContext = struct {
         const failed = txn.aborted() or db._closed;
         self.request._txn = .none;
         db._txn = null;
-        txn.releaseRef(exec.page);
+        txn.releaseRef(exec.page.group);
 
         if (failed) {
             self.request._result = .{ .none = js.Undefined{} };
@@ -271,7 +271,7 @@ const OpenContext = struct {
             errdefer {
                 self.request._txn = .none;
                 db._txn = null;
-                txn.releaseRef(exec.page);
+                txn.releaseRef(exec.page.group);
             }
             self.request._txn = .{ .borrowed = txn };
             db._txn = txn;

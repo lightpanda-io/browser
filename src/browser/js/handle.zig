@@ -28,14 +28,15 @@ const Context = @import("Context.zig");
 const Execution = @import("Execution.zig");
 const Page = @import("../Page.zig");
 const Frame = @import("../Frame.zig");
+const PageGroup = @import("../PageGroup.zig");
 const GlobalScope = @import("../global_scope.zig").GlobalScope;
 
-/// What the handles of a realm point at. It belongs to the `Page`, which
+/// What the handles of a realm point at. It lives in the `PageGroup`, which
 /// outlives every object that can hold a handle.
 pub const Anchor = struct {
     /// Cleared when `Context.deinit` starts.
     context: ?*Context,
-    page: *Page,
+    page_group: *PageGroup,
     /// For an isolated world, the main world of its frame. Otherwise itself.
     main: *const Anchor,
 };
@@ -60,8 +61,14 @@ pub const ExecutionHandle = struct {
         return context.global;
     }
 
-    pub fn page(self: ExecutionHandle) *Page {
-        return self.anchor.page;
+    /// The `Page` of the realm, while the realm is alive.
+    pub fn page(self: ExecutionHandle) ?*Page {
+        const context = self.anchor.context orelse return null;
+        return context.page;
+    }
+
+    pub fn pageGroup(self: ExecutionHandle) *PageGroup {
+        return self.anchor.page_group;
     }
 };
 
@@ -79,7 +86,13 @@ pub const FrameHandle = struct {
         return self.anchor.context;
     }
 
-    pub fn page(self: FrameHandle) *Page {
-        return self.anchor.page;
+    /// The `Page` of the frame, while its realm is alive.
+    pub fn page(self: FrameHandle) ?*Page {
+        const context = self.anchor.context orelse return null;
+        return context.page;
+    }
+
+    pub fn pageGroup(self: FrameHandle) *PageGroup {
+        return self.anchor.page_group;
     }
 };

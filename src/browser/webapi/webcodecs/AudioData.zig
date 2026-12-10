@@ -23,6 +23,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const common = @import("common.zig");
 
 const Execution = js.Execution;
@@ -104,7 +105,7 @@ fn init(init_: Init, exec: *const Execution) !*AudioData {
         .number_of_channels = channels,
         .timestamp = timestamp,
     }, data[0..@intCast(total_size)], exec.page);
-    errdefer self.deinit(exec.page);
+    errdefer self.deinit(exec.page.group);
 
     try transfer.detach();
     return self;
@@ -140,7 +141,7 @@ fn create(attributes: Attributes, data: []const u8, page: *Page) !*AudioData {
     return self;
 }
 
-pub fn deinit(self: *AudioData, _: *Page) void {
+pub fn deinit(self: *AudioData, _: *PageGroup) void {
     if (self._data_arena) |data_arena| {
         data_arena.release();
     }
@@ -151,8 +152,8 @@ pub fn acquireRef(self: *AudioData) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *AudioData, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *AudioData, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn isClosed(self: *const AudioData) bool {

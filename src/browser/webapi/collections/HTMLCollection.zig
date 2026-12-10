@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Factory = @import("../../Factory.zig");
 const Frame = @import("../../Frame.zig");
 const Element = @import("../Element.zig");
@@ -78,15 +78,15 @@ _rc: lp.RC = .{},
 // know its allocation shape to destroy the right thing.
 _chained: enum(u8) { standalone, form_controls, options } = .standalone,
 
-pub fn deinit(self: *HTMLCollection, page: *Page) void {
+pub fn deinit(self: *HTMLCollection, group: *PageGroup) void {
     switch (self._data) {
         .empty => {},
         inline else => |*impl| impl.deinit(),
     }
     switch (self._chained) {
-        .standalone => page.factory.destroyStandalone(self),
-        .form_controls => page.factory.destroy(self.chainLeaf(@import("HTMLFormControlsCollection.zig"))),
-        .options => page.factory.destroy(self.chainLeaf(@import("HTMLOptionsCollection.zig"))),
+        .standalone => group.factory.destroyStandalone(self),
+        .form_controls => group.factory.destroy(self.chainLeaf(@import("HTMLFormControlsCollection.zig"))),
+        .options => group.factory.destroy(self.chainLeaf(@import("HTMLOptionsCollection.zig"))),
     }
 }
 
@@ -95,8 +95,8 @@ fn chainLeaf(self: *HTMLCollection, comptime Leaf: type) *Leaf {
     return @ptrFromInt(@intFromPtr(self) + offset);
 }
 
-pub fn releaseRef(self: *HTMLCollection, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *HTMLCollection, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *HTMLCollection) void {
@@ -180,8 +180,8 @@ pub const Iterator = GenericIterator(struct {
         self.list.acquireRef();
     }
 
-    pub fn releaseRef(self: *@This(), page: *Page) void {
-        self.list.releaseRef(page);
+    pub fn releaseRef(self: *@This(), group: *PageGroup) void {
+        self.list.releaseRef(group);
     }
 
     pub fn next(self: *@This(), _: *const Execution) ?*Element {

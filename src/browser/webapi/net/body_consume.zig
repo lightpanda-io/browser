@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Blob = @import("../Blob.zig");
 const ReadableStream = @import("../streams/ReadableStream.zig");
 const ReadableStreamDefaultReader = @import("../streams/ReadableStreamDefaultReader.zig");
@@ -101,7 +101,7 @@ pub const StreamConsumer = struct {
             .reader = reader,
             .resolver = try resolver.persist(),
         };
-        exec.page.state._body_reads.append(&self.node);
+        exec.page.group._body_reads.append(&self.node);
 
         // The body settles a microtask later at the earliest. Allows the caller
         // to attach its handlers first.
@@ -116,8 +116,8 @@ pub const StreamConsumer = struct {
 
     // Releases the reads still pending when their page goes away. Their JS is
     // gone by then, so only the memory is left to free.
-    pub fn releasePending(page: *Page) void {
-        while (page.state._body_reads.popFirst()) |node| {
+    pub fn releasePending(group: *PageGroup) void {
+        while (group._body_reads.popFirst()) |node| {
             const self: *StreamConsumer = @fieldParentPtr("node", node);
             self.arena.release();
         }
@@ -195,7 +195,7 @@ pub const StreamConsumer = struct {
 
     fn release(self: *StreamConsumer) void {
         self.resolver.release();
-        self.execution.page().state._body_reads.remove(&self.node);
+        self.execution.pageGroup()._body_reads.remove(&self.node);
         self.arena.release();
     }
 };

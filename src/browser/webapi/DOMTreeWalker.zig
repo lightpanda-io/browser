@@ -19,7 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 
 const Node = @import("Node.zig");
@@ -45,13 +45,13 @@ pub fn init(root: *Node, what_to_show: u32, filter: ?FilterOpts, frame: *Frame) 
     });
 }
 
-pub fn deinit(self: *DOMTreeWalker, page: *Page) void {
+pub fn deinit(self: *DOMTreeWalker, group: *PageGroup) void {
     self._filter.deinit();
-    page.factory.destroy(self);
+    group.factory.destroy(self);
 }
 
-pub fn releaseRef(self: *DOMTreeWalker, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *DOMTreeWalker, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *DOMTreeWalker) void {

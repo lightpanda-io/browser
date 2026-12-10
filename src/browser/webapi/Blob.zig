@@ -22,6 +22,7 @@ const lp = @import("lightpanda");
 const js = @import("../js/js.zig");
 const Mime = @import("../Mime.zig");
 const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 
 const Writer = std.Io.Writer;
 const Execution = js.Execution;
@@ -217,12 +218,12 @@ pub fn initFromContentType(data: []const u8, content_type: []const u8, exec: *co
     return self;
 }
 
-pub fn deinit(self: *Blob, _: *Page) void {
+pub fn deinit(self: *Blob, _: *PageGroup) void {
     self._arena.release();
 }
 
-pub fn releaseRef(self: *Blob, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Blob, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *Blob) void {
@@ -494,6 +495,6 @@ test "Blob: a pinned arena reaches the browser's account and is given back" {
     try testing.expect(browser.arena_account.pending >= data.len);
 
     // The finalizer path hands every reported byte back.
-    blob.deinit(page);
+    blob.deinit(page.group);
     try testing.expectEqual(0, browser.arena_account.pending);
 }

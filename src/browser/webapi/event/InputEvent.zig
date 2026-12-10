@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const Node = @import("../Node.zig");
 const Event = @import("../Event.zig");
@@ -114,12 +114,12 @@ fn initWithTrusted(arena: *lp.Arena, typ: String, _opts: ?Options, trusted: bool
     return event;
 }
 
-pub fn deinit(self: *InputEvent, page: *Page) void {
+pub fn deinit(self: *InputEvent, group: *PageGroup) void {
     if (self._data_transfer) |dt| {
-        dt.releaseRef(page);
+        dt.releaseRef(group);
     }
     for (self._target_ranges) |range| {
-        range.asAbstractRange().releaseRef(page);
+        range.asAbstractRange().releaseRef(group);
     }
 }
 

@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const units = @import("../../css/units.zig");
 const StyleManager = @import("../../StyleManager.zig");
 const Element = @import("../Element.zig");
@@ -73,7 +73,7 @@ pub fn detached(frame: *Frame) !*Length {
     return self;
 }
 
-pub fn deinit(self: *Length, _: *Page) void {
+pub fn deinit(self: *Length, _: *PageGroup) void {
     self._arena.?.release();
 }
 
@@ -81,8 +81,8 @@ pub fn acquireRef(self: *Length) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *Length, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Length, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn reflectedConfigured(

@@ -418,7 +418,7 @@ pub fn fireNavigateEvent(self: *Navigation, params: NavigateEventParams, frame: 
         .sourceElement = params.source_element,
     }, frame);
     event.asEvent().acquireRef();
-    defer event.asEvent().releaseRef(frame.page);
+    defer event.asEvent().releaseRef(frame.page_group);
 
     frame._ongoing_navigate = .{
         .signal = signal,

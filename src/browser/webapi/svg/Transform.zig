@@ -20,7 +20,7 @@ const std = @import("std");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const DOMMatrix = @import("../DOMMatrix.zig");
 const RO = @import("../DOMMatrixReadOnly.zig");
 
@@ -74,13 +74,13 @@ pub fn acquireRef(self: *Transform) void {
     self._matrix._proto.acquireRef();
 }
 
-pub fn releaseRef(self: *Transform, page: *Page) void {
-    self._matrix._proto.releaseRef(page);
+pub fn releaseRef(self: *Transform, group: *PageGroup) void {
+    self._matrix._proto.releaseRef(group);
 }
 
 pub fn detached(frame: *Frame) !*Transform {
     const matrix = try DOMMatrix.create(RO.identity(), true, frame.page);
-    errdefer matrix._proto.deinit(frame.page);
+    errdefer matrix._proto.deinit(frame.page_group);
     const self = try matrix._proto._arena.create(Transform);
     self.* = .{ ._matrix = matrix };
     self.attachMatrix();
@@ -90,7 +90,7 @@ pub fn detached(frame: *Frame) !*Transform {
 pub fn fromMatrix(init: ?DOMMatrix2DInit, frame: *Frame) !*Transform {
     const parsed = try fixup2D(init orelse .{});
     const matrix = try DOMMatrix.create(parsed.m, true, frame.page);
-    errdefer matrix._proto.deinit(frame.page);
+    errdefer matrix._proto.deinit(frame.page_group);
     const self = try matrix._proto._arena.create(Transform);
     self.* = .{ ._matrix = matrix };
     self.attachMatrix();
@@ -108,7 +108,7 @@ pub fn fromParsed(parsed: RO.ParsedTransform, frame: *Frame) !*Transform {
         else => return error.SyntaxError,
     };
     const matrix = try DOMMatrix.create(parsed.matrix, parsed.is_2d, frame.page);
-    errdefer matrix._proto.deinit(frame.page);
+    errdefer matrix._proto.deinit(frame.page_group);
     const self = try matrix._proto._arena.create(Transform);
     self.* = .{
         ._type = typ,
@@ -124,7 +124,7 @@ pub fn fromParsed(parsed: RO.ParsedTransform, frame: *Frame) !*Transform {
 pub fn clone(self: *const Transform, frame: *Frame) !*Transform {
     const current = self.getState();
     const matrix = try DOMMatrix.create(current.matrix, current.is_2d, frame.page);
-    errdefer matrix._proto.deinit(frame.page);
+    errdefer matrix._proto.deinit(frame.page_group);
     const cloned = try matrix._proto._arena.create(Transform);
     cloned.* = .{
         ._type = current.typ,

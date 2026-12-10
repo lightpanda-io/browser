@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 
 const Event = @import("../Event.zig");
@@ -119,12 +119,12 @@ fn initWithTrusted(arena: *lp.Arena, typ: String, opts: Options, trusted: bool, 
     return event;
 }
 
-pub fn deinit(self: *NavigateEvent, page: *Page) void {
+pub fn deinit(self: *NavigateEvent, group: *PageGroup) void {
     if (self._info) |info| {
         info.release();
     }
     if (self._form_data) |fd| {
-        fd.releaseRef(page);
+        fd.releaseRef(group);
     }
     for (self._handlers.items) |handler| {
         handler.release();

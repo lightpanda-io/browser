@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 
 const Tokenizer = @import("../../css/Tokenizer.zig");
@@ -47,16 +47,16 @@ pub fn init(frame: *Frame) !*FontFaceSet {
     });
 }
 
-pub fn deinit(self: *FontFaceSet, page: *Page) void {
+pub fn deinit(self: *FontFaceSet, group: *PageGroup) void {
     for (self._faces.items) |face| {
-        face.releaseRef(page);
+        face.releaseRef(group);
     }
-    page.state.event_listeners.removeTarget(self.asEventTarget());
+    group.event_listeners.removeTarget(self.asEventTarget());
     self._arena.release();
 }
 
-pub fn releaseRef(self: *FontFaceSet, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *FontFaceSet, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *FontFaceSet) void {

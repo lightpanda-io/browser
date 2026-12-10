@@ -18,7 +18,7 @@
 
 const js = @import("../../js/js.zig");
 
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const EventTarget = @import("../EventTarget.zig");
 const XMLHttpRequest = @import("XMLHttpRequest.zig");
@@ -36,8 +36,8 @@ pub const Proto = XMLHttpRequestEventTarget;
 _proto: *XMLHttpRequestEventTarget,
 _xhr: *XMLHttpRequest,
 
-pub fn releaseRef(self: *XMLHttpRequestUpload, page: *Page) void {
-    self._xhr.releaseRef(page);
+pub fn releaseRef(self: *XMLHttpRequestUpload, group: *PageGroup) void {
+    self._xhr.releaseRef(group);
 }
 
 pub fn acquireRef(self: *XMLHttpRequestUpload) void {

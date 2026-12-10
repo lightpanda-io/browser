@@ -23,6 +23,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const Execution = js.Execution;
 
@@ -79,7 +80,7 @@ pub fn create(value: Value, page: *Page) !*VideoColorSpace {
     return self;
 }
 
-pub fn deinit(self: *VideoColorSpace, _: *Page) void {
+pub fn deinit(self: *VideoColorSpace, _: *PageGroup) void {
     self._arena.release();
 }
 
@@ -87,8 +88,8 @@ pub fn acquireRef(self: *VideoColorSpace) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *VideoColorSpace, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *VideoColorSpace, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 fn enumName(value: anytype) ?[]const u8 {

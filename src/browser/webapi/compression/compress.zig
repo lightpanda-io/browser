@@ -20,7 +20,7 @@ const zlib = @import("zlib.zig");
 const brotli = @import("brotli.zig");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const TransformStream = @import("../streams/TransformStream.zig");
 
 pub const Format = enum {
@@ -36,10 +36,10 @@ pub const Compressor = union(enum(u1)) {
     deflate: zlib.Deflate(.compress),
     brotli: brotli.EncodingStream,
 
-    pub fn init(page: *Page, format: Format) Compressor {
+    pub fn init(group: *PageGroup, format: Format) Compressor {
         return switch (format) {
-            inline .deflate, .@"deflate-raw", .gzip => .{ .deflate = .init(page, format) },
-            .brotli => .{ .brotli = .init(page) },
+            inline .deflate, .@"deflate-raw", .gzip => .{ .deflate = .init(group, format) },
+            .brotli => .{ .brotli = .init(group) },
         };
     }
 
@@ -60,10 +60,10 @@ pub const Decompressor = union(enum(u1)) {
     inflate: zlib.Deflate(.decompress),
     brotli: brotli.DecodingStream,
 
-    pub fn init(page: *Page, format: Format) Decompressor {
+    pub fn init(group: *PageGroup, format: Format) Decompressor {
         return switch (format) {
-            inline .deflate, .@"deflate-raw", .gzip => .{ .inflate = .init(page, format) },
-            .brotli => .{ .brotli = .init(page) },
+            inline .deflate, .@"deflate-raw", .gzip => .{ .inflate = .init(group, format) },
+            .brotli => .{ .brotli = .init(group) },
         };
     }
 

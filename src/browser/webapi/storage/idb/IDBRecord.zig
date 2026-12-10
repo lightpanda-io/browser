@@ -18,7 +18,7 @@
 
 const js = @import("../../../js/js.zig");
 
-const Page = @import("../../../Page.zig");
+const PageGroup = @import("../../../PageGroup.zig");
 const Key = @import("Key.zig");
 const IDBTransaction = @import("IDBTransaction.zig");
 
@@ -38,8 +38,8 @@ pub fn acquireRef(self: *IDBRecord) void {
     self._txn.acquireRef();
 }
 
-pub fn releaseRef(self: *IDBRecord, page: *Page) void {
-    self._txn.releaseRef(page);
+pub fn releaseRef(self: *IDBRecord, group: *PageGroup) void {
+    self._txn.releaseRef(group);
 }
 
 // Build a record from borrowed bytes — duped onto the transaction's arena so

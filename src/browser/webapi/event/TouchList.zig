@@ -17,7 +17,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 const Touch = @import("Touch.zig");
 const TouchEvent = @import("TouchEvent.zig");
@@ -33,8 +33,8 @@ pub fn acquireRef(self: *TouchList) void {
     self._event.asEvent().acquireRef();
 }
 
-pub fn releaseRef(self: *TouchList, page: *Page) void {
-    self._event.asEvent().releaseRef(page);
+pub fn releaseRef(self: *TouchList, group: *PageGroup) void {
+    self._event.asEvent().releaseRef(group);
 }
 
 fn length(self: *const TouchList) u32 {

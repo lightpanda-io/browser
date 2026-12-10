@@ -23,6 +23,7 @@ const RecyclingAllocator = @import("../RecyclingAllocator.zig");
 
 const js = @import("js/js.zig");
 
+const Page = @import("Page.zig");
 const Session = @import("Session.zig");
 const Factory = @import("Factory.zig");
 const EventManagerBase = @import("EventManagerBase.zig");
@@ -35,16 +36,32 @@ const Element = @import("webapi/Element.zig");
 const FileList = @import("webapi/FileList.zig");
 const PointList = @import("webapi/svg/PointList.zig");
 const StringList = @import("webapi/svg/StringList.zig");
+const EventTarget = @import("webapi/EventTarget.zig");
 const AnimatedLength = @import("webapi/svg/AnimatedLength.zig");
 const AnimatedNumber = @import("webapi/svg/AnimatedNumber.zig");
 const AnimatedString = @import("webapi/svg/AnimatedString.zig");
+const WorkerGlobalScope = @import("webapi/WorkerGlobalScope.zig");
 const AnimatedEnumeration = @import("webapi/svg/AnimatedEnumeration.zig");
 const AnimatedTransformList = @import("webapi/svg/AnimatedTransformList.zig");
 const AnimatedPreserveAspectRatio = @import("webapi/svg/AnimatedPreserveAspectRatio.zig");
 
 const Allocator = std.mem.Allocator;
 
-const PageState = @This();
+// What the Pages whose documents can reach each other (an opener and its
+// popups) share: the DOM arena and factory, the JS identity map and the side
+// tables keyed by DOM objects. It lives until its last Page is gone, so an
+// object it holds keeps a plain *PageGroup. A realm, which can die first, is
+// kept through a handle (js/handle.zig) instead.
+const PageGroup = @This();
+
+session: *Session,
+
+// The Pages in this group (Page._group_node).
+pages: std.DoublyLinkedList = .{},
+
+// Every live WorkerGlobalScope of the Pages in this group. A worker's
+// event manager can hold listeners for a target that is freed eagerly here.
+worker_scopes: std.DoublyLinkedList = .{},
 
 // DOM version used to invalidate cached state of "live" collections. Ideally
 // this would be on the Frame (and that's where it used to be). But getting the
@@ -85,11 +102,10 @@ next_shadow_root_order: u32 = 0,
 // the records are indexed by slot and never shrink.
 free_style_slots: std.ArrayList(u32) = .empty,
 
-// DOM object factory for these documents. Factory._page, and so each
-// Document._page, is the Page that created this state.
+// DOM object factory for these documents.
 factory: Factory,
 
-// Lives as long as this state. Document / Frame / Factory / DOM objects
+// Lives as long as this group. Document / Frame / Factory / DOM objects
 // allocate out of this.
 _arena: *lp.Arena,
 arena: Allocator,
@@ -101,7 +117,7 @@ recycling: Allocator,
 // few nodes ever need it. Keyed by node pointer and held here, not by a
 // Frame or Document: the state belongs to the node whichever realm touches
 // it, and follows the node across documents (adoption) with no migration.
-// Nodes live until this state does, so a key is never reused.
+// Nodes live until this group does, so a key is never reused.
 
 // See Attribute.List for what this is. TL;DR: proper DOM Attribute Nodes are
 // fat yet rarely needed. We only create them on-demand, but still need proper
@@ -156,7 +172,7 @@ _assigned_slots: Node.AssignedSlotLookup = .empty,
 _manual_slot_assignments: Node.AssignedSlotLookup = .empty,
 
 // Origin map for same-origin context sharing. Entries live as long as this
-// state.
+// group.
 origins: std.StringHashMapUnmanaged(*js.Origin) = .empty,
 
 // Blob URL store for URL.createObjectURL.
@@ -168,35 +184,36 @@ _file_lists: std.ArrayList(*FileList) = .empty,
 _body_reads: std.DoublyLinkedList = .{},
 
 // Identity tracking for the main world. All main-world contexts of the Pages
-// sharing this state share it, ensuring object identity works across
+// in this group share it, ensuring object identity works across
 // same-origin frames.
 identity: js.Identity,
 
 // Finalizer callbacks for Zig instances exposed to v8 from these documents.
 // Keyed by Zig instance ptr. The backing FinalizerCallback.Identity structs
-// come from Browser.fc_identity_pool so they outlive this state (and the
+// come from Browser.fc_identity_pool so they outlive this group (and the
 // Session) for v8 weak-callback safety.
 finalizer_callbacks: std.AutoHashMapUnmanaged(usize, js.FinalizerCallback) = .empty,
 
-// Event listener registration for every Frame of the Pages sharing this
-// state. This used to be per-frame, but a listener belongs to the target, e.g.
+// Event listener registration for every Frame of the Pages in this
+// group. This used to be per-frame, but a listener belongs to the target, e.g.
 // a Node, and the Node can be reached and live beyond its Frame.
 event_listeners: EventManagerBase,
 
-// Persisted v8 handles owned by this state. Handles that outlive it are
+// Persisted v8 handles owned by this group. Handles that outlive it are
 // reset on teardown; handles that can be released early are dropped
 // individually. See js.GlobalTracker.
 globals: js.GlobalTracker,
 
 // Allocated in its own arena, which Page.deinit releases last.
-pub fn init(session: *Session) !*PageState {
+pub fn init(session: *Session) !*PageGroup {
     const arena = try session.arena_pool.acquire(.large, "Page.arena");
     errdefer arena.release();
 
-    const self = try arena.allocator().create(PageState);
+    const self = try arena.allocator().create(PageGroup);
     self.* = .{
         .factory = undefined,
         .recycling = undefined,
+        .session = session,
         ._arena = arena,
         .arena = arena.allocator(),
         ._recycling = .init(arena.allocator()),
@@ -206,4 +223,21 @@ pub fn init(session: *Session) !*PageState {
     };
     self.recycling = self._recycling.allocator();
     return self;
+}
+
+// Called when an EventTarget is eagerly freed. Any listener it installed need
+// to be freed.
+pub fn removeTarget(self: *PageGroup, target: *EventTarget) void {
+    self.event_listeners.removeTarget(target);
+    var node = self.worker_scopes.first;
+    while (node) |n| : (node = n.next) {
+        const wgs: *WorkerGlobalScope = @alignCast(@fieldParentPtr("_page_node", n));
+        wgs._event_manager.removeTarget(target);
+    }
+}
+
+// For what needs a Page but has none of its own, like a document without a
+// browsing context. Any Page of the group will do.
+pub fn firstPage(self: *const PageGroup) *Page {
+    return @fieldParentPtr("_group_node", self.pages.first.?);
 }

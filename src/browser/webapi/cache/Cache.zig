@@ -24,7 +24,6 @@ const URL = @import("../../URL.zig");
 const http = @import("../../../network/http.zig");
 
 const Fetch = @import("../net/Fetch.zig");
-const Headers = @import("../net/Headers.zig");
 const Request = @import("../net/Request.zig");
 const Response = @import("../net/Response.zig");
 
@@ -63,7 +62,7 @@ pub fn matchIn(buckets: []const *Store.Bucket, input: Request.Input, ignore_sear
             const entry = bucket.match(key.url, ignore_search) orelse continue;
             const response = try toResponse(entry, exec);
             response.acquireRef();
-            defer response.releaseRef(exec.page); // safely transfered to v8, release
+            defer response.releaseRef(exec.page.group); // safely transfered to v8, release
             return local.resolvePromise(response);
         }
     }
@@ -109,7 +108,7 @@ fn keys(self: *Cache, exec: *const Execution) !js.Promise {
     var requests: std.ArrayList(*Request) = try .initCapacity(exec.call_arena, entries.len);
     defer for (requests.items) |request| {
         // once we know they've safely been transfered to v8, we can release them
-        request.releaseRef(exec.page);
+        request.releaseRef(exec.page.group);
     };
 
     for (entries) |entry| {
@@ -133,7 +132,7 @@ fn addAll(self: *Cache, inputs: []const Request.Input, exec: *const Execution) !
     const requests = try exec.call_arena.alloc(*Request, inputs.len);
     var added_count: usize = 0;
     defer for (requests[0..added_count]) |request| {
-        request.releaseRef(exec.page);
+        request.releaseRef(exec.page.group);
     };
 
     for (inputs, requests) |input, *request| {

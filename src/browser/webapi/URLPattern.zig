@@ -24,7 +24,7 @@ const lp = @import("lightpanda");
 const U = @import("../../sys/url.zig");
 const URL = @import("../URL.zig");
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 
 const Execution = js.Execution;
 const Allocator = std.mem.Allocator;
@@ -170,7 +170,7 @@ pub fn init(input: ?Input, arg2: ?OptionsOrBaseUrl, arg3: ?OptionsOrBaseUrl.Opti
     return self;
 }
 
-pub fn deinit(self: *URLPattern, _: *Page) void {
+pub fn deinit(self: *URLPattern, _: *PageGroup) void {
     self._arena.release();
 }
 
@@ -178,8 +178,8 @@ pub fn acquireRef(self: *URLPattern) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *URLPattern, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *URLPattern, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn getProtocol(self: *const URLPattern) []const u8 {

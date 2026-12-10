@@ -19,7 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const GeolocationPositionError = @This();
 
@@ -51,7 +51,7 @@ pub fn init(exec: *js.Execution, code: Code) !*GeolocationPositionError {
     return self;
 }
 
-pub fn deinit(self: *GeolocationPositionError, _: *Page) void {
+pub fn deinit(self: *GeolocationPositionError, _: *PageGroup) void {
     self._arena.release();
 }
 
@@ -59,8 +59,8 @@ pub fn acquireRef(self: *GeolocationPositionError) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *GeolocationPositionError, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *GeolocationPositionError, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 fn getCode(self: *const GeolocationPositionError) u16 {

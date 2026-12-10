@@ -19,7 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 
 const Node = @import("../Node.zig");
@@ -37,16 +37,16 @@ _select: *Select,
 
 // The refcount lives on the proto, but the finalizer anchors here so deinit
 // destroys the whole {HTMLCollection, self} chain from its leaf.
-pub fn deinit(self: *HTMLOptionsCollection, page: *Page) void {
-    page.factory.destroy(self);
+pub fn deinit(self: *HTMLOptionsCollection, group: *PageGroup) void {
+    group.factory.destroy(self);
 }
 
 pub fn acquireRef(self: *HTMLOptionsCollection) void {
     self._proto.acquireRef();
 }
 
-pub fn releaseRef(self: *HTMLOptionsCollection, page: *Page) void {
-    self._proto._rc.release(self, page);
+pub fn releaseRef(self: *HTMLOptionsCollection, group: *PageGroup) void {
+    self._proto._rc.release(self, group);
 }
 
 // Forward length to HTMLCollection

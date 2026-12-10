@@ -214,9 +214,9 @@ pub fn Core(comptime Owner: type) type {
                 const core = task.core;
                 const kind = task.kind;
                 const generation = task.generation;
-                const page = core.exec.page();
-                page.factory.destroy(task);
-                defer core.owner().releaseRef(page);
+                const group = core.exec.pageGroup();
+                group.factory.destroy(task);
+                defer core.owner().releaseRef(group);
 
                 switch (kind) {
                     // "Check Configuration Support" says no.
@@ -226,7 +226,7 @@ pub fn Core(comptime Owner: type) type {
                     .dequeue => {
                         core.dequeue_event_scheduled = false;
                         const exec = core.exec.get() orelse return null;
-                        const event = try Event.initTrusted(comptime .wrap("dequeue"), .{}, page);
+                        const event = try Event.initTrusted(comptime .wrap("dequeue"), .{}, exec.page);
                         try exec.dispatch(core.owner().asEventTarget(), event, .{ .context = "codec dequeue" });
                     },
                 }
@@ -236,9 +236,9 @@ pub fn Core(comptime Owner: type) type {
             fn cancelled(ctx: *anyopaque) void {
                 const task: *Task = @ptrCast(@alignCast(ctx));
                 const core = task.core;
-                const page = core.exec.page();
-                page.factory.destroy(task);
-                core.owner().releaseRef(page);
+                const group = core.exec.pageGroup();
+                group.factory.destroy(task);
+                core.owner().releaseRef(group);
             }
         };
 
@@ -253,7 +253,7 @@ pub fn Core(comptime Owner: type) type {
 
             const o = self.owner();
             o.acquireRef();
-            errdefer o.releaseRef(exec.page);
+            errdefer o.releaseRef(exec.page.group);
 
             try exec._scheduler.add(task, Task.run, 0, .{
                 .name = "webcodecs." ++ @tagName(kind),

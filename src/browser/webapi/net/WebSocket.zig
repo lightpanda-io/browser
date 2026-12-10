@@ -25,7 +25,7 @@ const js = @import("../../js/js.zig");
 const Blob = @import("../Blob.zig");
 const URL = @import("../../URL.zig");
 
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const HttpClient = @import("../../../network/HttpClient.zig");
 
 const Event = @import("../Event.zig");
@@ -316,23 +316,23 @@ fn connect(self: *WebSocket, protocols: []const []const u8) !void {
     self._conn = conn;
 }
 
-pub fn deinit(self: *WebSocket, page: *Page) void {
+pub fn deinit(self: *WebSocket, group: *PageGroup) void {
     self.releaseTransport();
 
     for (self._send_queue.items) |msg| {
-        msg.deinit(page);
+        msg.deinit(group);
     }
 
     if (self._batch_arena) |arena| {
         arena.release();
     }
 
-    page.removeTarget(self.asEventTarget());
+    group.removeTarget(self.asEventTarget());
     self._arena.release();
 }
 
-pub fn releaseRef(self: *WebSocket, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *WebSocket, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *WebSocket) void {
@@ -372,14 +372,14 @@ pub fn transportClosed(self: *WebSocket, err: ?anyerror) void {
 pub fn deliverEvents(self: *WebSocket) void {
     // The dispatch queue's reference. Runs last (LIFO defers): keeps self
     // alive even when a terminal event releases the base reference.
-    defer self.releaseRef(self._exec.page());
-
-    const page_scope = self._exec.page().logScope();
-    defer page_scope.exit();
+    defer self.releaseRef(self._exec.pageGroup());
 
     // The socket belongs to the `Frame` or `Worker`, which an isolated world's
     // socket can be left with once that world is gone.
     const context = self._exec.js() orelse return self.clearEvents();
+
+    const page_scope = context.page.logScope();
+    defer page_scope.exit();
     const attribution = context.attribution;
 
     self._delivering = true;
@@ -479,7 +479,7 @@ fn deactivate(self: *WebSocket) void {
     if (self._exec.global()) |global| {
         global.httpOwner().removeWS(self);
     }
-    self.releaseRef(self._exec.page());
+    self.releaseRef(self._exec.pageGroup());
 }
 
 // Unlink the connection from the http client. Queued outgoing messages are
@@ -507,7 +507,7 @@ fn bufferMessage(self: *WebSocket, message: []const u8, frame_type: http.WsFrame
         return error.MessageTooLarge;
     }
     const arena = self._batch_arena orelse blk: {
-        const arena = try self._exec.page().getArena(message.len, "WebSocket.recv");
+        const arena = try self._exec.pageGroup().session.getArena(message.len, "WebSocket.recv");
         self._batch_arena = arena;
         break :blk arena;
     };
@@ -535,7 +535,7 @@ fn unlinkDispatch(self: *WebSocket) void {
     }
     self._dispatch_queued = false;
     self._http_client.wsDequeue(&self._dispatch_node);
-    self.releaseRef(self._exec.page());
+    self.releaseRef(self._exec.pageGroup());
 }
 
 fn clearEvents(self: *WebSocket) void {
@@ -591,7 +591,7 @@ pub fn send(self: *WebSocket, data: SendData) !void {
 
     switch (data) {
         .blob => |blob| {
-            const arena = try self._exec.page().getArena(blob._slice.len, "WebSocket.message");
+            const arena = try self._exec.pageGroup().session.getArena(blob._slice.len, "WebSocket.message");
             errdefer arena.release();
             try self.queueMessage(.{ .binary = .{
                 .arena = arena,
@@ -602,7 +602,7 @@ pub fn send(self: *WebSocket, data: SendData) !void {
             if (js_val.isArrayBuffer() == false and js_val.isArrayBufferView() == false) {
                 // Anything that isn't a buffer is sent as its string, as in Chrome
                 const str = try js_val.toString();
-                const arena = try self._exec.page().getArena(str.len(), "WebSocket.message");
+                const arena = try self._exec.pageGroup().session.getArena(str.len(), "WebSocket.message");
                 errdefer arena.release();
                 try self.queueMessage(.{ .text = .{
                     .arena = arena,
@@ -611,7 +611,7 @@ pub fn send(self: *WebSocket, data: SendData) !void {
             } else {
                 const buffer = (try js_val.toZig(js.BufferSource)).bytes();
 
-                const arena = try self._exec.page().getArena(buffer.len, "WebSocket.message");
+                const arena = try self._exec.pageGroup().session.getArena(buffer.len, "WebSocket.message");
                 errdefer arena.release();
                 try self.queueMessage(.{ .binary = .{
                     .arena = arena,
@@ -827,7 +827,7 @@ fn writeContent(self: *WebSocket, conn: *http.Connection, buf: []u8, byte_msg: M
 
     if (self._send_offset >= byte_msg.data.len) {
         const removed = self._send_queue.orderedRemove(0);
-        removed.deinit(self._exec.page());
+        removed.deinit(self._exec.pageGroup());
         if (comptime lp.IS_DEBUG) {
             log.debug(.websocket, "send complete", .{ .url = self._url, .len = byte_msg.data.len, .queue = self._send_queue.items.len });
         }
@@ -1031,7 +1031,7 @@ const Message = union(enum) {
         arena: *lp.Arena,
         data: []const u8,
     };
-    fn deinit(self: Message, _: *Page) void {
+    fn deinit(self: Message, _: *PageGroup) void {
         switch (self) {
             .text, .binary => |msg| msg.arena.release(),
             .close => {},
@@ -1132,6 +1132,6 @@ test "WebApi: an event keeps its WebSocket target alive" {
     try frame.js.execution.dispatch(ws.asEventTarget(), event, .{ .context = "test" });
     try testing.expectEqual(refs + 1, ws._rc._refs.load(.monotonic));
 
-    event.releaseRef(frame.page);
+    event.releaseRef(frame.page_group);
     try testing.expectEqual(refs, ws._rc._refs.load(.monotonic));
 }

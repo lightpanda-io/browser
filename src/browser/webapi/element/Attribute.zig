@@ -226,7 +226,7 @@ pub const List = struct {
     // *Attribute until the attribute is removed.
     pub fn getOrCreateAttribute(self: *const List, entry: *const Entry, element: *Element, frame: *Frame) !*Attribute {
         const page = frame.page;
-        const gop = try page.state.attribute_lookup.getOrPut(page.arena, .{ .list = self, .name = entry._name_ptr });
+        const gop = try page.group.attribute_lookup.getOrPut(page.arena, .{ .list = self, .name = entry._name_ptr });
         if (!gop.found_existing) {
             gop.value_ptr.* = try entry.toAttribute(element, element.ownerFrame(frame) orelse frame);
         }
@@ -272,7 +272,7 @@ pub const List = struct {
             // see the new value. Every write to an existing entry lands here.
             // putAttribute detaches the Attr it replaces before calling us:
             // that one keeps its old value.
-            if (frame.page_state.attribute_lookup.get(.{ .list = self, .name = e._name_ptr })) |attr| {
+            if (frame.page_group.attribute_lookup.get(.{ .list = self, .name = e._name_ptr })) |attr| {
                 if (attr._element != null) {
                     attr._value = .wrap(e.value());
                 }
@@ -332,13 +332,13 @@ pub const List = struct {
         attribute._element = element;
         attribute.asNode()._owner = element.asNode()._owner;
         const page = frame.page;
-        try page.state.attribute_lookup.put(page.arena, .{ .list = self, .name = name.ptr }, attribute);
+        try page.group.attribute_lookup.put(page.arena, .{ .list = self, .name = name.ptr }, attribute);
         return existing_attribute;
     }
 
     // An Attr's node document follows its element's: re-own the ones handed out
     pub fn adopt(self: *const List, owner: u32, frame: *const Frame) void {
-        const lookup = &frame.page_state.attribute_lookup;
+        const lookup = &frame.page_group.attribute_lookup;
         if (lookup.count() == 0) {
             return;
         }
@@ -395,7 +395,7 @@ pub const List = struct {
 
         // remove this BEFORE triggering anything, incase that re-enters delete
         // or some other callback.
-        if (frame.page_state.attribute_lookup.fetchRemove(.{ .list = self, .name = entry._name_ptr })) |kv| {
+        if (frame.page_group.attribute_lookup.fetchRemove(.{ .list = self, .name = entry._name_ptr })) |kv| {
             // The attribute can still be alive
             kv.value._element = null;
         }
@@ -591,7 +591,7 @@ fn canonicalizeName(name: []const u8, frame: *Frame) ![]const u8 {
         return static;
     }
     const page = frame.page;
-    const gop = try page.state.attribute_names.getOrPut(page.arena, name);
+    const gop = try page.group.attribute_names.getOrPut(page.arena, name);
     if (!gop.found_existing) {
         gop.key_ptr.* = try page.arena.dupe(u8, name);
     }

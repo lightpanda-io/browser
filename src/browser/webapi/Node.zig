@@ -1791,7 +1791,7 @@ pub fn assignedSlot(self: *Node, frame: *const Frame) ?*Element.Html.Slot {
     if (!self._flags.assigned_slot) {
         return null;
     }
-    return frame.page_state._assigned_slots.get(self);
+    return frame.page_group._assigned_slots.get(self);
 }
 
 /// Inert applies to the whole subtree, so any inert flat-tree ancestor counts.

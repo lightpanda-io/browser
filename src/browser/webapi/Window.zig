@@ -23,7 +23,7 @@ const Notification = @import("../../Notification.zig");
 
 const js = @import("../js/js.zig");
 const URL = @import("../URL.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 
 const Console = @import("Console.zig");
@@ -120,9 +120,9 @@ _closed: bool = false,
 // Popup name (owned by page.arena)
 _name: []const u8 = "",
 
-pub fn deinit(self: *Window, page: *Page) void {
-    self._document.deinit(page);
-    self._location.releaseRef(page);
+pub fn deinit(self: *Window, group: *PageGroup) void {
+    self._document.deinit(group);
+    self._location.releaseRef(group);
 }
 
 pub fn asEventTarget(self: *Window) *EventTarget {
@@ -559,7 +559,7 @@ pub fn reportError(self: *Window, err: js.Value, frame: *Frame) !void {
 
     const event = error_event.asEvent();
     event.acquireRef();
-    defer event.releaseRef(frame.page);
+    defer event.releaseRef(frame.page_group);
 
     // window.onerror is called with the event's fields (see Listener.run).
     try frame._event_manager.dispatchDirect(target, event, .{
@@ -601,7 +601,7 @@ pub fn getComputedStyle(_: *const Window, element: *Element, pseudo_element: ?[]
     // common probes
     const pseudo = Element.PseudoElement.parse(pseudo_element orelse "");
     const page = frame.page;
-    const gop = try page.state.element_computed_styles.getOrPut(page.arena, .{ .element = element, .pseudo = pseudo });
+    const gop = try page.group.element_computed_styles.getOrPut(page.arena, .{ .element = element, .pseudo = pseudo });
     if (!gop.found_existing) {
         if (pseudo == .other) {
             log.debug(.not_implemented, "window.GetComputedStyle", .{ .pseudo_element = pseudo_element.? });
@@ -1060,7 +1060,7 @@ pub fn unhandledPromiseRejection(self: *Window, no_handler: bool, promise: js.Pr
     }, frame.page)).asEvent();
     // Keep the event alive past dispatch so we can read _prevent_default.
     event.acquireRef();
-    defer event.releaseRef(frame.page);
+    defer event.releaseRef(frame.page_group);
 
     try frame._event_manager.dispatchDirect(target, event, .{ .context = "window.unhandledrejection" });
     return event._prevent_default;
