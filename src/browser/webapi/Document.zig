@@ -33,18 +33,21 @@ const Parser = @import("../parser/Parser.zig");
 const StyleManager = @import("../StyleManager.zig");
 const exec_command = @import("../frame/exec_command.zig");
 
+const Selector = @import("selector/Selector.zig");
+const FontFaceSet = @import("css/FontFaceSet.zig");
+const CSSStyleSheet = @import("css/CSSStyleSheet.zig");
+const StyleSheetList = @import("css/StyleSheetList.zig");
+const AdoptedStyleSheets = @import("css/AdoptedStyleSheets.zig");
+const DocumentTimeline = @import("animation/DocumentTimeline.zig");
+
 const Node = @import("Node.zig");
 const Element = @import("Element.zig");
 const Location = @import("Location.zig");
 const collections = @import("collections.zig");
-const Selector = @import("selector/Selector.zig");
 const DOMTreeWalker = @import("DOMTreeWalker.zig");
 const TreeWalker = @import("TreeWalker.zig");
 const DOMNodeIterator = @import("DOMNodeIterator.zig");
 const DOMImplementation = @import("DOMImplementation.zig");
-const StyleSheetList = @import("css/StyleSheetList.zig");
-const FontFaceSet = @import("css/FontFaceSet.zig");
-const DocumentTimeline = @import("animation/DocumentTimeline.zig");
 const Selection = @import("Selection.zig");
 const ModelContext = @import("ModelContext.zig");
 const Sanitizer = @import("Sanitizer.zig");
@@ -98,7 +101,7 @@ _close_requested: bool = false,
 _exec_command_running: bool = false,
 _exec_command_settings: exec_command.Settings = .{},
 _design_mode: bool = false,
-_adopted_style_sheets: ?js.Object.Global = null,
+_adopted_style_sheets: AdoptedStyleSheets = .{},
 _selection: Selection = .{ ._rc = .init(1) },
 // extent() cache, keyed on layout version.
 _extent: ?struct {
@@ -1992,13 +1995,7 @@ fn getChildElementCount(self: *Document) u32 {
 }
 
 fn getAdoptedStyleSheets(self: *Document, frame: *Frame) !js.Object.Global {
-    if (self._adopted_style_sheets) |ass| {
-        return ass;
-    }
-    const js_arr = frame.js.local.?.newArray(0);
-    const js_obj = js_arr.toObject();
-    self._adopted_style_sheets = try js_obj.persist();
-    return self._adopted_style_sheets.?;
+    return self._adopted_style_sheets.get(frame);
 }
 
 fn getFullscreenElement(_: *const Document) ?*Element {
@@ -2053,8 +2050,8 @@ fn hasFocus(self: *Document) bool {
     }
 }
 
-fn setAdoptedStyleSheets(self: *Document, sheets: js.Object) !void {
-    self._adopted_style_sheets = try sheets.persist();
+fn setAdoptedStyleSheets(self: *Document, sheets: []const *CSSStyleSheet, frame: *Frame) !void {
+    return self._adopted_style_sheets.set(sheets, self, frame);
 }
 
 // Validates that nodes can be inserted into a Document, respecting Document constraints:

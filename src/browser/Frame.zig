@@ -3099,6 +3099,12 @@ pub fn adoptNodeTree(self: *Frame, node: *Node, old_owner: *Document, new_owner:
         // The shadow tree follows its host across documents: re-own it and
         // run its adopted reactions too (spec: shadow-including descendants).
         if (el.hostedShadowRoot(self)) |shadow_root| {
+            if (old_owner != new_owner and shadow_root._adopted_style_sheets.clear()) {
+                // the old cascade can hold their rules until it rebuilds
+                if (old_owner._frame) |old_frame| {
+                    old_frame._style_manager.sheetModified();
+                }
+            }
             try self.adoptNodeTree(shadow_root.asNode(), old_owner, new_owner);
         }
     }
@@ -3346,6 +3352,7 @@ fn disconnectShadowTrees(self: *Frame, shadow_roots: *std.ArrayList(*ShadowRoot)
     var i: usize = 0;
     while (i < shadow_roots.items.len) : (i += 1) {
         const shadow = shadow_roots.items[i];
+        self.adoptedSheetsMoved(shadow);
         var tw = TreeWalker.FullExcludeSelf.Elements.init(shadow.asNode(), .{});
         while (tw.next()) |el| {
             if (el.is(IFrame) != null) {
@@ -3375,12 +3382,23 @@ fn disconnectShadowTrees(self: *Frame, shadow_roots: *std.ArrayList(*ShadowRoot)
     }
 }
 
+// A shadow root's adopted sheets join or leave its document's cascade with its host.
+fn adoptedSheetsMoved(self: *Frame, shadow: *ShadowRoot) void {
+    if (shadow._adopted_style_sheets.items().len == 0) {
+        return;
+    }
+    if (shadow._host.ownerFrame(self)) |owner| {
+        owner._style_manager.sheetModified();
+    }
+}
+
 // TreeWalker doesn't enter shadow trees. So when we connect a subtree, this
 // function lets us reach through it. `shadow_roots` is a list to visit (and we
 // might discover new ones while visiting those).
 fn collectShadowReady(self: *Frame, shadow_roots: *std.ArrayList(*ShadowRoot), out: *std.ArrayList(*Node)) !void {
     var i: usize = 0;
     while (i < shadow_roots.items.len) : (i += 1) {
+        self.adoptedSheetsMoved(shadow_roots.items[i]);
         var tw = TreeWalker.FullExcludeSelf.Elements.init(shadow_roots.items[i].asNode(), .{});
         while (tw.next()) |el| {
             // Not its scripts: those aren't run from here

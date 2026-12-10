@@ -26,6 +26,7 @@ const RuleStore = @import("../../css/RuleStore.zig");
 const StyleManager = @import("../../StyleManager.zig");
 
 const Element = @import("../Element.zig");
+const Document = @import("../Document.zig");
 
 const CSSRuleList = @import("CSSRuleList.zig");
 const CSSRule = @import("CSSRule.zig");
@@ -70,9 +71,20 @@ _rule_views: std.AutoHashMapUnmanaged(u32, *CSSRule) = .empty,
 _owner_rule: ?*CSSRule = null,
 _owner_node: ?*Element = null,
 _constructed: bool = false, // only when true can it be replaced
+// the only document that can adopt a constructed sheet
+_constructor_document: ?*Document = null,
+// How many adoptedStyleSheets entries hold this constructed sheet. When not 0,
+// its rules may be in its constructor document's cascade
+_adoptions: u32 = 0,
 
 pub fn init(frame: *Frame) !*CSSStyleSheet {
-    const self = try frame._factory.create(CSSStyleSheet{ ._constructed = true, ._parsed = true, ._store = undefined, ._detached_store = undefined });
+    const self = try frame._factory.create(CSSStyleSheet{
+        ._constructed = true,
+        ._parsed = true,
+        ._constructor_document = frame.document,
+        ._store = undefined,
+        ._detached_store = undefined,
+    });
     self._store = .{ ._sheet = self };
     self._detached_store = .{ ._sheet = self, ._detached = true };
     return self;
@@ -90,8 +102,13 @@ pub fn getOwnerNode(self: *const CSSStyleSheet) ?*Element {
 }
 
 fn ownerStyleManager(self: *const CSSStyleSheet, frame: *Frame) ?*StyleManager {
-    const owner = self._owner_node orelse return null;
-    return &(owner.ownerFrame(frame) orelse return null)._style_manager;
+    if (self._owner_node) |owner| {
+        return &(owner.ownerFrame(frame) orelse return null)._style_manager;
+    }
+    if (self._adoptions != 0) {
+        return &(self._constructor_document.?._frame orelse return null)._style_manager;
+    }
+    return null;
 }
 
 /// A rule in the sheet changed through its view.
@@ -543,6 +560,10 @@ const CSSStyleProperties = @import("CSSStyleProperties.zig");
 test "WebApi: CSSStyleSheet" {
     testing.silenceLog(&.{.js});
     try testing.htmlRunner("css/stylesheet.html", .{});
+}
+
+test "WebApi: CSSStyleSheet adopted" {
+    try testing.htmlRunner("css/adopted_style_sheets.html", .{});
 }
 
 test "WebApi: CSSRule views" {

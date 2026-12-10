@@ -642,6 +642,10 @@ test "Cascade: shadow tree scoping" {
     try testing.htmlRunner("shadowroot/style_scoping.html", .{ .experimental_features = .{ .computedstyle = true } });
 }
 
+test "Cascade: adopted style sheets" {
+    try testing.htmlRunner("css/adopted_style_sheets.html", .{ .experimental_features = .{ .computedstyle = true } });
+}
+
 test "Cascade: shadow trees with the same rules at other urls" {
     try testing.htmlRunner("css/shadow_sheet_url.html", .{
         .experimental_features = .{ .computedstyle = true },

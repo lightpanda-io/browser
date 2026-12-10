@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .order { display: inline }
+</style>
+<body></body>
+
+<script>
+  const display = (el) => getComputedStyle(el).display;
+  function el(tag, cls, parent) {
+    const e = document.createElement(tag);
+    e.className = cls;
+    (parent || document.body).appendChild(e);
+    return e;
+  }
+  function sheet(text) {
+    const s = new CSSStyleSheet();
+    s.replaceSync(text);
+    return s;
+  }
+  function host(parent) {
+    const h = el('div', '', parent);
+    h.attachShadow({ mode: 'open' }).innerHTML = '<p class="f">in</p>';
+    return h;
+  }
+</script>
+
+<script id="document_sheet_applies">
+{
+  const f = el('div', 'f');
+  const s = sheet('.f { display: none }');
+  document.adoptedStyleSheets = [s];
+  testing.expectEqual('none', display(f));
+  testing.expectEqual(false, f.checkVisibility());
+
+  document.adoptedStyleSheets = [];
+  testing.expectEqual('block', display(f));
+  f.remove();
+}
+</script>
+
+<script id="after_the_documents_own_sheets">
+{
+  const e = el('span', 'order');
+  testing.expectEqual('inline', display(e));
+  document.adoptedStyleSheets = [sheet('.order { display: block }')];
+  testing.expectEqual('block', display(e));
+  // and in list order
+  document.adoptedStyleSheets = [sheet('.order { display: block }'), sheet('.order { display: none }')];
+  testing.expectEqual('none', display(e));
+  document.adoptedStyleSheets = [];
+  e.remove();
+}
+</script>
+
+<script id="changes_to_an_adopted_sheet_apply">
+{
+  const f = el('div', 'f');
+  const s = sheet('.x { display: none }');
+  document.adoptedStyleSheets = [s];
+  testing.expectEqual('block', display(f));
+
+  s.replaceSync('.f { display: none }');
+  testing.expectEqual('none', display(f));
+
+  s.replaceSync('');
+  testing.expectEqual('block', display(f));
+
+  s.insertRule('.f { display: none }');
+  testing.expectEqual('none', display(f));
+
+  s.deleteRule(0);
+  testing.expectEqual('block', display(f));
+
+  s.insertRule('.f { display: none }');
+  s.disabled = true;
+  testing.expectEqual('block', display(f));
+  s.disabled = false;
+  testing.expectEqual('none', display(f));
+
+  s.cssRules[0].style.display = 'inline';
+  testing.expectEqual('inline', display(f));
+
+  document.adoptedStyleSheets = [];
+  testing.expectEqual('block', display(f));
+  f.remove();
+}
+</script>
+
+<script id="replace_applies" type=module>
+  const state = await testing.async();
+  const f = el('div', 'f');
+  const s = new CSSStyleSheet();
+  document.adoptedStyleSheets = [s];
+  await s.replace('.f { display: none }');
+  const result = display(f);
+  document.adoptedStyleSheets = [];
+  f.remove();
+  state.resolve(result);
+  state.done((result) => {
+    testing.expectEqual('none', result);
+  });
+</script>
+
+<script id="shadow_sheet_stays_in_its_tree">
+{
+  const h = host();
+  const inner = h.shadowRoot.firstChild;
+  const light = el('p', 'f');
+  h.shadowRoot.adoptedStyleSheets = [sheet('.f { display: none }')];
+  testing.expectEqual('none', display(inner));
+  testing.expectEqual(false, inner.checkVisibility());
+  testing.expectEqual('block', display(light));
+
+  h.shadowRoot.adoptedStyleSheets = [];
+  testing.expectEqual('block', display(inner));
+  h.remove();
+  light.remove();
+}
+</script>
+
+<script id="shadow_host_rule">
+{
+  const h = host();
+  h.shadowRoot.adoptedStyleSheets = [sheet(':host { display: none }')];
+  testing.expectEqual('none', display(h));
+  h.remove();
+}
+</script>
+
+<script id="after_the_shadow_roots_own_sheets">
+{
+  const h = host();
+  const inner = h.shadowRoot.firstChild;
+  const style = document.createElement('style');
+  style.textContent = '.f { display: inline }';
+  h.shadowRoot.prepend(style);
+  testing.expectEqual('inline', display(inner));
+  h.shadowRoot.adoptedStyleSheets = [sheet('.f { display: none }')];
+  testing.expectEqual('none', display(inner));
+  h.remove();
+}
+</script>
+
+<script id="one_sheet_many_roots">
+{
+  const s = sheet('.f { display: none }');
+  const a = host();
+  const b = host();
+  a.shadowRoot.adoptedStyleSheets = [s];
+  b.shadowRoot.adoptedStyleSheets = [s];
+  testing.expectEqual('none', display(a.shadowRoot.firstChild));
+  testing.expectEqual('none', display(b.shadowRoot.firstChild));
+
+  s.replaceSync('.f { display: inline }');
+  testing.expectEqual('inline', display(a.shadowRoot.firstChild));
+  testing.expectEqual('inline', display(b.shadowRoot.firstChild));
+
+  // the same rules, then not
+  b.shadowRoot.adoptedStyleSheets = [sheet('.f { display: inline }')];
+  testing.expectEqual('inline', display(b.shadowRoot.firstChild));
+  b.shadowRoot.adoptedStyleSheets = [sheet('.f { display: none }')];
+  testing.expectEqual('inline', display(a.shadowRoot.firstChild));
+  testing.expectEqual('none', display(b.shadowRoot.firstChild));
+  a.remove();
+  b.remove();
+}
+</script>
+
+<script id="rule_inserted_into_a_shared_sheet">
+{
+  const s = sheet('.x { display: none }');
+  const light = el('div', 'f');
+  const h = host();
+  const inner = h.shadowRoot.firstChild;
+  document.adoptedStyleSheets = [s];
+  h.shadowRoot.adoptedStyleSheets = [s];
+  testing.expectEqual('block', display(light));
+  testing.expectEqual('block', display(inner));
+
+  s.insertRule('.f { display: none }', 1);
+  testing.expectEqual('none', display(light));
+  testing.expectEqual('none', display(inner));
+
+  document.adoptedStyleSheets = [];
+  h.remove();
+  light.remove();
+}
+</script>
+
+<script id="host_moves_to_another_document">
+{
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const s = sheet('.f { display: none }');
+  const h = host();
+  h.shadowRoot.adoptedStyleSheets = [s];
+  const inner = h.shadowRoot.firstChild;
+  testing.expectEqual('none', display(inner));
+
+  // the sheet is this document's: the shadow root drops it
+  frame.contentDocument.body.appendChild(h);
+  testing.expectEqual(0, h.shadowRoot.adoptedStyleSheets.length);
+  const frameDisplay = () => frame.contentWindow.getComputedStyle(inner).display;
+  testing.expectEqual('block', frameDisplay());
+
+  s.replaceSync('.f { display: inline }');
+  testing.expectEqual('block', frameDisplay());
+
+  // and can't adopt it there
+  testing.expectError('NotAllowedError', () => {
+    h.shadowRoot.adoptedStyleSheets = [s];
+  });
+  frame.remove();
+}
+</script>
+
+<script id="takes_any_iterable">
+{
+  const f = el('div', 'f');
+  document.adoptedStyleSheets = new Set([sheet('.f { display: none }')]);
+  testing.expectEqual(1, document.adoptedStyleSheets.length);
+  testing.expectEqual('none', display(f));
+  document.adoptedStyleSheets = [];
+  f.remove();
+}
+</script>
+
+<script id="host_connects_later">
+{
+  const outer = document.createElement('section');
+  const h = host(outer);
+  h.shadowRoot.adoptedStyleSheets = [sheet('.f { display: none }')];
+  const inner = h.shadowRoot.firstChild;
+
+  document.body.appendChild(outer);
+  testing.expectEqual('none', display(inner));
+  testing.expectEqual(false, inner.checkVisibility());
+
+  outer.remove();
+  document.body.appendChild(outer);
+  testing.expectEqual('none', display(inner));
+  outer.remove();
+}
+</script>
+
+<script id="nested_shadow_host">
+{
+  const h = host();
+  const nested = host(h.shadowRoot);
+  nested.shadowRoot.adoptedStyleSheets = [sheet('.f { display: none }')];
+  const inner = nested.shadowRoot.firstChild;
+  testing.expectEqual('none', display(inner));
+  // the outer tree's sheets don't reach it
+  testing.expectEqual('block', display(h.shadowRoot.firstChild));
+  h.remove();
+  document.body.appendChild(h);
+  testing.expectEqual('none', display(inner));
+  h.remove();
+}
+</script>
+
+<script id="getter">
+{
+  const list = document.adoptedStyleSheets;
+  testing.expectEqual(true, list === document.adoptedStyleSheets);
+  testing.expectEqual(true, Array.isArray(list));
+
+  const s = sheet('');
+  const given = [s];
+  document.adoptedStyleSheets = given;
+  const after = document.adoptedStyleSheets;
+  testing.expectEqual(false, given === after);
+  testing.expectEqual(1, after.length);
+  testing.expectEqual(true, after[0] === s);
+  testing.expectEqual(true, after === document.adoptedStyleSheets);
+
+  // a sheet can be in the list twice
+  document.adoptedStyleSheets = [s, s];
+  testing.expectEqual(2, document.adoptedStyleSheets.length);
+  document.adoptedStyleSheets = [];
+}
+</script>
+
+<script id="errors">
+{
+  const f = el('div', 'f');
+  const s = sheet('.f { display: none }');
+  const t = sheet('.f { display: inline }');
+  document.adoptedStyleSheets = [s];
+
+  // not a sequence of sheets: the list is as it was
+  testing.expectError('TypeError', () => {
+    document.adoptedStyleSheets = [{}];
+  });
+  testing.expectError('TypeError', () => {
+    document.adoptedStyleSheets = null;
+  });
+  testing.expectEqual(1, document.adoptedStyleSheets.length);
+  testing.expectEqual('none', display(f));
+
+  // a <style>'s sheet isn't constructed. The list keeps the sheets before it.
+  testing.expectError('NotAllowedError', () => {
+    document.adoptedStyleSheets = [t, document.styleSheets[0], s];
+  });
+  testing.expectEqual(1, document.adoptedStyleSheets.length);
+  testing.expectEqual(true, document.adoptedStyleSheets[0] === t);
+  testing.expectEqual('inline', display(f));
+  testing.expectError('NotAllowedError', () => {
+    document.adoptedStyleSheets = [document.styleSheets[0]];
+  });
+  testing.expectEqual(0, document.adoptedStyleSheets.length);
+  testing.expectEqual('block', display(f));
+
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const other = new frame.contentWindow.CSSStyleSheet();
+  testing.expectError('NotAllowedError', () => {
+    document.adoptedStyleSheets = [other];
+  });
+  const h = host();
+  testing.expectError('NotAllowedError', () => {
+    h.shadowRoot.adoptedStyleSheets = [other];
+  });
+  frame.remove();
+  h.remove();
+
+  document.adoptedStyleSheets = [];
+  f.remove();
+}
+</script>
