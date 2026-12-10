@@ -19,7 +19,7 @@
 //! Reused metaprogramming routines.
 
 const js = @import("js/js.zig");
-const Page = @import("Page.zig");
+const PageGroup = @import("PageGroup.zig");
 
 // The prototype ("parent") type of T, as declared by its `pub const Proto`.
 // This decl is the single source of truth for prototype-chain discovery.
@@ -54,7 +54,7 @@ pub const RefOp = enum { acquire, release };
 
 // Calls acquireRef/releaseRef on the most specific type in value's _type chain
 // that declares one.
-pub fn refMostSpecific(value: anytype, comptime op: RefOp, page: *Page) bool {
+pub fn refMostSpecific(value: anytype, comptime op: RefOp, group: *PageGroup) bool {
     const T = Struct(@TypeOf(value));
     if (comptime @hasField(T, "_type")) {
         switch (@typeInfo(@TypeOf(value._type))) {
@@ -63,7 +63,7 @@ pub fn refMostSpecific(value: anytype, comptime op: RefOp, page: *Page) bool {
                 switch (value._type) {
                     inline else => |tag| {
                         const S = T.Subtype(tag);
-                        if (S != T and refMostSpecific(value.subtype(S), op, page)) {
+                        if (S != T and refMostSpecific(value.subtype(S), op, group)) {
                             return true;
                         }
                     },
@@ -71,10 +71,10 @@ pub fn refMostSpecific(value: anytype, comptime op: RefOp, page: *Page) bool {
             },
             .@"union" => switch (value._type) {
                 inline else => |*child| switch (@typeInfo(@TypeOf(child.*))) {
-                    .pointer => if (refMostSpecific(child.*, op, page)) {
+                    .pointer => if (refMostSpecific(child.*, op, group)) {
                         return true;
                     },
-                    .@"struct" => if (refMostSpecific(child, op, page)) {
+                    .@"struct" => if (refMostSpecific(child, op, group)) {
                         return true;
                     },
                     else => {},
@@ -88,7 +88,7 @@ pub fn refMostSpecific(value: anytype, comptime op: RefOp, page: *Page) bool {
     }
     switch (op) {
         .acquire => value.acquireRef(),
-        .release => _ = value.releaseRef(page),
+        .release => _ = value.releaseRef(group),
     }
     return true;
 }

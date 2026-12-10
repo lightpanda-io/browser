@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 const js = @import("../js/js.zig");
 
 const File = @import("File.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const DataTransfer = @import("DataTransfer.zig");
 
 const log = lp.log;
@@ -53,8 +53,8 @@ pub fn acquireRef(self: *DataTransferItem) void {
     self._data_transfer.acquireRef();
 }
 
-pub fn releaseRef(self: *DataTransferItem, page: *Page) void {
-    self._data_transfer.releaseRef(page);
+pub fn releaseRef(self: *DataTransferItem, group: *PageGroup) void {
+    self._data_transfer.releaseRef(group);
 }
 
 fn getKind(self: *const DataTransferItem) []const u8 {
@@ -123,7 +123,7 @@ const StringRequest = struct {
     fn deinit(self: *StringRequest) void {
         const exec = self.exec;
         self.callback.release();
-        self.data_transfer.releaseRef(exec.page);
+        self.data_transfer.releaseRef(exec.page.group);
         exec._factory.destroy(self);
     }
 

@@ -19,7 +19,7 @@
 const std = @import("std");
 const lp = @import("lightpanda");
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 const Element = @import("../Element.zig");
 
@@ -35,16 +35,16 @@ _proto: *HTMLCollection,
 
 // The refcount lives on the proto, but the finalizer anchors here so deinit
 // destroys the whole {HTMLCollection, self} chain from its leaf.
-pub fn deinit(self: *HTMLFormControlsCollection, page: *Page) void {
-    page.factory.destroy(self);
+pub fn deinit(self: *HTMLFormControlsCollection, group: *PageGroup) void {
+    group.factory.destroy(self);
 }
 
 pub fn acquireRef(self: *HTMLFormControlsCollection) void {
     self._proto.acquireRef();
 }
 
-pub fn releaseRef(self: *HTMLFormControlsCollection, page: *Page) void {
-    self._proto._rc.release(self, page);
+pub fn releaseRef(self: *HTMLFormControlsCollection, group: *PageGroup) void {
+    self._proto._rc.release(self, group);
 }
 
 pub fn length(self: *HTMLFormControlsCollection, frame: *Frame) u32 {

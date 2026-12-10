@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const URL = @import("../../URL.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const HttpClient = @import("../../../network/HttpClient.zig");
 
 const AbortSignal = @import("../AbortSignal.zig");
@@ -260,7 +260,7 @@ fn createJson(data: js.Value, opts_: ?InitOpts, exec: *const Execution) !*Respon
     return self;
 }
 
-pub fn deinit(self: *Response, _: *Page) void {
+pub fn deinit(self: *Response, _: *PageGroup) void {
     if (self._http_transfer) |resp| {
         resp.cancel();
         self._http_transfer = null;
@@ -272,8 +272,8 @@ pub fn deinit(self: *Response, _: *Page) void {
     self._arena.release();
 }
 
-pub fn releaseRef(self: *Response, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Response, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *Response) void {

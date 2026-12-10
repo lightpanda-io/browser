@@ -69,7 +69,7 @@ fn initWithTrusted(arena: *lp.Arena, typ: String, _opts: ?Options, trusted: bool
     );
 
     Event.populatePrototypes(event, opts, trusted);
-    event.asEvent().holdRelatedTarget(opts.relatedTarget, frame.page);
+    event.asEvent().holdRelatedTarget(opts.relatedTarget, frame.page_group);
     return event;
 }
 

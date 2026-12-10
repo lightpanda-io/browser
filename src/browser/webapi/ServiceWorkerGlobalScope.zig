@@ -400,7 +400,7 @@ fn dispatchExtendable(
 fn releasePendingEvent(self: *ServiceWorkerGlobalScope) void {
     const event = self._pending_event orelse return;
     self._pending_event = null;
-    event.asEvent().releaseRef(self._proto.page);
+    event.asEvent().releaseRef(self._proto.page.group);
 }
 
 fn setState(self: *ServiceWorkerGlobalScope, state: ServiceWorker.State) void {

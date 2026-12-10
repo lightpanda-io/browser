@@ -16,7 +16,6 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
@@ -149,7 +148,7 @@ pub fn deinit(self: *Worker) void {
         self._worker_scope = null;
         scope.deinit();
     }
-    self._frame.page().state.event_listeners.removeTarget(self.asEventTarget());
+    self._frame.pageGroup().event_listeners.removeTarget(self.asEventTarget());
     self._arena.release();
 }
 

@@ -19,7 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 
 const Event = @import("../Event.zig");
@@ -75,9 +75,9 @@ fn initWithTrusted(arena: *lp.Arena, typ: String, maybe_options: ?Options, trust
     return event;
 }
 
-pub fn deinit(self: *FormDataEvent, page: *Page) void {
+pub fn deinit(self: *FormDataEvent, group: *PageGroup) void {
     if (self._form_data) |form_data| {
-        form_data.releaseRef(page);
+        form_data.releaseRef(group);
     }
 }
 

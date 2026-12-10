@@ -23,7 +23,7 @@ const js = @import("js/js.zig");
 
 const Frame = @import("Frame.zig");
 const Session = @import("Session.zig");
-const PageState = @import("PageState.zig");
+const PageGroup = @import("PageGroup.zig");
 const Factory = @import("Factory.zig");
 const Viewport = @import("Viewport.zig");
 const PageStatus = @import("PageStatus.zig");
@@ -32,8 +32,6 @@ const Blob = @import("webapi/Blob.zig");
 const FileList = @import("webapi/FileList.zig");
 const StreamConsumer = @import("webapi/net/body_consume.zig").StreamConsumer;
 const Element = @import("webapi/Element.zig");
-const EventTarget = @import("webapi/EventTarget.zig");
-const WorkerGlobalScope = @import("webapi/WorkerGlobalScope.zig");
 const SharedWorkerGlobalScope = @import("webapi/SharedWorkerGlobalScope.zig");
 const ServiceWorkerGlobalScope = @import("webapi/ServiceWorkerGlobalScope.zig");
 
@@ -43,7 +41,7 @@ const Allocator = std.mem.Allocator;
 // A Page is the container for a root Frame and all of its descendants
 // (nested iframes): the navigation, input and health state of one top-level
 // browsing context. The DOM factory, arena, JS identity map and the side
-// tables keyed by DOM objects live in its PageState.
+// tables keyed by DOM objects live in its PageGroup.
 //
 // In the future, a Session may hold multiple Pages at once (e.g. during a
 // navigation, while the old Page is retiring and the new one is provisional).
@@ -67,14 +65,13 @@ settle: js.Attribution.Settle = .{},
 log_context: log.PageContext,
 
 // Shared with the Pages whose documents can reach this one's.
-state: *PageState,
+group: *PageGroup,
+// Links in group.pages
+_group_node: std.DoublyLinkedList.Node = .{},
 
-// `state.arena` and `&state.factory`, short for their many call sites.
+// `group.arena` and `&group.factory`, short for their many call sites.
 arena: Allocator,
 factory: *Factory,
-
-// Every live WorkerGlobalScope of this page
-worker_scopes: std.DoublyLinkedList = .{},
 
 // Double buffered so that, as we process one list of queued navigations, new
 // entries are added to the separate buffer. Prevents endless navigation loops
@@ -150,7 +147,7 @@ replacement: ?*Page = null,
 destroying: bool = false,
 
 pub fn collectionVersion(self: *const Page) usize {
-    return self.state.dom_version +% self.state.parser_inserts;
+    return self.group.dom_version +% self.group.parser_inserts;
 }
 
 // The viewport every consumer should read. The runtime override (set via
@@ -171,19 +168,20 @@ pub fn viewportChanged(self: *Page) void {
 
 // Initialize a Page and its root Frame.
 pub fn init(self: *Page, session: *Session, frame_id: u32) !void {
-    const state = try PageState.init(session);
-    errdefer state._arena.release();
+    const group = try PageGroup.init(session);
+    errdefer group._arena.release();
 
     self.* = .{
         .session = session,
-        .state = state,
-        .arena = state.arena,
-        .factory = &state.factory,
+        .group = group,
+        .arena = group.arena,
+        .factory = &group.factory,
         .frame = undefined,
         .log_context = .{ .id = log.nextPageId(), .url = &self.frame.url },
     };
-    errdefer state.identity.deinit();
-    state.factory = Factory.init(self, state.arena, &session.browser.documents);
+    errdefer group.identity.deinit();
+    group.factory = Factory.init(group, &session.browser.documents);
+    group.pages.append(&self._group_node);
     self.queued_navigation = &self.queued_navigation_1;
 
     try Frame.init(&self.frame, frame_id, self, .{});
@@ -228,14 +226,14 @@ pub fn deinit(self: *Page) void {
     }
 
     {
-        var svg_point_lists = self.state._svg_point_lists.valueIterator();
+        var svg_point_lists = self.group._svg_point_lists.valueIterator();
         while (svg_point_lists.next()) |list| {
-            list.*.deinit(self);
+            list.*.deinit(self.group);
         }
 
-        var svg_transform_lists = self.state.svg_animated_transform_lists.valueIterator();
+        var svg_transform_lists = self.group.svg_animated_transform_lists.valueIterator();
         while (svg_transform_lists.next()) |list| {
-            list.*.deinit(self);
+            list.*.deinit(self.group);
         }
     }
 
@@ -251,59 +249,59 @@ pub fn deinit(self: *Page) void {
 
     {
         if (comptime lp.IS_DEBUG) {
-            std.debug.assert(self.state.blob_urls.count() == 0);
+            std.debug.assert(self.group.blob_urls.count() == 0);
         }
 
         // Defensive cleanup
-        var it = self.state.blob_urls.valueIterator();
+        var it = self.group.blob_urls.valueIterator();
         while (it.next()) |entry| {
-            entry.blob.releaseRef(self);
+            entry.blob.releaseRef(self.group);
         }
-        self.state.blob_urls = .empty;
+        self.group.blob_urls = .empty;
     }
 
-    for (self.state._file_lists.items) |file_list| {
+    for (self.group._file_lists.items) |file_list| {
         for (file_list._files) |file| {
-            file._proto.releaseRef(self);
+            file._proto.releaseRef(self.group);
         }
     }
-    self.state._file_lists = .empty;
+    self.group._file_lists = .empty;
 
-    StreamConsumer.releasePending(self);
+    StreamConsumer.releasePending(self.group);
 
     const session = self.session;
     lp.metrics.js_heap_size_bytes.observe(session.browser.env.isolate.getHeapStatistics().total_physical_size);
     session.browser.reportJsHeap();
     defer session.browser.env.memoryPressureNotification(.moderate);
 
-    self.state.identity.deinit();
+    self.group.identity.deinit();
 
     // Force cleanup all remaining finalized objects.
     {
-        var it = self.state.finalizer_callbacks.valueIterator();
+        var it = self.group.finalizer_callbacks.valueIterator();
         while (it.next()) |fc| {
-            fc.deinit(self);
+            fc.deinit(self.group);
         }
-        self.state.finalizer_callbacks = .empty;
+        self.group.finalizer_callbacks = .empty;
     }
 
-    self.state.globals.deinit();
+    self.group.globals.deinit();
 
     if (comptime lp.IS_DEBUG) {
-        std.debug.assert(self.state.origins.count() == 0);
+        std.debug.assert(self.group.origins.count() == 0);
     }
     // Defensive cleanup in case origins leaked.
     {
         const app = session.browser.app;
-        var it = self.state.origins.valueIterator();
+        var it = self.group.origins.valueIterator();
         while (it.next()) |value| {
             value.*.deinit(app);
         }
-        self.state.origins = .empty;
+        self.group.origins = .empty;
     }
 
     self.factory.deinit();
-    self.state._arena.release();
+    self.group._arena.release();
 }
 
 pub fn recordJsError(self: *Page, err: anyerror) void {
@@ -325,19 +323,19 @@ pub fn getOrCreateOrigin(self: *Page, key_: ?[]const u8) !*js.Origin {
         var opaque_origin: [36]u8 = undefined;
         @import("../id.zig").uuidv4(&opaque_origin);
         // Origin.init will dupe opaque_origin. It's fine that this doesn't
-        // get added to state.origins. In fact, it further isolates it. When the
+        // get added to group.origins. In fact, it further isolates it. When the
         // context is freed, it'll call Page.releaseOrigin which will free it.
         return js.Origin.init(session.browser.app, session.browser.env.isolate, &opaque_origin);
     };
 
-    const gop = try self.state.origins.getOrPut(session.arena.allocator(), key);
+    const gop = try self.group.origins.getOrPut(session.arena.allocator(), key);
     if (gop.found_existing) {
         const origin = gop.value_ptr.*;
         origin.rc += 1;
         return origin;
     }
 
-    errdefer _ = self.state.origins.remove(key);
+    errdefer _ = self.group.origins.remove(key);
 
     const origin = try js.Origin.init(session.browser.app, session.browser.env.isolate, key);
     gop.key_ptr.* = origin.key;
@@ -350,38 +348,38 @@ pub fn createBlobUrl(self: *Page, blob: *Blob, origin: ?[]const u8, creator_fram
     @import("../id.zig").uuidv4(&uuid);
 
     const url = try self.arena.print("blob:{s}/{s}", .{ origin orelse "null", uuid });
-    try self.state.blob_urls.put(self.arena, url, .{ .blob = blob, .creator = creator_frame_id });
+    try self.group.blob_urls.put(self.arena, url, .{ .blob = blob, .creator = creator_frame_id });
     blob.acquireRef();
     return url;
 }
 
 pub fn trackFileList(self: *Page, file_list: *FileList) !void {
-    try self.state._file_lists.append(self.arena, file_list);
+    try self.group._file_lists.append(self.arena, file_list);
 }
 
 pub fn revokeBlobUrl(self: *Page, url: []const u8) void {
-    if (self.state.blob_urls.fetchRemove(url)) |entry| {
-        entry.value.blob.releaseRef(self);
+    if (self.group.blob_urls.fetchRemove(url)) |entry| {
+        entry.value.blob.releaseRef(self.group);
     }
 }
 
 pub fn revokeBlobUrlsFor(self: *Page, creator: u32) void {
-    var it = self.state.blob_urls.iterator();
+    var it = self.group.blob_urls.iterator();
     while (it.next()) |entry| {
         if (entry.value_ptr.creator != creator) {
             continue;
         }
-        entry.value_ptr.blob.releaseRef(self);
-        self.state.blob_urls.removeByPtr(entry.key_ptr);
+        entry.value_ptr.blob.releaseRef(self.group);
+        self.group.blob_urls.removeByPtr(entry.key_ptr);
         // Removal invalidates the iterator; restart. Entry counts are tiny.
-        it = self.state.blob_urls.iterator();
+        it = self.group.blob_urls.iterator();
     }
 }
 
 pub fn releaseOrigin(self: *Page, origin: *js.Origin) void {
     const rc = origin.rc;
     if (rc == 1) {
-        _ = self.state.origins.remove(origin.key);
+        _ = self.group.origins.remove(origin.key);
         origin.deinit(self.session.browser.app);
     } else {
         origin.rc = rc - 1;
@@ -445,17 +443,6 @@ fn findPopupBy(self: *Page, comptime field: []const u8, id: u32) ?*Frame {
         }
     }
     return null;
-}
-
-// Called when an EventTarget is eagerly freed. Any listener it installed need
-// to be freed.
-pub fn removeTarget(self: *Page, target: *EventTarget) void {
-    self.state.event_listeners.removeTarget(target);
-    var node = self.worker_scopes.first;
-    while (node) |n| : (node = n.next) {
-        const wgs: *WorkerGlobalScope = @alignCast(@fieldParentPtr("_page_node", n));
-        wgs._event_manager.removeTarget(target);
-    }
 }
 
 // Snapshots the Execution of every same-origin global in this Page — the root

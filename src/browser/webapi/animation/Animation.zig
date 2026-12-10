@@ -19,7 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 
 const EventTarget = @import("../EventTarget.zig");
@@ -68,13 +68,13 @@ pub fn init(timeline: ?*DocumentTimeline, frame: *Frame) !*Animation {
     });
 }
 
-pub fn deinit(self: *Animation, page: *Page) void {
-    page.state.event_listeners.removeTarget(self.asEventTarget());
+pub fn deinit(self: *Animation, group: *PageGroup) void {
+    group.event_listeners.removeTarget(self.asEventTarget());
     self._arena.release();
 }
 
-pub fn releaseRef(self: *Animation, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Animation, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *Animation) void {
@@ -95,7 +95,7 @@ pub fn play(self: *Animation, frame: *Frame) !void {
 
     // Schedule the transition from .running => .finished in 10ms.
     self.acquireRef();
-    errdefer self.releaseRef(frame.page);
+    errdefer self.releaseRef(frame.page_group);
     try frame.js.scheduler.add(
         self,
         Animation.update,
@@ -107,7 +107,7 @@ pub fn play(self: *Animation, frame: *Frame) !void {
 // The scheduler drops pending tasks when the context is torn down.
 fn cancelled(ctx: *anyopaque) void {
     const self: *Animation = @ptrCast(@alignCast(ctx));
-    self.releaseRef(self._frame.page());
+    self.releaseRef(self._frame.pageGroup());
 }
 
 pub fn pause(self: *Animation) void {
@@ -155,11 +155,11 @@ fn queuePlaybackEvent(self: *Animation, comptime typ: PlaybackEventType) !void {
     // No events for an animation whose document is gone.
     const context = self._frame.js() orelse return;
     self.acquireRef();
-    errdefer self.releaseRef(context.page);
+    errdefer self.releaseRef(context.page.group);
     try context.scheduler.add(self, struct {
         fn run(ctx: *anyopaque) !?u32 {
             const animation: *Animation = @ptrCast(@alignCast(ctx));
-            defer animation.releaseRef(animation._frame.page());
+            defer animation.releaseRef(animation._frame.pageGroup());
             try animation.dispatchPlaybackEvent(comptime .wrap(@tagName(typ)));
             return null;
         }
@@ -234,7 +234,7 @@ fn setStartTime(self: *Animation, value: ?f64, frame: *Frame) !void {
 // callback function transitioning from a state to another
 fn update(ctx: *anyopaque) !?u32 {
     const self: *Animation = @ptrCast(@alignCast(ctx));
-    defer self.releaseRef(self._frame.page());
+    defer self.releaseRef(self._frame.pageGroup());
 
     switch (self._playState) {
         .running => {

@@ -99,7 +99,7 @@ _document_frame_id: u32,
 // Event management for non-DOM targets in worker context
 _event_manager: EventManagerBase,
 
-// Links in page.worker_scopes
+// Links in PageGroup.worker_scopes
 _page_node: std.DoublyLinkedList.Node = .{},
 
 // Handles module imports (static + dynamic). No parser integration since
@@ -210,7 +210,7 @@ pub fn init(
     // features like BroadcastChannel can reach across the page/worker boundary.
     try self.js.setOrigin(self.origin);
 
-    self.page.worker_scopes.append(&self._page_node);
+    self.page.group.worker_scopes.append(&self._page_node);
     return leaf;
 }
 
@@ -219,7 +219,7 @@ pub fn deinit(self: *WorkerGlobalScope) void {
     const session = page.session;
     const browser = session.browser;
 
-    page.worker_scopes.remove(&self._page_node);
+    page.group.worker_scopes.remove(&self._page_node);
     browser.http_client.abortOwner(&self._http_owner);
 
     // Close this worker's MessagePorts before the context dies: this severs
@@ -357,7 +357,7 @@ pub fn unhandledPromiseRejection(self: *WorkerGlobalScope, no_handler: bool, pro
     }, self.page)).asEvent();
     // Keep the event alive past dispatch so we can read _prevent_default.
     event.acquireRef();
-    defer event.releaseRef(self.page);
+    defer event.releaseRef(self.page.group);
 
     try self.dispatch(target, event, .{});
     return event._prevent_default;
@@ -474,7 +474,7 @@ pub fn reportException(self: *WorkerGlobalScope, thrown: JS.Thrown) !void {
     const event = error_event.asEvent();
     // Keep the event alive past dispatch so we can read _prevent_default.
     event.acquireRef();
-    defer event.releaseRef(self.page);
+    defer event.releaseRef(self.page.group);
 
     // onerror is called with the event's fields (see Listener.run).
     try self.dispatch(self.asEventTarget(), event, .{});

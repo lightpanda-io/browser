@@ -19,7 +19,7 @@
 const std = @import("std");
 const lp = @import("lightpanda");
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 const EventTarget = @import("../EventTarget.zig");
 
@@ -91,7 +91,7 @@ fn init(opts: Init, frame: *Frame) !*Touch {
         ._screen_x = opts.screenX,
         ._screen_y = opts.screenY,
     });
-    if (opts.target.retain(frame.page)) {
+    if (opts.target.retain(frame.page_group)) {
         touch._held_target = opts.target;
     }
     return touch;
@@ -111,19 +111,19 @@ pub fn initTrusted(target: *EventTarget, point: Point, frame: *Frame) !*Touch {
     });
 }
 
-pub fn deinit(self: *Touch, page: *Page) void {
+pub fn deinit(self: *Touch, group: *PageGroup) void {
     if (self._held_target) |target| {
-        target.releaseRetained(page);
+        target.releaseRetained(group);
     }
-    page.factory.destroy(self);
+    group.factory.destroy(self);
 }
 
 pub fn acquireRef(self: *Touch) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *Touch, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Touch, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 fn getIdentifier(self: *const Touch) i32 {

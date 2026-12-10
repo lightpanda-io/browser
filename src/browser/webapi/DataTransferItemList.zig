@@ -18,7 +18,7 @@
 
 const js = @import("../js/js.zig");
 const Frame = @import("../Frame.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 
 const DataTransfer = @import("DataTransfer.zig");
 const DataTransferItem = @import("DataTransferItem.zig");
@@ -35,8 +35,8 @@ pub fn acquireRef(self: *DataTransferItemList) void {
     self._data_transfer.acquireRef();
 }
 
-pub fn releaseRef(self: *DataTransferItemList, page: *Page) void {
-    self._data_transfer.releaseRef(page);
+pub fn releaseRef(self: *DataTransferItemList, group: *PageGroup) void {
+    self._data_transfer.releaseRef(group);
 }
 
 pub fn getLength(self: *const DataTransferItemList) u32 {
@@ -82,8 +82,8 @@ pub const Iterator = GenericIterator(struct {
         self.list.acquireRef();
     }
 
-    pub fn releaseRef(self: *@This(), page: *Page) void {
-        self.list.releaseRef(page);
+    pub fn releaseRef(self: *@This(), group: *PageGroup) void {
+        self.list.releaseRef(group);
     }
 
     pub fn next(self: *@This(), _: *const js.Execution) ?*DataTransferItem {

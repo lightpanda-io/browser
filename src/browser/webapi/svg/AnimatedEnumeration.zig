@@ -125,9 +125,9 @@ pub const Lookup = std.AutoHashMapUnmanaged(Key, *AnimatedEnumeration);
 pub fn getOrCreate(element: *Element, kind: Kind, frame: *Frame) !*AnimatedEnumeration {
     const key: Key = .{ .element = element, .kind = kind };
     const page = frame.page;
-    const gop = try page.state.svg_animated_enumerations.getOrPut(page.arena, key);
+    const gop = try page.group.svg_animated_enumerations.getOrPut(page.arena, key);
     if (!gop.found_existing) {
-        errdefer _ = page.state.svg_animated_enumerations.remove(key);
+        errdefer _ = page.group.svg_animated_enumerations.remove(key);
         gop.value_ptr.* = try create(
             element,
             kind.attributeName(),

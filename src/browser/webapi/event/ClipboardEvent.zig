@@ -20,7 +20,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const Event = @import("../Event.zig");
 const DataTransfer = @import("../DataTransfer.zig");
@@ -76,9 +76,9 @@ fn initWithTrusted(typ: []const u8, opts_: ?Options, trusted: bool, frame: *Fram
     return event;
 }
 
-pub fn deinit(self: *ClipboardEvent, page: *Page) void {
+pub fn deinit(self: *ClipboardEvent, group: *PageGroup) void {
     if (self._clipboard_data) |dt| {
-        dt.releaseRef(page);
+        dt.releaseRef(group);
     }
 }
 

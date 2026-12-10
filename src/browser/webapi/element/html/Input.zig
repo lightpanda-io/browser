@@ -373,7 +373,7 @@ fn replaceFiles(self: *Input, files: []const *File, frame: *Frame) !void {
         file._proto.acquireRef();
     }
     errdefer for (files) |file| {
-        file._proto.releaseRef(frame.page);
+        file._proto.releaseRef(frame.page_group);
     };
 
     if (self._input_type != .file) {
@@ -384,7 +384,7 @@ fn replaceFiles(self: *Input, files: []const *File, frame: *Frame) !void {
     const dupe = try frame.page_arena.dupe(*File, files);
 
     for (fl._files) |old| {
-        old._proto.releaseRef(frame.page);
+        old._proto.releaseRef(frame.page_group);
     }
 
     fl._files = dupe;

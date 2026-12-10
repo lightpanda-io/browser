@@ -26,7 +26,7 @@ const EventTarget = @import("EventTarget.zig");
 const URL = @import("../URL.zig");
 const IdMap = @import("../IdMap.zig");
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 const layout = @import("../layout.zig");
 const Parser = @import("../parser/Parser.zig");
@@ -67,7 +67,7 @@ pub const Proto = Node;
 
 _type: Type,
 _proto: *Node,
-_page: *Page,
+_page_group: *PageGroup,
 _index: u32, // browser.documents index
 _frame: ?*Frame = null,
 _template_contents_owner: ?*Document = null,
@@ -124,10 +124,10 @@ _modal_dialogs: std.ArrayList(*Element.Html.Dialog) = .empty,
 // document.open/close/write/writeln must throw InvalidStateError.
 _throw_on_dynamic_markup_insertion_counter: u32 = 0,
 
-pub fn deinit(self: *Document, page: *Page) void {
-    self._selection.releaseRef(page);
+pub fn deinit(self: *Document, group: *PageGroup) void {
+    self._selection.releaseRef(group);
     if (self._fonts) |f| {
-        f.releaseRef(page);
+        f.releaseRef(group);
     }
 }
 
@@ -435,7 +435,7 @@ pub fn createElementNS(self: *Document, namespace: ?[]const u8, name: []const u8
     if (ns == .unknown) {
         if (namespace) |uri| {
             const duped = try frame.dupeString(uri);
-            try self._page.state.element_namespace_uris.put(self._page.arena, node.as(Element), duped);
+            try self._page_group.element_namespace_uris.put(self._page_group.arena, node.as(Element), duped);
         }
     }
     return node.as(Element);
@@ -1080,7 +1080,7 @@ fn hitTestImpl(self: *Document, viewport_x: f64, viewport_y: f64, ignore_x: bool
     // The elements whose scroll moves their content, compared with each box
     // the walk opens. Null: too many to compare, each box is looked up.
     var scroller_buf: [layout.max_scrollers]layout.Scroller = undefined;
-    const scrollers: ?[]const layout.Scroller = if (owner.page_state.element_scroll_positions.count() == 0) &.{} else layout.scrollers(owner, &scroller_buf);
+    const scrollers: ?[]const layout.Scroller = if (owner.page_group.element_scroll_positions.count() == 0) &.{} else layout.scrollers(owner, &scroller_buf);
     // Most pages scroll no element: their walk has no scroll shift in it,
     // which every box a recording walk visits would pay for
     if (scrollers) |list| {
@@ -1875,7 +1875,7 @@ pub fn open(self: *Document, call_frame: *Frame) !*Document {
         // Erase all event listeners and handlers of the document
         try frame._event_manager.removeShadowIncludingDescendants(call_frame.local_arena, doc_node);
         if (frame.document == self) {
-            frame.page_state.event_listeners.removeTarget(frame.window.asEventTarget());
+            frame.page_group.event_listeners.removeTarget(frame.window.asEventTarget());
         }
     }
 

@@ -18,7 +18,7 @@
 
 const lp = @import("lightpanda");
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const EventTarget = @import("../EventTarget.zig");
 const PaymentRequest = @import("PaymentRequest.zig");
 
@@ -63,15 +63,15 @@ pub fn create(
     return response;
 }
 
-pub fn deinit(self: *PaymentResponse, page: *Page) void {
+pub fn deinit(self: *PaymentResponse, group: *PageGroup) void {
     self._details.reset();
-    self._request.releaseRef(page);
-    page.removeTarget(self._proto);
+    self._request.releaseRef(group);
+    group.removeTarget(self._proto);
     self._arena.release();
 }
 
-pub fn releaseRef(self: *PaymentResponse, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *PaymentResponse, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *PaymentResponse) void {

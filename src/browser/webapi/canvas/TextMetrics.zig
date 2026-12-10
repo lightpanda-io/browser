@@ -19,7 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const text_measure = @import("../../text_measure.zig");
 
 const Execution = js.Execution;
@@ -40,16 +40,16 @@ pub fn init(width: f64, font_size: f64, exec: *const Execution) !*TextMetrics {
     });
 }
 
-pub fn deinit(self: *TextMetrics, page: *Page) void {
-    page.factory.destroy(self);
+pub fn deinit(self: *TextMetrics, group: *PageGroup) void {
+    group.factory.destroy(self);
 }
 
 pub fn acquireRef(self: *TextMetrics) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *TextMetrics, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *TextMetrics, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 fn getIdeographicBaseline(self: *const TextMetrics) f64 {

@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const URL = @import("../URL.zig");
 const FormData = @import("FormData.zig");
@@ -91,12 +91,12 @@ pub fn init(opts_: ?InitOpts, exec: *const Execution) !*URLSearchParams {
     return self;
 }
 
-pub fn deinit(self: *URLSearchParams, _: *Page) void {
+pub fn deinit(self: *URLSearchParams, _: *PageGroup) void {
     self._arena.release();
 }
 
-pub fn releaseRef(self: *URLSearchParams, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *URLSearchParams, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *URLSearchParams) void {
@@ -394,8 +394,8 @@ pub const Iterator = struct {
         self.list.acquireRef();
     }
 
-    pub fn releaseRef(self: *Iterator, page: *Page) void {
-        self.list.releaseRef(page);
+    pub fn releaseRef(self: *Iterator, group: *PageGroup) void {
+        self.list.releaseRef(group);
     }
 
     pub fn next(self: *Iterator, _: *const Execution) ?Iterator.Entry {

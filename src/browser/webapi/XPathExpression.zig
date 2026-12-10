@@ -25,7 +25,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 
 const Node = @import("Node.zig");
@@ -77,7 +77,7 @@ pub fn evaluate(
     return XPathResult.fromResult(arena, requested_type orelse XPathResult.ANY_TYPE, eval_result);
 }
 
-pub fn deinit(self: *XPathExpression, _: *Page) void {
+pub fn deinit(self: *XPathExpression, _: *PageGroup) void {
     self._arena.release();
 }
 
@@ -85,8 +85,8 @@ pub fn acquireRef(self: *XPathExpression) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *XPathExpression, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *XPathExpression, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub const JsApi = struct {

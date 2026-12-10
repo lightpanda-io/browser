@@ -189,7 +189,7 @@ const Request = struct {
         // The page can hold on to the position (or its coords), in which case
         // the JS wrapper takes its own ref; ours only has to cover the call.
         position.acquireRef();
-        defer position.releaseRef(exec.page);
+        defer position.releaseRef(exec.page.group);
 
         self.invoke(self.success, position);
     }
@@ -203,7 +203,7 @@ const Request = struct {
             return;
         };
         position_error.acquireRef();
-        defer position_error.releaseRef(exec.page);
+        defer position_error.releaseRef(exec.page.group);
 
         self.invoke(error_cb, position_error);
     }

@@ -41,7 +41,7 @@ pub fn loadFromDisk(allocator: Allocator, page: *Page, paths: []const []const u8
     errdefer allocator.free(files);
 
     var created: usize = 0;
-    errdefer for (files[0..created]) |f| f.deinit(page);
+    errdefer for (files[0..created]) |f| f.deinit(page.group);
     for (paths, files) |path, *file| {
         file.* = try fileFromDiskPath(page, path);
         created += 1;

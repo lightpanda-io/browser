@@ -19,7 +19,7 @@
 // https://webaudio.github.io/web-audio-api/#ConvolverNode
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Factory = @import("../../Factory.zig");
 
 const EventTarget = @import("../EventTarget.zig");
@@ -74,14 +74,14 @@ pub fn create(context: *BaseAudioContext, options: Options) !*ConvolverNode {
 }
 
 // The context releases what its nodes hold when it goes away.
-pub fn deinit(self: *ConvolverNode, page: *Page) void {
-    self.releaseBuffer(page);
+pub fn deinit(self: *ConvolverNode, group: *PageGroup) void {
+    self.releaseBuffer(group);
 }
 
-fn releaseBuffer(self: *ConvolverNode, page: *Page) void {
+fn releaseBuffer(self: *ConvolverNode, group: *PageGroup) void {
     if (self._buffer) |buffer| {
         self._buffer = null;
-        buffer.releaseRef(page);
+        buffer.releaseRef(group);
     }
 }
 
@@ -90,9 +90,9 @@ fn getBuffer(self: *const ConvolverNode) ?*AudioBuffer {
 }
 
 fn setBuffer(self: *ConvolverNode, buffer_: ?*AudioBuffer) !void {
-    const page = self._proto._context._page;
+    const group = self._proto._context._page_group;
     const buffer = buffer_ orelse {
-        self.releaseBuffer(page);
+        self.releaseBuffer(group);
         return;
     };
     switch (buffer.numberOfChannels()) {
@@ -103,7 +103,7 @@ fn setBuffer(self: *ConvolverNode, buffer_: ?*AudioBuffer) !void {
         return error.NotSupported;
     }
     buffer.acquireRef();
-    self.releaseBuffer(page);
+    self.releaseBuffer(group);
     self._buffer = buffer;
 }
 

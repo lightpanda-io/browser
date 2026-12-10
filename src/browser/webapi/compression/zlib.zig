@@ -21,7 +21,7 @@ const std = @import("std");
 const zlib = @import("../../../sys/zlib.zig");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const TransformStream = @import("../streams/TransformStream.zig");
 
 const Format = @import("compress.zig").Format;
@@ -39,14 +39,14 @@ const State = enum {
 pub fn Deflate(comptime mode: enum(u1) { compress, decompress }) type {
     return struct {
         // Whose allocator zlib uses. The stream can outlive its realm.
-        page: *Page,
+        page_group: *PageGroup,
         state: State = .idle,
         format: Format,
         /// Internal zlib stream; lazily initialized. Valid if `state` is `active`.
         stream: zlib.z_stream = undefined,
 
-        pub fn init(page: *Page, format: Format) Deflate(mode) {
-            return .{ .format = format, .page = page };
+        pub fn init(page_group: *PageGroup, format: Format) Deflate(mode) {
+            return .{ .format = format, .page_group = page_group };
         }
 
         /// Initializes internal `stream`.
@@ -55,7 +55,7 @@ pub fn Deflate(comptime mode: enum(u1) { compress, decompress }) type {
             // zfree, and opaque fields in the strm structure must be initialized
             // before calling deflateInit().
             // https://zlib.net/zlib_how.html
-            self.stream = .{ .zalloc = alloc, .zfree = free, .@"opaque" = self.page };
+            self.stream = .{ .zalloc = alloc, .zfree = free, .@"opaque" = self.page_group };
             // TODO: Match Chrome.
             const window_bits: c_int = switch (self.format) {
                 .deflate => zlib.MAX_WBITS,
@@ -244,8 +244,8 @@ const HEADER = 16;
 const alignment: std.mem.Alignment = .fromByteUnits(HEADER);
 
 fn alloc(userdata: ?*anyopaque, items: zlib.uInt, size: zlib.uInt) callconv(.c) ?*anyopaque {
-    const page: *const Page = @ptrCast(@alignCast(userdata.?));
-    const allocator = page.state.recycling;
+    const group: *const PageGroup = @ptrCast(@alignCast(userdata.?));
+    const allocator = group.recycling;
 
     const len = std.math.mul(usize, items, size) catch return null;
     const total = std.math.add(usize, len, HEADER) catch return null;
@@ -258,8 +258,8 @@ fn alloc(userdata: ?*anyopaque, items: zlib.uInt, size: zlib.uInt) callconv(.c) 
 
 fn free(userdata: ?*anyopaque, ptr: ?*anyopaque) callconv(.c) void {
     const payload = ptr orelse return;
-    const page: *const Page = @ptrCast(@alignCast(userdata.?));
-    const allocator = page.state.recycling;
+    const group: *const PageGroup = @ptrCast(@alignCast(userdata.?));
+    const allocator = group.recycling;
 
     const base: [*]align(HEADER) u8 = @ptrCast(@alignCast(@as([*]u8, @ptrCast(payload)) - HEADER));
     const total = std.mem.readInt(usize, base[0..@sizeOf(usize)], .native);

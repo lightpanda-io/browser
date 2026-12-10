@@ -17,7 +17,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const GeolocationPosition = @import("GeolocationPosition.zig");
 
 // https://developer.mozilla.org/en-US/docs/Web/API/GeolocationCoordinates
@@ -39,8 +39,8 @@ pub fn acquireRef(self: *GeolocationCoordinates) void {
     self._position.acquireRef();
 }
 
-pub fn releaseRef(self: *GeolocationCoordinates, page: *Page) void {
-    self._position.releaseRef(page);
+pub fn releaseRef(self: *GeolocationCoordinates, group: *PageGroup) void {
+    self._position.releaseRef(group);
 }
 
 fn getAltitude(self: *const GeolocationCoordinates) ?f64 {

@@ -25,7 +25,6 @@ const NodeRegistry = @import("../../../NodeRegistry.zig");
 
 const dump = @import("../../../browser/dump.zig");
 const js = @import("../../../browser/js/js.zig");
-const Page = @import("../../../browser/Page.zig");
 const Frame = @import("../../../browser/Frame.zig");
 const file_input = @import("../../file_input.zig");
 const xpath = @import("../../../browser/xpath/Evaluator.zig");
@@ -166,7 +165,7 @@ fn performSearch(cmd: *CDP.Command) !void {
     }
 
     const list = try Selector.querySelectorAll(root, params.query, frame);
-    defer list.deinit(frame.page);
+    defer list.deinit(frame.page_group);
     return finishSearch(cmd, target, list._nodes);
 }
 
@@ -319,7 +318,7 @@ fn querySelectorAll(cmd: *CDP.Command) !void {
     };
 
     const selected_nodes = try Selector.querySelectorAll(node.dom, params.selector, frame);
-    defer selected_nodes.deinit(frame.page);
+    defer selected_nodes.deinit(frame.page_group);
 
     const nodes = selected_nodes._nodes;
 

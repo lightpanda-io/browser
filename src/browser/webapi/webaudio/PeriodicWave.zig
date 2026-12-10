@@ -22,7 +22,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const Wavetable = @import("dsp/PeriodicWave.zig");
 const BaseAudioContext = @import("BaseAudioContext.zig");
@@ -44,8 +44,8 @@ fn constructor(context: *BaseAudioContext, options_: ?Options) !*PeriodicWave {
 }
 
 pub fn create(context: *BaseAudioContext, options: Options) !*PeriodicWave {
-    const page = context._page;
-    const arena = try page.getArena(.medium, "PeriodicWave");
+    const group = context._page_group;
+    const arena = try group.session.getArena(.medium, "PeriodicWave");
     errdefer arena.release();
     const allocator = arena.allocator();
 
@@ -81,7 +81,7 @@ fn zeros(allocator: std.mem.Allocator, len: usize) ![]const f32 {
     return values;
 }
 
-pub fn deinit(self: *PeriodicWave, _: *Page) void {
+pub fn deinit(self: *PeriodicWave, _: *PageGroup) void {
     self._arena.release();
 }
 
@@ -89,8 +89,8 @@ pub fn acquireRef(self: *PeriodicWave) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *PeriodicWave, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *PeriodicWave, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub const JsApi = struct {

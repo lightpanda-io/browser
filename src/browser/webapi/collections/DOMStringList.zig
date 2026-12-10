@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const GenericIterator = @import("iterator.zig").Entry;
 
 pub const KeyIterator = GenericIterator(Iterator, "0");
@@ -50,12 +50,12 @@ pub fn acquireRef(self: *DOMStringList) void {
     self._rc.acquire();
 }
 
-pub fn deinit(self: *DOMStringList, _: *Page) void {
+pub fn deinit(self: *DOMStringList, _: *PageGroup) void {
     self._arena.release();
 }
 
-pub fn releaseRef(self: *DOMStringList, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *DOMStringList, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn length(self: *const DOMStringList) u32 {

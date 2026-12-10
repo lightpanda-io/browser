@@ -19,7 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 
 const EventTarget = @import("EventTarget.zig");
 
@@ -79,13 +79,13 @@ pub fn init(title: []const u8, options_: ?Options, exec: *const Execution) !*Not
     });
 }
 
-pub fn deinit(self: *Notification, page: *Page) void {
-    page.removeTarget(self._proto);
+pub fn deinit(self: *Notification, group: *PageGroup) void {
+    group.removeTarget(self._proto);
     self._arena.release();
 }
 
-pub fn releaseRef(self: *Notification, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Notification, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *Notification) void {

@@ -19,7 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 
 const FontFace = @This();
@@ -42,12 +42,12 @@ pub fn init(family: []const u8, source: []const u8, frame: *Frame) !*FontFace {
     return self;
 }
 
-pub fn deinit(self: *FontFace, _: *Page) void {
+pub fn deinit(self: *FontFace, _: *PageGroup) void {
     self._arena.release();
 }
 
-pub fn releaseRef(self: *FontFace, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *FontFace, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *FontFace) void {

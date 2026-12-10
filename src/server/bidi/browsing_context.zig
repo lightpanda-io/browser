@@ -518,7 +518,7 @@ pub const Locator = union(enum) {
                     return nodes;
                 }
                 const list = Selector.querySelectorAll(root, selector, frame) catch |err| return badSelector("css", selector, err);
-                defer list.deinit(frame.page);
+                defer list.deinit(frame.page_group);
                 return arena.dupe(*Node, list._nodes[0..@min(list._nodes.len, max)]);
             },
             .xpath => |expression| {

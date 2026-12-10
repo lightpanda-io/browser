@@ -17,7 +17,6 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
-const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const color = @import("../../color.zig");
@@ -82,7 +81,7 @@ fn applyDeclarations(self: *CSSStyleDeclaration, declarations: CssParser.Declara
     while (it.next()) |declaration| {
         try self.applyParsedDeclaration(declaration, frame);
     }
-    try self.storage().trim(frame.page_state.recycling);
+    try self.storage().trim(frame.page_group.recycling);
 }
 
 pub fn length(self: *const CSSStyleDeclaration) u32 {
@@ -94,7 +93,7 @@ pub fn item(self: *const CSSStyleDeclaration, index: u32, frame: *const Frame) [
     if (index >= all.len) {
         return "";
     }
-    return all[index].name(&frame.page_state.css_custom_names);
+    return all[index].name(&frame.page_group.css_custom_names);
 }
 
 pub fn getPropertyValue(self: *const CSSStyleDeclaration, property_name: []const u8, frame: *Frame) []const u8 {
@@ -721,7 +720,7 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
         break :blk try normalizePropertyValue(frame.local_arena, id, value);
     };
 
-    const allocator = frame.page_state.recycling;
+    const allocator = frame.page_group.recycling;
     if (self.findProperty(id)) |existing| {
         if (!std.mem.eql(u8, existing.value(), normalized_value)) {
             try existing.setValue(allocator, normalized_value);
@@ -779,7 +778,7 @@ fn removeOverridden(self: *CSSStyleDeclaration, shorthand: properties.Id, import
     while (i < block.length()) {
         const entry = &block.entries()[i];
         if (shorthands.overrides(shorthand, entry._id) and (important or entry._important == false)) {
-            block.removeAt(frame.page_state.recycling, i);
+            block.removeAt(frame.page_group.recycling, i);
             removed = true;
             continue;
         }
@@ -793,7 +792,7 @@ fn removeDeclared(self: *CSSStyleDeclaration, id: properties.Id, frame: *Frame) 
     const index = self.storage().findIndex(id) orelse return null;
     // freed with the entry
     const old_value = try frame.call_arena.dupe(u8, self.storage().entries()[index].value());
-    self.storage().removeAt(frame.page_state.recycling, index);
+    self.storage().removeAt(frame.page_group.recycling, index);
     return old_value;
 }
 
@@ -843,7 +842,7 @@ pub fn styleAttributeChanged(self: *CSSStyleDeclaration, text: ?[]const u8, fram
 
 // Keeps the capacity: a new set of declarations usually follows.
 fn clearProperties(self: *CSSStyleDeclaration, frame: *Frame) void {
-    self.storage().clear(frame.page_state.recycling);
+    self.storage().clear(frame.page_group.recycling);
 }
 
 fn getFloat(self: *const CSSStyleDeclaration, frame: *Frame) []const u8 {
@@ -934,7 +933,7 @@ fn storage(self: *const CSSStyleDeclaration) *DeclarationBlock {
 /// A style rule's block as a sheet stores it.
 pub fn parseBlock(text: []const u8, frame: *Frame) !DeclarationBlock {
     var parsed: CSSStyleDeclaration = .{};
-    errdefer parsed._declarations.deinit(frame.page_state.recycling);
+    errdefer parsed._declarations.deinit(frame.page_group.recycling);
     try parsed.applyDeclarations(CssParser.parseStyleBlock(text), frame);
     return parsed._declarations;
 }
@@ -957,7 +956,7 @@ fn lookupId(name: []const u8, frame: *const Frame) ?properties.Id {
     if (isCustomProperty(name) == false) {
         return null;
     }
-    return frame.page_state.css_custom_names.lookup(name);
+    return frame.page_group.css_custom_names.lookup(name);
 }
 
 /// The id a write of `value` to `name` goes to, null when it can't apply.
@@ -980,7 +979,7 @@ fn declarationId(name: []const u8, frame: *Frame) !?properties.Id {
         return null;
     }
     const page = frame.page;
-    return page.state.css_custom_names.intern(page.arena, name);
+    return page.group.css_custom_names.intern(page.arena, name);
 }
 
 fn normalizePropertyName(allocator: Allocator, name: []const u8) []const u8 {
@@ -1609,7 +1608,7 @@ fn getDefaultColor(element: *const Element) ?[]const u8 {
 }
 
 fn formatEntry(entry: *const Entry, writer: *std.Io.Writer, frame: *const Frame) !void {
-    try writer.writeAll(entry.name(&frame.page_state.css_custom_names));
+    try writer.writeAll(entry.name(&frame.page_group.css_custom_names));
     try writer.writeAll(": ");
     // nothing for a custom property's empty value, stored as whitespace
     try writer.writeAll(std.mem.trim(u8, entry.value(), &std.ascii.whitespace));
@@ -1735,10 +1734,10 @@ test "CSS declarations: order, names and value storage" {
     try testing.expectEqual(style._declarations._entries[1]._id, other._declarations._entries[0]._id);
 
     // Reading one the page never declared doesn't number it.
-    const custom_count = frame.page_state.css_custom_names._names.count();
+    const custom_count = frame.page_group.css_custom_names._names.count();
     try testing.expectEqual("", style.getPropertyValue("--never-declared", frame));
     try testing.expectEqual("", try style.removeProperty("--never-declared", frame));
-    try testing.expectEqual(custom_count, frame.page_state.css_custom_names._names.count());
+    try testing.expectEqual(custom_count, frame.page_group.css_custom_names._names.count());
 
     // A common value is static, any other ours to free.
     try testing.expectEqual(false, style.findProperty(.display).?._value_owned);

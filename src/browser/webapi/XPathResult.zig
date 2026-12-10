@@ -35,7 +35,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 
 const Node = @import("Node.zig");
@@ -156,7 +156,7 @@ pub fn fromResult(
 
 // ----- lifecycle -----
 
-pub fn deinit(self: *XPathResult, _: *Page) void {
+pub fn deinit(self: *XPathResult, _: *PageGroup) void {
     self._arena.release();
 }
 
@@ -164,8 +164,8 @@ pub fn acquireRef(self: *XPathResult) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *XPathResult, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *XPathResult, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 // ----- accessors -----

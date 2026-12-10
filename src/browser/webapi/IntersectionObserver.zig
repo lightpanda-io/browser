@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 const js = @import("../js/js.zig");
 
 const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
 const Tokenizer = @import("../css/Tokenizer.zig");
 
@@ -218,14 +219,14 @@ fn getThresholds(self: *const IntersectionObserver) []const f64 {
     return self._threshold;
 }
 
-pub fn deinit(self: *IntersectionObserver, page: *Page) void {
+pub fn deinit(self: *IntersectionObserver, group: *PageGroup) void {
     self._callback.release();
-    releaseAll(self._pending_entries.items, page);
+    releaseAll(self._pending_entries.items, group);
     self._arena.release();
 }
 
-pub fn releaseRef(self: *IntersectionObserver, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *IntersectionObserver, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *IntersectionObserver) void {
@@ -256,7 +257,7 @@ fn unobserve(self: *IntersectionObserver, target: *Element, frame: *Frame) void 
     while (i < self._pending_entries.items.len) {
         if (self._pending_entries.items[i]._target == target) {
             const entry = self._pending_entries.swapRemove(i);
-            entry.releaseRef(frame.page);
+            entry.releaseRef(frame.page_group);
         } else {
             i += 1;
         }
@@ -269,7 +270,7 @@ fn unobserve(self: *IntersectionObserver, target: *Element, frame: *Frame) void 
 
 // Drops every observation without touching the frame's observer list
 pub fn reset(self: *IntersectionObserver, page: *Page) void {
-    releaseAll(self._pending_entries.items, page);
+    releaseAll(self._pending_entries.items, page.group);
     self._pending_entries.clearRetainingCapacity();
     self._observing.clearRetainingCapacity();
 }
@@ -286,7 +287,7 @@ fn takeRecords(self: *IntersectionObserver, frame: *Frame) !js.Value {
     const local = frame.js.local orelse return error.NotHandled;
     const entries = try self.takePendingEntries(frame);
     // whether we safely deliver these to v8 or not, we're done with these
-    defer releaseAll(entries, frame.page);
+    defer releaseAll(entries, frame.page_group);
     return local.zigValueToJs(entries, .{});
 }
 
@@ -296,9 +297,9 @@ fn takePendingEntries(self: *IntersectionObserver, frame: *Frame) ![]*Intersecti
     return entries;
 }
 
-fn releaseAll(entries: []const *IntersectionObserverEntry, page: *Page) void {
+fn releaseAll(entries: []const *IntersectionObserverEntry, group: *PageGroup) void {
     for (entries) |entry| {
-        entry.releaseRef(page);
+        entry.releaseRef(group);
     }
 }
 
@@ -527,7 +528,7 @@ pub fn deliverEntries(self: *IntersectionObserver, frame: *Frame) !void {
 
     const entries = try self.takePendingEntries(frame);
     // whether we safely deliver these to v8 or not, we're done with these
-    defer releaseAll(entries, frame.page);
+    defer releaseAll(entries, frame.page_group);
 
     var ls: js.Local.Scope = undefined;
     frame.js.localScope(&ls);
@@ -552,12 +553,12 @@ pub const IntersectionObserverEntry = struct {
     // for the runaway guard (Frame.observers.deliverIntersections)
     _new_target_intersecting: bool,
 
-    pub fn deinit(self: *IntersectionObserverEntry, _: *Page) void {
+    pub fn deinit(self: *IntersectionObserverEntry, _: *PageGroup) void {
         self._arena.release();
     }
 
-    pub fn releaseRef(self: *IntersectionObserverEntry, page: *Page) void {
-        self._rc.release(self, page);
+    pub fn releaseRef(self: *IntersectionObserverEntry, group: *PageGroup) void {
+        self._rc.release(self, group);
     }
 
     pub fn acquireRef(self: *IntersectionObserverEntry) void {

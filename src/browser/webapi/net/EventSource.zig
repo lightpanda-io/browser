@@ -23,7 +23,7 @@ const js = @import("../../js/js.zig");
 
 const URL = @import("../../URL.zig");
 const Mime = @import("../../Mime.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Transfer = @import("../../../network/HttpClient.zig").Transfer;
 const CorsGate = @import("../../../network/CorsGate.zig");
 
@@ -125,19 +125,19 @@ pub fn init(url: []const u8, opts_: ?Opts, exec: *const Execution) !*EventSource
     return self;
 }
 
-pub fn deinit(self: *EventSource, page: *Page) void {
+pub fn deinit(self: *EventSource, group: *PageGroup) void {
     self._ready_state = .closed;
     if (self._transfer) |transfer| {
         self._transfer = null;
         transfer.cancel();
     }
 
-    page.removeTarget(self.asEventTarget());
+    group.removeTarget(self.asEventTarget());
     self._arena.release();
 }
 
-pub fn releaseRef(self: *EventSource, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *EventSource, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *EventSource) void {
@@ -225,7 +225,7 @@ fn deactivate(self: *EventSource) void {
         self._transfer = null;
         transfer.cancel();
     }
-    self.releaseRef(self._exec.page());
+    self.releaseRef(self._exec.pageGroup());
 }
 
 fn failConnection(self: *EventSource) void {
@@ -261,7 +261,7 @@ fn scheduleTask(self: *EventSource, comptime task: fn (*EventSource) void, ms: u
     const Wrapper = struct {
         fn run(ctx: *anyopaque) anyerror!?u32 {
             const es: *EventSource = @ptrCast(@alignCast(ctx));
-            defer es.releaseRef(es._exec.page());
+            defer es.releaseRef(es._exec.pageGroup());
             task(es);
             return null;
         }
@@ -273,12 +273,12 @@ fn scheduleTask(self: *EventSource, comptime task: fn (*EventSource) void, ms: u
             const es: *EventSource = @ptrCast(@alignCast(ctx));
             es._ready_state = .closed;
             es.deactivate();
-            es.releaseRef(es._exec.page());
+            es.releaseRef(es._exec.pageGroup());
         }
     };
 
     self.acquireRef();
-    errdefer self.releaseRef(self._exec.page());
+    errdefer self.releaseRef(self._exec.pageGroup());
     const exec = self._exec.get() orelse return error.InvalidStateError;
     try exec._scheduler.add(self, Wrapper.run, ms, .{
         .name = name,

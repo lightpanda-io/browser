@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const html5ever = @import("../../parser/html5ever.zig");
 
@@ -75,15 +76,15 @@ pub fn init(label_: ?[]const u8, opts_: ?InitOpts, page: *Page) !*TextDecoder {
     return self;
 }
 
-pub fn deinit(self: *TextDecoder, _: *Page) void {
+pub fn deinit(self: *TextDecoder, _: *PageGroup) void {
     if (self._decoder) |decoder| {
         html5ever.encoding_decoder_free(decoder);
     }
     self._arena.release();
 }
 
-pub fn releaseRef(self: *TextDecoder, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *TextDecoder, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn acquireRef(self: *TextDecoder) void {

@@ -23,6 +23,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Frame = @import("../../Frame.zig");
 
 const AudioBuffer = @This();
@@ -92,7 +93,7 @@ pub fn validate(number_of_channels: u32, length: u32, sample_rate: f32) !void {
     }
 }
 
-pub fn deinit(self: *AudioBuffer, _: *Page) void {
+pub fn deinit(self: *AudioBuffer, _: *PageGroup) void {
     for (self._channels) |c| c.release();
     self._arena.release();
 }
@@ -101,8 +102,8 @@ pub fn acquireRef(self: *AudioBuffer) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *AudioBuffer, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *AudioBuffer, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 pub fn numberOfChannels(self: *const AudioBuffer) u32 {

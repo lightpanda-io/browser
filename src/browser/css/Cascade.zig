@@ -304,7 +304,7 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *
 // maches. The tree changing (dom_version, parser_inserts). What the StyleManager
 // reads (style_version) and our own cascade-specific version.
 fn matchVersion(page: *const Page) usize {
-    return page.state.dom_version +% page.state.parser_inserts +% page.state.style_version +% page.state.cascade_version;
+    return page.group.dom_version +% page.group.parser_inserts +% page.group.style_version +% page.group.cascade_version;
 }
 
 const Lookup = struct {

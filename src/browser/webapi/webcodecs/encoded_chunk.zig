@@ -24,6 +24,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const common = @import("common.zig");
 
 const Execution = js.Execution;
@@ -65,7 +66,7 @@ fn EncodedChunk(comptime interface_name: [:0]const u8) type {
             try transfer.check();
 
             const self = try create(chunk_type, timestamp, duration, init_.data.bytes(), exec.page);
-            errdefer self.deinit(exec.page);
+            errdefer self.deinit(exec.page.group);
 
             try transfer.detach();
             return self;
@@ -87,7 +88,7 @@ fn EncodedChunk(comptime interface_name: [:0]const u8) type {
             return self;
         }
 
-        pub fn deinit(self: *Self, _: *Page) void {
+        pub fn deinit(self: *Self, _: *PageGroup) void {
             self._arena.release();
         }
 
@@ -95,8 +96,8 @@ fn EncodedChunk(comptime interface_name: [:0]const u8) type {
             self._rc.acquire();
         }
 
-        pub fn releaseRef(self: *Self, page: *Page) void {
-            self._rc.release(self, page);
+        pub fn releaseRef(self: *Self, group: *PageGroup) void {
+            self._rc.release(self, group);
         }
 
         pub fn bytes(self: *const Self) []const u8 {

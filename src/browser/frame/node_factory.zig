@@ -1307,12 +1307,12 @@ fn initSvgElement(frame: *Frame, element: *Element, attribute_iterator: anytype)
     return element.asNode();
 }
 
-// Allocation and scratch for nodes of `document`: its frame's, or the page's
-// root frame's for a document without a browsing context. Anything that
-// depends on the browsing context itself goes through `document._frame` and is
-// skipped when that is null.
+// Allocation and scratch for nodes of `document`: its frame's, or the root
+// frame of a Page of its group for a document without a browsing context.
+// Anything that depends on the browsing context itself goes through
+// `document._frame` and is skipped when that is null.
 fn frameOf(document: *const Node.Document) *Frame {
-    return document._frame orelse &document._page.frame;
+    return document._frame orelse &document._page_group.firstPage().frame;
 }
 
 fn populateElementAttributes(frame: *Frame, element: *Element, list: anytype) !void {

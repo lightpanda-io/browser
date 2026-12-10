@@ -42,9 +42,9 @@ pub const Key = struct {
 pub fn getOrCreate(element: *Element, kind: Kind, frame: *Frame) !*AnimatedString {
     const key: Key = .{ .element = element, .kind = kind };
     const page = frame.page;
-    const gop = try page.state.svg_animated_strings.getOrPut(page.arena, key);
+    const gop = try page.group.svg_animated_strings.getOrPut(page.arena, key);
     if (!gop.found_existing) {
-        errdefer _ = page.state.svg_animated_strings.remove(key);
+        errdefer _ = page.group.svg_animated_strings.remove(key);
         gop.value_ptr.* = try frame._factory.create(AnimatedString{
             ._element = element,
             ._kind = kind,

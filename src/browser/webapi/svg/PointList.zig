@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const DOMPoint = @import("../DOMPoint.zig");
 const DOMPointReadOnly = @import("../DOMPointReadOnly.zig");
 const Element = @import("../Element.zig");
@@ -62,9 +62,9 @@ pub fn getOrCreate(element: *Element, kind: Kind, frame: *Frame) !*PointList {
         .kind = kind,
     };
     const page = frame.page;
-    const gop = try page.state._svg_point_lists.getOrPut(page.arena, key);
+    const gop = try page.group._svg_point_lists.getOrPut(page.arena, key);
     if (!gop.found_existing) {
-        errdefer _ = page.state._svg_point_lists.remove(key);
+        errdefer _ = page.group._svg_point_lists.remove(key);
         gop.value_ptr.* = try frame._factory.create(PointList{
             ._frame = frame.handle(),
             ._element = element,
@@ -111,8 +111,8 @@ fn detachItem(point: *DOMPoint, owner: *PointList) void {
     point._proto.detach(owner);
 }
 
-fn releaseItem(point: *DOMPoint, page: *Page) void {
-    point._proto.releaseRef(page);
+fn releaseItem(point: *DOMPoint, group: *PageGroup) void {
+    point._proto.releaseRef(group);
 }
 
 fn mutatePoint(
@@ -154,7 +154,7 @@ fn mutatePoint(
 fn parse(raw: []const u8, frame: *Frame) !std.ArrayList(*DOMPoint) {
     var scanner = NumberScanner{ .input = raw };
     var parsed: std.ArrayList(*DOMPoint) = .empty;
-    errdefer for (parsed.items) |point| point._proto.releaseRef(frame.page);
+    errdefer for (parsed.items) |point| point._proto.releaseRef(frame.page_group);
 
     while (try scanner.next()) |x| {
         // A trailing coordinate with no pair truncates the list; only a
@@ -163,7 +163,7 @@ fn parse(raw: []const u8, frame: *Frame) !std.ArrayList(*DOMPoint) {
         const point = try DOMPoint.create(x, y, 0, 1, frame.page);
         point._proto.acquireRef();
         parsed.append(frame.local_arena, point) catch |err| {
-            point._proto.releaseRef(frame.page);
+            point._proto.releaseRef(frame.page_group);
             return err;
         };
     }

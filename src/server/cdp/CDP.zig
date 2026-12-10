@@ -26,7 +26,6 @@ const Notification = @import("../../Notification.zig");
 const sys_net = @import("../../sys/net.zig");
 const HttpClient = @import("../../network/HttpClient.zig");
 
-const Page = @import("../../browser/Page.zig");
 const Frame = @import("../../browser/Frame.zig");
 const Browser = @import("../../browser/Browser.zig");
 const Session = @import("../../browser/Session.zig");

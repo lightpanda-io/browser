@@ -20,7 +20,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../../js/js.zig");
 
-const Page = @import("../../../Page.zig");
+const PageGroup = @import("../../../PageGroup.zig");
 const Event = @import("../../Event.zig");
 const EventTarget = @import("../../EventTarget.zig");
 const DOMException = @import("../../DOMException.zig");
@@ -133,7 +133,7 @@ pub fn acquireRef(self: *IDBRequest) void {
     }
 }
 
-pub fn releaseRef(self: *IDBRequest, page: *Page) void {
+pub fn releaseRef(self: *IDBRequest, group: *PageGroup) void {
     self._holders -= 1;
     if (self._holders == 0 and self._op == .none and self._ready_state == .done) {
         // Nothing can read this request anymore and we're done with it.
@@ -141,7 +141,7 @@ pub fn releaseRef(self: *IDBRequest, page: *Page) void {
         self.clearOwnedResult();
     }
     switch (self._txn) {
-        .owned => |txn| txn.releaseRef(page),
+        .owned => |txn| txn.releaseRef(group),
         .none, .borrowed => {},
     }
 }
@@ -257,7 +257,7 @@ pub fn fireUpgradeNeeded(self: *IDBRequest, exec: *Execution, old_version: u64, 
     const event = try IDBVersionChangeEvent.initTrusted(.wrap("upgradeneeded"), old_version, new_version, exec);
     // Keep the event alive past dispatch: we read _listeners_did_throw below.
     event.asEvent().acquireRef();
-    defer _ = event.asEvent().releaseRef(exec.page);
+    defer _ = event.asEvent().releaseRef(exec.page.group);
 
     try exec.dispatch(self.asEventTarget(), event.asEvent(), .{ .context = "IDBRequest.upgradeneeded" });
 
@@ -282,7 +282,7 @@ pub fn fireSuccess(self: *IDBRequest, exec: *Execution) !void {
 
     const event = try Event.initTrusted(comptime .wrap("success"), null, exec.page);
     event.acquireRef();
-    defer event.releaseRef(exec.page);
+    defer event.releaseRef(exec.page.group);
 
     try exec.dispatch(self.asEventTarget(), event, .{ .context = "IDBRequest.success" });
 
@@ -314,12 +314,12 @@ fn fireError(self: *IDBRequest, exec: *Execution) !void {
 
     const event = try Event.initTrusted(comptime .wrap("error"), .{ .bubbles = true, .cancelable = true }, exec.page);
     event.acquireRef();
-    defer event.releaseRef(exec.page);
+    defer event.releaseRef(exec.page.group);
 
     const et = self.asEventTarget();
     event._target = et;
     event._dispatch_target = et;
-    event.holdTarget(et, exec.page);
+    event.holdTarget(et, exec.page.group);
 
     try exec.dispatch(et, event, .{ .context = "IDBRequest.error", .inject_target = false });
     if (txn) |tx| {

@@ -20,6 +20,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const Event = @import("../Event.zig");
 const PaymentRequestUpdateEvent = @import("PaymentRequestUpdateEvent.zig");
@@ -73,7 +74,7 @@ fn initWithTrusted(typ: []const u8, opts_: ?Options, page: *Page, comptime trust
     return event;
 }
 
-pub fn deinit(self: *PaymentMethodChangeEvent, _: *Page) void {
+pub fn deinit(self: *PaymentMethodChangeEvent, _: *PageGroup) void {
     if (self._method_details) |d| {
         d.release();
     }

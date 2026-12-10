@@ -449,7 +449,7 @@ pub const ToolCall = struct {
     }
 
     fn onRejected(self: *ToolCall, reason: js.Value) void {
-        const message = reason.toStringSliceWithAlloc(self.ctx._exec.page().arena) catch "Unknown error";
+        const message = reason.toStringSliceWithAlloc(self.ctx._exec.pageGroup().arena) catch "Unknown error";
         self.fail(reason.local, executionFailed(message));
     }
 
@@ -463,7 +463,7 @@ pub const ToolCall = struct {
         // The promise copies the text, but a DOMException keeps its message.
         const text = resultText(local.call_arena, value) catch |err| {
             const message = if (try_catch.exceptionValue()) |exception|
-                exception.toStringSliceWithAlloc(self.ctx._exec.page().arena) catch @errorName(err)
+                exception.toStringSliceWithAlloc(self.ctx._exec.pageGroup().arena) catch @errorName(err)
             else
                 @errorName(err);
             return self.fail(local, executionFailed(message));

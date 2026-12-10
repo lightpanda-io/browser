@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../../js/js.zig");
-const Page = @import("../../../Page.zig");
+const PageGroup = @import("../../../PageGroup.zig");
 const Factory = @import("../../../Factory.zig");
 
 const Key = @import("Key.zig");
@@ -170,8 +170,8 @@ pub fn acquireRef(self: *IDBCursor) void {
     self._txn.acquireRef();
 }
 
-pub fn releaseRef(self: *IDBCursor, page: *Page) void {
-    self._txn.releaseRef(page);
+pub fn releaseRef(self: *IDBCursor, group: *PageGroup) void {
+    self._txn.releaseRef(group);
 }
 
 // Run the deferred seek, staging the positioned cursor (or null) on the request.

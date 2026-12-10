@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 pub fn Entry(comptime Inner: type, comptime field: ?[]const u8) type {
     const R = reflect(Inner, field);
@@ -45,15 +45,15 @@ pub fn Entry(comptime Inner: type, comptime field: ?[]const u8) type {
             return self;
         }
 
-        pub fn deinit(self: *Self, page: *Page) void {
+        pub fn deinit(self: *Self, group: *PageGroup) void {
             if (@hasDecl(Inner, "releaseRef")) {
-                self._inner.releaseRef(page);
+                self._inner.releaseRef(group);
             }
-            page.factory.destroy(self);
+            group.factory.destroy(self);
         }
 
-        pub fn releaseRef(self: *Self, page: *Page) void {
-            self._rc.release(self, page);
+        pub fn releaseRef(self: *Self, group: *PageGroup) void {
+            self._rc.release(self, group);
         }
 
         pub fn acquireRef(self: *Self) void {

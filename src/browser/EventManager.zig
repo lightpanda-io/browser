@@ -139,7 +139,7 @@ const DispatchError = EventManagerBase.DispatchError;
 
 pub fn dispatch(self: *EventManager, target: *EventTarget, event: *Event) DispatchError!void {
     event.acquireRef();
-    defer _ = event.releaseRef(self.frame.page);
+    defer _ = event.releaseRef(self.frame.page_group);
 
     // Increment event count for Event Timing API
     self.frame.window._performance._event_counts.increment(event._type_string.str());
@@ -162,7 +162,7 @@ pub fn dispatch(self: *EventManager, target: *EventTarget, event: *Event) Dispat
 /// called preventDefault().
 pub fn dispatchCancelable(self: *EventManager, target: *EventTarget, event: *Event) DispatchError!bool {
     event.acquireRef();
-    defer event.releaseRef(self.frame.page);
+    defer event.releaseRef(self.frame.page_group);
     try self.dispatch(target, event);
     return event.getDefaultPrevented();
 }

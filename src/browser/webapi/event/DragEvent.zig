@@ -20,7 +20,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 
 const Event = @import("../Event.zig");
 const MouseEvent = @import("MouseEvent.zig");
@@ -81,7 +81,7 @@ fn initWithTrusted(typ: []const u8, _opts: ?Options, trusted: bool, frame: *Fram
     );
 
     Event.populatePrototypes(event, opts, trusted);
-    event.asEvent().holdRelatedTarget(opts.relatedTarget, frame.page);
+    event.asEvent().holdRelatedTarget(opts.relatedTarget, frame.page_group);
 
     // Hold a ref on the DataTransfer so its arena outlives this event even if the
     // JS wrapper is collected first; released in deinit (mirrors MessageEvent's
@@ -94,9 +94,9 @@ fn initWithTrusted(typ: []const u8, _opts: ?Options, trusted: bool, frame: *Fram
     return event;
 }
 
-pub fn deinit(self: *DragEvent, page: *Page) void {
+pub fn deinit(self: *DragEvent, group: *PageGroup) void {
     if (self._data_transfer) |dt| {
-        dt.releaseRef(page);
+        dt.releaseRef(group);
     }
 }
 

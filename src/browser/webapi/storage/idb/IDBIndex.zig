@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../../js/js.zig");
-const Page = @import("../../../Page.zig");
+const PageGroup = @import("../../../PageGroup.zig");
 
 const idb = @import("idb.zig");
 const Key = @import("Key.zig");
@@ -70,8 +70,8 @@ pub fn acquireRef(self: *IDBIndex) void {
     self._store._txn.acquireRef();
 }
 
-pub fn releaseRef(self: *IDBIndex, page: *Page) void {
-    self._store._txn.releaseRef(page);
+pub fn releaseRef(self: *IDBIndex, group: *PageGroup) void {
+    self._store._txn.releaseRef(group);
 }
 
 // The index (or its object store) may have been deleted — including by an

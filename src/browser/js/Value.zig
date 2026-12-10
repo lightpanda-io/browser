@@ -1139,7 +1139,7 @@ test "Value: persisted handle early-release swap-removes and fixes up indices" {
     frame.js.localScope(&ls);
     defer ls.deinit();
 
-    const tracker = &frame.js.page.state.globals;
+    const tracker = &frame.js.page.group.globals;
     const base = tracker.list.items.len;
 
     var a = try (try ls.local.exec("({a:1})", null)).persist();

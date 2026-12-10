@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const DOMMatrixReadOnly = @import("../DOMMatrixReadOnly.zig");
 const Element = @import("../Element.zig");
 const Transform = @import("Transform.zig");
@@ -91,7 +91,7 @@ fn consolidate(self: *TransformList, frame: *Frame) !?*Transform {
         .is_2d = true,
     }, frame);
     consolidated.acquireRef();
-    errdefer consolidated.releaseRef(frame.page);
+    errdefer consolidated.releaseRef(frame.page_group);
 
     try M.retireAll(self, frame);
     try self._items.ensureTotalCapacity(frame.page_arena, 1);
@@ -122,8 +122,8 @@ fn detachItem(transform: *Transform, owner: *TransformList) void {
     transform.detach(owner);
 }
 
-fn releaseItem(transform: *Transform, page: *Page) void {
-    transform.releaseRef(page);
+fn releaseItem(transform: *Transform, group: *PageGroup) void {
+    transform.releaseRef(group);
 }
 
 fn mutateTransform(context: *anyopaque, transform: *Transform, state: Transform.State) anyerror!void {
@@ -148,7 +148,7 @@ fn mutateTransform(context: *anyopaque, transform: *Transform, state: Transform.
 
 fn parse(raw: []const u8, frame: *Frame) !std.ArrayList(*Transform) {
     var parsed: std.ArrayList(*Transform) = .empty;
-    errdefer for (parsed.items) |transform| transform.releaseRef(frame.page);
+    errdefer for (parsed.items) |transform| transform.releaseRef(frame.page_group);
     const trimmed = std.mem.trim(u8, raw, " \t\r\n");
     if (trimmed.len == 0 or std.mem.eql(u8, trimmed, "none")) return parsed;
 
@@ -158,7 +158,7 @@ fn parse(raw: []const u8, frame: *Frame) !std.ArrayList(*Transform) {
         const transform = try Transform.fromParsed(value, frame);
         transform.acquireRef();
         parsed.append(frame.local_arena, transform) catch |err| {
-            transform.releaseRef(frame.page);
+            transform.releaseRef(frame.page_group);
             return err;
         };
     }

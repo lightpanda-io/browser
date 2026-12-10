@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 const js = @import("../js/js.zig");
 
-const Page = @import("../Page.zig");
+const PageGroup = @import("../PageGroup.zig");
 const URL = @import("URL.zig");
 const U = @import("../URL.zig");
 const Frame = @import("../Frame.zig");
@@ -35,7 +35,7 @@ _rc: lp.RC = .{},
 pub fn init(raw_url: []const u8, frame: *Frame) !*Location {
     const url = try URL.init(raw_url, null, &frame.js.execution);
     url.acquireRef();
-    errdefer url.releaseRef(frame.page);
+    errdefer url.releaseRef(frame.page_group);
 
     return frame._factory.create(Location{
         ._url = url,
@@ -43,16 +43,16 @@ pub fn init(raw_url: []const u8, frame: *Frame) !*Location {
     });
 }
 
-pub fn deinit(self: *const Location, page: *Page) void {
-    self._url.releaseRef(page);
+pub fn deinit(self: *const Location, group: *PageGroup) void {
+    self._url.releaseRef(group);
 }
 
 pub fn acquireRef(self: *Location) void {
     self._rc.acquire();
 }
 
-pub fn releaseRef(self: *Location, page: *Page) void {
-    self._rc.release(self, page);
+pub fn releaseRef(self: *Location, group: *PageGroup) void {
+    self._rc.release(self, group);
 }
 
 fn getPathname(self: *const Location) []const u8 {

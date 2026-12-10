@@ -122,7 +122,7 @@ fn createDocument(_: *const DOMImplementation, namespace_nullable: js.Nullable([
         if (namespace == .unknown) {
             if (namespace_) |uri| {
                 const duped = try frame.dupeString(uri);
-                try document._page.state.element_namespace_uris.put(document._page.arena, root.as(Node.Element), duped);
+                try document._page_group.element_namespace_uris.put(document._page_group.arena, root.as(Node.Element), duped);
             }
         }
 

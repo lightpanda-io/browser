@@ -69,9 +69,9 @@ pub fn getOrCreate(element: *Element, kind: Kind, frame: *Frame) !*StringList {
         .kind = kind,
     };
     const page = frame.page;
-    const gop = try page.state._svg_string_lists.getOrPut(page.arena, key);
+    const gop = try page.group._svg_string_lists.getOrPut(page.arena, key);
     if (!gop.found_existing) {
-        errdefer _ = page.state._svg_string_lists.remove(key);
+        errdefer _ = page.group._svg_string_lists.remove(key);
         gop.value_ptr.* = try frame._factory.create(StringList{
             ._element = element,
             ._attribute_name = kind.attributeName(),

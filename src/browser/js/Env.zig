@@ -366,12 +366,12 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
 
     const context = try context_arena.create(Context);
 
-    // `Anchor` is owned by `Page` and `Context` holds a pointer to it. An
-    // `Anchor` can, and is going to, outlive the `Context`.
+    // `Anchor` is owned by the `PageGroup` and `Context` holds a pointer to
+    // it. An `Anchor` can, and is going to, outlive the `Context`.
     const anchor = try page.arena.create(Anchor);
     anchor.* = .{
         .context = context,
-        .page = page,
+        .page_group = page.group,
         .main = if (params.main_world) |main| main.anchor else anchor,
     };
 

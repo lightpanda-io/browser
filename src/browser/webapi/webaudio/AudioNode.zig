@@ -22,7 +22,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const Page = @import("../../Page.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const Factory = @import("../../Factory.zig");
 
 const EventTarget = @import("../EventTarget.zig");
@@ -191,8 +191,8 @@ pub fn acquireRef(self: *AudioNode) void {
     self._context.acquireRef();
 }
 
-pub fn releaseRef(self: *AudioNode, page: *Page) void {
-    self._context.releaseRef(page);
+pub fn releaseRef(self: *AudioNode, group: *PageGroup) void {
+    self._context.releaseRef(group);
 }
 
 fn getContext(self: *const AudioNode) *BaseAudioContext {

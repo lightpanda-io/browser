@@ -616,8 +616,8 @@ fn _createElementCallback(self: *Parser, data: *anyopaque, qname: h5e.QualName, 
     if (namespace == .unknown and namespace_string.len > 0) {
         // Same as Document.createElementNS: keep the URI so namespaceURI and
         // lookupNamespaceURI can return it.
-        const page = self.document._page;
-        try page.state.element_namespace_uris.put(page.arena, node.as(Element), try frame.dupeString(namespace_string));
+        const group = self.document._page_group;
+        try group.element_namespace_uris.put(group.arena, node.as(Element), try frame.dupeString(namespace_string));
     }
 
     const pn = try self.arena.create(ParsedNode);
@@ -855,7 +855,7 @@ fn _appendCallback(self: *Parser, parent_pn: *ParsedNode, node_or_text: h5e.Node
 // new node, the root node of existing nodes doesn't change and we don't bump
 // dom_version, so we can cache this.
 fn rootOf(self: *Parser, pn: *ParsedNode) *Node {
-    const version = self.frame.page_state.dom_version;
+    const version = self.frame.page_group.dom_version;
     if (pn.root) |root| {
         if (pn.root_version == version) {
             return root;
@@ -904,9 +904,9 @@ fn rebuildIn(self: *Parser, node: *Node, document: *Node.Document) !*Node {
     const copy = try Frame.node_factory.createElementNS(document, element._namespace, element.getTagNameDump(), RebuiltAttributes{ .list = &element._attributes });
     if (element._namespace == .unknown) {
         // The URI lives in a side table, see _createElementCallback.
-        const page = self.document._page;
-        if (page.state.element_namespace_uris.fetchRemove(element)) |entry| {
-            try page.state.element_namespace_uris.put(page.arena, copy.as(Element), entry.value);
+        const group = self.document._page_group;
+        if (group.element_namespace_uris.fetchRemove(element)) |entry| {
+            try group.element_namespace_uris.put(group.arena, copy.as(Element), entry.value);
         }
     }
     return copy;

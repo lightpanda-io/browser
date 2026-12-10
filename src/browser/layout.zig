@@ -1310,7 +1310,7 @@ pub const Origin = struct {
 /// contains. html and body scroll the viewport, which client coordinates
 /// already account for.
 pub fn ownScroll(self: *Element, owner: *Frame) Origin {
-    const positions = &owner.page_state.element_scroll_positions;
+    const positions = &owner.page_group.element_scroll_positions;
     if (positions.count() == 0 or self.isRootContainer()) {
         return .{};
     }
@@ -1324,7 +1324,7 @@ pub fn ownScroll(self: *Element, owner: *Frame) Origin {
 /// box moves with the content of the box placing it, its parent, or its
 /// containing block for an absolute box. A fixed box stays put.
 pub fn scrollShift(self: *Element, owner: *Frame) Origin {
-    if (owner.page_state.element_scroll_positions.count() == 0) {
+    if (owner.page_group.element_scroll_positions.count() == 0) {
         return .{};
     }
     const style_manager = &owner._style_manager;
@@ -1369,7 +1369,7 @@ pub const max_scrollers = 8;
 /// cheaper than looking it up.
 pub fn scrollers(owner: *Frame, buf: *[max_scrollers]Scroller) ?[]const Scroller {
     var len: usize = 0;
-    var it = owner.page_state.element_scroll_positions.iterator();
+    var it = owner.page_group.element_scroll_positions.iterator();
     while (it.next()) |entry| {
         const position = entry.value_ptr;
         if ((position.x == 0 and position.y == 0) or entry.key_ptr.*.isRootContainer()) {
