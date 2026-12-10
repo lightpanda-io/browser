@@ -2438,6 +2438,11 @@ fn continueTransfer(self: *Client, transfer: *Transfer) !void {
         log.debug(.http, "continue transfer", .{ .intercepted = self.intercepted });
     }
 
+    // The retry goes out with credentials the lookup/revalidation above
+    // didn't know about, so the first attempt's cache intent no longer
+    // applies, as with a redirect.
+    transfer.dropCacheIntent();
+
     transfer.unpark();
     self.processTransfer(transfer) catch |err| {
         transfer.abortPipelineError(err);
@@ -4219,12 +4224,7 @@ pub const Transfer = struct {
             return error.TooManyRedirects;
         }
 
-        if (transfer._cache_intent == .revalidate) {
-            transfer._cache_intent.revalidate.data.deinit(transfer.client.allocator);
-            transfer.removeHeader("If-None-Match");
-            transfer.removeHeader("If-Modified-Since");
-        }
-        transfer._cache_intent = .none;
+        transfer.dropCacheIntent();
 
         // resolve the redirect target.
         const url: [:0]const u8 = blk: {
@@ -4402,6 +4402,15 @@ pub const Transfer = struct {
             headers.appendAssumeCapacity(.{ .name = "cookie", .value = c });
         }
         return headers.items;
+    }
+
+    fn dropCacheIntent(self: *Transfer) void {
+        if (self._cache_intent == .revalidate) {
+            self._cache_intent.revalidate.data.deinit(self.client.allocator);
+            self.removeHeader("If-None-Match");
+            self.removeHeader("If-Modified-Since");
+        }
+        self._cache_intent = .none;
     }
 
     fn removeHeader(self: *Transfer, name: []const u8) void {
@@ -7211,7 +7220,7 @@ test "HttpClient: encodedDataLength of an early-stopped partial fetch is the byt
 
 test "HttpClient: encodedDataLength of a cache hit is the stored body, of a revalidation the 304's bytes" {
     const client = &testing.test_browser.http_client;
-    var cache: Cache = .{ .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0) } };
+    var cache: Cache = .{ .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0, false) } };
     defer cache.deinit();
     const previous = client.cache;
     client.cache = &cache;
@@ -7233,8 +7242,8 @@ test "HttpClient: privatecache caches Set-Cookie responses" {
 
     inline for (.{ .{ false, "skip" }, .{ true, "strip" } }) |mode| {
         var cache: Cache = .{
-            .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0) },
-            .set_cookie = mode[0],
+            .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0, mode[0]) },
+            .private_cache = mode[0],
         };
         defer cache.deinit();
         client.cache = &cache;
@@ -7248,7 +7257,7 @@ test "HttpClient: a cors-mode fetch is blocked even when the response is a cache
     const previous = client.cache;
     defer client.cache = previous;
 
-    var cache: Cache = .{ .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0) } };
+    var cache: Cache = .{ .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0, false) } };
     defer cache.deinit();
     client.cache = &cache;
 
@@ -7260,7 +7269,7 @@ test "HttpClient: a Range request and a URL with userinfo skip the cache" {
     defer pool.deinit();
     var client: Client = undefined;
     initTestClient(&client, &pool);
-    var cache: Cache = .{ .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0) } };
+    var cache: Cache = .{ .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0, false) } };
     defer cache.deinit();
     client.cache = &cache;
 
@@ -7287,7 +7296,7 @@ test "HttpClient: Vary sees the jar's cookies" {
     defer pool.deinit();
     var client: Client = undefined;
     initTestClient(&client, &pool);
-    var cache: Cache = .{ .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0) } };
+    var cache: Cache = .{ .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0, false) } };
     defer cache.deinit();
     client.cache = &cache;
 
