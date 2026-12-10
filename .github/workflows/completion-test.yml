@@ -50,7 +50,7 @@ jobs:
       - uses: ./.github/actions/install
 
       - name: Test Bash completion
-        run: make test-completion-bash COMPLETION_BASH=/bin/bash ZIGFLAGS=-Dprebuilt_v8_path=v8/libc_v8.a
+        run: make test-completion-bash COMPLETION_BASH=/bin/bash ZIGFLAGS="-Ddev_fast -Dprebuilt_v8_path=v8/libc_v8.so"
 
   bash-completion-macos:
     name: Bash completion (Bash 3.2)

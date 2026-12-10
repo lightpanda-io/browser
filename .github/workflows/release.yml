@@ -83,7 +83,7 @@ jobs:
       - name: docs reference
         if: matrix.arch == 'x86_64'
         run: |
-          zig build -Dprebuilt_v8_path=v8/libc_v8.a docs
+          zig build  -Ddev_fast -Dprebuilt_v8_path=v8/libc_v8.so docs
           tar -czf lightpanda-docs.tar.gz -C zig-out/docs .
 
       - name: Rename binary
