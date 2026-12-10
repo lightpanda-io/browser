@@ -21,6 +21,7 @@
 const std = @import("std");
 const lp = @import("lightpanda");
 
+const Node = @import("../../browser/webapi/Node.zig");
 const Selector = @import("../../browser/webapi/selector/Selector.zig");
 
 const BiDi = @import("BiDi.zig");
@@ -30,11 +31,13 @@ const browsing_context = @import("browsing_context.zig");
 pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
     const command = std.meta.stringToEnum(enum {
         dump,
+        getSemanticTree,
         handleUserPrompt,
     }, action) orelse return error.UnknownCommand;
 
     switch (command) {
         .dump => return dump(cmd),
+        .getSemanticTree => return getSemanticTree(cmd),
         .handleUserPrompt => return handleUserPrompt(cmd),
     }
 }
@@ -50,7 +53,7 @@ fn dump(cmd: *BiDi.Command) !void {
         format: enum { html, markdown, png, pdf },
         strip: lp.dump.Opts.Strip = .{},
         selector: ?[]const u8 = null,
-        node: ?struct { sharedId: std.json.Value = .null } = null,
+        node: ?NodeRef = null,
         maxBytes: ?u32 = null,
         withFrames: bool = false,
     });
@@ -68,20 +71,7 @@ fn dump(cmd: *BiDi.Command) !void {
         return cmd.sendError("no such frame", "no frame");
     };
 
-    const root = blk: {
-        if (p.node) |node| {
-            break :blk remote_value.nodeFromSharedId(&bidi.node_registry, node.sharedId) catch {
-                return cmd.sendError("no such node", "unknown node");
-            };
-        }
-        if (p.selector) |selector| {
-            const el = Selector.querySelector(top.document.asNode(), selector, top) catch {
-                return cmd.sendError("invalid selector", "invalid selector");
-            };
-            break :blk (el orelse return cmd.sendError("no such element", "no element matches the selector")).asNode();
-        }
-        break :blk top.document.asNode();
-    };
+    const root = (try resolveRoot(cmd, p.node, p.selector, top)) orelse return;
 
     // A node in an iframe renders with its own frame: its base URL, styles
     // and layout. A document without a frame (one built by script, or a
@@ -123,6 +113,80 @@ fn dump(cmd: *BiDi.Command) !void {
         lp.log.err(.bidi, "dump failed", .{ .err = real });
         return cmd.sendError("unknown error", @errorName(real));
     };
+}
+
+const NodeRef = struct { sharedId: std.json.Value = .null };
+
+// The root a command reads: `node` (a SharedReference), else the first match
+// of `selector`, else the document. Null: the error is already sent.
+fn resolveRoot(cmd: *BiDi.Command, node: ?NodeRef, selector: ?[]const u8, top: *lp.Frame) !?*Node {
+    if (node) |n| {
+        return remote_value.nodeFromSharedId(&cmd.bidi.node_registry, n.sharedId) catch {
+            try cmd.sendError("no such node", "unknown node");
+            return null;
+        };
+    }
+    if (selector) |s| {
+        const el = Selector.querySelector(top.document.asNode(), s, top) catch {
+            try cmd.sendError("invalid selector", "invalid selector");
+            return null;
+        };
+        if (el) |e| return e.asNode();
+        try cmd.sendError("no such element", "no element matches the selector");
+        return null;
+    }
+    return top.document.asNode();
+}
+
+// The BiDi version of CDP's LP.getSemanticTree: the page, or one node of it,
+// as a tree of roles, names and values. json (the default) or text.
+//
+// Each node's id is its sharedId: pass `{ sharedId: "<id>" }` back to any
+// command that takes a node. The root is picked like dump's.
+fn getSemanticTree(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        context: []const u8,
+        format: enum { json, text } = .json,
+        prune: bool = true,
+        interactiveOnly: bool = false,
+        maxDepth: ?u32 = null,
+        selector: ?[]const u8 = null,
+        node: ?NodeRef = null,
+    });
+
+    _ = (try browsing_context.requireContext(cmd, p.context)) orelse return;
+
+    const bidi = cmd.bidi;
+    const top = bidi.user_context.session.currentFrame() orelse {
+        return cmd.sendError("no such frame", "no frame");
+    };
+    const root = (try resolveRoot(cmd, p.node, p.selector, top)) orelse return;
+
+    const st = lp.SemanticTree.init(cmd.arena, root, .{ .persisted = &bidi.node_registry }, top, .{
+        .prune = p.prune,
+        .interactive_only = p.interactiveOnly,
+        .max_depth = p.maxDepth orelse std.math.maxInt(u32) - 1,
+    }) catch {
+        // A document without a frame has no styles or layout to describe.
+        return cmd.sendError("no such node", "node is not in a frame");
+    };
+
+    switch (p.format) {
+        .text => {
+            var aw: std.Io.Writer.Allocating = .init(cmd.arena);
+            try st.textStringify(&aw.writer);
+            return cmd.sendResult(.{ .semanticTree = aw.written() });
+        },
+        .json => {
+            // The tree is walked while the reply is serialized. Nothing went
+            // out on failure: the message is serialized in full before it's
+            // sent.
+            cmd.sendResult(.{ .semanticTree = st }) catch |err| {
+                lp.log.err(.bidi, "semantic tree failed", .{ .err = err });
+                return cmd.sendError("unknown error", @errorName(err));
+            };
+        },
+    }
 }
 
 // The BiDi version of CDP's LP.handleJavaScriptDialog.
@@ -326,6 +390,100 @@ test "bidi.lp: dump a node in a child frame" {
     const frameless_id = try sharedId(&ctx, 3);
     try ctx.processMessage(.{ .id = 4, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html", .node = .{ .sharedId = frameless_id } } });
     try ctx.expectSentError("no such node", "node is not in a frame", .{ .id = 4 });
+}
+
+test "bidi.lp: getSemanticTree" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{ .url = "cdp/semantic_tree_iframe.html" });
+
+    // json by default; the tree stays in the top frame.
+    try ctx.processMessage(.{ .id = 1, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id } });
+    const tree = try semanticTree(&ctx, 1);
+    try testing.expect(tree.object.get("backendDOMNodeId") != null);
+    const json = try std.json.Stringify.valueAlloc(testing.arena, tree, .{});
+    try testing.expect(std.mem.find(u8, json, "parent-label") != null);
+    try testing.expect(std.mem.find(u8, json, "child-label") == null);
+
+    // A node's id is its sharedId.
+    const input_id = findNodeId(tree, "input") orelse return error.InputNotFound;
+    try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.dump", .params = .{ .context = context_id, .format = "html", .node = .{ .sharedId = input_id } } });
+    try testing.expectEqual("<input id=\"field\" list=\"opts\">", try dumpContent(&ctx, 2, "html"));
+
+    // text, unpruned: hidden nodes stay out, but more lines than pruned.
+    try ctx.processMessage(.{ .id = 3, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id, .format = "text", .prune = false } });
+    const full = (try semanticTree(&ctx, 3)).string;
+    try testing.expect(std.mem.find(u8, full, "parent-label") != null);
+    try testing.expect(std.mem.find(u8, full, "parent-probe") == null);
+
+    try ctx.processMessage(.{ .id = 4, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id, .format = "text", .maxDepth = 1, .prune = false } });
+    try testing.expect((try semanticTree(&ctx, 4)).string.len < full.len);
+
+    try ctx.processMessage(.{ .id = 5, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id, .format = "text", .interactiveOnly = true } });
+    const interactive_only = (try semanticTree(&ctx, 5)).string;
+    try testing.expect(std.mem.find(u8, interactive_only, "parent-label") != null);
+    try testing.expect(interactive_only.len < full.len);
+
+    // Scoped by selector.
+    try ctx.processMessage(.{ .id = 6, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id, .format = "text", .selector = "label" } });
+    const scoped = (try semanticTree(&ctx, 6)).string;
+    try testing.expect(std.mem.find(u8, scoped, "parent-label") != null);
+    try testing.expect(std.mem.find(u8, scoped, "textbox") == null);
+
+    // A node in a child frame is walked with its own frame.
+    try ctx.processMessage(.{ .id = 7, .method = "script.evaluate", .params = .{ .expression = "document.querySelector('iframe').contentDocument.documentElement", .target = .{ .context = context_id }, .awaitPromise = false } });
+    const child_id = try sharedId(&ctx, 7);
+    try ctx.processMessage(.{ .id = 8, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id, .format = "text", .prune = false, .node = .{ .sharedId = child_id } } });
+    const child = (try semanticTree(&ctx, 8)).string;
+    try testing.expect(std.mem.find(u8, child, "child-label") != null);
+    // The parent's `.probe { display: none }` doesn't reach the child.
+    try testing.expect(std.mem.find(u8, child, "child-probe") != null);
+    try testing.expect(std.mem.find(u8, child, "parent-") == null);
+}
+
+test "bidi.lp: getSemanticTree errors" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{ .url = "cdp/semantic_tree_iframe.html" });
+
+    try ctx.processMessage(.{ .id = 1, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = "nope" } });
+    try ctx.expectSentError("no such frame", null, .{ .id = 1 });
+    try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id, .format = "xml" } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 2 });
+    try ctx.processMessage(.{ .id = 3, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id, .node = .{ .sharedId = "999" } } });
+    try ctx.expectSentError("no such node", null, .{ .id = 3 });
+    try ctx.processMessage(.{ .id = 4, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id, .selector = "[[" } });
+    try ctx.expectSentError("invalid selector", null, .{ .id = 4 });
+    try ctx.processMessage(.{ .id = 5, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id, .selector = "#nope" } });
+    try ctx.expectSentError("no such element", null, .{ .id = 5 });
+
+    // A document without a frame has no styles or layout to describe.
+    try ctx.processMessage(.{ .id = 6, .method = "script.evaluate", .params = .{ .expression = "document.implementation.createHTMLDocument('x').body", .target = .{ .context = context_id }, .awaitPromise = false } });
+    const frameless_id = try sharedId(&ctx, 6);
+    try ctx.processMessage(.{ .id = 7, .method = "lp:browsingContext.getSemanticTree", .params = .{ .context = context_id, .node = .{ .sharedId = frameless_id } } });
+    try ctx.expectSentError("no such node", "node is not in a frame", .{ .id = 7 });
+}
+
+fn semanticTree(ctx: *testing.TestContext, id: i64) !std.json.Value {
+    try ctx.expectSent(.{ .type = "success", .id = id });
+    for (ctx.received.items) |msg| {
+        const got = msg.object.get("id") orelse continue;
+        if (got != .integer or got.integer != id) continue;
+        return msg.object.get("result").?.object.get("semanticTree").?;
+    }
+    return error.MessageNotFound;
+}
+
+// The nodeId of the first node named `name`, depth first.
+fn findNodeId(node: std.json.Value, name: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, node.object.get("nodeName").?.string, name)) {
+        return node.object.get("nodeId").?.string;
+    }
+    const children = node.object.get("children") orelse return null;
+    for (children.array.items) |child| {
+        if (findNodeId(child, name)) |id| return id;
+    }
+    return null;
 }
 
 // The sharedId of the node script.evaluate `id` returned.
