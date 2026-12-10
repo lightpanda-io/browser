@@ -164,8 +164,8 @@ test "Script: a compile's muted option is ignored when consuming cached_data - t
     try testing.expectError(error.JsException, result.script.run());
     try testing.expect(try_catch.hasCaught());
 
-    const exception = try_catch.exceptionValue().?;
-    const location = try exception.errorLocation(testing.allocator);
+    const thrown = try_catch.thrown().?;
+    const location = try thrown.errorLocation(testing.allocator);
     defer testing.allocator.free(location.url);
 
     try testing.expectEqual(true, location.muted);
