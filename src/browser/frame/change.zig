@@ -103,6 +103,7 @@ pub fn childInserted(parent: *Node, child: *Node, frame: *Frame) void {
 
 pub fn childRemoved(parent: *Node, child: *Node, previous_sibling: ?*Node, next_sibling: ?*Node, frame: *Frame) void {
     hoverDetached(parent, child, frame);
+    @import("user_input.zig").captureDetached(child, frame);
     treeChanged(parent, child, previous_sibling, next_sibling, .removed, frame);
 }
 

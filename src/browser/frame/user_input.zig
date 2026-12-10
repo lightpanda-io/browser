@@ -37,6 +37,7 @@ const Event = @import("../webapi/Event.zig");
 const Range = @import("../webapi/Range.zig");
 const StaticRange = @import("../webapi/StaticRange.zig");
 const Element = @import("../webapi/Element.zig");
+const EventTarget = @import("../webapi/EventTarget.zig");
 const Document = @import("../webapi/Document.zig");
 const TreeWalker = @import("../webapi/TreeWalker.zig");
 const TextEvent = @import("../webapi/event/TextEvent.zig");
@@ -64,6 +65,10 @@ pub const mouse_button = struct {
     pub const fourth: i32 = 3; // back
     pub const fifth: i32 = 4; // forward
 };
+
+// pointerId 1 is the mouse; touch contacts count up from 2.
+const mouse_pointer_id: i32 = 1;
+const first_touch_pointer_id: i32 = 2;
 
 const HoverContext = struct {
     x: f64 = 0,
@@ -243,7 +248,7 @@ fn dispatchPointerBoundary(frame: *Frame, target: *Element, comptime pointer_typ
         // No button changed state: https://www.w3.org/TR/pointerevents3/#the-button-property
         .button = -1,
         .buttons = ctx.buttons,
-        .pointerId = 1,
+        .pointerId = mouse_pointer_id,
         .pointerType = "mouse",
         .isPrimary = true,
         .relatedTarget = related_target,
@@ -295,7 +300,7 @@ const Gesture = struct {
     y: f64 = 0,
     modifiers: Modifiers = .{},
     pointer_type: []const u8 = "mouse",
-    pointer_id: i32 = 1,
+    pointer_id: i32 = mouse_pointer_id,
     width: f64 = 1,
     height: f64 = 1,
     pressure: f64 = 0.5,
@@ -312,11 +317,24 @@ fn emitPointer(
     detail: u32,
 ) !bool {
     const owner = target.ownerFrame(frame) orelse frame;
+    return dispatchPointer(owner, target.asEventTarget(), typ, g, detail);
+}
+
+fn dispatchPointer(
+    owner: *Frame,
+    target: *EventTarget,
+    comptime typ: []const u8,
+    g: Gesture,
+    detail: u32,
+) !bool {
     if (owner.window._closed) return true;
     const boundary = comptime std.mem.eql(u8, typ, "pointerenter") or std.mem.eql(u8, typ, "pointerleave");
+    const uncancelable = comptime std.mem.eql(u8, typ, "pointercancel") or
+        std.mem.eql(u8, typ, "gotpointercapture") or
+        std.mem.eql(u8, typ, "lostpointercapture");
     const event: *PointerEvent = try .initTrusted(typ, .{
         .bubbles = !boundary,
-        .cancelable = !boundary and comptime !std.mem.eql(u8, typ, "pointercancel"),
+        .cancelable = !boundary and !uncancelable,
         .composed = !boundary,
         .clientX = g.x,
         .clientY = g.y,
@@ -334,7 +352,7 @@ fn emitPointer(
         .altKey = g.modifiers.alt,
         .metaKey = g.modifiers.meta,
     }, owner);
-    const cancelled = try owner._event_manager.dispatchCancelable(target.asEventTarget(), event.asEvent());
+    const cancelled = try owner._event_manager.dispatchCancelable(target, event.asEvent());
     return cancelled or owner.window._closed;
 }
 
@@ -411,9 +429,15 @@ pub const PointerButtons = struct {
     }
 
     /// Returns the element the click fired at, if any. `g.buttons_down` is
-    /// ignored: the held mask supplies it.
-    pub fn release(self: *PointerButtons, frame: *Frame, target: *Element, g: Gesture) !?*Element {
-        const click_target = if (self.down_target) |down| commonClickTarget(frame, down, target) else null;
+    /// ignored: the held mask supplies it. A `captured` release clicks
+    /// `target`, the capture target, as Chrome does. Like Chrome, there's no
+    /// click once the press's element has left the document.
+    pub fn release(self: *PointerButtons, frame: *Frame, target: *Element, g: Gesture, captured: bool) !?*Element {
+        const click_target = blk: {
+            const down = self.down_target orelse break :blk null;
+            if (!down.asNode().isConnected()) break :blk null;
+            break :blk if (captured) target else commonClickTarget(frame, down, target);
+        };
         const was_suppressed = self.mousedown_suppressed;
         const was_pressed = self.down_target != null;
         self.releaseButton(g.button);
@@ -443,6 +467,129 @@ pub const PointerButtons = struct {
         self.* = .{};
     }
 };
+
+/// One pointer's capture. setPointerCapture and releasePointerCapture change
+/// `pending`; the pointer's next event moves it to `target`, firing
+/// lostpointercapture and gotpointercapture.
+/// https://w3c.github.io/pointerevents/#process-pending-pointer-capture
+const Capture = struct {
+    pending: ?*Element = null,
+    target: ?*Element = null,
+};
+
+/// Capture for the mouse, which is always active, and for the touch contact,
+/// active from its pointerdown to its pointerup or pointercancel.
+pub const PointerCapture = struct {
+    mouse: Capture = .{},
+    touch: Capture = .{},
+    touch_id: ?i32 = null,
+    /// Where the touch contact's pointer events last went: touch has no hover,
+    /// but its pointer boundary events follow its target.
+    touch_over: ?*Element = null,
+
+    fn forPointer(self: *PointerCapture, pointer_id: i32) ?*Capture {
+        if (pointer_id == mouse_pointer_id) return &self.mouse;
+        if (self.touch_id == pointer_id) return &self.touch;
+        return null;
+    }
+
+    fn endTouch(self: *PointerCapture) void {
+        self.touch = .{};
+        self.touch_id = null;
+        self.touch_over = null;
+    }
+};
+
+pub fn setPointerCapture(element: *Element, pointer_id: i32, frame: *Frame) !void {
+    const page = frame.page;
+    const capture = page.input_capture.forPointer(pointer_id) orelse return error.NotFound;
+    if (!element.asNode().isConnected()) return error.InvalidStateError;
+    // A pointer with no button down can't be captured; a touch contact always
+    // has one.
+    if (pointer_id == mouse_pointer_id and page.input_pointer.held == 0) return;
+    capture.pending = element;
+}
+
+pub fn releasePointerCapture(element: *Element, pointer_id: i32, frame: *Frame) !void {
+    const capture = frame.page.input_capture.forPointer(pointer_id) orelse return error.NotFound;
+    if (capture.pending == element) {
+        capture.pending = null;
+    }
+}
+
+pub fn hasPointerCapture(element: *Element, pointer_id: i32, frame: *Frame) bool {
+    const capture = frame.page.input_capture.forPointer(pointer_id) orelse return false;
+    return capture.pending == element;
+}
+
+/// A removed element stops being the pending capture target, so the pointer's
+/// next event fires lostpointercapture at its document.
+pub fn captureDetached(child: *Node, frame: *Frame) void {
+    const captures = &frame.page.input_capture;
+    for ([_]*Capture{ &captures.mouse, &captures.touch }) |capture| {
+        const pending = capture.pending orelse continue;
+        if (child.isHostIncludingInclusiveAncestorOf(pending.asNode())) {
+            capture.pending = null;
+        }
+    }
+}
+
+/// Fires lostpointercapture at the old target and gotpointercapture at the new
+/// one, if `pending` changed. Before gotpointercapture the pointer moves over
+/// the new target, firing boundary events, as in Chrome. `g` is the event
+/// being processed, in `frame`'s viewport; both events copy it.
+fn processPendingCapture(frame: *Frame, capture: *Capture, g: Gesture) !void {
+    const pending = capture.pending;
+    if (pending == capture.target) return;
+    if (capture.target) |old| {
+        capture.target = null;
+        try emitCapture(frame, old, "lostpointercapture", g);
+    }
+    const new = pending orelse return;
+    if (!new.asNode().isConnected()) return;
+    if (g.pointer_id == mouse_pointer_id) {
+        updateHoverTarget(frame, new, HoverContext{ .x = g.x, .y = g.y, .buttons = g.buttons_down, .modifiers = g.modifiers });
+    } else {
+        touchOver(frame, new, g);
+    }
+    try emitCapture(frame, new, "gotpointercapture", g);
+    if (new.asNode().isConnected()) {
+        capture.target = new;
+    } else {
+        // A gotpointercapture listener removed it.
+        try emitCapture(frame, new, "lostpointercapture", g);
+    }
+}
+
+/// A target that left the document gets its lostpointercapture at the
+/// document.
+fn emitCapture(frame: *Frame, target: *Element, comptime typ: []const u8, g: Gesture) !void {
+    const owner = target.ownerFrame(frame) orelse return;
+    const event_target = if (target.asNode().isConnected())
+        target.asEventTarget()
+    else
+        (target.asNode().ownerDocument(owner) orelse return).asEventTarget();
+    const point = pointInFrame(frame, owner, g.x, g.y);
+    var cg = g;
+    cg.x = point.x;
+    cg.y = point.y;
+    _ = try dispatchPointer(owner, event_target, typ, cg, 0);
+}
+
+/// Processes the mouse's pending capture, then sends `hit` to the capture
+/// target if there is one. `g` is the event about to fire; its point is
+/// `hit`'s.
+fn routeMouse(hit: MouseHit, g: Gesture) !MouseHit {
+    const capture = &hit.frame.page.input_capture.mouse;
+    var pg = g;
+    pg.x = hit.x;
+    pg.y = hit.y;
+    try processPendingCapture(hit.frame, capture, pg);
+    const target = capture.target orelse return hit;
+    const owner = target.ownerFrame(hit.frame) orelse return hit;
+    const point = pointInFrame(hit.frame, owner, hit.x, hit.y);
+    return .{ .frame = owner, .target = target, .x = point.x, .y = point.y };
+}
 
 /// The nearest common inclusive ancestor in the flat tree, where a shadow
 /// tree sits inside its host, as hit-testing sees it.
@@ -525,16 +672,31 @@ fn releaseSequence(frame: *Frame, up_target: *Element, g: Gesture, suppressed: b
     } else {
         _ = try emitPointer(frame, up_target, "pointermove", g, 0);
     }
-    try mouseUpAndClick(frame, up_target, g, suppressed, click_target);
+    try mouseUp(frame, up_target, g, suppressed);
+    if (g.buttons_down == 0) {
+        // pointerup releases the capture: lostpointercapture comes before
+        // the click, as in Chrome.
+        const capture = &frame.page.input_capture.mouse;
+        capture.pending = null;
+        try processPendingCapture(frame, capture, g);
+    }
+    try click(frame, g, click_target);
 }
 
 /// `suppressed` drops the mouseup but keeps the click, as a cancelled
 /// pointerdown does.
 fn mouseUpAndClick(frame: *Frame, up_target: *Element, g: Gesture, suppressed: bool, click_target: ?*Element) !void {
+    try mouseUp(frame, up_target, g, suppressed);
+    try click(frame, g, click_target);
+}
+
+fn mouseUp(frame: *Frame, up_target: *Element, g: Gesture, suppressed: bool) !void {
     if (!suppressed and !up_target.isDisabledFormControl()) {
         _ = try emitMouse(frame, up_target, "mouseup", g, g.click_count);
     }
+}
 
+fn click(frame: *Frame, g: Gesture, click_target: ?*Element) !void {
     // clickCount 0 releases without a click, as in Chrome.
     const click_el = click_target orelse return;
     if (g.click_count == 0) {
@@ -574,7 +736,7 @@ pub fn triggerClick(frame: *Frame, target: *Element, modifiers: Modifiers) !void
     const g: Gesture = .{ .click_count = 1, .modifiers = modifiers, .x = point.x, .y = point.y };
     var pointer: PointerButtons = .{};
     try pointer.press(frame, target, g);
-    _ = try pointer.release(frame, target, g);
+    _ = try pointer.release(frame, target, g, false);
 }
 
 const MouseHit = struct {
@@ -666,7 +828,11 @@ pub fn pointInFrame(from: *Frame, to: *Frame, x: f64, y: f64) Point {
 }
 
 pub fn triggerMousePress(frame: *Frame, x: f64, y: f64, button: i32, click_count: i32, modifiers: Modifiers) !void {
-    const hit = try mouseHitTest(frame, x, y);
+    const hit = try routeMouse(try mouseHitTest(frame, x, y), .{
+        .button = button,
+        .buttons_down = frame.page.input_pointer.held | buttonsBitmask(button),
+        .modifiers = modifiers,
+    });
     const target = hit.target orelse {
         // Don't leave a prior gesture's state for the next message to misread.
         frame.page.input_pointer.reset();
@@ -695,7 +861,11 @@ pub fn triggerMousePress(frame: *Frame, x: f64, y: f64, button: i32, click_count
 }
 
 pub fn triggerMouseMove(frame: *Frame, x: f64, y: f64, modifiers: Modifiers) !void {
-    const hit = try mouseHitTest(frame, x, y);
+    const hit = try routeMouse(try mouseHitTest(frame, x, y), .{
+        .button = -1,
+        .buttons_down = frame.page.input_pointer.held,
+        .modifiers = modifiers,
+    });
     const target = hit.target orelse {
         // A miss ends hover without releasing a held button.
         updateHoverTarget(frame, null, HoverContext{ .x = x, .y = y, .buttons = frame.page.input_pointer.held, .modifiers = modifiers });
@@ -718,7 +888,14 @@ pub fn triggerMouseRelease(frame: *Frame, x: f64, y: f64, button: i32, click_cou
     const pointer = &frame.page.input_pointer;
     // A release that misses every element still lets go of the button, so
     // the next message doesn't read it as held.
-    const hit = mouseHitTest(frame, x, y) catch |err| {
+    const hit = routeMouse(mouseHitTest(frame, x, y) catch |err| {
+        pointer.releaseButton(button);
+        return err;
+    }, .{
+        .button = button,
+        .buttons_down = pointer.held & ~buttonsBitmask(button),
+        .modifiers = modifiers,
+    }) catch |err| {
         pointer.releaseButton(button);
         return err;
     };
@@ -726,6 +903,7 @@ pub fn triggerMouseRelease(frame: *Frame, x: f64, y: f64, button: i32, click_cou
         pointer.releaseButton(button);
         return;
     };
+    const captured = frame.page.input_capture.mouse.target == target;
     if (comptime lp.IS_DEBUG) {
         log.debug(.frame, "frame mouse release", .{
             .url = frame.url,
@@ -743,7 +921,12 @@ pub fn triggerMouseRelease(frame: *Frame, x: f64, y: f64, button: i32, click_cou
         .modifiers = modifiers,
         .x = hit.x,
         .y = hit.y,
-    });
+    }, captured);
+    if (captured and frame.page.input_capture.mouse.target == null) {
+        // Back from the capture target to what's under the pointer.
+        const under = try mouseHitTest(frame, x, y);
+        updateHoverTarget(under.frame, under.target, HoverContext{ .x = under.x, .y = under.y, .buttons = pointer.held, .modifiers = modifiers });
+    }
 }
 
 pub fn triggerMouseWheel(frame: *Frame, x: f64, y: f64, delta_x: f64, delta_y: f64, modifiers: Modifiers) !void {
@@ -1014,8 +1197,6 @@ fn emitDrag(
     return .{ .cancelled = cancelled, .drop_effect = data_transfer._drop_effect };
 }
 
-// pointerId 1 is the mouse.
-const first_touch_pointer_id: i32 = 2;
 // Chrome's touch slop, also the tap slop: inside it touchmove is suppressed.
 const tap_slop_px = 15;
 // Chrome's multi-tap window: the next tap must start within this time of the
@@ -1170,7 +1351,13 @@ pub fn touchStart(frame: *Frame, target: ?*Element, point: Touch.Point, modifier
     touch.last_tap = null;
     touch.next_pointer_id = if (contact.pointer_id == std.math.maxInt(i32)) first_touch_pointer_id else contact.pointer_id + 1;
     const g = contact.gesture(point, .down, modifiers);
-    dispatchBoundaryEvents(owner, null, resolved, TouchBoundary{ .g = g });
+    const captures = &frame.page.input_capture;
+    captures.endTouch();
+    captures.touch_id = contact.pointer_id;
+    touchOver(owner, resolved, g);
+    // A direct manipulation pointer is captured to its pointerdown target, as
+    // if setPointerCapture were called before pointerdown fires.
+    captures.touch.pending = resolved;
     contact.suppress_mouse = try emitPointer(owner, resolved, "pointerdown", g, 0);
     contact.start_prevented = try dispatchTouchEvent(owner, resolved, .touchstart, point, .{ .modifiers = modifiers });
     touch.contact = contact;
@@ -1205,7 +1392,8 @@ pub fn touchMove(frame: *Frame, over: ?*Element, point: Touch.Point, modifiers: 
         contact.phase = .drag;
     }
     if (contact.phase != .pan) {
-        _ = try emitPointer(owner, contact.target, "pointermove", contact.gesture(point, .move, modifiers), 0);
+        const g = contact.gesture(point, .move, modifiers);
+        _ = try emitPointer(owner, try routeTouch(owner, contact, over, point, g), "pointermove", g, 0);
     }
     if (contact.phase == .slop) {
         touch.contact = contact;
@@ -1216,9 +1404,7 @@ pub fn touchMove(frame: *Frame, over: ?*Element, point: Touch.Point, modifiers: 
         contact.phase = .scroll;
         if (allowsPan(owner, contact.target, dx, dy)) {
             contact.phase = .pan;
-            const cg = contact.gesture(point, .cancel, modifiers);
-            _ = try emitPointer(owner, contact.target, "pointercancel", cg, 0);
-            dispatchBoundaryEvents(owner, contact.target, null, TouchBoundary{ .g = cg });
+            try cancelTouchPointer(owner, contact, contact.gesture(point, .cancel, modifiers));
         }
     }
     touch.contact = contact;
@@ -1260,8 +1446,8 @@ pub fn touchEnd(frame: *Frame, point: ?Touch.Point, modifiers: Modifiers) !void 
 
     const g = contact.gesture(lift, .up, modifiers);
     if (contact.phase != .pan) {
-        _ = try emitPointer(owner, contact.target, "pointerup", g, 0);
-        dispatchBoundaryEvents(owner, contact.target, null, TouchBoundary{ .g = g });
+        _ = try emitPointer(owner, try routeTouch(owner, contact, null, lift, g), "pointerup", g, 0);
+        try endTouchPointer(owner, g);
     }
     const prevented = try dispatchTouchEvent(owner, contact.target, .touchend, lift, contact.dispatch(modifiers));
     if (contact.start_prevented or contact.phase != .slop or prevented) return;
@@ -1300,11 +1486,50 @@ pub fn touchCancel(frame: *Frame, modifiers: Modifiers) !void {
     const owner = contact.target.ownerFrame(frame) orelse frame;
     touch.contact = null;
     if (contact.phase != .pan) {
-        const g = contact.gesture(contact.point, .cancel, modifiers);
-        _ = try emitPointer(owner, contact.target, "pointercancel", g, 0);
-        dispatchBoundaryEvents(owner, contact.target, null, TouchBoundary{ .g = g });
+        try cancelTouchPointer(owner, contact, contact.gesture(contact.point, .cancel, modifiers));
     }
     _ = try dispatchTouchEvent(owner, contact.target, .touchcancel, contact.point, .{ .modifiers = modifiers });
+}
+
+/// Processes the touch pointer's pending capture, then returns where its next
+/// event goes: the capture target, or else the element under the contact.
+/// Touch events stay on the touchstart element either way.
+fn routeTouch(frame: *Frame, contact: TouchContact, over: ?*Element, point: Touch.Point, g: Gesture) !*Element {
+    const captures = &frame.page.input_capture;
+    try processPendingCapture(frame, &captures.touch, g);
+    const target = captures.touch.target orelse blk: {
+        if (contact.pinned) break :blk over orelse captures.touch_over orelse contact.target;
+        const document = frame.window._document;
+        break :blk try document.hitTest(point.x, point.y, frame) orelse
+            document.getDocumentElement() orelse contact.target;
+    };
+    touchOver(frame, target, g);
+    return target;
+}
+
+/// The touch pointer's boundary events, as it moves onto `to`.
+fn touchOver(frame: *Frame, to: ?*Element, g: Gesture) void {
+    const captures = &frame.page.input_capture;
+    const from = captures.touch_over;
+    captures.touch_over = to;
+    dispatchBoundaryEvents(frame, from, to, TouchBoundary{ .g = g });
+}
+
+/// The touch pointer's pointerup or pointercancel ends it: its capture is
+/// released, then it leaves the element it was over.
+fn endTouchPointer(frame: *Frame, g: Gesture) !void {
+    const captures = &frame.page.input_capture;
+    captures.touch.pending = null;
+    try processPendingCapture(frame, &captures.touch, g);
+    touchOver(frame, null, g);
+    captures.endTouch();
+}
+
+fn cancelTouchPointer(frame: *Frame, contact: TouchContact, g: Gesture) !void {
+    const captures = &frame.page.input_capture;
+    const target = captures.touch.target orelse captures.touch_over orelse contact.target;
+    _ = try emitPointer(frame, target, "pointercancel", g, 0);
+    try endTouchPointer(frame, g);
 }
 
 fn touchCompatTarget(frame: *Frame, point: Touch.Point, pinned: ?*Element) !?*Element {
@@ -1332,9 +1557,18 @@ pub fn forgetFrame(frame: *Frame) void {
         }
     }
     const touch = &page.input_touch;
+    const captures = &page.input_capture;
     if (touch.contact) |contact| {
         if (contact.target.ownerFrame(frame) == frame) {
             touch.contact = null;
+            captures.endTouch();
+        }
+    }
+    for ([_]*Capture{ &captures.mouse, &captures.touch }) |capture| {
+        inline for (.{ "pending", "target" }) |field| {
+            if (@field(capture, field)) |el| if (el.ownerFrame(frame) == frame) {
+                @field(capture, field) = null;
+            };
         }
     }
     if (touch.last_tap) |tap| {
@@ -5947,4 +6181,163 @@ test "user_input: trusted mouse events stop at a disabled form control" {
     // An untrusted click propagates as usual.
     const synthetic = try (try ls.local.compileAndRun("inner.click(); take()", null)).toStringSliceWithAlloc(testing.arena_allocator);
     try testing.expectString("click@inner click@btn click@document click@window", synthetic);
+}
+
+const CaptureTest = struct {
+    page: @import("../Session.zig").PageHandle,
+    frame: *Frame,
+    ls: js.Local.Scope,
+
+    fn init(self: *CaptureTest, setup: []const u8) !void {
+        self.page = try testing.pageTest("input_pointer_capture.html", .{});
+        errdefer self.page.close();
+        self.frame = self.page.frame().?;
+        self.frame.js.localScope(&self.ls);
+        errdefer self.ls.deinit();
+        _ = try self.ls.local.compileAndRun(setup, null);
+    }
+
+    fn deinit(self: *CaptureTest) void {
+        self.ls.deinit();
+        self.page.close();
+    }
+
+    fn expectEvents(self: *CaptureTest, expected: []const u8) !void {
+        try testing.expectEqual(expected, try (try self.ls.local.compileAndRun("events.join(' ')", null)).toStringSlice());
+        _ = try self.ls.local.compileAndRun("events.length = 0", null);
+    }
+};
+
+// The expected sequences are Chrome's.
+test "user_input: a captured mouse drag stays on the capturing element" {
+    var t: CaptureTest = undefined;
+    try t.init(
+        \\thumb.addEventListener('pointerdown', e => {
+        \\  thumb.setPointerCapture(e.pointerId);
+        \\  events.push('has=' + thumb.hasPointerCapture(e.pointerId));
+        \\});
+    );
+    defer t.deinit();
+    try triggerMouseMove(t.frame, 20, 20, .{});
+    _ = try t.ls.local.compileAndRun("events.length = 0", null);
+
+    try triggerMousePress(t.frame, 20, 20, mouse_button.main, 1, .{});
+    try t.expectEvents("pointerdown@thumb#1 has=true mousedown@thumb");
+    try triggerMouseMove(t.frame, 250, 20, .{});
+    try t.expectEvents("gotpointercapture@thumb#1 pointermove@thumb#1 mousemove@thumb");
+    try triggerMouseMove(t.frame, 50, 120, .{});
+    try t.expectEvents("pointermove@thumb#1 mousemove@thumb");
+    try triggerMouseRelease(t.frame, 50, 120, mouse_button.main, 1, .{});
+    try t.expectEvents("pointerup@thumb#1 mouseup@thumb lostpointercapture@thumb#1 click@thumb pointerout@thumb#1 pointerover@third#1");
+    try testing.expect(t.frame.page.input_hover_target == t.frame.document.getElementById("third").?);
+}
+
+test "user_input: capturing another element moves the pointer and the click to it" {
+    var t: CaptureTest = undefined;
+    try t.init("thumb.addEventListener('pointerdown', e => other.setPointerCapture(e.pointerId));");
+    defer t.deinit();
+    try triggerMouseMove(t.frame, 20, 20, .{});
+    _ = try t.ls.local.compileAndRun("events.length = 0", null);
+
+    try triggerMousePress(t.frame, 20, 20, mouse_button.main, 1, .{});
+    try triggerMouseRelease(t.frame, 20, 20, mouse_button.main, 1, .{});
+    try t.expectEvents("pointerdown@thumb#1 mousedown@thumb pointerout@thumb#1 pointerover@other#1 gotpointercapture@other#1 " ++
+        "pointerup@other#1 mouseup@other lostpointercapture@other#1 click@other pointerout@other#1 pointerover@thumb#1");
+}
+
+test "user_input: releasePointerCapture takes effect at the next pointer event" {
+    var t: CaptureTest = undefined;
+    try t.init(
+        \\thumb.addEventListener('pointerdown', e => thumb.setPointerCapture(e.pointerId));
+        \\thumb.addEventListener('pointermove', e => {
+        \\  thumb.releasePointerCapture(e.pointerId);
+        \\  events.push('has=' + thumb.hasPointerCapture(e.pointerId));
+        \\});
+    );
+    defer t.deinit();
+    try triggerMouseMove(t.frame, 20, 20, .{});
+    _ = try t.ls.local.compileAndRun("events.length = 0", null);
+
+    try triggerMousePress(t.frame, 20, 20, mouse_button.main, 1, .{});
+    try triggerMouseMove(t.frame, 250, 20, .{});
+    try t.expectEvents("pointerdown@thumb#1 mousedown@thumb gotpointercapture@thumb#1 pointermove@thumb#1 has=false mousemove@thumb");
+    try triggerMouseMove(t.frame, 260, 20, .{});
+    try t.expectEvents("lostpointercapture@thumb#1 pointerout@thumb#1 pointerover@other#1 pointermove@other#1 mousemove@other");
+}
+
+test "user_input: removing the capturing element fires lostpointercapture at its document" {
+    var t: CaptureTest = undefined;
+    try t.init("thumb.addEventListener('pointerdown', e => thumb.setPointerCapture(e.pointerId));");
+    defer t.deinit();
+    try triggerMouseMove(t.frame, 20, 20, .{});
+    _ = try t.ls.local.compileAndRun("events.length = 0", null);
+
+    try triggerMousePress(t.frame, 20, 20, mouse_button.main, 1, .{});
+    try triggerMouseMove(t.frame, 250, 20, .{});
+    try t.expectEvents("pointerdown@thumb#1 mousedown@thumb gotpointercapture@thumb#1 pointermove@thumb#1 mousemove@thumb");
+    _ = try t.ls.local.compileAndRun("thumb.remove()", null);
+    try triggerMouseMove(t.frame, 260, 20, .{});
+    try t.expectEvents("lostpointercapture@document#1 pointerover@other#1 pointermove@other#1 mousemove@other");
+    // The pressed element left the document: no click.
+    try triggerMouseRelease(t.frame, 260, 20, mouse_button.main, 1, .{});
+    try t.expectEvents("pointerup@other#1 mouseup@other");
+}
+
+test "user_input: setPointerCapture on a disconnected element throws during a press" {
+    var t: CaptureTest = undefined;
+    try t.init(
+        \\thumb.addEventListener('pointerdown', e => {
+        \\  try { document.createElement('div').setPointerCapture(e.pointerId); } catch (err) { events.push(err.name); }
+        \\});
+    );
+    defer t.deinit();
+    try triggerMousePress(t.frame, 20, 20, mouse_button.main, 1, .{});
+    try triggerMouseRelease(t.frame, 20, 20, mouse_button.main, 1, .{});
+    try t.expectEvents("pointerdown@thumb#1 InvalidStateError mousedown@thumb pointerup@thumb#1 mouseup@thumb click@thumb");
+}
+
+test "user_input: a touch contact is implicitly captured by its pointerdown target" {
+    var t: CaptureTest = undefined;
+    try t.init("thumb.addEventListener('pointerdown', e => events.push('has=' + thumb.hasPointerCapture(e.pointerId)));");
+    defer t.deinit();
+    try touchStart(t.frame, null, .{ .x = 20, .y = 20 }, .{});
+    try touchEnd(t.frame, null, .{});
+    try t.expectEvents("pointerover@thumb#2 pointerdown@thumb#2 has=true gotpointercapture@thumb#2 pointerup@thumb#2 lostpointercapture@thumb#2 pointerout@thumb#2 " ++
+        "mousemove@thumb mousedown@thumb mouseup@thumb click@thumb");
+    try testing.expect(t.frame.page.input_capture.touch_id == null);
+}
+
+test "user_input: a released touch pointer follows the element under it" {
+    var t: CaptureTest = undefined;
+    try t.init(
+        \\thumb.style.touchAction = 'none';
+        \\thumb.addEventListener('pointerdown', e => thumb.releasePointerCapture(e.pointerId));
+    );
+    defer t.deinit();
+    try touchStart(t.frame, null, .{ .x = 20, .y = 20 }, .{});
+    try touchMove(t.frame, null, .{ .x = 250, .y = 20 }, .{});
+    try touchEnd(t.frame, null, .{});
+    try t.expectEvents("pointerover@thumb#2 pointerdown@thumb#2 pointerout@thumb#2 pointerover@other#2 pointermove@other#2 pointerup@other#2 pointerout@other#2");
+}
+
+test "user_input: a touch pointer captured elsewhere goes there" {
+    var t: CaptureTest = undefined;
+    try t.init("thumb.addEventListener('pointerdown', e => other.setPointerCapture(e.pointerId));");
+    defer t.deinit();
+    try touchStart(t.frame, null, .{ .x = 20, .y = 20 }, .{});
+    try touchEnd(t.frame, null, .{});
+    try t.expectEvents("pointerover@thumb#2 pointerdown@thumb#2 pointerout@thumb#2 pointerover@other#2 gotpointercapture@other#2 " ++
+        "pointerup@other#2 lostpointercapture@other#2 pointerout@other#2 mousemove@thumb mousedown@thumb mouseup@thumb click@thumb");
+}
+
+test "user_input: a cancelled touch pointer loses its capture" {
+    var t: CaptureTest = undefined;
+    try t.init("");
+    defer t.deinit();
+    try touchStart(t.frame, null, .{ .x = 20, .y = 20 }, .{});
+    try touchMove(t.frame, null, .{ .x = 22, .y = 22 }, .{});
+    try touchCancel(t.frame, .{});
+    try t.expectEvents("pointerover@thumb#2 pointerdown@thumb#2 gotpointercapture@thumb#2 pointermove@thumb#2 pointercancel@thumb#2 lostpointercapture@thumb#2 pointerout@thumb#2");
+    // The ended pointer is no longer active.
+    try testing.expect((try t.ls.local.compileAndRun("try { thumb.setPointerCapture(2); false } catch (e) { e.name === 'NotFoundError' }", null)).isTrue());
 }

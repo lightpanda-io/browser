@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body><div id="target"></div></body>
+
+<script id="mouse_without_buttons">
+  {
+    // The mouse pointer is always active, but with no button down capture is
+    // a no-op.
+    const target = document.getElementById('target');
+    target.setPointerCapture(1);
+    testing.expectEqual(false, target.hasPointerCapture(1));
+    target.releasePointerCapture(1);
+  }
+</script>
+
+<script id="unknown_pointer">
+  {
+    const target = document.getElementById('target');
+    testing.expectError('NotFoundError', () => target.setPointerCapture(99));
+    testing.expectError('NotFoundError', () => target.releasePointerCapture(99));
+    testing.expectEqual(false, target.hasPointerCapture(99));
+  }
+</script>
+
+<script id="disconnected">
+  {
+    const detached = document.createElement('div');
+    testing.expectError('InvalidStateError', () => detached.setPointerCapture(1));
+    // An unknown pointer is checked first.
+    testing.expectError('NotFoundError', () => detached.setPointerCapture(99));
+    detached.releasePointerCapture(1);
+    testing.expectEqual(false, detached.hasPointerCapture(1));
+  }
+</script>
