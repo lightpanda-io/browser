@@ -387,10 +387,7 @@ pub const JsApi = struct {
     pub const replace = bridge.function(DOMTokenList.replace, .{ .ce_reactions = true });
     pub const value = bridge.accessor(DOMTokenList.getValue, DOMTokenList.setValue, .{ .ce_reactions = true });
     pub const toString = bridge.function(DOMTokenList.getValue, .{});
-    pub const keys = bridge.function(DOMTokenList.keys, .{});
-    pub const values = bridge.function(DOMTokenList.values, .{});
-    pub const entries = bridge.function(DOMTokenList.entries, .{});
-    pub const symbol_iterator = bridge.iterator(DOMTokenList.values, .{});
-    pub const forEach = bridge.function(DOMTokenList.forEach, .{});
+    // forEach, entries, keys, values and @@iterator are %Array.prototype%'s,
+    // installed in Snapshot.zig.
     pub const @"[]" = bridge.indexed(DOMTokenList.item, null, .{ .null_as_undefined = true });
 };

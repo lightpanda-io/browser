@@ -171,11 +171,8 @@ pub const JsApi = struct {
     pub const length = bridge.accessor(NodeList.length, null, .{});
     pub const @"[]" = bridge.indexed(NodeList.indexedGet, getIndexes, .{ .null_as_undefined = true });
     pub const item = bridge.function(NodeList.getAtIndex, .{});
-    pub const keys = bridge.function(NodeList.keys, .{});
-    pub const values = bridge.function(NodeList.values, .{});
-    pub const entries = bridge.function(NodeList.entries, .{});
-    pub const forEach = bridge.function(NodeList.forEach, .{});
-    pub const symbol_iterator = bridge.iterator(NodeList.values, .{});
+    // forEach, entries, keys, values and @@iterator are %Array.prototype%'s,
+    // installed in Snapshot.zig.
 
     fn getIndexes(self: *NodeList, frame: *Frame) !js.Array {
         const len = self.length(frame);
