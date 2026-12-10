@@ -527,6 +527,88 @@
 }
 </script>
 
+<style>
+  #fs { font-size: 10px; }
+  #fs-px { font-size: 20px; }
+  #fs-em { font-size: 1.5em; }
+  #fs-percent { font-size: 150%; }
+  #fs-rem { font-size: 2rem; }
+  #fs-larger { font-size: LARGER; }
+  #fs-smaller { font-size: smaller; }
+  #fs-keyword { font-size: small; }
+  #fs-inherit { font-size: inherit; }
+  #fs-initial { font-size: initial; }
+  #fs-calc { font-size: calc(1em + 2px); }
+  #fs-calc-rem { font-size: calc(2rem + 1em); }
+  #fs-calc-percent { font-size: calc(50% + 1rem); }
+  #fs-negative-calc { font-size: calc(1px - 1em); }
+  #fs-pt { font-size: 12pt; }
+  #fs-zero { font-size: 0; }
+  #fs-var { --fs: 3em; font-size: var(--fs); }
+  #fs-missing { font-size: var(--missing); }
+  #fs-shorthand { font: 2em serif; }
+  #fs-important { font-size: 30px !important; }
+  #fs-nested { font-size: 2em; }
+  #fs-nested > div { font-size: 1.5em; }
+  .fs-low { font-size: 12px; }
+  #fs-fallback.fs-low { font-size: bogus; }
+  #fs-unitless { font-size: 1.5; }
+  #fs-deep-rem { font-size: 3rem; }
+</style>
+<div id=fs>
+  <div id=fs-px></div><div id=fs-em></div><div id=fs-percent></div><div id=fs-rem></div>
+  <div id=fs-larger></div><div id=fs-smaller></div><div id=fs-keyword></div><div id=fs-inherit></div>
+  <div id=fs-initial></div><div id=fs-calc></div><div id=fs-calc-rem></div><div id=fs-calc-percent></div>
+  <div id=fs-negative-calc></div><div id=fs-pt></div><div id=fs-zero></div><div id=fs-var></div>
+  <div id=fs-missing></div><div id=fs-shorthand></div><div id=fs-important style="font-size: 5px"></div>
+  <div id=fs-nested><div id=fs-nested-child></div></div>
+  <div id=fs-fallback class=fs-low></div><div id=fs-unitless></div>
+  <div id=fs-deep></div><div id=fs-deep-rem></div>
+</div>
+
+<script id=font_size>
+{
+  const size = (id) => getComputedStyle($('#' + id)).fontSize;
+  const expected = {
+    'fs': '10px', 'fs-px': '20px', 'fs-em': '15px', 'fs-percent': '15px', 'fs-rem': '32px',
+    'fs-larger': '12px', 'fs-smaller': '8.33333px', 'fs-keyword': '13px', 'fs-inherit': '10px',
+    'fs-initial': '16px', 'fs-calc': '12px', 'fs-calc-rem': '42px', 'fs-calc-percent': '21px',
+    'fs-negative-calc': '0px', 'fs-pt': '16px', 'fs-zero': '0px', 'fs-var': '30px', 'fs-missing': '10px',
+    'fs-shorthand': '20px', 'fs-important': '30px', 'fs-nested': '20px', 'fs-nested-child': '30px',
+    // an invalid value is dropped: the next declaration wins
+    'fs-fallback': '12px', 'fs-unitless': '10px',
+  };
+  for (const [id, value] of Object.entries(expected)) {
+    testing.expectEqual(`${id}: ${value}`, `${id}: ${size(id)}`);
+  }
+
+  // Inheriting through any number of ancestors
+  const nest = (from, levels) => {
+    let el = from;
+    for (let i = 0; i < levels; i++) {
+      el = el.appendChild(document.createElement('span'));
+    }
+    return el;
+  };
+  const deep = nest($('#fs-deep'), 40);
+  const deepRem = nest($('#fs-deep-rem'), 35);
+  testing.expectEqual('10px', getComputedStyle(deep).fontSize);
+  testing.expectEqual('48px', getComputedStyle(deepRem).fontSize);
+
+  // rem follows the root's own size, itself from a sheet
+  const root = document.createElement('style');
+  root.textContent = 'html { font-size: 62.5%; }';
+  document.head.appendChild(root);
+  testing.expectEqual('10px', getComputedStyle(document.documentElement).fontSize);
+  testing.expectEqual('20px', size('fs-rem'));
+  testing.expectEqual('30px', size('fs-calc-rem'));
+  testing.expectEqual('15px', size('fs-calc-percent'));
+  testing.expectEqual('30px', getComputedStyle(deepRem).fontSize);
+  root.remove();
+  testing.expectEqual('32px', size('fs-rem'));
+}
+</script>
+
 <script id=kept_index>
 {
   // Rebuilds keep the rules the index knows, and stamp their new order

@@ -269,8 +269,12 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
 
     switch (id) {
         .content => return cascadedContent(style_manager, element, owner, frame),
-        // Resolved in pixels, as the synthetic text metrics measure it.
-        .@"font-size" => return frame.local_arena.print("{d}px", .{style_manager.computedFontSize(element)}) catch "16px",
+        .@"font-size" => {
+            var buf = std.Io.Writer.Allocating.init(frame.local_arena);
+            writeCssNumber(&buf.writer, style_manager.cascadedFontSize(frame.local_arena, element)) catch return "16px";
+            buf.writer.writeAll("px") catch return "16px";
+            return buf.written();
+        },
         else => {},
     }
 

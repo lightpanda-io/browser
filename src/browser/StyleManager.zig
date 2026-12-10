@@ -8351,10 +8351,8 @@ pub const Length = packed struct(u36) {
     // The px in one of a relative unit
     fn unitSize(unit: Unit, style_manager: *StyleManager, el: *Element) f64 {
         return switch (unit) {
-            .vw, .vh, .calc_vw, .calc_vh => {
-                const viewport = style_manager.frame.page.getViewport();
-                return @as(f64, @floatFromInt(if (unit == .vw or unit == .calc_vw) viewport.width else viewport.height)) / 100.0;
-            },
+            .vw, .calc_vw => style_manager.viewportUnit(.width),
+            .vh, .calc_vh => style_manager.viewportUnit(.height),
             .em, .calc_em => style_manager.computedFontSize(el),
             .rem, .calc_rem => style_manager.computedFontSize(style_manager.frame.document.getDocumentElement()),
             else => unreachable,
@@ -11329,42 +11327,69 @@ fn parsedRules(self: *StyleManager, maybe_property: ?*LazyRules) ![]const Parsed
     return parsed.items;
 }
 
-/// Bounds computedFontSize's ancestor recursion (the parent walk and
-/// `inherit`/relative-unit chains share it).
-const MAX_FONT_ANCESTOR_DEPTH = 32;
+/// Bounds the relative values computedFontSize resolves through (em, %,
+/// larger, calc(), rem), each continuing from the parent or the root.
+const MAX_FONT_RELATIVE_HOPS = 32;
 
 /// The font-size an element inherits when nothing declares one and when an
 /// element is part of a frameless document.
 pub const DEFAULT_FONT_SIZE = 16;
 
-/// Computed font-size in CSS pixels. We do what we can, namely inline styles
-/// font-related attributes, up the parent chain.
+/// Computed font-size in CSS pixels, as layout measures text: from inline
+/// styles and font-related attributes, up the parent chain.
 /// Reading sheets here would make the root's font size differ from 16px:
 /// calc() folds a rem next to another relative term at DEFAULT_FONT_SIZE
 /// (see Calc), so that needs revisiting then.
 pub fn computedFontSize(self: *StyleManager, element: ?*Element) f64 {
     self.assertOwns(element);
-    return self.computedFontSizeAt(element, 0);
+    return self.computedFontSizeAt(InlineFontSize{}, element, 0);
 }
 
-fn computedFontSizeAt(self: *StyleManager, element: ?*Element, depth: u8) f64 {
-    if (depth >= MAX_FONT_ANCESTOR_DEPTH) {
+/// The font-size getComputedStyle reports: like computedFontSize, but with
+/// `--experimental-features computedstyle` from every sheet too (see
+/// cascadedValue). Layout still measures text at computedFontSize.
+pub fn cascadedFontSize(self: *StyleManager, allocator: Allocator, element: *Element) f64 {
+    self.assertOwns(element);
+    return self.computedFontSizeAt(CascadedFontSize{ .allocator = allocator }, element, 0);
+}
+
+// Where computedFontSizeAt reads what an element declares. Layout's walk is
+// hot: its source has no state, so it has nothing to pass or branch on.
+const InlineFontSize = struct {
+    fn declared(_: InlineFontSize, style_manager: *StyleManager, el: *Element) ?[]const u8 {
+        return style_manager.inlineStyleValue(el, .@"font-size");
+    }
+};
+
+const CascadedFontSize = struct {
+    allocator: Allocator,
+
+    fn declared(self: CascadedFontSize, style_manager: *StyleManager, el: *Element) ?[]const u8 {
+        return style_manager.cascadedValue(self.allocator, el, .@"font-size");
+    }
+};
+
+// Inheriting is free: only a relative value's hop spends `hops`
+fn computedFontSizeAt(self: *StyleManager, source: anytype, element: ?*Element, hops: u8) f64 {
+    if (hops >= MAX_FONT_RELATIVE_HOPS) {
         return DEFAULT_FONT_SIZE;
     }
-    const current = element orelse return DEFAULT_FONT_SIZE;
-    const parent = current.asNode().flatTreeParentElement(self.frame);
-
-    if (self.inlineStyleValue(current, .@"font-size")) |raw| {
-        if (self.parseFontSize(raw, parent, depth + 1)) |size| {
-            return size;
+    var current = element;
+    while (current) |el| {
+        const parent = el.asNode().flatTreeParentElement(self.frame);
+        if (source.declared(self, el)) |raw| {
+            if (self.parseFontSize(source, raw, parent, hops + 1)) |size| {
+                return size;
+            }
         }
-    }
-    if (current.getAttributeSafe(comptime .wrap("font-size"))) |raw| {
-        if (self.parseFontSize(raw, parent, depth + 1)) |size| {
-            return size;
+        if (el.getAttributeSafe(comptime .wrap("font-size"))) |raw| {
+            if (self.parseFontSize(source, raw, parent, hops + 1)) |size| {
+                return size;
+            }
         }
+        current = parent;
     }
-    return self.computedFontSizeAt(parent, depth + 1);
+    return DEFAULT_FONT_SIZE;
 }
 
 /// `inherit`, or `unset` on an inherited property.
@@ -11400,10 +11425,10 @@ const font_size_keywords = std.StaticStringMapWithEql(f64, std.static_string_map
     .{ "xxx-large", 48 },
 });
 
-fn parseFontSize(self: *StyleManager, raw: []const u8, parent: ?*Element, depth: u8) ?f64 {
+fn parseFontSize(self: *StyleManager, source: anytype, raw: []const u8, parent: ?*Element, hops: u8) ?f64 {
     const value = std.mem.trim(u8, raw, " \t\r\n\x0c");
     if (inheritsKeyword(value)) {
-        return self.computedFontSizeAt(parent, depth);
+        return self.computedFontSizeAt(source, parent, hops);
     }
     if (std.ascii.eqlIgnoreCase(value, "initial")) {
         return DEFAULT_FONT_SIZE;
@@ -11412,23 +11437,63 @@ fn parseFontSize(self: *StyleManager, raw: []const u8, parent: ?*Element, depth:
         return size;
     }
     if (std.ascii.eqlIgnoreCase(value, "smaller")) {
-        return self.computedFontSizeAt(parent, depth) / 1.2;
+        return self.computedFontSizeAt(source, parent, hops) / 1.2;
     }
     if (std.ascii.eqlIgnoreCase(value, "larger")) {
-        return self.computedFontSizeAt(parent, depth) * 1.2;
+        return self.computedFontSizeAt(source, parent, hops) * 1.2;
+    }
+    if (Calc.isCalc(value)) {
+        var parser: Calc.Parser = .{ .tokenizer = .{ .input = value } };
+        const calc = parser.calc() orelse return null;
+        if (parser.nextToken() != null or calc.number) {
+            return null;
+        }
+        const terms = calc.terms;
+        var size = terms[@backingInt(Calc.Term.px)];
+        // A percentage is of the parent's size, like an em
+        const em = terms[@backingInt(Calc.Term.em)] + terms[@backingInt(Calc.Term.percent)] / 100.0;
+        if (em != 0) {
+            size += em * self.computedFontSizeAt(source, parent, hops);
+        }
+        if (terms[@backingInt(Calc.Term.rem)] != 0) {
+            size += terms[@backingInt(Calc.Term.rem)] * self.rootFontSize(source, parent, hops);
+        }
+        size += terms[@backingInt(Calc.Term.vw)] * self.viewportUnit(.width);
+        size += terms[@backingInt(Calc.Term.vh)] * self.viewportUnit(.height);
+        // calc() is clamped to the property's range, never invalid for it
+        return if (std.math.isFinite(size)) @max(size, 0) else null;
     }
 
     const parsed = units.parse(value) catch return null;
     const factor = units.absoluteLengthFactor(parsed.unit) orelse switch (parsed.unit) {
-        .percentage => self.computedFontSizeAt(parent, depth) / 100.0,
-        .em => self.computedFontSizeAt(parent, depth),
-        .ex => self.computedFontSizeAt(parent, depth) / 2.0,
-        // The root's own `rem` resolves against the initial size.
-        .rem => if (parent == null) DEFAULT_FONT_SIZE else self.computedFontSizeAt(self.frame.document.getDocumentElement(), depth),
+        .percentage => self.computedFontSizeAt(source, parent, hops) / 100.0,
+        .em => self.computedFontSizeAt(source, parent, hops),
+        .ex => self.computedFontSizeAt(source, parent, hops) / 2.0,
+        .rem => self.rootFontSize(source, parent, hops),
+        .vw => self.viewportUnit(.width),
+        .vh => self.viewportUnit(.height),
         else => return null,
     };
     const size = parsed.value * factor;
     return if (size >= 0 and std.math.isFinite(size)) size else null;
+}
+
+// What a rem is on an element whose parent is `parent`: the root's own
+// resolves against the initial size.
+fn rootFontSize(self: *StyleManager, source: anytype, parent: ?*Element, hops: u8) f64 {
+    if (parent == null) {
+        return DEFAULT_FONT_SIZE;
+    }
+    return self.computedFontSizeAt(source, self.frame.document.getDocumentElement(), hops);
+}
+
+// The px in a vw or a vh
+fn viewportUnit(self: *StyleManager, axis: enum { width, height }) f64 {
+    const viewport = self.frame.page.getViewport();
+    return @as(f64, @floatFromInt(switch (axis) {
+        .width => viewport.width,
+        .height => viewport.height,
+    })) / 100.0;
 }
 
 const testing = @import("../testing.zig");
