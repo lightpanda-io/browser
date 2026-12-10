@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<body>
+<script>
+  window.events = [];
+  addEventListener('offline', (e) => events.push(e.type + ':' + e.isTrusted));
+  window.ononline = (e) => events.push(e.type + ':' + e.isTrusted);
+</script>
+</body>

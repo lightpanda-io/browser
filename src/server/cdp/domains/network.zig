@@ -30,6 +30,8 @@ const URL = @import("../../../browser/URL.zig");
 const Mime = @import("../../../browser/Mime.zig");
 const html5ever = @import("../../../browser/parser/html5ever.zig");
 const Notification = @import("../../../Notification.zig");
+const Frame = @import("../../../browser/Frame.zig");
+const Event = @import("../../../browser/webapi/Event.zig");
 
 const HttpClient = @import("../../../network/HttpClient.zig");
 const Cache = @import("../../../network/cache/Cache.zig");
@@ -159,14 +161,38 @@ fn emulateNetworkConditions(cmd: *CDP.Command) !void {
         uploadThroughput: f64,
     })) orelse return error.InvalidParams;
 
-    if (params.offline) {
-        return cmd.sendError(-32000, "Offline emulation is not supported", .{});
-    }
     // -1 disables a throughput limit.
     if (params.latency > 0 or params.downloadThroughput > 0 or params.uploadThroughput > 0) {
         log.debug(.not_implemented, "Network.emulateConditions", .{ .param = "throttling" });
     }
+
+    // Offline: requests fail as with no network (HttpClient) and
+    // navigator.onLine is false. Each window gets offline or online when it
+    // changes, as in Chrome, before the result: a client that awaits the
+    // command sees the page's handlers already run.
+    const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
+    const client = &bc.cdp.browser.http_client;
+    if (client.offline != params.offline) {
+        client.offline = params.offline;
+        for (bc.targets.items) |target| {
+            const frame = target.mainFrame() orelse continue;
+            try fireOnlineChange(frame, params.offline);
+        }
+    }
     return cmd.sendResult(null, .{});
+}
+
+// `offline` or `online` on a frame's window and its iframes'
+fn fireOnlineChange(frame: *Frame, offline: bool) !void {
+    const target = frame.window.asEventTarget();
+    const name = if (offline) "offline" else "online";
+    if (frame._event_manager.hasDirectListeners(target, name)) {
+        const event = try Event.initTrusted(if (offline) comptime .wrap("offline") else comptime .wrap("online"), .{}, frame.page);
+        try frame._event_manager.dispatchDirect(target, event, .{ .context = "network conditions" });
+    }
+    for (frame.child_frames.items) |child| {
+        try fireOnlineChange(child, offline);
+    }
 }
 
 fn enable(cmd: *CDP.Command) !void {
@@ -842,6 +868,44 @@ test "cdp.network: errorText" {
     try testing.expectEqualSlices(u8, "net::ERR_UNSAFE_PORT", errorText(error.UnsafePort));
 }
 
+test "cdp.network: emulateNetworkConditions offline, as in Chrome" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-OFF", .url = "cdp/offline.html" });
+
+    try ctx.processMessage(.{ .id = 1, .method = "Runtime.evaluate", .params = .{ .expression = "String(navigator.onLine)" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "true" } }, .{ .id = 1 });
+
+    // Offline: the window hears it before the command returns, navigator.onLine
+    // is false, and a request fails as with no network.
+    try ctx.processMessage(.{ .id = 2, .method = "Network.emulateNetworkConditions", .params = .{ .offline = true, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .params = .{ .expression = "events.join() + ' ' + navigator.onLine" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "offline:true false" } }, .{ .id = 3 });
+
+    try ctx.processMessage(.{ .id = 4, .method = "Runtime.evaluate", .params = .{
+        .expression = "fetch('offline.html').then(() => window.fetched = 'ok', (e) => window.fetched = e.name), 1",
+    } });
+    try testing.waitForPage(bc);
+    try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .params = .{ .expression = "window.fetched" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "TypeError" } }, .{ .id = 5 });
+
+    // Saying offline again changes nothing, so no second event
+    try ctx.processMessage(.{ .id = 6, .method = "Network.emulateNetworkConditions", .params = .{ .offline = true, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 } });
+    try ctx.expectSentResult(null, .{ .id = 6 });
+
+    // Back online: online fires (the onEventName handler too), requests work again
+    try ctx.processMessage(.{ .id = 7, .method = "Network.emulateNetworkConditions", .params = .{ .offline = false, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 } });
+    try ctx.expectSentResult(null, .{ .id = 7 });
+    try ctx.processMessage(.{ .id = 8, .method = "Runtime.evaluate", .params = .{
+        .expression = "fetch('offline.html').then((r) => window.fetched = String(r.status), (e) => window.fetched = e.name), events.join() + ' ' + navigator.onLine",
+    } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "offline:true,online:true true" } }, .{ .id = 8 });
+    try testing.waitForPage(bc);
+    try ctx.processMessage(.{ .id = 9, .method = "Runtime.evaluate", .params = .{ .expression = "window.fetched" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "200" } }, .{ .id = 9 });
+}
+
 test "cdp.network emulateNetworkConditions and setBypassServiceWorker" {
     testing.silenceLog(&.{.not_implemented});
     var ctx = try testing.context();
@@ -852,10 +916,15 @@ test "cdp.network emulateNetworkConditions and setBypassServiceWorker" {
     try ctx.expectSentResult(null, .{ .id = 1 });
 
     try ctx.processMessage(.{ .id = 2, .method = "Network.emulateNetworkConditions", .params = .{ .offline = true, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 } });
-    try ctx.expectSentError(-32000, "Offline emulation is not supported", .{ .id = 2 });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try testing.expectEqual(true, ctx.cdp().browser.http_client.offline);
 
     try ctx.processMessage(.{ .id = 3, .method = "Network.setBypassServiceWorker", .params = .{ .bypass = true } });
     try ctx.expectSentResult(null, .{ .id = 3 });
+
+    try ctx.processMessage(.{ .id = 4, .method = "Network.emulateNetworkConditions", .params = .{ .offline = false, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try testing.expectEqual(false, ctx.cdp().browser.http_client.offline);
 }
 
 test "cdp.network setExtraHTTPHeaders" {
