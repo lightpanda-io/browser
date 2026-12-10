@@ -327,13 +327,15 @@ fn _tick(self: *Runner, comptime is_cdp: bool, timeout_ms: u32, conditions: []Wa
                 }
             },
             .html, .complete => {
+                const no_root_navigation = frame._queued_navigation == null;
+                const page_done = is_done and no_root_navigation;
                 const met = switch (condition.until) {
-                    .done => is_done,
+                    .done => page_done,
                     .domcontentloaded => frame._load_state == .load or frame._load_state == .complete,
                     .load => frame._load_state == .complete,
                     .networkidle => network_idle_held,
                     .networkalmostidle => network_almost_idle_held,
-                    .settled => frame._load_state == .complete and page.settle.pending == 0,
+                    .settled => frame._load_state == .complete and page.settle.pending == 0 and no_root_navigation,
                 };
 
                 // `met` resolves the condition. Otherwise, as long as there's
@@ -341,7 +343,7 @@ fn _tick(self: *Runner, comptime is_cdp: bool, timeout_ms: u32, conditions: []Wa
                 // ticking. `is_done` means the page went fully idle without
                 // reaching the goal — there's nothing left to wait on, so
                 // resolve rather than spin forever.
-                if (met or is_done) {
+                if (met or page_done) {
                     condition.status = .complete;
                 } else {
                     want_http_tick = true;
@@ -790,6 +792,16 @@ test "Runner: settled waits for load work, not for intervals, long timeouts or p
     try testing.expectEqual(true, lp.datetime.milliTimestamp(.boot) - start < 2000);
     _ = try runner.waitForSelector(page.frame_id, "#settled", 0);
     try testing.expectEqual(0, page.page().?.settle.pending);
+}
+
+test "Runner: settled waits for a top-level navigation queued by load work" {
+    const page = try testing.pageTest("runner/settled_redirect.html", .{ .wait_until_done = false });
+    defer page.close();
+
+    var runner = page.session.runner(.{});
+    try runner.waitForFrame(page.frame_id, 3000, .{ .until = .settled });
+    const frame = page.frame().?;
+    try testing.expectEqual(true, std.mem.endsWith(u8, frame.url, "runner/runner1.html"));
 }
 
 test "Runner: settled is load when load starts nothing" {
