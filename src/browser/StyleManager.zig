@@ -5497,7 +5497,7 @@ pub fn usedBox(self: *StyleManager, el: *Element) UsedDisplay {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .@"inline";
     const visibility = self.visibilityProps(el);
-    if (visibility.display == .none) {
+    if (visibility.display == .none or neverRendered(el)) {
         return .none;
     }
     const kind: UsedDisplay = switch (visibility.box) {
@@ -6918,6 +6918,19 @@ fn Group(comptime Spec: type) type {
             }
         }
     };
+}
+
+/// Not rendered whatever its display: see Cascaded.never_rendered.
+fn neverRendered(el: *Element) bool {
+    return el.getTag() == .noscript or inClosedDetails(el);
+}
+
+/// A child of a closed <details> other than its summary.
+fn inClosedDetails(el: *Element) bool {
+    if (el.getTag() == .summary) return false;
+    const parent = el.parentElement() orelse return false;
+    const details = parent.is(Element.Html.Details) orelse return false;
+    return details.isClosed();
 }
 
 /// Centralizes UA-stylesheet display:none truth so `getComputedStyle().display`
@@ -8812,6 +8825,10 @@ const Visibility = struct {
         pointer_events_none: ?bool = null,
         // see Node.isOutsideFlatTree. Hidden like display:none
         outside_flat_tree: bool = false,
+        // Not rendered whatever an author rule sets its display to: <noscript>
+        // with scripting enabled (Chrome creates no box for it), and the
+        // content of a closed <details> (Chrome hides its ::details-content).
+        never_rendered: bool = false,
         position: Position = .static,
         float: Float = .none,
         // Declared, or the UA's for hidden=until-found, see finish
@@ -8877,7 +8894,7 @@ const Visibility = struct {
                 .align_self = own.align_self,
                 .visibility_hidden = own.visibility_hidden orelse parent.visibility_hidden,
                 .pointer_events_none = own.pointer_events_none orelse parent.pointer_events_none,
-                .in_display_none = kind == .none or own.outside_flat_tree or parent.in_display_none,
+                .in_display_none = kind == .none or own.outside_flat_tree or own.never_rendered or parent.in_display_none,
                 .in_opacity_zero = own.opacity_zero or parent.in_opacity_zero,
                 .position = own.position,
                 .floated = own.float != .none and parent.children_are == .none and own.position.outOfFlow() == false,
@@ -8922,6 +8939,7 @@ const Visibility = struct {
     // `<div class="x" hidden>` must report visible.
     pub fn finish(p: *Cascaded, el: *Element, frame: *Frame, priorities: *const Priorities(Declared)) void {
         p.outside_flat_tree = el.asNode().isOutsideFlatTree();
+        p.never_rendered = neverRendered(el);
         // [hidden=until-found i]:not(embed) { content-visibility: hidden }
         if (priorities.get(.content_hidden) == 0 and el.isHiddenUntilFound()) {
             p.content_hidden = true;
