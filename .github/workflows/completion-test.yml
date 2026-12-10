@@ -4,19 +4,9 @@ env:
   LIGHTPANDA_DISABLE_TELEMETRY: true
 
 # The generated script comes from the CLI tables, so only run when they,
-# the generator or the harness change.
+# the generator or the harness change. No push trigger: the PR run already
+# tests the change merged into main.
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/completion-test.yml"
-      - "src/completion.zig"
-      - "src/cli.zig"
-      - "src/Config.zig"
-      - "src/help.zon"
-      - "tests/completion-bash.sh"
-      - "Makefile"
-
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
