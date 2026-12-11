@@ -62,7 +62,6 @@ pub fn lineStyle(id: properties.Id) ?properties.Id {
         .@"border-right-width" => .@"border-right-style",
         .@"border-bottom-width" => .@"border-bottom-style",
         .@"border-left-width" => .@"border-left-style",
-        .@"column-rule-width" => .@"column-rule-style",
         else => null,
     };
 }
