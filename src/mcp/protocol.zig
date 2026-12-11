@@ -50,13 +50,6 @@ pub const ErrorCode = enum(i64) {
     InternalError = -32603,
     FrameNotLoaded = -32604,
     NotFound = -32605,
-    /// Application-range code: tool call was aborted by the caller (SIGINT,
-    /// session shutdown). Distinct from InternalError so MCP clients don't
-    /// retry into a loop on intentional cancellation.
-    Cancelled = -32001,
-    /// Application-range code: tool call exceeded its deadline. Distinct
-    /// from Cancelled — Timeout is a tool-state outcome, not a caller signal.
-    Timeout = -32002,
 };
 
 // Core MCP Types mapping to official specification
@@ -232,6 +225,9 @@ pub fn CallToolResult(comptime Content: type) type {
 /// Facts about how a call was served, for the client rather than the model.
 pub const ResultMeta = struct {
     @"io.lightpanda/searchEngine": ?[]const u8 = null,
+    /// Set when `isError` is: a tag of `browser.tools.ErrorCode`, so a
+    /// client needn't parse the text.
+    @"io.lightpanda/errorCode": ?[]const u8 = null,
 };
 
 /// The text block stays alongside `structuredContent`: it is what the model

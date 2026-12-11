@@ -540,9 +540,9 @@ test "MCP.Server - notifications/cancelled aborts the in-flight tool call" {
 
     const output = out_alloc.writer.buffered();
     // The cancelled wait got no reply at all: the spec says a cancelled
-    // request is not responded to (no -32001 Cancelled error either).
+    // request is not responded to (no `cancelled` tool error either).
     try testing.expect(std.mem.find(u8, output, "\"id\":2") == null);
-    try testing.expect(std.mem.find(u8, output, "-32001") == null);
+    try testing.expect(std.mem.find(u8, output, "\"io.lightpanda/errorCode\":\"cancelled\"") == null);
     // ...and the evaluate queued behind it still ran.
     try testing.expect(std.mem.find(u8, output, "\"text\":\"2\"") != null);
 

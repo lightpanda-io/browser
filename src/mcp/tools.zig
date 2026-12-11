@@ -245,9 +245,9 @@ pub fn handleCall(server: *Server, arena: std.mem.Allocator, req: protocol.Reque
             .invalid_params => .invalid_params,
         }, start);
         return switch (result) {
-            .ok => |text| sendToolResultText(server, id, text, false),
-            .fail => |text| sendToolResultText(server, id, text, true),
-            .invalid_params => |msg| server.sendError(id, .InvalidParams, msg),
+            .ok => |text| sendToolResult(server, id, .{ .text = text }),
+            .fail => |text| sendToolResult(server, id, .{ .text = text, .is_error = true }),
+            .invalid_params => |msg| sendToolResult(server, id, .{ .text = msg, .is_error = true, .failure = .invalid_params }),
         };
     }
 
@@ -266,33 +266,32 @@ fn dispatchBrowserTool(
     };
 
     const active = server.active_session;
-    const result = browser_tools.call(arena, active.session, &active.registry, name, arguments, .{ .inline_image = true, .nav_note = true, .page_tools_seen = &active.page_tools_seen, .tree_seen = &active.tree_seen, .source = .mcp }) catch |err| {
-        // evaluate/extract surface failures in-band so the LLM can self-correct;
-        // other tools' operational failures are protocol-level.
-        if (surfacesErrorInBand(tool)) {
-            return sendToolResultText(server, id, browser_tools.errorMessage(err), true);
-        }
-        const code: protocol.ErrorCode = switch (err) {
-            error.FrameNotLoaded => .FrameNotLoaded,
-            error.NodeNotFound,
-            error.InvalidParams,
-            error.InvalidSelector,
-            error.InvalidNodeType,
-            error.ScriptError,
-            error.ActionRefused,
-            => .InvalidParams,
-            error.Cancelled => .Cancelled,
-            error.Timeout, error.NavigationTimeout => .Timeout,
-            error.NavigationFailed, error.InternalError, error.OutOfMemory => .InternalError,
-        };
-        return server.sendError(id, code, browser_tools.errorMessage(err));
+    var result = browser_tools.call(arena, active.session, &active.registry, name, arguments, .{ .inline_image = true, .nav_note = true, .page_tools_seen = &active.page_tools_seen, .tree_seen = &active.tree_seen, .source = .mcp }) catch |err| {
+        // Bad arguments too: the spec asks for them in-band, so the model can
+        // correct the call.
+        return sendToolResult(server, id, .{ .text = browser_tools.errorMessage(err), .is_error = true, .failure = browser_tools.errorCode(err) });
     };
 
+    // Here and not in the tool: scripts and the agent read the status
+    // themselves, and a 404 must not throw in `page.goto`.
+    if (tool == .goto and !result.is_error) {
+        if (active.session.currentFrame()) |frame| if (browser_tools.navError(frame)) |nav_error| {
+            result.is_error = true;
+            result.failure = switch (nav_error) {
+                .http_error => .http_error,
+                .blocked => .blocked,
+            };
+        };
+    }
     try sendToolResult(server, id, result);
 }
 
 fn sendToolResult(server: *Server, id: std.json.Value, result: browser_tools.ToolResult) !void {
-    const meta: ?protocol.ResultMeta = if (result.search_engine) |engine| .{ .@"io.lightpanda/searchEngine" = engine } else null;
+    const error_code: ?[]const u8 = if (result.errorCode()) |code| @tagName(code) else null;
+    const meta: ?protocol.ResultMeta = if (result.search_engine != null or error_code != null) .{
+        .@"io.lightpanda/searchEngine" = result.search_engine,
+        .@"io.lightpanda/errorCode" = error_code,
+    } else null;
     if (result.image) |image| {
         const Content = struct { protocol.ImageContent(lp.screenshot.Prepared), protocol.TextContent([]const u8) };
         return server.sendResult(id, protocol.CallToolResult(Content){
@@ -312,10 +311,6 @@ fn sendToolResult(server: *Server, id: std.json.Value, result: browser_tools.Too
         });
     }
     try server.sendResult(id, protocol.CallToolResult(Content){ .content = &content, .isError = result.is_error, ._meta = meta });
-}
-
-fn surfacesErrorInBand(tool: BrowserTool) bool {
-    return tool == .evaluate or tool == .extract;
 }
 
 /// An MCP-only tool's reply: a tool result, or a protocol-level InvalidParams.
@@ -479,11 +474,6 @@ fn okFmt(arena: std.mem.Allocator, comptime fmt: []const u8, args: anytype) Extr
     return .{ .ok = msg };
 }
 
-fn sendToolResultText(server: *Server, id: std.json.Value, msg: []const u8, is_error: bool) !void {
-    const content = [_]protocol.TextContent([]const u8){.{ .text = msg }};
-    try server.sendResult(id, protocol.CallToolResult([]const protocol.TextContent([]const u8)){ .content = &content, .isError = is_error });
-}
-
 const router = @import("router.zig");
 const testing = @import("../testing.zig");
 
@@ -599,6 +589,21 @@ test "MCP - outputSchema is declared exactly where structuredContent follows" {
     }
 }
 
+test "MCP - goto to an error page is an error, with its page state" {
+    var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    const server = try testLoadPage("about:blank", &out.writer);
+    defer server.deinit();
+
+    try router.handleMessage(server, testing.arena_allocator,
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"goto","arguments":{"url":"http://localhost:9582/status/404"}}}
+    );
+    try testing.expectJson(.{ .id = 1, .result = .{
+        .isError = true,
+        ._meta = .{ .@"io.lightpanda/errorCode" = "http_error" },
+        .structuredContent = .{ .url = "http://localhost:9582/status/404", .httpStatus = 404 },
+    } }, out.written());
+}
+
 test "MCP - structuredContent on a navigation" {
     var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
     const server = try testLoadPage("about:blank", &out.writer);
@@ -619,6 +624,7 @@ test "MCP - structuredContent on a navigation" {
     // The fixture has no <title>, so `title` is empty rather than absent.
     try testing.expectJson(.{ .id = 1, .result = .{
         .content = &.{.{ .type = "text", .text = "Navigated. HTTP 200 OK." }},
+        .isError = false,
         .structuredContent = .{
             .url = "http://localhost:9582/src/browser/tests/mcp_actions.html",
             .httpStatus = 200,
@@ -805,20 +811,14 @@ test "MCP - a non-CSS selector and a wrong element type name the fix" {
     try router.handleMessage(server, testing.arena_allocator,
         \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"click","arguments":{"selector":"text=S-Pankki"}}}
     );
-    try testing.expectJson(.{ .id = 1, .@"error" = .{
-        .code = -32602,
-        .message = browser_tools.errorMessage(error.InvalidSelector),
-    } }, out.written());
+    try expectToolError(out.written(), 1, error.InvalidSelector);
     try testing.expect(std.mem.find(u8, out.written(), "findElement(role, name)") != null);
     out.clearRetainingCapacity();
 
     try router.handleMessage(server, testing.arena_allocator,
         \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"fill","arguments":{"selector":"#plain","value":"x"}}}
     );
-    try testing.expectJson(.{ .id = 2, .@"error" = .{
-        .code = -32602,
-        .message = browser_tools.errorMessage(error.InvalidNodeType),
-    } }, out.written());
+    try expectToolError(out.written(), 2, error.InvalidNodeType);
 }
 
 test "MCP - evaluate: top-level return runs in an async wrapper" {
@@ -1775,7 +1775,7 @@ test "MCP - run: runs a script that save wrote" {
     try router.handleMessage(server, aa, try aa.print(
         \\{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"run","arguments":{{"path":"{s}","script":"return 1;"}}}}}}
     , .{path}));
-    try testing.expectJson(.{ .id = 4, .@"error" = .{ .code = -32602 } }, out.written());
+    try testing.expectJson(.{ .id = 4, .result = .{ .isError = true, ._meta = .{ .@"io.lightpanda/errorCode" = "invalid_params" } } }, out.written());
 }
 
 test "MCP - run: a script drives the session and returns its output" {
@@ -1897,7 +1897,7 @@ test "MCP - run: a zero timeout is rejected" {
     try router.handleMessage(server, aa,
         \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run","arguments":{"timeout":0,"script":"return 1;"}}}
     );
-    try testing.expectJson(.{ .id = 1, .@"error" = .{ .code = -32602 } }, out.written());
+    try testing.expectJson(.{ .id = 1, .result = .{ .isError = true, ._meta = .{ .@"io.lightpanda/errorCode" = "invalid_params" } } }, out.written());
 }
 
 test "MCP - run: a script that outlives its timeout is stopped" {
@@ -1967,7 +1967,7 @@ test "MCP - run: an error ends the script and follows its output" {
     try router.handleMessage(server, aa,
         \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run","arguments":{}}}
     );
-    try testing.expectJson(.{ .id = 3, .@"error" = .{ .code = -32602 } }, out.written());
+    try testing.expectJson(.{ .id = 3, .result = .{ .isError = true, ._meta = .{ .@"io.lightpanda/errorCode" = "invalid_params" } } }, out.written());
 }
 
 test "MCP - run: script variables do not carry over between calls" {
@@ -2107,7 +2107,7 @@ test "MCP - actions reject a stale backendNodeId pointing at a detached node" {
     try router.handleMessage(server, aa, fill_by_id);
     const stale = out.written();
     try testing.expect(std.mem.find(u8, stale, "NodeNotFound") != null);
-    try testing.expect(std.mem.find(u8, stale, "\"error\"") != null);
+    try testing.expect(std.mem.find(u8, stale, "\"io.lightpanda/errorCode\":\"node_not_found\"") != null);
     out.clearRetainingCapacity();
 
     const press_by_id = try std.mem.concat(aa, u8, &.{
@@ -2604,7 +2604,7 @@ test "MCP - findElement" {
     try router.handleMessage(server, aa,
         \\{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"findElement","arguments":{}}}
     );
-    try testing.expectJson(.{ .id = 4, .@"error" = .{ .code = -32602, .message = browser_tools.errorMessage(error.InvalidParams) } }, out.written());
+    try expectToolError(out.written(), 4, error.InvalidParams);
     out.clearRetainingCapacity();
 
     try router.handleMessage(server, aa,
@@ -2679,10 +2679,7 @@ test "MCP - waitForSelector: timeout" {
         \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"waitForSelector","arguments":{"selector":"#nonexistent","timeout":20}}}
     ;
     try router.handleMessage(server, testing.arena_allocator, msg);
-    try testing.expectJson(.{
-        .id = 1,
-        .@"error" = .{ .message = browser_tools.errorMessage(error.NodeNotFound) },
-    }, out.written());
+    try expectToolError(out.written(), 1, error.NodeNotFound);
 }
 
 test "MCP - markdown: full page, selector scope, maxBytes truncation" {
@@ -2988,6 +2985,14 @@ test "MCP - sessions: refused without a directory (stdio)" {
 
 /// The text of the tools/call result ending `output`, after any
 /// notifications; tools like findElement fill it with JSON.
+fn expectToolError(written: []const u8, id: i64, err: browser_tools.ToolError) !void {
+    try testing.expectJson(.{ .id = id, .result = .{
+        .content = &.{.{ .type = "text", .text = browser_tools.errorMessage(err) }},
+        .isError = true,
+        ._meta = .{ .@"io.lightpanda/errorCode" = @tagName(browser_tools.errorCode(err)) },
+    } }, written);
+}
+
 fn testToolText(arena: std.mem.Allocator, output: []const u8) ![]const u8 {
     const response = testLastLine(output);
     const Response = struct { result: struct { content: []const struct { text: []const u8 } } };
