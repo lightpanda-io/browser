@@ -176,7 +176,7 @@ pub fn of(tool: Tool) Definition {
         },
         .extract => .{
             .description =
-            \\Extract structured data from the current page (navigate first). `schema` is a JSON object (passed as a string) mapping output field names to CSS-selector specs. It is NOT a JSON Schema — no "type"/"properties" wrappers; the keys ARE your output fields. Value shapes:
+            \\Extract structured data from the current page (navigate first). `schema` is a JSON object mapping output field names to CSS-selector specs. It is NOT a JSON Schema — no "type"/"properties" wrappers; the keys ARE your output fields. Value shapes:
             \\```text
             \\"<sel>"                                → first match's text (trimmed; null if no match)
             \\["<sel>"]                              → every match's text (string[])
@@ -202,7 +202,7 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "schema": { "type": "string", "description": "Extraction schema as a string: a JSON object literal mapping output field names to CSS-selector specs (see tool description). Not a JSON Schema." },
+                \\    "schema": { "type": "object", "description": "Extraction schema: an object mapping output field names to CSS-selector specs (see tool description). Not a JSON Schema." },
                 \\    "save": { "type": "string", "description": "Optional bridge-store key. The extracted JSON is stored under this name and exposed as `lp.<name>` in subsequent /evaluate calls." }
                 \\  },
                 \\  "required": ["schema"]
