@@ -1588,11 +1588,18 @@ fn settleScriptNavigation(arena: std.mem.Allocator, session: *lp.Session, regist
 
 fn execExtract(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError!ToolResult {
     const Params = struct {
-        schema: []const u8,
+        schema: std.json.Value,
         save: ?[]const u8 = null,
     };
     const args = try parseArgs(Params, arena, arguments);
-    const result = try extract(arena, session, registry, args.schema);
+    // The schema used to be declared as a JSON string; scripts and clients
+    // written against that still send one.
+    const schema = switch (args.schema) {
+        .string => |s| s,
+        .object => std.json.Stringify.valueAlloc(arena, args.schema, .{}) catch return ToolError.OutOfMemory,
+        else => return ToolError.InvalidParams,
+    };
+    const result = try extract(arena, session, registry, schema);
 
     if (!result.is_error) if (args.save) |name| {
         bridgeStoreSet(session.browser.app.allocator, &session.bridge_store, name, result.text) catch |err| switch (err) {
@@ -4168,6 +4175,8 @@ test "extract: no_data when every match holds nothing" {
         .{ "{\"schema\":\"{\\\"btn\\\":\\\"#btn\\\"}\"}", false },
         .{ "{\"schema\":\"{\\\"rows\\\":[\\\"li.nothing-here\\\"],\\\"btn\\\":\\\"#btn\\\"}\"}", false },
         .{ "{\"schema\":\"{\\\"rows\\\":[\\\"li.nothing-here\\\"]}\"}", true },
+        .{ "{\"schema\":{\"btn\":\"#btn\"}}", false },
+        .{ "{\"schema\":{\"rows\":[\"li.nothing-here\"]}}", true },
     }) |case| {
         const json, const no_data = case;
         const args = try std.json.parseFromSliceLeaky(std.json.Value, aa, json, .{});
