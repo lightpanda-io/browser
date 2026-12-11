@@ -221,6 +221,33 @@
     });
     noscript.remove();
 
+    // Nor when an author rule gives it a display: Chrome still makes no box
+    // for it, so its text isn't in innerText.
+    const styled = document.createElement('noscript');
+    styled.style.display = 'block';
+    styled.textContent = 'needs javascript';
+    document.body.appendChild(styled);
+    testing.expectEqual('block', window.getComputedStyle(styled).display);
+    testing.expectEqual(false, styled.checkVisibility());
+    testing.expectEqual(false, document.body.innerText.includes('needs javascript'));
+    // No box either: no geometry, nothing for elementFromPoint to hit
+    const rect = styled.getBoundingClientRect();
+    testing.expectEqual(0, rect.width);
+    testing.expectEqual(0, rect.height);
+    // and it doesn't make its parent taller
+    const holder = document.createElement('div');
+    document.body.appendChild(holder);
+    const empty = holder.offsetHeight;
+    holder.appendChild(styled);
+    testing.expectEqual(empty, holder.offsetHeight);
+    // `inherit` doesn't give it one, but reports the parent's
+    holder.style.display = 'block';
+    styled.style.display = 'inherit';
+    testing.expectEqual('block', window.getComputedStyle(styled).display);
+    testing.expectEqual(false, styled.checkVisibility());
+    testing.expectEqual(empty, holder.offsetHeight);
+    holder.remove();
+
     // The spec doesn't hide source/track (WPT hidden-elements.html).
     for (const t of ['source', 'track']) {
       const el = document.createElement(t);
@@ -283,6 +310,20 @@
     // Closed again
     details.removeAttribute('open');
     testing.expectEqual(false, child.checkVisibility());
+
+    // An author display doesn't show it either: Chrome hides the content
+    // with ::details-content, not with the children's display.
+    child.style.display = 'flex';
+    testing.expectEqual('flex', window.getComputedStyle(child).display);
+    testing.expectEqual(false, child.checkVisibility());
+    testing.expectEqual('header', details.innerText);
+    testing.diverges('Chrome lays out skipped ::details-content when its geometry is read', () => {
+      testing.expectEqual(0, child.getBoundingClientRect().height);
+      testing.expectEqual(0, child.offsetHeight);
+    });
+    // and it doesn't make the details taller
+    testing.expectEqual(summary.offsetHeight, details.offsetHeight);
+    child.style.display = '';
 
     // Descendants of a closed-details child are hidden via the ancestor walk.
     const grandchild = document.createElement('span');

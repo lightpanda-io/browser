@@ -4198,8 +4198,9 @@ pub fn hasAuthorDisplayNone(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
     const p = self.visibilityProps(el);
-    // `inherit` too is an author's
-    return p.keyword != .ua and p.display == .none;
+    // `inherit` too is an author's. A <noscript> computes to none whatever
+    // the author set, see neverRendered
+    return p.keyword != .ua and p.display == .none and (p.keyword == .none or neverRendered(el) == false);
 }
 
 /// Computed visibility:hidden, which inherits from the ancestors. Ignores
@@ -6920,6 +6921,19 @@ fn Group(comptime Spec: type) type {
     };
 }
 
+/// Not rendered whatever its display: see Cascaded.never_rendered.
+pub fn neverRendered(el: *Element) bool {
+    return el.getTag() == .noscript or inClosedDetails(el);
+}
+
+/// A child of a closed <details> other than its summary.
+fn inClosedDetails(el: *Element) bool {
+    if (el.getTag() == .summary) return false;
+    const parent = el.parentElement() orelse return false;
+    const details = parent.is(Element.Html.Details) orelse return false;
+    return details.isClosed();
+}
+
 /// Centralizes UA-stylesheet display:none truth so `getComputedStyle().display`
 /// (via `hasDisplayNone`) and `el.checkVisibility()` (via `isHidden`) agree.
 /// Spec: HTML Rendering §15.3.1 "Hidden elements".
@@ -6949,17 +6963,8 @@ fn matchesUaDisplayNoneRule(el: *Element, frame: *Frame) bool {
         return true;
     }
 
-    // details:not([open]) > *:not(summary) { display: none }
-    if (tag != .summary) {
-        if (el.parentElement()) |parent| {
-            if (parent.is(Element.Html.Details)) |d| {
-                if (d.isClosed()) {
-                    return true;
-                }
-            }
-        }
-    }
-
+    // details:not([open]) > *:not(summary) { display: none } is neverRendered,
+    // which beats an author display too
     return false;
 }
 
@@ -8812,6 +8817,10 @@ const Visibility = struct {
         pointer_events_none: ?bool = null,
         // see Node.isOutsideFlatTree. Hidden like display:none
         outside_flat_tree: bool = false,
+        // Not rendered whatever an author rule sets its display to: <noscript>
+        // with scripting enabled (Chrome creates no box for it), and the
+        // content of a closed <details> (Chrome hides its ::details-content).
+        never_rendered: bool = false,
         position: Position = .static,
         float: Float = .none,
         // Declared, or the UA's for hidden=until-found, see finish
@@ -8863,7 +8872,9 @@ const Visibility = struct {
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
-            const kind = if (inherits) parent.display else own.display;
+            // No box, whatever its display: the layout, the PNG and hit
+            // testing all skip a .none. getComputedStyle reports the keyword.
+            const kind = if (own.never_rendered) .none else if (inherits) parent.display else own.display;
             const box = if (inherits) parent.box else own.box;
             const used_box = if (parent.children_are != .none) box.blockified() else box;
             return .{
@@ -8922,6 +8933,7 @@ const Visibility = struct {
     // `<div class="x" hidden>` must report visible.
     pub fn finish(p: *Cascaded, el: *Element, frame: *Frame, priorities: *const Priorities(Declared)) void {
         p.outside_flat_tree = el.asNode().isOutsideFlatTree();
+        p.never_rendered = neverRendered(el);
         // [hidden=until-found i]:not(embed) { content-visibility: hidden }
         if (priorities.get(.content_hidden) == 0 and el.isHiddenUntilFound()) {
             p.content_hidden = true;
