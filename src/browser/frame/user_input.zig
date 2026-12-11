@@ -745,7 +745,7 @@ pub fn triggerClick(frame: *Frame, target: *Element, modifiers: Modifiers) !void
     _ = try pointer.release(frame, target, g);
 }
 
-const MouseHit = struct {
+pub const MouseHit = struct {
     /// The innermost frame the point reached, and the point in its viewport.
     frame: *Frame,
     /// Null when nothing in `frame`'s document takes the point.
@@ -756,7 +756,7 @@ const MouseHit = struct {
 
 /// Input coordinates start in the caller's viewport. Unlike the DOM API,
 /// native hit testing descends into the hit iframe's document.
-fn mouseHitTest(frame: *Frame, x: f64, y: f64) !MouseHit {
+pub fn mouseHitTest(frame: *Frame, x: f64, y: f64) !MouseHit {
     var hit: MouseHit = .{ .frame = frame, .target = null, .x = x, .y = y };
     if (frame.window._closed) {
         return hit;
