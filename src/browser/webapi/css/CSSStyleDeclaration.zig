@@ -27,6 +27,7 @@ const StyleManager = @import("../../StyleManager.zig");
 const image = @import("../../css/image.zig");
 const escape = @import("../../css/escape.zig");
 const lengths = @import("../../css/lengths.zig");
+const Cascade = @import("../../css/Cascade.zig");
 const CssParser = @import("../../css/Parser.zig");
 const Tokenizer = @import("../../css/Tokenizer.zig");
 const properties = @import("../../css/properties.zig");
@@ -326,7 +327,7 @@ fn computedLength(id: properties.Id, inherited: Inherited, element: *Element, st
         .arena = arena,
         .owner = owner,
     };
-    return lengths.computed(arena, id, inherited.value, ctx) catch inherited.value;
+    return lengths.computed(arena, id, inherited.value, Cascade.grammarMode(id, owner), ctx) catch inherited.value;
 }
 
 const LengthContext = struct {

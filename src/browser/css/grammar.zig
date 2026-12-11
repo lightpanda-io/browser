@@ -27,8 +27,15 @@ const Tokenizer = @import("Tokenizer.zig");
 
 const Token = Tokenizer.Token;
 
+/// The document's mode: a quirks one takes a number as px for a few lengths.
+pub const Mode = enum { standards, quirks };
+
 /// Whether `value`, with no var() left in it, is valid for `id`.
-pub fn accepts(id: properties.Id, value: []const u8) bool {
+pub fn accepts(id: properties.Id, value: []const u8, mode: Mode) bool {
+    if (lengthGrammar(id)) |grammar| {
+        // read in the scan of every candidate rule: the common case first
+        return isLengthValue(grammar, value, if (isQuirky(id)) mode else .standards) or isCssWideKeyword(value);
+    }
     const check: *const fn ([]const u8) bool = switch (id) {
         .@"row-gap", .@"column-gap" => isGap,
         .@"flex-grow", .@"flex-shrink" => isFlexFactor,
@@ -40,13 +47,165 @@ pub fn accepts(id: properties.Id, value: []const u8) bool {
         .@"align-self" => isAlignSelf,
         .@"text-combine-upright" => isTextCombineUpright,
         .@"shape-outside" => isShapeOutside,
-        .@"font-size" => isFontSize,
         .@"line-height" => isLineHeight,
-        .@"border-top-width", .@"border-right-width", .@"border-bottom-width", .@"border-left-width", .@"outline-width", .@"column-rule-width" => isLineWidth,
+        .clip => return isCssWideKeyword(value) or isClip(value, mode),
         // Most reads: nothing to tokenize
         else => return true,
     };
     return isCssWideKeyword(value) or check(value);
+}
+
+/// The properties a quirks mode document gives the unitless length quirk:
+/// https://quirks.spec.whatwg.org/#the-unitless-length-quirk
+pub fn isQuirky(id: properties.Id) bool {
+    return switch (id) {
+        .width, .height, .@"min-width", .@"min-height", .@"max-width", .@"max-height" => true,
+        .@"margin-top", .@"margin-right", .@"margin-bottom", .@"margin-left" => true,
+        .@"padding-top", .@"padding-right", .@"padding-bottom", .@"padding-left" => true,
+        .top, .right, .bottom, .left => true,
+        .@"border-top-width", .@"border-right-width", .@"border-bottom-width", .@"border-left-width" => true,
+        .@"border-spacing", .clip, .@"font-size", .@"letter-spacing", .@"word-spacing", .@"text-indent", .@"vertical-align" => true,
+        else => false,
+    };
+}
+
+// A value of up to `max` components: lengths (and percentages, with
+// `percent`) or one of `keywords` or `functions`. A `flags` keyword goes with
+// a length, never alone.
+const LengthGrammar = struct {
+    sign: Component.Sign = .any,
+    percent: bool = true,
+    keywords: []const []const u8 = &.{},
+    functions: []const []const u8 = &.{},
+    flags: []const []const u8 = &.{},
+    max: u8 = 1,
+};
+
+const size_keywords = [_][]const u8{ "auto", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available", "-webkit-min-content", "-webkit-max-content", "-webkit-fit-content" };
+const max_size_keywords = [_][]const u8{ "none", "min-content", "max-content", "fit-content", "stretch", "-webkit-fill-available", "-webkit-min-content", "-webkit-max-content", "-webkit-fit-content" };
+
+fn lengthGrammar(id: properties.Id) ?LengthGrammar {
+    return switch (id) {
+        .width, .height => .{ .sign = .non_negative, .keywords = &size_keywords, .functions = &.{ "anchor-size", "calc-size" } },
+        .@"min-width", .@"min-height" => .{ .sign = .non_negative, .keywords = &size_keywords, .functions = &.{ "anchor-size", "calc-size" } },
+        .@"max-width", .@"max-height" => .{ .sign = .non_negative, .keywords = &max_size_keywords, .functions = &.{"anchor-size"} },
+        .@"margin-top", .@"margin-right", .@"margin-bottom", .@"margin-left" => .{ .keywords = &.{"auto"}, .functions = &.{"anchor-size"} },
+        .@"padding-top", .@"padding-right", .@"padding-bottom", .@"padding-left" => .{ .sign = .non_negative },
+        .top, .right, .bottom, .left, .@"inset-block-start", .@"inset-block-end", .@"inset-inline-start", .@"inset-inline-end" => .{ .keywords = &.{"auto"}, .functions = &.{ "anchor", "anchor-size" } },
+        .@"letter-spacing", .@"word-spacing" => .{ .keywords = &.{"normal"} },
+        .@"text-indent" => .{ .flags = &.{ "hanging", "each-line" }, .max = 3 },
+        .@"vertical-align" => .{ .keywords = &.{ "baseline", "sub", "super", "text-top", "text-bottom", "middle", "top", "bottom", "-webkit-baseline-middle" } },
+        .@"border-spacing" => .{ .sign = .non_negative, .percent = false, .max = 2 },
+        .@"font-size" => .{ .sign = .non_negative, .keywords = &.{ "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger", "smaller", "math" } },
+        .@"border-top-width", .@"border-right-width", .@"border-bottom-width", .@"border-left-width", .@"outline-width", .@"column-rule-width" => .{ .sign = .non_negative, .percent = false, .keywords = &.{ "thin", "medium", "thick" } },
+        else => null,
+    };
+}
+
+fn isLengthValue(grammar: LengthGrammar, value: []const u8, mode: Mode) bool {
+    if (oneToken(value)) |token| {
+        // Most values: a length or a keyword, no component split needed
+        switch (token) {
+            .dimension => |d| return isLengthUnit(d.unit) and (grammar.sign == .any or d.value >= 0),
+            .percentage => |p| return grammar.percent and (grammar.sign == .any or p.unit_value >= 0),
+            .number => |n| return n.value == 0 or (mode == .quirks and (grammar.sign == .any or n.value >= 0)),
+            .ident => |ident| {
+                for (grammar.keywords) |keyword| {
+                    if (std.ascii.eqlIgnoreCase(ident, keyword)) return true;
+                }
+                // a CSS-wide keyword, or invalid
+                return false;
+            },
+            else => {},
+        }
+    }
+    var it: Components = .init(value);
+    const first = it.next() orelse return false;
+    if (it.next() == null and (first.isKeyword(grammar.keywords) or first.isFunction(grammar.functions))) {
+        return true;
+    }
+    it = .init(value);
+    var lengths: u8 = 0;
+    var flags: u8 = 0;
+    var count: u8 = 0;
+    while (it.next()) |c| {
+        count += 1;
+        if (count > grammar.max) {
+            return false;
+        }
+        if (isQuirkyLength(c, grammar, mode)) {
+            lengths += 1;
+            continue;
+        }
+        // each at most once
+        if (c.isKeyword(grammar.flags) == false) {
+            return false;
+        }
+        const bit = @as(u8, 1) << @intCast(flagIndex(grammar.flags, c));
+        if (flags & bit != 0) {
+            return false;
+        }
+        flags |= bit;
+    }
+    // text-indent's one length, border-spacing's one or two
+    return lengths >= 1 and (grammar.flags.len == 0 or lengths == 1);
+}
+
+fn flagIndex(flags: []const []const u8, c: Component) usize {
+    for (flags, 0..) |flag, i| {
+        if (std.ascii.eqlIgnoreCase(c.token.ident, flag)) {
+            return i;
+        }
+    }
+    unreachable;
+}
+
+fn isQuirkyLength(c: Component, grammar: LengthGrammar, mode: Mode) bool {
+    if (c.isNumberMath()) {
+        // calc(1) isn't a length, even in quirks mode
+        return false;
+    }
+    if (if (grammar.percent) c.isLengthPercentage(grammar.sign) else c.isLength(grammar.sign)) {
+        return true;
+    }
+    // A number as px, never inside a function
+    const n = c.number() orelse return false;
+    return mode == .quirks and (grammar.sign == .any or n >= 0);
+}
+
+// `auto | rect(<top>, <right>, <bottom>, <left>)`, each a length or auto;
+// commas or spaces between, never both.
+fn isClip(value: []const u8, mode: Mode) bool {
+    const c = single(value) orelse return false;
+    if (c.isKeyword(&.{"auto"})) {
+        return true;
+    }
+    if (c.isFunction(&.{"rect"}) == false) {
+        return false;
+    }
+    const name = c.token.function;
+    // inside the parens
+    var it: Components = .init(c.text[name.len + 1 .. c.text.len - 1]);
+    if (c.text[c.text.len - 1] != ')') {
+        return false;
+    }
+    const grammar: LengthGrammar = .{ .percent = false };
+    var sides: u8 = 0;
+    var commas: u8 = 0;
+    while (it.next()) |arg| {
+        if (arg.token == .comma) {
+            commas += 1;
+            if (commas != sides) {
+                return false;
+            }
+            continue;
+        }
+        if (arg.isKeyword(&.{"auto"}) == false and isQuirkyLength(arg, grammar, mode) == false) {
+            return false;
+        }
+        sides += 1;
+    }
+    return sides == 4 and (commas == 0 or commas == 3);
 }
 
 fn isGap(value: []const u8) bool {
@@ -54,19 +213,9 @@ fn isGap(value: []const u8) bool {
     return c.isKeyword(&.{"normal"}) or c.isLengthPercentage(.non_negative);
 }
 
-fn isFontSize(value: []const u8) bool {
-    const c = single(value) orelse return false;
-    return c.isKeyword(&.{ "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger", "smaller", "math" }) or c.isLengthPercentage(.non_negative);
-}
-
 fn isLineHeight(value: []const u8) bool {
     const c = single(value) orelse return false;
     return c.isKeyword(&.{"normal"}) or (c.number() orelse -1) >= 0 or c.isLengthPercentage(.non_negative);
-}
-
-fn isLineWidth(value: []const u8) bool {
-    const c = single(value) orelse return false;
-    return c.isKeyword(&.{ "thin", "medium", "thick" }) or c.isLength(.non_negative);
 }
 
 fn isFlexFactor(value: []const u8) bool {
@@ -200,6 +349,25 @@ fn isBasicShape(c: Component) bool {
         }
     }
     return true;
+}
+
+// The one token of `value`, whitespace around it aside. Null when there are
+// more, or a function or block (whose arguments are tokens too).
+fn oneToken(value: []const u8) ?Token {
+    var tokenizer: Tokenizer = .{ .input = value };
+    var first: ?Token = null;
+    while (tokenizer.next()) |token| {
+        switch (token) {
+            .white_space => continue,
+            .function, .parenthesis_block, .square_bracket_block, .curly_bracket_block => return null,
+            else => {},
+        }
+        if (first != null) {
+            return null;
+        }
+        first = token;
+    }
+    return first;
 }
 
 /// The one component of `value`, null when it has none or more.
@@ -417,64 +585,127 @@ fn isAngleUnit(unit: []const u8) bool {
 const testing = std.testing;
 
 test "grammar: accepts" {
-    try testing.expect(accepts(.@"row-gap", "normal"));
-    try testing.expect(accepts(.@"row-gap", "10px"));
-    try testing.expect(accepts(.@"row-gap", "5%"));
-    try testing.expect(accepts(.@"row-gap", "calc(1px + 2%)"));
-    try testing.expect(accepts(.@"row-gap", "inherit"));
-    try testing.expect(accepts(.@"row-gap", "-10px") == false);
-    try testing.expect(accepts(.@"row-gap", "10px 1px") == false);
-    try testing.expect(accepts(.@"row-gap", "3rad") == false);
-    try testing.expect(accepts(.@"row-gap", "none") == false);
-    try testing.expect(accepts(.@"row-gap", "") == false);
+    try testing.expect(accepts(.@"row-gap", "normal", .standards));
+    try testing.expect(accepts(.@"row-gap", "10px", .standards));
+    try testing.expect(accepts(.@"row-gap", "5%", .standards));
+    try testing.expect(accepts(.@"row-gap", "calc(1px + 2%)", .standards));
+    try testing.expect(accepts(.@"row-gap", "inherit", .standards));
+    try testing.expect(accepts(.@"row-gap", "-10px", .standards) == false);
+    try testing.expect(accepts(.@"row-gap", "10px 1px", .standards) == false);
+    try testing.expect(accepts(.@"row-gap", "3rad", .standards) == false);
+    try testing.expect(accepts(.@"row-gap", "none", .standards) == false);
+    try testing.expect(accepts(.@"row-gap", "", .standards) == false);
 
-    try testing.expect(accepts(.@"flex-grow", "2.5"));
-    try testing.expect(accepts(.@"flex-grow", "-1") == false);
-    try testing.expect(accepts(.@"flex-grow", "1px") == false);
-    try testing.expect(accepts(.order, "-3"));
-    try testing.expect(accepts(.order, "1.5") == false);
-    try testing.expect(accepts(.@"flex-direction", "Column-Reverse"));
-    try testing.expect(accepts(.@"flex-direction", "filler") == false);
+    try testing.expect(accepts(.@"flex-grow", "2.5", .standards));
+    try testing.expect(accepts(.@"flex-grow", "-1", .standards) == false);
+    try testing.expect(accepts(.@"flex-grow", "1px", .standards) == false);
+    try testing.expect(accepts(.order, "-3", .standards));
+    try testing.expect(accepts(.order, "1.5", .standards) == false);
+    try testing.expect(accepts(.@"flex-direction", "Column-Reverse", .standards));
+    try testing.expect(accepts(.@"flex-direction", "filler", .standards) == false);
 
-    try testing.expect(accepts(.@"align-items", "first baseline"));
-    try testing.expect(accepts(.@"align-items", "unsafe flex-end"));
-    try testing.expect(accepts(.@"align-items", "auto") == false);
-    try testing.expect(accepts(.@"align-self", "auto"));
-    try testing.expect(accepts(.@"align-self", "safe stretch") == false);
+    try testing.expect(accepts(.@"align-items", "first baseline", .standards));
+    try testing.expect(accepts(.@"align-items", "unsafe flex-end", .standards));
+    try testing.expect(accepts(.@"align-items", "auto", .standards) == false);
+    try testing.expect(accepts(.@"align-self", "auto", .standards));
+    try testing.expect(accepts(.@"align-self", "safe stretch", .standards) == false);
 
-    try testing.expect(accepts(.@"text-combine-upright", "all"));
-    try testing.expect(accepts(.@"text-combine-upright", "digits") == false);
-    try testing.expect(accepts(.@"text-combine-upright", "digits 3") == false);
-    try testing.expect(accepts(.@"text-combine-upright", "digits calc(1 + 2)") == false);
-    try testing.expect(accepts(.@"row-gap", "env(safe-area-inset-top)"));
+    try testing.expect(accepts(.@"text-combine-upright", "all", .standards));
+    try testing.expect(accepts(.@"text-combine-upright", "digits", .standards) == false);
+    try testing.expect(accepts(.@"text-combine-upright", "digits 3", .standards) == false);
+    try testing.expect(accepts(.@"text-combine-upright", "digits calc(1 + 2)", .standards) == false);
+    try testing.expect(accepts(.@"row-gap", "env(safe-area-inset-top)", .standards));
 
-    try testing.expect(accepts(.@"shape-outside", "circle(50% at 50% 50%)"));
-    try testing.expect(accepts(.@"shape-outside", "content-box polygon(0 0, 10px 0, 5px 5px)"));
-    try testing.expect(accepts(.@"shape-outside", "url(a.png)"));
-    try testing.expect(accepts(.@"shape-outside", "linear-gradient(red, blue)"));
-    try testing.expect(accepts(.@"shape-outside", "circle(calc(10 * 1px))"));
-    try testing.expect(accepts(.@"shape-outside", "invalid(50px,50px)") == false);
-    try testing.expect(accepts(.@"shape-outside", "inset(-50 -50px 50px 50px)") == false);
-    try testing.expect(accepts(.@"shape-outside", "ellipse(50px, 50px)") == false);
+    try testing.expect(accepts(.@"shape-outside", "circle(50% at 50% 50%)", .standards));
+    try testing.expect(accepts(.@"shape-outside", "content-box polygon(0 0, 10px 0, 5px 5px)", .standards));
+    try testing.expect(accepts(.@"shape-outside", "url(a.png)", .standards));
+    try testing.expect(accepts(.@"shape-outside", "linear-gradient(red, blue)", .standards));
+    try testing.expect(accepts(.@"shape-outside", "circle(calc(10 * 1px))", .standards));
+    try testing.expect(accepts(.@"shape-outside", "invalid(50px,50px)", .standards) == false);
+    try testing.expect(accepts(.@"shape-outside", "inset(-50 -50px 50px 50px)", .standards) == false);
+    try testing.expect(accepts(.@"shape-outside", "ellipse(50px, 50px)", .standards) == false);
 
-    try testing.expect(accepts(.@"font-size", "x-Large"));
-    try testing.expect(accepts(.@"font-size", "1.5em"));
-    try testing.expect(accepts(.@"font-size", "0"));
-    try testing.expect(accepts(.@"font-size", "calc(1em - 2px)"));
-    try testing.expect(accepts(.@"font-size", "1.5") == false);
-    try testing.expect(accepts(.@"font-size", "-1px") == false);
-    try testing.expect(accepts(.@"font-size", "bogus") == false);
+    try testing.expect(accepts(.@"font-size", "x-Large", .standards));
+    try testing.expect(accepts(.@"font-size", "1.5em", .standards));
+    try testing.expect(accepts(.@"font-size", "0", .standards));
+    try testing.expect(accepts(.@"font-size", "calc(1em - 2px)", .standards));
+    try testing.expect(accepts(.@"font-size", "1.5", .standards) == false);
+    try testing.expect(accepts(.@"font-size", "-1px", .standards) == false);
+    try testing.expect(accepts(.@"font-size", "bogus", .standards) == false);
 
-    try testing.expect(accepts(.@"line-height", "1.5"));
-    try testing.expect(accepts(.@"line-height", "Normal"));
-    try testing.expect(accepts(.@"line-height", "150%"));
-    try testing.expect(accepts(.@"line-height", "-1") == false);
-    try testing.expect(accepts(.@"border-left-width", "thick"));
-    try testing.expect(accepts(.@"border-left-width", "2em"));
-    try testing.expect(accepts(.@"border-left-width", "10%") == false);
-    try testing.expect(accepts(.@"outline-width", "auto") == false);
+    try testing.expect(accepts(.@"line-height", "1.5", .standards));
+    try testing.expect(accepts(.@"line-height", "Normal", .standards));
+    try testing.expect(accepts(.@"line-height", "150%", .standards));
+    try testing.expect(accepts(.@"line-height", "-1", .standards) == false);
+    try testing.expect(accepts(.@"border-left-width", "thick", .standards));
+    try testing.expect(accepts(.@"border-left-width", "2em", .standards));
+    try testing.expect(accepts(.@"border-left-width", "10%", .standards) == false);
+    try testing.expect(accepts(.@"outline-width", "auto", .standards) == false);
 
-    try testing.expect(accepts(.cursor, "anything at all"));
+    try testing.expect(accepts(.cursor, "anything at all", .standards));
+}
+
+test "grammar: lengths and the unitless length quirk" {
+    const cases = [_]struct { properties.Id, []const u8, bool, bool }{
+        // id, value, standards, quirks
+        .{ .width, "1", false, true },
+        .{ .width, "+1.5", false, true },
+        .{ .width, "-1", false, false },
+        .{ .width, "0", true, true },
+        .{ .width, "10%", true, true },
+        .{ .width, "fit-content(10px)", false, false },
+        .{ .width, "anchor-size(width)", true, true },
+        .{ .@"max-width", "calc-size(auto, size)", false, false },
+        .{ .width, "Max-Content", true, true },
+        .{ .width, "calc(1)", false, false },
+        .{ .width, "calc(2 * 2px)", true, true },
+        .{ .width, "1a", false, false },
+        .{ .width, "a", false, false },
+        .{ .width, "\\31 ", false, false },
+        .{ .width, "+/**/1", false, false },
+        .{ .width, "#1", false, false },
+        .{ .width, "\"1\"", false, false },
+        .{ .width, "url(1)", false, false },
+        .{ .width, "1px 2px", false, false },
+        .{ .@"max-width", "none", true, true },
+        .{ .@"max-width", "auto", false, false },
+        .{ .@"margin-top", "-1", false, true },
+        .{ .@"margin-top", "auto", true, true },
+        .{ .@"padding-left", "-1px", false, false },
+        .{ .@"padding-left", "1", false, true },
+        .{ .top, "-1.5", false, true },
+        .{ .@"inset-block-start", "1", false, false },
+        .{ .@"letter-spacing", "normal", true, true },
+        .{ .@"letter-spacing", "-1", false, true },
+        .{ .@"text-indent", "1em hanging each-line", true, true },
+        .{ .@"text-indent", "hanging", false, false },
+        .{ .@"text-indent", "1em hanging hanging", false, false },
+        .{ .@"text-indent", "1em 2em", false, false },
+        .{ .@"vertical-align", "text-top", true, true },
+        .{ .@"vertical-align", "1", false, true },
+        .{ .@"border-spacing", "1px 2px", true, true },
+        .{ .@"border-spacing", "1 2px", false, true },
+        .{ .@"border-spacing", "10%", false, false },
+        .{ .@"border-spacing", "1px 2px 3px", false, false },
+        .{ .@"border-top-width", "1", false, true },
+        .{ .@"outline-width", "1", false, false },
+        .{ .@"column-rule-width", "1", false, false },
+        .{ .@"font-size", "1.5", false, true },
+        .{ .@"font-size", "-1", false, false },
+        .{ .clip, "auto", true, true },
+        .{ .clip, "rect(auto, auto, auto, 1px)", true, true },
+        .{ .clip, "rect(1px 2px 3px auto)", true, true },
+        .{ .clip, "rect(auto, auto, auto, 1)", false, true },
+        .{ .clip, "rect(auto, auto auto, 1px)", false, false },
+        .{ .clip, "rect(auto, auto, auto)", false, false },
+        .{ .clip, "rect(auto, auto, auto, 10%)", false, false },
+        .{ .clip, "rect(auto, auto, auto, calc(1))", false, false },
+    };
+    for (cases) |c| {
+        errdefer std.debug.print("{s}: {s}\n", .{ @tagName(c[0]), c[1] });
+        try testing.expectEqual(c[2], accepts(c[0], c[1], .standards));
+        try testing.expectEqual(c[3], accepts(c[0], c[1], .quirks));
+    }
 }
 
 test "grammar: Components" {

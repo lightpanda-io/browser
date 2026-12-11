@@ -24,6 +24,7 @@
 const std = @import("std");
 
 const units = @import("units.zig");
+const grammar = @import("grammar.zig");
 const Tokenizer = @import("Tokenizer.zig");
 const properties = @import("properties.zig");
 
@@ -46,7 +47,7 @@ pub fn kind(id: properties.Id) ?Kind {
         .@"row-gap", .@"column-gap", .@"letter-spacing", .@"word-spacing", .@"text-indent", .@"flex-basis" => .length,
         .@"border-top-left-radius", .@"border-top-right-radius", .@"border-bottom-left-radius", .@"border-bottom-right-radius" => .length,
         .@"outline-offset", .@"column-width", .@"vertical-align", .@"text-underline-offset", .@"text-decoration-thickness" => .length,
-        .perspective, .@"shape-margin", .translate => .length,
+        .perspective, .@"shape-margin", .translate, .@"border-spacing", .clip => .length,
         .@"scroll-margin-top", .@"scroll-margin-right", .@"scroll-margin-bottom", .@"scroll-margin-left" => .length,
         .@"scroll-padding-top", .@"scroll-padding-right", .@"scroll-padding-bottom", .@"scroll-padding-left" => .length,
         .@"line-height" => .line_height,
@@ -74,20 +75,25 @@ pub fn isNoLine(style: []const u8) bool {
 
 /// The computed `value` of `id`, whose kind() isn't null. `ctx` gives the px
 /// in an em, a rem, a vw and a vh (em(), rem(), vw(), vh()), asked only for a
-/// value that uses one.
-pub fn computed(allocator: Allocator, id: properties.Id, value: []const u8, ctx: anytype) ![]const u8 {
+/// value that uses one. In `.quirks`, a number is px (`id`'s grammar allowed
+/// it only where the unitless length quirk does).
+pub fn computed(allocator: Allocator, id: properties.Id, value: []const u8, mode: grammar.Mode, ctx: anytype) ![]const u8 {
     const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+    const quirks = mode == .quirks;
     switch (kind(id).?) {
         .length => {
+            if (unprefixed(trimmed)) |keyword| {
+                return keyword;
+            }
             if (id == .@"word-spacing" and std.ascii.eqlIgnoreCase(trimmed, "normal")) {
                 return "0px";
             }
             if (id == .@"letter-spacing") {
-                if (single(trimmed, null, ctx)) |px| {
+                if (single(trimmed, null, quirks, ctx)) |px| {
                     if (px == 0) return "normal";
                 }
             }
-            return walk(allocator, trimmed, null, ctx);
+            return walk(allocator, trimmed, null, quirks, ctx);
         },
         .line_height => {
             if (std.ascii.eqlIgnoreCase(trimmed, "normal")) {
@@ -97,14 +103,28 @@ pub fn computed(allocator: Allocator, id: properties.Id, value: []const u8, ctx:
             if (std.fmt.parseFloat(f64, trimmed)) |number| {
                 return pxString(allocator, number * em);
             } else |_| {}
-            return walk(allocator, trimmed, em, ctx);
+            return walk(allocator, trimmed, em, false, ctx);
         },
         .line_width => {
-            const px = keywordWidth(trimmed) orelse single(trimmed, null, ctx) orelse return trimmed;
+            const px = keywordWidth(trimmed) orelse single(trimmed, null, quirks, ctx) orelse return trimmed;
             // Whole px, a thin line no thinner than one
             return pxString(allocator, if (px > 0 and px < 1) 1 else @floor(px));
         },
     }
+}
+
+// The sizes Chrome reports without their prefix
+fn unprefixed(value: []const u8) ?[]const u8 {
+    const aliases = [_]struct { []const u8, []const u8 }{
+        .{ "-webkit-fill-available", "stretch" },
+        .{ "-webkit-min-content", "min-content" },
+        .{ "-webkit-max-content", "max-content" },
+        .{ "-webkit-fit-content", "fit-content" },
+    };
+    for (aliases) |alias| {
+        if (std.ascii.eqlIgnoreCase(value, alias[0])) return alias[1];
+    }
+    return null;
 }
 
 fn keywordWidth(value: []const u8) ?f64 {
@@ -127,12 +147,12 @@ fn writePx(writer: *std.Io.Writer, px: f64) !void {
 }
 
 /// The px of a value that's one length, or a calc() of lengths
-fn single(value: []const u8, percent_base: ?f64, ctx: anytype) ?f64 {
+fn single(value: []const u8, percent_base: ?f64, quirks: bool, ctx: anytype) ?f64 {
     var tokenizer: Tokenizer = .{ .input = value };
     const token = tokenizer.next() orelse return null;
     const px: f64 = switch (token) {
         .dimension => |d| dimensionPx(d.value, d.unit, ctx) orelse return null,
-        .number => |n| if (n.value == 0) 0 else return null,
+        .number => |n| if (n.value == 0 or quirks) n.value else return null,
         .percentage => |p| @as(f64, p.unit_value) * (percent_base orelse return null),
         .function => |name| blk: {
             if (std.ascii.eqlIgnoreCase(name, "calc") == false) {
@@ -199,8 +219,8 @@ fn fold(calc: Calc, ctx: anytype) ?Folded {
 }
 
 // Every length in `value` in px, everything else as written. A percentage is
-// kept, or with a `percent_base` in px too.
-fn walk(allocator: Allocator, value: []const u8, percent_base: ?f64, ctx: anytype) ![]const u8 {
+// kept, or with a `percent_base` in px too. With `quirks`, a number is a length.
+fn walk(allocator: Allocator, value: []const u8, percent_base: ?f64, quirks: bool, ctx: anytype) ![]const u8 {
     var buf: std.Io.Writer.Allocating = .init(allocator);
     const writer = &buf.writer;
     var tokenizer: Tokenizer = .{ .input = value };
@@ -216,9 +236,9 @@ fn walk(allocator: Allocator, value: []const u8, percent_base: ?f64, ctx: anytyp
                 try writePx(writer, px);
             },
             .number => |n| {
-                if (n.value != 0) continue;
+                if (n.value != 0 and quirks == false) continue;
                 try writer.writeAll(value[start..before]);
-                try writer.writeAll("0px");
+                try writePx(writer, n.value);
             },
             .percentage => |p| {
                 const base = percent_base orelse continue;
@@ -359,6 +379,8 @@ test "lengths: computed" {
         .{ .@"padding-left", "max(1em, 5px)", "max(1em, 5px)" },
         .{ .top, "auto", "auto" },
         .{ .@"max-width", "none", "none" },
+        .{ .@"max-width", "-webkit-fill-available", "stretch" },
+        .{ .width, "-WEBKIT-MIN-CONTENT", "min-content" },
         .{ .@"text-indent", "-2em", "-20px" },
         .{ .@"border-top-left-radius", "1em 10%", "10px 10%" },
         .{ .translate, "1em 2rem", "10px 40px" },
@@ -380,7 +402,24 @@ test "lengths: computed" {
         .{ .@"outline-width", "thick", "5px" },
     };
     for (cases) |c| {
-        try testing.expectEqual(c[2], try computed(testing.arena_allocator, c[0], c[1], TestContext{}));
+        try testing.expectEqual(c[2], try computed(testing.arena_allocator, c[0], c[1], .standards, TestContext{}));
+    }
+}
+
+test "lengths: computed in quirks mode" {
+    defer testing.reset();
+    const cases = [_]struct { properties.Id, []const u8, []const u8 }{
+        .{ .@"padding-left", "1", "1px" },
+        .{ .@"padding-left", "+1.5", "1.5px" },
+        .{ .top, "-1", "-1px" },
+        .{ .@"border-spacing", "1 2px", "1px 2px" },
+        .{ .@"border-spacing", "calc(2 * 2px)", "4px" },
+        .{ .clip, "rect(auto, auto, auto, 1)", "rect(auto, auto, auto, 1px)" },
+        .{ .@"border-top-width", "1.5", "1px" },
+        .{ .@"letter-spacing", "0", "normal" },
+    };
+    for (cases) |c| {
+        try testing.expectEqual(c[2], try computed(testing.arena_allocator, c[0], c[1], .quirks, TestContext{}));
     }
 }
 

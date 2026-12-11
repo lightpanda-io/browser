@@ -413,7 +413,7 @@ fn gap(id: Id, value: []const u8) ?[]const u8 {
     if (it.next() != null) {
         return null;
     }
-    if (grammar.accepts(.@"row-gap", row.text) == false or grammar.accepts(.@"column-gap", column.text) == false) {
+    if (grammar.accepts(.@"row-gap", row.text, .standards) == false or grammar.accepts(.@"column-gap", column.text, .standards) == false) {
         return null;
     }
     return switch (id) {
