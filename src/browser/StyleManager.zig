@@ -4198,8 +4198,9 @@ pub fn hasAuthorDisplayNone(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
     const p = self.visibilityProps(el);
-    // `inherit` too is an author's
-    return p.keyword != .ua and p.display == .none;
+    // `inherit` too is an author's. A <noscript> computes to none whatever
+    // the author set, see neverRendered
+    return p.keyword != .ua and p.display == .none and (p.keyword == .none or neverRendered(el) == false);
 }
 
 /// Computed visibility:hidden, which inherits from the ancestors. Ignores
@@ -5497,7 +5498,7 @@ pub fn usedBox(self: *StyleManager, el: *Element) UsedDisplay {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .@"inline";
     const visibility = self.visibilityProps(el);
-    if (visibility.display == .none or neverRendered(el)) {
+    if (visibility.display == .none) {
         return .none;
     }
     const kind: UsedDisplay = switch (visibility.box) {
@@ -6921,7 +6922,7 @@ fn Group(comptime Spec: type) type {
 }
 
 /// Not rendered whatever its display: see Cascaded.never_rendered.
-fn neverRendered(el: *Element) bool {
+pub fn neverRendered(el: *Element) bool {
     return el.getTag() == .noscript or inClosedDetails(el);
 }
 
@@ -6962,17 +6963,8 @@ fn matchesUaDisplayNoneRule(el: *Element, frame: *Frame) bool {
         return true;
     }
 
-    // details:not([open]) > *:not(summary) { display: none }
-    if (tag != .summary) {
-        if (el.parentElement()) |parent| {
-            if (parent.is(Element.Html.Details)) |d| {
-                if (d.isClosed()) {
-                    return true;
-                }
-            }
-        }
-    }
-
+    // details:not([open]) > *:not(summary) { display: none } is neverRendered,
+    // which beats an author display too
     return false;
 }
 
@@ -8880,7 +8872,9 @@ const Visibility = struct {
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
-            const kind = if (inherits) parent.display else own.display;
+            // No box, whatever its display: the layout, the PNG and hit
+            // testing all skip a .none. getComputedStyle reports the keyword.
+            const kind = if (own.never_rendered) .none else if (inherits) parent.display else own.display;
             const box = if (inherits) parent.box else own.box;
             const used_box = if (parent.children_are != .none) box.blockified() else box;
             return .{
@@ -8894,7 +8888,7 @@ const Visibility = struct {
                 .align_self = own.align_self,
                 .visibility_hidden = own.visibility_hidden orelse parent.visibility_hidden,
                 .pointer_events_none = own.pointer_events_none orelse parent.pointer_events_none,
-                .in_display_none = kind == .none or own.outside_flat_tree or own.never_rendered or parent.in_display_none,
+                .in_display_none = kind == .none or own.outside_flat_tree or parent.in_display_none,
                 .in_opacity_zero = own.opacity_zero or parent.in_opacity_zero,
                 .position = own.position,
                 .floated = own.float != .none and parent.children_are == .none and own.position.outOfFlow() == false,

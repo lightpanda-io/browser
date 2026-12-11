@@ -230,7 +230,23 @@
     testing.expectEqual('block', window.getComputedStyle(styled).display);
     testing.expectEqual(false, styled.checkVisibility());
     testing.expectEqual(false, document.body.innerText.includes('needs javascript'));
-    styled.remove();
+    // No box either: no geometry, nothing for elementFromPoint to hit
+    const rect = styled.getBoundingClientRect();
+    testing.expectEqual(0, rect.width);
+    testing.expectEqual(0, rect.height);
+    // and it doesn't make its parent taller
+    const holder = document.createElement('div');
+    document.body.appendChild(holder);
+    const empty = holder.offsetHeight;
+    holder.appendChild(styled);
+    testing.expectEqual(empty, holder.offsetHeight);
+    // `inherit` doesn't give it one, but reports the parent's
+    holder.style.display = 'block';
+    styled.style.display = 'inherit';
+    testing.expectEqual('block', window.getComputedStyle(styled).display);
+    testing.expectEqual(false, styled.checkVisibility());
+    testing.expectEqual(empty, holder.offsetHeight);
+    holder.remove();
 
     // The spec doesn't hide source/track (WPT hidden-elements.html).
     for (const t of ['source', 'track']) {
@@ -301,6 +317,10 @@
     testing.expectEqual('flex', window.getComputedStyle(child).display);
     testing.expectEqual(false, child.checkVisibility());
     testing.expectEqual('header', details.innerText);
+    testing.expectEqual(0, child.getBoundingClientRect().height);
+    testing.expectEqual(0, child.offsetHeight);
+    // and it doesn't make the details taller
+    testing.expectEqual(summary.offsetHeight, details.offsetHeight);
     child.style.display = '';
 
     // Descendants of a closed-details child are hidden via the ancestor walk.

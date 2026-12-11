@@ -1538,9 +1538,13 @@ fn initialValue(id: properties.Id) []const u8 {
 fn computedDisplay(style_manager: *StyleManager, element: *Element, frame: *Frame) []const u8 {
     var current = element;
     while (true) {
-        // Also the UA's hidden elements, and an ancestor's none an inherit reaches
+        // Also the UA's hidden elements, and an ancestor's none an inherit
+        // reaches. A <noscript> or a closed <details>' content has no box
+        // whatever its display, but reports the author's (Chrome).
         if (style_manager.hasDisplayNone(current)) {
-            return "none";
+            if (style_manager.displayKeyword(current) == .ua or StyleManager.neverRendered(current) == false) {
+                return "none";
+            }
         }
         if (style_manager.hasDisplayContents(current)) {
             return "contents";
