@@ -1540,7 +1540,12 @@ fn endTouchPointer(frame: *Frame, g: Gesture) !void {
     touch.pointer = null;
 }
 
+/// pointercancel is a pointer event too: the pending capture is processed
+/// first, so it goes to the element just captured.
 fn cancelTouchPointer(frame: *Frame, contact: TouchContact, g: Gesture) !void {
+    if (frame.page.input_touch.pointer) |*pointer| {
+        try processPendingCapture(frame, &pointer.capture, g, touchOver);
+    }
     const pointer = frame.page.input_touch.pointer;
     const target = if (pointer) |p| p.capture.target orelse p.over orelse contact.target else contact.target;
     _ = try emitPointer(frame, target, "pointercancel", g, 0);
@@ -6349,4 +6354,26 @@ test "user_input: a cancelled touch pointer loses its capture" {
     try t.expectEvents("pointerover@thumb#2 pointerdown@thumb#2 gotpointercapture@thumb#2 pointermove@thumb#2 pointercancel@thumb#2 lostpointercapture@thumb#2 pointerout@thumb#2");
     // The ended pointer is no longer active.
     try testing.expect((try t.ls.local.compileAndRun("try { thumb.setPointerCapture(2); false } catch (e) { e.name === 'NotFoundError' }", null)).isTrue());
+}
+
+test "user_input: a touch cancelled before it moves still gets and loses its capture" {
+    var t: CaptureTest = undefined;
+    try t.init("");
+    defer t.deinit();
+    try touchStart(t.frame, null, .{ .x = 20, .y = 20 }, .{});
+    try touchCancel(t.frame, .{});
+    try t.expectEvents("pointerover@thumb#2 pointerdown@thumb#2 gotpointercapture@thumb#2 pointercancel@thumb#2 lostpointercapture@thumb#2 pointerout@thumb#2");
+}
+
+test "user_input: a pan's pointercancel goes to the element just captured" {
+    var t: CaptureTest = undefined;
+    try t.init(
+        \\thumb.addEventListener('pointermove', e => other.setPointerCapture(e.pointerId), { once: true });
+    );
+    defer t.deinit();
+    try touchStart(t.frame, null, .{ .x = 20, .y = 20 }, .{});
+    try touchMove(t.frame, null, .{ .x = 60, .y = 20 }, .{});
+    try t.expectEvents("pointerover@thumb#2 pointerdown@thumb#2 gotpointercapture@thumb#2 pointermove@thumb#2 " ++
+        "lostpointercapture@thumb#2 pointerout@thumb#2 pointerover@other#2 gotpointercapture@other#2 " ++
+        "pointercancel@other#2 lostpointercapture@other#2 pointerout@other#2");
 }
