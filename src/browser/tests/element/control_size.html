@@ -66,3 +66,19 @@
   testing.expectEqual(rect('cols20').height, rect('long_text').height);
 }
 </script>
+
+<svg><input id=svg_input></input><textarea id=svg_textarea></textarea></svg>
+<script id=foreign_controls>
+{
+  // tag input/textarea, but not HTML controls: no natural size
+  const els = ['svg_input', 'svg_textarea'].map((id) => document.getElementById(id));
+  els.push(document.createElementNS('http://www.w3.org/2000/svg', 'input'));
+  els.push(document.createElementNS('http://www.w3.org/2000/svg', 'textarea'));
+  for (const el of els) {
+    testing.expectEqual(false, el instanceof HTMLElement);
+    document.body.appendChild(el);
+    const rect = el.getBoundingClientRect();
+    testing.expectTrue(rect.width < 13 && rect.height < 13);
+  }
+}
+</script>
