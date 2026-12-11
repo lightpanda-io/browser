@@ -48,17 +48,15 @@ See [benchmark details](https://github.com/lightpanda-io/demo/blob/main/BENCHMAR
 
 ### Install
 
-On Linux or macOS, or Windows through [WSL2](https://lightpanda.io/docs/run-locally/installation/one-liner#windows--wsl2):
+On Linux or macOS, or Windows through [WSL2](https://lightpanda.io/docs/run-locally/installation/one-liner#windows--wsl2), install the latest release:
 ```console
 curl -fsSL https://pkg.lightpanda.io/install.sh | bash
 ```
 
-This installs the latest release. Latest nightly build:
+Or install the nightly build, or pin a [release](https://github.com/lightpanda-io/browser/releases) with `bash -s <version>`:
 ```console
 curl -fsSL https://pkg.lightpanda.io/install.sh | bash -s nightly
 ```
-
-Pass a [release](https://github.com/lightpanda-io/browser/releases) version instead of `nightly` to pin it (`bash -s 1.0.7`).
 
 Other ways to install Lightpanda:
 
