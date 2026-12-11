@@ -1291,27 +1291,36 @@ fn getLayoutMetrics(cmd: *CDP.Command) !void {
     const width = viewport.width;
     const height = viewport.height;
 
+    const frame: ?*Frame = blk: {
+        const target = cmd.target() catch break :blk null;
+        break :blk target.mainFrame();
+    };
+
     // Full-page height as the screenshot lays it out, so a fullPage
     // screenshot (getLayoutMetrics → captureScreenshot) is consistent.
     const content_height: u32 = blk: {
-        const target = cmd.target() catch break :blk height;
-        const frame = target.mainFrame() orelse break :blk height;
-        const h = lp.screenshot.contentHeight(cmd.arena, frame.window._document.asNode(), width, .layout, frame) catch break :blk height;
+        const f = frame orelse break :blk height;
+        const h = lp.screenshot.contentHeight(cmd.arena, f.window._document.asNode(), width, .layout, f) catch break :blk height;
         break :blk @max(height, h);
     };
 
+    // Where the viewport sits in the document. Drivers add it to a node's
+    // viewport quads to get the document point DOM.getNodeForLocation takes.
+    const page_x: u32 = if (frame) |f| f.window.getScrollX() else 0;
+    const page_y: u32 = if (frame) |f| f.window.getScrollY() else 0;
+
     return cmd.sendResult(.{
         .layoutViewport = .{
-            .pageX = 0,
-            .pageY = 0,
+            .pageX = page_x,
+            .pageY = page_y,
             .clientWidth = width,
             .clientHeight = height,
         },
         .visualViewport = .{
             .offsetX = 0,
             .offsetY = 0,
-            .pageX = 0,
-            .pageY = 0,
+            .pageX = page_x,
+            .pageY = page_y,
             .clientWidth = width,
             .clientHeight = height,
             .scale = 1,
@@ -1324,16 +1333,16 @@ fn getLayoutMetrics(cmd: *CDP.Command) !void {
             .height = content_height,
         },
         .cssLayoutViewport = .{
-            .pageX = 0,
-            .pageY = 0,
+            .pageX = page_x,
+            .pageY = page_y,
             .clientWidth = width,
             .clientHeight = height,
         },
         .cssVisualViewport = .{
             .offsetX = 0,
             .offsetY = 0,
-            .pageX = 0,
-            .pageY = 0,
+            .pageX = page_x,
+            .pageY = page_y,
             .clientWidth = width,
             .clientHeight = height,
             .scale = 1,
@@ -2448,6 +2457,42 @@ test "cdp.frame: getLayoutMetrics" {
             .height = height,
         },
     }, .{ .id = 12 });
+}
+
+test "cdp.frame: getLayoutMetrics reports the scroll" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .url = "cdp/dom_location.html" });
+    const target = try testing.firstTarget(bc);
+    const frame = target.mainFrame().?;
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.compileAndRun("window.scrollTo(0, document.getElementById('b').offsetTop - 50)", null);
+    }
+    const scroll_y = frame.window.getScrollY();
+    try testing.expect(scroll_y > 0);
+
+    try ctx.processMessage(.{ .id = 1, .method = "Page.getLayoutMetrics" });
+    try ctx.expectSentResult(.{
+        .layoutViewport = .{ .pageX = 0, .pageY = scroll_y },
+        .visualViewport = .{ .offsetX = 0, .offsetY = 0, .pageX = 0, .pageY = scroll_y },
+        .cssLayoutViewport = .{ .pageX = 0, .pageY = scroll_y },
+        .cssVisualViewport = .{ .offsetX = 0, .offsetY = 0, .pageX = 0, .pageY = scroll_y },
+    }, .{ .id = 1 });
+
+    // What agent-browser checks before a click: the center of the node's
+    // viewport quad plus pageY is the document point DOM.getNodeForLocation
+    // takes, and it must give back the node itself.
+    const b = frame.document.getElementById("b").?;
+    const node = try target.node_registry.register(b.asNode());
+    const rect = b.boundingClientRectValues(frame);
+    const x: i32 = @intFromFloat(rect.x + rect.width / 2);
+    const y: i32 = @intFromFloat(rect.y + rect.height / 2 + @as(f64, @floatFromInt(scroll_y)));
+    try ctx.processMessage(.{ .id = 2, .method = "DOM.getNodeForLocation", .params = .{ .x = x, .y = y } });
+    try ctx.expectSentResult(.{ .backendNodeId = node.id }, .{ .id = 2 });
 }
 
 test "cdp.frame: reload" {
