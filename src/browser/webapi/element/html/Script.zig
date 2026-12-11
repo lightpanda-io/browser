@@ -37,6 +37,9 @@ _src: ?[]const u8 = null,
 _executed: bool = false,
 // dynamic scripts are forced to be async by default
 _force_async: bool = true,
+// Created by the document parser and not yet prepared (the spec's "parser
+// document"): setting src doesn't prepare it, the parser will.
+_parser_inserted: bool = false,
 // Where the document parser found the script's text.
 _text_position: js.Local.SourcePosition = .{},
 
@@ -129,10 +132,24 @@ pub const JsApi = struct {
 };
 
 pub const Build = struct {
-    pub fn complete(node: *Node, _: *Frame) !void {
+    // The parser sets attributes before inserting the element, and a
+    // MutationObserver can read src before the parser completes the element.
+    pub fn created(node: *Node, _: *Frame) !void {
         const self = node.as(Script);
-        const element = self.asElement();
-        self._src = element.getAttributeInterned("src");
+        self._src = self.asElement().getAttributeInterned("src");
+    }
+
+    // The parser prepares the script now, whether or not it then runs it
+    // (detached, in a template): it stops being parser-inserted, and is
+    // force-async until the prepare goes ahead (Frame.scriptAddedCallback).
+    // A fragment parse (innerHTML, DOMParser) doesn't prepare.
+    pub fn complete(node: *Node, frame: *Frame) !void {
+        if (frame._parse_mode == .fragment) {
+            return;
+        }
+        const self = node.as(Script);
+        self._parser_inserted = false;
+        self._force_async = self.asElement().getAttributeInterned("async") == null;
     }
 
     pub fn attributeChange(element: *Element, name: String, _: String, frame: *Frame) !void {
@@ -151,7 +168,7 @@ pub const Build = struct {
         const src = self._src orelse return;
         // Unlike the spec, Chrome doesn't prepare the script when src is set
         // to empty.
-        if (src.len > 0 and element.asNode().isConnected()) {
+        if (src.len > 0 and !self._parser_inserted and element.asNode().isConnected()) {
             try frame.scriptAddedCallback(false, self);
         }
     }

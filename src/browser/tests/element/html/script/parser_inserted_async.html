@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../../testing.js"></script>
+
+<!--
+The parser prepares each script it parses, even one it then doesn't run, and
+that ends its parser-inserted state: it's force-async again, like a dynamic
+script. innerHTML and DOMParser don't prepare: their scripts aren't async.
+-->
+
+<script>
+  window.removed = null;
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeName === 'SCRIPT' && node.dataset.remove) {
+          node.remove();
+          window.removed = node;
+        }
+      }
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true });
+</script>
+
+<template id=tpl><script src="empty.js"></script></template>
+<script data-remove=1 src="empty.js"></script>
+
+<script id=template>
+{
+  const script = document.getElementById('tpl').content.querySelector('script');
+  testing.expectEqual(true, script.async);
+  testing.expectEqual(true, document.importNode(script, true).async);
+}
+</script>
+
+<script id=removed_by_observer>
+  testing.expectEqual(true, window.removed.async);
+</script>
+
+<script id=inner_html>
+{
+  const div = document.createElement('div');
+  div.innerHTML = '<script src="empty.js"><\/script>';
+  testing.expectEqual(false, div.firstChild.async);
+}
+</script>
+
+<script id=dom_parser>
+{
+  const doc = new DOMParser().parseFromString('<script src="empty.js"><\/script>', 'text/html');
+  testing.expectEqual(false, doc.querySelector('script').async);
+}
+</script>

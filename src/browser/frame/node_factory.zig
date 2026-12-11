@@ -697,7 +697,7 @@ pub fn createElementNS(document: *const Node.Document, namespace: Element.Namesp
                         Element.Html.Script,
                         namespace,
                         attribute_iterator,
-                        .{},
+                        .{ ._parser_inserted = from_parser, ._force_async = !from_parser },
                     ),
                     asUint("button") => return createHtmlElementT(
                         document,
