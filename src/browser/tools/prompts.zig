@@ -125,9 +125,8 @@ pub const driver_guidance =
     \\  (e.g. `?id=actualname`), DO NOT retype the literal in a follow-up
     \\  goto — keep using `$LP_*`. Retyping leaks the secret into the
     \\  recording.
-    \\- To discover what's available, call `getEnv` with NO `name` argument
-    \\  — it returns LP_* names only, never values. NEVER pass a credential
-    \\  name to `getEnv` (it would return the value).
+    \\- To discover what's available, call `getEnv` with no `name`: it
+    \\  returns LP_* names only, never values.
     \\- Site-scoped vars follow `LP_<SITE>_<FIELD>` (e.g. `$LP_HN_USERNAME`,
     \\  `$LP_GH_TOKEN`). Prefer the site-prefixed form when one exists; fall
     \\  back to `$LP_USERNAME` / `$LP_PASSWORD`.

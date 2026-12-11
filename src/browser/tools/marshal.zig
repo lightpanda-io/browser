@@ -259,9 +259,9 @@ pub fn lpEnvNames(arena: std.mem.Allocator) error{OutOfMemory}![]const []const u
 }
 
 /// Resolve an LP_-prefixed environment variable, or `null` for any other name.
-/// Only the LP_ namespace is readable from the model; everything else
-/// (provider API keys, system env, third-party secrets) is hidden so the LLM
-/// can't probe for it. Same pattern as Kakoune's `kak_*`.
+/// Only the LP_ namespace is reachable from the model's `$LP_*` placeholders;
+/// everything else (provider API keys, system env, third-party secrets) is
+/// hidden so the LLM can't probe for it. Same pattern as Kakoune's `kak_*`.
 pub fn lookupLpEnv(name: []const u8) ?[:0]const u8 {
     if (!std.mem.startsWith(u8, name, "LP_")) return null;
     var name_buf: [256]u8 = undefined;

@@ -32,8 +32,7 @@ pub const ParseError = Schema.ParseError || error{
 const login_prompt_head =
     \\Sign in on the current page with the credentials below. Type each value
     \\exactly as written: they are $LP_* placeholders that the browser
-    \\substitutes, so the secret never enters your context. Do NOT call getEnv
-    \\with a credential name (it would return the value).
+    \\substitutes, so the secret never enters your context.
     \\
 ;
 
@@ -48,8 +47,7 @@ const login_prompt_tail =
 
 const discover_login_prompt =
     \\Sign in on the current page using $LP_* placeholders: the browser
-    \\substitutes them, so the secret never enters your context. Do NOT call
-    \\getEnv with a credential name (it would return the value).
+    \\substitutes them, so the secret never enters your context.
     \\
     \\Call getEnv with NO `name` argument first to see which LP_* variables
     \\are set (names only, values never included). Then pick:

@@ -2530,9 +2530,10 @@ fn execGetEnv(arena: std.mem.Allocator, arguments: ?std.json.Value) ToolError![]
     const Params = struct { name: ?[]const u8 = null };
     const args = try parseArgsOrDefault(Params, arena, arguments);
 
+    // Never the value: it would land in the model's context. Nor the name,
+    // which `$LP_*` substitution may already have replaced with the value.
     if (args.name) |name| {
-        if (lookupLpEnv(name)) |value| return value;
-        return arena.print("Environment variable '{s}' is not set", .{name}) catch ToolError.InternalError;
+        return if (lookupLpEnv(name) != null) "Set." else "Not set. Only LP_* variables are visible.";
     }
 
     const env_names = lpEnvNames(arena) catch return ToolError.InternalError;
@@ -3716,7 +3717,7 @@ test "tools: navStatus names the status, or says it has none" {
     try std.testing.expectEqualStrings("9999", navStatus(aa, frame));
 }
 
-test "execGetEnv reads LP_* values" {
+test "execGetEnv says an LP_* var is set without its value" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const aa = arena.allocator();
@@ -3731,7 +3732,7 @@ test "execGetEnv reads LP_* values" {
     const arguments: std.json.Value = .{ .object = obj };
 
     const r = try execGetEnv(aa, arguments);
-    try std.testing.expectEqualStrings(var_value, r);
+    try std.testing.expectEqualStrings("Set.", r);
 }
 
 test "execGetEnv hides non-LP_ values even when set" {
@@ -3749,11 +3750,7 @@ test "execGetEnv hides non-LP_ values even when set" {
     const arguments: std.json.Value = .{ .object = obj };
 
     const r = try execGetEnv(aa, arguments);
-    try std.testing.expect(std.mem.find(u8, r, var_value) == null);
-    try std.testing.expectEqualStrings(
-        "Environment variable '" ++ var_name ++ "' is not set",
-        r,
-    );
+    try std.testing.expectEqualStrings("Not set. Only LP_* variables are visible.", r);
 }
 
 test "formatLpEnvNames renders names without values" {
