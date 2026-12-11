@@ -1602,6 +1602,39 @@ test "cdp.target: closing a target keeps the others" {
     try ctx.expectSentError(-31998, "UnknownTargetId", .{ .id = 5 });
 }
 
+test "cdp.target: a page with a popup navigates in place, and closing it closes the popup" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const a = (try createTargets(&ctx, 1))[0];
+    const a_target_id = a.target_id.?;
+    const session_id = a.session_id.?;
+    const bc = &ctx.cdp().browser_context.?;
+    try navigateTarget(&ctx, a, 2, "cdp/dom1.html");
+
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "window.w = window.open('about:blank', 'p'); 1" } });
+    // the popup's own target, not reported yet
+    try testing.expectEqual(2, bc.targets.items.len);
+    try testing.expectEqual(null, bc.targets.items[1].target_id);
+
+    // Shared with the popup, the page navigates in place. Page.navigate's url
+    // and referrer live in the frame's call_arena, which that frees.
+    try ctx.processMessage(.{ .id = 4, .method = "Page.navigate", .sessionId = session_id, .params = .{
+        .url = "http://127.0.0.1:9582/src/browser/tests/cdp/dom2.html",
+        .referrer = "http://127.0.0.1:9582/src/browser/tests/cdp/dom1.html",
+    } });
+    var runner = a.session.runner(.{});
+    try runner.waitForFrame(a.frame_id.?, 2000, .{ .until = .done });
+    try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "location.pathname + ' ' + document.referrer + ' ' + (window.open('', 'p').opener === window)" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "/src/browser/tests/cdp/dom2.html http://127.0.0.1:9582/src/browser/tests/cdp/dom1.html true" } }, .{ .id = 5 });
+
+    // The popup and its target go with the page.
+    try ctx.processMessage(.{ .id = 6, .method = "Target.closeTarget", .params = .{ .targetId = &a_target_id } });
+    try ctx.expectSentResult(.{ .success = true }, .{ .id = 6 });
+    try testing.expectEqual(0, bc.targets.items.len);
+    try testing.expectEqual(0, bc.session.pages.items.len);
+}
+
 // A target's state (node registry, isolated worlds) is cleaned up with its
 // own page only, so it must not take in another page's frames.
 test "cdp.target: a frame id of another target is rejected" {

@@ -57,10 +57,7 @@ fn getMetrics(cmd: *CDP.Command) !void {
     metrics.appendAssumeCapacity(.{ .name = "Timestamp", .value = now_us / std.time.us_per_s });
 
     if (target.mainPage()) |page| {
-        var frames = countFrames(&page.frame);
-        for (page.popups.items) |popup| {
-            frames += countFrames(popup);
-        }
+        const frames = countFrames(&page.frame);
         metrics.appendAssumeCapacity(.{ .name = "Frames", .value = @floatFromInt(frames) });
         metrics.appendAssumeCapacity(.{ .name = "JSEventListeners", .value = @floatFromInt(page.group.event_listeners.listenerCount()) });
     }

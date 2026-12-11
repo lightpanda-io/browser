@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<title>popup_page</title>
+<script>
+  // ?next=URL: go there once loaded (a cross-origin round trip comes back
+  // through this page on the other origin).
+  const params = new URLSearchParams(location.search);
+  // ?bc: say hello on a BroadcastChannel (reached from another group).
+  if (params.has('bc')) {
+    new BroadcastChannel('popup_page').postMessage('hello from ' + location.search);
+  }
+  const next = params.get('next');
+  if (next) {
+    window.addEventListener('load', () => { location.href = next; });
+  }
+</script>

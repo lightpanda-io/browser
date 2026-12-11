@@ -777,7 +777,7 @@ pub const BrowserContext = struct {
     }
 
     // The target whose page has `root_frame_id` as root frame. Unlike
-    // targetForFrame, a child frame or a popup doesn't match.
+    // targetForFrame, a child frame doesn't match.
     pub fn findTargetByRootFrameId(self: *const BrowserContext, root_frame_id: u32) ?*Target {
         for (self.targets.items) |target| {
             if (target.frame_id == root_frame_id) {
@@ -787,8 +787,8 @@ pub const BrowserContext = struct {
         return null;
     }
 
-    // The target whose page `frame_id` belongs to: its root frame, a child
-    // frame or a popup.
+    // The target whose page `frame_id` belongs to: its root frame or a child
+    // frame.
     pub fn targetForFrame(self: *const BrowserContext, frame_id: u32) ?*Target {
         if (self.findTargetByRootFrameId(frame_id)) |target| {
             return target;
@@ -801,6 +801,11 @@ pub const BrowserContext = struct {
         const self: *BrowserContext = @ptrCast(@alignCast(ctx));
         const target = self.findTargetByRootFrameId(event.frame_id) orelse return;
         @import("domains/page.zig").frameRemove(target);
+        if (event.closing and target.target_id == null and !target.closing) {
+            // A popup's target, never reported (see onFrameCreated): nothing
+            // else would free it. A reported one is freed by closeTarget.
+            self.removeTarget(target);
+        }
     }
 
     // A new top-level Page, or the replacement of one after a root

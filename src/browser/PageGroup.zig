@@ -32,6 +32,7 @@ const properties = @import("css/properties.zig");
 
 const Blob = @import("webapi/Blob.zig");
 const Node = @import("webapi/Node.zig");
+const Window = @import("webapi/Window.zig");
 const Element = @import("webapi/Element.zig");
 const FileList = @import("webapi/FileList.zig");
 const PointList = @import("webapi/svg/PointList.zig");
@@ -59,6 +60,10 @@ session: *Session,
 
 // The Pages in this group (Page._group_node).
 pages: std.DoublyLinkedList = .{},
+
+// Popups closed by window.close(). Their Window can still be used by the
+// other Pages' JS.
+closed_pages: std.ArrayList(*Page) = .empty,
 
 // Every live WorkerGlobalScope of the Pages in this group. A worker's
 // event manager can hold listeners for a target that is freed eagerly here.
@@ -226,6 +231,12 @@ pub fn init(session: *Session) !*PageGroup {
     return self;
 }
 
+// Whether another Page can reach this one's documents.
+pub fn isShared(self: *const PageGroup) bool {
+    const first = self.pages.first orelse return false;
+    return first.next != null;
+}
+
 // Called by Page.deinit, once the Page's frames are gone. The last Page out
 // tears the group down.
 pub fn removePage(self: *PageGroup, page: *Page) void {
@@ -235,7 +246,45 @@ pub fn removePage(self: *PageGroup, page: *Page) void {
     }
 }
 
+// A closed popup leaves the open Pages, but stays until the group goes.
+pub fn parkPage(self: *PageGroup, page: *Page) !void {
+    try self.closed_pages.append(self.arena, page);
+    self.pages.remove(&page._group_node);
+}
+
+// The open top-level window named `name`, for window.open's target.
+pub fn findWindowByName(self: *const PageGroup, name: []const u8) ?*Page {
+    var node = self.pages.first;
+    while (node) |n| : (node = n.next) {
+        const page: *Page = @fieldParentPtr("_group_node", n);
+        const window = page.frame.window;
+        if (!window._closed and std.mem.eql(u8, window._name, name)) {
+            return page;
+        }
+    }
+    return null;
+}
+
+// Clears the opener of every Page here that `opener` opened: its frame is
+// being torn down.
+pub fn forgetOpener(self: *const PageGroup, opener: *const Window) void {
+    var node = self.pages.first;
+    while (node) |n| : (node = n.next) {
+        const page: *Page = @fieldParentPtr("_group_node", n);
+        if (page.frame.window._opener == opener) {
+            page.frame.window._opener = null;
+        }
+    }
+}
+
 fn deinit(self: *PageGroup) void {
+    const page_pool = &self.session.browser.page_pool;
+    for (self.closed_pages.items) |page| {
+        page.deinitFrames();
+        page_pool.destroy(page);
+    }
+    self.closed_pages = .empty;
+
     {
         var svg_point_lists = self._svg_point_lists.valueIterator();
         while (svg_point_lists.next()) |list| {

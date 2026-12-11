@@ -1999,9 +1999,8 @@ pub fn mapActionError(err: anytype) ToolError {
 /// If the previous action queued a navigation (form submit, link click,
 /// Enter on an input), drive the runner until it completes or times out.
 fn awaitQueuedNavigation(session: *lp.Session) ToolError!void {
-    // Runner waits are keyed by Page root (a popup lives on its opener's
-    // Page). Read it before processing: a synthetic root navigation frees
-    // the Page in place.
+    // Runner waits are keyed by Page root. Read it before processing: a
+    // synthetic root navigation frees the Page in place.
     const frame = session.currentFrame() orelse return;
     const root_frame_id = frame.page.frame._frame_id;
     const navigated = session.processQueuedNavigation() catch return ToolError.InternalError;
@@ -2034,7 +2033,7 @@ pub const ActionScope = struct {
 
 pub fn beginAction(session: *lp.Session) ActionScope {
     const frame = session.currentFrame();
-    return .{ .frame = frame, .popups = if (frame) |f| f.page.popups.items.len else 0 };
+    return .{ .frame = frame, .popups = if (frame) |f| session.popupOwner(f.page).popups.items.len else 0 };
 }
 
 /// Where a settled action left the page.
@@ -2055,7 +2054,7 @@ pub fn settleAction(session: *lp.Session, registry: *NodeRegistry, scope: Action
 
     // Skipped after a navigation: the new page's timers would hold the watch
     // for its full budget, and the old page's pending popup died with it.
-    if (scope.await_late_popup and page == before and page.page.popups.items.len == scope.popups) {
+    if (scope.await_late_popup and page == before and session.popupOwner(page.page).popups.items.len == scope.popups) {
         watchLatePopup(session, scope.popups) catch |err| switch (err) {
             // A cancel must not come out as a plain "Clicked".
             error.Cancelled => return ToolError.Cancelled,
@@ -2067,17 +2066,22 @@ pub fn settleAction(session: *lp.Session, registry: *NodeRegistry, scope: Action
     }
 
     var note: []const u8 = "";
-    if (page.page.popups.items.len > scope.popups) {
+    const popups = session.popupOwner(page.page).popups.items;
+    if (popups.len > scope.popups) {
         // The action opened a new window (target=_blank or window.open).
         // Follow it, as a user whose click opened a tab would.
+        const popup_id = popups[popups.len - 1];
         var runner = session.runner(.{});
-        runner.waitForFrame(page.page.frame._frame_id, 10000, .{ .until = .networkidle }) catch |err|
-            return if (err == error.Cancelled) ToolError.Cancelled else ToolError.NavigationFailed;
+        runner.waitForFrame(popup_id, 10000, .{ .until = .networkidle }) catch |err| switch (err) {
+            error.Cancelled => return ToolError.Cancelled,
+            // it closed itself while loading
+            error.FrameNotFound => {},
+            else => return ToolError.NavigationFailed,
+        };
         page = try requireFrame(session);
-        const popups = page.page.popups.items;
-        if (popups.len > scope.popups) {
-            page = popups[popups.len - 1];
-            session.followPopup(.{ .frame_id = page._frame_id, .explicit = false });
+        if (session.findFrameByFrameId(popup_id)) |popup| {
+            page = popup;
+            session.followPopup(.{ .frame_id = popup_id, .explicit = false });
             registry.reset();
             note = " Opened a new window; tools now act on it.";
         }
@@ -2125,7 +2129,7 @@ fn watchLatePopup(session: *lp.Session, popups_before: usize) !void {
     };
     const watch: Watch = .{
         .session = session,
-        .frame_id = frame.page.frame._frame_id,
+        .frame_id = session.popupOwner(frame.page).frame._frame_id,
         .popups_before = popups_before,
         .deadline = lp.datetime.milliTimestamp(.boot) + late_popup_budget_ms,
     };
@@ -2143,7 +2147,7 @@ pub fn watchPopups(session: *lp.Session, popups_before: usize, until: lp.Config.
     const frame = session.currentFrame() orelse return;
     var runner = session.runner(.{});
     var conditions = [_]lp.Session.Runner.WaitCondition{.{
-        .frame_id = frame.page.frame._frame_id,
+        .frame_id = session.popupOwner(frame.page).frame._frame_id,
         .until = until,
         .popups_above = popups_before,
     }};
@@ -2576,12 +2580,12 @@ const PopupEntry = struct {
 fn execPopups(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError!ToolResult {
     const Params = struct { follow: ?u32 = null };
     const args = try parseArgsOrDefault(Params, arena, arguments);
-    const page = try requireFrame(session);
+    const owner = session.popupOwner((try requireFrame(session)).page);
 
     if (args.follow) |frame_id| {
-        // Windows only: an iframe has a parent.
-        const target = page.page.findFrameByFrameId(frame_id);
-        if (target == null or target.?.parent != null) {
+        // Windows only: the page's own or one it opened.
+        const is_window = frame_id == owner.frame._frame_id or std.mem.findScalar(u32, owner.popups.items, frame_id) != null;
+        if (!is_window or session.findFrameByFrameId(frame_id) == null) {
             return .{ .text = try arena.print("no window with id {d}; call popups for the current ids", .{frame_id}), .is_error = true };
         }
         session.followPopup(.{ .frame_id = frame_id, .explicit = true });
@@ -2589,25 +2593,27 @@ fn execPopups(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeReg
     }
 
     const current_id: ?u32 = if (session.currentFrame()) |f| f._frame_id else null;
-    const root = &page.page.frame;
-    const entries = arena.alloc(PopupEntry, page.page.popups.items.len + 1) catch return ToolError.InternalError;
-    entries[0] = .{
+    const root = &owner.frame;
+    var entries = std.ArrayList(PopupEntry).initCapacity(arena, owner.popups.items.len + 1) catch return ToolError.InternalError;
+    entries.appendAssumeCapacity(.{
         .id = root._frame_id,
         .url = root.url,
         .title = root.getTitle() catch null,
         .popup = false,
         .current = current_id == root._frame_id,
-    };
-    for (page.page.popups.items, 1..) |popup, i| {
-        entries[i] = .{
-            .id = popup._frame_id,
+    });
+    for (owner.popups.items) |popup_id| {
+        // closed
+        const popup = session.findFrameByFrameId(popup_id) orelse continue;
+        entries.appendAssumeCapacity(.{
+            .id = popup_id,
             .url = popup.url,
             .title = popup.getTitle() catch null,
             .popup = true,
-            .current = current_id == popup._frame_id,
-        };
+            .current = current_id == popup_id,
+        });
     }
-    return .{ .text = try renderJson(arena, entries, .{}) };
+    return .{ .text = try renderJson(arena, entries.items, .{}) };
 }
 
 fn execGetCookies(arena: std.mem.Allocator, session: *lp.Session, arguments: ?std.json.Value, format: enum { text, json }) ToolError![]const u8 {
@@ -4079,7 +4085,7 @@ test "popups: only an explicit follow outranks the script Runtime's tool frame o
         \\{"script":"return window.open('about:blank', 'w') != null;"}
     , .{}), .{ .source = .user });
     const root = page.frame().?;
-    const popup = root.page.popups.items[0];
+    const popup = session.findFrameByFrameId(root.page.popups.items[0]).?;
 
     // The Runtime binds every call to the handle's frame. A window a click
     // opened must not move the handle; an explicit follow on the same page
@@ -4133,7 +4139,7 @@ test "watchPopups: watches the page while a popup is followed" {
     , .{}), .{ .source = .user });
     const popups = &page.frame().?.page.popups;
     try testing.expectEqual(1, popups.items.len);
-    session.followPopup(.{ .frame_id = popups.items[0]._frame_id, .explicit = false });
+    session.followPopup(.{ .frame_id = popups.items[0], .explicit = false });
     defer session._followed_popup = null;
 
     // Keyed on the followed popup's id, the wait would find no page and

@@ -41,18 +41,10 @@ const Allocator = std.mem.Allocator;
 // (nested iframes): the navigation, input and health state of one top-level
 // browsing context. The DOM factory, arena, JS identity map and the side
 // tables keyed by DOM objects live in its PageGroup.
-//
-// In the future, a Session may hold multiple Pages at once (e.g. during a
-// navigation, while the old Page is retiring and the new one is provisional).
-// For now, Session still holds a single Page.
+
 const Page = @This();
 
 session: *Session,
-
-// Monotonic creation counter for BroadcastChannels in this Page. A postMessage
-// captures the current value so delivery targets only channels that existed
-// when it was called
-broadcast_sequence: u64 = 0,
 
 // Health signals for this Page
 status: PageStatus = .{},
@@ -106,17 +98,24 @@ input_pointer: @import("frame/user_input.zig").PointerButtons = .{},
 // user_input.DragInput.
 input_drag: @import("frame/user_input.zig").DragInput = .{},
 
-// Popup Frames opened by window.open. They are top-level browsing contexts
-// (parent == null, no iframe element) but share this Page's factory, arena,
-// and identity map.
-// Their lifetime is bound to the Page: on Page.deinit they
-// are torn down. TODO: this is far from correct. An new window shouldn't be tied
-// to the original page like this.
-popups: std.ArrayList(*Frame) = .empty,
+// The root frame ids of the popups opened from this Page, in order. This
+// includes noopener and any popups opened by our popups.
+popups: std.ArrayList(u32) = .empty,
 
-// Popup Frames that have been closed. The window can still be referenced / used
-// from JS, so we defer shutting them down until page tear down (which isn't
-// ideal from a memory point of view).
+// Opened by a script (window.open, a target=_blank link). Can be closed by
+// window.close().
+script_opened: bool = false,
+
+// For a popup, the root frame id of the Page whose `popups` lists it
+popup_owner: ?u32 = null,
+
+// Set when the root frame couldn't be re-initialized after its in-place
+// navigation tore it down.
+_frame_torn_down: bool = false,
+
+// Iframe Frames that have been discarded. The window can still be referenced /
+// used from JS, so we defer shutting them down until page tear down (which
+// isn't ideal from a memory point of view).
 closed_frames: std.ArrayList(*Frame) = .empty,
 
 // SharedWorkerGlobalScopes created by this Page's frames (also registered in
@@ -159,14 +158,27 @@ pub fn getViewport(self: *const Page) Viewport {
 
 pub fn viewportChanged(self: *Page) void {
     self.frame.viewportChanged();
-    var i: usize = 0;
-    while (i < self.popups.items.len) : (i += 1) {
-        self.popups.items[i].viewportChanged();
-    }
 }
 
-// Initialize a Page and its root Frame.
-pub fn init(self: *Page, session: *Session, frame_id: u32) !void {
+// Initialize a Page and its root Frame, in `group_` (when a popup is joining
+// its opener's group) or a new group otherwise.
+// opener's) or in a new group.
+pub fn init(self: *Page, session: *Session, frame_id: u32, group_: ?*PageGroup) !void {
+    if (group_) |group| {
+        self.* = .{
+            .session = session,
+            .group = group,
+            .arena = group.arena,
+            .factory = &group.factory,
+            .frame = undefined,
+            .log_context = .{ .id = log.nextPageId(), .url = &self.frame.url },
+        };
+        group.pages.append(&self._group_node);
+        errdefer group.pages.remove(&self._group_node);
+        self.queued_navigation = &self.queued_navigation_1;
+        return Frame.init(&self.frame, frame_id, self, .{});
+    }
+
     const group = try PageGroup.init(session);
     errdefer group._arena.release();
 
@@ -186,6 +198,11 @@ pub fn init(self: *Page, session: *Session, frame_id: u32) !void {
     try Frame.init(&self.frame, frame_id, self, .{});
 }
 
+// A root navigation's replacement keeps listing the popups `old` opened
+pub fn inheritPopups(self: *Page, old: *const Page) !void {
+    try self.popups.appendSlice(self.arena, old.popups.items);
+}
+
 pub fn logScope(self: *Page) log.PageScope {
     return log.enterPage(&self.log_context);
 }
@@ -196,26 +213,22 @@ pub fn deinit(self: *Page) void {
     const page_scope = self.logScope();
     defer page_scope.exit();
 
+    self.deinitFrames();
+    self.group.removePage(self);
+}
+
+pub fn deinitFrames(self: *Page) void {
     log.log(.frame, self.log_context.max_level, "navigation done", .{ .url = self.frame.url });
 
-    for (self.popups.items) |popup| {
-        self.session.removeNavigation(popup._frame_id);
-        popup.deinit();
-    }
-    self.popups = .empty;
-
     for (self.closed_frames.items) |frame| {
-        if (frame.parent == null) {
-            // A closed popup: its window stayed reachable until now, and so
-            // did its session history.
-            self.session.removeNavigation(frame._frame_id);
-        }
         frame.deinit();
     }
     self.closed_frames = .empty;
 
     const frame_id = self.frame._frame_id;
-    self.frame.deinit();
+    if (!self._frame_torn_down) {
+        self.frame.deinit();
+    }
 
     // The JS of a closed page can run until now, so its session history must
     // stay until now too. A root navigation's replacement page reuses the
@@ -233,8 +246,6 @@ pub fn deinit(self: *Page) void {
         scope.deinit();
     }
     self.service_workers = .empty;
-
-    self.group.removePage(self);
 }
 
 pub fn recordJsError(self: *Page, err: anyerror) void {
@@ -334,27 +345,11 @@ pub fn scheduleNavigation(self: *Page, frame: *Frame) !void {
 }
 
 pub fn findFrameByFrameId(self: *Page, frame_id: u32) ?*Frame {
-    if (findFrameBy(&self.frame, "_frame_id", frame_id)) |found| {
-        return found;
-    }
-    return self.findPopupBy("_frame_id", frame_id);
-}
-
-// Returns the popup Frame registered under `name`, or null.
-pub fn findPopupByName(self: *Page, name: []const u8) ?*Frame {
-    for (self.popups.items) |popup| {
-        if (std.mem.eql(u8, popup.window._name, name)) {
-            return popup;
-        }
-    }
-    return null;
+    return findFrameBy(&self.frame, "_frame_id", frame_id);
 }
 
 pub fn findFrameByLoaderId(self: *Page, loader_id: u32) ?*Frame {
-    if (findFrameBy(&self.frame, "_loader_id", loader_id)) |found| {
-        return found;
-    }
-    return self.findPopupBy("_loader_id", loader_id);
+    return findFrameBy(&self.frame, "_loader_id", loader_id);
 }
 
 fn findFrameBy(frame: *Frame, comptime field: []const u8, id: u32) ?*Frame {
@@ -369,28 +364,10 @@ fn findFrameBy(frame: *Frame, comptime field: []const u8, id: u32) ?*Frame {
     return null;
 }
 
-fn findPopupBy(self: *Page, comptime field: []const u8, id: u32) ?*Frame {
-    for (self.popups.items) |frame| {
-        if (findFrameBy(frame, field, id)) |found| {
-            return found;
-        }
-    }
-    return null;
-}
-
-// Snapshots the Execution of every same-origin global in this Page — the root
-// frame, descendant iframes, popups (and their descendants), and each frame's
-// worker scopes — into `arena`.
-//
-// The returned set is fixed, so a caller may run user JS (which can create or
-// tear down frames/workers) while walking it without invalidating the slice.
-pub fn executionsForOrigin(self: *Page, arena: Allocator, origin: []const u8) ![]*js.Execution {
-    var list: std.ArrayList(*js.Execution) = .empty;
-    try appendFrameExecutions(&self.frame, origin, arena, &list);
-    for (self.popups.items) |popup| {
-        try appendFrameExecutions(popup, origin, arena, &list);
-    }
-    return list.items;
+// Appends the Execution of every global in this Page with `origin`: the root
+// frame, descendant iframes, and each frame's worker scopes.
+pub fn appendExecutionsForOrigin(self: *Page, arena: Allocator, origin: []const u8, list: *std.ArrayList(*js.Execution)) !void {
+    try appendFrameExecutions(&self.frame, origin, arena, list);
 }
 
 fn appendFrameExecutions(frame: *Frame, origin: []const u8, arena: Allocator, list: *std.ArrayList(*js.Execution)) !void {

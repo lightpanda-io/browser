@@ -111,13 +111,13 @@ _cross_origin_wrapper: CrossOriginWindow,
 // we're still alive. Only valid if `!_opener.?._closed`.
 _opener: ?*Window = null,
 
-// True after window.close. The Frame itself stays alive (parked in
-// page.closed_frames until Page.deinit) so cached references to this Window
-// don't dangle, but the popup is neutered: dropped from page.popups, its
-// transfers aborted, scheduler reset, and unreachable for events / name lookup.
+// True after window.close. The popup's Page stays alive (parked in its group
+// until the group goes) so cached references to this Window don't dangle, but
+// it is neutered: its transfers aborted, scheduler reset, and unreachable for
+// events / name lookup.
 _closed: bool = false,
 
-// Popup name (owned by page.arena)
+// Browsing context name (owned by the group's arena)
 _name: []const u8 = "",
 
 pub fn deinit(self: *Window, group: *PageGroup) void {
@@ -637,7 +637,7 @@ pub fn getComputedStyle(_: *const Window, element: *Element, pseudo_element: ?[]
 }
 
 // window.open(url?, target?, features?) — v1 scope:
-//   * Always creates a new popup Frame on the Page (sibling to the root).
+//   * Opens a new Page, in our group unless it's noopener.
 //   * Honors `noopener` / `noreferrer` tokens in `features` (opener=null,
 //     return value=null). Geometry (width, height, ...) ignored.
 //   * `target` values `_self` / `_parent` / `_top` navigate the current frame.
@@ -681,13 +681,12 @@ pub fn open(self: *Window, url_: ?[]const u8, target_: ?[]const u8, features_: ?
         return Access.init(frame.window, nav_target.window);
     }
 
-    const page = frame.page;
-
-    // Name-based reuse: if a popup with this name already exists, reuse it.
+    // Name-based reuse: if a window of our group has this name, reuse it.
     // `_blank` is reserved and never reuses.
     const is_named = target.len > 0 and !std.ascii.eqlIgnoreCase(target, "_blank");
     if (is_named) {
-        if (page.findPopupByName(target)) |existing| {
+        if (frame.page_group.findWindowByName(target)) |existing_page| {
+            const existing = &existing_page.frame;
             if (raw_url.len > 0) {
                 try frame.scheduleNavigation(raw_url, .{
                     .reason = .script,
@@ -701,7 +700,6 @@ pub fn open(self: *Window, url_: ?[]const u8, target_: ?[]const u8, features_: ?
         }
     }
 
-    // Spawn a new popup Frame as a sibling of the root.
     const popup = try frame.openPopup(.{
         .url = raw_url,
         .name = target,
@@ -719,10 +717,10 @@ pub fn close(self: *Window) void {
         return;
     }
 
-    // Per spec, close() is only honored on script-opened windows. That
-    // maps exactly to membership in page.popups.
+    // Per spec, close() is only honored on script-opened windows.
     const frame = self._frame.get() orelse return;
-    if (std.mem.findScalar(*Frame, frame.page.popups.items, frame) == null) {
+    const page = frame.page;
+    if (frame != &page.frame or !page.script_opened) {
         return;
     }
 
@@ -730,8 +728,8 @@ pub fn close(self: *Window) void {
     // (window.open(...) returns the window). It would be nice to be able to
     // free this now (just like it would be nice to be more pro-active about
     // freeing workers), but, for now, we don't have the infrastructure to do
-    // this safely so doing it on page tear down is our only option.
-    frame.discard() catch @panic("OOM");
+    // this safely so the Page's group tears it down.
+    frame._session.closePopup(page) catch @panic("OOM");
 }
 
 pub fn focus(_: *Window) void {}

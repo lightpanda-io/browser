@@ -808,8 +808,12 @@ fn onJavascriptDialogOpening(ptr: *anyopaque, event: *const Notification.Javascr
 }
 
 // The page whose nodes and persisted values these belong to is going away.
-fn onFrameRemove(ptr: *anyopaque, _: Notification.FrameRemove) !void {
+fn onFrameRemove(ptr: *anyopaque, event: Notification.FrameRemove) !void {
     const bidi: *BiDi = @ptrCast(@alignCast(ptr));
+    // a popup's page isn't ours
+    if (rootContext(bidi, event.frame_id) == null) {
+        return;
+    }
     bidi.resetRealm();
 }
 
@@ -1134,6 +1138,26 @@ test "bidi.browsing_context: window realm lifecycle" {
     try ctx.expectSentEvent("script.realmDestroyed", .{ .realm = realm1 });
     try ctx.expectSentEvent("script.realmCreated", .{ .realm = realm2, .type = "window", .context = context_id, .origin = "http://127.0.0.1:9582" });
     try ctx.expectSentResult(.{ .navigation = &bc.navigation_id }, .{ .id = 3 });
+}
+
+test "bidi.browsing_context: a popup's close keeps the window realm" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.startSession();
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"script"} } });
+    try ctx.processMessage(.{ .id = 2, .method = "browsingContext.create", .params = .{ .type = "tab" } });
+
+    const bc = &(ctx.bidi().browsing_context orelse return error.NoBrowsingContext);
+    const realm = try testing.arena.dupe(u8, &bc.realm_id);
+
+    const session = ctx.bidi().user_context.session;
+    const frame = session.currentFrame().?;
+    const popup = try frame.openPopup(.{ .url = "about:blank", .name = "", .opener = frame.window });
+    popup.window.close();
+    _ = try session.processQueuedNavigation();
+
+    try testing.expectEqual(realm, &bc.realm_id);
 }
 
 test "bidi.browsing_context: setViewport" {
