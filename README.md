@@ -48,6 +48,15 @@ See [benchmark details](https://github.com/lightpanda-io/demo/blob/main/BENCHMAR
 
 ### Install
 
+**One-liner**
+
+Latest release for Linux and MacOS:
+```console
+curl -fsSL https://pkg.lightpanda.io/install.sh | bash
+```
+
+Add `-s nightly` after `bash` for the latest nightly build.
+
 **Package Managers**
 
 Latest nightly from Homebrew:
