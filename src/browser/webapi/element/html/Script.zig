@@ -139,16 +139,17 @@ pub const Build = struct {
         self._src = self.asElement().getAttributeInterned("src");
     }
 
-    pub fn parserCreated(node: *Node) void {
+    // The parser prepares the script now, whether or not it then runs it
+    // (detached, in a template): it stops being parser-inserted, and is
+    // force-async until the prepare goes ahead (Frame.scriptAddedCallback).
+    // A fragment parse (innerHTML, DOMParser) doesn't prepare.
+    pub fn complete(node: *Node, frame: *Frame) !void {
+        if (frame._parse_mode == .fragment) {
+            return;
+        }
         const self = node.as(Script);
-        self._parser_inserted = true;
-        self._force_async = false;
-    }
-
-    pub fn complete(node: *Node, _: *Frame) !void {
-        const self = node.as(Script);
-        const element = self.asElement();
-        self._src = element.getAttributeInterned("src");
+        self._parser_inserted = false;
+        self._force_async = self.asElement().getAttributeInterned("async") == null;
     }
 
     pub fn attributeChange(element: *Element, name: String, _: String, frame: *Frame) !void {
