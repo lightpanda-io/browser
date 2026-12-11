@@ -1,0 +1,6 @@
+<!doctype html>
+<title>pending</title>
+<script>
+  globalThis.startupRuns = (globalThis.startupRuns || 0) + 1;
+  document.title = globalThis.startupConfigured ? "configured" : "missing";
+</script>
