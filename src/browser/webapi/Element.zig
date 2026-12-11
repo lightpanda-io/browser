@@ -2779,6 +2779,18 @@ pub fn getTag(self: *const Element) Tag {
     };
 }
 
+pub fn setPointerCapture(self: *Element, pointer_id: i32, frame: *Frame) !void {
+    return user_input.setPointerCapture(self, pointer_id, frame);
+}
+
+pub fn releasePointerCapture(self: *Element, pointer_id: i32, frame: *Frame) !void {
+    return user_input.releasePointerCapture(self, pointer_id, frame);
+}
+
+pub fn hasPointerCapture(self: *Element, pointer_id: i32, frame: *Frame) bool {
+    return user_input.hasPointerCapture(self, pointer_id, frame);
+}
+
 pub fn ownerFrame(self: *const Element, frame: *const Frame) ?*Frame {
     return self.asConstNode().ownerFrame(frame);
 }
@@ -3255,6 +3267,9 @@ pub const JsApi = struct {
     pub const getElementsByClassName = bridge.function(Element.getElementsByClassName, .{});
     pub const children = bridge.accessor(Element.getChildren, null, .{ .cache = .{ .private = "children" } });
     pub const focus = bridge.function(Element.focus, .{});
+    pub const setPointerCapture = bridge.function(Element.setPointerCapture, .{});
+    pub const releasePointerCapture = bridge.function(Element.releasePointerCapture, .{});
+    pub const hasPointerCapture = bridge.function(Element.hasPointerCapture, .{});
     pub const blur = bridge.function(Element.blur, .{});
     pub const scrollIntoView = bridge.function(Element.scrollIntoView, .{});
     pub const scrollIntoViewIfNeeded = bridge.function(Element.scrollIntoViewIfNeeded, .{});

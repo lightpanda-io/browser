@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<body style="margin:0">
+<div id="thumb" style="position:absolute;left:0;top:0;width:100px;height:50px"></div>
+<div id="other" style="position:absolute;left:200px;top:0;width:100px;height:50px"></div>
+<div id="third" style="position:absolute;left:0;top:100px;width:100px;height:50px"></div>
+<script>
+  // Pointer events with their pointerId, and the mouse events that aren't
+  // boundary events, on the three boxes or the document.
+  window.events = [];
+  const types = ['pointerover', 'pointerout', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel',
+    'gotpointercapture', 'lostpointercapture', 'mousedown', 'mousemove', 'mouseup', 'click'];
+  for (const type of types) {
+    document.addEventListener(type, e => {
+      const name = e.target === document ? 'document' : e.target.id;
+      if (!name) return;
+      events.push(`${type}@${name}` + (type === 'click' || !e.pointerType ? '' : `#${e.pointerId}`));
+    }, true);
+  }
+</script>
+</body>

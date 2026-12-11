@@ -29,6 +29,7 @@ const lp = @import("lightpanda");
 
 const Frame = @import("../Frame.zig");
 const observers = @import("observers.zig");
+const user_input = @import("user_input.zig");
 const StyleManager = @import("../StyleManager.zig");
 
 const Node = @import("../webapi/Node.zig");
@@ -103,6 +104,7 @@ pub fn childInserted(parent: *Node, child: *Node, frame: *Frame) void {
 
 pub fn childRemoved(parent: *Node, child: *Node, previous_sibling: ?*Node, next_sibling: ?*Node, frame: *Frame) void {
     hoverDetached(parent, child, frame);
+    user_input.captureDetached(child, frame);
     treeChanged(parent, child, previous_sibling, next_sibling, .removed, frame);
 }
 
