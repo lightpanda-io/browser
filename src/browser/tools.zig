@@ -362,6 +362,55 @@ pub const ToolError = error{
     OutOfMemory,
 };
 
+/// Every way a tool call can fail, named for clients that branch on it
+/// rather than read the message. MCP reports the tag as
+/// `_meta["io.lightpanda/errorCode"]`, so the tag names are a public
+/// contract: add to the list, never rename.
+pub const ErrorCode = enum {
+    no_page,
+    /// Telemetry counts it as `invalid_params`.
+    invalid_params,
+    invalid_selector,
+    invalid_node_type,
+    /// Page script threw or its promise rejected.
+    script_error,
+    action_refused,
+    node_not_found,
+    navigation_failed,
+    navigation_timeout,
+    cancelled,
+    timeout,
+    internal_error,
+    out_of_memory,
+    /// The REPL falls back to a chat model for the tools that have a prompt
+    /// form; every other caller just reports it.
+    missing_api_key,
+    /// goto over MCP: the page answered 4xx/5xx.
+    http_error,
+    /// goto over MCP: a bot challenge answered instead of the page.
+    blocked,
+    /// An in-band failure nothing names more precisely.
+    tool_error,
+};
+
+pub fn errorCode(err: ToolError) ErrorCode {
+    return switch (err) {
+        error.FrameNotLoaded => .no_page,
+        error.InvalidParams => .invalid_params,
+        error.InvalidSelector => .invalid_selector,
+        error.InvalidNodeType => .invalid_node_type,
+        error.ScriptError => .script_error,
+        error.ActionRefused => .action_refused,
+        error.NodeNotFound => .node_not_found,
+        error.NavigationFailed => .navigation_failed,
+        error.NavigationTimeout => .navigation_timeout,
+        error.Cancelled => .cancelled,
+        error.Timeout => .timeout,
+        error.InternalError => .internal_error,
+        error.OutOfMemory => .out_of_memory,
+    };
+}
+
 /// LLM-facing message for a tool failure. Bare error names leave the model
 /// retrying blind; spell out the recovery for errors it can act on.
 pub fn errorMessage(err: ToolError) []const u8 {
@@ -382,13 +431,10 @@ pub fn errorMessage(err: ToolError) []const u8 {
     };
 }
 
-/// Outcome of running a tool against the page. Operational failures (OOM,
-/// missing page, invalid params) come out as Zig errors on the enclosing
-/// `!ToolResult`; `is_error = true` is the in-band signal for a JS-level
-/// failure (V8 caught a throw inside `evaluate`/`extract`) or any failure whose
-/// message carries detail the model needs — the LLM consumes `text` either way
-/// to self-correct. Non-evaluate tools always set `is_error =
-/// false` on success.
+/// Outcome of running a tool against the page. A failure with a fixed message
+/// (`errorMessage`) comes out as a Zig error on the enclosing `!ToolResult`;
+/// `is_error = true` is the in-band signal for one whose text carries detail
+/// the model needs.
 pub const ToolResult = struct {
     text: []const u8,
     is_error: bool = false,
@@ -413,21 +459,14 @@ pub const ToolResult = struct {
     /// The engine that answered a `search`, or the last one that failed: with
     /// `.auto`, which keys are set doesn't say which one it was.
     search_engine: ?[]const u8 = null,
-    /// Set when a caller acts on an in-band failure's kind rather than only
-    /// reporting its text. Implies `is_error`.
-    failure: ?FailureKind = null,
+    /// What an in-band failure was, when something names it. Implies
+    /// `is_error`; without it a client sees `tool_error`.
+    failure: ?ErrorCode = null,
 
-    const FailureKind = enum {
-        /// Telemetry counts it as `invalid_params`.
-        invalid_params,
-        /// The REPL falls back to a chat model for the tools that have a
-        /// prompt form; every other caller just reports it.
-        missing_api_key,
-        navigation_failed,
-        /// Page script threw or its promise rejected.
-        script,
-        action_refused,
-    };
+    pub fn errorCode(self: *const ToolResult) ?ErrorCode {
+        if (!self.is_error) return null;
+        return self.failure orelse .tool_error;
+    }
 
     fn invalidParams(text: []const u8) ToolResult {
         return .{ .text = text, .is_error = true, .failure = .invalid_params };
@@ -1003,14 +1042,20 @@ fn weaknessNote(arena: std.mem.Allocator, frame: *const lp.Frame) !?[]const u8 {
     return try std.mem.join(arena, " ", notes.items);
 }
 
+/// A document arrived, but not the one asked for: an error page or a bot
+/// challenge.
+pub fn navError(frame: *const lp.Frame) ?enum { http_error, blocked } {
+    if (frame._bot_challenge != null) return .blocked;
+    const status = frame._http_status orelse return null;
+    return if (status >= 400) .http_error else null;
+}
+
 /// Error and challenge pages would otherwise read as the requested content.
 fn navErrorNote(arena: std.mem.Allocator, frame: *const lp.Frame) !?[]const u8 {
-    if (frame._bot_challenge) |challenge| {
-        return try arena.print("Blocked by a {s} bot challenge (HTTP {s}): this is not the requested content.", .{ @tagName(challenge), navStatus(arena, frame) });
-    }
-    const status = frame._http_status orelse return null;
-    if (status < 400) return null;
-    return try arena.print("HTTP {s}: this is likely an error or rate-limit page, not the requested content.", .{navStatus(arena, frame)});
+    return switch (navError(frame) orelse return null) {
+        .blocked => try arena.print("Blocked by a {s} bot challenge (HTTP {s}): this is not the requested content.", .{ @tagName(frame._bot_challenge.?), navStatus(arena, frame) }),
+        .http_error => try arena.print("HTTP {s}: this is likely an error or rate-limit page, not the requested content.", .{navStatus(arena, frame)}),
+    };
 }
 
 fn execGoto(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError![]const u8 {
@@ -1780,7 +1825,7 @@ fn runEval(
 
     const js_result = ls.local.compileAndRun(script, null) catch |err| {
         if (err == error.CompilationError) if (fallback) |fb| return runEval(arena, page, fb, null, pending_out, encoding);
-        return .{ .text = try formatJsError(arena, &try_catch, err), .is_error = true, .failure = .script };
+        return .{ .text = try formatJsError(arena, &try_catch, err), .is_error = true, .failure = .script_error };
     };
 
     if (js_result.isPromise()) {
@@ -1796,7 +1841,7 @@ fn runEval(
 
     const text = evalResultText(arena, js_result, encoding) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return .{ .text = try formatJsError(arena, &try_catch, err), .is_error = true, .failure = .script },
+        else => return .{ .text = try formatJsError(arena, &try_catch, err), .is_error = true, .failure = .script_error },
     };
     return .{ .text = text };
 }
@@ -1808,9 +1853,9 @@ fn settledResult(arena: std.mem.Allocator, promise: lp.js.Promise, try_catch: *l
     if (!rejected and settled.isUndefined()) return .{ .text = if (encoding == .json) "null" else "" };
     const text = (if (rejected) settled.toStringSliceWithAlloc(arena) else evalResultText(arena, settled, encoding)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return .{ .text = try formatJsError(arena, try_catch, err), .is_error = true, .failure = .script },
+        else => return .{ .text = try formatJsError(arena, try_catch, err), .is_error = true, .failure = .script_error },
     };
-    return .{ .text = text, .is_error = rejected, .failure = if (rejected) .script else null };
+    return .{ .text = text, .is_error = rejected, .failure = if (rejected) .script_error else null };
 }
 
 /// Runs `page` until `promise` settles. Returns the error result when it
