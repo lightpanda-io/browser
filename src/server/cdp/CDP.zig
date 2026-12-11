@@ -966,7 +966,11 @@ pub const BrowserContext = struct {
         const target = kv.value.target;
         if (target.session_id) |primary| {
             if (std.mem.eql(u8, primary, session_id)) {
-                target.session_id = null;
+                // Like Chrome, the target's other sessions keep control of
+                // it. The oldest one becomes the primary.
+                target.session_id = for (self.attached_sessions.values()) |attached| {
+                    if (attached.target == target) break attached.id;
+                } else null;
             }
         }
         if (kv.value.domains.contains(.network)) {
