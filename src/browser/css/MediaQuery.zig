@@ -28,6 +28,9 @@
 //!               `device-width` / `min-device-width` / `max-device-width`,
 //!               `device-height` / `min-device-height` / `max-device-height`,
 //!               `orientation` (portrait | landscape).
+//!   - User preferences (Media Queries Level 5 §12), at the values of a
+//!     browser with none set: `prefers-color-scheme` (light),
+//!     `prefers-reduced-motion` and `prefers-contrast` (no-preference).
 //!   - Range form for `width` / `height` / `device-*`: `(width >= 600px)`,
 //!     `(600px < width)`, `(400px <= width < 800px)`.
 //!   - Length values: `<number>px`, `<number>em` (1em = 16px),
@@ -350,7 +353,7 @@ fn viewportSize(name: []const u8, viewport: Viewport) ?f64 {
     return null;
 }
 
-const max_feature_name_len = 17;
+const max_feature_name_len = 22; // "prefers-reduced-motion"
 
 /// Map the deprecated `device-*` features onto their viewport counterparts.
 /// `device-width` is the width of the output device; we have no separate
@@ -404,7 +407,19 @@ fn evalNameValue(name: []const u8, value: []const u8, viewport: Viewport) bool {
         if (std.ascii.eqlIgnoreCase(value, "portrait")) return viewport.height > viewport.width;
         return false;
     }
+    if (userPreference(lname)) |preference| {
+        return std.ascii.eqlIgnoreCase(value, preference);
+    }
     return false;
+}
+
+/// The value a user preference feature reports when the user has set no
+/// preference, as Chrome does by default.
+fn userPreference(lname: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, lname, "prefers-color-scheme")) return "light";
+    if (std.mem.eql(u8, lname, "prefers-reduced-motion")) return "no-preference";
+    if (std.mem.eql(u8, lname, "prefers-contrast")) return "no-preference";
+    return null;
 }
 
 fn evalBoolean(name: []const u8, viewport: Viewport) bool {
@@ -417,6 +432,11 @@ fn evalBoolean(name: []const u8, viewport: Viewport) bool {
     if (std.mem.eql(u8, lname, "width")) return viewport.width > 0;
     if (std.mem.eql(u8, lname, "height")) return viewport.height > 0;
     if (std.mem.eql(u8, lname, "orientation")) return true;
+    if (userPreference(lname)) |preference| {
+        // `no-preference` is the false value of these features in a boolean
+        // context (Media Queries 5 §12).
+        return !std.mem.eql(u8, preference, "no-preference");
+    }
     return false;
 }
 
@@ -618,10 +638,29 @@ test "MediaQuery: bare 0 is valid" {
 test "MediaQuery: unknown feature is false" {
     const v = Viewport.default;
     try testing.expect(!matches("(monochrome)", v));
-    try testing.expect(!matches("(prefers-color-scheme: dark)", v));
-    try testing.expect(!matches("(prefers-reduced-motion: reduce)", v));
+    try testing.expect(!matches("(prefers-reduced-transparency: reduce)", v));
     try testing.expect(!matches("(hover: hover)", v));
     try testing.expect(!matches("(color)", v));
+}
+
+test "MediaQuery: user preferences report no preference" {
+    const v = Viewport.default;
+    try testing.expect(matches("(prefers-color-scheme: light)", v));
+    try testing.expect(matches("(PREFERS-COLOR-SCHEME: Light)", v));
+    try testing.expect(matches("(prefers-color-scheme)", v));
+    try testing.expect(!matches("(prefers-color-scheme: dark)", v));
+    try testing.expect(!matches("(prefers-color-scheme: no-preference)", v));
+    try testing.expect(!matches("(prefers-color-scheme: blue)", v));
+    try testing.expect(matches("not all and (prefers-color-scheme: dark)", v));
+    try testing.expect(matches("screen and (prefers-color-scheme: light)", v));
+
+    try testing.expect(matches("(prefers-reduced-motion: no-preference)", v));
+    try testing.expect(!matches("(prefers-reduced-motion: reduce)", v));
+    try testing.expect(!matches("(prefers-reduced-motion)", v));
+
+    try testing.expect(matches("(prefers-contrast: no-preference)", v));
+    try testing.expect(!matches("(prefers-contrast: more)", v));
+    try testing.expect(!matches("(prefers-contrast)", v));
 }
 
 test "MediaQuery: malformed value is false" {
