@@ -21,26 +21,28 @@ const lp = @import("lightpanda");
 
 const App = @import("../App.zig");
 const Config = @import("../Config.zig");
+const Notification = @import("../Notification.zig");
 
+const Window = @import("webapi/Window.zig");
 const storage = @import("webapi/storage/storage.zig");
-const IdbManager = @import("webapi/storage/idb/idb.zig").Manager;
 const CacheStore = @import("webapi/cache/Store.zig");
-const Factory = @import("Factory.zig");
 const EventTarget = @import("webapi/EventTarget.zig");
 const Navigation = @import("webapi/navigation/Navigation.zig");
+const IdbManager = @import("webapi/storage/idb/idb.zig").Manager;
+const SharedWorkerGlobalScope = @import("webapi/SharedWorkerGlobalScope.zig");
+const ServiceWorkerGlobalScope = @import("webapi/ServiceWorkerGlobalScope.zig");
 
 const URL = @import("URL.zig");
 const Page = @import("Page.zig");
 const Frame = @import("Frame.zig");
+const Factory = @import("Factory.zig");
 const Browser = @import("Browser.zig");
+const PageGroup = @import("PageGroup.zig");
 pub const Runner = @import("Runner.zig");
-const Notification = @import("../Notification.zig");
-const QueuedNavigation = Frame.QueuedNavigation;
-const SharedWorkerGlobalScope = @import("webapi/SharedWorkerGlobalScope.zig");
-const ServiceWorkerGlobalScope = @import("webapi/ServiceWorkerGlobalScope.zig");
 
 const log = lp.log;
 const ArenaPool = App.ArenaPool;
+const QueuedNavigation = Frame.QueuedNavigation;
 
 // A Session represents a browsing context group (cookie jar, session storage,
 // navigation history) within a Browser. It owns a set of live Pages — each a
@@ -69,9 +71,16 @@ inject_scripts: []const []const u8 = &.{},
 // Shared allocator. Used by Session itself and borrowed by Pages.
 arena_pool: *ArenaPool,
 
-// All live top-level Pages. During a root navigation this transiently holds
-// both the live page and its in-flight replacement.
+// All live top-level Pages, popups included, oldest first: a replacement
+// takes its page's slot, so pages[0] stays the first page opened. During a
+// root navigation this transiently holds both the live page and its in-flight
+// replacement.
 pages: std.ArrayList(*Page) = .empty,
+
+// Monotonic creation counter for BroadcastChannels in this Session. A
+// postMessage captures the current value so delivery targets only channels
+// that existed when it was called
+broadcast_sequence: u64 = 0,
 
 // Live SharedWorkerGlobalScopes, keyed by "url\x00name", so every
 // `new SharedWorker(url, name)` in the session connects to the same instance.
@@ -83,6 +92,10 @@ shared_workers: std.StringHashMapUnmanaged(*SharedWorkerGlobalScope) = .empty,
 service_workers: std.StringHashMapUnmanaged(*ServiceWorkerGlobalScope) = .empty,
 
 _page_destruction_queue: std.ArrayList(*Page) = .empty,
+
+// Popups whose window.close() ran. Their frames stopped right away; they
+// leave `pages` at the next processQueuedNavigation, outside any JS call.
+_closing_pages: std.ArrayList(*Page) = .empty,
 
 // Round-robin cursor for fair page iteration (processQueuedNavigation)
 _nav_cursor: usize = 0,
@@ -297,12 +310,12 @@ pub fn hasPage(self: *const Session) bool {
 }
 
 // Allocate and initialize a Page.
-fn allocatePage(self: *Session, frame_id: u32) !*Page {
+fn allocatePage(self: *Session, frame_id: u32, group: ?*PageGroup) !*Page {
     const browser = self.browser;
     const page = try browser.page_pool.create(browser.allocator);
     errdefer browser.page_pool.destroy(page);
 
-    try Page.init(page, self, frame_id);
+    try Page.init(page, self, frame_id, group);
     return page;
 }
 
@@ -313,6 +326,12 @@ fn queuePageDestruction(self: *Session, page: *Page) void {
         return;
     }
     page.destroying = true;
+    if (std.mem.findScalar(*Page, self._closing_pages.items, page)) |i| {
+        _ = self._closing_pages.swapRemove(i);
+    }
+    if (!page._frame_torn_down) {
+        page.group.forgetOpener(page.frame.window);
+    }
     self._page_destruction_queue.append(self.arena.allocator(), page) catch @panic("OOM");
 }
 
@@ -339,8 +358,18 @@ fn retire(self: *Session, page: *Page) void {
 
 fn removePageFromList(self: *Session, page: *Page) void {
     if (std.mem.findScalar(*Page, self.pages.items, page)) |i| {
-        _ = self.pages.swapRemove(i);
+        // Ordered, so pages[0] stays the oldest page (see `pages`).
+        _ = self.pages.orderedRemove(i);
     }
+}
+
+// Moves `new`, the last page in the list, to `old`'s slot, which `old` leaves.
+fn takeSlot(self: *Session, old: *Page, new: *Page) void {
+    const pages = self.pages.items;
+    const i = std.mem.findScalar(*Page, pages, old) orelse return;
+    const j = std.mem.findScalar(*Page, pages, new) orelse return;
+    pages[i] = new;
+    _ = self.pages.orderedRemove(j);
 }
 
 // Tear down the currently-active Page. Dispatches `frame_remove` first
@@ -361,8 +390,8 @@ fn removePageFromList(self: *Session, page: *Page) void {
 // NOT a substitute for the careful 5-step sequence in commitPendingPage,
 // which interleaves the OLD-page teardown with the pending-page promotion
 // in a specific order.
-fn tearDownPage(self: *Session, page: *Page) void {
-    self.notification.dispatch(.frame_remove, .{ .frame_id = page.frame._frame_id });
+fn tearDownPage(self: *Session, page: *Page, closing: bool) void {
+    self.notification.dispatch(.frame_remove, .{ .frame_id = page.frame._frame_id, .closing = closing });
     self.retire(page);
 }
 
@@ -375,12 +404,15 @@ fn tearDownPage(self: *Session, page: *Page) void {
 // On any failure after allocation, the errdefers roll back the Page
 // and `active`, leaving the session pageless (the caller is responsible
 // for any prior teardown of an old page).
-fn installNewActivePage(self: *Session, frame_id: u32) !*Frame {
-    const page = try self.allocatePage(frame_id);
+//
+// `index`: the slot the page takes (a replaced page's), else the end.
+fn installNewActivePage(self: *Session, frame_id: u32, group: ?*PageGroup, index: ?usize) !*Frame {
+    const page = try self.allocatePage(frame_id, group);
     errdefer self.queuePageDestruction(page);
 
-    try self.pages.append(self.arena.allocator(), page);
-    errdefer _ = self.pages.pop();
+    const i = index orelse self.pages.items.len;
+    try self.pages.insert(self.arena.allocator(), i, page);
+    errdefer _ = self.pages.orderedRemove(i);
 
     const frame = &page.frame;
     // Inform CDP the main frame has been created so it can point its page
@@ -398,7 +430,7 @@ pub fn createPage(self: *Session) !PageHandle {
     }
 
     const frame_id = self.nextFrameId();
-    const frame = try self.installNewActivePage(frame_id);
+    const frame = try self.installNewActivePage(frame_id, null, null);
 
     frame.document._ready_state = .complete;
     try self.createNavigation(frame);
@@ -406,9 +438,103 @@ pub fn createPage(self: *Session) !PageHandle {
     return .{ .session = self, .frame_id = frame_id };
 }
 
+pub const OpenPopupOpts = struct {
+    url: [:0]const u8,
+    name: []const u8,
+    opener: ?*Window, // null: noopener, the popup gets a PageGroup of its own.
+    initiator_origin: ?[]const u8, // The origin of the frame that opens it.
+};
+
+// A new top-level browsing context, opened by `opener_page`'s script
+pub fn openPopup(self: *Session, opener_page: *Page, opts: OpenPopupOpts) !*Frame {
+    const frame_id = self.nextFrameId();
+    const group = if (opts.opener != null) opener_page.group else null;
+    const popup = try self.installNewActivePage(frame_id, group, null);
+    const page = popup.page;
+    errdefer self.closePage(frame_id);
+    page.script_opened = true;
+
+    // A popup is a top-level browsing context: it has its own session history.
+    try self.createNavigation(popup);
+
+    popup.window._opener = opts.opener;
+    if (opts.name.len > 0 and
+        !std.ascii.eqlIgnoreCase(opts.name, "_blank") and
+        !std.ascii.eqlIgnoreCase(opts.name, "_self") and
+        !std.ascii.eqlIgnoreCase(opts.name, "_parent") and
+        !std.ascii.eqlIgnoreCase(opts.name, "_top"))
+    {
+        popup.window._name = try page.arena.dupe(u8, opts.name);
+    }
+
+    const owner = self.popupOwner(opener_page);
+    try owner.popups.append(owner.arena, frame_id);
+    // the tools count them: a popup that never opened mustn't be one
+    errdefer _ = owner.popups.pop();
+    page.popup_owner = owner.frame._frame_id;
+
+    popup.navigate(opts.url, .{ .reason = .script, .initiator_origin = opts.initiator_origin }) catch |err| {
+        log.debug(.frame, "popup navigate failure", .{ .url = opts.url, .err = err });
+        return err;
+    };
+    return popup;
+}
+
+// The Page whose `popups` lists `page`'s windows
+pub fn popupOwner(self: *Session, page: *Page) *Page {
+    const owner_id = page.popup_owner orelse return page;
+    return self.livePage(owner_id) orelse page;
+}
+
+// window.close() of a popup. Frames stop now and the Page at the next
+// processQueuedNavigation (we're in the popup's JS, or its opener's).
+pub fn closePopup(self: *Session, page: *Page) !void {
+    try self._closing_pages.ensureUnusedCapacity(self.arena.allocator(), 1);
+    page.frame.close();
+    self._closing_pages.appendAssumeCapacity(page);
+}
+
+fn processClosingPages(self: *Session) bool {
+    if (self._closing_pages.items.len == 0) {
+        return false;
+    }
+
+    // A page closed another way since (CDP, a replacement's commit) left the
+    // list (queuePageDestruction). Popped, since closing one can remove others.
+    while (self._closing_pages.pop()) |page| {
+        self.notification.dispatch(.frame_remove, .{ .frame_id = page.frame._frame_id, .closing = true });
+        if (page.replacement) |pending| {
+            self.discardPendingPage(pending);
+        }
+        self.removePageFromList(page);
+
+        if (page.group.isShared() == false) {
+            self.queuePageDestruction(page);
+            continue;
+        }
+        // The other Pages' JS can still use its Window: its frames stay until
+        // the group goes.
+        page.group.forgetOpener(page.frame.window);
+        page.group.parkPage(page) catch |err| {
+            log.err(.browser, "park closed popup", .{ .err = err });
+            self.queuePageDestruction(page);
+        };
+    }
+    return true;
+}
+
 // Tear down the live page for `frame_id` and any in-flight replacement.
 pub fn closePage(self: *Session, frame_id: u32) void {
     const live = self.livePage(frame_id) orelse return;
+
+    // Its popups go with it. Chrome keeps them open, as tabs of their own,
+    // but ours aren't targets a client can see or close yet (CDP, BiDi), and
+    // the agent's tools would fall back to one as pages[0].
+    for (live.popups.items) |popup_id| {
+        if (popup_id != frame_id) {
+            self.closePage(popup_id);
+        }
+    }
 
     // If a navigation is in flight, drop the pending Page first. Its
     // transfer was protected from abort to survive commitPendingPage's
@@ -417,7 +543,7 @@ pub fn closePage(self: *Session, frame_id: u32) void {
     if (self.replacementOf(live)) |pending| {
         self.discardPendingPage(pending);
     }
-    self.tearDownPage(live);
+    self.tearDownPage(live, true);
 }
 
 // Creates the session history of `frame`, a new top-level browsing context:
@@ -473,6 +599,7 @@ pub fn navigationFor(self: *const Session, frame: *const Frame) *Navigation {
 // We queue then process so that there is a single place (processDestroyQueues)
 // where pages get destroyed.
 pub fn closeAllPages(self: *Session) void {
+    self._closing_pages.clearRetainingCapacity();
     for (self.pages.items) |page| {
         page.frame.abortTransfers();
         self.queuePageDestruction(page);
@@ -563,8 +690,13 @@ pub fn currentFrame(self: *Session) ?*Frame {
         // when the Runtime calls into it.
         const followed = self._followed_popup orelse return override_frame;
         if (!followed.explicit) return override_frame;
-        const popup = override_frame.page.findFrameByFrameId(followed.frame_id) orelse return override_frame;
-        return if (popup.parent == null) popup else override_frame;
+        const popup = self.findFrameByFrameId(followed.frame_id) orelse return override_frame;
+        // a window this page opened, not another page's
+        const owner = self.popupOwner(override_frame.page);
+        if (popup.parent != null or std.mem.findScalar(u32, owner.popups.items, followed.frame_id) == null) {
+            return override_frame;
+        }
+        return popup;
     }
     if (self._followed_popup) |followed| {
         if (self.findFrameByFrameId(followed.frame_id)) |frame| {
@@ -677,6 +809,23 @@ pub fn runPumped(self: *Session, comptime func: anytype, args: anytype) @TypeOf(
     return call.result;
 }
 
+// Snapshots the Execution of every global with `origin` in the live Pages:
+// their frames, descendant iframes and each frame's worker scopes.
+//
+// The returned set is fixed, so a caller may run user JS (which can create or
+// tear down frames/workers) while walking it without invalidating the slice.
+pub fn executionsForOrigin(self: *Session, arena: std.mem.Allocator, origin: []const u8) ![]*lp.js.Execution {
+    var list: std.ArrayList(*lp.js.Execution) = .empty;
+    for (self.pages.items) |page| {
+        if (page.replaces != null) {
+            // pending, its replaced page is the live one
+            continue;
+        }
+        try page.appendExecutionsForOrigin(arena, origin, &list);
+    }
+    return list.items;
+}
+
 pub fn scheduleNavigation(_: *Session, frame: *Frame) !void {
     return frame.page.scheduleNavigation(frame);
 }
@@ -686,6 +835,10 @@ pub fn scheduleNavigation(_: *Session, frame: *Frame) !void {
 // just once, signal the caller, and have them call again. We use a cursor
 // to prevent one page from starving the rest.
 pub fn processQueuedNavigation(self: *Session) !bool {
+    if (self.processClosingPages()) {
+        return true;
+    }
+
     const pages = self.pages.items;
     if (pages.len == 0) {
         return false;
@@ -729,6 +882,10 @@ fn processPageQueuedNavigation(self: *Session, page: *Page) !void {
         // is different enough that have two distinct code blocks is, imo,
         // better. Yes, there will be duplication.
         navigations.clearRetainingCapacity();
+        if (page.group.isShared()) {
+            // Navigates in place, like an iframe: see PageGroup.isShared.
+            return self.processFrameNavigation(&page.frame, page.frame._queued_navigation.?);
+        }
         return self.processRootQueuedNavigation(page);
     }
 
@@ -799,8 +956,8 @@ fn processFrameNavigation(self: *Session, frame: *Frame, qn: *QueuedNavigation) 
     frame._queued_navigation = null;
     defer qn.release();
 
-    // A popup whose window was close()'d is parked in page.closed_frames and
-    // torn down at Page.deinit. It must never be navigated. This navigation
+    // A popup whose window was close()'d is parked in its group and torn
+    // down with it. It must never be navigated. This navigation
     // can happen _after_ window.close() has been called (because JS can do
     // anything with that window), so the safest place to prevent navigation
     // from happening is here.
@@ -818,14 +975,10 @@ fn processFrameNavigation(self: *Session, frame: *Frame, qn: *QueuedNavigation) 
 }
 
 fn _processFrameNavigation(self: *Session, frame: *Frame, qn: *QueuedNavigation) !void {
-    // Popups live on the Page as top-level browsing contexts without a
-    // parent or iframe element. Their re-navigation path is simpler than
-    // iframes — no parent bookkeeping to patch.
-    if (frame.parent == null and frame.iframe == null) {
-        return self.processPopupNavigation(frame, qn);
+    // The root of a Page whose group is shared (see PageGroup.isShared).
+    if (frame.parent == null) {
+        return self.navigateRootInPlace(frame.page, qn.url, qn.opts);
     }
-
-    lp.assert(frame.parent != null, "root queued navigation", .{});
 
     const iframe = frame.iframe.?;
     const parent = frame.parent.?;
@@ -886,42 +1039,80 @@ fn _processFrameNavigation(self: *Session, frame: *Frame, qn: *QueuedNavigation)
     };
 }
 
-// Re-navigates a popup Frame in place. Both the Frame pointer and its Window
-// stay stable across the re-init, so a cached `window.open()` return value keeps
-// a valid `.location` instead of dangling against the freed one.
-fn processPopupNavigation(_: *Session, frame: *Frame, qn: *QueuedNavigation) !void {
-    // Preserve popup identity fields. _name lives in the Page arena and
-    // survives Frame.deinit; _opener is just a pointer.
+// Re-navigates the root Frame of `page` in place: the Frame pointer and its
+// Window stay, so the Window another Page of the group holds (window.open's
+// return value, window.opener) follows the navigation.
+fn navigateRootInPlace(self: *Session, page: *Page, url_: [:0]const u8, opts_: Frame.NavigateOpts) !void {
+    // An older navigation, started before the group was shared, would commit
+    // over this one.
+    if (page.replacement) |pending| {
+        self.discardPendingPage(pending);
+    }
 
+    // The caller's url and opts can live in the frame's call_arena (CDP's
+    // Page.navigate, BiDi's navigate), which frame.deinit releases.
+    const arena = try self.getArena(.small, "navigateRootInPlace");
+    defer arena.release();
+    const url, const opts = try dupeNavigation(arena.allocator(), url_, opts_);
+
+    const frame = &page.frame;
+    const frame_id = frame._frame_id;
     const reuse_window = frame.window;
+    // _name lives in the group's arena and survives Frame.deinit
     const saved_name = reuse_window._name;
     const saved_opener = reuse_window._opener;
-    const frame_id = frame._frame_id;
-    const page = frame.page;
 
+    if (comptime lp.IS_DEBUG) {
+        log.debug(.browser, "root navigation in place", .{ .url = url });
+    }
+
+    // As for a replaced Page: CDP drops the old document's contexts and nodes
+    // first, then binds the new frame.
+    self.notification.dispatch(.frame_remove, .{ .frame_id = frame_id });
     frame.deinit();
     frame.* = undefined;
 
-    errdefer {
-        // If re-init fails, drop from popups so we don't leave a corpse.
-        for (page.popups.items, 0..) |p, i| {
-            if (p == frame) {
-                _ = page.popups.swapRemove(i);
-                break;
-            }
-        }
-    }
-
-    try Frame.init(frame, frame_id, page, .{ .reuse_window = reuse_window });
-    errdefer frame.deinit();
-
-    frame.window._name = saved_name;
-    frame.window._opener = saved_opener;
-
-    frame.navigate(qn.url, qn.opts) catch |err| {
-        log.debug(.browser, "queued popup navigation error", .{ .err = err });
+    Frame.init(frame, frame_id, page, .{ .reuse_window = reuse_window }) catch |err| {
+        log.err(.browser, "root navigation in place", .{ .err = err, .url = url });
+        reuse_window._closed = true;
+        page._frame_torn_down = true;
+        self.removePageFromList(page);
+        self.queuePageDestruction(page);
         return err;
     };
+    frame.window._name = saved_name;
+    frame.window._opener = saved_opener;
+    self.notification.dispatch(.frame_created, frame);
+
+    frame.navigate(url, opts) catch |err| {
+        log.debug(.browser, "root navigation in place", .{ .err = err, .url = url });
+        return err;
+    };
+}
+
+fn dupeNavigation(arena: std.mem.Allocator, url: [:0]const u8, opts: Frame.NavigateOpts) !struct { [:0]const u8, Frame.NavigateOpts } {
+    var owned = opts;
+    if (opts.body) |v| owned.body = try arena.dupe(u8, v);
+    if (opts.header) |v| owned.header = try arena.dupeSentinel(u8, v, 0);
+    if (opts.referer) |v| owned.referer = try arena.dupe(u8, v);
+    if (opts.initiator_origin) |v| owned.initiator_origin = try arena.dupe(u8, v);
+    if (opts.initiator_url) |site| switch (site) {
+        .none => {},
+        .url => |v| owned.initiator_url = .{ .url = try arena.dupeSentinel(u8, v, 0) },
+    };
+    switch (opts.kind) {
+        .push => |state| if (state) |v| {
+            owned.kind = .{ .push = try arena.dupe(u8, v) };
+        },
+        .replace => |state| if (state) |v| {
+            owned.kind = .{ .replace = try arena.dupe(u8, v) };
+        },
+        .traverse, .reload => {},
+    }
+    // read by scheduleNavigation only, never by navigate
+    owned.source_element = null;
+    owned.form_data = null;
+    return .{ try arena.dupeSentinel(u8, url, 0), owned };
 }
 
 fn processRootQueuedNavigation(self: *Session, page: *Page) !void {
@@ -956,12 +1147,20 @@ fn processRootQueuedNavigation(self: *Session, page: *Page) !void {
 // queued-navigation path (processRootQueuedNavigation) and the CDP entry point
 // (initiateRootNavigation); each caller owns any arena tied to `url`/`opts`.
 fn replaceRootImmediate(self: *Session, frame_id: u32, url: [:0]const u8, opts: Frame.NavigateOpts) !void {
+    var index: ?usize = null;
+    // Its destruction is queued, so its popup list stays readable below.
+    var old: ?*Page = null;
     if (self.livePage(frame_id)) |page| {
-        self.tearDownPage(page);
+        old = page;
+        index = std.mem.findScalar(*Page, self.pages.items, page);
+        self.tearDownPage(page, false);
     } else if (comptime lp.IS_DEBUG) {
         lp.assert(false, "Session.replaceRootImmediate - no live page", .{});
     }
-    const new_frame = try self.installNewActivePage(frame_id);
+    const new_frame = try self.installNewActivePage(frame_id, null, index);
+    if (old) |o| {
+        try new_frame.page.inheritPopups(o);
+    }
 
     new_frame.navigate(url, opts) catch |err| {
         log.debug(.browser, "synthetic navigation error", .{ .err = err, .url = url });
@@ -985,6 +1184,10 @@ pub fn initiateRootNavigation(self: *Session, frame_id: u32, url: [:0]const u8, 
         self.discardPendingPage(old_replacement);
     }
 
+    if (live.group.isShared()) {
+        return self.navigateRootInPlace(live, url, opts);
+    }
+
     // Synthetic navigations (about:blank, blob:) have no HTTP round-trip and
     // therefore no frameHeaderDoneCallback to commit a pending Page. Swap the
     // active Page immediately instead of allocating a pending one that would
@@ -993,7 +1196,7 @@ pub fn initiateRootNavigation(self: *Session, frame_id: u32, url: [:0]const u8, 
         return self.replaceRootImmediate(frame_id, url, opts);
     }
 
-    const page = try self.allocatePage(frame_id);
+    const page = try self.allocatePage(frame_id, null);
     errdefer self.queuePageDestruction(page);
 
     // Reuses `live`'s frame_id: the replacement IS the same browsing context.
@@ -1063,6 +1266,9 @@ pub fn commitPendingPage(self: *Session, replacement: *Page) !void {
         log.debug(.browser, "commit pending page", .{});
     }
 
+    // Before anything is torn down: a failure leaves the pending page as is.
+    try replacement.inheritPopups(old);
+
     // Step 1: clear the OLD page's CDP / V8 inspector state while it is still
     // walkable (node_registry, inspector context group, isolated worlds). OLD
     // is still the live page (index 0); its memory stays alive until step 4.
@@ -1080,7 +1286,7 @@ pub fn commitPendingPage(self: *Session, replacement: *Page) !void {
 
     old.replacement = null;
     replacement.replaces = null;
-    self.removePageFromList(old);
+    self.takeSlot(old, replacement);
 
     // Step 4: tear down the OLD page LAST. Anything in steps 1-3 that needed to
     // walk the OLD page's state has already done so. Kill any remaining
@@ -1156,7 +1362,7 @@ test "Session: retiring a pending page destroys it once" {
     const live = handle.page().?;
 
     // A pending root navigation, set up like initiateRootNavigation does.
-    const pending = try session.allocatePage(live.frame._frame_id);
+    const pending = try session.allocatePage(live.frame._frame_id, null);
     pending.replaces = live;
     live.replacement = pending;
     try session.pages.append(session.arena.allocator(), pending);
@@ -1275,4 +1481,115 @@ test "Session: console capture runs no page JS" {
     try testing.expectEqualSlices(u8, "[log] head [object Object] 10n Symbol(s)\n", session.drainConsoleMessages());
     const probed = try ls.local.exec("globalThis.probed", null);
     try testing.expectEqual(0, try probed.toF64());
+}
+
+test "Session: a popup is a Page of its opener's group, a noopener one isn't" {
+    const session = testing.test_session;
+    defer session.closeAllPages();
+
+    const frame = (try session.createPage()).frame().?;
+    const popup = try frame.openPopup(.{ .url = "about:blank", .name = "", .opener = frame.window });
+    const noopener = try frame.openPopup(.{ .url = "about:blank", .name = "", .opener = null });
+
+    try testing.expect(popup.page != frame.page);
+    try testing.expectEqual(frame.page.group, popup.page.group);
+    try testing.expect(noopener.page.group != frame.page.group);
+    try testing.expectEqual(true, frame.page.group.isShared());
+    try testing.expectEqual(false, noopener.page.group.isShared());
+
+    // Both listed on the opener, in order, and in the session after it.
+    try testing.expectEqual(2, frame.page.popups.items.len);
+    try testing.expectEqual(popup._frame_id, frame.page.popups.items[0]);
+    try testing.expectEqual(noopener._frame_id, frame.page.popups.items[1]);
+    try testing.expectEqual(frame.page, session.pages.items[0]);
+    try testing.expectEqual(3, session.pages.items.len);
+}
+
+test "Session: a root navigation in a shared group keeps the Page and its Window" {
+    const session = testing.test_session;
+    defer session.closeAllPages();
+
+    const frame = (try session.createPage()).frame().?;
+    const popup = try frame.openPopup(.{ .url = "about:blank", .name = "", .opener = frame.window });
+    const page = popup.page;
+    const window = popup.window;
+
+    try session.initiateRootNavigation(popup._frame_id, "http://127.0.0.1:9582/src/browser/tests/hi.html", .{});
+    var r = session.runner(.{});
+    try r.waitForFrame(popup._frame_id, 2000, .{ .until = .done });
+
+    const live = session.livePage(popup._frame_id).?;
+    try testing.expectEqual(page, live);
+    try testing.expectEqual(window, live.frame.window);
+    try testing.expectEqual(frame.window, live.frame.window._opener.?);
+    try testing.expectEqual("http://127.0.0.1:9582/src/browser/tests/hi.html", live.frame.url);
+}
+
+test "Session: a replacement takes its page's slot" {
+    const session = testing.test_session;
+    defer session.closeAllPages();
+
+    const handle = try session.createPage();
+    const old = handle.page().?;
+
+    // [old, pending], then the old page opens a popup: [old, pending, popup].
+    // Unlinking old must not move the popup to pages[0].
+    try session.initiateRootNavigation(handle.frame_id, "http://127.0.0.1:9582/src/browser/tests/hi.html", .{});
+    _ = try old.frame.openPopup(.{ .url = "about:blank", .name = "", .opener = null });
+    try testing.expectEqual(3, session.pages.items.len);
+
+    var r = session.runner(.{});
+    try r.waitForFrame(handle.frame_id, 2000, .{ .until = .done });
+
+    const live = handle.page().?;
+    try testing.expect(live != old);
+    try testing.expectEqual(2, session.pages.items.len);
+    try testing.expectEqual(live, session.pages.items[0]);
+}
+
+test "Session: a closed popup is parked until its group goes" {
+    const session = testing.test_session;
+    defer session.closeAllPages();
+
+    const frame = (try session.createPage()).frame().?;
+    const popup = try frame.openPopup(.{ .url = "about:blank", .name = "", .opener = frame.window });
+    const grandchild = try popup.openPopup(.{ .url = "about:blank", .name = "", .opener = popup.window });
+    const group = frame.page.group;
+
+    popup.window.close();
+    try testing.expectEqual(true, popup.window._closed);
+    // stays in the session until it's processed, outside the JS call
+    try testing.expectEqual(3, session.pages.items.len);
+    _ = try session.processQueuedNavigation();
+
+    try testing.expectEqual(2, session.pages.items.len);
+    try testing.expectEqual(1, group.closed_pages.items.len);
+    try testing.expectEqual(null, session.findFrameByFrameId(popup._frame_id));
+    // the grandchild lost its opener, and is still listed on the first page
+    try testing.expectEqual(null, grandchild.window._opener);
+    try testing.expectEqual(grandchild._frame_id, frame.page.popups.items[1]);
+}
+
+test "Session: a page's popups close with it, and stay listed across a replacement" {
+    const session = testing.test_session;
+    defer session.closeAllPages();
+
+    const handle = try session.createPage();
+    // noopener, so the page navigates by replacement
+    const popup = try handle.frame().?.openPopup(.{ .url = "about:blank", .name = "", .opener = null });
+    const popup_id = popup._frame_id;
+
+    try session.initiateRootNavigation(handle.frame_id, "http://127.0.0.1:9582/src/browser/tests/hi.html", .{});
+    var r = session.runner(.{});
+    try r.waitForFrame(handle.frame_id, 2000, .{ .until = .done });
+    try testing.expectEqual(popup_id, handle.page().?.popups.items[0]);
+    try testing.expectEqual(handle.page().?, session.popupOwner(popup.page));
+
+    session.followPopup(.{ .frame_id = popup_id, .explicit = false });
+    try testing.expectEqual(popup_id, session.currentFrame().?._frame_id);
+
+    handle.close();
+    try testing.expectEqual(0, session.pages.items.len);
+    try testing.expectEqual(null, session.currentFrame());
+    try testing.expectEqual(null, session._followed_popup);
 }

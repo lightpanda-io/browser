@@ -146,6 +146,8 @@ pub const EventType = std.meta.FieldEnum(Events);
 pub const FrameRemove = struct {
     // Root frame id of the Page being removed.
     frame_id: u32,
+    // The Page is closed, not replaced by a navigation.
+    closing: bool = false,
 };
 
 pub const FrameNavigate = struct {

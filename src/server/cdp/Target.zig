@@ -133,6 +133,10 @@ arena: std.heap.ArenaAllocator,
 // Valid for 1 page navigation (what CDP calls a "renderer").
 frame_arena: std.heap.ArenaAllocator,
 
+// Set by close(): closeTarget frees it once close returns, so the page's
+// frame_remove mustn't (see BrowserContext.onFrameRemove).
+closing: bool = false,
+
 // A cancelled text-less keyDown drops the char message that follows it
 // (chromedp's keyDown/char/keyUp split), as Chrome does.
 suppress_next_char: bool = false,
@@ -265,6 +269,7 @@ fn deinitIsolatedWorlds(self: *Target) void {
 pub fn close(self: *Target) !void {
     const cdp = self.cdp;
     const bc = self.bc;
+    self.closing = true;
     defer {
         bc.detachTargetSessions(self);
         if (self.pageHandle()) |handle| {
@@ -298,12 +303,12 @@ pub fn pageHandle(self: *const Target) ?Session.PageHandle {
     return .{ .session = self.session, .frame_id = self.frame_id orelse return null };
 }
 
-// True if `frame_id` is a frame of this target's page (popups included).
+// True if `frame_id` is a frame of this target's page.
 pub fn ownsFrame(self: *const Target, frame_id: u32) bool {
     return self.frame_id == frame_id or self.findFrame(frame_id) != null;
 }
 
-// The frame `frame_id` of this target's page (popups included). null for a
+// The frame `frame_id` of this target's page. null for a
 // frame of another target's page: its state (node registry, isolated worlds)
 // is cleaned up with that page, not this one.
 pub fn findFrame(self: *const Target, frame_id: u32) ?*Frame {

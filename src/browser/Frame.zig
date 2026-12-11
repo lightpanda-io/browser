@@ -1407,9 +1407,9 @@ pub fn abortTransfers(self: *Frame) void {
     http_client.abortOwner(&self._http_owner);
 }
 
-// Frame was removed from the document, or a popup is closed. Since the window
-// and frame can still be referenced (in Zig and in JS), it isn't a complete
-// teardown, but we do need it to stop running.
+// Frame was removed from the document. Since the window and frame can still be
+// referenced (in Zig and in JS), it isn't a complete teardown, but we do need
+// it to stop running.
 pub fn discard(self: *Frame) !void {
     const page = self.page;
     try page.closed_frames.ensureUnusedCapacity(page.arena, 1);
@@ -1435,25 +1435,20 @@ pub fn discard(self: *Frame) !void {
             .parent_id = parent._frame_id,
             .frame_id = self._frame_id,
         });
-    } else if (std.mem.findScalar(*Frame, page.popups.items, self)) |idx| {
-        // this was a popup
-        _ = page.popups.swapRemove(idx);
     }
     self._parent_notified = true;
 
-    const window = self.window;
-    for (page.popups.items) |popup| {
-        if (popup.window._opener == window) {
-            popup.window._opener = null;
-        }
-    }
-    if (page.frame.window._opener == window) {
-        page.frame.window._opener = null;
-    }
-
+    page.group.forgetOpener(self.window);
     self.neuter();
     self.abortTransfers();
     page.closed_frames.appendAssumeCapacity(self);
+}
+
+// The root frame of a popup whose window.close() ran: it stops running, but
+// its Window can still be used (see Session.closePopup).
+pub fn close(self: *Frame) void {
+    self.neuter();
+    self.abortTransfers();
 }
 
 fn neuter(self: *Frame) void {
@@ -2541,13 +2536,9 @@ const OpenPopupOpts = struct {
     opener: ?*Window,
 };
 
-// Create a new top-level browsing context as a sibling of the root frame.
-// The popup shares the Page's arena, factory, and identity map, but has no
-// parent and is not attached to the frame tree — it lives in page.popups.
+// Opens a new top-level browsing context: a Page of its own (see
+// Session.openPopup).
 pub fn openPopup(self: *Frame, opts: OpenPopupOpts) !*Frame {
-    const page = self.page;
-    const session = self._session;
-
     const resolved_url: [:0]const u8 = blk: {
         if (opts.url.len == 0) {
             break :blk "about:blank";
@@ -2568,37 +2559,12 @@ pub fn openPopup(self: *Frame, opts: OpenPopupOpts) !*Frame {
         break :blk try URL.resolve(self.call_arena, frame_base, opts.url, .{ .encoding = self.charset });
     };
 
-    const popup = try page.arena.create(Frame);
-    errdefer page.arena.destroy(popup);
-
-    const frame_id = session.nextFrameId();
-    try Frame.init(popup, frame_id, page, .{});
-    errdefer popup.deinit();
-
-    // A popup is a top-level browsing context: it has its own session history.
-    try session.createNavigation(popup);
-    errdefer session.removeNavigation(frame_id);
-
-    popup.window._opener = opts.opener;
-
-    if (opts.name.len > 0 and
-        !std.ascii.eqlIgnoreCase(opts.name, "_blank") and
-        !std.ascii.eqlIgnoreCase(opts.name, "_self") and
-        !std.ascii.eqlIgnoreCase(opts.name, "_parent") and
-        !std.ascii.eqlIgnoreCase(opts.name, "_top"))
-    {
-        popup.window._name = try page.arena.dupe(u8, opts.name);
-    }
-
-    const popup_index = page.popups.items.len;
-    try page.popups.append(page.arena, popup);
-    // not impossible that navigate adds popups, so remove by index
-    errdefer _ = page.popups.swapRemove(popup_index);
-
-    popup.navigate(resolved_url, .{ .reason = .script, .initiator_origin = self.origin }) catch |err| {
-        log.debug(.frame, "popup navigate failure", .{ .url = resolved_url, .err = err });
-        return err;
-    };
+    const popup = try self._session.openPopup(self.page, .{
+        .url = resolved_url,
+        .name = opts.name,
+        .opener = opts.opener,
+        .initiator_origin = self.origin,
+    });
 
     // A bit hacky. The type of window we return depends on whether or not its
     // origin is the same as the opener. I believe that we're supposed to do
@@ -5024,8 +4990,15 @@ fn testRangesAndNodeIteratorsCollected(discard_script: []const u8) !void {
     }
 
     // The discarded frame keeps its context, and its document can still be
-    // mutated through it, which walks these lists.
-    const discarded = frame.page.closed_frames.items[0];
+    // mutated through it, which walks these lists. A closed popup's Page is
+    // parked in the group once the session processes the close.
+    const discarded = blk: {
+        if (frame.page.closed_frames.items.len > 0) {
+            break :blk frame.page.closed_frames.items[0];
+        }
+        _ = try frame._session.processQueuedNavigation();
+        break :blk &frame.page_group.closed_pages.items[0].frame;
+    };
     try testing.expect(discarded._live_ranges.first != null);
     try testing.expect(discarded._live_node_iterators.first != null);
 

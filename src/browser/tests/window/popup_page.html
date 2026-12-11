@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body></body>
+
+<script>
+  // Resolves once `fn` returns true; a cross-origin read throws until the
+  // window is back on our origin, which counts as not yet.
+  function until(fn) {
+    return new Promise((resolve) => {
+      const poll = () => {
+        let ok = false;
+        try { ok = fn(); } catch (e) {}
+        if (ok) {
+          resolve();
+        } else {
+          setTimeout(poll, 10);
+        }
+      };
+      poll();
+    });
+  }
+
+  function pageUrl(query) {
+    return testing.BASE_URL + 'window/support/popup_page.html' + (query || '');
+  }
+</script>
+
+<script id=popup_navigation_keeps_window type=module>
+{
+  // The opener's reference to a popup follows the popup across its
+  // navigations, a cross-origin round trip included (an OAuth login polls
+  // w.location / w.closed like this).
+  const state = await testing.async();
+  const w = window.open('about:blank', 'keeps_window');
+  const there = pageUrl('?next=' + encodeURIComponent(pageUrl('?back')))
+    .replace('127.0.0.1', 'localhost');
+  w.location.href = there;
+  await until(() => w.location.search === '?back' && w.document.readyState === 'complete');
+
+  state.resolve({
+    closed: w.closed,
+    title: w.document.title,
+    opener: w.opener === window,
+    same: window.open('', 'keeps_window') === w,
+  });
+  await state.done((r) => {
+    testing.expectEqual(false, r.closed);
+    testing.expectEqual('popup_page', r.title);
+    testing.expectEqual(true, r.opener);
+    testing.expectEqual(true, r.same);
+  });
+  w.close();
+}
+</script>
+
+<script id=opener_navigation_followed type=module>
+{
+  // a opens b, then a navigates: b.opener follows a to its new document.
+  const state = await testing.async();
+  const a = window.open('about:blank');
+  const b = a.open('about:blank');
+  const before = b.opener;
+  a.location.href = pageUrl('?a');
+  await until(() => a.location.search === '?a' && a.document.readyState === 'complete');
+
+  state.resolve({
+    opener: b.opener === a,
+    stable: b.opener === before,
+    href: b.opener.location.search,
+    title: b.opener.document.title,
+  });
+  await state.done((r) => {
+    testing.expectEqual(true, r.opener);
+    testing.expectEqual(true, r.stable);
+    testing.expectEqual('?a', r.href);
+    testing.expectEqual('popup_page', r.title);
+  });
+  b.close();
+  a.close();
+}
+</script>
+
+<script id=popup_outlives_closed_opener type=module>
+{
+  // a opens b, then a closes: b stays open and its opener is gone.
+  const state = await testing.async();
+  const a = window.open('about:blank');
+  const b = a.open(pageUrl('?b'));
+  await until(() => b.location.search === '?b' && b.document.readyState === 'complete');
+  a.close();
+  await until(() => a.closed);
+  // Chrome discards a closed window after the close() task.
+  await new Promise((r) => setTimeout(r, 50));
+
+  state.resolve({
+    a_closed: a.closed,
+    b_closed: b.closed,
+    opener: b.opener,
+    title: b.document.title,
+  });
+  await state.done((r) => {
+    testing.expectEqual(true, r.a_closed);
+    testing.expectEqual(false, r.b_closed);
+    testing.expectEqual(null, r.opener);
+    testing.expectEqual('popup_page', r.title);
+  });
+  b.close();
+}
+</script>
+
+<script id=noopener_popup_has_no_opener type=module>
+{
+  // A noopener popup is a separate group: it can't find a named popup of
+  // ours, so opening that name from it makes a new window.
+  const state = await testing.async();
+  const named = window.open('about:blank', 'noopener_named');
+  window.open(pageUrl('?noopener'), 'noopener_target', 'noopener');
+  const again = window.open('', 'noopener_target');
+  state.resolve({ fresh: again.opener === window });
+  await state.done((r) => {
+    // the name isn't visible from here: a new window, opened by us
+    testing.expectEqual(true, r.fresh);
+  });
+  again.close();
+  named.close();
+}
+</script>
+
+<script id=broadcast_reaches_noopener_popup type=module>
+{
+  // A noopener popup is in another group, but the same storage partition:
+  // its BroadcastChannel reaches us.
+  const state = await testing.async();
+  const bc = new BroadcastChannel('popup_page');
+  bc.onmessage = (e) => state.resolve(e.data);
+  window.open(pageUrl('?bc'), '_blank', 'noopener');
+  await state.done((data) => {
+    testing.expectEqual('hello from ?bc', data);
+  });
+  bc.close();
+}
+</script>
