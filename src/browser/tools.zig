@@ -584,9 +584,23 @@ pub fn call(
 ) ToolError!ToolResult {
     const start = lp.datetime.milliTimestamp(.awake);
     const maybe_tool = std.meta.stringToEnum(Tool, tool_name);
-    const result = callInner(arena, session, registry, maybe_tool, tool_name, arguments, opts);
+    const result = scrubEnvValues(arena, opts.source, callInner(arena, session, registry, maybe_tool, tool_name, arguments, opts));
     reportCall(session, maybe_tool, tool_name, arguments, opts.source, result, start);
     return result;
+}
+
+/// `$LP_*` placeholders are substituted into every string arg, so whatever a
+/// tool echoes back from one (a redirected URL, a name in an error) carries
+/// the secret. Scripts treat page data as data and keep the value.
+fn scrubEnvValues(arena: std.mem.Allocator, source: TelemetryTool.Source, result: ToolError!ToolResult) ToolError!ToolResult {
+    if (source == .script) return result;
+    var r = try result;
+    r.text = try reverseSubstituteEnvVars(arena, r.text);
+    if (r.page_state) |*state| {
+        state.url = try reverseSubstituteEnvVars(arena, state.url);
+        if (state.title) |title| state.title = try reverseSubstituteEnvVars(arena, title);
+    }
+    return r;
 }
 
 /// Telemetry and the session's observer for one finished call. `call` does
@@ -3602,6 +3616,31 @@ test "tools: callPageTool runs the page's WebMCP tools" {
     const nav_args = try std.json.parseFromSliceLeaky(std.json.Value, aa, "{\"name\":\"navigates\"}", .{});
     const nav = try call(aa, session, &registry, "callPageTool", nav_args, .{ .source = .user });
     try std.testing.expectEqualStrings("leaving\n(Navigated to http://localhost:9582/src/browser/tests/cdp/webmcp_fixture.html, HTTP 200 OK, title: WebMCP CDP fixture)", nav.text);
+}
+
+test "tools: a substituted $LP_* value is put back in the result" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+    const session = testing.test_session;
+    defer if (session.primaryPage()) |page| page.close();
+
+    _ = testing.setenv(@constCast("LP_SCRUB_TEST"), @constCast("hunter22"), 1);
+    defer _ = testing.unsetenv(@constCast("LP_SCRUB_TEST"));
+
+    const aa = testing.arena_allocator;
+    const goto_args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"http://localhost:9582/src/browser/tests/webmcp/page_tools.html?k=$LP_SCRUB_TEST"}
+    , .{});
+    const nav = try call(aa, session, &registry, "goto", goto_args, .{ .source = .mcp });
+    try std.testing.expectEqualStrings("http://localhost:9582/src/browser/tests/webmcp/page_tools.html?k=$LP_SCRUB_TEST", nav.page_state.?.url);
+    try std.testing.expect(std.mem.find(u8, nav.text, "hunter22") == null);
+
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, aa, "{\"name\":\"$LP_SCRUB_TEST\"}", .{});
+    const r = try call(aa, session, &registry, "callPageTool", args, .{ .source = .llm });
+    try std.testing.expectEqualStrings("No WebMCP tool named \"$LP_SCRUB_TEST\" on this page; pageTools lists them.", r.text);
+
+    const from_script = try call(aa, session, &registry, "callPageTool", args, .{ .source = .script });
+    try std.testing.expectEqualStrings("No WebMCP tool named \"hunter22\" on this page; pageTools lists them.", from_script.text);
 }
 
 test "tools: a read tool navigating by url flags an error status" {
