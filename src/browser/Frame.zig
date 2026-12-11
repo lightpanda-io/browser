@@ -2893,11 +2893,9 @@ pub fn loadExternalStylesheet(self: *Frame, link: *Element.Html.Link, href: []co
     // `document.styleSheets`).
     const sheet = link._sheet orelse blk: {
         const new_sheet = try CSSStyleSheet.initWithOwner(element, self);
+        // parser-created, not inserted yet: Link.Build.connected lists it
         if (try StyleSheetList.forNode(element.asNode(), self)) |sheets| {
             try sheets.add(new_sheet, self);
-        } else {
-            // parser-created, not inserted yet: Link.Build.connected lists it
-            link._sheet_unlisted = true;
         }
         link._sheet = new_sheet;
         break :blk new_sheet;
@@ -3223,8 +3221,9 @@ pub fn removeNode(self: *Frame, parent: *Node, child: *Node, opts: RemoveNodeOpt
             if (old_id_map) |id_map| {
                 unregisterSubtreeIds(child, id_map);
             }
-            // and its sheets from the old root's list to the new one's
-            self.moveStyleSheets(child, old_root, dest);
+            // and its sheets from the old root's list. They join the new
+            // one's in their Build.connected, when they're in place.
+            self.unlistMovedStyleSheets(child, old_root);
             // but it isn't a REAL disconnect (more like a move), so there's
             // nothing else to do, e.g. no disconnectedCallback
             return;
@@ -3290,7 +3289,7 @@ pub fn removeNode(self: *Frame, parent: *Node, child: *Node, opts: RemoveNodeOpt
     self.disconnectShadowTrees(&shadow_roots);
 }
 
-fn moveStyleSheets(self: *Frame, subtree: *Node, old_root: *Node, dest: *Node) void {
+fn unlistMovedStyleSheets(self: *Frame, subtree: *Node, old_root: *Node) void {
     var tw = TreeWalker.Full.Elements.init(subtree, .{});
     while (tw.next()) |el| {
         const sheet = if (el.is(Element.Html.Style)) |style|
@@ -3300,14 +3299,6 @@ fn moveStyleSheets(self: *Frame, subtree: *Node, old_root: *Node, dest: *Node) v
         else
             continue;
         removeStyleSheet(old_root, sheet);
-        // dest's root is connected: a document or a shadow root
-        const sheets = (StyleSheetList.forNode(dest, self) catch |err| {
-            log.err(.bug, "moveStyleSheets", .{ .err = err, .type = self._type, .url = self.url });
-            continue;
-        }).?;
-        sheets.add(sheet, self) catch |err| {
-            log.err(.bug, "moveStyleSheets", .{ .err = err, .type = self._type, .url = self.url });
-        };
         sheet.rulesModified(self);
     }
 }
@@ -3317,11 +3308,9 @@ fn releaseStyleSheet(el: *Element, root: *Node, sheet_owner: ?*Frame) void {
         if (style._sheet) |sheet| {
             removeStyleSheet(root, sheet);
             style._sheet = null;
-        }
-        // Unconditional: a <style> whose `type` changed lost its `_sheet`
-        // while the sheet stayed in the list (and so in the cascade).
-        if (sheet_owner) |owner| {
-            owner._style_manager.sheetModified();
+            if (sheet_owner) |owner| {
+                owner._style_manager.sheetModified();
+            }
         }
     } else if (el.is(Element.Html.Link)) |link| {
         if (link._sheet) |sheet| {

@@ -62,8 +62,31 @@ pub fn item(self: *const StyleSheetList, index: usize) ?*CSSStyleSheet {
     return self._sheets.items[index];
 }
 
+// In tree order since the cascade takes the sheets in this order.
 pub fn add(self: *StyleSheetList, sheet: *CSSStyleSheet, frame: *Frame) !void {
-    try self._sheets.append(frame.page_arena, sheet);
+    try self._sheets.insert(frame.page_arena, self.treeIndex(sheet), sheet);
+}
+
+// A moved <style> or <link> takes its new place, or joins the list if it
+// wasn't in it
+pub fn reposition(self: *StyleSheetList, sheet: *CSSStyleSheet, frame: *Frame) !void {
+    self.remove(sheet);
+    try self.add(sheet, frame);
+}
+
+// Where `sheet` goes. Searched from the end: a new sheet usually follows
+// every other one. Every listed sheet has an owner node in this list's tree.
+fn treeIndex(self: *const StyleSheetList, sheet: *const CSSStyleSheet) usize {
+    const FOLLOWING = 0x04;
+    const node = sheet._owner_node.?.asNode();
+    var i = self._sheets.items.len;
+    while (i > 0) : (i -= 1) {
+        const previous = self._sheets.items[i - 1]._owner_node.?.asNode();
+        if (previous.compareDocumentPosition(node) & FOLLOWING != 0) {
+            break;
+        }
+    }
+    return i;
 }
 
 pub fn remove(self: *StyleSheetList, sheet: *CSSStyleSheet) void {

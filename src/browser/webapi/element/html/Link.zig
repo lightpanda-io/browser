@@ -45,9 +45,6 @@ _sheet: ?*@import("../../css/CSSStyleSheet.zig") = null,
 // load/error from an earlier pass no longer matches and is dropped.
 _generation: u32 = 0,
 _processed_rel: []const u8 = "",
-// A parser-created link loads before it's inserted and its sheet joins a list
-// once it's in a tree
-_sheet_unlisted: bool = false,
 
 pub fn asHtml(self: *Link) *HtmlElement {
     return Factory.protoOf(self);
@@ -244,15 +241,11 @@ pub const Build = struct {
         element.as(Link)._generation +%= 1;
     }
 
+    // A moved link keeps its sheet. That sheet takes the link's new position.
     pub fn connected(element: *Element, frame: *Frame) !void {
-        const link = element.as(Link);
-        if (link._sheet_unlisted == false) {
-            return;
-        }
-        const sheet = link._sheet orelse return;
+        const sheet = element.as(Link)._sheet orelse return;
         const sheets = try StyleSheetList.forNode(element.asNode(), frame) orelse return;
-        try sheets.add(sheet, frame);
-        link._sheet_unlisted = false;
+        try sheets.reposition(sheet, frame);
         sheet.rulesModified(frame);
     }
 

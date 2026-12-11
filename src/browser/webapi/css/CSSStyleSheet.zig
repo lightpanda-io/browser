@@ -566,6 +566,10 @@ test "WebApi: CSSStyleSheet adopted" {
     try testing.htmlRunner("css/adopted_style_sheets.html", .{});
 }
 
+test "WebApi: StyleSheetList order" {
+    try testing.htmlRunner("css/stylesheet_order.html", .{ .load_resources = .{ .stylesheet = true } });
+}
+
 test "WebApi: CSSRule views" {
     try testing.htmlRunner("css/rule_views.html", .{});
 }
