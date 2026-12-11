@@ -594,7 +594,7 @@ http_headers: HttpHeaders,
 fn modeNeedsHttp(mode: Mode) bool {
     return switch (mode) {
         .help => false,
-        .version => |opts| opts.check,
+        .version => |*opts| opts.check,
         else => true,
     };
 }
@@ -643,14 +643,14 @@ pub fn interactive(self: *const Config) bool {
     return switch (self.mode) {
         .fetch => false,
         .serve, .mcp => true,
-        .agent => |opts| opts.script_file == null,
+        .agent => |*opts| opts.script_file == null,
         else => unreachable,
     };
 }
 
 pub fn tlsVerifyHost(self: *const Config) bool {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| !opts.insecure_disable_tls_host_verification,
+        inline .serve, .fetch, .mcp, .agent => |*opts| !opts.insecure_disable_tls_host_verification,
         // `version --check` talks to the release endpoint; always verify.
         .version => true,
         else => unreachable,
@@ -659,49 +659,49 @@ pub fn tlsVerifyHost(self: *const Config) bool {
 
 pub fn obeyCors(self: *const Config) bool {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.disable_features.cors == false,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.disable_features.cors == false,
         else => unreachable,
     };
 }
 
 pub fn obeyRobots(self: *const Config) bool {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.obey_robots,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.obey_robots,
         else => unreachable,
     };
 }
 
 pub fn robotStoreEntryLimit(self: *const Config) u32 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.robot_store_entry_limit.?,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.robot_store_entry_limit.?,
         else => 1000,
     };
 }
 
 pub fn corsStoreEntryLimit(self: *const Config) u32 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.cors_store_entry_limit.?,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.cors_store_entry_limit.?,
         else => 1000,
     };
 }
 
 pub fn httpVersion(self: *const Config) HttpVersion {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_version,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_version,
         else => unreachable,
     };
 }
 
 pub fn experimentalFeatures(self: *const Config) ExperimentalFeatures {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.experimental_features,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.experimental_features,
         else => unreachable,
     };
 }
 
 pub fn watchdogMs(self: *const Config) ?u32 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| {
+        inline .serve, .fetch, .mcp, .agent => |*opts| {
             const ms = opts.watchdog_ms orelse 30000;
             return if (ms == 0) null else ms;
         },
@@ -711,21 +711,21 @@ pub fn watchdogMs(self: *const Config) ?u32 {
 
 pub fn loadResources(self: *const Config) LoadResources {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.load_resources,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.load_resources,
         else => unreachable,
     };
 }
 
 pub fn v8Flags(self: *const Config) ?[]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.v8_flags_unsafe,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.v8_flags_unsafe,
         else => unreachable,
     };
 }
 
 pub fn v8GCAutoMinMb(self: *const Config) ?u16 {
     const mb = switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.v8_gc_auto_min_mb orelse 32,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.v8_gc_auto_min_mb orelse 32,
         else => unreachable,
     };
     return if (mb == 0) null else mb;
@@ -733,8 +733,8 @@ pub fn v8GCAutoMinMb(self: *const Config) ?u16 {
 
 pub fn v8GCRequestMin(self: *const Config) ?u64 {
     const mb = switch (self.mode) {
-        .fetch => |opts| opts.v8_gc_request_min_mb orelse opts.v8_gc_hint_floor_mb,
-        inline .serve, .mcp, .agent => |opts| opts.v8_gc_request_min_mb orelse opts.v8_gc_hint_floor_mb orelse 1,
+        .fetch => |*opts| opts.v8_gc_request_min_mb orelse opts.v8_gc_hint_floor_mb,
+        inline .serve, .mcp, .agent => |*opts| opts.v8_gc_request_min_mb orelse opts.v8_gc_hint_floor_mb orelse 1,
         else => unreachable,
     } orelse return null;
 
@@ -743,21 +743,21 @@ pub fn v8GCRequestMin(self: *const Config) ?u64 {
 
 pub fn v8MaxHeapMb(self: *const Config) ?u32 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.v8_max_heap_mb,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.v8_max_heap_mb,
         else => unreachable,
     };
 }
 
 pub fn v8MaglevInvocationCount(self: *const Config) u16 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.v8_maglev_invocation_count orelse 2000,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.v8_maglev_invocation_count orelse 2000,
         else => unreachable,
     };
 }
 
 pub fn httpProxy(self: *const Config) ?[:0]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_proxy,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_proxy,
         .version => null,
         else => unreachable,
     };
@@ -765,36 +765,36 @@ pub fn httpProxy(self: *const Config) ?[:0]const u8 {
 
 pub fn httpHeaders(self: *const Config) []const HttpHeader {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_header.items,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_header.items,
         else => &.{},
     };
 }
 
 fn proxyBearerToken(self: *const Config) ?[:0]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.proxy_bearer_token,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.proxy_bearer_token,
         else => null,
     };
 }
 
 pub fn httpMaxConcurrent(self: *const Config) u16 {
     return switch (self.mode) {
-        .serve => |opts| opts.http_max_concurrent orelse std.math.clamp(opts.cdp_max_connections *| 8, 40, 256),
-        inline .fetch, .mcp, .agent => |opts| opts.http_max_concurrent orelse 40,
+        .serve => |*opts| opts.http_max_concurrent orelse std.math.clamp(opts.cdp_max_connections *| 8, 40, 256),
+        inline .fetch, .mcp, .agent => |*opts| opts.http_max_concurrent orelse 40,
         else => unreachable,
     };
 }
 
 pub fn httpMaxHostOpen(self: *const Config) u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_max_host_open orelse 6,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_max_host_open orelse 6,
         else => unreachable,
     };
 }
 
 pub fn httpNavDelay(self: *const Config) ?u32 {
     const ms = switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_nav_delay,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_nav_delay,
         else => unreachable,
     } orelse return null;
     return if (ms == 0) null else ms;
@@ -802,7 +802,7 @@ pub fn httpNavDelay(self: *const Config) ?u32 {
 
 pub fn httpNavBurst(self: *const Config) u32 {
     const burst = switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_nav_burst,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_nav_burst,
         else => unreachable,
     } orelse 1;
     return @max(burst, 1);
@@ -810,7 +810,7 @@ pub fn httpNavBurst(self: *const Config) u32 {
 
 pub fn httpConnectTimeout(self: *const Config) u31 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_connect_timeout orelse 8000,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_connect_timeout orelse 8000,
         .version => 0,
         else => unreachable,
     };
@@ -818,7 +818,7 @@ pub fn httpConnectTimeout(self: *const Config) u31 {
 
 pub fn httpTimeout(self: *const Config) u31 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_timeout orelse 15000,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_timeout orelse 15000,
         .version => 5000,
         else => unreachable,
     };
@@ -832,14 +832,14 @@ pub fn httpMaxRedirects(_: *const Config) u8 {
 
 pub fn httpMaxResponseSize(self: *const Config) ?usize {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_max_response_size,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_max_response_size,
         else => unreachable,
     };
 }
 
 pub fn wsMaxConcurrent(self: *const Config) u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.ws_max_concurrent orelse 8,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.ws_max_concurrent orelse 8,
         else => unreachable,
     };
 }
@@ -869,85 +869,85 @@ pub fn stderrIsTty() bool {
 
 fn userAgentSuffix(self: *const Config) ?[]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.user_agent_suffix,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.user_agent_suffix,
         else => null,
     };
 }
 
 pub fn userAgent(self: *const Config) ?[]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.user_agent,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.user_agent,
         else => null,
     };
 }
 
 pub fn locale(self: *const Config) [:0]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.locale,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.locale,
         else => HttpHeaders.default_locale,
     };
 }
 
 pub fn timezone(self: *const Config) ?[:0]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.timezone,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.timezone,
         else => null,
     };
 }
 
 pub fn httpCacheDir(self: *const Config) ?[]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_cache_dir,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_cache_dir,
         else => null,
     };
 }
 
 pub fn httpDebug(self: *const Config) bool {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_debug,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_debug,
         else => false,
     };
 }
 
 pub fn httpCurves(self: *const Config) ?[:0]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_curves,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_curves,
         else => null,
     };
 }
 
 pub fn renderFonts(self: *const Config) []const []const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.render_font.items,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.render_font.items,
         else => &.{},
     };
 }
 
 pub fn httpCacheEntryLimit(self: *const Config) u32 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.http_cache_entry_limit.?,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.http_cache_entry_limit.?,
         else => 1000,
     };
 }
 
 pub fn cookieFile(self: *const Config) ?[]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.cookie,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.cookie,
         else => null,
     };
 }
 
 pub fn cookieJarFile(self: *const Config) ?[]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.cookie_jar,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.cookie_jar,
         else => null,
     };
 }
 
 pub fn port(self: *const Config) u16 {
     return switch (self.mode) {
-        .serve => |opts| opts.port orelse 9222,
-        .mcp => |opts| opts.cdp_port orelse 0,
+        .serve => |*opts| opts.port orelse 9222,
+        .mcp => |*opts| opts.cdp_port orelse 0,
         else => unreachable,
     };
 }
@@ -959,7 +959,7 @@ pub fn serveHost(self: *const Config) []const u8 {
 
 pub fn advertiseHost(self: *const Config) []const u8 {
     return switch (self.mode) {
-        .serve => |opts| opts.advertise_host orelse advertiseHostFallback(self.serveHost()),
+        .serve => |*opts| opts.advertise_host orelse advertiseHostFallback(self.serveHost()),
         .mcp => "127.0.0.1",
         else => unreachable,
     };
@@ -970,7 +970,7 @@ pub fn advertiseHost(self: *const Config) []const u8 {
 // Host check (see isAllowedHost in server/http.zig).
 pub fn explicitAdvertiseHost(self: *const Config) ?[]const u8 {
     return switch (self.mode) {
-        .serve => |opts| opts.advertise_host,
+        .serve => |*opts| opts.advertise_host,
         else => null,
     };
 }
@@ -979,7 +979,7 @@ pub fn explicitAdvertiseHost(self: *const Config) ?[]const u8 {
 // the same name. Empty, any Origin is rejected.
 pub fn remoteAllowOrigins(self: *const Config) []const []const u8 {
     return switch (self.mode) {
-        .serve => |opts| opts.remote_allow_origins.items,
+        .serve => |*opts| opts.remote_allow_origins.items,
         else => &.{},
     };
 }
@@ -997,7 +997,7 @@ fn advertiseHostFallback(host: []const u8) []const u8 {
 // resolvable, but the caller still benefits from emitting a guidance log.
 pub fn bindIsWildcard(self: *const Config) bool {
     return switch (self.mode) {
-        .serve => |opts| opts.advertise_host == null and isHostWildcard(self.serveHost()),
+        .serve => |*opts| opts.advertise_host == null and isHostWildcard(self.serveHost()),
         else => false,
     };
 }
@@ -1008,7 +1008,7 @@ fn isHostWildcard(host: []const u8) bool {
 
 pub fn webBotAuth(self: *const Config) ?WebBotAuthConfig {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| WebBotAuthConfig{
+        inline .serve, .fetch, .mcp, .agent => |*opts| WebBotAuthConfig{
             .key_file = opts.web_bot_auth_key_file orelse return null,
             .keyid = opts.web_bot_auth_keyid orelse return null,
             .domain = opts.web_bot_auth_domain orelse return null,
@@ -1019,21 +1019,21 @@ pub fn webBotAuth(self: *const Config) ?WebBotAuthConfig {
 
 pub fn blockPrivateNetworks(self: *const Config) bool {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.block_private_networks,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.block_private_networks,
         else => unreachable,
     };
 }
 
 pub fn blockCidrs(self: *const Config) ?[]const u8 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.block_cidrs,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.block_cidrs,
         else => unreachable,
     };
 }
 
 pub fn blockedUrlPatterns(self: *const Config) ?std.mem.SplitIterator(u8, .scalar) {
     const patterns = switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.block_urls,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.block_urls,
         else => unreachable,
     } orelse return null;
     return std.mem.splitScalar(u8, patterns, ',');
@@ -1041,7 +1041,7 @@ pub fn blockedUrlPatterns(self: *const Config) ?std.mem.SplitIterator(u8, .scala
 
 pub fn adblockLists(self: *const Config) ?std.mem.SplitIterator(u8, .scalar) {
     const paths = switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| opts.adblock_lists,
+        inline .serve, .fetch, .mcp, .agent => |*opts| opts.adblock_lists,
         else => unreachable,
     } orelse return null;
     return std.mem.splitScalar(u8, paths, ',');
@@ -1054,7 +1054,7 @@ pub const Protocol = enum {
 
 pub fn protocols(self: *const Config) []const Protocol {
     return switch (self.mode) {
-        .serve => |opts| if (opts.protocol.items.len == 0) &.{.cdp} else opts.protocol.items,
+        .serve => |*opts| if (opts.protocol.items.len == 0) &.{.cdp} else opts.protocol.items,
         .mcp => &.{.cdp},
         else => unreachable,
     };
@@ -1062,7 +1062,7 @@ pub fn protocols(self: *const Config) []const Protocol {
 
 pub fn maxConnections(self: *const Config) u16 {
     return switch (self.mode) {
-        .serve => |opts| opts.cdp_max_connections,
+        .serve => |*opts| opts.cdp_max_connections,
         .mcp => 16,
         .fetch, .agent => 0,
         else => unreachable,
@@ -1072,7 +1072,7 @@ pub fn maxConnections(self: *const Config) u16 {
 // Null disables the reaper: sessions then only end on DELETE.
 pub fn httpSessionTimeout(self: *const Config) ?u64 {
     return switch (self.mode) {
-        inline .serve, .mcp => |opts| if (opts.http_session_timeout == 0) null else @as(u64, opts.http_session_timeout) * 1000,
+        inline .serve, .mcp => |*opts| if (opts.http_session_timeout == 0) null else @as(u64, opts.http_session_timeout) * 1000,
         else => unreachable,
     };
 }
@@ -1080,14 +1080,14 @@ pub fn httpSessionTimeout(self: *const Config) ?u64 {
 /// The tools the MCP server exposes: every one unless `--tools` named some.
 pub fn mcpTools(self: *const Config) McpTools {
     return switch (self.mode) {
-        .mcp => |opts| opts.tools orelse .full,
+        .mcp => |*opts| opts.tools orelse .full,
         else => .full,
     };
 }
 
 pub fn maxPendingConnections(self: *const Config) u31 {
     return switch (self.mode) {
-        .serve => |opts| opts.cdp_max_pending_connections,
+        .serve => |*opts| opts.cdp_max_pending_connections,
         .mcp => 128,
         else => unreachable,
     };
@@ -1097,35 +1097,35 @@ pub fn maxPendingConnections(self: *const Config) u31 {
 /// every connection sees it, not only the one that asked.
 pub fn cdpAllowTimezoneOverride(self: *const Config) bool {
     return switch (self.mode) {
-        .serve => |opts| opts.cdp_allow_timezone_override,
+        .serve => |*opts| opts.cdp_allow_timezone_override,
         else => false,
     };
 }
 
 pub fn cdpMaxMessageSize(self: *const Config) u32 {
     return switch (self.mode) {
-        .serve => |opts| opts.cdp_max_message_size,
+        .serve => |*opts| opts.cdp_max_message_size,
         else => unreachable,
     };
 }
 
 pub fn metricsEndpointEnabled(self: *const Config) bool {
     return switch (self.mode) {
-        .serve => |opts| !opts.disable_metrics,
+        .serve => |*opts| !opts.disable_metrics,
         else => unreachable,
     };
 }
 
 pub fn dumpMetricsOnExit(self: *const Config) bool {
     return switch (self.mode) {
-        .fetch => |opts| opts.metrics,
+        .fetch => |*opts| opts.metrics,
         else => false,
     };
 }
 
 pub fn cdpMaxHTTPMessageSize(self: *const Config) u32 {
     return switch (self.mode) {
-        .serve => |opts| opts.cdp_max_http_message_size,
+        .serve => |*opts| opts.cdp_max_http_message_size,
         else => unreachable,
     };
 }
@@ -1134,7 +1134,7 @@ pub fn cdpMaxHTTPMessageSize(self: *const Config) u32 {
 /// if any was loaded during argument parsing. The caller takes ownership.
 pub fn customCertStore(self: *const Config) ?*crypto.X509_STORE {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |opts| {
+        inline .serve, .fetch, .mcp, .agent => |*opts| {
             const store = opts.cert.store orelse return null;
             // Validators guarantee a created store loaded something.
             lp.assert(opts.cert.count > 0, "empty custom cert store", .{});
