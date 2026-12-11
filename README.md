@@ -53,10 +53,12 @@ On Linux or macOS, or Windows through [WSL2](https://lightpanda.io/docs/run-loca
 curl -fsSL https://pkg.lightpanda.io/install.sh | bash
 ```
 
-This installs the nightly build. To install a [release](https://github.com/lightpanda-io/browser/releases), pass its version:
+This installs the latest release. Latest nightly build:
 ```console
-curl -fsSL https://pkg.lightpanda.io/install.sh | bash -s <version>
+curl -fsSL https://pkg.lightpanda.io/install.sh | bash -s nightly
 ```
+
+Pass a [release](https://github.com/lightpanda-io/browser/releases) version instead of `nightly` to pin it (`bash -s 1.0.7`).
 
 Other ways to install Lightpanda:
 
