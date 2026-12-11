@@ -1,0 +1,53 @@
+<html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+
+<!--
+  No doctype: a quirks mode document, whose sheets give some lengths the
+  unitless length quirk (a number is px). getComputedStyle with
+  --experimental-features computedstyle. Values match Chrome.
+-->
+
+<style>
+  #q { font-size: 10px; }
+  #q-hidden { display: none; width: 1; margin-left: -1.5; padding-top: +2; max-height: 3; }
+  #q-lengths { top: 1; letter-spacing: 2; word-spacing: -3; text-indent: 4; vertical-align: 5; }
+  #q-lengths { border-spacing: 1 2px; clip: rect(auto, auto, auto, 1); font-size: 13; }
+  #q-width { border-top: 1.5px solid; border-top-width: 2.5; }
+  /* not where the quirk is: these lose to the declaration before them */
+  #q-not { display: none; width: 7px; outline: solid; outline-width: 8px; line-height: 9px; }
+  #q-not { width: calc(1); outline-width: 1; inset-block-start: 1; line-height: 2px 3; }
+  #q-padding { display: none; padding-left: 4px; }
+  #q-padding { padding-left: -1; }
+</style>
+<div id=q>
+  <div id=q-hidden></div><div id=q-lengths></div><div id=q-width></div><div id=q-not></div><div id=q-padding></div>
+</div>
+
+<script id=compat_mode>
+  testing.expectEqual('BackCompat', document.compatMode);
+</script>
+
+<script id=unitless_lengths>
+{
+  const expected = {
+    'q-hidden': { width: '1px', marginLeft: '-1.5px', paddingTop: '2px', maxHeight: '3px' },
+    'q-lengths': {
+      top: '1px', letterSpacing: '2px', wordSpacing: '-3px', textIndent: '4px', verticalAlign: '5px',
+      borderSpacing: '1px 2px', clip: 'rect(auto, auto, auto, 1px)', fontSize: '13px',
+    },
+    'q-width': { borderTopWidth: '2px' },
+    'q-not': { width: '7px', outlineWidth: '8px', insetBlockStart: 'auto', lineHeight: '9px' },
+    'q-padding': { paddingLeft: '4px' },
+  };
+  for (const [id, props] of Object.entries(expected)) {
+    const cs = getComputedStyle($('#' + id));
+    for (const [name, value] of Object.entries(props)) {
+      testing.expectEqual(`${id} ${name}: ${value}`, `${id} ${name}: ${cs[name]}`);
+    }
+  }
+}
+</script>
+</html>

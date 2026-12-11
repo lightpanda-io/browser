@@ -20,6 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const Page = @import("../Page.zig");
+const Frame = @import("../Frame.zig");
 const StyleManager = @import("../StyleManager.zig");
 
 const Element = @import("../webapi/Element.zig");
@@ -242,7 +243,7 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
     const winner = self.sheetWinner(el, id, style_manager);
     if (el.inlineStyle(frame)) |style| {
         const entries = style.asCSSStyleDeclaration().declarationBlock().entries();
-        const wanted: Wanted = .init(id);
+        const wanted: Wanted = .init(id, frame);
         if (wanted.find(entries)) |first| {
             if (pick(entries[first..], wanted, INLINE_PRIORITY, INLINE_IMPORTANT_PRIORITY, winner.priority)) |inline_winner| {
                 return inline_winner.declared;
@@ -268,7 +269,7 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *
         .cascade = self,
         .style_manager = style_manager,
         .el = el,
-        .wanted = .init(id),
+        .wanted = .init(id, style_manager.frame),
         .nth = style_manager.nthCache(),
         .trees = style_manager.elementTrees(el),
     };
@@ -372,8 +373,9 @@ const Wanted = struct {
     ids: [1 + shorthands.max_covering]properties.Id,
     len: u8,
     bits: u64, // idBit of each
+    mode: grammar.Mode,
 
-    fn init(id: properties.Id) Wanted {
+    fn init(id: properties.Id, frame: *Frame) Wanted {
         const covering = shorthands.covering(id);
         var ids: [1 + shorthands.max_covering]properties.Id = @splat(id);
         @memcpy(ids[1..][0..covering.len], covering);
@@ -381,7 +383,7 @@ const Wanted = struct {
         for (covering) |shorthand| {
             bits |= idBit(shorthand);
         }
-        return .{ .ids = ids, .len = @intCast(1 + covering.len), .bits = bits };
+        return .{ .ids = ids, .len = @intCast(1 + covering.len), .bits = bits, .mode = grammarMode(id, frame) };
     }
 
     fn matches(self: Wanted, entry_id: properties.Id) bool {
@@ -410,6 +412,12 @@ const Wanted = struct {
     }
 };
 
+/// The mode `id`'s grammar is checked in.
+pub fn grammarMode(id: properties.Id, frame: *Frame) grammar.Mode {
+    // The document's walk only for the few the quirk changes
+    return if (grammar.isQuirky(id) and frame.document.isQuirksMode()) .quirks else .standards;
+}
+
 // A rule declares a few of hundreds of ids: one bit each, shared mod 64, tells
 // most rules apart from those declaring what a read wants.
 fn idBit(id: properties.Id) u64 {
@@ -437,7 +445,7 @@ fn pick(entries: []const DeclarationBlock.Entry, wanted: Wanted, normal: u64, im
         if (priority <= floor) {
             return null;
         }
-        return .{ .declared = readable(id, null, entry.value()) orelse return null, .priority = priority };
+        return .{ .declared = readable(id, null, entry.value(), wanted.mode) orelse return null, .priority = priority };
     }
     var best: ?Winner = null;
     for (entries) |*entry| {
@@ -454,7 +462,7 @@ fn pick(entries: []const DeclarationBlock.Entry, wanted: Wanted, normal: u64, im
                 continue;
             }
         }
-        const value = readable(id, shorthand, entry.value()) orelse continue;
+        const value = readable(id, shorthand, entry.value(), wanted.mode) orelse continue;
         best = .{ .declared = value, .priority = priority };
     }
     return best;
@@ -462,7 +470,7 @@ fn pick(entries: []const DeclarationBlock.Entry, wanted: Wanted, normal: u64, im
 
 // What a declaration as written gives `id`, null when it's invalid. A value
 // using var() is checked once substituted.
-fn readable(id: properties.Id, shorthand: ?properties.Id, value: []const u8) ?Declared {
+fn readable(id: properties.Id, shorthand: ?properties.Id, value: []const u8, mode: grammar.Mode) ?Declared {
     if (shorthand) |s| {
         // What a var() stands for can be any part of the shorthand. Other
         // substitutions stand for one, which the grammar leaves unchecked.
@@ -478,7 +486,7 @@ fn readable(id: properties.Id, shorthand: ?properties.Id, value: []const u8) ?De
         }
         return .{ .value = shorthands.longhand(s, id, value) orelse return null };
     }
-    if (grammar.accepts(id, value) or color.usesSubstitution(value)) {
+    if (grammar.accepts(id, value, mode) or color.usesSubstitution(value)) {
         return .{ .value = value };
     }
     return null;
@@ -640,6 +648,10 @@ test "Cascade: getComputedStyle reads the sheets" {
         // a sheet with a url, for the url()s in its rules
         .load_resources = .{ .worker = true, .iframe = true, .stylesheet = true },
     });
+}
+
+test "Cascade: a quirks mode document's unitless lengths" {
+    try testing.htmlRunner("css/computed_quirks.html", .{ .experimental_features = .{ .computedstyle = true } });
 }
 
 test "Cascade: shadow tree scoping" {

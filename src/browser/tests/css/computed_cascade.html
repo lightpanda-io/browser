@@ -666,6 +666,41 @@
 }
 </script>
 
+<style>
+  /* an invalid declaration loses to the valid one before it */
+  #iv-pad { display: none; padding-left: 4px; }
+  #iv-pad { padding-left: 1; }
+  #iv-pad { padding-left: -2px; }
+  #iv-size { display: none; width: 3px; max-width: 5px; min-width: 6px; }
+  #iv-size { width: a; max-width: auto; min-width: calc(1); }
+  #iv-inset { top: 1px; letter-spacing: 2px; vertical-align: 3px; }
+  #iv-inset { top: #1; letter-spacing: "1"; vertical-align: url(1); }
+  #iv-other { border-spacing: 1px 2px; clip: rect(1px, 2px, 3px, 4px); text-indent: 5px; }
+  #iv-other { border-spacing: 1; clip: rect(1, 2, 3, 4); text-indent: hanging; }
+  #iv-ok { display: none; width: -webkit-fill-available; text-indent: 1em hanging; clip: rect(auto, auto, auto, 1em); border-spacing: calc(2 * 2px); }
+</style>
+<div id=iv style="font-size: 10px">
+  <div id=iv-pad></div><div id=iv-size></div><div id=iv-inset></div><div id=iv-other></div><div id=iv-ok></div>
+</div>
+
+<script id=invalid_lengths>
+{
+  const expected = {
+    'iv-pad': { paddingLeft: '4px' },
+    'iv-size': { width: '3px', maxWidth: '5px', minWidth: '6px' },
+    'iv-inset': { top: '1px', letterSpacing: '2px', verticalAlign: '3px' },
+    'iv-other': { borderSpacing: '1px 2px', clip: 'rect(1px, 2px, 3px, 4px)', textIndent: '5px' },
+    'iv-ok': { width: 'stretch', textIndent: '10px hanging', clip: 'rect(auto, auto, auto, 10px)', borderSpacing: '4px' },
+  };
+  for (const [id, props] of Object.entries(expected)) {
+    const cs = getComputedStyle($('#' + id));
+    for (const [name, value] of Object.entries(props)) {
+      testing.expectEqual(`${id} ${name}: ${value}`, `${id} ${name}: ${cs[name]}`);
+    }
+  }
+}
+</script>
+
 <script id=kept_index>
 {
   // Rebuilds keep the rules the index knows, and stamp their new order
