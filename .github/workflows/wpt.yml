@@ -26,7 +26,7 @@ jobs:
       ARCH: aarch64
       OS: linux
 
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
     timeout-minutes: 20
 
     steps:
@@ -54,7 +54,7 @@ jobs:
   wpt-build-runner:
     name: build wpt runner
 
-    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
