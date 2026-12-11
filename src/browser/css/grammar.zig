@@ -41,6 +41,8 @@ pub fn accepts(id: properties.Id, value: []const u8) bool {
         .@"text-combine-upright" => isTextCombineUpright,
         .@"shape-outside" => isShapeOutside,
         .@"font-size" => isFontSize,
+        .@"line-height" => isLineHeight,
+        .@"border-top-width", .@"border-right-width", .@"border-bottom-width", .@"border-left-width", .@"outline-width", .@"column-rule-width" => isLineWidth,
         // Most reads: nothing to tokenize
         else => return true,
     };
@@ -55,6 +57,16 @@ fn isGap(value: []const u8) bool {
 fn isFontSize(value: []const u8) bool {
     const c = single(value) orelse return false;
     return c.isKeyword(&.{ "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger", "smaller", "math" }) or c.isLengthPercentage(.non_negative);
+}
+
+fn isLineHeight(value: []const u8) bool {
+    const c = single(value) orelse return false;
+    return c.isKeyword(&.{"normal"}) or (c.number() orelse -1) >= 0 or c.isLengthPercentage(.non_negative);
+}
+
+fn isLineWidth(value: []const u8) bool {
+    const c = single(value) orelse return false;
+    return c.isKeyword(&.{ "thin", "medium", "thick" }) or c.isLength(.non_negative);
 }
 
 fn isFlexFactor(value: []const u8) bool {
@@ -452,6 +464,15 @@ test "grammar: accepts" {
     try testing.expect(accepts(.@"font-size", "1.5") == false);
     try testing.expect(accepts(.@"font-size", "-1px") == false);
     try testing.expect(accepts(.@"font-size", "bogus") == false);
+
+    try testing.expect(accepts(.@"line-height", "1.5"));
+    try testing.expect(accepts(.@"line-height", "Normal"));
+    try testing.expect(accepts(.@"line-height", "150%"));
+    try testing.expect(accepts(.@"line-height", "-1") == false);
+    try testing.expect(accepts(.@"border-left-width", "thick"));
+    try testing.expect(accepts(.@"border-left-width", "2em"));
+    try testing.expect(accepts(.@"border-left-width", "10%") == false);
+    try testing.expect(accepts(.@"outline-width", "auto") == false);
 
     try testing.expect(accepts(.cursor, "anything at all"));
 }

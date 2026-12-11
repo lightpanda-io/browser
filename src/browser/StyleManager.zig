@@ -8479,13 +8479,13 @@ pub const Percent = struct {
 /// stores the rem as pixels (DEFAULT_FONT_SIZE); a rem that's the only
 /// relative term is kept. Not a huge deal given that we only track inline
 /// font-sizes for now.
-const Calc = struct {
+pub const Calc = struct {
     // Indexed by Term
     terms: [6]f64 = @splat(0),
     // A <number> (in px's slot), not a length: what * and / scale by
     number: bool = false,
 
-    const Term = enum { px, percent, vw, vh, em, rem };
+    pub const Term = enum { px, percent, vw, vh, em, rem };
 
     // The value's bits: two f16s. Both finite, the f32 is too (its exponent
     // is in the high f16's), so it's never a NaN to compare.
@@ -8580,12 +8580,12 @@ const Calc = struct {
     // Recursive descent over the tokens: a sum of products of values. A + or
     // - needs whitespace around it, so `100%-2px` (a percentage, then -2px)
     // doesn't parse, as in a browser.
-    const Parser = struct {
+    pub const Parser = struct {
         tokenizer: Tokenizer,
         depth: u8 = 0,
 
         // Past `calc(`, through its `)`
-        fn calc(self: *Parser) ?Calc {
+        pub fn calc(self: *Parser) ?Calc {
             const first = self.nextToken() orelse return null;
             if (first != .function or std.ascii.eqlIgnoreCase(first.function, "calc") == false) {
                 return null;
@@ -8670,7 +8670,7 @@ const Calc = struct {
         }
 
         // The next token, past whitespace and comments
-        fn nextToken(self: *Parser) ?Tokenizer.Token {
+        pub fn nextToken(self: *Parser) ?Tokenizer.Token {
             while (self.tokenizer.next()) |token| {
                 switch (token) {
                     .white_space, .comment => {},
@@ -11553,8 +11553,8 @@ fn rootFontSize(self: *StyleManager, source: anytype, parent: ?*Element, hops: u
     return self.computedFontSizeAt(source, self.frame.document.getDocumentElement(), hops);
 }
 
-// The px in a vw or a vh
-fn viewportUnit(self: *StyleManager, axis: enum { width, height }) f64 {
+/// The px in a vw or a vh
+pub fn viewportUnit(self: *StyleManager, axis: enum { width, height }) f64 {
     const viewport = self.frame.page.getViewport();
     return @as(f64, @floatFromInt(switch (axis) {
         .width => viewport.width,
