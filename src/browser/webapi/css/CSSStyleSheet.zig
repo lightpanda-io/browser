@@ -34,6 +34,7 @@ const GenericRule = @import("GenericRule.zig");
 const CSSStyleRule = @import("CSSStyleRule.zig");
 const CSSMediaRule = @import("CSSMediaRule.zig");
 const CSSSupportsRule = @import("CSSSupportsRule.zig");
+const CSSLayerBlockRule = @import("CSSLayerBlockRule.zig");
 const CSSStyleDeclaration = @import("CSSStyleDeclaration.zig");
 
 const log = lp.log;
@@ -187,6 +188,10 @@ pub fn ruleView(self: *CSSStyleSheet, store: *RuleStore, index: u32, frame: *Fra
             (try GenericRule.init(store, entry._id, index, frame)).asCSSRule(),
         .supports => if (entry._children != null)
             (try CSSSupportsRule.init(store, entry._id, index, frame)).asCSSRule()
+        else
+            (try GenericRule.init(store, entry._id, index, frame)).asCSSRule(),
+        .layer => if (entry._children != null)
+            (try CSSLayerBlockRule.init(store, entry._id, index, frame)).asCSSRule()
         else
             (try GenericRule.init(store, entry._id, index, frame)).asCSSRule(),
         else => (try GenericRule.init(store, entry._id, index, frame)).asCSSRule(),

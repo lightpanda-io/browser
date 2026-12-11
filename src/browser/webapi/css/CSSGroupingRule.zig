@@ -26,8 +26,9 @@ const Factory = @import("../../Factory.zig");
 const CSSRule = @import("CSSRule.zig");
 const CSSRuleList = @import("CSSRuleList.zig");
 const CSSConditionRule = @import("CSSConditionRule.zig");
+const CSSLayerBlockRule = @import("CSSLayerBlockRule.zig");
 
-/// A rule that holds rules: @media, @supports. Its rules are the store's
+/// A rule that holds rules: @media, @supports, @layer. Its rules are the store's
 /// children of its entry.
 const CSSGroupingRule = @This();
 
@@ -35,6 +36,7 @@ pub const Proto = CSSRule;
 
 pub const Type = enum(u8) {
     condition,
+    layer_block,
 };
 
 _type: Type,
@@ -43,12 +45,16 @@ _proto_canary: if (lp.IS_DEBUG) *CSSRule else void = undefined,
 pub fn Subtype(comptime tag: Type) type {
     return switch (tag) {
         .condition => CSSConditionRule,
+        .layer_block => CSSLayerBlockRule,
     };
 }
 
 fn tagOf(comptime T: type) Type {
     if (T == CSSConditionRule) {
         return .condition;
+    }
+    if (T == CSSLayerBlockRule) {
+        return .layer_block;
     }
     @compileError(@typeName(T) ++ " is not a CSSGroupingRule subtype");
 }

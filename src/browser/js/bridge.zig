@@ -1046,6 +1046,7 @@ pub const PageJsApis = flattenTypes(&.{
     @import("../webapi/css/CSSConditionRule.zig"),
     @import("../webapi/css/CSSMediaRule.zig"),
     @import("../webapi/css/CSSSupportsRule.zig"),
+    @import("../webapi/css/CSSLayerBlockRule.zig"),
     @import("../webapi/css/MediaList.zig"),
     @import("../webapi/css/CSSStyleSheet.zig"),
     @import("../webapi/css/CSSStyleProperties.zig"),
