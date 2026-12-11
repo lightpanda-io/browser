@@ -33,7 +33,7 @@ jobs:
   regen:
     name: regenerate orderfile
 
-    runs-on: ubuntu-latest-4
+    runs-on: ubuntu-latest
     timeout-minutes: 45
 
     steps:
