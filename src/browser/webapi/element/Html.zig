@@ -23,6 +23,7 @@ const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
 const Factory = @import("../../Factory.zig");
 const StyleManager = @import("../../StyleManager.zig");
+const text_measure = @import("../../text_measure.zig");
 
 const Node = @import("../Node.zig");
 const Window = @import("../Window.zig");
@@ -381,8 +382,7 @@ pub fn getRenderedText(self: *HtmlElement, writer: *std.Io.Writer, frame: *Frame
         .mode = mode,
         .scratch = .init(frame.local_arena),
         .style_manager = style_manager,
-        .preserve = !style_manager.whiteSpace(el).collapse,
-        .newlines = style_manager.whiteSpace(el).newlines,
+        .white_space = style_manager.whiteSpace(el),
         .transform = style_manager.textTransform(el),
     };
     defer state.scratch.deinit();
@@ -741,12 +741,9 @@ const InnerTextState = struct {
     // Trim leading whitespace of the next text run.
     trim_left: bool = true,
 
-    // computed white-space keeps spaces (pre, pre-wrap, break-spaces)
-    preserve: bool = false,
-
-    // computed white-space keeps newlines; with preserve false, that's
-    // pre-line: spaces collapse, newlines stay
-    newlines: bool = false,
+    // computed white-space: spaces kept (pre, pre-wrap, break-spaces), or
+    // only newlines (pre-line)
+    white_space: text_measure.WhiteSpace = .{},
 
     // text-transform of the element whose text is being written
     transform: TextTransform = .none,
@@ -941,15 +938,10 @@ fn handleChildElement(
     }
 
     // just like text-transform, white-space also inherits
-    const parent_preserve = state.preserve;
-    defer state.preserve = parent_preserve;
-    if (state.style_manager.ownKeepsSpaces(el)) |keeps| {
-        state.preserve = keeps;
-    }
-    const parent_newlines = state.newlines;
-    defer state.newlines = parent_newlines;
-    if (state.style_manager.ownKeepsOnlyNewlines(el)) |keeps| {
-        state.newlines = keeps;
+    const parent_white_space = state.white_space;
+    defer state.white_space = parent_white_space;
+    if (state.style_manager.ownWhiteSpace(el)) |white_space| {
+        state.white_space = white_space;
     }
 
     switch (display) {
@@ -1052,7 +1044,7 @@ fn writeRenderedText(c: *Node.CData, state: *InnerTextState) !void {
     const writer = state.writer;
 
     const s = c.getData().str();
-    if (state.preserve) {
+    if (state.white_space.collapse == false) {
         if (s.len == 0) {
             return;
         }
@@ -1081,7 +1073,7 @@ fn writeRenderedText(c: *Node.CData, state: *InnerTextState) !void {
         return;
     }
 
-    if (state.newlines) {
+    if (state.white_space.newlines) {
         return writePreLine(s, state);
     }
 

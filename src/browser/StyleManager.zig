@@ -4420,38 +4420,20 @@ pub fn ownTextTransform(self: *StyleManager, el: *Element) TextTransform {
 pub fn whiteSpace(self: *StyleManager, el: *Element) text_measure.WhiteSpace {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .{};
-    const p = self.textWrap(el);
-    return .{
-        .collapse = !p.white_space_collapse.keepsSpaces(),
-        .newlines = switch (p.white_space_collapse) {
-            .preserve, .preserve_breaks, .break_spaces => true,
-            .inherit, .collapse, .preserve_spaces => false,
-        },
-        .wrap = p.text_wrap_mode != .nowrap,
-    };
+    return self.textWrap(el).whiteSpace();
 }
 
 /// For tree walks that already know the parent's value, this returns null
 /// when it takes its parent value.
-pub fn ownKeepsSpaces(self: *StyleManager, el: *Element) ?bool {
+pub fn ownWhiteSpace(self: *StyleManager, el: *Element) ?text_measure.WhiteSpace {
     self.rebuildIfDirty() catch return null;
     if (self.text_wrap.hasRules() or el._flags.has_inline_style) {
         // Resolved: the parent's is memoized by now
-        return self.textWrapProps(el).white_space_collapse.keepsSpaces();
+        return self.textWrapProps(el).whiteSpace();
     }
     const ua = WhiteSpace.uaDefault(el.getTag()) orelse return null;
-    return ua.collapse.keepsSpaces();
-}
-
-/// Like ownKeepsSpaces, for pre-line (white-space-collapse: preserve-breaks):
-/// spaces collapse, but newlines are kept.
-pub fn ownKeepsOnlyNewlines(self: *StyleManager, el: *Element) ?bool {
-    self.rebuildIfDirty() catch return null;
-    if (self.text_wrap.hasRules() or el._flags.has_inline_style) {
-        return self.textWrapProps(el).white_space_collapse == .preserve_breaks;
-    }
-    const ua = WhiteSpace.uaDefault(el.getTag()) orelse return null;
-    return ua.collapse == .preserve_breaks;
+    const computed: TextWrap.Computed = .{ .white_space_collapse = ua.collapse, .text_wrap_mode = ua.wrap };
+    return computed.whiteSpace();
 }
 
 // el's resolved white-space. Most pages declare none: then the UA's is found
@@ -9676,6 +9658,17 @@ const TextWrap = struct {
     const Computed = packed struct(u5) {
         text_wrap_mode: WrapMode = .wrap,
         white_space_collapse: SpaceCollapse = .collapse,
+
+        fn whiteSpace(self: Computed) text_measure.WhiteSpace {
+            return .{
+                .collapse = !self.white_space_collapse.keepsSpaces(),
+                .newlines = switch (self.white_space_collapse) {
+                    .preserve, .preserve_breaks, .break_spaces => true,
+                    .inherit, .collapse, .preserve_spaces => false,
+                },
+                .wrap = self.text_wrap_mode != .nowrap,
+            };
+        }
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             return .{
