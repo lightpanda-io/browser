@@ -317,8 +317,10 @@
     testing.expectEqual('flex', window.getComputedStyle(child).display);
     testing.expectEqual(false, child.checkVisibility());
     testing.expectEqual('header', details.innerText);
-    testing.expectEqual(0, child.getBoundingClientRect().height);
-    testing.expectEqual(0, child.offsetHeight);
+    testing.diverges('Chrome lays out skipped ::details-content when its geometry is read', () => {
+      testing.expectEqual(0, child.getBoundingClientRect().height);
+      testing.expectEqual(0, child.offsetHeight);
+    });
     // and it doesn't make the details taller
     testing.expectEqual(summary.offsetHeight, details.offsetHeight);
     child.style.display = '';
