@@ -1735,17 +1735,16 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
         }
 
         // some controls have a natural size
-        const natural = switch (tag) {
-            .input => blk: {
-                const input = self.as(Html.Input);
-                if (input.widgetSize(axis)) |size| {
-                    return .{ .value = size };
-                }
-                break :blk input.naturalSize(axis, style_manager.computedFontSize(self));
-            },
-            .textarea => self.as(Html.TextArea).naturalSize(axis, style_manager.computedFontSize(self)),
-            else => null,
-        };
+        // Check the type, not the tag: an <input> inside <svg> has tag .input.
+        const natural = if (self.is(Html.Input)) |input| blk: {
+            if (input.widgetSize(axis)) |size| {
+                return .{ .value = size };
+            }
+            break :blk input.naturalSize(axis, style_manager.computedFontSize(self));
+        } else if (self.is(Html.TextArea)) |textarea|
+            textarea.naturalSize(axis, style_manager.computedFontSize(self))
+        else
+            null;
         if (natural) |size| {
             return .{ .value = size + style_manager.boxEdges(self, axis).padding.px };
         }
