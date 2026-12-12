@@ -276,12 +276,13 @@ pub fn lookupLpEnv(name: []const u8) ?[:0]const u8 {
 }
 
 /// Resolve `$LP_*` placeholders in every string arg before the tool runs.
-/// `fill.value` is the one exception: `execFill` resolves it internally and
-/// echoes the original placeholder so the credential never surfaces in the
-/// result text.
+/// Exceptions:
+/// - `fill.value`: `execFill` resolves it internally and echoes the original
+///   placeholder so the credential never surfaces in the result text.
+/// - `getEnv`: takes a variable name to check, never a placeholder to expand.
 pub fn substituteStringArgs(arena: std.mem.Allocator, tool: Tool, args: ?std.json.Value) error{OutOfMemory}!?std.json.Value {
     const v = args orelse return null;
-    if (v != .object) return v;
+    if (v != .object or tool == .getEnv) return v;
 
     const is_fill = tool == .fill;
 
@@ -600,4 +601,21 @@ test "substituteEnvVars bare dollar" {
 
     const r = try substituteEnvVars(arena.allocator(), "price is $ 5");
     try std.testing.expectEqualStrings("price is $ 5", r);
+}
+
+test "substituteStringArgs skips getEnv" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    const var_name = "LP_SUBST_GETENV_TEST";
+    const var_value = "secret-value";
+    _ = testing.setenv(@constCast(var_name), @constCast(var_value), 1);
+    defer _ = testing.unsetenv(@constCast(var_name));
+
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"name":"$LP_SUBST_GETENV_TEST"}
+    , .{});
+    const out = (try substituteStringArgs(aa, .getEnv, args)).?;
+    try std.testing.expectEqualStrings("$LP_SUBST_GETENV_TEST", out.object.get("name").?.string);
 }

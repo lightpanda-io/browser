@@ -2530,8 +2530,8 @@ fn execGetEnv(arena: std.mem.Allocator, arguments: ?std.json.Value) ToolError![]
     const Params = struct { name: ?[]const u8 = null };
     const args = try parseArgsOrDefault(Params, arena, arguments);
 
-    // Never the value: it would land in the model's context. Nor the name,
-    // which `$LP_*` substitution may already have replaced with the value.
+    // Never the value: it would land in the model's context. `substituteStringArgs`
+    // also skips `getEnv` so `$LP_*` in `name` is never expanded.
     if (args.name) |name| {
         return if (lookupLpEnv(name) != null) "Set." else "Not set. Only LP_* variables are visible.";
     }
