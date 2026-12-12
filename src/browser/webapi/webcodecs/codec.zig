@@ -269,19 +269,6 @@ pub fn isEmptyCodec(codec: []const u8) bool {
     return std.mem.trim(u8, codec, &std.ascii.whitespace).len == 0;
 }
 
-// The [detached] check on a config's `description`.
-pub fn isDetachedBuffer(value: js.Value) bool {
-    const buffer = if (value.isArrayBufferView())
-        (value.toObject().get("buffer") catch return false)
-    else
-        value;
-    if (buffer.isArrayBuffer() == false) {
-        return false;
-    }
-    const detached = buffer.toObject().get("detached") catch return false;
-    return detached.isTrue();
-}
-
 // isConfigSupported(): its argument is converted by hand, so that an invalid
 // dictionary rejects the promise rather than throwing.
 pub fn isConfigSupported(comptime Config: type, value: js.Value, exec: *Execution) !js.Promise {
