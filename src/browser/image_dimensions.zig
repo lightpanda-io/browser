@@ -50,7 +50,146 @@ pub fn parse(bytes: []const u8) ?Dimensions {
             return valid(width + 1, height + 1);
         }
     }
+
+    if (svgRoot(bytes)) |attrs| {
+        return svg(attrs);
+    }
     return null;
+}
+
+// The attributes of an SVG document's root element (between `<svg` and its
+// `>`), after any BOM, XML declaration, comments and doctype; null when the
+// document doesn't start with an svg element.
+fn svgRoot(bytes: []const u8) ?[]const u8 {
+    var rest = bytes;
+    if (std.mem.startsWith(u8, rest, "\xef\xbb\xbf")) rest = rest[3..];
+    while (true) {
+        rest = std.mem.trimStart(u8, rest, " \t\r\n");
+        const close: []const u8 = if (std.mem.startsWith(u8, rest, "<?"))
+            "?>"
+        else if (std.mem.startsWith(u8, rest, "<!--"))
+            "-->"
+        else if (std.mem.startsWith(u8, rest, "<!"))
+            ">"
+        else
+            break;
+        const end = std.mem.indexOf(u8, rest, close) orelse return null;
+        rest = rest[end + close.len ..];
+    }
+    if (!std.mem.startsWith(u8, rest, "<svg") or rest.len < 5) {
+        return null;
+    }
+    switch (rest[4]) {
+        ' ', '\t', '\r', '\n', '>', '/' => {},
+        else => return null,
+    }
+    const end = std.mem.indexOfScalar(u8, rest, '>') orelse return null;
+    return rest[4..end];
+}
+
+// The value of attribute `name` in an element's attribute text.
+fn attribute(attrs: []const u8, name: []const u8) ?[]const u8 {
+    var i: usize = 0;
+    while (i < attrs.len) {
+        while (i < attrs.len and std.ascii.isWhitespace(attrs[i])) : (i += 1) {}
+        const name_start = i;
+        while (i < attrs.len and attrs[i] != '=' and !std.ascii.isWhitespace(attrs[i]) and attrs[i] != '/') : (i += 1) {}
+        const this = attrs[name_start..i];
+        while (i < attrs.len and std.ascii.isWhitespace(attrs[i])) : (i += 1) {}
+        if (i >= attrs.len or attrs[i] != '=') {
+            if (i == name_start) i += 1; // a stray character
+            continue;
+        }
+        i += 1;
+        while (i < attrs.len and std.ascii.isWhitespace(attrs[i])) : (i += 1) {}
+        if (i >= attrs.len or (attrs[i] != '"' and attrs[i] != '\'')) {
+            return null;
+        }
+        const quote = attrs[i];
+        const value_start = i + 1;
+        const value_end = std.mem.indexOfScalarPos(u8, attrs, value_start, quote) orelse return null;
+        if (std.mem.eql(u8, this, name)) {
+            return attrs[value_start..value_end];
+        }
+        i = value_end + 1;
+    }
+    return null;
+}
+
+// A number at the start of `text`, and what follows it.
+fn leadingNumber(text: []const u8) ?struct { value: f64, rest: []const u8 } {
+    var i: usize = 0;
+    if (i < text.len and (text[i] == '+' or text[i] == '-')) i += 1;
+    while (i < text.len and (std.ascii.isDigit(text[i]) or text[i] == '.')) : (i += 1) {}
+    // An exponent, but not the "e" of "em" or "ex"
+    if (i + 1 < text.len and (text[i] == 'e' or text[i] == 'E')) {
+        var j = i + 1;
+        if (text[j] == '+' or text[j] == '-') j += 1;
+        if (j < text.len and std.ascii.isDigit(text[j])) {
+            i = j;
+            while (i < text.len and std.ascii.isDigit(text[i])) : (i += 1) {}
+        }
+    }
+    const value = std.fmt.parseFloat(f64, text[0..i]) catch return null;
+    return .{ .value = value, .rest = text[i..] };
+}
+
+// An absolute length in CSS pixels ("120", "40.5px", "72pt", "1em"); null
+// for a percentage, an unknown unit or a negative length.
+fn svgLength(text: []const u8) ?f64 {
+    const n = leadingNumber(std.mem.trim(u8, text, " \t\r\n")) orelse return null;
+    if (n.value < 0) {
+        return null;
+    }
+    const units = [_]struct { []const u8, f64 }{
+        .{ "", 1 },    .{ "px", 1 },           .{ "pt", 96.0 / 72.0 }, .{ "pc", 16 },
+        .{ "in", 96 }, .{ "cm", 96.0 / 2.54 }, .{ "mm", 96.0 / 25.4 }, .{ "q", 96.0 / 101.6 },
+        .{ "em", 16 }, .{ "rem", 16 },
+    };
+    for (units) |u| {
+        if (std.ascii.eqlIgnoreCase(n.rest, u[0])) return n.value * u[1];
+    }
+    return null;
+}
+
+// width / height of a viewBox ("min-x min-y width height", spaces or commas).
+fn viewBoxRatio(text: []const u8) ?f64 {
+    var values: [4]f64 = undefined;
+    var rest = text;
+    for (&values) |*v| {
+        rest = std.mem.trimStart(u8, rest, " \t\r\n,");
+        const n = leadingNumber(rest) orelse return null;
+        v.* = n.value;
+        rest = n.rest;
+    }
+    if (values[2] <= 0 or values[3] <= 0) {
+        return null;
+    }
+    return values[2] / values[3];
+}
+
+// As browsers size an SVG image: its width and height when they're absolute
+// lengths; a missing one from the other and the viewBox's ratio, else 300
+// wide or 150 tall (the replaced-element default).
+fn svg(attrs: []const u8) ?Dimensions {
+    const ratio = if (attribute(attrs, "viewBox")) |v| viewBoxRatio(v) else null;
+    var width = if (attribute(attrs, "width")) |w| svgLength(w) else null;
+    var height = if (attribute(attrs, "height")) |h| svgLength(h) else null;
+    if (width == null and height == null) {
+        width = 300;
+    }
+    if (width == null) {
+        width = if (ratio) |r| height.? * r else 300;
+    }
+    if (height == null) {
+        height = if (ratio) |r| width.? / r else 150;
+    }
+    const w = @round(width.?);
+    const h = @round(height.?);
+    if (w > std.math.maxInt(u32) or h > std.math.maxInt(u32)) {
+        return null;
+    }
+    return valid(@intFromFloat(w), @intFromFloat(h));
 }
 
 fn jpeg(bytes: []const u8) ?Dimensions {
@@ -178,9 +317,33 @@ test "image dimensions: JPEG EXIF orientation" {
     try testing.expectEqual(Dimensions{ .width = 1000, .height = 750 }, parse(bogus).?);
 }
 
+test "image dimensions: SVG" {
+    const cases = [_]struct { []const u8, ?Dimensions }{
+        .{ "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='40'/>", .{ .width = 120, .height = 40 } },
+        .{ "<svg width=\"120px\" height=\"40.5px\">", .{ .width = 120, .height = 41 } },
+        .{ "<svg width='120' height='40' viewBox='0 0 10 10'>", .{ .width = 120, .height = 40 } },
+        .{ "<svg viewBox='0 0 200 50'>", .{ .width = 300, .height = 75 } },
+        .{ "<svg width='100' viewBox='0 0 200 50'>", .{ .width = 100, .height = 25 } },
+        .{ "<svg height='100' viewBox='0,0,200,50'>", .{ .width = 400, .height = 100 } },
+        .{ "<svg width='100'>", .{ .width = 100, .height = 150 } },
+        .{ "<svg>", .{ .width = 300, .height = 150 } },
+        .{ "<svg width='100%' height='50%' viewBox='0 0 200 50'>", .{ .width = 300, .height = 75 } },
+        .{ "<svg width='2em' height='1em'>", .{ .width = 32, .height = 16 } },
+        .{ "<svg width='72pt' height='36pt'>", .{ .width = 96, .height = 48 } },
+        .{ "<svg width='10mm' height='5mm'>", .{ .width = 38, .height = 19 } },
+        .{ "\xef\xbb\xbf<?xml version='1.0'?>\n<!-- logo -->\n<!DOCTYPE svg>\n<svg\n  data-x='width=\"9\"'\n  width = '64' height=\"32\">", .{ .width = 64, .height = 32 } },
+        .{ "<svg style='width:50px' width='100' height='40'>", .{ .width = 100, .height = 40 } },
+        .{ "<svgx width='1' height='1'>", null },
+        .{ "<html><svg width='1' height='1'>", null },
+        .{ "<svg width='10' height='1", null }, // cut off before '>'
+    };
+    for (cases) |c| {
+        try testing.expectEqual(c[1], parse(c[0]));
+    }
+}
+
 test "image dimensions: truncated or invalid headers" {
     try testing.expectEqual(null, parse("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00"));
     try testing.expectEqual(null, parse("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x00\x00\x00\x00\x01"));
     try testing.expectEqual(null, parse("\xff\xd8\xff\xe1\x00\xff\x00"));
-    try testing.expectEqual(null, parse("<svg width='10' height='20'></svg>"));
 }
