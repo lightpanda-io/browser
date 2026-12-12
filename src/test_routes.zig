@@ -483,6 +483,26 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    // A document in a type Mime doesn't enumerate: /typed/<name>.
+    if (std.mem.startsWith(u8, path, "/src/browser/tests/typed/")) {
+        const name = path["/src/browser/tests/typed/".len..];
+        const types = [_][2][]const u8{
+            .{ "api", "application/vnd.api+json" },
+            .{ "problem", "application/problem+json; charset=utf-8" },
+            .{ "yaml", "text/yaml" },
+            .{ "python", "text/x-python; charset=iso-8859-1" },
+            .{ "csv", "text/csv" },
+            .{ "pdf", "application/pdf" },
+        };
+        for (types) |t| {
+            if (std.mem.eql(u8, name, t[0])) {
+                return req.respond("{\"a\":\"caf\xe9 & <b>\"}", .{
+                    .extra_headers = &.{.{ .name = "Content-Type", .value = t[1] }},
+                });
+            }
+        }
+    }
+
     if (std.mem.eql(u8, path, "/src/browser/tests/utf16le.txt")) {
         return req.respond("\xff\xfec\x00a\x00f\x00\xe9\x00<\x00", .{
             .extra_headers = &.{

@@ -651,6 +651,34 @@ pub fn isText(mime: *const Mime) bool {
     };
 }
 
+/// Whether a document of this lowercased essence is shown as text, by
+/// Chrome's rule (net/base/mime_util.cc): text/* except the types it
+/// downloads (CSV, vCard, iCalendar...), and application/*+json.
+pub fn rendersAsText(essence: []const u8) bool {
+    if (std.mem.startsWith(u8, essence, "application/")) {
+        return std.mem.endsWith(u8, essence, "+json");
+    }
+    if (!std.mem.startsWith(u8, essence, "text/")) {
+        return false;
+    }
+    const downloaded = [_][]const u8{
+        "text/calendar",                    "text/x-calendar",             "text/x-vcalendar",
+        "text/vcalendar",                   "text/vcard",                  "text/x-vcard",
+        "text/directory",                   "text/ldif",                   "text/qif",
+        "text/x-qif",                       "text/x-csv",                  "text/x-vcf",
+        "text/rtf",                         "text/comma-separated-values", "text/csv",
+        "text/tab-separated-values",        "text/tsv",                    "text/ofx",
+        "text/vnd.sun.j2me.app-descriptor", "text/x-ms-iqy",               "text/x-ms-odc",
+        "text/x-ms-rqy",                    "text/x-ms-contact",
+    };
+    for (downloaded) |t| {
+        if (std.mem.eql(u8, essence, t)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // we expect value to be lowercase
 fn parseContentType(value: []const u8) !struct { ContentType, usize } {
     const end = std.mem.findScalarPos(u8, value, 0, ';') orelse value.len;
