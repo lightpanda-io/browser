@@ -957,6 +957,20 @@ test "cdp.network: emulateNetworkConditions offline, a handler opens popups" {
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "main,first" } }, .{ .id = 3 });
 }
 
+test "cdp.network: emulateNetworkConditions offline, a new browser context starts online" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-OFF", .url = "cdp/offline.html" });
+    try ctx.processMessage(.{ .id = 1, .method = "Network.emulateNetworkConditions", .params = .{ .offline = true, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try testing.expectEqual(true, ctx.cdp().browser.http_client.offline);
+
+    // Disposes the context and creates another, as Playwright's newContext()
+    // after a context that stayed offline.
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-ON" });
+    try testing.expectEqual(false, ctx.cdp().browser.http_client.offline);
+}
+
 test "cdp.network emulateNetworkConditions and setBypassServiceWorker" {
     testing.silenceLog(&.{.not_implemented});
     var ctx = try testing.context();

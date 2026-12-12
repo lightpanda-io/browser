@@ -735,6 +735,9 @@ pub const BrowserContext = struct {
             browser.http_client.clearUserAgentOverride();
         }
         browser.http_client.clearAcceptLanguageOverride();
+        // Network.emulateNetworkConditions: a new context starts online, as in
+        // Chrome. Its pages are gone, so no online event.
+        browser.http_client.offline = false;
         browser.clearPermissions();
     }
 
