@@ -174,24 +174,43 @@ fn emulateNetworkConditions(cmd: *CDP.Command) !void {
     const client = &bc.cdp.browser.http_client;
     if (client.offline != params.offline) {
         client.offline = params.offline;
-        for (bc.targets.items) |target| {
-            const frame = target.mainFrame() orelse continue;
-            try fireOnlineChange(frame, params.offline);
-        }
+        try fireOnlineChange(cmd.arena, bc, params.offline);
     }
     return cmd.sendResult(null, .{});
 }
 
-// `offline` or `online` on a frame's window and its iframes'
-fn fireOnlineChange(frame: *Frame, offline: bool) !void {
-    const target = frame.window.asEventTarget();
-    const name = if (offline) "offline" else "online";
-    if (frame._event_manager.hasDirectListeners(target, name)) {
-        const event = try Event.initTrusted(if (offline) comptime .wrap("offline") else comptime .wrap("online"), .{}, frame.page);
-        try frame._event_manager.dispatchDirect(target, event, .{ .context = "network conditions" });
+// `offline` or `online` on every window: each page's and its iframes'.
+// The handlers run page JS, which can add or remove pages and frames, so the
+// windows are collected first (as Session.executionsForOrigin does). A closed
+// page or a removed frame is only freed later, so the list stays valid.
+fn fireOnlineChange(arena: Allocator, bc: *CDP.BrowserContext, offline: bool) !void {
+    var frames: std.ArrayList(*Frame) = .empty;
+    for (bc.session.pages.items) |page| {
+        if (page.replaces != null) {
+            // pending, its replaced page is the live one
+            continue;
+        }
+        try appendFrames(arena, &page.frame, &frames);
     }
+
+    const name = if (offline) "offline" else "online";
+    for (frames.items) |frame| {
+        if (frame.window._closed) {
+            // closed or removed by an earlier handler
+            continue;
+        }
+        const target = frame.window.asEventTarget();
+        if (frame._event_manager.hasDirectListeners(target, name)) {
+            const event = try Event.initTrusted(if (offline) comptime .wrap("offline") else comptime .wrap("online"), .{}, frame.page);
+            try frame._event_manager.dispatchDirect(target, event, .{ .context = "network conditions" });
+        }
+    }
+}
+
+fn appendFrames(arena: Allocator, frame: *Frame, list: *std.ArrayList(*Frame)) !void {
+    try list.append(arena, frame);
     for (frame.child_frames.items) |child| {
-        try fireOnlineChange(child, offline);
+        try appendFrames(arena, child, list);
     }
 }
 
@@ -904,6 +923,38 @@ test "cdp.network: emulateNetworkConditions offline, as in Chrome" {
     try testing.waitForPage(bc);
     try ctx.processMessage(.{ .id = 9, .method = "Runtime.evaluate", .params = .{ .expression = "window.fetched" } });
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "200" } }, .{ .id = 9 });
+}
+
+test "cdp.network: emulateNetworkConditions offline, a handler removes an iframe" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-OFF", .url = "cdp/offline_frames.html" });
+    try testing.waitForPage(bc);
+
+    // a's handler removes b: b doesn't hear it
+    try ctx.processMessage(.{ .id = 1, .method = "Network.emulateNetworkConditions", .params = .{ .offline = true, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try ctx.processMessage(.{ .id = 2, .method = "Runtime.evaluate", .params = .{ .expression = "events.join()" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "a" } }, .{ .id = 2 });
+}
+
+test "cdp.network: emulateNetworkConditions offline, a handler opens popups" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-OFF", .url = "cdp/offline_popups.html" });
+    try testing.waitForPage(bc);
+
+    // A popup opened before hears it too
+    try ctx.processMessage(.{ .id = 1, .method = "Runtime.evaluate", .params = .{
+        .expression = "const w = window.open('about:blank', 'first'); w.addEventListener('offline', () => events.push('first')); 1",
+    } });
+    try testing.expectEqual(2, bc.targets.items.len);
+
+    try ctx.processMessage(.{ .id = 2, .method = "Network.emulateNetworkConditions", .params = .{ .offline = true, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try testing.expectEqual(42, bc.targets.items.len);
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .params = .{ .expression = "events.join()" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "main,first" } }, .{ .id = 3 });
 }
 
 test "cdp.network emulateNetworkConditions and setBypassServiceWorker" {

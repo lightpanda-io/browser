@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<script>
+  const me = location.search.slice(1);
+  addEventListener('offline', () => {
+    parent.events.push(me);
+    // a removed frame no longer hears it
+    if (me === 'a') parent.document.getElementById('b').remove();
+  });
+</script>
