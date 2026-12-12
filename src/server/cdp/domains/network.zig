@@ -908,6 +908,8 @@ test "cdp.network: emulateNetworkConditions offline, as in Chrome" {
     try testing.waitForPage(bc);
     try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .params = .{ .expression = "window.fetched" } });
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "TypeError" } }, .{ .id = 5 });
+    // We refused it, the site didn't fail
+    try testing.expectEqual(0, (try testing.firstTarget(bc)).mainFrame().?.page.status.failed.get(.fetch));
 
     // Saying offline again changes nothing, so no second event
     try ctx.processMessage(.{ .id = 6, .method = "Network.emulateNetworkConditions", .params = .{ .offline = true, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 } });
