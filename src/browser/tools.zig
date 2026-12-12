@@ -43,6 +43,8 @@ pub const lpEnvNames = marshal.lpEnvNames;
 pub const normalizeArgs = marshal.normalizeArgs;
 pub const substituteEnvVars = marshal.substituteEnvVars;
 pub const reverseSubstituteEnvVars = marshal.reverseSubstituteEnvVars;
+pub const restorePlaceholders = marshal.restorePlaceholders;
+pub const collectSubstitutedNames = marshal.collectSubstitutedNames;
 
 pub const parseArgsOrDefault = marshal.parseArgsOrDefault;
 const substituteStringArgs = marshal.substituteStringArgs;
@@ -623,21 +625,28 @@ pub fn call(
 ) ToolError!ToolResult {
     const start = lp.datetime.milliTimestamp(.awake);
     const maybe_tool = std.meta.stringToEnum(Tool, tool_name);
-    const result = scrubEnvValues(arena, opts.source, callInner(arena, session, registry, maybe_tool, tool_name, arguments, opts));
+    var result = callInner(arena, session, registry, maybe_tool, tool_name, arguments, opts);
+    if (opts.source != .script) {
+        if (maybe_tool) |tool| result = restoreEchoedPlaceholders(arena, tool, arguments, result);
+    }
     reportCall(session, maybe_tool, tool_name, arguments, opts.source, result, start);
     return result;
 }
 
 /// `$LP_*` placeholders are substituted into every string arg, so whatever a
 /// tool echoes back from one (a redirected URL, a name in an error) carries
-/// the secret. Scripts treat page data as data and keep the value.
-fn scrubEnvValues(arena: std.mem.Allocator, source: TelemetryTool.Source, result: ToolError!ToolResult) ToolError!ToolResult {
-    if (source == .script) return result;
+/// the secret. Only the values this call substituted are put back, so an
+/// unrelated `LP_*` value that happens to show in the result stays as is.
+/// Scripts treat page data as data and keep the value.
+fn restoreEchoedPlaceholders(arena: std.mem.Allocator, tool: Tool, arguments: ?std.json.Value, result: ToolError!ToolResult) ToolError!ToolResult {
     var r = try result;
-    r.text = try reverseSubstituteEnvVars(arena, r.text);
+    var substituted: std.ArrayList([]const u8) = .empty;
+    try collectSubstitutedNames(arena, tool, arguments, &substituted);
+    if (substituted.items.len == 0) return r;
+    r.text = try restorePlaceholders(arena, r.text, substituted.items);
     if (r.page_state) |*state| {
-        state.url = try reverseSubstituteEnvVars(arena, state.url);
-        if (state.title) |title| state.title = try reverseSubstituteEnvVars(arena, title);
+        state.url = try restorePlaceholders(arena, state.url, substituted.items);
+        if (state.title) |title| state.title = try restorePlaceholders(arena, title, substituted.items);
     }
     return r;
 }
@@ -3685,6 +3694,9 @@ test "tools: a substituted $LP_* value is put back in the result" {
 
     _ = testing.setenv(@constCast("LP_SCRUB_TEST"), @constCast("hunter22"), 1);
     defer _ = testing.unsetenv(@constCast("LP_SCRUB_TEST"));
+    // Set but not passed to the call, so the result keeps it.
+    _ = testing.setenv(@constCast("LP_SCRUB_PROTOCOL"), @constCast("HTTP"), 1);
+    defer _ = testing.unsetenv(@constCast("LP_SCRUB_PROTOCOL"));
 
     const aa = testing.arena_allocator;
     const goto_args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
@@ -3693,6 +3705,7 @@ test "tools: a substituted $LP_* value is put back in the result" {
     const nav = try call(aa, session, &registry, "goto", goto_args, .{ .source = .mcp });
     try std.testing.expectEqualStrings("http://localhost:9582/src/browser/tests/webmcp/page_tools.html?k=$LP_SCRUB_TEST", nav.page_state.?.url);
     try std.testing.expect(std.mem.find(u8, nav.text, "hunter22") == null);
+    try std.testing.expect(std.mem.find(u8, nav.text, "HTTP 200 OK") != null);
 
     const args = try std.json.parseFromSliceLeaky(std.json.Value, aa, "{\"name\":\"$LP_SCRUB_TEST\"}", .{});
     const r = try call(aa, session, &registry, "callPageTool", args, .{ .source = .llm });

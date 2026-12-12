@@ -64,6 +64,10 @@ read_only: bool = false,
 /// The first tool `read_only` refused in the last run.
 refused: ?BrowserTool = null,
 cancelled: std.atomic.Value(bool) = .init(false),
+/// The `$LP_*` names this run's tool calls had substituted, in `call_arena`.
+/// What a run reports to a model or MCP client has their values put back as
+/// placeholders, since the client may have written the script.
+substituted_env: std.ArrayList([]const u8) = .empty,
 
 /// The runtime installs the scriptable browser tools as script primitives — a
 /// superset of what the recorder writes — so every recorded call replays. `buildArgs` adapts each tool's JS calling convention to the JSON
@@ -356,10 +360,11 @@ pub fn runCaptured(self: *Runtime, arena: std.mem.Allocator, source: []const u8,
         if (!std.mem.endsWith(u8, printed.items, "\n")) try printed.append(arena, '\n');
         try printed.print(arena, "[console output truncated at {d} bytes]\n", .{console_cap});
     }
+    const names = self.substituted_env.items;
     return .{
         .console = printed.items,
-        .returned = returned.written(),
-        .message = if (message) |m| try arena.dupe(u8, m) else null,
+        .returned = try browser_tools.restorePlaceholders(arena, returned.written(), names),
+        .message = if (message) |m| try browser_tools.restorePlaceholders(arena, try arena.dupe(u8, m), names) else null,
         .timed_out = self.timed_out,
     };
 }
@@ -369,6 +374,7 @@ pub fn runCaptured(self: *Runtime, arena: std.mem.Allocator, source: []const u8,
 /// runtime's call arena and valid until deinit or the next run.
 pub fn runSource(self: *Runtime, source: []const u8, name: []const u8) RunError!?[]const u8 {
     _ = self.call_arena.reset(.retain_capacity);
+    self.substituted_env = .empty;
     self.timed_out = false;
     self.refused = null;
 
@@ -1085,9 +1091,15 @@ fn invokeConsole(self: *Runtime, method: ConsoleMethod, info: *const v8.Function
 }
 
 fn writeConsoleLine(self: *Runtime, method: ConsoleMethod, line: []const u8) void {
-    if (self.console_observer) |obs| obs.notify(obs.context, method, line);
+    // The observer and the sink reach a model or an MCP client; stdout is the
+    // user's own terminal.
+    const reported = if (self.console_observer != null or self.console_sink != null)
+        browser_tools.restorePlaceholders(self.call_arena.allocator(), line, self.substituted_env.items) catch "out of memory"
+    else
+        line;
+    if (self.console_observer) |obs| obs.notify(obs.context, method, reported);
     if (self.console_sink) |sink| {
-        sink.print("{s}\n", .{line}) catch {};
+        sink.print("{s}\n", .{reported}) catch {};
         return;
     }
     var buf: [4096]u8 = undefined;
@@ -1128,7 +1140,7 @@ fn checkedArgs(
     tool: BrowserTool,
     info: *const v8.FunctionCallbackInfo,
 ) error{Thrown}!?std.json.Value {
-    return self.buildArgs(arena, context, tool, info) catch |err| {
+    const args = self.buildArgs(arena, context, tool, info) catch |err| {
         switch (err) {
             error.OutOfMemory => self.throwError("out of memory"),
             error.JsException => {},
@@ -1136,6 +1148,11 @@ fn checkedArgs(
         }
         return error.Thrown;
     };
+    browser_tools.collectSubstitutedNames(self.call_arena.allocator(), tool, args, &self.substituted_env) catch {
+        self.throwError("out of memory");
+        return error.Thrown;
+    };
+    return args;
 }
 
 const BuildArgsError = error{
@@ -2198,6 +2215,51 @@ test "agent script runtime: read_only refuses tools that act, and names the firs
     try testing.expectEqual(null, try runtime.runSource("return 1;", "read-only-test.js"));
     try testing.expectString("1\n", returned.written());
     try testing.expectEqual(null, runtime.refused);
+}
+
+test "agent script runtime: runCaptured puts back the $LP_* values its calls substituted" {
+    defer testing.test_session.closeAllPages();
+    _ = testing.setenv(@constCast("LP_RUN_SCRUB"), @constCast("hunter22"), 1);
+    defer _ = testing.unsetenv(@constCast("LP_RUN_SCRUB"));
+    _ = testing.setenv(@constCast("LP_RUN_UNUSED"), @constCast("Page tools"), 1);
+    defer _ = testing.unsetenv(@constCast("LP_RUN_UNUSED"));
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    var stream: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    const Observer = struct {
+        fn notify(context: *anyopaque, _: ConsoleMethod, line: []const u8) void {
+            const w: *std.Io.Writer.Allocating = @ptrCast(@alignCast(context));
+            w.writer.print("{s}\n", .{line}) catch {};
+        }
+    };
+    runtime.console_observer = .{ .context = &stream, .notify = Observer.notify };
+
+    // The script itself sees the value; what it reports doesn't.
+    const ok = try runtime.runCaptured(testing.arena_allocator,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/webmcp/page_tools.html?k=$LP_RUN_SCRUB");
+        \\const url = await page.evaluate("location.href");
+        \\if (!url.endsWith("hunter22")) throw new Error("not substituted");
+        \\console.log(url, "Page tools");
+        \\return url;
+    , "scrub-test.js", 4096);
+    try testing.expectEqual(null, ok.message);
+    try testing.expectString("http://localhost:9582/src/browser/tests/webmcp/page_tools.html?k=$LP_RUN_SCRUB Page tools\n", ok.console);
+    try testing.expectString(ok.console, stream.written());
+    try testing.expectString("http://localhost:9582/src/browser/tests/webmcp/page_tools.html?k=$LP_RUN_SCRUB\n", ok.returned);
+
+    const failed = try runtime.runCaptured(testing.arena_allocator,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/webmcp/page_tools.html?k=$LP_RUN_SCRUB");
+        \\throw new Error(await page.evaluate("location.href"));
+    , "scrub-test.js", 4096);
+    try testing.expect(std.mem.find(u8, failed.message.?, "?k=$LP_RUN_SCRUB") != null);
+    try testing.expect(std.mem.find(u8, failed.message.?, "hunter22") == null);
 }
 
 test "agent script runtime: timeout_ms cancels a run that outlives it" {
