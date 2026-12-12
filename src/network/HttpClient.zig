@@ -214,6 +214,10 @@ robots: RobotsGate,
 cors: CorsGate,
 url_blocklist: ?UrlBlocklist,
 
+// Network.emulateNetworkConditions' offline: every page request fails as if
+// there were no network (net::ERR_INTERNET_DISCONNECTED).
+offline: bool = false,
+
 pub fn init(self: *Client, app: *lp.App) !void {
     const config = app.config;
     const allocator = app.allocator;
@@ -1160,6 +1164,10 @@ fn pipeline(self: *Client, transfer: *Transfer, from: SubmitFrom) !void {
             if (self.isUrlBlocked(transfer)) {
                 log.info(.http, "blocked url", .{ .url = transfer.req.url });
                 return transfer.failAsync(error.UrlBlocked);
+            }
+
+            if (self.offline and transfer.req.internal == false) {
+                return transfer.failAsync(error.InternetDisconnected);
             }
 
             // Internal transfers (robots.txt, the CORS preflight fetch) are

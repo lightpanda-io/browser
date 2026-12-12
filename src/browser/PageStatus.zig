@@ -51,8 +51,8 @@ js_errors: u32 = 0,
 skipped: Counts(Skipped) = .{},
 unsupported: Counts(Unsupported) = .{},
 // Sub-resource loads that got a status >= 400 or a network error. Aborts and
-// requests we refused ourselves (robots, --block-urls, adblock) aren't the
-// site failing, so they don't count.
+// requests we refused ourselves (robots, --block-urls, adblock, emulated
+// offline) aren't the site failing, so they don't count.
 failed: Counts(Loaded) = .{},
 // The 403s and 429s among `failed`: a bot wall or rate limit on the page's
 // own API calls often leaves the document itself a 200.
@@ -158,7 +158,7 @@ pub fn noteError(self: *PageStatus, what: Loaded, err: anyerror) void {
         return;
     }
     switch (http.errorReason(err)) {
-        .aborted, .robots_blocked, .robots_unreachable => return,
+        .aborted, .robots_blocked, .robots_unreachable, .offline => return,
         else => _ = self.failed.incr(what),
     }
 }

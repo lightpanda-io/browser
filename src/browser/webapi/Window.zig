@@ -732,6 +732,21 @@ pub fn close(self: *Window) void {
     frame._session.closePopup(page) catch @panic("OOM");
 }
 
+// Fires `offline` or `online` at the frame's window, synchronously:
+// navigator.onLine changed (see Session.setOffline). Nothing for a window that
+// was closed or removed.
+pub fn fireOnlineChange(frame: *Frame, offline: bool) !void {
+    if (frame.window._closed) {
+        return;
+    }
+    const target = frame.window.asEventTarget();
+    const name = if (offline) "offline" else "online";
+    if (frame._event_manager.hasDirectListeners(target, name)) {
+        const event = try Event.initTrusted(if (offline) comptime .wrap("offline") else comptime .wrap("online"), .{}, frame.page);
+        try frame._event_manager.dispatchDirect(target, event, .{ .context = "online change" });
+    }
+}
+
 pub fn focus(_: *Window) void {}
 pub fn blur(_: *Window) void {}
 
