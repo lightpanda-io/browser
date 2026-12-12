@@ -186,7 +186,7 @@ const ListChange = struct {
         if (option._selected) {
             self.last_selected = option;
         }
-        if (self.has_enabled == false and option.asElement().isDisabled() == false) {
+        if (self.has_enabled == false and optionDisabled(option) == false) {
             self.has_enabled = true;
         }
     }
@@ -285,11 +285,29 @@ fn resetToDefaultSelection(self: *const Select) void {
 fn selectFirstEnabled(self: *const Select) void {
     var it = OptionIterator.init(self);
     while (it.next()) |option| {
-        if (option.asElement().isDisabled() == false) {
+        if (optionDisabled(option) == false) {
             option._selected = true;
             return;
         }
     }
+}
+
+// Disabled as the selectedness algorithm means it: by its own attribute or an
+// <optgroup>'s, not by a disabled <select> or <fieldset> (which still shows a
+// selected option, and keeps it when enabled), unlike Element.isDisabled.
+// https://html.spec.whatwg.org/multipage/form-elements.html#concept-option-disabled
+fn optionDisabled(option: *const Option) bool {
+    const element = option.asConstElement();
+    if (element.getAttributeInterned("disabled") != null) {
+        return true;
+    }
+    var node = element.asConstNode()._parent;
+    while (node) |n| : (node = n._parent) {
+        if (n.is(Select) != null) return false;
+        const optgroup = n.is(Element.Html.OptGroup) orelse continue;
+        return optgroup.asElement().getAttributeInterned("disabled") != null;
+    }
+    return false;
 }
 
 // A menu list (Blink's UsesMenuList) always shows a selected option when it

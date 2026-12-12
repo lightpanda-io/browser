@@ -1147,3 +1147,35 @@
   testing.expectEqual(null, s.namedItem('nope'));
 }
 </script>
+
+<select id=disabled_parsed disabled><option value="0">a</option><option value="1">b</option></select>
+<script id=disabled_select_still_selects>
+{
+  // A disabled <select> (or one in a disabled <fieldset>) still has a selected
+  // option; only an option's own disabled, or its optgroup's, is skipped.
+  // Values from Chrome 158.
+  const r = (s) => `${s.selectedIndex}:${s.value}`;
+  const parsed = document.getElementById("disabled_parsed");
+  testing.expectEqual("0:0", r(parsed));
+  parsed.disabled = false;
+  testing.expectEqual("0:0", r(parsed));
+
+  const box = document.createElement("div");
+  box.innerHTML = '<select disabled><option value="0">a</option><option value="1">b</option></select>';
+  testing.expectEqual("0:0", r(box.firstChild));
+
+  const created = document.createElement("select");
+  created.disabled = true;
+  created.add(new Option("a", "0"));
+  created.add(new Option("b", "1"));
+  testing.expectEqual("0:0", r(created));
+
+  box.innerHTML = '<fieldset disabled><select><option value="0">a</option></select></fieldset>';
+  testing.expectEqual("0:0", r(box.querySelector("select")));
+
+  box.innerHTML = '<select disabled><option disabled value="0">a</option><option value="1">b</option></select>';
+  testing.expectEqual("1:1", r(box.firstChild));
+  box.innerHTML = '<select><optgroup disabled><option value="0">a</option></optgroup><option value="1">b</option></select>';
+  testing.expectEqual("1:1", r(box.firstChild));
+}
+</script>
