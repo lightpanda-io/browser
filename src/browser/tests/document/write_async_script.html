@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<head>
+  <title>kept</title>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+
+<body>
+<p id="a">first</p>
+<script async src="write_async_script.js"></script>
+<p id="b">second</p>
+
+<script id=async_write_is_ignored>
+  testing.onload(() => {
+    testing.expectEqual(true, window.asyncScriptRan);
+
+    testing.expectEqual('kept', document.title);
+    testing.expectEqual('first', document.getElementById('a').textContent);
+    testing.expectEqual('second', document.getElementById('b').textContent);
+
+    testing.expectEqual(null, document.getElementById('written_by_async'));
+    testing.expectEqual(null, document.getElementById('writeln_by_async'));
+  });
+</script>
+<script id=dynamic_write_after_load_is_ignored type=module>
+  {
+    const state = await testing.async();
+
+    window.addEventListener('load', () => {
+      const s = document.createElement('script');
+      s.src = 'write_dynamic_script.js';
+      s.onload = () => state.resolve();
+      document.head.appendChild(s);
+    });
+
+    await state.done(() => {
+      testing.expectTrue(document.documentElement !== null);
+      testing.expectEqual('kept', document.title);
+      testing.expectEqual('first', document.getElementById('a').textContent);
+      testing.expectEqual(null, document.getElementById('written_by_dynamic'));
+    });
+  }
+</script>
+</body>
