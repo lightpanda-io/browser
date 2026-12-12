@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+
+<style>
+  body { margin: 0; }
+  .icon { width: 1em; height: 1em; font-size: 16px; }
+</style>
+
+<div id="root"></div>
+
+<!--
+  An <svg> in HTML is a replaced element: its width and height attributes
+  are presentation attributes, its viewBox gives its natural ratio, and
+  without either it's 300x150. Each size is Chrome's.
+-->
+<script id="outer-svg-size">
+{
+  const cases = {
+    bare: ["<svg></svg>", [300, 150]],
+    attrs: ["<svg width='40' height='20'></svg>", [40, 20]],
+    attrsPx: ["<svg width='40px' height='2em' style='font-size: 10px'></svg>", [40, 20]],
+    // A ratio and no size: the containing block's width
+    viewBox: ["<svg viewBox='0 0 100 50'></svg>", [400, 200]],
+    viewBoxCommas: ["<svg viewBox='0,0,100,25'></svg>", [400, 100]],
+    cssWidth: ["<svg viewBox='0 0 100 50' style='width: 120px'></svg>", [120, 60]],
+    cssHeight: ["<svg viewBox='0 0 100 50' style='height: 30px'></svg>", [60, 30]],
+    css: ["<svg style='width: 24px; height: 24px'></svg>", [24, 24]],
+    sheet: ["<svg class='icon' viewBox='0 0 24 24'></svg>", [16, 16]],
+    percent: ["<svg width='100%' viewBox='0 0 200 50'></svg>", [400, 100]],
+    widthAttr: ["<svg width='80' viewBox='0 0 100 50'></svg>", [80, 40]],
+    // Any declaration beats the attributes, which give the ratio before
+    // the viewBox does
+    cssBeatsAttrs: ["<svg viewBox='0 0 100 50' width='10' height='10' style='width: 60px; height: auto'></svg>", [60, 60]],
+    // No viewBox: the attributes' ratio
+    attrsRatio: ["<svg width='40' height='20' style='width: 80px; height: auto'></svg>", [80, 40]],
+    // One side: the other is the default
+    widthOnly: ["<svg width='50'></svg>", [50, 150]],
+  };
+  const root = $('#root');
+  root.style.width = '400px';
+  for (const [name, [html, expected]] of Object.entries(cases)) {
+    root.innerHTML = html;
+    const r = root.querySelector('svg').getBoundingClientRect();
+    testing.expectEqual(name + ':' + expected.join('x'), name + ':' + [r.width, r.height].map(Math.round).join('x'));
+  }
+}
+</script>
+
+<script id="nested-svg-not-replaced">
+{
+  // A nested <svg> isn't sized like the outer one: only the outer is
+  // replaced in the HTML layout
+  const root = $('#root');
+  root.innerHTML = "<svg width='40' height='20'><svg id='inner'></svg></svg>";
+  const outer = root.querySelector('svg').getBoundingClientRect();
+  testing.expectEqual([40, 20], [outer.width, outer.height]);
+}
+</script>
+
+<script id="viewbox-change">
+{
+  const root = $('#root');
+  root.innerHTML = "<svg viewBox='0 0 100 50'></svg>";
+  const svg = root.querySelector('svg');
+  testing.expectEqual(200, svg.getBoundingClientRect().height);
+  svg.setAttribute('viewBox', '0 0 100 100');
+  testing.expectEqual(400, svg.getBoundingClientRect().height);
+}
+</script>
