@@ -76,46 +76,94 @@ startup_data: v8.StartupData,
 // cross-process, the value (address) might be different).
 external_references: *const ExternalReferences,
 
-// Track whether this snapshot owns its data (was created in-process)
-// If false, the data points into embedded_snapshot_blob and will not be freed
-owns_data: bool = false,
+// Track where the snapshot bytes live, and therefore who frees them. The
+// embedded blob is static storage in the executable, create() gets memory from
+// V8, and loadPackaged() reads snapshot.bin into an allocation it owns.
+storage: Storage,
+
+const Storage = union(enum) {
+    /// V8 allocated the blob with `new char[]`; free with `StartupData__DELETE`.
+    v8,
+    /// Static or otherwise externally owned bytes (the embedded snapshot).
+    borrowed,
+    /// Heap bytes owned by this Snapshot; freed on deinit.
+    allocated: []u8,
+};
+
+const snapshot_file_name = "snapshot.bin";
 
 pub fn load() !Snapshot {
     if (comptime embedded_snapshot_blob.len > 0) {
         return loadEmbedded();
     }
+    if (comptime lp.build_config.packaged_snapshot) {
+        return loadPackaged();
+    }
     return create();
 }
 
-fn loadEmbedded() !Snapshot {
-    // Binary format: [data_start: usize][blob data]
+const Decoded = struct {
+    data_start: usize,
+    startup_data: v8.StartupData,
+};
+
+/// Validates the [data_start: usize][blob data] format shared by the embedded
+/// snapshot and a packaged snapshot.bin.
+fn decode(blob: []const u8) !Decoded {
     const min_size = @sizeOf(usize) + 1000;
-    if (embedded_snapshot_blob.len < min_size) {
+    if (blob.len < min_size) {
         // our blob should be in the MB, this is just a quick sanity check
         return error.InvalidSnapshot;
     }
 
-    const data_start = std.mem.readInt(usize, embedded_snapshot_blob[0..@sizeOf(usize)], .little);
-    const blob = embedded_snapshot_blob[@sizeOf(usize)..];
+    const data_start = std.mem.readInt(usize, blob[0..@sizeOf(usize)], .little);
+    const body = blob[@sizeOf(usize)..];
 
-    const startup_data = v8.StartupData{ .data = blob.ptr, .raw_size = @intCast(blob.len) };
+    const startup_data = v8.StartupData{ .data = body.ptr, .raw_size = @intCast(body.len) };
     if (!v8.v8__StartupData__IsValid(startup_data)) {
         return error.InvalidSnapshot;
     }
+    return .{ .data_start = data_start, .startup_data = startup_data };
+}
 
+fn loadEmbedded() !Snapshot {
+    const decoded = try decode(embedded_snapshot_blob);
     return .{
-        .owns_data = false,
-        .data_start = data_start,
-        .startup_data = startup_data,
+        .storage = .borrowed,
+        .data_start = decoded.data_start,
+        .startup_data = decoded.startup_data,
+        .external_references = collectExternalReferences(),
+    };
+}
+
+fn loadPackaged() !Snapshot {
+    const allocator = std.heap.page_allocator;
+    const dir_path = try std.process.executableDirPathAlloc(lp.io, allocator);
+    defer allocator.free(dir_path);
+
+    const path = try std.fs.path.join(allocator, &.{ dir_path, snapshot_file_name });
+    defer allocator.free(path);
+
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(lp.io, path, allocator, .unlimited);
+    errdefer allocator.free(bytes);
+
+    const decoded = try decode(bytes);
+    return .{
+        .storage = .{ .allocated = bytes },
+        .data_start = decoded.data_start,
+        .startup_data = decoded.startup_data,
         .external_references = collectExternalReferences(),
     };
 }
 
 pub fn deinit(self: Snapshot) void {
-    // Only free if we own the data (was created in-process)
-    if (self.owns_data) {
-        // V8 allocated this with `new char[]`, so we need to use the C++ delete[] operator
-        v8.v8__StartupData__DELETE(self.startup_data.data);
+    switch (self.storage) {
+        .v8 => {
+            // V8 allocated this with `new char[]`, so we need to use the C++ delete[] operator
+            v8.v8__StartupData__DELETE(self.startup_data.data);
+        },
+        .borrowed => {},
+        .allocated => |bytes| std.heap.page_allocator.free(bytes),
     }
 }
 
@@ -128,10 +176,10 @@ pub fn write(self: Snapshot, writer: *std.Io.Writer) !void {
     try writer.writeAll(self.startup_data.data[0..@intCast(self.startup_data.raw_size)]);
 }
 
-pub fn fromEmbedded(self: Snapshot) bool {
-    // if the snapshot comes from the embedFile, then it'll be flagged as not
-    // owning (aka, not needing to free) the data.
-    return self.owns_data == false;
+/// True when the snapshot was prebuilt (embedded or packaged) rather than
+/// created in-process.
+pub fn isPrebuilt(self: Snapshot) bool {
+    return std.meta.activeTag(self.storage) != .v8;
 }
 
 fn isValid(self: Snapshot) bool {
@@ -238,7 +286,7 @@ pub fn create() !Snapshot {
     const blob = v8.v8__SnapshotCreator__createBlob(snapshot_creator, v8.kKeep);
 
     return .{
-        .owns_data = true,
+        .storage = .v8,
         .data_start = data_start,
         .startup_data = blob,
         .external_references = external_references,
