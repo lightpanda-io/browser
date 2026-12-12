@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+<body style="margin: 0"></body>
+
+<!--
+  Runs with load_resources = .{ .image = true }: /images/ok.png is 1000x750.
+  A loaded image without width/height attributes is laid out at its natural
+  size, and an auto side follows its natural ratio. Each size is Chrome's.
+-->
+
+<script id="img-natural-size-in-layout" type=module>
+  const state = await testing.async();
+  const cases = {
+    plain: ["<img data-t>", "1000x750"],
+    cssWidth: ["<img data-t style='width:400px'>", "400x300"],
+    maxWidth: ["<div style='width:600px'><img data-t style='max-width:100%'></div>", "600x450"],
+    pctWidth: ["<div style='width:200px'><img data-t style='width:100%'></div>", "200x150"],
+    // The natural ratio, not the attributes', once loaded (aspect-ratio: auto)
+    attrsThenCss: ["<img data-t width=100 height=50 style='width:400px;height:auto'>", "400x300"],
+    attrsOnly: ["<img data-t width=100 height=50>", "100x50"],
+    cssHeight: ["<img data-t style='height:75px'>", "100x75"],
+    // A ratio without auto beats the natural one; with auto it doesn't
+    declaredRatio: ["<img data-t style='width:200px;aspect-ratio:1/1'>", "200x200"],
+    autoRatio: ["<img data-t style='width:200px;aspect-ratio:auto 1/1'>", "200x150"],
+  };
+  const sizes = {};
+  for (const [name, [html]] of Object.entries(cases)) {
+    const wrap = document.createElement("div");
+    wrap.innerHTML = html;
+    document.body.appendChild(wrap);
+    const img = wrap.querySelector("img");
+    await new Promise((resolve) => {
+      img.addEventListener("load", resolve);
+      img.addEventListener("error", resolve);
+      img.src = "/images/ok.png";
+    });
+    const r = img.getBoundingClientRect();
+    sizes[name] = `${Math.round(r.width)}x${Math.round(r.height)}`;
+    wrap.remove();
+  }
+
+  state.resolve();
+  await state.done(() => {
+    for (const [name, [, want]] of Object.entries(cases)) {
+      testing.expectEqual(want, sizes[name], name);
+    }
+  });
+</script>
