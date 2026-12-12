@@ -141,6 +141,9 @@ pub fn build(b: *Build) !void {
     linkIsocline(b, lightpanda_module, deps);
     linkSqlite(b, lightpanda_module, deps, enable_csan, enable_tsan, orderfile != null);
     linkPcre2(b, lightpanda_module, deps, enable_csan, enable_tsan, orderfile != null);
+    if (deps.target.result.abi.isMusl()) {
+        linkMimalloc(b, lightpanda_module, deps, orderfile != null);
+    }
 
     // Check compilation
     const check = b.step("check", "Check if lightpanda compiles");
@@ -337,15 +340,16 @@ fn findPrebuiltV8(b: *Build, target: Build.ResolvedTarget, dev_fast: bool) ?[]co
 
     const cache_dir = ".lp-cache";
     // The .so must keep the name the exe's DT_NEEDED records; the archive
-    // name encodes V8 version, os and arch.
+    // name encodes V8 version, os, arch and, for musl, the ABI.
     const path = if (dev_fast)
         b.pathJoin(&.{ cache_dir, "prebuilt-v8", tag, "libc_v8.so" })
     else blk: {
         const version = actionDefault(action, "v8:") orelse return null;
-        break :blk b.pathJoin(&.{ cache_dir, "prebuilt-v8", tag, b.fmt("libc_v8_{s}_{s}_{s}.a", .{
+        break :blk b.pathJoin(&.{ cache_dir, "prebuilt-v8", tag, b.fmt("libc_v8_{s}_{s}_{s}{s}.a", .{
             version,
             @tagName(target.result.os.tag),
             @tagName(target.result.cpu.arch),
+            if (target.result.abi.isMusl()) "_musl" else "",
         }) });
     };
     std.Io.Dir.cwd().access(io, rootPath(b, path), .{}) catch {
@@ -565,6 +569,29 @@ fn linkPcre2(b: *Build, mod: *Build.Module, deps: Deps, enable_csan: ?std.zig.Sa
     const translator = translateC(b, mod, deps, lib.getEmittedIncludeTree().path(b, "pcre2.h"));
     translator.defineCMacro("PCRE2_CODE_UNIT_WIDTH", "8");
     mod.addImport("pcre2", translator.mod);
+}
+
+/// Replaces Zig's libc malloc (std.heap.SmpAllocator) on musl targets: it
+/// never unmaps small-allocation slabs, so freed memory stays resident. This
+/// covers C, C++ and Rust code; Zig code goes through malloc_tuning.allocator.
+fn linkMimalloc(b: *Build, mod: *Build.Module, deps: Deps, section: bool) void {
+    const dep = b.dependency("mimalloc", .{});
+
+    const lib_mod = cLibModule(b, deps.target, deps.optimize, false);
+    lib_mod.addIncludePath(dep.path("include"));
+    lib_mod.addCSourceFile(.{
+        .file = dep.path("src/static.c"),
+        .flags = &.{ "-fno-builtin-malloc", "-ftls-model=initial-exec" },
+    });
+    lib_mod.addCMacro("MI_MALLOC_OVERRIDE", "1");
+    lib_mod.addCMacro("MI_LIBC_MUSL", "1");
+    lib_mod.addCMacro("MI_BUILD_RELEASE", "1");
+    // With THP allowed, mimalloc only purges 2MB ranges, so most freed
+    // memory stays resident. MIMALLOC_ALLOW_THP=1 still overrides it.
+    lib_mod.addCMacro("MI_DEFAULT_ALLOW_THP", "0");
+
+    const lib = sectionize(b.addLibrary(.{ .name = "mimalloc", .root_module = lib_mod }), section);
+    mod.linkLibrary(lib);
 }
 
 fn linkCurl(b: *Build, mod: *Build.Module, deps: Deps, is_tsan: bool, section: bool) void {
