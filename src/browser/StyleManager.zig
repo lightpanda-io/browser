@@ -9341,6 +9341,16 @@ const Geometry = struct {
             .iframe => dimensionHints(p, el, priorities, .{ .width = true, .zero_height = true }),
             .img, .video => {
                 dimensionHints(p, el, priorities, .{ .width = true, .zero_height = true });
+                // A loaded image's natural ratio, which `auto` prefers to a
+                // declared one, and to the attributes' (CSS Sizing 4 §5.1)
+                if (p.aspect_ratio_auto) {
+                    if (el.is(Element.Html.Image)) |img| {
+                        if (img._natural_width > 0 and img._natural_height > 0) {
+                            p.aspect_ratio = .{ .width = @floatFromInt(img._natural_width), .height = @floatFromInt(img._natural_height) };
+                            return;
+                        }
+                    }
+                }
                 // Both, as numbers, map to `aspect-ratio: auto w / h`
                 if (priorities.get(.aspect_ratio) != 0) {
                     return;
