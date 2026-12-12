@@ -444,6 +444,10 @@ fn dispatchCommand(command: *Command, method: []const u8) !void {
             asUint(u72, "Inspector") => return @import("domains/inspector.zig").processMessage(command),
             else => {},
         },
+        10 => switch (@as(u80, @bitCast(domain[0..10].*))) {
+            asUint(u80, "DOMStorage") => return @import("domains/dom_storage.zig").processMessage(command),
+            else => {},
+        },
         11 => switch (@as(u88, @bitCast(domain[0..11].*))) {
             asUint(u88, "Performance") => return @import("domains/performance.zig").processMessage(command),
             else => {},
