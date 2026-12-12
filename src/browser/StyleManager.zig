@@ -70,6 +70,7 @@ geometry: Group(Geometry) = .{},
 touch_action: Group(TouchAction) = .{},
 text: Group(Text) = .{},
 text_wrap: Group(TextWrap) = .{},
+font_size: Group(FontSize) = .{},
 grid: Group(Grid) = .{},
 container: Group(Container) = .{},
 
@@ -2064,6 +2065,7 @@ fn ownValuesChanged(self: *StyleManager, el: *Element, groups: Memos) ?OwnChange
                 .touch_action => self.touchActionProps(el),
                 .text => self.text.ownProps(self.arena.allocator(), el, frame),
                 .text_wrap => self.textWrapProps(el),
+                .font_size => self.fontSizeProps(el),
                 .grid => self.gridProps(el),
                 .container => self.container.ownProps(self.arena.allocator(), el, frame),
                 .layout, .heights => comptime unreachable,
@@ -2896,7 +2898,7 @@ fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, boxes: *BoxScop
                     // Entries hold the element's own values
                     .geometry, .text, .grid, .container => _ = group.memo.remove(el),
                     // Entries hold resolved values: el's reach its descendants
-                    .visibility, .touch_action, .text_wrap => self.dropInherited(&group.memo, node),
+                    .visibility, .touch_action, .text_wrap, .font_size => self.dropInherited(&group.memo, node),
                     .layout, .heights => unreachable,
                 }
             },
@@ -3090,7 +3092,7 @@ fn dropSubtree(self: *StyleManager, root: *Node, memos: Memos, budget: *usize) b
 
 /// The memos an inline write can invalidate on its own, one per Group. Plus
 /// the layout memos comes from several groups.
-const Memo = enum { visibility, geometry, touch_action, text, text_wrap, grid, container, layout, heights };
+const Memo = enum { visibility, geometry, touch_action, text, text_wrap, font_size, grid, container, layout, heights };
 const Memos = std.EnumSet(Memo);
 
 comptime {
@@ -3317,7 +3319,7 @@ fn invalidateInline(self: *StyleManager, el: *Element, reach_: Memos, moves_box:
                     // children, but not their styles.
                     .geometry, .text, .grid, .container => _ = group.memo.remove(el),
                     // Entries hold resolved values: el's reach its descendants
-                    .visibility, .touch_action, .text_wrap => self.dropInherited(&group.memo, el.asNode()),
+                    .visibility, .touch_action, .text_wrap, .font_size => self.dropInherited(&group.memo, el.asNode()),
                     .layout, .heights => unreachable,
                 };
             },
@@ -6289,6 +6291,10 @@ fn visibilityProps(self: *StyleManager, el: *Element) Visibility.Computed {
 
 fn textWrapProps(self: *StyleManager, el: *Element) TextWrap.Computed {
     return self.text_wrap.inheritedProps(self.arena.allocator(), el, self.frame);
+}
+
+fn fontSizeProps(self: *StyleManager, el: *Element) FontSize.Computed {
+    return self.font_size.inheritedProps(self.arena.allocator(), el, self.frame);
 }
 
 /// Callers must have run rebuildIfDirty, which resets the memo.
@@ -9689,6 +9695,149 @@ const TextWrap = struct {
     }
 };
 
+/// font-size, from style sheets, the inline style, the presentation
+/// attribute and the UA's defaults (h1 2em, small smaller...). Inherited:
+/// entries hold the resolved size in px, and the root's for rem.
+const FontSize = struct {
+    const Declared = struct {
+        const names = [_][]const u8{"font-size"};
+
+        font_size: ?Spec = null,
+
+        fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
+            if (id != .@"font-size") return;
+            if (Spec.parse(value)) |spec| {
+                self.font_size = spec;
+            }
+        }
+    };
+
+    // A declared size, before the parent's is known: px + em·parent's +
+    // rem·root's (+ vw and vh until finish converts them), or a keyword
+    // relative to the parent's.
+    const Spec = struct {
+        kind: enum { inherit, length, larger, smaller } = .inherit,
+        px: f32 = 0,
+        em: f32 = 0,
+        rem: f32 = 0,
+        vw: f32 = 0,
+        vh: f32 = 0,
+
+        fn parse(raw: []const u8) ?Spec {
+            const value = std.mem.trim(u8, raw, " \t\r\n\x0c");
+            if (inheritsKeyword(value)) {
+                return .{};
+            }
+            if (std.ascii.eqlIgnoreCase(value, "initial")) {
+                return .{ .kind = .length, .px = DEFAULT_FONT_SIZE };
+            }
+            if (font_size_keywords.get(value)) |size| {
+                return .{ .kind = .length, .px = @floatCast(size) };
+            }
+            if (std.ascii.eqlIgnoreCase(value, "smaller")) {
+                return .{ .kind = .smaller };
+            }
+            if (std.ascii.eqlIgnoreCase(value, "larger")) {
+                return .{ .kind = .larger };
+            }
+            if (Calc.isCalc(value)) {
+                var parser: Calc.Parser = .{ .tokenizer = .{ .input = value } };
+                const calc = parser.calc() orelse return null;
+                if (parser.nextToken() != null or calc.number) {
+                    return null;
+                }
+                const t = calc.terms;
+                return .{
+                    .kind = .length,
+                    .px = @floatCast(t[@backingInt(Calc.Term.px)]),
+                    // A percentage is of the parent's size, like an em
+                    .em = @floatCast(t[@backingInt(Calc.Term.em)] + t[@backingInt(Calc.Term.percent)] / 100.0),
+                    .rem = @floatCast(t[@backingInt(Calc.Term.rem)]),
+                    .vw = @floatCast(t[@backingInt(Calc.Term.vw)]),
+                    .vh = @floatCast(t[@backingInt(Calc.Term.vh)]),
+                };
+            }
+            const parsed = units.parse(value) catch return null;
+            if (parsed.value < 0 or !std.math.isFinite(parsed.value)) {
+                return null;
+            }
+            const v: f32 = @floatCast(parsed.value);
+            if (units.absoluteLengthFactor(parsed.unit)) |factor| {
+                return .{ .kind = .length, .px = v * @as(f32, @floatCast(factor)) };
+            }
+            return switch (parsed.unit) {
+                .percentage => .{ .kind = .length, .em = v / 100 },
+                .em => .{ .kind = .length, .em = v },
+                .ex => .{ .kind = .length, .em = v / 2 },
+                .rem => .{ .kind = .length, .rem = v },
+                .vw => .{ .kind = .length, .vw = v },
+                .vh => .{ .kind = .length, .vh = v },
+                else => null,
+            };
+        }
+
+        // The UA style sheet's, as Chrome's
+        fn uaDefault(tag: Element.Tag) ?Spec {
+            return switch (tag) {
+                .h1 => .{ .kind = .length, .em = 2 },
+                .h2 => .{ .kind = .length, .em = 1.5 },
+                .h3 => .{ .kind = .length, .em = 1.17 },
+                .h5 => .{ .kind = .length, .em = 0.83 },
+                .h6 => .{ .kind = .length, .em = 0.67 },
+                .small, .sub, .sup => .{ .kind = .smaller },
+                .big => .{ .kind = .larger },
+                // The default monospace size
+                .code, .kbd, .pre, .samp, .tt, .plaintext => .{ .kind = .length, .px = 13 },
+                else => null,
+            };
+        }
+    };
+
+    pub const Cascaded = struct {
+        font_size: Spec = .{},
+        is_root: bool = false,
+    };
+
+    // Never unresolved: the root's parent has the initial size
+    const Computed = packed struct(u64) {
+        size: f32 = DEFAULT_FONT_SIZE,
+        // The root element's size, for rem
+        root: f32 = DEFAULT_FONT_SIZE,
+
+        fn resolve(own: Cascaded, parent: Computed) Computed {
+            const spec = own.font_size;
+            // The root's own rem is of the initial size
+            const rem: f32 = if (own.is_root) DEFAULT_FONT_SIZE else parent.root;
+            const size = switch (spec.kind) {
+                .inherit => parent.size,
+                .larger => parent.size * 1.2,
+                .smaller => parent.size / 1.2,
+                .length => spec.px + spec.em * parent.size + spec.rem * rem,
+            };
+            const clamped = if (std.math.isFinite(size)) @max(size, 0) else parent.size;
+            return .{ .size = clamped, .root = if (own.is_root) clamped else parent.root };
+        }
+    };
+
+    pub fn finish(p: *Cascaded, el: *Element, frame: *Frame, priorities: *const Priorities(Declared)) void {
+        if (priorities.get(.font_size) == 0) {
+            // SVG's presentation attribute, below every author rule
+            if (el.getAttributeSafe(comptime .wrap("font-size"))) |raw| {
+                if (Spec.parse(raw)) |spec| p.font_size = spec;
+            } else if (Spec.uaDefault(el.getTag())) |spec| {
+                p.font_size = spec;
+            }
+        }
+        if (p.font_size.vw != 0 or p.font_size.vh != 0) {
+            const viewport = frame.page.getViewport();
+            p.font_size.px += p.font_size.vw * @as(f32, @floatFromInt(viewport.width)) / 100 + p.font_size.vh * @as(f32, @floatFromInt(viewport.height)) / 100;
+            p.font_size.vw = 0;
+            p.font_size.vh = 0;
+        }
+        p.is_root = el.asNode().flatTreeParentElement(frame) == null;
+    }
+};
+
 /// `inherit`, `unset` and `revert` are not handled, so they drop the
 /// declaration. `initial` is the initial value, static.
 pub const Position = enum(u3) {
@@ -10258,13 +10407,14 @@ const Var = struct {
 };
 
 const Declarations = struct {
-    const names = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Grid.Declared.names ++ Container.Declared.names;
+    const names = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ FontSize.Declared.names ++ Grid.Declared.names ++ Container.Declared.names;
 
     visibility: Visibility.Declared = .{},
     geometry: Geometry.Declared = .{},
     touch_action: TouchAction.Declared = .{},
     text: Text.Declared = .{},
     text_wrap: TextWrap.Declared = .{},
+    font_size: FontSize.Declared = .{},
     grid: Grid.Declared = .{},
     container: Container.Declared = .{},
 
@@ -11424,7 +11574,9 @@ pub const DEFAULT_FONT_SIZE = 16;
 /// (see Calc), so that needs revisiting then.
 pub fn computedFontSize(self: *StyleManager, element: ?*Element) f64 {
     self.assertOwns(element);
-    return self.computedFontSizeAt(InlineFontSize{}, element, 0);
+    const el = element orelse return DEFAULT_FONT_SIZE;
+    self.rebuildIfDirty() catch return self.computedFontSizeAt(InlineFontSize{}, el, 0);
+    return self.fontSizeProps(el).size;
 }
 
 /// The font-size getComputedStyle reports: like computedFontSize, but with
