@@ -403,6 +403,32 @@ fn createSnapshotContext(
     }
 
     {
+        // Web IDL: an interface with an indexed getter and a value iterator
+        // gets %Array.prototype%'s forEach, entries, keys, values and
+        // @@iterator (values), not functions of its own; one with only an
+        // indexed getter, @@iterator. They are generic, so they work on any
+        // array-like, a Proxy of a list included, and a callback's exception
+        // propagates.
+        const code_str =
+            \\for (const name of ["NodeList", "DOMTokenList"]) {
+            \\  const C = globalThis[name]; // not in a worker
+            \\  if (C === undefined) continue;
+            \\  for (const k of ["forEach", "entries", "keys", "values"]) {
+            \\    Object.defineProperty(C.prototype, k, { value: Array.prototype[k], writable: true, enumerable: true, configurable: true });
+            \\  }
+            \\}
+            \\for (const name of ["NodeList", "DOMTokenList", "HTMLCollection"]) {
+            \\  const C = globalThis[name];
+            \\  if (C === undefined) continue;
+            \\  Object.defineProperty(C.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, enumerable: false, configurable: true });
+            \\}
+        ;
+        const code = v8.v8__String__NewFromUtf8(isolate, code_str.ptr, v8.kNormal, @intCast(code_str.len));
+        const script = v8.v8__Script__Compile(context, code, null) orelse return error.ScriptCompileFailed;
+        _ = v8.v8__Script__Run(script, context) orelse return error.ScriptRunFailed;
+    }
+
+    {
         // DOMException prototype setup
         const code_str = "DOMException.prototype.__proto__ = Error.prototype";
         const code = v8.v8__String__NewFromUtf8(isolate, code_str.ptr, v8.kNormal, @intCast(code_str.len));

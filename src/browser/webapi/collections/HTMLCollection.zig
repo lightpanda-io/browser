@@ -364,12 +364,16 @@ pub const JsApi = struct {
     }
 
     pub const namedItem = bridge.function(HTMLCollection.getByName, .{});
-    pub const symbol_iterator = bridge.iterator(HTMLCollection.iterator, .{});
+    // @@iterator is %Array.prototype%.values, installed in Snapshot.zig.
 };
 
 const testing = @import("../../../testing.zig");
 test "WebApi: indexed properties" {
     try testing.htmlRunner("collections/indexed_properties.html", .{});
+}
+
+test "WebApi: collections' Array.prototype iterators" {
+    try testing.htmlRunner("collections/array_iterators.html", .{});
 }
 
 test "WebApi: [SameObject] collections" {

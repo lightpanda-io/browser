@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<form><input name=r type=radio><input name=r type=radio></form>
+<p class="a b">x</p>
+
+<!--
+Web IDL: NodeList and DOMTokenList have %Array.prototype%'s forEach, entries,
+keys, values and @@iterator; HTMLCollection its @@iterator. Values from
+Chrome 158.
+-->
+<script id=array_prototype_functions>
+{
+  const A = Array.prototype;
+  const desc = (o, k) => {
+    const d = Object.getOwnPropertyDescriptor(o, k);
+    return `${d.writable ? "w" : "-"}${d.enumerable ? "e" : "-"}${d.configurable ? "c" : "-"}`;
+  };
+  for (const C of [NodeList, DOMTokenList]) {
+    for (const k of ["forEach", "entries", "keys", "values"]) {
+      testing.expectEqual(true, C.prototype[k] === A[k]);
+      testing.expectEqual("wec", desc(C.prototype, k));
+    }
+  }
+  for (const C of [NodeList, DOMTokenList, HTMLCollection]) {
+    testing.expectEqual(true, C.prototype[Symbol.iterator] === A.values);
+    testing.expectEqual("w-c", desc(C.prototype, Symbol.iterator));
+  }
+  // inherited
+  testing.expectEqual(true, RadioNodeList.prototype.forEach === A.forEach);
+  testing.expectEqual(true, HTMLFormControlsCollection.prototype[Symbol.iterator] === A.values);
+  testing.expectEqual(false, "forEach" in HTMLCollection.prototype);
+}
+</script>
+
+<script id=they_still_iterate>
+{
+  const nodes = [];
+  document.querySelectorAll("input").forEach((n, i, list) => nodes.push(n.name + i + (list.length)));
+  testing.expectEqual(["r02", "r12"], nodes);
+  testing.expectEqual("a,b", Array.from(document.querySelector("p").classList).join());
+  testing.expectEqual(["0,a", "1,b"], [...document.querySelector("p").classList.entries()].map(String));
+  testing.expectEqual([0, 1], [...document.querySelectorAll("input").keys()]);
+  testing.expectEqual(2, [...document.getElementsByTagName("input")].length);
+  testing.expectEqual(2, Array.from(document.forms[0].elements.namedItem("r")).length);
+}
+</script>
+
+<script id=generic>
+{
+  // On an array-like, and on a Proxy of a list that forwards its gets
+  let n = 0;
+  NodeList.prototype.forEach.call({ length: 2, 0: "a", 1: "b" }, () => n++);
+  testing.expectEqual(2, n);
+  const list = document.querySelectorAll("input");
+  const proxy = new Proxy(list, { get: (target, key) => Reflect.get(target, key) });
+  let m = 0;
+  proxy.forEach(() => m++);
+  testing.expectEqual(2, m);
+  testing.expectEqual(2, Array.from(proxy).length);
+}
+</script>
+
+<script id=callback_exception_propagates>
+{
+  let caught = null;
+  try {
+    document.querySelectorAll("p").forEach(() => { throw new Error("boom"); });
+  } catch (e) {
+    caught = e.message;
+  }
+  testing.expectEqual("boom", caught);
+}
+</script>
