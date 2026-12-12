@@ -51,8 +51,15 @@
     }
   }
   /* Unsupported feature → query doesn't match → element stays visible. */
-  @media (prefers-color-scheme: dark) {
+  @media (hover: hover) {
     #not-hidden-unsupported { display: none; }
+  }
+  /* No user preference: the color scheme is light, not dark. */
+  @media (prefers-color-scheme: light) {
+    #hidden-by-light-scheme { display: none; }
+  }
+  @media (prefers-color-scheme: dark) {
+    #not-hidden-by-dark-scheme { display: none; }
   }
   /* An empty query list matches everything (Stitches emits these). */
   @media {
@@ -118,6 +125,8 @@
   <div id="hidden-by-screen">screen-hit</div>
   <div id="hidden-by-nested">nested-hit</div>
   <div id="not-hidden-unsupported">unsupported</div>
+  <div id="hidden-by-light-scheme">light scheme</div>
+  <div id="not-hidden-by-dark-scheme">dark scheme</div>
   <div id="hidden-by-empty-media">empty media</div>
   <div id="visibility-hidden-cascade">visibility</div>
   <div id="commented-prelude">commented-prelude</div>
@@ -187,6 +196,13 @@
 <script id=cascade_unsupported_feature_is_false>
 {
   testing.expectTrue($('#not-hidden-unsupported').checkVisibility());
+}
+</script>
+
+<script id=cascade_color_scheme_is_light>
+{
+  testing.expectFalse($('#hidden-by-light-scheme').checkVisibility());
+  testing.expectTrue($('#not-hidden-by-dark-scheme').checkVisibility());
 }
 </script>
 

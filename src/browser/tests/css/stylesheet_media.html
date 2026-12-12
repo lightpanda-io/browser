@@ -8,9 +8,11 @@
     // links are only checked once they've fired load.
     const printLoaded = new Promise(resolve => window.onPrintLoad = resolve);
     const flipLoaded = new Promise(resolve => window.onFlipLoad = resolve);
+    const lightLoaded = new Promise(resolve => window.onLightLoad = resolve);
   </script>
   <link id="print" rel="stylesheet" href="/styles/visibility.css" media="print" onload="onPrintLoad()">
   <link id="flip" rel="stylesheet" href="/styles/visibility2.css" media="print" onload="this.media='all'; onFlipLoad()">
+  <link id="light" rel="stylesheet" href="/styles/color-scheme.css" media="(prefers-color-scheme: light)" onload="onLightLoad()">
   <style id="s_print" media="print">#a { display: none }</style>
   <style id="s_narrow" media="(max-width: 1px)">#b { display: none }</style>
   <style id="s_screen" media="screen">#c { display: none }</style>
@@ -19,6 +21,7 @@
 <body>
   <div id="ext" class="ext-hide">ext</div>
   <div id="ext2" class="ext-hide-2">ext2</div>
+  <div id="ext3" class="scheme-hide">ext3</div>
   <div id="a">a</div>
   <div id="b">b</div>
   <div id="c">c</div>
@@ -51,7 +54,7 @@
 
   <script id="link_media" type=module>
     const state = await testing.async();
-    await Promise.all([printLoaded, flipLoaded]);
+    await Promise.all([printLoaded, flipLoaded, lightLoaded]);
 
     // Fetched and listed, but its rules don't apply on screen.
     const link = document.getElementById('print');
@@ -75,6 +78,11 @@
     results.flipMedia = flip.media;
     results.flipVisible = document.getElementById('ext2').checkVisibility();
 
+    // No user preference is set, so a light color scheme sheet applies.
+    results.lightVisible = document.getElementById('ext3').checkVisibility();
+    document.getElementById('light').media = '(prefers-color-scheme: dark)';
+    results.darkVisible = document.getElementById('ext3').checkVisibility();
+
     state.resolve();
     await state.done(() => {
       testing.expectEqual(testing.ORIGIN + '/styles/visibility.css', results.href);
@@ -85,6 +93,8 @@
       testing.expectTrue(results.back);
       testing.expectEqual('all', results.flipMedia);
       testing.expectFalse(results.flipVisible);
+      testing.expectFalse(results.lightVisible);
+      testing.expectTrue(results.darkVisible);
     });
   </script>
 </body>
