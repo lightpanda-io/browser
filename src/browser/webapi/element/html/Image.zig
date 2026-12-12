@@ -592,3 +592,7 @@ test "WebApi: HTML.Image frameless load listener" {
 test "WebApi: HTML.Image fetch" {
     try testing.htmlRunner("element/html/image_fetch.html", .{ .load_resources = .{ .image = true } });
 }
+
+test "WebApi: HTML.Image layout" {
+    try testing.htmlRunner("element/html/image_layout.html", .{ .load_resources = .{ .image = true } });
+}

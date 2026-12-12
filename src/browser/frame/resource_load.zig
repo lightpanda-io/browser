@@ -31,6 +31,7 @@ const Frame = @import("../Frame.zig");
 const Element = @import("../webapi/Element.zig");
 const media_duration = @import("../media_duration.zig");
 const image_dimensions = @import("../image_dimensions.zig");
+const change = @import("change.zig");
 
 const log = lp.log;
 
@@ -306,8 +307,13 @@ const ImageLoad = struct {
             img._complete = true;
             img._broken = kind == .@"error";
             const dimensions = if (kind == .load) self.dimensions else null;
-            img._natural_width = if (dimensions) |d| d.width else 0;
-            img._natural_height = if (dimensions) |d| d.height else 0;
+            const width: u32 = if (dimensions) |d| d.width else 0;
+            const height: u32 = if (dimensions) |d| d.height else 0;
+            if (width != img._natural_width or height != img._natural_height) {
+                img._natural_width = width;
+                img._natural_height = height;
+                change.imageSized(img.asElement(), frame);
+            }
         }
 
         // Released before anything below, because everything below can run JS
