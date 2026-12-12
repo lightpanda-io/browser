@@ -30,8 +30,6 @@ const URL = @import("../../../browser/URL.zig");
 const Mime = @import("../../../browser/Mime.zig");
 const html5ever = @import("../../../browser/parser/html5ever.zig");
 const Notification = @import("../../../Notification.zig");
-const Frame = @import("../../../browser/Frame.zig");
-const Event = @import("../../../browser/webapi/Event.zig");
 
 const HttpClient = @import("../../../network/HttpClient.zig");
 const Cache = @import("../../../network/cache/Cache.zig");
@@ -166,52 +164,11 @@ fn emulateNetworkConditions(cmd: *CDP.Command) !void {
         log.debug(.not_implemented, "Network.emulateConditions", .{ .param = "throttling" });
     }
 
-    // Offline: requests fail as with no network (HttpClient) and
-    // navigator.onLine is false. Each window gets offline or online when it
-    // changes, as in Chrome, before the result: a client that awaits the
-    // command sees the page's handlers already run.
+    // Offline: see Session.setOffline. The windows hear it before the result,
+    // so a client that awaits the command sees the page's handlers already run.
     const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
-    const client = &bc.cdp.browser.http_client;
-    if (client.offline != params.offline) {
-        client.offline = params.offline;
-        try fireOnlineChange(cmd.arena, bc, params.offline);
-    }
+    try bc.session.setOffline(params.offline);
     return cmd.sendResult(null, .{});
-}
-
-// `offline` or `online` on every window: each page's and its iframes'.
-// The handlers run page JS, which can add or remove pages and frames, so the
-// windows are collected first (as Session.executionsForOrigin does). A closed
-// page or a removed frame is only freed later, so the list stays valid.
-fn fireOnlineChange(arena: Allocator, bc: *CDP.BrowserContext, offline: bool) !void {
-    var frames: std.ArrayList(*Frame) = .empty;
-    for (bc.session.pages.items) |page| {
-        if (page.replaces != null) {
-            // pending, its replaced page is the live one
-            continue;
-        }
-        try appendFrames(arena, &page.frame, &frames);
-    }
-
-    const name = if (offline) "offline" else "online";
-    for (frames.items) |frame| {
-        if (frame.window._closed) {
-            // closed or removed by an earlier handler
-            continue;
-        }
-        const target = frame.window.asEventTarget();
-        if (frame._event_manager.hasDirectListeners(target, name)) {
-            const event = try Event.initTrusted(if (offline) comptime .wrap("offline") else comptime .wrap("online"), .{}, frame.page);
-            try frame._event_manager.dispatchDirect(target, event, .{ .context = "network conditions" });
-        }
-    }
-}
-
-fn appendFrames(arena: Allocator, frame: *Frame, list: *std.ArrayList(*Frame)) !void {
-    try list.append(arena, frame);
-    for (frame.child_frames.items) |child| {
-        try appendFrames(arena, child, list);
-    }
 }
 
 fn enable(cmd: *CDP.Command) !void {

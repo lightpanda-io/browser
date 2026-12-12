@@ -826,6 +826,41 @@ pub fn executionsForOrigin(self: *Session, arena: std.mem.Allocator, origin: []c
     return list.items;
 }
 
+// Emulated offline (CDP's Network.emulateNetworkConditions): requests fail as
+// with no network, navigator.onLine is false, and every window hears the
+// change before this returns. The handlers run page JS, which can add or
+// remove pages and frames, so the windows are collected first. A closed page
+// or a removed frame is only freed later, so the list stays valid.
+pub fn setOffline(self: *Session, offline: bool) !void {
+    const client = &self.browser.http_client;
+    if (client.offline == offline) {
+        return;
+    }
+    client.offline = offline;
+
+    const arena = try self.getArena(.tiny, "Session.setOffline");
+    defer arena.release();
+
+    var frames: std.ArrayList(*Frame) = .empty;
+    for (self.pages.items) |page| {
+        if (page.replaces != null) {
+            // pending, its replaced page is the live one
+            continue;
+        }
+        try appendFrameTree(arena.allocator(), &page.frame, &frames);
+    }
+    for (frames.items) |frame| {
+        try Window.fireOnlineChange(frame, offline);
+    }
+}
+
+fn appendFrameTree(arena: std.mem.Allocator, frame: *Frame, list: *std.ArrayList(*Frame)) !void {
+    try list.append(arena, frame);
+    for (frame.child_frames.items) |child| {
+        try appendFrameTree(arena, child, list);
+    }
+}
+
 pub fn scheduleNavigation(_: *Session, frame: *Frame) !void {
     return frame.page.scheduleNavigation(frame);
 }
