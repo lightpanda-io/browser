@@ -1416,6 +1416,43 @@ test "cdp.Network: configured CDP ignores setCacheDisabled" {
     try testing.expect(client.cache == &cache);
 }
 
+test "cdp.Network: a new browser context starts with the cache enabled" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-CD3" });
+    const client = &ctx.cdp().browser.http_client;
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.setCacheDisabled", .params = .{ .cacheDisabled = true } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try testing.expect(client.cache == &Cache.noop);
+
+    // Disposes the context and creates another
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-CD4" });
+    try testing.expect(client.cache == &client.network.cache);
+}
+
+test "cdp.Network: a new browser context restores the configured URL blocklist" {
+    const opts = &testing.base.test_config.mode.serve;
+    opts.block_urls = "*://config.test/*";
+    defer opts.block_urls = null;
+
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-BL1" });
+    const client = &ctx.cdp().browser.http_client;
+    try testing.expectEqual(true, client.blocksUrl("https://config.test/a.js"));
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.setBlockedURLs", .params = .{ .urlPatterns = &[_]HttpClient.BlockPattern{
+        .{ .urlPattern = "*://cdp.test/*", .block = true },
+    } } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try testing.expectEqual(true, client.blocksUrl("https://cdp.test/a.js"));
+
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-BL2" });
+    try testing.expectEqual(false, client.blocksUrl("https://cdp.test/a.js"));
+    try testing.expectEqual(true, client.blocksUrl("https://config.test/a.js"));
+}
+
 test "cdp.Network: setBlockedURLs blocks requests with inspector reason" {
     testing.silenceLog(&.{.http});
 

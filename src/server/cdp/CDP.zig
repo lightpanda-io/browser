@@ -736,6 +736,10 @@ pub const BrowserContext = struct {
         }
         browser.http_client.clearAcceptLanguageOverride();
         browser.http_client.offline = false;
+        browser.http_client.disableCache(false);
+        browser.http_client.resetBlockedUrls() catch |err| {
+            log.warn(.http, "resetBlockedUrls", .{ .err = err });
+        };
         browser.clearPermissions();
     }
 
