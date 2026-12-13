@@ -139,7 +139,7 @@ pub const Build = struct {
     }
 
     fn isSelectionAttribute(name: String) bool {
-        return name.eql(comptime .wrap("srcset")) or name.eql(comptime .wrap("media")) or name.eql(comptime .wrap("type"));
+        return name.eql(comptime .wrap("srcset")) or name.eql(comptime .wrap("media")) or name.eql(comptime .wrap("type")) or name.eql(comptime .wrap("sizes"));
     }
 };
 

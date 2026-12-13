@@ -31,6 +31,9 @@ const HtmlElement = @import("../Html.zig");
 const reflection = @import("../reflection.zig");
 
 const Picture = @import("Picture.zig");
+const Viewport = @import("../../../Viewport.zig");
+const MediaQuery = @import("../../../css/MediaQuery.zig");
+const units = @import("../../../css/units.zig");
 const Source = @import("Source.zig");
 
 const log = lp.log;
@@ -307,7 +310,7 @@ pub fn sourceChanged(self: *Image, frame: *Frame) !void {
 
 fn selectSource(self: *Image, frame: *Frame) []const u8 {
     const node = self.asNode();
-    const viewport_width = frame.page.getViewport().width;
+    const viewport = frame.page.getViewport();
 
     if (node._parent) |parent| {
         if (parent.is(Picture) != null) {
@@ -318,7 +321,8 @@ fn selectSource(self: *Image, frame: *Frame) []const u8 {
                 }
                 const source = child.is(Source) orelse continue;
                 const srcset = source.selectableSrcset(frame) orelse continue;
-                if (pickCandidate(srcset, "", viewport_width)) |url| {
+                const sizes = source.asConstElement().getAttributeSafe(comptime .wrap("sizes"));
+                if (pickCandidate(srcset, "", sourceSize(sizes, viewport))) |url| {
                     return url;
                 }
             }
@@ -328,7 +332,7 @@ fn selectSource(self: *Image, frame: *Frame) []const u8 {
     const element = self.asElement();
     const src = element.getAttributeInterned("src") orelse "";
     if (element.getAttributeInterned("srcset")) |srcset| {
-        if (pickCandidate(srcset, src, viewport_width)) |url| {
+        if (pickCandidate(srcset, src, sourceSize(element.getAttributeSafe(comptime .wrap("sizes")), viewport))) |url| {
             return url;
         }
     }
@@ -336,9 +340,9 @@ fn selectSource(self: *Image, frame: *Frame) []const u8 {
 }
 
 // Picks the candidate with the smallest density that is still >= 1, falling
-// back to the densest one. `sizes` isn't parsed: a width descriptor is always
-// measured against the full viewport width (the 100vw default).
-fn pickCandidate(srcset: []const u8, src: []const u8, viewport_width: u32) ?[]const u8 {
+// back to the densest one. A width descriptor is measured against the source
+// size (see sourceSize).
+fn pickCandidate(srcset: []const u8, src: []const u8, source_size: f64) ?[]const u8 {
     var best: ?Candidate = null;
     var densest: ?Candidate = null;
     var has_1x = false;
@@ -350,7 +354,7 @@ fn pickCandidate(srcset: []const u8, src: []const u8, viewport_width: u32) ?[]co
             .density => |d| d,
             .width => |w| blk: {
                 has_width = true;
-                break :blk @as(f64, @floatFromInt(w)) / @as(f64, @floatFromInt(@max(viewport_width, 1)));
+                break :blk @as(f64, @floatFromInt(w)) / @max(source_size, 1);
             },
         };
         if (density == 1) {
@@ -370,6 +374,60 @@ fn pickCandidate(srcset: []const u8, src: []const u8, viewport_width: u32) ?[]co
     }
     const chosen = best orelse densest orelse return null;
     return chosen.url;
+}
+
+/// The width an image is shown at, from a `sizes` attribute (HTML's "parse a
+/// sizes attribute"): the length of the first entry whose media condition
+/// matches the viewport, or that has none; 100vw when no entry gives one.
+/// Lengths in px, em and rem (16px, as in media queries), vw and vh, and the
+/// absolute units; an entry with another (`auto`, calc(), a percentage), or
+/// a negative one, is skipped.
+fn sourceSize(sizes: ?[]const u8, viewport: Viewport) f64 {
+    const full: f64 = @floatFromInt(viewport.width);
+    var rest = sizes orelse return full;
+    while (rest.len > 0) {
+        // Entries are split at commas outside parentheses
+        var depth: usize = 0;
+        var end: usize = 0;
+        while (end < rest.len) : (end += 1) {
+            switch (rest[end]) {
+                '(' => depth += 1,
+                ')' => depth -|= 1,
+                ',' => if (depth == 0) break,
+                else => {},
+            }
+        }
+        const entry = std.mem.trim(u8, rest[0..end], &std.ascii.whitespace);
+        rest = if (end < rest.len) rest[end + 1 ..] else "";
+
+        // The length is the entry's last token; what comes before it is the
+        // media condition
+        const split = std.mem.lastIndexOfAny(u8, entry, &std.ascii.whitespace);
+        const length = if (split) |i| entry[i + 1 ..] else entry;
+        const condition = if (split) |i| std.mem.trim(u8, entry[0..i], &std.ascii.whitespace) else "";
+        const px = lengthPx(length, viewport) orelse continue;
+        if (condition.len > 0 and !MediaQuery.matches(condition, viewport)) {
+            continue;
+        }
+        return px;
+    }
+    return full;
+}
+
+fn lengthPx(value: []const u8, viewport: Viewport) ?f64 {
+    const parsed = units.parse(value) catch return null;
+    if (parsed.value < 0) {
+        return null;
+    }
+    const factor: f64 = switch (parsed.unit) {
+        // A bare number is only a length when it's 0
+        .none => if (parsed.value == 0) 0 else return null,
+        .em, .rem => 16,
+        .vw => @as(f64, @floatFromInt(viewport.width)) / 100,
+        .vh => @as(f64, @floatFromInt(viewport.height)) / 100,
+        else => units.absoluteLengthFactor(parsed.unit) orelse return null,
+    };
+    return parsed.value * factor;
 }
 
 const Candidate = struct {
@@ -572,7 +630,7 @@ pub const Build = struct {
     }
 
     fn isSourceAttribute(name: String) bool {
-        return name.eql(comptime .wrap("src")) or name.eql(comptime .wrap("srcset"));
+        return name.eql(comptime .wrap("src")) or name.eql(comptime .wrap("srcset")) or name.eql(comptime .wrap("sizes"));
     }
 };
 
