@@ -908,6 +908,16 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    if (std.mem.eql(u8, path, "/styles/color-scheme.css")) {
+        // css/stylesheet_media.html links it with a `prefers-color-scheme`
+        // media query.
+        return req.respond(".scheme-hide { display: none; }", .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/css" },
+            },
+        });
+    }
+
     // Latin-1 bytes in the reason phrase, a header name and a header value.
     if (std.mem.eql(u8, path, "/latin1_response")) {
         return req.respond("latin1", .{

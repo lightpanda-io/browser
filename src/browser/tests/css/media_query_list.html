@@ -91,8 +91,19 @@
 <script id=matchMedia_unsupported_feature>
 {
   // Unknown features evaluate to false per Media Queries Level 4.
-  testing.expectEqual(false, window.matchMedia('(prefers-color-scheme: dark)').matches);
   testing.expectEqual(false, window.matchMedia('(hover: hover)').matches);
+}
+</script>
+
+<script id=matchMedia_user_preferences>
+{
+  // No user preference is set, so the color scheme is light, as in Chrome.
+  testing.expectEqual(true, window.matchMedia('(prefers-color-scheme: light)').matches);
+  testing.expectEqual(false, window.matchMedia('(prefers-color-scheme: dark)').matches);
+  testing.expectEqual(true, window.matchMedia('(prefers-color-scheme)').matches);
+  testing.expectEqual(true, window.matchMedia('(prefers-reduced-motion: no-preference)').matches);
+  testing.expectEqual(false, window.matchMedia('(prefers-reduced-motion)').matches);
+  testing.expectEqual(true, window.matchMedia('(prefers-contrast: no-preference)').matches);
 }
 </script>
 

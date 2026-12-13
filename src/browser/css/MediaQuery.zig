@@ -28,6 +28,9 @@
 //!               `device-width` / `min-device-width` / `max-device-width`,
 //!               `device-height` / `min-device-height` / `max-device-height`,
 //!               `orientation` (portrait | landscape).
+//!   - User preferences (Media Queries Level 5 §12), at the values of a
+//!     browser with none set: `prefers-color-scheme` (light),
+//!     `prefers-reduced-motion` and `prefers-contrast` (no-preference).
 //!   - Range form for `width` / `height` / `device-*`: `(width >= 600px)`,
 //!     `(600px < width)`, `(400px <= width < 800px)`.
 //!   - Length values: `<number>px`, `<number>em` (1em = 16px),
@@ -340,84 +343,82 @@ fn evalRange(text: []const u8, viewport: Viewport) bool {
 }
 
 fn viewportSize(name: []const u8, viewport: Viewport) ?f64 {
-    if (name.len > max_feature_name_len) {
-        return null;
-    }
-    var buf: [max_feature_name_len]u8 = undefined;
-    const lname = stripDevice(std.ascii.lowerString(&buf, name));
-    if (std.mem.eql(u8, lname, "width")) return @floatFromInt(viewport.width);
-    if (std.mem.eql(u8, lname, "height")) return @floatFromInt(viewport.height);
-    return null;
+    return switch (features.get(name) orelse return null) {
+        .width => @floatFromInt(viewport.width),
+        .height => @floatFromInt(viewport.height),
+        else => null,
+    };
 }
 
-const max_feature_name_len = 17;
+const Feature = enum {
+    width,
+    min_width,
+    max_width,
+    height,
+    min_height,
+    max_height,
+    orientation,
+    prefers_color_scheme,
+    prefers_reduced_motion,
+    prefers_contrast,
+};
 
-/// Map the deprecated `device-*` features onto their viewport counterparts.
-/// `device-width` is the width of the output device; we have no separate
-/// screen geometry, and `window.screen.width` already reports the viewport
-/// (see webapi/Screen.zig), so both stay consistent.
-fn stripDevice(lname: []const u8) []const u8 {
-    if (std.mem.eql(u8, lname, "device-width")) return "width";
-    if (std.mem.eql(u8, lname, "min-device-width")) return "min-width";
-    if (std.mem.eql(u8, lname, "max-device-width")) return "max-width";
-    if (std.mem.eql(u8, lname, "device-height")) return "height";
-    if (std.mem.eql(u8, lname, "min-device-height")) return "min-height";
-    if (std.mem.eql(u8, lname, "max-device-height")) return "max-height";
-    return lname;
-}
+// The deprecated `device-*` features map onto their viewport counterparts.
+// `device-width` is the width of the output device; we have no separate
+// screen geometry, and `window.screen.width` already reports the viewport
+// (see webapi/Screen.zig), so both stay consistent.
+const features = std.StaticStringMapWithEql(Feature, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+    .{ "width", .width },
+    .{ "device-width", .width },
+    .{ "min-width", .min_width },
+    .{ "min-device-width", .min_width },
+    .{ "max-width", .max_width },
+    .{ "max-device-width", .max_width },
+    .{ "height", .height },
+    .{ "device-height", .height },
+    .{ "min-height", .min_height },
+    .{ "min-device-height", .min_height },
+    .{ "max-height", .max_height },
+    .{ "max-device-height", .max_height },
+    .{ "orientation", .orientation },
+    .{ "prefers-color-scheme", .prefers_color_scheme },
+    .{ "prefers-reduced-motion", .prefers_reduced_motion },
+    .{ "prefers-contrast", .prefers_contrast },
+});
 
+// User preferences report the values of a browser whose user has set none,
+// as Chrome does by default.
 fn evalNameValue(name: []const u8, value: []const u8, viewport: Viewport) bool {
-    if (name.len > max_feature_name_len) {
-        return false;
-    }
-
-    var buf: [max_feature_name_len]u8 = undefined;
-    const lname = stripDevice(std.ascii.lowerString(&buf, name));
     const width: f64 = @floatFromInt(viewport.width);
     const height: f64 = @floatFromInt(viewport.height);
-    if (std.mem.eql(u8, lname, "min-width")) {
-        const px = parseLengthPx(value) orelse return false;
-        return width >= px;
-    }
-    if (std.mem.eql(u8, lname, "max-width")) {
-        const px = parseLengthPx(value) orelse return false;
-        return width <= px;
-    }
-    if (std.mem.eql(u8, lname, "width")) {
-        const px = parseLengthPx(value) orelse return false;
-        return width == px;
-    }
-    if (std.mem.eql(u8, lname, "min-height")) {
-        const px = parseLengthPx(value) orelse return false;
-        return height >= px;
-    }
-    if (std.mem.eql(u8, lname, "max-height")) {
-        const px = parseLengthPx(value) orelse return false;
-        return height <= px;
-    }
-    if (std.mem.eql(u8, lname, "height")) {
-        const px = parseLengthPx(value) orelse return false;
-        return height == px;
-    }
-    if (std.mem.eql(u8, lname, "orientation")) {
-        if (std.ascii.eqlIgnoreCase(value, "landscape")) return viewport.width >= viewport.height;
-        if (std.ascii.eqlIgnoreCase(value, "portrait")) return viewport.height > viewport.width;
-        return false;
-    }
-    return false;
+    return switch (features.get(name) orelse return false) {
+        .width => width == (parseLengthPx(value) orelse return false),
+        .min_width => width >= (parseLengthPx(value) orelse return false),
+        .max_width => width <= (parseLengthPx(value) orelse return false),
+        .height => height == (parseLengthPx(value) orelse return false),
+        .min_height => height >= (parseLengthPx(value) orelse return false),
+        .max_height => height <= (parseLengthPx(value) orelse return false),
+        .orientation => {
+            if (std.ascii.eqlIgnoreCase(value, "landscape")) return viewport.width >= viewport.height;
+            if (std.ascii.eqlIgnoreCase(value, "portrait")) return viewport.height > viewport.width;
+            return false;
+        },
+        .prefers_color_scheme => std.ascii.eqlIgnoreCase(value, "light"),
+        .prefers_reduced_motion, .prefers_contrast => std.ascii.eqlIgnoreCase(value, "no-preference"),
+    };
 }
 
 fn evalBoolean(name: []const u8, viewport: Viewport) bool {
-    if (name.len > max_feature_name_len) {
-        return false;
-    }
-    var buf: [max_feature_name_len]u8 = undefined;
-    const lname = stripDevice(std.ascii.lowerString(&buf, name));
-
-    if (std.mem.eql(u8, lname, "width")) return viewport.width > 0;
-    if (std.mem.eql(u8, lname, "height")) return viewport.height > 0;
-    if (std.mem.eql(u8, lname, "orientation")) return true;
-    return false;
+    return switch (features.get(name) orelse return false) {
+        .width => viewport.width > 0,
+        .height => viewport.height > 0,
+        .orientation, .prefers_color_scheme => true,
+        // `no-preference` is the false value of these features in a boolean
+        // context (Media Queries 5 §12).
+        .prefers_reduced_motion, .prefers_contrast => false,
+        // A range prefix needs a value.
+        .min_width, .max_width, .min_height, .max_height => false,
+    };
 }
 
 /// Parse `<number>px`, `<number>em` (1em=16px), `<number>rem`, or bare `0`:
@@ -618,10 +619,29 @@ test "MediaQuery: bare 0 is valid" {
 test "MediaQuery: unknown feature is false" {
     const v = Viewport.default;
     try testing.expect(!matches("(monochrome)", v));
-    try testing.expect(!matches("(prefers-color-scheme: dark)", v));
-    try testing.expect(!matches("(prefers-reduced-motion: reduce)", v));
+    try testing.expect(!matches("(prefers-reduced-transparency: reduce)", v));
     try testing.expect(!matches("(hover: hover)", v));
     try testing.expect(!matches("(color)", v));
+}
+
+test "MediaQuery: user preferences report no preference" {
+    const v = Viewport.default;
+    try testing.expect(matches("(prefers-color-scheme: light)", v));
+    try testing.expect(matches("(PREFERS-COLOR-SCHEME: Light)", v));
+    try testing.expect(matches("(prefers-color-scheme)", v));
+    try testing.expect(!matches("(prefers-color-scheme: dark)", v));
+    try testing.expect(!matches("(prefers-color-scheme: no-preference)", v));
+    try testing.expect(!matches("(prefers-color-scheme: blue)", v));
+    try testing.expect(matches("not all and (prefers-color-scheme: dark)", v));
+    try testing.expect(matches("screen and (prefers-color-scheme: light)", v));
+
+    try testing.expect(matches("(prefers-reduced-motion: no-preference)", v));
+    try testing.expect(!matches("(prefers-reduced-motion: reduce)", v));
+    try testing.expect(!matches("(prefers-reduced-motion)", v));
+
+    try testing.expect(matches("(prefers-contrast: no-preference)", v));
+    try testing.expect(!matches("(prefers-contrast: more)", v));
+    try testing.expect(!matches("(prefers-contrast)", v));
 }
 
 test "MediaQuery: malformed value is false" {
