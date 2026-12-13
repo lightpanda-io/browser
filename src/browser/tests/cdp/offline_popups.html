@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<script>
+  window.events = [];
+  addEventListener('offline', () => {
+    events.push('main');
+    // More targets than the list has room for: it grows while it's walked
+    for (let i = 0; i < 40; i++) window.open('about:blank', 'p' + i);
+  });
+</script>

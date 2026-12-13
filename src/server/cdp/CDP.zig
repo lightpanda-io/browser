@@ -735,6 +735,7 @@ pub const BrowserContext = struct {
             browser.http_client.clearUserAgentOverride();
         }
         browser.http_client.clearAcceptLanguageOverride();
+        browser.http_client.offline = false;
         browser.clearPermissions();
     }
 
