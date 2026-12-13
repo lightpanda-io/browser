@@ -742,7 +742,7 @@ pub fn fireOnlineChange(frame: *Frame, offline: bool) !void {
     const target = frame.window.asEventTarget();
     const name = if (offline) "offline" else "online";
     if (frame._event_manager.hasDirectListeners(target, name)) {
-        const event = try Event.initTrusted(if (offline) comptime .wrap("offline") else comptime .wrap("online"), .{}, frame.page);
+        const event = try Event.initTrusted(.wrap(name), .{}, frame.page);
         try frame._event_manager.dispatchDirect(target, event, .{ .context = "online change" });
     }
 }

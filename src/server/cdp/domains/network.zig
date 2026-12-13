@@ -860,11 +860,19 @@ test "cdp.network: emulateNetworkConditions offline, as in Chrome" {
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "offline:true false" } }, .{ .id = 3 });
 
     try ctx.processMessage(.{ .id = 4, .method = "Runtime.evaluate", .params = .{
-        .expression = "fetch('offline.html').then(() => window.fetched = 'ok', (e) => window.fetched = e.name), 1",
+        .expression =
+        \\window.wsEvents = [];
+        \\const ws = new WebSocket('ws://127.0.0.1:9584/');
+        \\ws.onopen = () => wsEvents.push('open');
+        \\ws.onerror = () => wsEvents.push('error');
+        \\ws.onclose = (e) => wsEvents.push('close:' + e.code);
+        \\fetch('offline.html').then(() => window.fetched = 'ok', (e) => window.fetched = e.name), 1
+        ,
     } });
     try testing.waitForPage(bc);
-    try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .params = .{ .expression = "window.fetched" } });
-    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "TypeError" } }, .{ .id = 5 });
+    try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .params = .{ .expression = "window.fetched + ' ' + wsEvents.join()" } });
+    // A WebSocket doesn't connect either
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "TypeError error,close:1006" } }, .{ .id = 5 });
     // We refused it, the site didn't fail
     try testing.expectEqual(0, (try testing.firstTarget(bc)).mainFrame().?.page.status.failed.get(.fetch));
 

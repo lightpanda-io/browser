@@ -258,6 +258,12 @@ fn connect(self: *WebSocket, protocols: []const []const u8) !void {
         return error.UrlBlocked;
     }
 
+    if (http_client.offline) {
+        // WebSockets don't go through HttpClient.pipeline, so we need to handle
+        // this directly
+        return error.InternetDisconnected;
+    }
+
     const conn = http_client.network.newConnection() orelse {
         return error.NoFreeConnection;
     };

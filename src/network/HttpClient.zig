@@ -214,8 +214,7 @@ robots: RobotsGate,
 cors: CorsGate,
 url_blocklist: ?UrlBlocklist,
 
-// Network.emulateNetworkConditions' offline: every page request fails as if
-// there were no network (net::ERR_INTERNET_DISCONNECTED).
+// Force every page request to fail as if there were no network
 offline: bool = false,
 
 pub fn init(self: *Client, app: *lp.App) !void {
