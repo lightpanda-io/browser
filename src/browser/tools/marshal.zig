@@ -284,18 +284,9 @@ pub fn substituteStringArgs(arena: std.mem.Allocator, tool: Tool, args: ?std.jso
     const v = args orelse return null;
     if (v != .object or tool == .getEnv) return v;
 
-    const is_fill = tool == .fill;
-
-    const needsSub = struct {
-        fn f(is_fill_: bool, key: []const u8, val: std.json.Value) bool {
-            if (is_fill_ and std.mem.eql(u8, key, "value")) return false;
-            return val == .string and std.mem.find(u8, val.string, "$LP_") != null;
-        }
-    }.f;
-
     var it = v.object.iterator();
     while (it.next()) |entry| {
-        if (needsSub(is_fill, entry.key_ptr.*, entry.value_ptr.*)) break;
+        if (needsSub(tool, entry.key_ptr.*, entry.value_ptr.*)) break;
     } else return v;
 
     var new_obj: std.json.ObjectMap = .empty;
@@ -304,7 +295,7 @@ pub fn substituteStringArgs(arena: std.mem.Allocator, tool: Tool, args: ?std.jso
     while (it.next()) |entry| {
         const key = entry.key_ptr.*;
         const val = entry.value_ptr.*;
-        const new_val: std.json.Value = if (needsSub(is_fill, key, val))
+        const new_val: std.json.Value = if (needsSub(tool, key, val))
             .{ .string = try substituteEnvVars(arena, val.string) }
         else
             val;
@@ -313,17 +304,40 @@ pub fn substituteStringArgs(arena: std.mem.Allocator, tool: Tool, args: ?std.jso
     return .{ .object = new_obj };
 }
 
-pub fn substituteEnvVars(arena: std.mem.Allocator, input: []const u8) error{OutOfMemory}![]const u8 {
-    // No `$LP_` prefix → no substitution possible, skip the rebuild entirely.
-    // Pages routinely contain `$5.99`-style content where `$` is incidental.
-    // Lowercase `$lp_…` falls through here too — `getenv` is
-    // case-sensitive on Linux, so it would never resolve anyway.
-    const first_lp = std.mem.find(u8, input, "$LP_") orelse return input;
+fn needsSub(tool: Tool, key: []const u8, val: std.json.Value) bool {
+    if (tool == .getEnv) return false;
+    if (tool == .fill and std.mem.eql(u8, key, "value")) return false;
+    return val == .string and std.mem.find(u8, val.string, "$LP_") != null;
+}
 
-    var result: std.ArrayList(u8) = .empty;
-    try result.ensureTotalCapacity(arena, input.len);
-    var i: usize = first_lp;
-    var last_copy: usize = 0;
+/// Adds to `names`, once each, the `$LP_*` names `substituteStringArgs`
+/// expands in `args`.
+pub fn collectSubstitutedNames(arena: std.mem.Allocator, tool: Tool, args: ?std.json.Value, names: *std.ArrayList([]const u8)) error{OutOfMemory}!void {
+    const v = args orelse return;
+    if (v != .object) return;
+    var it = v.object.iterator();
+    while (it.next()) |entry| {
+        if (!needsSub(tool, entry.key_ptr.*, entry.value_ptr.*)) continue;
+        const input = entry.value_ptr.string;
+        var i: usize = 0;
+        while (nextPlaceholder(input, i)) |p| : (i = p.end) {
+            for (names.items) |name| {
+                if (std.mem.eql(u8, name, p.name)) break;
+            } else try names.append(arena, try arena.dupe(u8, p.name));
+        }
+    }
+}
+
+const Placeholder = struct {
+    start: usize,
+    end: usize,
+    name: []const u8,
+    value: []const u8,
+};
+
+/// The first `$LP_*` placeholder at or after `from` whose variable is set.
+fn nextPlaceholder(input: []const u8, from: usize) ?Placeholder {
+    var i = from;
     while (std.mem.findScalarPos(u8, input, i, '$')) |dollar| {
         const var_start = dollar + 1;
         var var_end = var_start;
@@ -335,12 +349,26 @@ pub fn substituteEnvVars(arena: std.mem.Allocator, input: []const u8) error{OutO
             continue;
         }
         const name = input[var_start..var_end];
-        if (lookupLpEnv(name)) |val| {
-            try result.appendSlice(arena, input[last_copy..dollar]);
-            try result.appendSlice(arena, val);
-            last_copy = var_end;
-        }
+        if (lookupLpEnv(name)) |value| return .{ .start = dollar, .end = var_end, .name = name, .value = value };
         i = var_end;
+    }
+    return null;
+}
+
+pub fn substituteEnvVars(arena: std.mem.Allocator, input: []const u8) error{OutOfMemory}![]const u8 {
+    // No `$LP_` prefix → no substitution possible, skip the rebuild entirely.
+    // Pages routinely contain `$5.99`-style content where `$` is incidental.
+    // Lowercase `$lp_…` falls through here too — `getenv` is
+    // case-sensitive on Linux, so it would never resolve anyway.
+    const first_lp = std.mem.find(u8, input, "$LP_") orelse return input;
+
+    var result: std.ArrayList(u8) = .empty;
+    var last_copy: usize = 0;
+    var i = first_lp;
+    while (nextPlaceholder(input, i)) |p| : (i = p.end) {
+        try result.appendSlice(arena, input[last_copy..p.start]);
+        try result.appendSlice(arena, p.value);
+        last_copy = p.end;
     }
     if (last_copy == 0) return input;
     try result.appendSlice(arena, input[last_copy..]);
@@ -348,20 +376,26 @@ pub fn substituteEnvVars(arena: std.mem.Allocator, input: []const u8) error{OutO
 }
 
 /// Inverse of `substituteEnvVars`, used by the recorder so a credential the
-/// agent retyped as a literal doesn't leak into the recording. Values < 4
-/// chars are skipped to avoid false-positive substring matches.
+/// agent retyped as a literal doesn't leak into the recording.
 pub fn reverseSubstituteEnvVars(arena: std.mem.Allocator, input: []const u8) error{OutOfMemory}![]const u8 {
     if (input.len < 4) return input;
-    const env_names = try lpEnvNames(arena);
+    return restorePlaceholders(arena, input, try lpEnvNames(arena));
+}
+
+/// Puts the `$NAME` placeholder back wherever the value of one of `names`
+/// shows in `input`. Values < 4 chars are skipped to avoid false-positive
+/// substring matches.
+pub fn restorePlaceholders(arena: std.mem.Allocator, input: []const u8, names: []const []const u8) error{OutOfMemory}![]const u8 {
+    if (input.len < 4 or names.len == 0) return input;
 
     // Iterate by value length descending. With two LP_* values where one is a
     // substring of the other (both ≥4 chars so neither is filtered), name-order
     // iteration would let the shorter value clobber part of the longer one
-    // before its full match is found, leaking a suffix into the recording.
+    // before its full match is found, leaking a suffix.
     const Pair = struct { name: []const u8, value: []const u8 };
     var pairs: std.ArrayList(Pair) = .empty;
-    try pairs.ensureTotalCapacityPrecise(arena, env_names.len);
-    for (env_names) |name| {
+    try pairs.ensureTotalCapacityPrecise(arena, names.len);
+    for (names) |name| {
         const value = lookupLpEnv(name) orelse continue;
         if (value.len < 4) continue;
         pairs.appendAssumeCapacity(.{ .name = name, .value = value });
@@ -618,4 +652,29 @@ test "substituteStringArgs skips getEnv" {
     , .{});
     const out = (try substituteStringArgs(aa, .getEnv, args)).?;
     try std.testing.expectEqualStrings("$LP_SUBST_GETENV_TEST", out.object.get("name").?.string);
+}
+
+test "collectSubstitutedNames: what substituteStringArgs expands, once each" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    _ = testing.setenv(@constCast("LP_COLLECT_A"), @constCast("alpha"), 1);
+    defer _ = testing.unsetenv(@constCast("LP_COLLECT_A"));
+    _ = testing.setenv(@constCast("LP_COLLECT_B"), @constCast("bravo"), 1);
+    defer _ = testing.unsetenv(@constCast("LP_COLLECT_B"));
+
+    var names: std.ArrayList([]const u8) = .empty;
+    const fill_args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"selector":"#$LP_COLLECT_A","value":"$LP_COLLECT_B","x":"$LP_COLLECT_A $LP_UNSET_12345"}
+    , .{});
+    try collectSubstitutedNames(aa, .fill, fill_args, &names);
+    const getenv_args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"name":"$LP_COLLECT_B"}
+    , .{});
+    try collectSubstitutedNames(aa, .getEnv, getenv_args, &names);
+
+    try std.testing.expectEqual(1, names.items.len);
+    try std.testing.expectEqualStrings("LP_COLLECT_A", names.items[0]);
+    try std.testing.expectEqualStrings("$LP_COLLECT_A and bravo", try restorePlaceholders(aa, "alpha and bravo", names.items));
 }
