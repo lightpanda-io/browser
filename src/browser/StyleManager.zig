@@ -206,6 +206,11 @@ next_doc_order: u32 = 1,
 // When true, rules need to be rebuilt
 dirty: bool = false,
 
+// The media queries the rules were built with (@media preludes, a sheet's
+// owner's media attribute), and whether each matched: a viewport change that
+// flips one rebuilds them (see viewportChanged).
+media_results: std.StringHashMapUnmanaged(bool) = .empty,
+
 // A rule's selector reads the style attribute, so any inline style write can
 // change what it matches.
 reads_style_attribute: bool = false,
@@ -579,7 +584,7 @@ fn addStoredRules(self: *StyleManager, build_arena: Allocator, store: *const Rul
 fn applyMediaRule(self: *StyleManager, build_arena: Allocator, entry: *const RuleStore.Entry, depth: u8, layer: u16, nest: ?[]const u8) Allocator.Error!void {
     // Without a block, it's nothing
     const children = entry._children orelse return;
-    if (MediaQuery.matches(CssParser.atRulePrelude(entry.text()), self.frame.page.getViewport()) == false) {
+    if (try self.mediaMatches(CssParser.atRulePrelude(entry.text())) == false) {
         return;
     }
     try self.applyGroupRules(build_arena, entry, children, depth + 1, layer, nest);
@@ -3407,6 +3412,21 @@ fn knownId(name: []const u8) ?properties.Id {
 /// Every box is sized against the viewport, so nothing laid out is kept.
 pub fn viewportChanged(self: *StyleManager) void {
     self.bumpLayout();
+    // The rules were built for the old viewport's media queries
+    if (!self.dirty and self.mediaFlipped()) {
+        self.sheetModified();
+    }
+}
+
+fn mediaFlipped(self: *const StyleManager) bool {
+    const viewport = self.frame.page.getViewport();
+    var it = self.media_results.iterator();
+    while (it.next()) |e| {
+        if (MediaQuery.matches(e.key_ptr.*, viewport) != e.value_ptr.*) {
+            return true;
+        }
+    }
+    return false;
 }
 
 const query_affecting_memos: Memos = .initMany(&.{ .layout, .heights, .geometry, .container });
@@ -4105,6 +4125,7 @@ fn rebuild(self: *StyleManager) !void {
     self.current_base = 0;
     self.querying = .empty;
     self.query_results = .empty;
+    self.media_results = .empty;
     self.queries_stale = false;
     self.last_container_match = null;
     self.attribute_names = .empty;
@@ -4182,8 +4203,27 @@ fn treeSheets(build_arena: Allocator, shadow: *const ShadowRoot) ![]const *CSSSt
     return std.mem.concat(build_arena, *CSSStyleSheet, &.{ own, adopted });
 }
 
+/// Whether `query` matches the viewport, remembered for viewportChanged.
+fn mediaMatches(self: *StyleManager, query: []const u8) Allocator.Error!bool {
+    if (self.media_results.get(query)) |holds| {
+        return holds;
+    }
+    const holds = MediaQuery.matches(query, self.frame.page.getViewport());
+    const arena = self.arena.allocator();
+    try self.media_results.put(arena, try arena.dupe(u8, query), holds);
+    return holds;
+}
+
 // Whether the sheet added a rule
 fn parseSheetIfApplies(self: *StyleManager, build_arena: Allocator, sheet: *CSSStyleSheet) !bool {
+    // Its owner's media attribute too: a sheet comes in or goes with the viewport
+    if (!sheet._disabled) {
+        if (sheet._owner_node) |owner| {
+            if (owner.getAttributeSafe(comptime .wrap("media"))) |media| {
+                _ = try self.mediaMatches(media);
+            }
+        }
+    }
     if (!self.sheetApplies(sheet)) {
         return false;
     }
@@ -13538,6 +13578,55 @@ test "StyleManager: a viewport change drops the layout" {
     try testing.expectEqual(100, layout.boxTop(p, frame));
     try testing.expectEqual(110, doc.extent().height);
     try testing.expectEqual(p, (try doc.hitTestVertical(105, frame)).?);
+}
+
+test "StyleManager: a viewport change applies the @media rules it now matches" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const sm = &frame._style_manager;
+    const browser = frame.page.session.browser;
+
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div class=\"wide\"></div><div class=\"narrow\"></div><div class=\"sheet\"></div><div class=\"other\"></div>");
+    const wide = body.firstChild().?.as(Element);
+    const narrow = wide.asNode().nextSibling().?.as(Element);
+    const sheet = narrow.asNode().nextSibling().?.as(Element);
+    const other = sheet.asNode().nextSibling().?.as(Element);
+
+    const style = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
+    try style.asNode().setTextContent("@media (max-width: 600px) { .wide { display: none } } @media (min-width: 601px) { .narrow { display: none } } @media print { .other { display: none } }", frame);
+    _ = try body.appendChild(style.asNode(), frame);
+    // A sheet that applies only while its media attribute matches
+    const scoped = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
+    try scoped.asElement().setAttribute(comptime .wrap("media"), .wrap("(max-width: 600px)"), frame);
+    try scoped.asNode().setTextContent(".sheet { display: none }", frame);
+    _ = try body.appendChild(scoped.asNode(), frame);
+
+    browser.setViewportOverride(.{ .width = 1000, .height = 800, .scale = 1 });
+    defer browser.setViewportOverride(null);
+    try testing.expectEqual(false, sm.isHidden(wide, .{}));
+    try testing.expectEqual(true, sm.isHidden(narrow, .{}));
+    try testing.expectEqual(false, sm.isHidden(sheet, .{}));
+
+    browser.setViewportOverride(.{ .width = 500, .height = 800, .scale = 1 });
+    try testing.expectEqual(true, sm.isHidden(wide, .{}));
+    try testing.expectEqual(false, sm.isHidden(narrow, .{}));
+    try testing.expectEqual(true, sm.isHidden(sheet, .{}));
+    try testing.expectEqual(false, sm.isHidden(other, .{}));
+
+    // A change no query notices keeps the rules
+    browser.setViewportOverride(.{ .width = 400, .height = 300, .scale = 1 });
+    try testing.expectEqual(false, sm.dirty);
+    try testing.expectEqual(true, sm.isHidden(wide, .{}));
+
+    browser.setViewportOverride(.{ .width = 1000, .height = 800, .scale = 1 });
+    try testing.expectEqual(false, sm.isHidden(wide, .{}));
+    try testing.expectEqual(true, sm.isHidden(narrow, .{}));
+    try testing.expectEqual(false, sm.isHidden(sheet, .{}));
 }
 
 test "StyleManager: a box sized by its insets follows the viewport" {
