@@ -1158,11 +1158,12 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
 
 /// Attributes the engine reads whatever the rules: class and id selectors,
 /// inline style, the UA hidden-element rules (matchesUaDisplayNoneRule),
-/// img/iframe sizes (Element.getElementAxis) and SVG's font-size presentation
-/// attribute (computedFontSizeAt).
+/// img/iframe sizes (Element.getElementAxis), SVG's font-size presentation
+/// attribute (computedFontSizeAt) and a <br>'s clear (Geometry.finish).
 const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
     .{"class"}, .{"id"},      .{"style"}, .{"hidden"}, .{"type"},
     .{"open"},  .{"popover"}, .{"width"}, .{"height"}, .{"font-size"},
+    .{"clear"},
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
 });
 
@@ -5656,6 +5657,8 @@ pub const FlowRole = enum {
     line,
     // beside the floats before it, out of the line (layout.Flow)
     float,
+    // a <br>: ends its line, the next box starts the next one
+    line_break,
 };
 
 pub fn flowRole(self: *StyleManager, el: *Element) FlowRole {
@@ -5673,7 +5676,8 @@ pub fn flowRole(self: *StyleManager, el: *Element) FlowRole {
     }
     return switch (visibility.box) {
         .block_level, .table, .table_row, .table_row_group => .block,
-        .inline_level, .atomic_inline, .contents, .table_cell => .line,
+        .inline_level => if (visibility.line_break) .line_break else .line,
+        .atomic_inline, .contents, .table_cell => .line,
     };
 }
 
@@ -9085,6 +9089,8 @@ const Visibility = struct {
         content_hidden: bool = false,
         // A caption's box is block_level, but content-visibility doesn't apply
         caption: bool = false,
+        // A <br>: a forced line break whatever its display, but none
+        line_break: bool = false,
     };
 
     // What a box's children are to it: a flex or grid container's are its
@@ -9126,7 +9132,10 @@ const Visibility = struct {
         // aren't rendered, but it is
         skips_contents: bool = false,
         in_skipped_contents: bool = false, // An ancestor's skips_contents
-        _: u29 = 0,
+        // A <br> that breaks its line (see FlowRole.line_break): not in a
+        // flex or grid container, whose items are blockified
+        line_break: bool = false,
+        _: u28 = 0,
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
@@ -9135,7 +9144,7 @@ const Visibility = struct {
             const kind = if (own.never_rendered) .none else if (inherits) parent.display else own.display;
             const box = if (inherits) parent.box else own.box;
             const used_box = if (parent.children_are != .none) box.blockified() else box;
-            return .{
+            var computed: Computed = .{
                 .display = kind,
                 .box = used_box,
                 .keyword = own.keyword,
@@ -9162,6 +9171,15 @@ const Visibility = struct {
                 .skips_contents = own.content_hidden and kind != .none and skipsContentsOf(used_box, own),
                 .in_skipped_contents = parent.skips_contents or parent.in_skipped_contents,
             };
+            // Chrome ignores a <br>'s display and float, but none: its box
+            // is a break in the line. Kept apart: resolve runs for every
+            // element, few are a <br>.
+            if (own.line_break and kind != .none and parent.children_are == .none) {
+                computed.line_break = true;
+                computed.box = .inline_level;
+                computed.floated = false;
+            }
+            return computed;
         }
 
         // The boxes content-visibility applies to. Not a table, a table's row
@@ -9197,6 +9215,7 @@ const Visibility = struct {
             p.content_hidden = true;
         }
         p.caption = p.keyword == .table_caption or (p.keyword == .ua and el.getTag() == .caption);
+        p.line_break = el.getTag() == .br;
         // `revert` is the UA's value, as if nothing declared one
         p.author_display = p.keyword != .ua;
         p.display = p.keyword.display();
@@ -9625,6 +9644,12 @@ const Geometry = struct {
                 if (width > 0 and height > 0) {
                     p.aspect_ratio = .{ .width = width, .height = height };
                 }
+            },
+            .br => if (priorities.get(.clear_left) == 0) {
+                const value = el.getAttributeSafe(comptime .wrap("clear")) orelse return;
+                const both = std.ascii.eqlIgnoreCase(value, "all") or std.ascii.eqlIgnoreCase(value, "both");
+                p.clear_left = both or std.ascii.eqlIgnoreCase(value, "left");
+                p.clear_right = both or std.ascii.eqlIgnoreCase(value, "right");
             },
             else => {},
         }

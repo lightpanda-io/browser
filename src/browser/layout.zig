@@ -666,8 +666,9 @@ const WrapWalk = struct {
                     self.position += 1;
                     return .{ .el = el, .position = self.position - 1, .item = false, .top = self.top };
                 },
-                // A flex item doesn't float (see Visibility.Computed.resolve)
-                .line, .block, .float => {},
+                // A flex item doesn't float nor break a line (see
+                // Visibility.Computed.resolve)
+                .line, .block, .float, .line_break => {},
             }
             if (self.textRun(owner)) |run| {
                 self.held = el;
@@ -1104,6 +1105,13 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
             continue;
         }
         if (mode != .scrollable and role == .out_of_flow) {
+            continue;
+        }
+        if (role == .line_break) {
+            // Ends the line, adds nothing to it. Never in a row: an item
+            // of one is blockified (see StyleManager.flowRole).
+            widest = @max(widest, line + text.end());
+            line = 0;
             continue;
         }
         const width = widthContribution(el, mode, owner);
@@ -1774,15 +1782,24 @@ fn resumePoint(self: *Element, parent: *Element, gap: f64, owner: *Frame) ?Resum
     // isn't: it sits above the margin the block before it left (Flow.at).
     // A preserved newline between them puts them on different lines.
     var adjacent = style_manager.flowRole(self) != .block;
+    // A <br> ends the line before self's (or one further up): its cached
+    // offset is that line's top, which a walk from the line's first box
+    // starts at. That box comes after the break before it, so self's line
+    // isn't measured again by every read along it.
+    var line_top: ?f64 = null;
     var keeps_newlines: ?bool = null;
     var previous = self_node.previousSibling();
     while (previous) |node| : (previous = node.previousSibling()) {
         const el = node.is(Element) orelse {
-            if (adjacent) {
+            if (adjacent or line_top != null) {
                 if (node.is(Node.CData.Text)) |text| {
                     var lines: ForcedLines = .init(text.ownData(), parent, &keeps_newlines, owner);
                     _ = lines.next();
-                    adjacent = lines.next() == null;
+                    if (lines.next() != null) {
+                        // The line the break ends doesn't start after it
+                        adjacent = false;
+                        line_top = null;
+                    }
                 }
             }
             continue;
@@ -1790,6 +1807,22 @@ fn resumePoint(self: *Element, parent: *Element, gap: f64, owner: *Frame) ?Resum
         switch (style_manager.flowRole(el)) {
             // A float is replayed: the flow after it holds it
             .none, .out_of_flow, .float => continue,
+            .line_break => {
+                adjacent = false;
+                const placement = style_manager.getCachedPlacement(el, parent) orelse {
+                    line_top = null;
+                    continue;
+                };
+                if (line_top) |top| {
+                    // The line between the two starts after this break,
+                    // which no float reaches below
+                    if (placement.column != Flow.beside_floats) {
+                        return .{ .next = node.nextSibling(), .position = placement.position + 1, .offset = top };
+                    }
+                }
+                line_top = placement.offset - blockMargins(el, owner)[0];
+                continue;
+            },
             .line => {
                 if (adjacent) {
                     if (style_manager.getCachedPlacement(el, parent)) |placement| {
@@ -2336,8 +2369,9 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
         if (node.is(Element)) |el| {
             const role = style_manager.flowRole(el);
             if (wrap) |*w| {
-                // The text so far is the lines above a block
-                if (flow.mode == .block and role == .block) {
+                // The text so far is the lines above a block, or the
+                // lines a <br> ends
+                if (flow.mode == .block and (role == .block or role == .line_break)) {
                     flow.line = @max(flow.line, w.wrappedHeight());
                     w.* = .{ .line_width = w.line_width, .font_size = w.font_size, .white_space = w.white_space };
                 }
@@ -2424,7 +2458,7 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
 }
 
 // A line of el's own text: whole pixels, like the wrapped height
-fn textLineHeight(el: *Element, owner: *Frame) f64 {
+pub fn textLineHeight(el: *Element, owner: *Frame) f64 {
     return @ceil(owner._style_manager.computedFontSize(el) * text_measure.LINE_HEIGHT);
 }
 
@@ -2563,6 +2597,8 @@ const Flow = struct {
     floats: Floats = .{},
     // Where at() put a float, for advance() past it
     float: ?struct { el: *Element, rect: Floats.Rect } = null,
+    // A line of the parent's text, read at the first <br>: 0 until then
+    text_height: f64 = 0,
 
     // Where the floats go across: a plain inline parent's are its block
     // container's, so Floats places them there, `origin` being the parent's
@@ -2724,7 +2760,7 @@ const Flow = struct {
                 .none => unreachable,
                 // Where it would be, without moving anything
                 .out_of_flow => return self.offset + self.margin.with(self.marginsOf(el, owner)[0]).size(),
-                .line => {
+                .line, .line_break => {
                     self.settle();
                     return self.offset + self.marginsOf(el, owner)[0];
                 },
@@ -2751,6 +2787,19 @@ const Flow = struct {
     // Moves past el, to where the next box goes
     fn advance(self: *Flow, el: *Element, role: StyleManager.FlowRole, owner: *Frame) void {
         if (role == .none or role == .out_of_flow) {
+            return;
+        }
+        if (role == .line_break) {
+            // Its line is at least a line of text tall, the next starts
+            // below it and below the floats it clears. Its own box isn't
+            // read: its font is its parent's (but where a rule sets it).
+            if (self.text_height == 0) {
+                self.text_height = textLineHeight(self.parent orelse el, owner);
+            }
+            self.breakLine(self.text_height);
+            if (self.floats.len != 0) {
+                self.offset = self.cleared(el, self.offset, owner);
+            }
             return;
         }
         const box_height = boxHeight(el, owner);
@@ -2912,7 +2961,7 @@ fn gridColumnByWalk(item: *Element, grid: *Element, tracks: u32, owner: *Frame) 
         const el = node.is(Element) orelse continue;
         switch (style_manager.flowRole(el)) {
             .none, .out_of_flow => continue,
-            .block, .line, .float => {},
+            .block, .line, .float, .line_break => {},
         }
         const cell = flow.gridCell(el, tracks, owner);
         if (el == item) {
