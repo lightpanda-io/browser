@@ -29,8 +29,6 @@ const RadioNodeList = @import("RadioNodeList.zig");
 const SelectorList = @import("../selector/List.zig");
 const NodeLive = @import("node_live.zig").NodeLive;
 
-const log = lp.log;
-
 const NodeList = @This();
 
 _data: union(enum) {
@@ -103,63 +101,6 @@ pub fn getAtIndex(self: *NodeList, index: usize, frame: *Frame) ?*Node {
     };
 }
 
-pub fn keys(self: *NodeList, frame: *Frame) !*KeyIterator {
-    return .init(.{ .list = self }, frame);
-}
-
-pub fn values(self: *NodeList, frame: *Frame) !*ValueIterator {
-    return .init(.{ .list = self }, frame);
-}
-
-pub fn entries(self: *NodeList, frame: *Frame) !*EntryIterator {
-    return .init(.{ .list = self }, frame);
-}
-
-pub fn forEach(self: *NodeList, cb: js.Function, frame: *Frame) !void {
-    var i: i32 = 0;
-    while (true) : (i += 1) {
-        const node = self.getAtIndex(@intCast(i), frame) orelse return;
-
-        var caught: js.TryCatch.Caught = .{};
-        cb.tryCall(void, .{ node, i, self }, &caught) catch |err| {
-            frame.page.recordJsError(err);
-            log.debug(.js, "forEach callback", .{ .caught = caught, .source = "nodelist" });
-            return;
-        };
-    }
-}
-
-const GenericIterator = @import("iterator.zig").Entry;
-pub const KeyIterator = GenericIterator(Iterator, "0");
-pub const ValueIterator = GenericIterator(Iterator, "1");
-pub const EntryIterator = GenericIterator(Iterator, null);
-
-const Iterator = struct {
-    index: u32 = 0,
-    list: *NodeList,
-
-    const Entry = struct { u32, *Node };
-
-    pub fn deinit(self: *Iterator, group: *PageGroup) void {
-        self.list.deinit(group);
-    }
-
-    pub fn releaseRef(self: *Iterator, group: *PageGroup) void {
-        self.list.releaseRef(group);
-    }
-
-    pub fn acquireRef(self: *Iterator) void {
-        self.list.acquireRef();
-    }
-
-    pub fn next(self: *Iterator, frame: *Frame) ?Entry {
-        const index = self.index;
-        const node = self.list.getAtIndex(index, frame) orelse return null;
-        self.index = index + 1;
-        return .{ index, node };
-    }
-};
-
 pub const JsApi = struct {
     pub const bridge = js.Bridge(NodeList);
 
@@ -171,11 +112,7 @@ pub const JsApi = struct {
     pub const length = bridge.accessor(NodeList.length, null, .{});
     pub const @"[]" = bridge.indexed(NodeList.indexedGet, getIndexes, .{ .null_as_undefined = true });
     pub const item = bridge.function(NodeList.getAtIndex, .{});
-    pub const keys = bridge.function(NodeList.keys, .{});
-    pub const values = bridge.function(NodeList.values, .{});
-    pub const entries = bridge.function(NodeList.entries, .{});
-    pub const forEach = bridge.function(NodeList.forEach, .{});
-    pub const symbol_iterator = bridge.iterator(NodeList.values, .{});
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = true });
 
     fn getIndexes(self: *NodeList, frame: *Frame) !js.Array {
         const len = self.length(frame);

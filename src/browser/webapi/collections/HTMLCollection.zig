@@ -24,10 +24,7 @@ const PageGroup = @import("../../PageGroup.zig");
 const Factory = @import("../../Factory.zig");
 const Frame = @import("../../Frame.zig");
 const Element = @import("../Element.zig");
-const TreeWalker = @import("../TreeWalker.zig");
 const NodeLive = @import("node_live.zig").NodeLive;
-const Table = @import("../element/html/Table.zig");
-const Execution = js.Execution;
 
 const Mode = enum {
     tag,
@@ -127,85 +124,6 @@ pub fn getByName(self: *HTMLCollection, name: []const u8) ?*Element {
         inline else => |*impl| impl.getByName(name),
     };
 }
-
-pub fn iterator(self: *HTMLCollection, exec: *const Execution) !*Iterator {
-    return Iterator.init(.{
-        .list = self,
-        .tw = switch (self._data) {
-            .tag => |*impl| .{ .tag = impl._tw.clone() },
-            .tag_name => |*impl| .{ .tag_name = impl._tw.clone() },
-            .tag_name_ns => |*impl| .{ .tag_name_ns = impl._tw.clone() },
-            .class_name => |*impl| .{ .class_name = impl._tw.clone() },
-            .all_elements => |*impl| .{ .all_elements = impl._tw.clone() },
-            .child_elements => |*impl| .{ .child_elements = impl._tw.clone() },
-            .child_tag => |*impl| .{ .child_tag = impl._tw.clone() },
-            .cells => |*impl| .{ .cells = impl._tw.clone() },
-            .table_rows => |*impl| .{ .table_rows = impl._tw.clone() },
-            .select_options => |*impl| .{ .select_options = impl._tw.clone() },
-            .selected_options => |*impl| .{ .selected_options = impl._tw.clone() },
-            .links => |*impl| .{ .links = impl._tw.clone() },
-            .anchors => |*impl| .{ .anchors = impl._tw.clone() },
-            .form => |*impl| .{ .form = impl._tw.clone() },
-            .listed => |*impl| .{ .listed = impl._tw.clone() },
-            .document_named => |*impl| .{ .document_named = impl._tw.clone() },
-            .empty => .empty,
-        },
-    }, exec);
-}
-
-const GenericIterator = @import("iterator.zig").Entry;
-pub const Iterator = GenericIterator(struct {
-    list: *HTMLCollection,
-    tw: union(Mode) {
-        tag: TreeWalker.FullExcludeSelf,
-        tag_name: TreeWalker.FullExcludeSelf,
-        tag_name_ns: TreeWalker.FullExcludeSelf,
-        class_name: TreeWalker.FullExcludeSelf,
-        all_elements: TreeWalker.FullExcludeSelf,
-        child_elements: TreeWalker.Children,
-        child_tag: TreeWalker.Children,
-        cells: TreeWalker.Children,
-        table_rows: Table.RowWalker,
-        select_options: TreeWalker.FullExcludeSelf,
-        selected_options: TreeWalker.FullExcludeSelf,
-        links: TreeWalker.FullExcludeSelf,
-        anchors: TreeWalker.FullExcludeSelf,
-        form: TreeWalker.FullExcludeSelf,
-        listed: TreeWalker.FullExcludeSelf,
-        document_named: TreeWalker.FullExcludeSelf,
-        empty: void,
-    },
-
-    pub fn acquireRef(self: *@This()) void {
-        self.list.acquireRef();
-    }
-
-    pub fn releaseRef(self: *@This(), group: *PageGroup) void {
-        self.list.releaseRef(group);
-    }
-
-    pub fn next(self: *@This(), _: *const Execution) ?*Element {
-        return switch (self.list._data) {
-            .tag => |*impl| impl.nextTw(&self.tw.tag),
-            .tag_name => |*impl| impl.nextTw(&self.tw.tag_name),
-            .tag_name_ns => |*impl| impl.nextTw(&self.tw.tag_name_ns),
-            .class_name => |*impl| impl.nextTw(&self.tw.class_name),
-            .all_elements => |*impl| impl.nextTw(&self.tw.all_elements),
-            .child_elements => |*impl| impl.nextTw(&self.tw.child_elements),
-            .child_tag => |*impl| impl.nextTw(&self.tw.child_tag),
-            .cells => |*impl| impl.nextTw(&self.tw.cells),
-            .table_rows => |*impl| impl.nextTw(&self.tw.table_rows),
-            .select_options => |*impl| impl.nextTw(&self.tw.select_options),
-            .selected_options => |*impl| impl.nextTw(&self.tw.selected_options),
-            .links => |*impl| impl.nextTw(&self.tw.links),
-            .anchors => |*impl| impl.nextTw(&self.tw.anchors),
-            .form => |*impl| impl.nextTw(&self.tw.form),
-            .listed => |*impl| impl.nextTw(&self.tw.listed),
-            .document_named => |*impl| impl.nextTw(&self.tw.document_named),
-            .empty => return null,
-        };
-    }
-}, null);
 
 pub const JsApi = struct {
     pub const bridge = js.Bridge(HTMLCollection);
@@ -364,12 +282,16 @@ pub const JsApi = struct {
     }
 
     pub const namedItem = bridge.function(HTMLCollection.getByName, .{});
-    pub const symbol_iterator = bridge.iterator(HTMLCollection.iterator, .{});
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
 };
 
 const testing = @import("../../../testing.zig");
 test "WebApi: indexed properties" {
     try testing.htmlRunner("collections/indexed_properties.html", .{});
+}
+
+test "WebApi: collections' Array.prototype iterators" {
+    try testing.htmlRunner("collections/array_iterators.html", .{});
 }
 
 test "WebApi: [SameObject] collections" {

@@ -30,19 +30,12 @@ pub const HTMLFormControlsCollection = @import("collections/HTMLFormControlsColl
 pub fn registerTypes() []const type {
     return &.{
         HTMLCollection,
-        HTMLCollection.Iterator,
         @import("collections/NodeList.zig"),
-        @import("collections/NodeList.zig").KeyIterator,
-        @import("collections/NodeList.zig").ValueIterator,
-        @import("collections/NodeList.zig").EntryIterator,
         @import("collections/HTMLAllCollection.zig"),
         @import("collections/HTMLAllCollection.zig").Iterator,
         HTMLOptionsCollection,
         HTMLFormControlsCollection,
         RadioNodeList,
         DOMTokenList,
-        DOMTokenList.KeyIterator,
-        DOMTokenList.ValueIterator,
-        DOMTokenList.EntryIterator,
     };
 }
