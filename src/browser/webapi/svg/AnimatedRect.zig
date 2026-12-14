@@ -20,7 +20,9 @@ const std = @import("std");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
+
 const Element = @import("../Element.zig");
+
 const Rect = @import("Rect.zig");
 
 const AnimatedRect = @This();

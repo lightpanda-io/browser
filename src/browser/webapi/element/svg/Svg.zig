@@ -26,7 +26,6 @@ const Frame = @import("../../../Frame.zig");
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 const TreeWalker = @import("../../TreeWalker.zig");
-const DOMRect = @import("../../DOMRect.zig");
 const SvgRect = @import("../../svg/Rect.zig");
 const DOMPoint = @import("../../DOMPoint.zig");
 const DOMMatrix = @import("../../DOMMatrix.zig");
@@ -34,9 +33,9 @@ const SvgNumber = @import("../../svg/Number.zig");
 const SvgLength = @import("../../svg/Length.zig");
 const SvgAngle = @import("../../svg/Angle.zig");
 const SvgTransform = @import("../../svg/Transform.zig");
+const AnimatedRect = @import("../../svg/AnimatedRect.zig");
 const AnimatedLength = @import("../../svg/AnimatedLength.zig");
 const AnimatedPreserveAspectRatio = @import("../../svg/AnimatedPreserveAspectRatio.zig");
-const AnimatedRect = @import("../../svg/AnimatedRect.zig");
 
 const Graphics = @import("Graphics.zig");
 
@@ -107,8 +106,8 @@ fn createSVGMatrix(_: *Svg, frame: *Frame) !*DOMMatrix {
     return DOMMatrix.create(identity, true, frame.page);
 }
 
-fn createSVGRect(_: *Svg, frame: *Frame) !*SvgRect {
-    return SvgRect.detached(.{}, frame);
+fn createSVGRect(_: *Svg, frame: *Frame) !js.NoIdentity(SvgRect) {
+    return .wrap(try SvgRect.detached(.{}, frame));
 }
 
 fn createSVGNumber(_: *Svg, frame: *Frame) !*SvgNumber {

@@ -229,6 +229,7 @@
   testing.expectEqual(false, rect instanceof DOMRect);
   rect.width = 3;
   testing.expectEqual(3, rect.width);
+  testing.expectEqual(false, svg.createSVGRect() === svg.createSVGRect());
   testing.diverges('SVG 2 aliases; Chrome keeps the legacy SVGPoint/SVGMatrix', () => {
     testing.expectEqual(true, point instanceof DOMPoint);
     testing.expectEqual(1, point.w);
@@ -289,6 +290,13 @@
   testing.expectEqual([0, 0, 0, 0], rect(make('svg', 'junk').viewBox.baseVal));
   testing.expectEqual([1, 2, 3, 4], rect(make('svg', '1,2 , 3 4').viewBox.baseVal));
   testing.expectEqual([0, 0, -1, 10], rect(make('svg', '0 0 -1 10').viewBox.baseVal));
+  testing.expectEqual([0, -5, 1, 1], rect(make('svg', ' 0-5 1 1 ').viewBox.baseVal));
+  testing.expectEqual([0, 0, 0, 0], rect(make('svg', '0x10 0 1 1').viewBox.baseVal));
+  testing.expectEqual([0, 0, 0, 0], rect(make('svg', '1_0 0 1 1').viewBox.baseVal));
+  testing.expectEqual([0, 0, 0, 0], rect(make('svg', '1,,2 3 4').viewBox.baseVal));
+  testing.expectEqual([0, 0, 0, 0], rect(make('svg', '1 2 3 4,').viewBox.baseVal));
+  testing.expectEqual([0, 0, 0, 0], rect(make('svg', '1 2 3 4 5').viewBox.baseVal));
+  testing.expectEqual([0, 0, 0, 0], rect(make('svg', '1 2 3').viewBox.baseVal));
 
   // symbol, marker and pattern have it too, a g doesn't
   testing.expectEqual([0, 0, 24, 24], rect(make('symbol', '0 0 24 24').viewBox.baseVal));

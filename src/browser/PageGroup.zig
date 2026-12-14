@@ -38,6 +38,7 @@ const FileList = @import("webapi/FileList.zig");
 const PointList = @import("webapi/svg/PointList.zig");
 const StringList = @import("webapi/svg/StringList.zig");
 const EventTarget = @import("webapi/EventTarget.zig");
+const AnimatedRect = @import("webapi/svg/AnimatedRect.zig");
 const AnimatedLength = @import("webapi/svg/AnimatedLength.zig");
 const AnimatedNumber = @import("webapi/svg/AnimatedNumber.zig");
 const AnimatedString = @import("webapi/svg/AnimatedString.zig");
@@ -46,7 +47,6 @@ const AnimatedEnumeration = @import("webapi/svg/AnimatedEnumeration.zig");
 const AnimatedTransformList = @import("webapi/svg/AnimatedTransformList.zig");
 const AnimatedPreserveAspectRatio = @import("webapi/svg/AnimatedPreserveAspectRatio.zig");
 const StreamConsumer = @import("webapi/net/body_consume.zig").StreamConsumer;
-const AnimatedRect = @import("webapi/svg/AnimatedRect.zig");
 
 const Allocator = std.mem.Allocator;
 

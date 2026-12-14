@@ -130,9 +130,8 @@ pub const JsApi = struct {
     pub const systemLanguage = bridge.accessor(Graphics.getSystemLanguage, null, .{});
     pub const getBBox = bridge.function(struct {
         // An SVGRect, as in Chrome (SVG 2 says DOMRect)
-        fn wrap(self: *Graphics, frame: *Frame) !*SvgRect {
-            const b = try self.bbox(frame);
-            return SvgRect.detached(.{ .x = b.x, .y = b.y, .width = b.width, .height = b.height }, frame);
+        fn wrap(self: *Graphics, frame: *Frame) !js.NoIdentity(SvgRect) {
+            return .wrap(try SvgRect.detached(try self.bbox(frame), frame));
         }
     }.wrap, .{});
     pub const getCTM = bridge.function(Graphics.getCTM, .{});

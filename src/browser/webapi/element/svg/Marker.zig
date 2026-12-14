@@ -17,16 +17,17 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const lp = @import("lightpanda");
-const Factory = @import("../../../Factory.zig");
+
 const js = @import("../../../js/js.zig");
 const Frame = @import("../../../Frame.zig");
+const Factory = @import("../../../Factory.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
-const AnimatedRect = @import("../../svg/AnimatedRect.zig");
 
-const AnimatedEnumeration = @import("../../svg/AnimatedEnumeration.zig");
+const AnimatedRect = @import("../../svg/AnimatedRect.zig");
 const AnimatedLength = @import("../../svg/AnimatedLength.zig");
+const AnimatedEnumeration = @import("../../svg/AnimatedEnumeration.zig");
 
 const Svg = @import("../Svg.zig");
 

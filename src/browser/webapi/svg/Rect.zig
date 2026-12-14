@@ -22,6 +22,8 @@ const lp = @import("lightpanda");
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
 const Element = @import("../Element.zig");
+const DOMRect = @import("../DOMRect.zig");
+const NumberScanner = @import("NumberScanner.zig");
 
 const String = lp.String;
 const Rect = @This();
@@ -33,12 +35,7 @@ _element: ?*Element,
 _read_only: bool = false,
 _own: Value = .{},
 
-pub const Value = struct {
-    x: f64 = 0,
-    y: f64 = 0,
-    width: f64 = 0,
-    height: f64 = 0,
-};
+pub const Value = DOMRect.Data;
 
 pub fn create(element: *Element, read_only: bool, frame: *Frame) !*Rect {
     return frame._factory.create(Rect{
@@ -101,7 +98,7 @@ fn writable(self: *const Rect) !Value {
     return self.current();
 }
 
-// viewBox: four numbers separated by whitespace and/or a comma; anything
+// viewBox: four numbers, then only whitespace (no trailing comma); anything
 // else is the zero rect, as in Chrome.
 fn current(self: *const Rect) Value {
     const element = self._element orelse return self._own;
@@ -111,14 +108,12 @@ fn current(self: *const Rect) Value {
 
 fn parse(raw: []const u8) ?Value {
     var numbers: [4]f64 = undefined;
-    var parts = std.mem.tokenizeAny(u8, raw, " \t\r\n\x0c,");
+    var scanner: NumberScanner = .{ .input = raw };
     for (&numbers) |*n| {
-        const part = parts.next() orelse return null;
-        n.* = std.fmt.parseFloat(f64, part) catch return null;
-        if (!std.math.isFinite(n.*)) return null;
+        n.* = (scanner.next() catch return null) orelse return null;
     }
-    if (parts.next() != null) {
-        return null;
+    for (raw[scanner.index..]) |c| {
+        if (!std.ascii.isWhitespace(c)) return null;
     }
     return .{ .x = numbers[0], .y = numbers[1], .width = numbers[2], .height = numbers[3] };
 }
@@ -138,6 +133,8 @@ pub const JsApi = struct {
     pub const Meta = struct {
         pub const name = "SVGRect";
         pub var class_id: bridge.ClassId = undefined;
+        // getBBox() and createSVGRect() return a fresh rect each call
+        pub const optional_identity = true;
     };
 
     pub const x = bridge.accessor(Rect.getX, Rect.setX, .{});
