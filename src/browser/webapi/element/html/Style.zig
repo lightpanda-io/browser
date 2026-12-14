@@ -133,9 +133,12 @@ pub fn childrenChanged(self: *Style, frame: *Frame) void {
         return;
     }
     if (self._sheet) |sheet| {
+        // tells the cascade
         sheet.textChanged(frame) catch |err| {
             lp.log.err(.browser, "style text changed", .{ .err = err });
+            sheet.rulesModified(frame);
         };
+        return;
     }
     const owner = node.ownerFrame(frame) orelse return;
     owner._style_manager.sheetModified();

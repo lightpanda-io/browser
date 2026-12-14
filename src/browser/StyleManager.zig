@@ -296,6 +296,21 @@ pending_sheets: std.ArrayList(*CSSStyleSheet) = .empty,
 // A rebuild ran: until then sheetAdded has nothing to add on top of
 rebuilt: bool = false,
 
+// The doc order last_rule_sheet's rules start at. Rules of the document's
+// trees at or past it are all its own (see sheetReplacing).
+last_rule_start: u32 = 0,
+
+// Set by sheetReplacing: the next sync drops the rules from this doc order on,
+// then adds the sheet's again from pending_sheets
+truncate_from: ?u32 = null,
+
+// The rules sheetReplacing truncates since the last rebuild
+reindexes: u8 = 0,
+
+// Rules a sheet replaced but the index can still point into: selectors borrow
+// their text. Freed at the next rebuild, which resets all that.
+retired: std.ArrayList(RuleStore.Entry) = .empty,
+
 pub fn init(frame: *Frame) !StyleManager {
     const arena = try frame.getArena(.medium, "StyleManager");
     return .{
@@ -470,7 +485,17 @@ fn Records(comptime T: type) type {
 
 pub fn deinit(self: *StyleManager) void {
     self.cascade.kept.deinit();
+    self.freeRetired();
+    self.retired.deinit(self.frame.page_group.recycling);
     self.arena.release();
+}
+
+fn freeRetired(self: *StyleManager) void {
+    const allocator = self.frame.page_group.recycling;
+    for (self.retired.items) |*entry| {
+        entry.deinitAll(allocator);
+    }
+    self.retired.clearRetainingCapacity();
 }
 
 // StyleManager methods should always be invoked on the StyleManager of the
@@ -843,8 +868,7 @@ fn finalizeLayerRanks(self: *StyleManager, build_arena: Allocator) Allocator.Err
 /// The rank finalizeLayerRanks still has to stamp for a packed priority, via
 /// its doc_order: 0 for an unlayered rule, which packed its rank at creation.
 fn layerRank(self: *const StyleManager, priority: u64) u64 {
-    const doc_order: u32 = @as(u21, @truncate(priority));
-    const layer = self.rule_layers.items[doc_order - 1];
+    const layer = self.rule_layers.items[docOrder(priority) - 1];
     if (layer == NO_LAYER) {
         return 0;
     }
@@ -3804,7 +3828,78 @@ pub fn sheetAdded(self: *StyleManager, sheet: *CSSStyleSheet) void {
     if (self.dirty or !self.rebuilt or !self.sheetAppendable(sheet)) {
         return self.sheetModified();
     }
-    self.pending_sheets.append(self.arena.allocator(), sheet) catch return self.sheetModified();
+    self.queueSheet(sheet) catch self.sheetModified();
+}
+
+/// Every rule of `sheet` is about to be replaced (replaceSync, a <style>'s
+/// new text). When its rules are last in document order, the next sync drops them
+/// and adds the new ones: true, and the sheet hands its old rules to retire
+/// instead of freeing them. Anything else rebuilds.
+pub fn sheetReplacing(self: *StyleManager, sheet: *CSSStyleSheet) bool {
+    if (self.dirty) {
+        self.sheetModified();
+        return false;
+    }
+    if (std.mem.findScalar(*CSSStyleSheet, self.pending_sheets.items, sheet) != null) {
+        // Its rules aren't in the index yet: they can go. Its pending add
+        // reads the new ones.
+        return false;
+    }
+    if (!self.reindexable(sheet)) {
+        self.sheetModified();
+        return false;
+    }
+    self.queueSheet(sheet) catch {
+        self.sheetModified();
+        return false;
+    };
+    if (sheet == self.last_rule_sheet) {
+        // A sheet after it added no rule: nothing to drop
+        self.truncate_from = self.last_rule_start;
+    }
+    self.reindexes += 1;
+    return true;
+}
+
+const MAX_REINDEXES = 32;
+
+fn reindexable(self: *const StyleManager, sheet: *CSSStyleSheet) bool {
+    if (!self.rebuilt or self.pending_sheets.items.len != 0 or !self.lastInCascade(sheet)) {
+        return false;
+    }
+    // Each one grows the arena and the retired rules
+    if (self.reindexes >= MAX_REINDEXES) {
+        return false;
+    }
+    // Doc orders aren't reused: past half, a rebuild renumbers before they saturate
+    if (self.next_doc_order >= MAX_DOC_ORDER / 2) {
+        return false;
+    }
+    // Neither has a way to take a sheet's own out: keyframes are by name and
+    // the cascade's sources aren't by doc order
+    if (self.animationsEnabled() or self.frame._session.experimental_features.computedstyle) {
+        return false;
+    }
+    if (sheet._owner_node != null) {
+        return true;
+    }
+    // Adopted once, by the document alone: a second adoption has its rules
+    // elsewhere too
+    return sheet._adoptions == 1 and self.frame.document._adopted_style_sheets.count(sheet) == 1;
+}
+
+/// Keeps a rule that sheetReplacing accepted until the next rebuild. False
+/// when it can't, after making that rebuild come first: the caller frees it.
+pub fn retire(self: *StyleManager, entry: RuleStore.Entry) bool {
+    self.retired.append(self.frame.page_group.recycling, entry) catch {
+        self.sheetModified();
+        return false;
+    };
+    return true;
+}
+
+fn queueSheet(self: *StyleManager, sheet: *CSSStyleSheet) !void {
+    try self.pending_sheets.append(self.arena.allocator(), sheet);
     self.unsynced = true;
     self.keyframes_mentioned = null;
     Frame.change.rulesChanged(self.frame);
@@ -3839,8 +3934,9 @@ fn sheetAppendable(self: *const StyleManager, sheet: *CSSStyleSheet) bool {
     return false;
 }
 
-// The sheets sheetAdded queued, in cascade order. One with a layer
-// rebuilds: ranks are only known once every layer is.
+// The sheets sheetAdded and sheetReplacing queued, in document order, after
+// truncate_from's rules go. One with a layer rebuilds: ranks are only known
+// once every layer is.
 fn addPendingSheets(self: *StyleManager) !void {
     errdefer self.dirty = true;
     const pending = self.pending_sheets.items;
@@ -3856,12 +3952,35 @@ fn addPendingSheets(self: *StyleManager) !void {
         }
     }
 
+    if (self.truncate_from) |cut| {
+        self.truncate_from = null;
+        self.truncateRules(cut);
+    }
+
     const build_arena = try self.frame.getArena(.medium, "StyleManager.addPendingSheets");
     defer build_arena.release();
     for (pending) |sheet| {
-        if (try self.parseSheetIfApplies(build_arena.allocator(), sheet)) {
-            self.last_rule_sheet = sheet;
-        }
+        try self.addDocumentSheet(build_arena.allocator(), sheet);
+    }
+}
+
+// A sheet in the document's cascade, not a tree's
+fn addDocumentSheet(self: *StyleManager, build_arena: Allocator, sheet: *CSSStyleSheet) !void {
+    const start = self.next_doc_order;
+    if (try self.parseSheetIfApplies(build_arena, sheet)) {
+        self.last_rule_sheet = sheet;
+        self.last_rule_start = start;
+    }
+}
+
+// Drops the document's rules from doc order `cut` on: last_rule_sheet's
+fn truncateRules(self: *StyleManager, cut: u32) void {
+    inline for (group_fields) |field| {
+        @field(self, field).truncate(cut);
+    }
+    var it = self.lazy_rules.valueIterator();
+    while (it.next()) |rules| {
+        rules.truncate(cut);
     }
 }
 
@@ -3961,6 +4080,10 @@ fn rebuild(self: *StyleManager) !void {
     self.last_rule_sheet = null;
     // the rebuild reads them with the rest
     self.pending_sheets = .empty;
+    self.truncate_from = null;
+    self.reindexes = 0;
+    // nothing points into them now
+    self.freeRetired();
 
     const arena = self.arena.allocator();
 
@@ -3990,15 +4113,11 @@ fn rebuild(self: *StyleManager) !void {
     self.tree_ids = .empty;
     if (self.frame.document._style_sheets) |sheets| {
         for (sheets._sheets.items) |sheet| {
-            if (try self.parseSheetIfApplies(build_arena.allocator(), sheet)) {
-                self.last_rule_sheet = sheet;
-            }
+            try self.addDocumentSheet(build_arena.allocator(), sheet);
         }
     }
     for (self.frame.document._adopted_style_sheets.items()) |sheet| {
-        if (try self.parseSheetIfApplies(build_arena.allocator(), sheet)) {
-            self.last_rule_sheet = sheet;
-        }
+        try self.addDocumentSheet(build_arena.allocator(), sheet);
     }
 
     // Trees with the same rules share them: a component's <style>, copied
@@ -6536,6 +6655,16 @@ fn Group(comptime Spec: type) type {
                 }
             }
 
+            // An emptied list keeps its key: no rule in it matches
+            fn truncate(self: *Buckets, cut: u32) void {
+                inline for (.{ &self.id, &self.class, &self.tag }) |map| {
+                    var it = map.valueIterator();
+                    while (it.next()) |rules| {
+                        truncateRuleList(rules, cut);
+                    }
+                }
+            }
+
             // Checks the rules filed under `keyed`'s id, classes and tag
             // against `el`: the same element, or its parent.
             fn apply(self: *const Buckets, keyed: *Element, p: *Cascaded, priorities: *Priorities(Declared), el: *Element, has: *ElementHas, ctx: SelectorList.Context, frame: *Frame) void {
@@ -6580,6 +6709,12 @@ fn Group(comptime Spec: type) type {
                 stampRuleList(sm, &self.other_rules);
                 self.parent.stamp(sm);
                 self.subject.stamp(sm);
+            }
+
+            fn truncate(self: *Rules, cut: u32) void {
+                truncateRuleList(&self.other_rules, cut);
+                self.parent.truncate(cut);
+                self.subject.truncate(cut);
             }
 
             // The rules of `ctx`'s tree that can match el
@@ -6691,6 +6826,22 @@ fn Group(comptime Spec: type) type {
             for (rules.items(.priority)) |*priority| {
                 priority.* |= sm.layerRank(priority.*) << RANK_SHIFT;
             }
+        }
+
+        // Drops the document's rules from doc order `cut` on. Its trees' are
+        // in their own lists.
+        fn truncate(self: *Self, cut: u32) void {
+            self.document.truncate(cut);
+        }
+
+        // A list holds its rules in doc order: those from `cut` on are its tail
+        fn truncateRuleList(rules: *RuleList, cut: u32) void {
+            const priorities = rules.items(.priority);
+            var len = rules.len;
+            while (len > 0 and docOrder(priorities[len - 1]) >= cut) {
+                len -= 1;
+            }
+            rules.shrinkRetainingCapacity(len);
         }
 
         fn ownProps(self: *Self, allocator: Allocator, el: *Element, frame: *Frame) Computed {
@@ -7135,8 +7286,9 @@ pub fn ruleInserted(self: *StyleManager, sheet: *CSSStyleSheet, index: u32) void
     const animations = self.animationRuleCount();
     self.current_base = self.sheetBase(sheet) catch return self.sheetModified();
     const changed = self.addStoredRule(entry, entry.text(), NO_LAYER) catch return self.sheetModified();
-    if (self.next_doc_order != before) {
+    if (self.next_doc_order != before and sheet != self.last_rule_sheet) {
         self.last_rule_sheet = sheet;
+        self.last_rule_start = before;
     }
     if (self.animationRuleCount() != animations) {
         Frame.css_animations.documentChanged(self.frame);
@@ -7152,6 +7304,12 @@ fn appendable(self: *const StyleManager, sheet: *CSSStyleSheet, index: u32) bool
     if (index + 1 != sheet._store.length()) {
         return false;
     }
+    return self.lastInCascade(sheet);
+}
+
+// Whether `sheet` is last_rule_sheet or one after it, of the document's own
+// sheets then its adopted ones: its rules are last in document order
+fn lastInCascade(self: *const StyleManager, sheet: *CSSStyleSheet) bool {
     const document = self.frame.document;
     const own: []const *CSSStyleSheet = if (document._style_sheets) |sheets| sheets._sheets.items else &.{};
     var past_last = self.last_rule_sheet == null;
@@ -10454,6 +10612,23 @@ const LazyRules = struct {
             rule.priority |= sm.layerRank(rule.priority) << RANK_SHIFT;
         }
     }
+
+    // Drops the document's rules from doc order `cut` on. Its trees' rules,
+    // which can come after them, stay.
+    fn truncate(self: *LazyRules, cut: u32) void {
+        var kept: usize = 0;
+        for (self.rules.items) |rule| {
+            if (rule.tree == 0 and docOrder(rule.priority) >= cut) {
+                continue;
+            }
+            self.rules.items[kept] = rule;
+            kept += 1;
+        }
+        if (kept != self.rules.items.len) {
+            self.rules.shrinkRetainingCapacity(kept);
+            self.parsed = null;
+        }
+    }
 };
 
 const ContainerRule = struct {
@@ -10584,6 +10759,10 @@ const CONTEXT_BIT: u64 = 1 << 62;
 
 // - 1 since the INLINE_* sentinels are _always_ higher
 const MAX_DOC_ORDER: u32 = std.math.maxInt(u21) - 1;
+
+fn docOrder(priority: u64) u32 {
+    return @as(u21, @truncate(priority));
+}
 
 const CheckVisibilityOptions = struct {
     check_visibility: bool = false,
@@ -15298,6 +15477,76 @@ test "StyleManager: sheetAdded: a sheet after the others joins without a rebuild
     const before = sm.next_doc_order;
     try testing.expectEqual(false, sm.isHidden(b, .{}));
     try testing.expectEqual(before + 1, sm.next_doc_order);
+}
+
+test "StyleManager: sheetReplacing: the last sheet's rules are replaced without a rebuild" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const sm = &frame._style_manager;
+
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div class=\"a\"></div><div class=\"b\"></div>");
+    const a = body.firstChild().?.as(Element);
+    const b = a.asNode().nextSibling().?.as(Element);
+
+    const first = (try doc.createElement("style", null, frame)).asNode();
+    try first.setTextContent(".a { display: none }", frame);
+    _ = try body.insertBefore(first, a.asNode(), frame);
+    const last = (try doc.createElement("style", null, frame)).asNode();
+    try last.setTextContent(".b { display: none } .a { content: \"one\" }", frame);
+    _ = try body.appendChild(last, frame);
+    try testing.expectEqual(true, sm.isHidden(b, .{}));
+    try testing.expectString("\"one\"", sm.contentValue(a).?);
+
+    // Its old rules go, bucketed or lazy, and the new ones come last
+    try last.setTextContent(".a { display: block }", frame);
+    try testing.expectEqual(false, sm.dirty);
+    try testing.expectEqual(2, sm.retired.items.len);
+    try testing.expectEqual(false, sm.isHidden(a, .{}));
+    try testing.expectEqual(false, sm.isHidden(b, .{}));
+    try testing.expectEqual(null, sm.contentValue(a));
+    try testing.expectEqual(false, sm.dirty);
+
+    try last.setTextContent(".b { display: none }", frame);
+    try testing.expectEqual(false, sm.dirty);
+    try testing.expectEqual(true, sm.isHidden(a, .{}));
+    try testing.expectEqual(true, sm.isHidden(b, .{}));
+
+    // An earlier sheet rebuilds, which frees what was retired
+    try first.setTextContent(".a { display: inline }", frame);
+    try testing.expectEqual(true, sm.dirty);
+    try testing.expectEqual(false, sm.isHidden(a, .{}));
+    try testing.expectEqual(0, sm.retired.items.len);
+
+    // A sheet the document adopted, after its own
+    const sheet = try CSSStyleSheet.init(frame);
+    try sheet.replaceRules(".b { display: block }", frame);
+    try doc._adopted_style_sheets.set(&.{sheet}, doc, frame);
+    try testing.expectEqual(false, sm.isHidden(b, .{}));
+    try sheet.replaceRules(".b { display: none }", frame);
+    try testing.expectEqual(false, sm.dirty);
+    try testing.expectEqual(1, sm.pending_sheets.items.len);
+    try testing.expectEqual(true, sm.isHidden(b, .{}));
+
+    // With nothing tracked it adds no rule, and `last`'s .b rule is back.
+    // After the sheet that did, it's replaced without a rebuild just the same.
+    try sheet.replaceRules(".b { outline: 1px solid }", frame);
+    try testing.expectEqual(true, sm.isHidden(b, .{}));
+    try sheet.replaceRules(".b { outline: 2px solid }", frame);
+    try testing.expectEqual(false, sm.dirty);
+    try testing.expectEqual(1, sm.pending_sheets.items.len);
+    try testing.expectEqual(true, sm.isHidden(b, .{}));
+
+    // Adopted twice, its rules are in the cascade twice: rebuilds
+    try doc._adopted_style_sheets.set(&.{ sheet, sheet }, doc, frame);
+    try testing.expectEqual(true, sm.isHidden(b, .{}));
+    try sheet.replaceRules(".b { display: block }", frame);
+    try testing.expectEqual(true, sm.dirty);
+    try testing.expectEqual(false, sm.isHidden(b, .{}));
 }
 
 test "StyleManager: selectsOnlyPseudoElements" {

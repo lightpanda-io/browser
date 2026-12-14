@@ -237,6 +237,17 @@ pub const Entry = struct {
         self._block.deinit(allocator);
     }
 
+    /// Frees the rule and every rule nested in it.
+    pub fn deinitAll(self: *Entry, allocator: Allocator) void {
+        if (self._children) |children| {
+            for (children.entries()) |*child| {
+                child.deinitAll(allocator);
+            }
+            children.deinit(allocator);
+        }
+        self.deinit(allocator);
+    }
+
     pub fn text(self: *const Entry) []const u8 {
         return self._text_ptr[0..self._text_len];
     }

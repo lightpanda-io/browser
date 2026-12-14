@@ -119,6 +119,13 @@ pub fn rulesModified(self: *const CSSStyleSheet, frame: *Frame) void {
     }
 }
 
+// Every rule is about to be replaced. The StyleManager whose index can still
+// point into the old ones, which then go to it rather than being freed.
+fn rulesReplacing(self: *CSSStyleSheet, frame: *Frame) ?*StyleManager {
+    const style_manager = self.ownerStyleManager(frame) orelse return null;
+    return if (style_manager.sheetReplacing(self)) style_manager else null;
+}
+
 pub fn getHref(self: *const CSSStyleSheet) ?[]const u8 {
     return self._href;
 }
@@ -162,7 +169,7 @@ pub fn ensureParsed(self: *CSSStyleSheet, frame: *Frame) !void {
 
 /// The <style>'s text changed. Its rules are parsed again when next needed.
 pub fn textChanged(self: *CSSStyleSheet, frame: *Frame) !void {
-    try self.removeAll(frame);
+    try self.removeAll(self.rulesReplacing(frame), frame);
     self._parsed = false;
 }
 
@@ -366,8 +373,7 @@ fn parseInto(self: *CSSStyleSheet, text: []const u8, mode: enum { append, replac
 
     if (mode == .replace) {
         // Before the old rules are freed: the cascade holds their selectors
-        self.rulesModified(frame);
-        try self.removeAll(frame);
+        try self.removeAll(self.rulesReplacing(frame), frame);
     }
     try self._store.appendSlice(frame.page_group.recycling, parsed.items);
 }
@@ -478,7 +484,8 @@ fn removeRule(self: *CSSStyleSheet, store: *RuleStore, index: u32, frame: *Frame
     self.detach(view, store.take(index));
 }
 
-fn removeAll(self: *CSSStyleSheet, frame: *Frame) !void {
+// `keeper`: see rulesReplacing
+fn removeAll(self: *CSSStyleSheet, keeper: ?*StyleManager, frame: *Frame) !void {
     const store = &self._store;
 
     const rule_views_count = self._rule_views.count();
@@ -486,7 +493,7 @@ fn removeAll(self: *CSSStyleSheet, frame: *Frame) !void {
         // common fast path, no rule has been given to JS, everything can
         // be directly freed.
         for (store.entries()) |*entry| {
-            self.freeEntry(entry, frame);
+            self.dropEntry(entry, keeper, frame);
         }
         store._len = 0;
         return;
@@ -502,10 +509,19 @@ fn removeAll(self: *CSSStyleSheet, frame: *Frame) !void {
         if (self._rule_views.get(entry._id)) |view| {
             self.detach(view, entry.*);
         } else {
-            self.freeEntry(entry, frame);
+            self.dropEntry(entry, keeper, frame);
         }
     }
     store._len = 0;
+}
+
+fn dropEntry(self: *CSSStyleSheet, entry: *Entry, keeper: ?*StyleManager, frame: *Frame) void {
+    if (keeper) |style_manager| {
+        if (style_manager.retire(entry.*)) {
+            return;
+        }
+    }
+    self.freeEntry(entry, frame);
 }
 
 /// JS holds the rule: it keeps working, out of the sheet.
@@ -529,14 +545,7 @@ fn freeEntry(self: *CSSStyleSheet, entry: *Entry, frame: *Frame) void {
         // nor anything nested in it can have one
         std.debug.assert(self._rule_views.contains(entry._id) == false);
     }
-    const allocator = frame.page_group.recycling;
-    if (entry._children) |children| {
-        for (children.entries()) |*child| {
-            self.freeEntry(child, frame);
-        }
-        children.deinit(allocator);
-    }
-    entry.deinit(allocator);
+    entry.deinitAll(frame.page_group.recycling);
 }
 
 pub const JsApi = struct {
