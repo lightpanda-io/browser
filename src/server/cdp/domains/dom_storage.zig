@@ -54,8 +54,12 @@ const frame_not_found = "Frame not found for the given storage id";
 
 fn getDOMStorageItems(cmd: *CDP.Command) !void {
     const params = (try cmd.params(struct { storageId: StorageId })) orelse return error.InvalidParams;
-    const lookup = try findLookup(cmd, params.storageId) orelse {
+    const frame = try findFrame(cmd, params.storageId) orelse {
         return cmd.sendError(-32000, frame_not_found, .{});
+    };
+
+    const lookup = getLookup(frame, params.storageId) orelse {
+        return cmd.sendResult(.{ .entries = &[_][2][]const u8{} }, .{});
     };
 
     const entries = try cmd.arena.alloc([2][]const u8, lookup.getLength());
@@ -73,9 +77,13 @@ fn setDOMStorageItem(cmd: *CDP.Command) !void {
         key: []const u8,
         value: []const u8,
     })) orelse return error.InvalidParams;
-    const lookup = try findLookup(cmd, params.storageId) orelse {
+
+    const frame = try findFrame(cmd, params.storageId) orelse {
         return cmd.sendError(-32000, frame_not_found, .{});
     };
+
+    const bucket = try frame._session.storage_shed.getOrPut(frame._session.browser.app.allocator, frame.js.origin.key);
+    const lookup = if (params.storageId.isLocalStorage) &bucket.local else &bucket.session;
 
     lookup.setItem(params.key, params.value) catch |err| switch (err) {
         error.QuotaExceeded => {
@@ -92,8 +100,12 @@ fn removeDOMStorageItem(cmd: *CDP.Command) !void {
         storageId: StorageId,
         key: []const u8,
     })) orelse return error.InvalidParams;
-    const lookup = try findLookup(cmd, params.storageId) orelse {
+    const frame = try findFrame(cmd, params.storageId) orelse {
         return cmd.sendError(-32000, frame_not_found, .{});
+    };
+
+    const lookup = getLookup(frame, params.storageId) orelse {
+        return cmd.sendResult(null, .{});
     };
 
     lookup.removeItem(params.key);
@@ -102,20 +114,31 @@ fn removeDOMStorageItem(cmd: *CDP.Command) !void {
 
 fn clear(cmd: *CDP.Command) !void {
     const params = (try cmd.params(struct { storageId: StorageId })) orelse return error.InvalidParams;
-    const lookup = try findLookup(cmd, params.storageId) orelse {
+    const frame = try findFrame(cmd, params.storageId) orelse {
         return cmd.sendError(-32000, frame_not_found, .{});
+    };
+
+    const lookup = getLookup(frame, params.storageId) orelse {
+        return cmd.sendResult(null, .{});
     };
 
     lookup.clear();
     return cmd.sendResult(null, .{});
 }
 
-// The storage the page's localStorage or sessionStorage reads, for a frame of
-// the command's target on that origin. As in Chrome, null when no frame has
-// it, and the id must spell it exactly: securityOrigin as the serialized
-// origin, storageKey as the origin followed by '/'. A storageKey that isn't
-// empty wins over securityOrigin.
-fn findLookup(cmd: *CDP.Command, storage_id: StorageId) !?*storage.Lookup {
+// The storage the page's localStorage or sessionStorage reads: the same bucket
+// as Window.bucketForOrigin. Null when the page never used it, so there is
+// nothing to read or delete.
+fn getLookup(frame: *Frame, storage_id: StorageId) ?*storage.Lookup {
+    const bucket = frame._session.storage_shed.get(frame.js.origin.key) orelse return null;
+    return if (storage_id.isLocalStorage) &bucket.local else &bucket.session;
+}
+
+// The frame of the command's target whose origin the storage id names. As in
+// Chrome, null when no frame has it, and the id must spell it exactly:
+// securityOrigin as the serialized origin, storageKey as the origin followed
+// by '/'. A storageKey that isn't empty wins over securityOrigin.
+fn findFrame(cmd: *CDP.Command, storage_id: StorageId) !?*Frame {
     const target = try cmd.target();
     const root = target.mainFrame() orelse return error.FrameNotLoaded;
 
@@ -124,20 +147,17 @@ fn findLookup(cmd: *CDP.Command, storage_id: StorageId) !?*storage.Lookup {
         std.mem.cutSuffix(u8, storage_key, "/") orelse return null
     else
         storage_id.securityOrigin orelse return null;
-    const f = findFrame(root, origin) orelse return null;
 
-    // The same bucket as Window.bucketForOrigin.
-    const bucket = try f._session.storage_shed.getOrPut(f._session.browser.app.allocator, f.js.origin.key);
-    return if (storage_id.isLocalStorage) &bucket.local else &bucket.session;
+    return findFirstFrame(root, origin);
 }
 
 // The first frame, depth first from `frame`, whose origin is `origin`.
-fn findFrame(frame: *Frame, origin: []const u8) ?*Frame {
+fn findFirstFrame(frame: *Frame, origin: []const u8) ?*Frame {
     if (hasOrigin(frame, origin)) {
         return frame;
     }
     for (frame.child_frames.items) |child| {
-        if (findFrame(child, origin)) |found| {
+        if (findFirstFrame(child, origin)) |found| {
             return found;
         }
     }
@@ -248,6 +268,25 @@ test "cdp.DOMStorage: getDOMStorageItems, removeDOMStorageItem and clear" {
 
     try ctx.processMessage(.{ .id = 5, .method = "DOMStorage.getDOMStorageItems", .params = .{ .storageId = session } });
     try ctx.expectSentResult(.{ .entries = &[_][2][]const u8{} }, .{ .id = 5 });
+}
+
+test "cdp.DOMStorage: storage the page never used" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .url = "cdp/dom_storage.html" });
+    const frame = (try testing.firstTarget(bc)).mainFrame().?;
+    const local: StorageId = .{ .securityOrigin = test_origin, .isLocalStorage = true };
+
+    try ctx.processMessage(.{ .id = 1, .method = "DOMStorage.getDOMStorageItems", .params = .{ .storageId = local } });
+    try ctx.expectSentResult(.{ .entries = &[_][2][]const u8{} }, .{ .id = 1 });
+    try ctx.processMessage(.{ .id = 2, .method = "DOMStorage.removeDOMStorageItem", .params = .{ .storageId = local, .key = "k" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try ctx.processMessage(.{ .id = 3, .method = "DOMStorage.clear", .params = .{ .storageId = local } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+
+    // Reading or deleting doesn't create the origin's storage.
+    try testing.expectEqual(null, frame._session.storage_shed.get(frame.js.origin.key));
 }
 
 test "cdp.DOMStorage: storage of a child frame's origin" {

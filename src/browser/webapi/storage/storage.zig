@@ -40,6 +40,10 @@ pub const Shed = struct {
         self._origins.deinit(allocator);
     }
 
+    pub fn get(self: *const Shed, origin: []const u8) ?*Bucket {
+        return self._origins.get(origin);
+    }
+
     pub fn getOrPut(self: *Shed, allocator: Allocator, origin: []const u8) !*Bucket {
         const gop = try self._origins.getOrPut(allocator, origin);
         if (gop.found_existing) return gop.value_ptr.*;
