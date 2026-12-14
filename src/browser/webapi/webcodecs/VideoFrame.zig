@@ -158,9 +158,11 @@ const Resource = struct {
     data: []u8,
 
     fn create(format: PixelFormat, width: u32, height: u32, page: *Page) !*Resource {
+        // A stride (up to 2^34) times a height (up to 2^32) can exceed a u64.
         var size: u64 = 0;
         for (format.planes()) |plane| {
-            size += planeStride(plane, width) * ceilDiv(height, plane.height);
+            const plane_size = std.math.mul(u64, planeStride(plane, width), ceilDiv(height, plane.height)) catch return error.TypeError;
+            size = std.math.add(u64, size, plane_size) catch return error.TypeError;
         }
         const arena = try page.getPinnedArena(@as(usize, @intCast(size)) + 128, "VideoFrame.resource");
         errdefer arena.release();
@@ -666,7 +668,7 @@ fn computeLayout(rect: Rect, format: PixelFormat, layout: ?[]const PlaneLayoutIn
             computed.stride = computed.source_width_bytes;
         }
 
-        const plane_size = computed.stride * computed.source_height;
+        const plane_size = std.math.mul(u64, computed.stride, computed.source_height) catch return error.TypeError;
         const plane_end = plane_size + computed.offset;
         if (plane_size > std.math.maxInt(u32) or plane_end > std.math.maxInt(u32)) {
             return error.TypeError;
