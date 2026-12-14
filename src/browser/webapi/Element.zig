@@ -1735,6 +1735,14 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
     // An empty box, which a size-contained one is whatever it holds
     if (self.ownerFrame(frame)) |owner| {
         const style_manager = &owner._style_manager;
+        if (tag == .br) {
+            // A line of text tall (see layout.Flow.advance), and no width
+            // even as a grid item, which would stretch
+            return switch (axis) {
+                .width => .{ .value = 0, .explicit = true },
+                .height => .{ .value = layout.textLineHeight(self, owner) },
+            };
+        }
         const kind = style_manager.sizeContainment(self);
         if (kind == .size or (axis == .width and kind == .inline_size)) {
             return .{ .value = 0 };
@@ -2262,8 +2270,9 @@ pub const LineCursor = struct {
             };
             switch (style_manager.flowRole(sibling)) {
                 .none, .out_of_flow => continue,
-                .block => if (self.mode == .line) {
-                    // A block ends the line
+                .block, .line_break => if (self.mode == .line) {
+                    // A block or a <br> ends the line. A <br> is never a row's
+                    // item: one is blockified (see StyleManager.flowRole).
                     self.x = 0;
                     if (self.text) |*t| {
                         _ = t.end();

@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<body style="margin:0">
+
+<script id="lines">
+{
+  const wrap = document.createElement('div');
+  document.body.appendChild(wrap);
+  const height = (html) => {
+    wrap.innerHTML = '<div>' + html + '</div>';
+    return wrap.firstChild.offsetHeight;
+  };
+  const line = height('one');
+  testing.expectTrue(line > 0);
+
+  // Each <br> ends its line; one at the end of a block opens none
+  testing.expectEqual(2 * line, height('one<br>two'));
+  testing.expectEqual(3 * line, height('x<br><br>y'));
+  testing.expectEqual(line, height('one<br>'));
+  testing.expectEqual(line, height('<br>'));
+  testing.expectEqual(2 * line, height('<br><br>'));
+  testing.expectEqual(2 * line, height('a<br>\n  b'));
+  testing.expectEqual(line, height('a<br>\n  '));
+
+  // Before a block: the block starts below the line it ends
+  wrap.innerHTML = '<div id=lb-p>a<br><div id=lb-d>block</div></div>';
+  testing.expectEqual(line, $('#lb-d').offsetTop - $('#lb-p').offsetTop);
+  testing.expectEqual(2 * line, $('#lb-p').offsetHeight);
+
+  // display doesn't change it, but none
+  testing.expectEqual(2 * line, height('a<br style="display:block">b'));
+  testing.expectEqual(2 * line, height('a<br style="display:inline-block">b'));
+  testing.expectEqual(line, height('a<br style="display:none">b'));
+
+  // Inside an inline box: the box takes both lines
+  wrap.innerHTML = '<div><span id=lb-s>a<br>b</span>c</div>';
+  testing.expectEqual(2 * line, wrap.firstChild.offsetHeight);
+  testing.expectTrue($('#lb-s').getBoundingClientRect().height > line);
+
+  // With a declared width, the wrapped text before a break
+  wrap.innerHTML = '<div style="width:300px">one<br>two<br><br>three</div>';
+  testing.expectEqual(4 * line, wrap.firstChild.offsetHeight);
+
+  wrap.remove();
+}
+</script>
+
+<script id="box">
+{
+  const wrap = document.createElement('div');
+  document.body.appendChild(wrap);
+  wrap.innerHTML = '<div>one<br id=lb-br>two</div>';
+  const one = document.createElement('div');
+  one.textContent = 'one';
+  wrap.appendChild(one);
+  const line = one.offsetHeight;
+
+  // No width, about a line tall, at the end of the line it ends
+  const br = $('#lb-br').getBoundingClientRect();
+  testing.expectEqual(0, br.width);
+  testing.expectTrue(br.height > line / 2 && br.height <= line);
+  testing.expectEqual(wrap.getBoundingClientRect().top, br.top);
+  testing.expectTrue(br.left > 0);
+
+  wrap.remove();
+}
+</script>
+
+<script id="left">
+{
+  const wrap = document.createElement('div');
+  document.body.appendChild(wrap);
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+
+  // A box after a break starts its line again
+  wrap.innerHTML = '<div><span id=lb-a>one</span><br><span id=lb-b>two</span></div>';
+  testing.expectEqual(rect('lb-a').left, rect('lb-b').left);
+  testing.expectEqual(wrap.firstChild.offsetHeight / 2, rect('lb-b').top - rect('lb-a').top);
+
+  // After text, too
+  wrap.innerHTML = '<div>one two three<br><span id=lb-b>two</span></div>';
+  testing.expectEqual(wrap.getBoundingClientRect().left, rect('lb-b').left);
+
+  // The box is as wide as its widest line
+  wrap.innerHTML = '<div id=lb-ib style="display:inline-block">wide wide wide<br>x</div><div id=lb-one style="display:inline-block">wide wide wide</div>';
+  testing.expectEqual(rect('lb-one').width, rect('lb-ib').width);
+
+  wrap.remove();
+}
+</script>
+
+<script id="readOrder">
+{
+  // Reads in any order, and after changes, see the same tops
+  const wrap = document.createElement('div');
+  document.body.appendChild(wrap);
+  let html = '';
+  for (let i = 0; i < 12; i++) html += (i ? '<br>' : '') + 'line ' + i + ' <i id=lb-i' + i + '>' + i + '</i>';
+  wrap.innerHTML = '<p id=lb-poem style="margin:0">' + html + '</p>';
+  const top = (i) => $('#lb-i' + i).getBoundingClientRect().top;
+  const base = wrap.getBoundingClientRect().top;
+  const line = top(1) - top(0);
+  testing.expectTrue(line > 0);
+
+  const forward = [];
+  for (let i = 0; i < 12; i++) forward.push(top(i) - base);
+  for (let i = 0; i < 12; i++) testing.expectEqual(i * line, forward[i]);
+
+  wrap.firstChild.innerHTML = html;
+  for (let i = 11; i >= 0; i--) testing.expectEqual(i * line, top(i) - base);
+
+  // A break removed: the lines below move up one
+  wrap.firstChild.innerHTML = html;
+  top(11);
+  wrap.querySelectorAll('br')[4].remove();
+  testing.expectEqual(10 * line, top(11) - base);
+  testing.expectEqual(4 * line, top(5) - base);
+  testing.expectEqual(4 * line, top(4) - base);
+
+  // A break added next to another: an empty line between them
+  const br = document.createElement('br');
+  $('#lb-i2').after(br);
+  testing.expectEqual(11 * line, top(11) - base);
+  testing.expectEqual(4 * line, top(3) - base);
+  testing.expectEqual(2 * line, top(2) - base);
+  testing.expectEqual(12 * line, $('#lb-poem').offsetHeight);
+
+  // A taller box on a line: the lines below it move down
+  wrap.firstChild.innerHTML = html;
+  top(11);
+  $('#lb-i5').style.display = 'inline-block';
+  $('#lb-i5').style.height = (line * 3) + 'px';
+  testing.expectEqual(13 * line, top(11) - base);
+  testing.expectEqual(5 * line, top(5) - base);
+  testing.expectEqual(8 * line, top(6) - base);
+
+  wrap.remove();
+}
+</script>
+
+<script id="clear">
+{
+  const wrap = document.createElement('div');
+  document.body.appendChild(wrap);
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+  const float = '<div style="float:left;width:100px;height:50px"></div>';
+  wrap.innerHTML = '<div>one</div>';
+  const line = wrap.firstChild.offsetHeight;
+
+  // The line after a clearing break goes below the floats
+  for (const br of ['<br style="clear:both">', '<br clear=all>', '<br clear=LEFT>', '<br style="clear:left">']) {
+    wrap.innerHTML = '<div id=lb-c style="width:300px">' + float + 'first' + br + '<span id=lb-n>next</span></div>';
+    testing.expectEqual(50, rect('lb-n').top - rect('lb-c').top);
+    testing.expectEqual(50 + line, rect('lb-c').height);
+  }
+
+  // Not when it clears the other side, nor a declaration says none
+  for (const br of ['<br clear=right>', '<br>', '<br clear=all style="clear:none">']) {
+    wrap.innerHTML = '<div id=lb-c style="width:300px">' + float + 'first' + br + '<span id=lb-n>next</span></div>';
+    testing.expectTrue(rect('lb-n').top - rect('lb-c').top < 50);
+  }
+
+  // The attribute changed
+  wrap.innerHTML = '<div id=lb-c style="width:300px">' + float + 'first<br id=lb-br><span id=lb-n>next</span></div>';
+  testing.expectTrue(rect('lb-n').top - rect('lb-c').top < 50);
+  $('#lb-br').setAttribute('clear', 'both');
+  testing.expectEqual(50, rect('lb-n').top - rect('lb-c').top);
+
+  wrap.remove();
+}
+</script>
+
+<script id="flex">
+{
+  // A flex item is blockified: an empty item, no break
+  const wrap = document.createElement('div');
+  document.body.appendChild(wrap);
+  wrap.innerHTML = '<div id=lb-f style="display:flex"><span id=lb-a>a</span><br><span id=lb-b>b</span></div>';
+  const a = $('#lb-a').getBoundingClientRect();
+  const b = $('#lb-b').getBoundingClientRect();
+  testing.expectEqual(a.top, b.top);
+  testing.expectEqual(a.right, b.left);
+  testing.expectEqual(a.height, $('#lb-f').offsetHeight);
+
+  // Nor in a grid: an item, as wide as nothing
+  wrap.innerHTML = '<div style="display:grid;grid-template-columns:1fr 1fr 1fr"><span>a</span><br id=lb-br><span>b</span></div>';
+  testing.expectEqual(0, $('#lb-br').getBoundingClientRect().width);
+  wrap.remove();
+}
+</script>
