@@ -910,7 +910,7 @@ fn fillWidth(self: *Element, owner: *Frame) f64 {
 }
 
 /// The width of the containing block; the viewport above the root.
-fn containingBlockWidth(self: *Element, owner: *Frame) f64 {
+pub fn containingBlockWidth(self: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     const parent = style_manager.containingBlock(self) orelse {
         return @floatFromInt(owner.page.getViewport().width);
