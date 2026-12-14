@@ -136,7 +136,7 @@ pub fn acquireRef(self: *ImageData) void {
 pub fn structuredSerialize(self: *const ImageData, writer: *js.StructuredWriter) !void {
     writer.writeUint32(self._width);
     writer.writeUint32(self._height);
-    writer.writeBytes(self._data.local(writer.local).slice());
+    try writer.writeBytes(self._data.local(writer.local).slice());
 }
 
 pub fn structuredDeserialize(reader: *js.StructuredReader, page: *Page) !*ImageData {

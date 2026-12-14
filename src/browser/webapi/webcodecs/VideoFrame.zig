@@ -832,7 +832,7 @@ pub fn structuredSerialize(self: *const VideoFrame, writer: *js.StructuredWriter
     writer.writeUint32(@backingInt(resource.format));
     writer.writeUint32(resource.width);
     writer.writeUint32(resource.height);
-    writer.writeBytes(resource.data);
+    try writer.writeBytes(resource.data);
     writer.writeUint32(@backingInt(format));
     writer.writeUint32(self._coded_width);
     writer.writeUint32(self._coded_height);
