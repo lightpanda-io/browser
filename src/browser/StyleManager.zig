@@ -6919,6 +6919,14 @@ pub fn neverRendered(el: *Element) bool {
     return el.getTag() == .noscript or inClosedDetails(el);
 }
 
+/// Whether getComputedStyle reports none for an element neverRendered hides
+/// and no author rule styles. A <noscript> does. A closed <details>' content
+/// keeps its own display unless the UA hides it anyway: Chrome hides that
+/// content with ::details-content, not with its display.
+pub fn neverRenderedReportsNone(el: *Element, frame: *Frame) bool {
+    return el.getTag() == .noscript or matchesUaDisplayNoneRule(el, frame);
+}
+
 /// A child of a closed <details> other than its summary.
 fn inClosedDetails(el: *Element) bool {
     if (el.getTag() == .summary) return false;
