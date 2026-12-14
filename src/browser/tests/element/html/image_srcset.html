@@ -101,6 +101,34 @@
   img.srcset = "/small.png 10w, /big.png " + (window.innerWidth * 2) + "w, /bigger.png " + (window.innerWidth * 3) + "w";
   await check(testing.ORIGIN + "/big.png");
 
+  // ... or against the size `sizes` gives: its first entry whose media
+  // condition matches, or that has none
+  img.srcset = "/w320.png 320w, /w640.png 640w, /w1536.png 1536w";
+  img.sizes = "400px";
+  await check(testing.ORIGIN + "/w640.png");
+  img.sizes = "(min-width: 1px) 200px, 100vw";
+  await check(testing.ORIGIN + "/w320.png");
+  img.sizes = "(max-width: 1px) 2000px, 25em";
+  await check(testing.ORIGIN + "/w640.png");
+  // an entry without a length it can take is skipped
+  img.sizes = "nonsense, 300px";
+  await check(testing.ORIGIN + "/w320.png");
+  img.sizes = "(max-width: 1px) 2000px, calc(100% - 10px), 300px";
+  await check(testing.ORIGIN + "/w320.png");
+  // a calc(), and a length right after its condition
+  img.sizes = "(min-width: 1px) calc(10em + 2 * 120px)";
+  await check(testing.ORIGIN + "/w640.png");
+  img.sizes = "(min-width:1px)calc(100px + 10vw - 10vw)";
+  await check(testing.ORIGIN + "/w320.png");
+  img.sizes = "(min-width:1px)500px";
+  await check(testing.ORIGIN + "/w640.png");
+  img.srcset = "/half.png " + Math.round(window.innerWidth / 2) + "w, /full.png " + window.innerWidth + "w";
+  img.sizes = "50vw";
+  await check(testing.ORIGIN + "/half.png");
+  // with no sizes, the viewport's width
+  img.removeAttribute("sizes");
+  await check(testing.ORIGIN + "/full.png");
+
   state.resolve();
   await state.done(() => {
     for (const [expected, actual] of checks) {
@@ -134,6 +162,14 @@
   source.media = "(max-width: 1px)";
   await check(testing.ORIGIN + "/img.png");
   source.removeAttribute("media");
+  await check(testing.ORIGIN + "/source.png");
+
+  // a source's sizes picks among its width descriptors
+  source.srcset = "/s320.png 320w, /s1536.png 1536w";
+  source.sizes = "300px";
+  await check(testing.ORIGIN + "/s320.png");
+  source.srcset = "/source.png";
+  source.removeAttribute("sizes");
   await check(testing.ORIGIN + "/source.png");
 
   // a source after the img doesn't apply
