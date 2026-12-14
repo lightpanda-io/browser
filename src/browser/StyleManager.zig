@@ -6929,10 +6929,10 @@ pub fn neverRenderedReportsNone(el: *Element, frame: *Frame) bool {
 
 /// A child of a closed <details> other than its summary.
 fn inClosedDetails(el: *Element) bool {
-    if (el.getTag() == .summary) return false;
     const parent = el.parentElement() orelse return false;
     const details = parent.is(Element.Html.Details) orelse return false;
-    return details.isClosed();
+    if (!details.isClosed()) return false;
+    return el.getTag() != .summary or details.summary() != el;
 }
 
 /// Centralizes UA-stylesheet display:none truth so `getComputedStyle().display`

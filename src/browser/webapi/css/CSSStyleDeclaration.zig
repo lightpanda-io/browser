@@ -1562,12 +1562,8 @@ fn computedDisplay(style_manager: *StyleManager, element: *Element, frame: *Fram
 /// details > summary:first-of-type { display: list-item }
 fn isDetailsSummary(element: *const Element) bool {
     const parent = element.asConstNode().parentElement() orelse return false;
-    if (parent.is(Element.Html.Details) == null) return false;
-    var child = parent.firstElementChild();
-    while (child) |c| : (child = c.nextElementSibling()) {
-        if (c.getTag() == .summary) return c == element;
-    }
-    return false;
+    const details = parent.is(Element.Html.Details) orelse return false;
+    return details.summary() == element;
 }
 
 /// The UA stylesheet's value for `element`, when it isn't the initial value.

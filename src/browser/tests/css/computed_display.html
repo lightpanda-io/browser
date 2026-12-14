@@ -247,9 +247,13 @@
     const div = $('#details_closed_div');
     testing.expectEqual('block', getComputedStyle(div).display);
     testing.expectEqual(false, div.checkVisibility());
+    // Only the first summary is the details' summary: the second is content
+    testing.expectEqual(true, $('#summary_first').checkVisibility());
+    testing.expectEqual(false, $('#summary_second').checkVisibility());
     $('#summary_details').open = true;
     testing.expectEqual('block', getComputedStyle(div).display);
     testing.expectEqual(true, div.checkVisibility());
+    testing.expectEqual(true, $('#summary_second').checkVisibility());
     $('#summary_details').open = false;
 }
 </script>

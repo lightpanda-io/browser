@@ -48,6 +48,16 @@ pub fn isClosed(self: *Details) bool {
     return self.getOpen() == false;
 }
 
+/// Its first <summary> child: the one a closed details renders and a click
+/// toggles it from. Any other <summary> is content.
+pub fn summary(self: *Details) ?*Element {
+    var child = self.asElement().firstElementChild();
+    while (child) |c| : (child = c.nextElementSibling()) {
+        if (c.getTag() == .summary) return c;
+    }
+    return null;
+}
+
 pub fn setOpen(self: *Details, open: bool, frame: *Frame) !void {
     if (open) {
         try self.asElement().setAttributeSafe(comptime .wrap("open"), .wrap(""), frame);
