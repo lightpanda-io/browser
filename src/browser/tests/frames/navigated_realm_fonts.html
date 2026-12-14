@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<head></head>
+<body>
+  <meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<script src="support/navigated_realm.js"></script>
+
+<!--
+A window can keep the document of a popup or an iframe that has since
+navigated. The document still has its FontFaceSet: the same object, with the
+faces it was given.
+-->
+
+<script id=font_set_kept type=module>
+  const state = await testing.async();
+
+  const results = [];
+  for (const kind of ['iframe', 'popup']) {
+    const kept = await navigatedRealm(kind, (w) => {
+      const fonts = w.document.fonts;
+      fonts.add(new FontFace('Kept', 'url(kept.woff2)'));
+      return { document: w.document, fonts };
+    });
+    results.push({
+      same: kept.document.fonts === kept.fonts,
+      size: kept.document.fonts.size,
+      name: kept.document.fonts.constructor.name,
+    });
+  }
+
+  state.resolve();
+  await state.done(() => {
+    for (const result of results) {
+      testing.expectEqual(true, result.same);
+      testing.expectEqual(1, result.size);
+      testing.expectEqual('FontFaceSet', result.name);
+    }
+  });
+</script>
+
+<script id=font_set_first_read_after_navigation type=module>
+  const state = await testing.async();
+
+  const results = [];
+  for (const kind of ['iframe', 'popup']) {
+    const kept = await navigatedRealm(kind, (w) => w.document);
+    results.push({
+      same: kept.fonts === kept.fonts,
+      size: kept.fonts.size,
+      name: kept.fonts.constructor.name,
+    });
+  }
+
+  state.resolve();
+  await state.done(() => {
+    for (const result of results) {
+      testing.expectEqual(true, result.same);
+      testing.expectEqual(0, result.size);
+      testing.expectEqual('FontFaceSet', result.name);
+    }
+  });
+</script>
+</body>
