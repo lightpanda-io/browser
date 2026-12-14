@@ -74,8 +74,27 @@ pub fn setValue(self: *Attribute, data_: ?String, frame: *Frame) !void {
     try el.setAttribute(self._name, data, frame);
 }
 
-pub fn getNamespaceURI(_: *const Attribute) ?[]const u8 {
-    return null;
+// Attributes are stored under their qualified name and carry no namespace of
+// their own: the namespace, prefix and local name all come from that name and
+// the declarations in scope where the attribute sits.
+pub fn getNamespaceURI(self: *const Attribute, frame: *Frame) ?[]const u8 {
+    const element = self._element orelse return null;
+    const prefix = Element.attributePrefix(self._name.str()) orelse return null;
+    return element.attributePrefixNamespace(prefix, frame);
+}
+
+pub fn getPrefix(self: *const Attribute, frame: *Frame) ?[]const u8 {
+    const element = self._element orelse return null;
+    const prefix = Element.attributePrefix(self._name.str()) orelse return null;
+    if (element.attributePrefixNamespace(prefix, frame) == null) {
+        return null;
+    }
+    return prefix;
+}
+
+pub fn getLocalName(self: *const Attribute, frame: *Frame) []const u8 {
+    const element = self._element orelse return self._name.str();
+    return element.attributeLocalName(self._name.str(), frame);
 }
 
 pub fn getOwnerElement(self: *const Attribute) ?*Element {
@@ -109,7 +128,8 @@ pub const JsApi = struct {
     };
 
     pub const name = bridge.accessor(Attribute.getName, null, .{});
-    pub const localName = bridge.accessor(Attribute.getName, null, .{});
+    pub const localName = bridge.accessor(Attribute.getLocalName, null, .{});
+    pub const prefix = bridge.accessor(Attribute.getPrefix, null, .{});
     pub const value = bridge.accessor(Attribute.getValue, Attribute.setValue, .{ .ce_reactions = true });
     pub const namespaceURI = bridge.accessor(Attribute.getNamespaceURI, null, .{});
     pub const ownerElement = bridge.accessor(Attribute.getOwnerElement, null, .{});
@@ -675,7 +695,8 @@ pub const NamedNodeMap = struct {
     }
 
     fn removeByNameNS(self: *const NamedNodeMap, namespace: ?[]const u8, local_name: String, frame: *Frame) !?*Attribute {
-        return self.removeByName(try self._element.attributeNameNS(namespace, local_name, frame), frame);
+        const name = (try self._element.attributeNameNS(namespace, local_name, frame)) orelse return null;
+        return self.removeByName(name, frame);
     }
 
     pub fn iterator(self: *const NamedNodeMap, frame: *Frame) !*Iterator {

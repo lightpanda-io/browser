@@ -472,6 +472,40 @@
 }
 </script>
 
+<script id=xml-attribute-namespaces>
+{
+  const doc = new DOMParser().parseFromString(
+    '<r xmlns:u="urn:u"><a id="x" u:k="v"/></r>', 'application/xml');
+  const a = doc.documentElement.firstElementChild;
+  const k = a.getAttributeNode('u:k');
+
+  // A lookup only matches an attribute of the namespace asked for.
+  testing.expectEqual(null, a.getAttributeNS('urn:other', 'id'));
+  testing.expectEqual('x', a.getAttributeNS(null, 'id'));
+  testing.expectEqual('v', a.getAttributeNS('urn:u', 'k'));
+  testing.expectEqual(null, a.getAttributeNS(null, 'k'));
+  testing.expectEqual(false, a.hasAttributeNS('urn:other', 'id'));
+  testing.expectEqual(true, a.hasAttributeNS('urn:u', 'k'));
+
+  // A prefixed attribute reports the parts of its qualified name.
+  testing.expectEqual('u:k', k.name);
+  testing.expectEqual('urn:u', k.namespaceURI);
+  testing.expectEqual('k', k.localName);
+  testing.expectEqual('u', k.prefix);
+
+  const id = a.getAttributeNode('id');
+  testing.expectEqual(null, id.namespaceURI);
+  testing.expectEqual('id', id.localName);
+  testing.expectEqual(null, id.prefix);
+
+  // Removal finds the attribute through its namespace only.
+  a.removeAttributeNS('urn:other', 'id');
+  testing.expectEqual('x', a.getAttribute('id'));
+  a.removeAttributeNS('urn:u', 'k');
+  testing.expectEqual(null, a.getAttribute('u:k'));
+}
+</script>
+
 <script id=xml-content-type>
 {
   const p = new DOMParser();

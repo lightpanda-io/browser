@@ -747,37 +747,69 @@ pub fn getAttributeNS(
     local_name: String,
     frame: *Frame,
 ) !?String {
-    return self.getAttribute(try self.attributeNameNS(namespace_, local_name, frame), frame);
+    const name = (try self.attributeNameNS(namespace_, local_name, frame)) orelse return null;
+    return self.getAttribute(name, frame);
 }
 
-// The stored name a namespaced lookup resolves to. We don't really support
-// namespaces, but if the namespace has a fixed prefix and the prefixed
-// attribute exists, that's the one.
-pub fn attributeNameNS(self: *const Element, namespace_: ?[]const u8, local_name: String, frame: *Frame) !String {
-    if (namespace_) |namespace| {
-        if (try prefixedAttributeName(namespace, local_name.str(), frame)) |prefixed| {
-            if (try self.hasAttribute(.wrap(prefixed), frame)) {
-                return .wrap(prefixed);
-            }
+// The stored name a namespaced lookup resolves to, or null when no attribute
+// of this element is in that namespace under that local name.
+//
+// Attributes are stored under their qualified name (see
+// node_factory.parserAttributeName), so their namespace is the one their
+// prefix is bound to at the element. An unprefixed attribute is in no
+// namespace: a default declaration never applies to attributes.
+pub fn attributeNameNS(self: *const Element, namespace_: ?[]const u8, local_name: String, frame: *Frame) !?String {
+    const namespace = namespace_ orelse return local_name;
+    if (namespace.len == 0) {
+        return local_name;
+    }
+
+    // An HTML element stores, and matches, lower-cased names.
+    const wanted = if (self._attributes._bits.normalize)
+        try std.ascii.allocLowerString(frame.local_arena, local_name.str())
+    else
+        local_name.str();
+
+    for (self._attributes.entries()) |*entry| {
+        const name = entry.name();
+        const prefix = attributePrefix(name) orelse continue;
+        if (std.mem.eql(u8, name[prefix.len + 1 ..], wanted) == false) {
+            continue;
+        }
+        const uri = self.attributePrefixNamespace(prefix, frame) orelse continue;
+        if (std.mem.eql(u8, uri, namespace)) {
+            return .wrap(name);
         }
     }
-    return local_name;
+    return null;
 }
 
-fn prefixedAttributeName(namespace: []const u8, local_name: []const u8, frame: *Frame) !?[]const u8 {
-    const prefix = blk: {
-        if (std.mem.eql(u8, namespace, "http://www.w3.org/1999/xlink")) {
-            break :blk "xlink";
-        }
-        if (std.mem.eql(u8, namespace, "http://www.w3.org/XML/1998/namespace")) {
-            break :blk "xml";
-        }
-        if (std.mem.eql(u8, namespace, "http://www.w3.org/2000/xmlns/")) {
-            break :blk "xmlns";
-        }
+// The namespace a prefix is bound to here. The HTML parser fixes `xlink` for
+// foreign content, so it resolves without being declared.
+pub fn attributePrefixNamespace(self: *const Element, prefix: []const u8, frame: *Frame) ?[]const u8 {
+    if (std.mem.eql(u8, prefix, "xlink")) {
+        return "http://www.w3.org/1999/xlink";
+    }
+    return @constCast(self).lookupNamespaceURIForElement(prefix, frame);
+}
+
+// The prefix of a stored attribute name, null when it has none.
+pub fn attributePrefix(name: []const u8) ?[]const u8 {
+    const pos = std.mem.findScalar(u8, name, ':') orelse return null;
+    if (pos == 0 or pos == name.len - 1) {
         return null;
-    };
-    return try frame.local_arena.print("{s}:{s}", .{ prefix, local_name });
+    }
+    return name[0..pos];
+}
+
+// The local name of a stored attribute name. The prefix only counts when it
+// resolves: `a:b` written by setAttribute is otherwise the whole local name.
+pub fn attributeLocalName(self: *const Element, name: []const u8, frame: *Frame) []const u8 {
+    const prefix = attributePrefix(name) orelse return name;
+    if (self.attributePrefixNamespace(prefix, frame) == null) {
+        return name;
+    }
+    return name[prefix.len + 1 ..];
 }
 
 pub fn getAttributeSafe(self: *const Element, name: String) ?[]const u8 {
@@ -904,7 +936,8 @@ pub fn getAttributeNode(self: *Element, name: String, frame: *Frame) !?*Attribut
 }
 
 pub fn getAttributeNodeNS(self: *Element, namespace_: ?[]const u8, local_name: String, frame: *Frame) !?*Attribute {
-    return self.getAttributeNode(try self.attributeNameNS(namespace_, local_name, frame), frame);
+    const name = (try self.attributeNameNS(namespace_, local_name, frame)) orelse return null;
+    return self.getAttributeNode(name, frame);
 }
 
 pub fn setAttribute(self: *Element, name: String, value: String, frame: *Frame) !void {
@@ -1061,7 +1094,8 @@ pub fn removeAttribute(self: *Element, name: String, frame: *Frame) !void {
 }
 
 pub fn removeAttributeNS(self: *Element, namespace_: ?[]const u8, local_name: String, frame: *Frame) !void {
-    return self.removeAttribute(try self.attributeNameNS(namespace_, local_name, frame), frame);
+    const name = (try self.attributeNameNS(namespace_, local_name, frame)) orelse return;
+    return self.removeAttribute(name, frame);
 }
 
 pub fn removeAttributeSafe(self: *Element, name: String, frame: *Frame) void {
