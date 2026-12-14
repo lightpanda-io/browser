@@ -642,6 +642,7 @@ pub const BrowserContext = struct {
 
     http_proxy_changed: bool = false,
     user_agent_changed: bool = false,
+    blocked_urls_changed: bool = false,
 
     download_session_id: ?[]const u8 = null,
 
@@ -737,9 +738,11 @@ pub const BrowserContext = struct {
         browser.http_client.clearAcceptLanguageOverride();
         browser.http_client.offline = false;
         browser.http_client.disableCache(false);
-        browser.http_client.resetBlockedUrls() catch |err| {
-            log.warn(.http, "resetBlockedUrls", .{ .err = err });
-        };
+        if (self.blocked_urls_changed) {
+            browser.http_client.resetBlockedUrls() catch |err| {
+                log.warn(.http, "resetBlockedUrls", .{ .err = err });
+            };
+        }
         browser.clearPermissions();
     }
 

@@ -222,6 +222,7 @@ fn setBlockedURLs(cmd: *CDP.Command) !void {
 
     const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
     try bc.cdp.browser.http_client.setBlockedUrlPatterns(params.urlPatterns);
+    bc.blocked_urls_changed = true;
     return cmd.sendResult(null, .{});
 }
 
@@ -1441,12 +1442,14 @@ test "cdp.Network: a new browser context restores the configured URL blocklist" 
     _ = try ctx.loadBrowserContext(.{ .id = "BID-BL1" });
     const client = &ctx.cdp().browser.http_client;
     try testing.expectEqual(true, client.blocksUrl("https://config.test/a.js"));
+    try testing.expectEqual(false, ctx.cdp().browser_context.?.blocked_urls_changed);
 
     try ctx.processMessage(.{ .id = 1, .method = "Network.setBlockedURLs", .params = .{ .urlPatterns = &[_]HttpClient.BlockPattern{
         .{ .urlPattern = "*://cdp.test/*", .block = true },
     } } });
     try ctx.expectSentResult(null, .{ .id = 1 });
     try testing.expectEqual(true, client.blocksUrl("https://cdp.test/a.js"));
+    try testing.expectEqual(true, ctx.cdp().browser_context.?.blocked_urls_changed);
 
     _ = try ctx.loadBrowserContext(.{ .id = "BID-BL2" });
     try testing.expectEqual(false, client.blocksUrl("https://cdp.test/a.js"));
