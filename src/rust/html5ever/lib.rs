@@ -973,6 +973,97 @@ pub extern "C" fn xml5ever_validate_document(
     .one(&*bytes);
 }
 
+pub type RootAttributeCallback =
+    unsafe extern "C" fn(ctx: Ref, name: StringSlice, value: StringSlice);
+
+// Tokenizes `xml` up to its root element's start tag, without building a
+// tree, and reports the tag's unprefixed attributes through `callback`.
+// False when the root element isn't an unprefixed `local`, or when its start
+// tag isn't complete in `xml` (the caller may pass a cut-off prefix).
+#[no_mangle]
+pub extern "C" fn xml5ever_root_element(
+    xml: *const c_uchar,
+    len: usize,
+    local: *const c_uchar,
+    local_len: usize,
+    ctx: Ref,
+    callback: RootAttributeCallback,
+) -> bool {
+    if xml.is_null() || len == 0 {
+        return false;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(xml, len) };
+    let local = unsafe { std::slice::from_raw_parts(local, local_len) };
+    let bytes = strip_doctype_internal_subset(bytes);
+    let text = String::from_utf8_lossy(&bytes);
+
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let tokenizer =
+            xml5ever::tokenizer::XmlTokenizer::new(RootTagSink::default(), Default::default());
+        let queue = BufferQueue::default();
+        queue.push_back(StrTendril::from(&*text));
+        // No end(): at EOF the tokenizer would close a cut-off tag.
+        let _ = tokenizer.feed(&queue);
+        let Some(tag) = tokenizer.sink.root.take() else {
+            return false;
+        };
+        if tag.name.prefix.is_some() || tag.name.local.as_bytes() != local {
+            return false;
+        }
+        for attr in tag.attrs.iter().filter(|a| a.name.prefix.is_none()) {
+            let name = StringSlice {
+                ptr: attr.name.local.as_ptr(),
+                len: attr.name.local.len(),
+            };
+            let value = StringSlice {
+                ptr: attr.value.as_ptr(),
+                len: attr.value.len(),
+            };
+            unsafe { callback(ctx, name, value) };
+        }
+        true
+    }))
+    .unwrap_or(false)
+}
+
+// Keeps the first tag, if it starts the root element, and stops there.
+#[derive(Default)]
+struct RootTagSink {
+    root: RefCell<Option<xml5ever::tokenizer::Tag>>,
+    // Text before the root element: not a well-formed document. (The
+    // tokenizer ignores what the sink returns for text, so it can't stop.)
+    text_seen: Cell<bool>,
+}
+
+impl xml5ever::tokenizer::TokenSink for RootTagSink {
+    type Handle = ();
+
+    fn process_token(
+        &self,
+        token: xml5ever::tokenizer::Token,
+    ) -> xml5ever::tokenizer::ProcessResult<()> {
+        use xml5ever::tokenizer::{ProcessResult, TagKind, Token};
+        match token {
+            Token::Tag(tag) => {
+                if !self.text_seen.get()
+                    && matches!(tag.kind, TagKind::StartTag | TagKind::EmptyTag)
+                {
+                    *self.root.borrow_mut() = Some(tag);
+                }
+                // Script is the tokenizer's only way to stop before the input ends.
+                ProcessResult::Script(())
+            }
+            Token::Characters(text) => {
+                if !text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n')) {
+                    self.text_seen.set(true);
+                }
+                ProcessResult::Continue
+            }
+            _ => ProcessResult::Continue,
+        }
+    }
+}
+
 // A TreeSink that only keeps what the tree builder queries back: element
 // names, so end tags can be matched. A handle is an index into `names`; the
 // document and non-element nodes share index 0.
