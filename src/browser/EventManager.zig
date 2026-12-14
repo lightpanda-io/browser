@@ -51,6 +51,11 @@ base: *EventManagerBase,
 // 'load' event (e.g. amazon product page has no listener and ~350 resources)
 has_dom_load_listener: bool,
 
+// How many trusted events are being dispatched, listeners and default action
+// included. What runs meanwhile is the user's doing: a click() from a click
+// listener, or a label's, can open a file chooser.
+trusted_depth: u32 = 0,
+
 pub fn init(base: *EventManagerBase, frame: *Frame) EventManager {
     return .{
         .base = base,
@@ -215,6 +220,13 @@ fn dispatchNode(self: *EventManager, target: *Node, event: *Event) !void {
     }
 
     const frame = self.frame;
+
+    // Declared before the default action's defer, so it lasts through it.
+    const trusted = event._is_trusted;
+    if (trusted) self.trusted_depth += 1;
+    defer if (trusted) {
+        self.trusted_depth -= 1;
+    };
 
     var was_handled = false;
 

@@ -56,6 +56,7 @@ const Allocator = std.mem.Allocator;
 // to receive events from all its tabs.
 const ModelContextTool = @import("browser/webapi/ModelContext.zig").Tool;
 const Cookie = @import("browser/webapi/storage/Cookie.zig");
+const Node = @import("browser/webapi/Node.zig");
 
 const Notification = @This();
 // Every event type (which are hard-coded), has a list of Listeners.
@@ -95,6 +96,7 @@ const EventListeners = struct {
     http_response_data: List = .{},
     http_response_header_done: List = .{},
     javascript_dialog_opening: List = .{},
+    file_chooser_opening: List = .{},
     console_message: List = .{},
     runtime_console_message: List = .{},
     exception_thrown: List = .{},
@@ -131,6 +133,7 @@ const Events = union(enum) {
     http_response_data: *const ResponseData,
     http_response_header_done: *const ResponseHeaderDone,
     javascript_dialog_opening: *const JavascriptDialogOpening,
+    file_chooser_opening: *const FileChooserOpening,
     console_message: *const ConsoleMessage,
     runtime_console_message: *const ConsoleMessage,
     exception_thrown: *const ExceptionThrown,
@@ -297,6 +300,14 @@ pub const RequestFail = struct {
 
 pub const RequestServedFromCache = struct {
     transfer: *Transfer,
+};
+
+// An <input type=file> was activated by the user (a trusted click, or a
+// click its listeners or label ran): a browser would show its file chooser.
+pub const FileChooserOpening = struct {
+    frame_id: u32,
+    input: *Node,
+    multiple: bool,
 };
 
 pub const JavascriptDialogOpening = struct {

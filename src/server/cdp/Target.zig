@@ -200,6 +200,10 @@ network_limits: network_domain.BufferLimits = .{},
 // own message arena.
 pending_dialog_response: ?Notification.DialogResponse = null,
 
+// Page.setInterceptFileChooserDialog: file inputs the user activates send
+// Page.fileChooserOpened. There's no chooser to show otherwise.
+intercept_file_chooser: bool = false,
+
 // Allocates the target. Its page is bound later, by onFrameCreated.
 pub fn init(bc: *BrowserContext, group_id: js.Inspector.GroupId) !*Target {
     const allocator = bc.cdp.allocator;

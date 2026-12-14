@@ -691,6 +691,7 @@ pub const BrowserContext = struct {
         try notification.register(.frame_dom_content_loaded, self, onFrameDOMContentLoaded);
         try notification.register(.frame_loaded, self, onFrameLoaded);
         try notification.register(.javascript_dialog_opening, self, onJavascriptDialogOpening);
+        try notification.register(.file_chooser_opening, self, onFileChooserOpening);
     }
 
     pub fn deinit(self: *BrowserContext) void {
@@ -898,6 +899,12 @@ pub const BrowserContext = struct {
         const self: *BrowserContext = @ptrCast(@alignCast(ctx));
         const target = self.targetForFrame(msg.frame_id) orelse return;
         return @import("domains/page.zig").javascriptDialogOpening(target, msg);
+    }
+
+    fn onFileChooserOpening(ctx: *anyopaque, msg: *const Notification.FileChooserOpening) !void {
+        const self: *BrowserContext = @ptrCast(@alignCast(ctx));
+        const target = self.targetForFrame(msg.frame_id) orelse return;
+        return @import("domains/page.zig").fileChooserOpening(target, msg);
     }
 
     // Registers for the download notifications dispatched by Frame when a

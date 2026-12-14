@@ -79,9 +79,10 @@ pub fn processMessage(cmd: *CDP.Command) !void {
         .getLayoutMetrics => return getLayoutMetrics(cmd),
         .handleJavaScriptDialog => return handleJavaScriptDialog(cmd),
         .setDocumentContent => return setDocumentContent(cmd),
-        // CSP isn't enforced, headless pages are all in front, and no file
-        // chooser ever opens: each of these already holds.
-        .setBypassCSP, .bringToFront, .setInterceptFileChooserDialog => return cmd.sendResult(null, .{}),
+        .setInterceptFileChooserDialog => return setInterceptFileChooserDialog(cmd),
+        // CSP isn't enforced, and headless pages are all in front: each of
+        // these already holds.
+        .setBypassCSP, .bringToFront => return cmd.sendResult(null, .{}),
     }
 }
 
@@ -1059,6 +1060,34 @@ pub fn javascriptDialogOpening(target: *CDP.Target, event: *const Notification.J
     });
 }
 
+// https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-setInterceptFileChooserDialog
+// With `cancel`, Chrome also cancels the chooser; there's none to cancel here.
+fn setInterceptFileChooserDialog(cmd: *CDP.Command) !void {
+    const params = (try cmd.params(struct {
+        enabled: bool,
+        cancel: bool = false,
+    })) orelse return error.InvalidParams;
+    // Before a page exists there's nothing to intercept yet: accepted, as
+    // Chrome does.
+    if (cmd.target()) |target| {
+        target.intercept_file_chooser = params.enabled;
+    } else |_| {}
+    return cmd.sendResult(null, .{});
+}
+
+// https://chromedevtools.github.io/devtools-protocol/tot/Page/#event-fileChooserOpened
+pub fn fileChooserOpening(target: *CDP.Target, event: *const Notification.FileChooserOpening) !void {
+    if (target.intercept_file_chooser == false) {
+        return;
+    }
+    const node = try target.node_registry.register(event.input);
+    try sendPageEvent(target, "Page.fileChooserOpened", .{
+        .frameId = &id.toFrameId(event.frame_id),
+        .mode = if (event.multiple) "selectMultiple" else "selectSingle",
+        .backendNodeId = node.id,
+    });
+}
+
 // Sends a page event to the primary session and to any guest that has called
 // Page.enable.
 fn sendPageEvent(target: *CDP.Target, method: []const u8, params: anytype) !void {
@@ -1358,6 +1387,73 @@ fn getLayoutMetrics(cmd: *CDP.Command) !void {
 }
 
 const testing = @import("../testing.zig");
+
+test "cdp.page: fileChooserOpened for the file inputs the user clicks" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-F", .url = "cdp/file_chooser.html", .target_id = "FID-000000000X".* });
+    const target = try testing.firstTarget(bc);
+    const frame = target.mainFrame().?;
+
+    const click = struct {
+        fn at(c: anytype, msg_id: usize, y: f64) !void {
+            try c.processMessage(.{ .id = msg_id, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mousePressed", .x = 100, .y = y, .button = "left", .clickCount = 1 } });
+            try c.processMessage(.{ .id = msg_id + 1, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mouseReleased", .x = 100, .y = y, .button = "left", .clickCount = 1 } });
+        }
+    }.at;
+    const backendNodeId = struct {
+        fn of(t: *CDP.Target, f: *Frame, el_id: []const u8) !u32 {
+            const el = f.window._document.getElementById(el_id) orelse return error.NotFound;
+            return (try t.node_registry.register(el.asNode())).id;
+        }
+    }.of;
+
+    // Without interception, a click sends nothing.
+    try click(&ctx, 1, 15);
+
+    try ctx.processMessage(.{ .id = 3, .method = "Page.setInterceptFileChooserDialog", .params = .{ .enabled = true } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+
+    // A script's click() isn't the user's: nothing.
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.compileAndRun("document.getElementById('one').click()", null);
+    }
+    // A disabled input: nothing.
+    try click(&ctx, 4, 215);
+
+    try click(&ctx, 6, 15);
+    try ctx.expectSentEvent("Page.fileChooserOpened", .{ .frameId = &id.toFrameId(frame._frame_id), .mode = "selectSingle", .backendNodeId = try backendNodeId(target, frame, "one") }, .{ .session_id = "SID-X" });
+    try click(&ctx, 8, 65);
+    try ctx.expectSentEvent("Page.fileChooserOpened", .{ .mode = "selectMultiple", .backendNodeId = try backendNodeId(target, frame, "many") }, .{ .session_id = "SID-X" });
+    // Its label, and a button whose listener clicks a hidden input
+    try click(&ctx, 10, 115);
+    try ctx.expectSentEvent("Page.fileChooserOpened", .{ .mode = "selectSingle", .backendNodeId = try backendNodeId(target, frame, "hidden") }, .{ .session_id = "SID-X" });
+    try click(&ctx, 12, 165);
+    try ctx.expectSentEvent("Page.fileChooserOpened", .{ .mode = "selectSingle", .backendNodeId = try backendNodeId(target, frame, "hidden2") }, .{ .session_id = "SID-X" });
+
+    var opened: usize = 0;
+    for (ctx.received.items) |msg| {
+        const method = msg.object.get("method") orelse continue;
+        if (std.mem.eql(u8, method.string, "Page.fileChooserOpened")) opened += 1;
+    }
+    try testing.expectEqual(4, opened);
+
+    // Interception off again: nothing.
+    try ctx.processMessage(.{ .id = 14, .method = "Page.setInterceptFileChooserDialog", .params = .{ .enabled = false } });
+    try ctx.expectSentResult(null, .{ .id = 14 });
+    try click(&ctx, 15, 15);
+    try ctx.expectSentResult(null, .{ .id = 16 });
+    opened = 0;
+    for (ctx.received.items) |msg| {
+        const method = msg.object.get("method") orelse continue;
+        if (std.mem.eql(u8, method.string, "Page.fileChooserOpened")) opened += 1;
+    }
+    try testing.expectEqual(4, opened);
+}
 
 test "cdp.page: close detaches the target like Target.closeTarget" {
     var ctx = try testing.context();
