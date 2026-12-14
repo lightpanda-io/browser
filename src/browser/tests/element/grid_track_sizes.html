@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<body style="margin: 0">
+<div id=gt-fixed style="display: grid; width: 600px; grid-template-columns: 100px 1fr"><div id=gt-fixed-a>a</div><div id=gt-fixed-b>b</div></div>
+<div id=gt-fr style="display: grid; width: 600px; gap: 30px; grid-template-columns: 1fr 2fr 3fr"><div id=gt-fr-a>a</div><div id=gt-fr-b>b</div><div id=gt-fr-c>c</div></div>
+<div id=gt-pct style="display: grid; width: 600px; grid-template-columns: 25% 1fr"><div id=gt-pct-a>a</div><div id=gt-pct-b>b</div></div>
+<div id=gt-cap style="display: grid; width: 600px; grid-template-columns: minmax(0, 200px) 1fr minmax(0, 200px)"><div id=gt-cap-a>a</div><div id=gt-cap-b>b</div><div id=gt-cap-c>c</div></div>
+<div id=gt-span style="display: grid; width: 600px; grid-template-columns: 100px 200px 1fr"><div id=gt-span-a style="grid-column: span 2">a</div><div id=gt-span-b>b</div></div>
+<div id=gt-areas style="display: grid; width: 600px; gap: 20px; grid-template-columns: 150px 1fr; grid-template-areas: 'nav main'">
+  <div id=gt-areas-main style="grid-area: main">main</div><div id=gt-areas-nav style="grid-area: nav">nav</div>
+</div>
+
+<script id="track_sizes">
+{
+  const box = (id) => $('#' + id).getBoundingClientRect();
+  const left = (id) => box(id).left - box(id.split('-').slice(0, 2).join('-')).left;
+
+  // A fixed column, and the fr one takes the rest
+  testing.expectEqual(100, box('gt-fixed-a').width);
+  testing.expectEqual(500, box('gt-fixed-b').width);
+  testing.expectEqual(100, left('gt-fixed-b'));
+
+  // fr shares by their fr, after the gaps
+  testing.expectEqual(90, box('gt-fr-a').width);
+  testing.expectEqual(180, box('gt-fr-b').width);
+  testing.expectEqual(270, box('gt-fr-c').width);
+  testing.expectEqual(120, left('gt-fr-b'));
+  testing.expectEqual(330, left('gt-fr-c'));
+
+  // A percentage of the grid's width
+  testing.expectEqual(150, box('gt-pct-a').width);
+  testing.expectEqual(450, box('gt-pct-b').width);
+
+  // minmax(0, 200px): as 1fr, no wider than 200px
+  testing.expectEqual(200, box('gt-cap-a').width);
+  testing.expectEqual(200, box('gt-cap-b').width);
+  testing.expectEqual(200, box('gt-cap-c').width);
+
+  // Spanning two sized columns
+  testing.expectEqual(300, box('gt-span-a').width);
+  testing.expectEqual(300, box('gt-span-b').width);
+  testing.expectEqual(300, left('gt-span-b'));
+
+  // Named areas put items in their columns, whatever their order
+  testing.expectEqual(0, left('gt-areas-nav'));
+  testing.expectEqual(150, box('gt-areas-nav').width);
+  testing.expectEqual(170, left('gt-areas-main'));
+  testing.expectEqual(430, box('gt-areas-main').width);
+}
+</script>
