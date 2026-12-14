@@ -88,9 +88,8 @@ fn getSheet(self: *Style, frame: *Frame) !?*CSSStyleSheet {
 pub fn styleAddedCallback(self: *Style, frame: *Frame) !void {
     // Creates the sheet and adds it to the document's list. Its rules are
     // parsed on first use.
-    if (self.getSheet(frame) catch null) |_| {
-        // Notify StyleManager about the new stylesheet
-        frame._style_manager.sheetModified();
+    if (self.getSheet(frame) catch null) |sheet| {
+        frame._style_manager.sheetAdded(sheet);
     }
 
     // if we're planning on navigating to another frame, don't trigger load event.
