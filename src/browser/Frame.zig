@@ -2046,12 +2046,17 @@ fn processBody(self: *Frame, transfer: *HttpClient.Transfer, body: []const u8) !
                 }
                 self._parse_state = .{ .html = .{ .xml = true } };
             },
-            .application_json, .text_javascript, .text_css, .text_plain, .text_markdown => {
-                // Plain text decodes with its BOM, else the Content-Type
-                // charset, else UTF-8.
-                const label = Mime.bomCharset(body) orelse mime.explicitCharset();
-                self.charset = if (h5e.EncodingInfo.forLabel(label)) |info| info.name() else "UTF-8";
-                self._parse_state = .text;
+            .application_json, .text_javascript, .text_css, .text_plain, .text_markdown, .other_text => {
+                if (mime.content_type == .other_text and mime.content_type.other_text.download) {
+                    // Chrome downloads these (CSV, vCard...) rather than showing them.
+                    self._parse_state = .raw;
+                } else {
+                    // Plain text decodes with its BOM, else the Content-Type
+                    // charset, else UTF-8.
+                    const label = Mime.bomCharset(body) orelse mime.explicitCharset();
+                    self.charset = if (h5e.EncodingInfo.forLabel(label)) |info| info.name() else "UTF-8";
+                    self._parse_state = .text;
+                }
             },
             .image_jpeg, .image_gif, .image_png, .image_webp => {
                 self._parse_state = .image;
@@ -4925,6 +4930,30 @@ test "Frame: plain text decodes with its BOM" {
     try @import("dump.zig").root(frame.document, .{}, &buf.writer, frame);
     try testing.expectEqual("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body><pre>café&lt;</pre></body></html>", buf.written());
     try testing.expectEqual("UTF-16LE", frame.charset);
+}
+
+test "Frame: other text types render as text" {
+    const replaced = "<pre>{\"a\":\"caf\u{FFFD} &amp; &lt;b&gt;\"}</pre>";
+    const cases = .{
+        // Chrome shows text/* and application/*+json as text.
+        .{ "api", replaced },
+        .{ "problem", replaced },
+        .{ "yaml", replaced },
+        .{ "python", "<pre>{\"a\":\"café &amp; &lt;b&gt;\"}</pre>" },
+        // Chrome downloads these.
+        .{ "csv", "" },
+        .{ "pdf", "" },
+    };
+    inline for (cases) |case| {
+        var page = try testing.pageTest("typed/" ++ case[0], .{});
+        defer page.close();
+
+        const frame = page.frame().?;
+        var buf = std.Io.Writer.Allocating.init(testing.allocator);
+        defer buf.deinit();
+        try @import("dump.zig").root(frame.document, .{}, &buf.writer, frame);
+        try testing.expectEqual("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>" ++ case[1] ++ "</body></html>", buf.written());
+    }
 }
 
 test "Frame: scriptAddedCallback does not run a module when termination is pending" {

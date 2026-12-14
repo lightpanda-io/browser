@@ -1790,6 +1790,37 @@ test "cdp.Network: enable maxResourceBufferSize evicts oversized bodies" {
     try testing.expectEqual(0, target.captured_responses_size);
 }
 
+test "cdp.Network: getResponseBody returns other text types as text" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-OTT", .session_id = "SID-OTT" });
+    const page = try bc.session.createPage();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    // Chrome decodes text/* and */*+json, CSV included (only navigation
+    // downloads it).
+    const cases = [_]struct { content_type: []const u8, body: []const u8, base64: bool }{
+        .{ .content_type = "application/vnd.api+json", .body = "caf\u{e9}", .base64 = false },
+        .{ .content_type = "text/yaml", .body = "caf\u{e9}", .base64 = false },
+        .{ .content_type = "text/csv", .body = "caf\u{e9}", .base64 = false },
+        .{ .content_type = "application/pdf", .body = "Y2Fmw6k=", .base64 = true },
+    };
+    for (cases, 2..) |c, msg_id| {
+        var url_buf: [128]u8 = undefined;
+        const url = try std.fmt.bufPrintSentinel(&url_buf, "http://127.0.0.1:9582/echo_body?type={s}", .{c.content_type}, 0);
+        const request_id = try EchoDriver.runUrl(bc, page.frame_id, url, "caf\xc3\xa9", null);
+        try ctx.processMessage(.{
+            .id = msg_id,
+            .method = "Network.getResponseBody",
+            .params = .{ .requestId = &request_id },
+        });
+        try ctx.expectSentResult(.{ .body = c.body, .base64Encoded = c.base64 }, .{ .id = msg_id });
+    }
+}
+
 test "cdp.Network: getResponseBody decodes a text body from its charset" {
     var ctx = try testing.context();
     defer ctx.deinit();

@@ -483,6 +483,26 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    // A document in a type Mime doesn't enumerate: /typed/<name>.
+    if (std.mem.startsWith(u8, path, "/src/browser/tests/typed/")) {
+        const name = path["/src/browser/tests/typed/".len..];
+        const types = [_][2][]const u8{
+            .{ "api", "application/vnd.api+json" },
+            .{ "problem", "application/problem+json; charset=utf-8" },
+            .{ "yaml", "text/yaml" },
+            .{ "python", "text/x-python; charset=iso-8859-1" },
+            .{ "csv", "text/csv" },
+            .{ "pdf", "application/pdf" },
+        };
+        for (types) |t| {
+            if (std.mem.eql(u8, name, t[0])) {
+                return req.respond("{\"a\":\"caf\xe9 & <b>\"}", .{
+                    .extra_headers = &.{.{ .name = "Content-Type", .value = t[1] }},
+                });
+            }
+        }
+    }
+
     if (std.mem.eql(u8, path, "/src/browser/tests/utf16le.txt")) {
         return req.respond("\xff\xfec\x00a\x00f\x00\xe9\x00<\x00", .{
             .extra_headers = &.{
@@ -1239,19 +1259,23 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
-    if (std.mem.eql(u8, path, "/echo_body") or std.mem.startsWith(u8, path, "/echo_body?charset=")) {
+    if (std.mem.eql(u8, path, "/echo_body") or std.mem.startsWith(u8, path, "/echo_body?charset=") or std.mem.startsWith(u8, path, "/echo_body?type=")) {
         // Echo the request body back verbatim, so tests can assert on the bytes
         // a request actually sent rather than just on its status. `?charset=`
-        // sets the charset the response declares.
+        // sets the charset the response declares, `?type=` its whole Content-Type.
+        // Built before reading the body, which reuses the buffer path is in.
+        const content_type = if (std.mem.startsWith(u8, path, "/echo_body?type="))
+            try req_allocator.dupe(u8, path["/echo_body?type=".len..])
+        else
+            try std.fmt.allocPrint(req_allocator, "text/plain; charset={s}", .{if (std.mem.findScalar(u8, path, '=')) |i| path[i + 1 ..] else "utf-8"});
         var body_buf: [4096]u8 = undefined;
         const body = if (req.head.method.requestHasBody())
             try req.readerExpectNone(&body_buf).allocRemaining(req_allocator, .limited(body_buf.len))
         else
             "";
-        const charset = if (std.mem.findScalar(u8, path, '=')) |i| path[i + 1 ..] else "utf-8";
         return req.respond(body, .{
             .extra_headers = &.{
-                .{ .name = "Content-Type", .value = try std.fmt.allocPrint(req_allocator, "text/plain; charset={s}", .{charset}) },
+                .{ .name = "Content-Type", .value = content_type },
             },
         });
     }
