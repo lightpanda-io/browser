@@ -60,6 +60,7 @@ const ContentTypeEnum = enum {
     application_octet_stream,
     unknown,
     other,
+    other_text,
     other_xml,
 };
 
@@ -81,6 +82,9 @@ const ContentType = union(ContentTypeEnum) {
     // A valid but unrecognized type/subtype. Keeping it would require some
     // memory management of the input. Nothing needs it right now, so why bother.
     other: void,
+    // An unlisted text/* or */*+json. Chrome treats it as text, but
+    // navigating to one it lists as downloaded doesn't show it.
+    other_text: struct { download: bool },
     other_xml: void, // i.e. application/xml or */*+xml
 };
 
@@ -646,38 +650,38 @@ pub fn isXML(self: *const Mime) bool {
 pub fn isText(mime: *const Mime) bool {
     return switch (mime.content_type) {
         .text_xml, .text_html, .text_javascript, .text_plain, .text_css, .text_markdown => true,
-        .application_json => true,
+        .application_json, .other_text => true,
         else => false,
     };
 }
 
-/// Whether a document of this lowercased essence is shown as text, by
-/// Chrome's rule (net/base/mime_util.cc): text/* except the types it
-/// downloads (CSV, vCard, iCalendar...), and application/*+json.
-pub fn rendersAsText(essence: []const u8) bool {
-    if (std.mem.startsWith(u8, essence, "application/")) {
-        return std.mem.endsWith(u8, essence, "+json");
-    }
-    if (!std.mem.startsWith(u8, essence, "text/")) {
-        return false;
-    }
-    const downloaded = [_][]const u8{
-        "text/calendar",                    "text/x-calendar",             "text/x-vcalendar",
-        "text/vcalendar",                   "text/vcard",                  "text/x-vcard",
-        "text/directory",                   "text/ldif",                   "text/qif",
-        "text/x-qif",                       "text/x-csv",                  "text/x-vcf",
-        "text/rtf",                         "text/comma-separated-values", "text/csv",
-        "text/tab-separated-values",        "text/tsv",                    "text/ofx",
-        "text/vnd.sun.j2me.app-descriptor", "text/x-ms-iqy",               "text/x-ms-odc",
-        "text/x-ms-rqy",                    "text/x-ms-contact",
-    };
-    for (downloaded) |t| {
-        if (std.mem.eql(u8, essence, t)) {
-            return false;
-        }
-    }
-    return true;
-}
+// The text/* subtypes Chrome downloads when navigated to, rather than showing
+// them (kUnsupportedTextTypes in Chrome's net/base/mime_util.cc).
+const downloaded_text_subtypes = std.StaticStringMap(void).initComptime(.{
+    .{"calendar"},
+    .{"x-calendar"},
+    .{"x-vcalendar"},
+    .{"vcalendar"},
+    .{"vcard"},
+    .{"x-vcard"},
+    .{"directory"},
+    .{"ldif"},
+    .{"qif"},
+    .{"x-qif"},
+    .{"x-csv"},
+    .{"x-vcf"},
+    .{"rtf"},
+    .{"comma-separated-values"},
+    .{"csv"},
+    .{"tab-separated-values"},
+    .{"tsv"},
+    .{"ofx"},
+    .{"vnd.sun.j2me.app-descriptor"},
+    .{"x-ms-iqy"},
+    .{"x-ms-odc"},
+    .{"x-ms-rqy"},
+    .{"x-ms-contact"},
+});
 
 // we expect value to be lowercase
 fn parseContentType(value: []const u8) !struct { ContentType, usize } {
@@ -739,6 +743,15 @@ fn parseContentType(value: []const u8) !struct { ContentType, usize } {
 
     if (std.mem.endsWith(u8, type_name, "+xml")) {
         return .{ .{ .other_xml = {} }, attribute_start };
+    }
+
+    if (std.mem.eql(u8, main_type, "text")) {
+        return .{ .{ .other_text = .{ .download = downloaded_text_subtypes.has(sub_type) } }, attribute_start };
+    }
+
+    if (std.mem.endsWith(u8, sub_type, "+json")) {
+        // Navigation shows only application/*+json.
+        return .{ .{ .other_text = .{ .download = !std.mem.eql(u8, main_type, "application") } }, attribute_start };
     }
 
     return .{ .{ .other = {} }, attribute_start };
@@ -1185,14 +1198,33 @@ test "Mime: parse common" {
 
 test "Mime: parse uncommon" {
     const text_csv = Expectation{
-        .content_type = .{ .other = {} },
+        .content_type = .{ .other_text = .{ .download = true } },
     };
     try expect(text_csv, "text/csv");
     try expect(text_csv, "text/csv;");
     try expect(text_csv, "  text/csv\t  ");
     try expect(text_csv, "  text/csv\t  ;");
 
-    try expect(.{ .content_type = .{ .other = {} } }, "Text/CSV");
+    try expect(text_csv, "Text/CSV");
+
+    try expect(.{ .content_type = .{ .other = {} } }, "application/pdf");
+}
+
+test "Mime: parse other text" {
+    const cases = .{
+        .{ "text/yaml", false },
+        .{ "text/x-python", false },
+        .{ "application/vnd.api+json", false },
+        .{ "application/problem+json; charset=utf-8", false },
+        .{ "text/csv", true },
+        .{ "text/vcard", true },
+        .{ "image/x+json", true },
+    };
+    inline for (cases) |case| {
+        const mime = try Mime.parse(try testing.arena_allocator.dupe(u8, case[0]));
+        try testing.expectEqual(case[1], mime.content_type.other_text.download);
+        try testing.expectEqual(true, mime.isText());
+    }
 }
 
 test "Mime: parse charset" {

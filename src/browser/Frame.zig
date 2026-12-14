@@ -2046,27 +2046,20 @@ fn processBody(self: *Frame, transfer: *HttpClient.Transfer, body: []const u8) !
                 }
                 self._parse_state = .{ .html = .{ .xml = true } };
             },
-            .application_json, .text_javascript, .text_css, .text_plain, .text_markdown => {
-                // Plain text decodes with its BOM, else the Content-Type
-                // charset, else UTF-8.
-                const label = Mime.bomCharset(body) orelse mime.explicitCharset();
-                self.charset = if (h5e.EncodingInfo.forLabel(label)) |info| info.name() else "UTF-8";
-                self._parse_state = .text;
-            },
-            .image_jpeg, .image_gif, .image_png, .image_webp => {
-                self._parse_state = .image;
-            },
-            .other => {
-                // Chrome shows the other text types (text/yaml, text/x-python,
-                // application/ld+json, application/problem+json...) as text too.
-                const essence = self._pending_content_type orelse "";
-                if (Mime.rendersAsText(essence)) {
+            .application_json, .text_javascript, .text_css, .text_plain, .text_markdown, .other_text => {
+                if (mime.content_type == .other_text and mime.content_type.other_text.download) {
+                    // Chrome downloads these (CSV, vCard...) rather than showing them.
+                    self._parse_state = .raw;
+                } else {
+                    // Plain text decodes with its BOM, else the Content-Type
+                    // charset, else UTF-8.
                     const label = Mime.bomCharset(body) orelse mime.explicitCharset();
                     self.charset = if (h5e.EncodingInfo.forLabel(label)) |info| info.name() else "UTF-8";
                     self._parse_state = .text;
-                } else {
-                    self._parse_state = .raw;
                 }
+            },
+            .image_jpeg, .image_gif, .image_png, .image_webp => {
+                self._parse_state = .image;
             },
             else => self._parse_state = .raw,
         }
