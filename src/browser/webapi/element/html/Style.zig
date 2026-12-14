@@ -88,9 +88,8 @@ fn getSheet(self: *Style, frame: *Frame) !?*CSSStyleSheet {
 pub fn styleAddedCallback(self: *Style, frame: *Frame) !void {
     // Creates the sheet and adds it to the document's list. Its rules are
     // parsed on first use.
-    if (self.getSheet(frame) catch null) |_| {
-        // Notify StyleManager about the new stylesheet
-        frame._style_manager.sheetModified();
+    if (self.getSheet(frame) catch null) |sheet| {
+        frame._style_manager.sheetAdded(sheet);
     }
 
     // if we're planning on navigating to another frame, don't trigger load event.
@@ -134,9 +133,12 @@ pub fn childrenChanged(self: *Style, frame: *Frame) void {
         return;
     }
     if (self._sheet) |sheet| {
+        // tells the cascade
         sheet.textChanged(frame) catch |err| {
             lp.log.err(.browser, "style text changed", .{ .err = err });
+            sheet.rulesModified(frame);
         };
+        return;
     }
     const owner = node.ownerFrame(frame) orelse return;
     owner._style_manager.sheetModified();
