@@ -606,18 +606,19 @@ pub const RequestWriter = struct {
         const transfer = self.transfer;
         const request = &transfer.req;
 
+        // Like Chrome, url excludes the fragment and urlFragment carries it:
+        // clients rebuild the full URL as url + urlFragment.
+        const frag = URL.getHash(request.url);
+
         try jws.beginObject();
         {
             try jws.objectField("url");
-            try jws.write(request.url);
+            try jws.write(request.url[0 .. request.url.len - frag.len]);
         }
 
-        {
-            const frag = URL.getHash(request.url);
-            if (frag.len > 0) {
-                try jws.objectField("urlFragment");
-                try jws.write(frag);
-            }
+        if (frag.len > 0) {
+            try jws.objectField("urlFragment");
+            try jws.write(frag);
         }
 
         {
@@ -691,10 +692,12 @@ const ResponseWriter = struct {
 
     fn _jsonStringify(self: *const ResponseWriter, jws: anytype) !void {
         const transfer = self.transfer;
-        const response_url = if (transfer.res.header) |header|
+        const full_url: [:0]const u8 = if (transfer.res.header) |header|
             std.mem.span(header.url)
         else
             transfer.req.url;
+        // The fragment is never part of a fetched resource's URL.
+        const response_url = full_url[0 .. full_url.len - URL.getHash(full_url).len];
 
         try jws.beginObject();
         {
@@ -741,7 +744,7 @@ const ResponseWriter = struct {
             try jws.objectField("encodedDataLength");
             try jws.write(transfer._content_length);
             try jws.objectField("securityState");
-            try jws.write(securityState(response_url));
+            try jws.write(securityState(full_url));
         }
 
         {
@@ -1590,6 +1593,39 @@ test "cdp.Network: loadingFinished reports the bytes received, not the decoded b
     try ctx.expectSentEvent("Network.loadingFinished", .{
         .encodedDataLength = r.head.len + r.body.len,
     }, .{ .session_id = "SID-ED" });
+}
+
+test "cdp.Network: url excludes the fragment, which goes in urlFragment" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-UF", .session_id = "SID-UF" });
+    const page = try bc.session.createPage();
+    const client = &bc.cdp.browser.http_client;
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    try client.request(.{
+        .frame_id = page.frame_id,
+        .loader_id = 1,
+        .method = .GET,
+        .url = "http://127.0.0.1:9582/raw/gzip#frag",
+        .origin = (try testing.firstTarget(bc)).security_origin,
+        .credentials_mode = .omit,
+        .request_mode = .no_cors,
+        .resource_type = .fetch,
+        .notification = bc.session.notification,
+        .shutdown_callback = HttpClient.noopShutdown,
+    }, null);
+
+    // Puppeteer's request.url() is request.url + request.urlFragment.
+    try ctx.expectSentEvent("Network.requestWillBeSent", .{
+        .request = .{ .url = "http://127.0.0.1:9582/raw/gzip", .urlFragment = "#frag" },
+    }, .{ .session_id = "SID-UF" });
+    try ctx.expectSentEvent("Network.responseReceived", .{
+        .response = .{ .url = "http://127.0.0.1:9582/raw/gzip" },
+    }, .{ .session_id = "SID-UF" });
 }
 
 test "cdp.Network: POST body exposed as postData" {
