@@ -170,8 +170,8 @@ pub fn toString(self: *const DOMException, exec: *js.Execution) ![]const u8 {
 }
 
 pub fn structuredSerialize(self: *const DOMException, writer: *js.StructuredWriter) !void {
-    writer.writeBytes(self.getName());
-    writer.writeBytes(self.getMessage());
+    try writer.writeBytes(self.getName());
+    try writer.writeBytes(self.getMessage());
 }
 
 pub fn structuredDeserialize(reader: *js.StructuredReader, _: *Page) !DOMException {

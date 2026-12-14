@@ -129,7 +129,7 @@ fn EncodedChunk(comptime interface_name: [:0]const u8) type {
             writer.writeUint64(@bitCast(self._timestamp));
             writer.writeUint32(@intFromBool(self._duration != null));
             writer.writeUint64(self._duration orelse 0);
-            writer.writeBytes(self._data);
+            try writer.writeBytes(self._data);
         }
 
         pub fn structuredDeserialize(reader: *js.StructuredReader, page: *Page) !*Self {

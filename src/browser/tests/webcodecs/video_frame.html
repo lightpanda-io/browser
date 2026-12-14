@@ -91,6 +91,9 @@
   testing.expectError('TypeError', () => new VideoFrame(data, init).allocationSize({rect: {x: 0, y: 0, width: 2 ** 64, height: 2}}));
   testing.expectError('TypeError', () => new VideoFrame(data));
   testing.expectError('TypeError', () => new VideoFrame({}));
+  // 4 bytes * 2 ** 31 * 2 ** 31 is 2 ** 64: a wrapped size accepted a short buffer
+  testing.expectError('TypeError', () => new VideoFrame(new Uint8Array(4096), {format: 'RGBA', timestamp: 0, codedWidth: 2 ** 31, codedHeight: 2 ** 31}));
+  testing.expectError('TypeError', () => new VideoFrame(new Uint8Array(4096), {format: 'RGBA', timestamp: 0, codedWidth: 2 ** 32 - 1, codedHeight: 2 ** 32 - 1}));
   // we don't decode images
   testing.expectError('InvalidStateError', () => new VideoFrame(document.createElement('img'), {timestamp: 0}));
 }

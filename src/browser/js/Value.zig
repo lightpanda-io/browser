@@ -581,8 +581,9 @@ pub const StructuredWriter = struct {
         v8.v8__ValueSerializer__WriteUint64(self.serializer, value);
     }
 
-    pub fn writeBytes(self: *const StructuredWriter, bytes: []const u8) void {
-        v8.v8__ValueSerializer__WriteUint32(self.serializer, @intCast(bytes.len));
+    pub fn writeBytes(self: *const StructuredWriter, bytes: []const u8) !void {
+        const len = std.math.cast(u32, bytes.len) orelse return error.DataClone;
+        v8.v8__ValueSerializer__WriteUint32(self.serializer, len);
         if (bytes.len > 0) {
             v8.v8__ValueSerializer__WriteRawBytes(self.serializer, bytes.ptr, bytes.len);
         }
