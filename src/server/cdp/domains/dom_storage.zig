@@ -82,7 +82,10 @@ fn setDOMStorageItem(cmd: *CDP.Command) !void {
         return cmd.sendError(-32000, frame_not_found, .{});
     };
 
-    const bucket = try frame._session.storage_shed.getOrPut(frame._session.browser.app.allocator, frame.js.origin.key);
+    const session = frame._session;
+    const allocator = session.browser.app.allocator;
+    const shed = if (params.storageId.isLocalStorage) &session.storage_shed else try session.sessionStorageFor(frame);
+    const bucket = try shed.getOrPut(allocator, frame.js.origin.key);
     const lookup = if (params.storageId.isLocalStorage) &bucket.local else &bucket.session;
 
     lookup.setItem(params.key, params.value) catch |err| switch (err) {
@@ -126,12 +129,18 @@ fn clear(cmd: *CDP.Command) !void {
     return cmd.sendResult(null, .{});
 }
 
-// The storage the page's localStorage or sessionStorage reads: the same bucket
-// as Window.bucketForOrigin. Null when the page never used it, so there is
-// nothing to read or delete.
+// The storage the page's localStorage or sessionStorage reads: the same one as
+// Window's getters (sessionStorage per top-level browsing context). Null when
+// the page never used it, so there is nothing to read or delete.
 fn getLookup(frame: *Frame, storage_id: StorageId) ?*storage.Lookup {
-    const bucket = frame._session.storage_shed.get(frame.js.origin.key) orelse return null;
-    return if (storage_id.isLocalStorage) &bucket.local else &bucket.session;
+    const session = frame._session;
+    if (storage_id.isLocalStorage) {
+        const bucket = session.storage_shed.get(frame.js.origin.key) orelse return null;
+        return &bucket.local;
+    }
+    const shed = session.sessionStorageIfAny(frame) orelse return null;
+    const bucket = shed.get(frame.js.origin.key) orelse return null;
+    return &bucket.session;
 }
 
 // The frame of the command's target whose origin the storage id names. As in
@@ -338,6 +347,39 @@ test "cdp.DOMStorage: an iframe that is loading doesn't expose its parent's stor
 
     try expectJs(main.child_frames.items[0], "localStorage.getItem('k') === 'child' && localStorage.length === 1");
     try expectJs(main, "localStorage.getItem('parent') === '1' && localStorage.length === 1");
+}
+
+test "cdp.DOMStorage: sessionStorage is per page, localStorage per origin" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .url = "cdp/dom1.html" });
+    const first = (try testing.firstTarget(bc)).mainFrame().?;
+    try runJs(first, "sessionStorage.setItem('k', 'first'); localStorage.setItem('k', 'first')");
+
+    // Another page of the same browser context, as Playwright's newPage().
+    try ctx.processMessage(.{ .id = 1, .method = "Target.createTarget", .params = .{
+        .url = test_origin ++ "/src/browser/tests/cdp/dom1.html",
+    } });
+    try testing.expectEqual(2, bc.targets.items.len);
+    const second_target = bc.targets.items[1];
+    var runner = bc.session.runner(.{});
+    try runner.waitForFrame(second_target.frame_id.?, 2000, .{ .until = .done });
+    const second = second_target.mainFrame().?;
+
+    try expectJs(second, "sessionStorage.length === 0 && localStorage.getItem('k') === 'first'");
+    try runJs(second, "sessionStorage.setItem('k', 'second')");
+    try expectJs(first, "sessionStorage.getItem('k') === 'first' && sessionStorage.length === 1");
+
+    // DOMStorage reads the page's own.
+    const session: StorageId = .{ .securityOrigin = test_origin, .isLocalStorage = false };
+    try ctx.processMessage(.{ .id = 2, .method = "DOMStorage.getDOMStorageItems", .params = .{ .storageId = session } });
+    try ctx.expectSentResult(.{ .entries = &[_][2][]const u8{.{ "k", "first" }} }, .{ .id = 2 });
+
+    // It outlives a navigation of its page.
+    try runJs(first, "location.href = '" ++ test_origin ++ "/src/browser/tests/cdp/dom2.html'");
+    try testing.waitForPage(bc);
+    try expectJs((try testing.firstTarget(bc)).mainFrame().?, "sessionStorage.getItem('k') === 'first'");
 }
 
 test "cdp.DOMStorage: a first page that is loading has no storage" {
