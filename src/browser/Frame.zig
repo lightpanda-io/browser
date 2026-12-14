@@ -2721,8 +2721,9 @@ fn queueEvent(self: *Frame, event: QueuedEvent) !void {
     }
 }
 
-// An element that becomes inert can't stay focused. Fire its blur on the next tick
-fn scheduleFocusFixup(self: *Frame) !void {
+// A focused element that stops being focusable (inert, hidden, outside the
+// top modal) loses focus. Like browsers, fire its blur on a later tick.
+pub fn scheduleFocusFixup(self: *Frame) !void {
     if (self._focus_fixup_pending or self.document._active_element == null) {
         return;
     }
@@ -2731,7 +2732,7 @@ fn scheduleFocusFixup(self: *Frame) !void {
             const f: *Frame = @ptrCast(@alignCast(ctx));
             f._focus_fixup_pending = false;
             const active = f.document._active_element orelse return null;
-            if (active.asNode().isInert(f)) {
+            if (active.isFocusable(f) == false) {
                 try active.blur(f);
             }
             return null;

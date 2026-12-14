@@ -90,27 +90,25 @@ fn focusOnOpen(self: *Dialog, frame: *Frame) !void {
     self._previously_focused = owner.document._active_element;
 
     var target = self.asElement();
-    if (!self.asHtml().getAutofocus()) {
-        var descendants = TreeWalker.FullExcludeSelf.Elements.init(self.asNode(), .{});
-        while (descendants.next()) |candidate| {
-            if (candidate.is(Dialog) != null or candidate.hasAttributeInterned("popover")) {
-                descendants.tw.skipChildren();
-                continue;
-            }
-            if (candidate.hasAttributeInterned("autofocus") and candidate.isFocusable(owner)) {
+    var descendants = TreeWalker.FullExcludeSelf.Elements.init(self.asNode(), .{});
+    while (descendants.next()) |candidate| {
+        if (candidate.is(Dialog) != null or candidate.hasAttributeInterned("popover")) {
+            descendants.tw.skipChildren();
+            continue;
+        }
+        if (candidate.hasAttributeInterned("autofocus") and candidate.isFocusable(owner)) {
+            target = candidate;
+            break;
+        }
+    }
+    // Autofocus is scoped to the dialog. Ordinary fallback also considers
+    // visible elements in nested dialog and popover scopes.
+    if (target == self.asElement()) {
+        var fallback = TreeWalker.FullExcludeSelf.Elements.init(self.asNode(), .{});
+        while (fallback.next()) |candidate| {
+            if (candidate.isFocusable(owner)) {
                 target = candidate;
                 break;
-            }
-        }
-        // Autofocus is scoped to the dialog. Ordinary fallback also considers
-        // visible elements in nested dialog and popover scopes.
-        if (target == self.asElement()) {
-            var fallback = TreeWalker.FullExcludeSelf.Elements.init(self.asNode(), .{});
-            while (fallback.next()) |candidate| {
-                if (candidate.isFocusable(owner)) {
-                    target = candidate;
-                    break;
-                }
             }
         }
     }
@@ -172,8 +170,9 @@ pub fn close(self: *Dialog, return_value: ?[]const u8, frame: *Frame) !void {
                 if (target.ownerFrame(owner) == owner) try target.focus(owner);
             }
             // The opener may have been removed or disabled while the dialog
-            // was open. A hidden control should not keep receiving key events.
-            if (focus_inside and owner.document._active_element == active and !active.?.isFocusable(owner)) try active.?.blur(owner);
+            // was open. The now-hidden control keeps focus until the next
+            // rendering update.
+            if (focus_inside and owner.document._active_element == active) try owner.scheduleFocusFixup();
         }
     }
     try frame.queueElementEvent(self.asHtml(), .close);

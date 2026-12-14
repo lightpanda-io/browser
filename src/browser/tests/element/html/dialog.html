@@ -385,7 +385,7 @@
     dialog.close()
     dialog.autofocus = true
     dialog.showModal()
-    testing.expectEqual(dialog, document.activeElement)
+    testing.expectEqual(fallback, document.activeElement)
     dialog.close()
     dialog.removeAttribute('autofocus')
     dialog.replaceChildren()
@@ -404,4 +404,33 @@
     dialog.remove()
     opener.remove()
   }
+</script>
+
+<script id="close_with_hidden_focus" type=module>
+  const state = await testing.async();
+  const nextRendering = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+  const opener = document.body.appendChild(document.createElement('button'));
+  const dialog = document.body.appendChild(document.createElement('dialog'));
+  dialog.innerHTML = '<button>Inside</button>';
+  const inside = dialog.firstChild;
+  opener.focus();
+  dialog.showModal();
+  const openActive = document.activeElement;
+
+  // the opener can't take focus back, so it stays on the now-hidden button
+  opener.disabled = true;
+  dialog.close();
+  const syncActive = document.activeElement;
+  await nextRendering();
+  const fixedActive = document.activeElement;
+  dialog.remove();
+  opener.remove();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(inside, openActive);
+    testing.expectEqual(inside, syncActive);
+    testing.expectEqual(document.body, fixedActive);
+  });
 </script>
