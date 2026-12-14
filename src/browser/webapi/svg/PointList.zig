@@ -26,6 +26,7 @@ const DOMPoint = @import("../DOMPoint.zig");
 const DOMPointReadOnly = @import("../DOMPointReadOnly.zig");
 const Element = @import("../Element.zig");
 const reflected_list = @import("reflected_list.zig");
+const NumberScanner = @import("NumberScanner.zig");
 
 const PointList = @This();
 
@@ -191,54 +192,6 @@ fn setAttributeWithOverride(
     }
     try M.commitAttribute(self, serialized.written(), frame);
 }
-
-const NumberScanner = struct {
-    input: []const u8,
-    index: usize = 0,
-    first: bool = true,
-
-    fn next(self: *NumberScanner) !?f64 {
-        var had_whitespace = false;
-        while (self.index < self.input.len and std.ascii.isWhitespace(self.input[self.index])) {
-            had_whitespace = true;
-            self.index += 1;
-        }
-
-        if (!self.first and self.index < self.input.len and self.input[self.index] == ',') {
-            self.index += 1;
-            while (self.index < self.input.len and std.ascii.isWhitespace(self.input[self.index])) self.index += 1;
-        } else if (!self.first and self.index < self.input.len and !had_whitespace and
-            self.input[self.index] != '+' and self.input[self.index] != '-')
-        {
-            return error.SyntaxError;
-        }
-
-        if (self.index == self.input.len) return null;
-        const start = self.index;
-        if (self.input[self.index] == '+' or self.input[self.index] == '-') self.index += 1;
-
-        var digits: usize = 0;
-        while (self.index < self.input.len and std.ascii.isDigit(self.input[self.index])) : (self.index += 1) digits += 1;
-        if (self.index < self.input.len and self.input[self.index] == '.') {
-            self.index += 1;
-            while (self.index < self.input.len and std.ascii.isDigit(self.input[self.index])) : (self.index += 1) digits += 1;
-        }
-        if (digits == 0) return error.SyntaxError;
-
-        if (self.index < self.input.len and (self.input[self.index] == 'e' or self.input[self.index] == 'E')) {
-            self.index += 1;
-            if (self.index < self.input.len and (self.input[self.index] == '+' or self.input[self.index] == '-')) self.index += 1;
-            const exponent_start = self.index;
-            while (self.index < self.input.len and std.ascii.isDigit(self.input[self.index])) self.index += 1;
-            if (self.index == exponent_start) return error.SyntaxError;
-        }
-
-        const value = std.fmt.parseFloat(f64, self.input[start..self.index]) catch return error.SyntaxError;
-        if (!std.math.isFinite(value)) return error.SyntaxError;
-        self.first = false;
-        return value;
-    }
-};
 
 pub const JsApi = struct {
     pub const bridge = js.Bridge(PointList);

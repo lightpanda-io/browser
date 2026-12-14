@@ -17,15 +17,17 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const lp = @import("lightpanda");
-const Factory = @import("../../../Factory.zig");
+
 const js = @import("../../../js/js.zig");
 const Frame = @import("../../../Frame.zig");
+const Factory = @import("../../../Factory.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 
-const AnimatedEnumeration = @import("../../svg/AnimatedEnumeration.zig");
+const AnimatedRect = @import("../../svg/AnimatedRect.zig");
 const AnimatedLength = @import("../../svg/AnimatedLength.zig");
+const AnimatedEnumeration = @import("../../svg/AnimatedEnumeration.zig");
 
 const Svg = @import("../Svg.zig");
 
@@ -57,12 +59,18 @@ fn getMarkerUnits(self: *Marker, frame: *Frame) !*AnimatedEnumeration {
     return AnimatedEnumeration.getOrCreate(self.asElement(), .marker_units, frame);
 }
 
+fn getViewBox(self: *Marker, frame: *Frame) !*AnimatedRect {
+    return AnimatedRect.getOrCreate(self.asElement(), frame);
+}
+
 pub const JsApi = struct {
     pub const bridge = js.Bridge(Marker);
     pub const Meta = struct {
         pub const name = "SVGMarkerElement";
         pub var class_id: bridge.ClassId = undefined;
     };
+
+    pub const viewBox = bridge.accessor(Marker.getViewBox, null, .{});
     pub const SVG_MARKERUNITS_UNKNOWN = bridge.property(0, .{ .template = true });
     pub const SVG_MARKERUNITS_USERSPACEONUSE = bridge.property(1, .{ .template = true });
     pub const SVG_MARKERUNITS_STROKEWIDTH = bridge.property(2, .{ .template = true });

@@ -17,16 +17,18 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const lp = @import("lightpanda");
-const Factory = @import("../../../Factory.zig");
+
 const js = @import("../../../js/js.zig");
 const Frame = @import("../../../Frame.zig");
+const Factory = @import("../../../Factory.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 
-const AnimatedEnumeration = @import("../../svg/AnimatedEnumeration.zig");
-const AnimatedLength = @import("../../svg/AnimatedLength.zig");
+const AnimatedRect = @import("../../svg/AnimatedRect.zig");
 const AnimatedString = @import("../../svg/AnimatedString.zig");
+const AnimatedLength = @import("../../svg/AnimatedLength.zig");
+const AnimatedEnumeration = @import("../../svg/AnimatedEnumeration.zig");
 const AnimatedTransformList = @import("../../svg/AnimatedTransformList.zig");
 
 const Svg = @import("../Svg.zig");
@@ -68,12 +70,18 @@ fn getHref(self: *Pattern, frame: *Frame) !*AnimatedString {
     return AnimatedString.getOrCreate(self.asElement(), .href, frame);
 }
 
+fn getViewBox(self: *Pattern, frame: *Frame) !*AnimatedRect {
+    return AnimatedRect.getOrCreate(self.asElement(), frame);
+}
+
 pub const JsApi = struct {
     pub const bridge = js.Bridge(Pattern);
     pub const Meta = struct {
         pub const name = "SVGPatternElement";
         pub var class_id: bridge.ClassId = undefined;
     };
+
+    pub const viewBox = bridge.accessor(Pattern.getViewBox, null, .{});
     pub const x = bridge.accessor(Pattern.getX, null, .{});
     pub const y = bridge.accessor(Pattern.getY, null, .{});
     pub const width = bridge.accessor(Pattern.getWidth, null, .{});
