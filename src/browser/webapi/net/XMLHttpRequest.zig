@@ -355,17 +355,26 @@ pub fn send(self: *XMLHttpRequest, body_: ?BodyInit, exec_: *const Execution) !v
     self._send_id +%= 1;
     const send_id = self._send_id;
 
-    // https://xhr.spec.whatwg.org/#the-send()-method step 11.5: the upload
-    // loadstart is fired from send() itself, and only for an async request.
+    // https://xhr.spec.whatwg.org/#the-send()-method steps 11.4-11.6: an
+    // async request fires loadstart from send() itself, then the upload's
+    // loadstart, before anything is fetched.
     self._upload_pending = self._async and self._request_body != null and self.hasUploadListeners();
-    if (self._upload_pending) {
-        const total = self._request_body.?.len;
-        self._upload.?._proto.dispatch(.load_start, .{ .total = total, .length_computable = total != 0 }, exec) catch |err| {
+    if (self._async) {
+        self._proto.dispatch(.load_start, .{}, exec) catch |err| {
             if (self._send_id == send_id) {
                 self._send_flag = false;
             }
             return err;
         };
+        if (self._upload_pending) {
+            const total = self._request_body.?.len;
+            self._upload.?._proto.dispatch(.load_start, .{ .total = total, .length_computable = total != 0 }, exec) catch |err| {
+                if (self._send_id == send_id) {
+                    self._send_flag = false;
+                }
+                return err;
+            };
+        }
         // A loadstart handler can abort() or open() again, and after open()
         // it can send() again: that send() made the request, this one is
         // over. Carrying on would start a second transfer and overwrite
@@ -895,10 +904,6 @@ fn httpHeaderDoneCallback(transfer: *Transfer) !Transfer.HeaderResult {
     try self.stateChanged(.headers_received, exec);
     if (transfer.isAborted()) {
         // A readystatechange handler called abort() or open().
-        return .proceed;
-    }
-    try self._proto.dispatch(.load_start, .{ .loaded = 0, .total = transfer.getContentLength() orelse 0 }, exec);
-    if (transfer.isAborted()) {
         return .proceed;
     }
     try self.stateChanged(.loading, exec);

@@ -1745,3 +1745,78 @@ handler runs, abort() cancels the re-send and no load is delivered.
     });
   }
 </script>
+
+<script id=xhr_loadstart_from_send type=module>
+  {
+    // https://xhr.spec.whatwg.org/#the-send()-method: an async request fires
+    // loadstart from send() itself, before anything is fetched. So a request
+    // aborted right after send() has had its loadstart, and one left to
+    // finish fires it before readystatechange 2.
+    const state = await testing.async();
+    const watch = (req, log) => {
+      for (const type of ['loadstart', 'abort', 'error', 'load', 'loadend']) {
+        req.addEventListener(type, (e) => log.push(type === 'loadstart' ? `loadstart ${e.loaded}/${e.total} ${e.lengthComputable}` : type));
+      }
+      req.onreadystatechange = () => log.push(`readystatechange ${req.readyState}`);
+    };
+
+    const aborted = [];
+    const a = new XMLHttpRequest();
+    watch(a, aborted);
+    a.open('GET', 'http://127.0.0.1:9582/xhr');
+    a.send();
+    aborted.push('send returned');
+    a.abort();
+
+    const finished = [];
+    const b = new XMLHttpRequest();
+    watch(b, finished);
+    b.addEventListener('loadend', () => state.resolve());
+    b.open('GET', 'http://127.0.0.1:9582/xhr');
+    b.send();
+    finished.push('send returned');
+
+    await state.done(() => {
+      testing.expectEqual([
+        'readystatechange 1',
+        'loadstart 0/0 false',
+        'send returned',
+        'readystatechange 4',
+        'abort',
+        'loadend',
+      ], aborted);
+      testing.expectEqual([
+        'readystatechange 1',
+        'loadstart 0/0 false',
+        'send returned',
+        'readystatechange 2',
+        'readystatechange 3',
+        'readystatechange 4',
+        'load',
+        'loadend',
+      ], finished);
+    });
+  }
+</script>
+
+<script id=xhr_loadstart_abort_from_handler type=module>
+  {
+    // abort() from the loadstart handler: nothing is fetched, and the
+    // request ends with abort and loadend.
+    const state = await testing.async();
+    const log = [];
+    const req = new XMLHttpRequest();
+    req.onloadstart = () => { log.push('loadstart'); req.abort(); };
+    req.onabort = () => log.push('abort');
+    req.onload = () => log.push('load');
+    req.onloadend = () => log.push('loadend');
+    req.open('GET', 'http://127.0.0.1:9582/xhr');
+    req.send();
+    log.push(`send returned ${req.readyState}`);
+    setTimeout(() => state.resolve(), 100);
+
+    await state.done(() => {
+      testing.expectEqual(['loadstart', 'abort', 'loadend', 'send returned 0'], log);
+    });
+  }
+</script>
