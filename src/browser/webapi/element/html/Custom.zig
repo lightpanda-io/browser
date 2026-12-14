@@ -464,9 +464,63 @@ pub fn upgradeBuiltIns(definition: *CustomElementDefinition, frame: *Frame) !voi
             try candidates.append(frame.call_arena, element);
         }
     }
-    for (candidates.items) |element| {
-        _ = frame._undefined_builtins.swapRemove(element);
-        try upgradeBuiltIn(element, definition, frame);
+    try upgradeCandidates(candidates.items, definition, frame);
+}
+
+/// https://html.spec.whatwg.org/#dom-customelementregistry-define
+/// Upgrades in shadow-including tree order, one element at a time: each
+/// element's callbacks run before the next element is constructed.
+pub fn upgradeCandidates(candidates: []*Element, definition: *CustomElementDefinition, frame: *Frame) !void {
+    if (candidates.len > 1) {
+        try sortInTreeOrder(candidates, frame);
+    }
+    for (candidates) |element| {
+        const ce_checkpoint = frame._ce_reactions.push();
+        defer frame._ce_reactions.popAndInvoke(ce_checkpoint, frame);
+
+        // an earlier constructor might have upgraded it already
+        if (element.is(Custom)) |custom| {
+            if (custom._definition != null or custom._upgrade_failed) continue;
+            const CustomElementRegistry = @import("../../CustomElementRegistry.zig");
+            CustomElementRegistry.upgradeCustomElement(custom, definition, frame) catch {};
+        } else if (frame._undefined_builtins.swapRemove(element)) {
+            try upgradeBuiltIn(element, definition, frame);
+        }
+    }
+}
+
+// One shadow-including walk of the document: an element, then its shadow
+// tree, then its children. Candidates outside the document go last, in the
+// order they came.
+fn sortInTreeOrder(candidates: []*Element, frame: *Frame) !void {
+    var pending: std.AutoHashMapUnmanaged(*Element, void) = .empty;
+    try pending.ensureTotalCapacity(frame.call_arena, @intCast(candidates.len));
+    for (candidates) |element| {
+        pending.putAssumeCapacity(element, {});
+    }
+
+    var sorted: std.ArrayList(*Element) = try .initCapacity(frame.call_arena, candidates.len);
+    collectInTreeOrder(frame.document.asNode(), &pending, &sorted, frame);
+    for (candidates) |element| {
+        if (pending.contains(element)) {
+            sorted.appendAssumeCapacity(element);
+        }
+    }
+    @memcpy(candidates, sorted.items);
+}
+
+fn collectInTreeOrder(root: *Node, pending: *std.AutoHashMapUnmanaged(*Element, void), sorted: *std.ArrayList(*Element), frame: *Frame) void {
+    var tw = TreeWalker.Full.Elements.init(root, .{});
+    while (tw.next()) |element| {
+        if (pending.count() == 0) {
+            return;
+        }
+        if (pending.remove(element)) {
+            sorted.appendAssumeCapacity(element);
+        }
+        if (element.hostedShadowRoot(frame)) |shadow_root| {
+            collectInTreeOrder(shadow_root.asNode(), pending, sorted, frame);
+        }
     }
 }
 

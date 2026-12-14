@@ -106,30 +106,24 @@ pub fn define(self: *CustomElementRegistry, name: []const u8, constructor: js.Fu
     gop.key_ptr.* = owned_name;
     gop.value_ptr.* = definition;
 
-    // Upgrade any undefined custom elements with this name
-    var idx: usize = 0;
-    while (idx < frame._undefined_custom_elements.items.len) {
-        const custom = frame._undefined_custom_elements.items[idx];
-        if (!custom._tag_name.eqlSlice(name)) {
-            idx += 1;
-            continue;
-        }
-
-        if (!custom.asElement().asNode().isConnected()) {
-            idx += 1;
-            continue;
-        }
-
-        upgradeCustomElement(custom, definition, frame) catch {
-            _ = frame._undefined_custom_elements.swapRemove(idx);
-            continue;
-        };
-
-        _ = frame._undefined_custom_elements.swapRemove(idx);
-    }
-
+    // Upgrade any undefined custom elements with this name. A customized
+    // built-in only upgrades elements of the tag it extends.
     if (definition.isCustomizedBuiltIn()) {
         try Custom.upgradeBuiltIns(definition, frame);
+    } else {
+        // Collect them all first: the constructors can change the tree and the list.
+        var candidates: std.ArrayList(*Element) = .empty;
+        var idx: usize = 0;
+        while (idx < frame._undefined_custom_elements.items.len) {
+            const custom = frame._undefined_custom_elements.items[idx];
+            if (!custom._tag_name.eqlSlice(name) or !custom.asNode().isConnected()) {
+                idx += 1;
+                continue;
+            }
+            try candidates.append(frame.call_arena, custom.asElement());
+            _ = frame._undefined_custom_elements.swapRemove(idx);
+        }
+        try Custom.upgradeCandidates(candidates.items, definition, frame);
     }
 
     if (self._when_defined.fetchRemove(name)) |entry| {
