@@ -249,21 +249,21 @@ const SvgAttributes = struct {
             }
         }
     }
-
-    // An absolute length in CSS pixels, em and rem at 16px; null for a
-    // percentage, another relative unit or a negative length.
-    fn length(text: []const u8) ?f64 {
-        const parsed = units.parse(text) catch return null;
-        if (parsed.value < 0) {
-            return null;
-        }
-        const factor = switch (parsed.unit) {
-            .em, .rem => 16,
-            else => units.absoluteLengthFactor(parsed.unit) orelse return null,
-        };
-        return parsed.value * factor;
-    }
 };
+
+// An absolute length in CSS pixels, em and rem at 16px; null for a
+// percentage, another relative unit or a negative length.
+pub fn length(text: []const u8) ?f64 {
+    const parsed = units.parse(text) catch return null;
+    if (parsed.value < 0) {
+        return null;
+    }
+    const factor = switch (parsed.unit) {
+        .em, .rem => 16,
+        else => units.absoluteLengthFactor(parsed.unit) orelse return null,
+    };
+    return parsed.value * factor;
+}
 
 fn jpeg(bytes: []const u8) ?Dimensions {
     var orientation: u16 = 1;

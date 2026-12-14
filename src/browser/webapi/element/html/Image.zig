@@ -22,6 +22,12 @@ const lp = @import("lightpanda");
 const js = @import("../../../js/js.zig");
 const Frame = @import("../../../Frame.zig");
 const Factory = @import("../../../Factory.zig");
+const Viewport = @import("../../../Viewport.zig");
+
+const units = @import("../../../css/units.zig");
+const Calc = @import("../../../StyleManager.zig").Calc;
+const MediaQuery = @import("../../../css/MediaQuery.zig");
+const image_dimensions = @import("../../../image_dimensions.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
@@ -30,11 +36,8 @@ const DOMException = @import("../../DOMException.zig");
 const HtmlElement = @import("../Html.zig");
 const reflection = @import("../reflection.zig");
 
-const Picture = @import("Picture.zig");
-const Viewport = @import("../../../Viewport.zig");
-const MediaQuery = @import("../../../css/MediaQuery.zig");
-const units = @import("../../../css/units.zig");
 const Source = @import("Source.zig");
+const Picture = @import("Picture.zig");
 
 const log = lp.log;
 const String = lp.String;
@@ -377,11 +380,7 @@ fn pickCandidate(srcset: []const u8, src: []const u8, source_size: f64) ?[]const
 }
 
 /// The width an image is shown at, from a `sizes` attribute (HTML's "parse a
-/// sizes attribute"): the length of the first entry whose media condition
-/// matches the viewport, or that has none; 100vw when no entry gives one.
-/// Lengths in px, em and rem (16px, as in media queries), vw and vh, and the
-/// absolute units; an entry with another (`auto`, calc(), a percentage), or
-/// a negative one, is skipped.
+/// sizes attribute"); 100vw when no entry gives one.
 fn sourceSize(sizes: ?[]const u8, viewport: Viewport) f64 {
     const full: f64 = @floatFromInt(viewport.width);
     var rest = sizes orelse return full;
@@ -400,13 +399,16 @@ fn sourceSize(sizes: ?[]const u8, viewport: Viewport) f64 {
         const entry = std.mem.trim(u8, rest[0..end], &std.ascii.whitespace);
         rest = if (end < rest.len) rest[end + 1 ..] else "";
 
-        // The length is the entry's last token; what comes before it is the
-        // media condition
-        const split = std.mem.lastIndexOfAny(u8, entry, &std.ascii.whitespace);
-        const length = if (split) |i| entry[i + 1 ..] else entry;
-        const condition = if (split) |i| std.mem.trim(u8, entry[0..i], &std.ascii.whitespace) else "";
-        const px = lengthPx(length, viewport) orelse continue;
-        if (condition.len > 0 and !MediaQuery.matches(condition, viewport)) {
+        // The length is the entry's last component value; what comes before
+        // it is the media condition
+        const split = lastComponentStart(entry);
+        const px = lengthPx(entry[split..], viewport) orelse continue;
+
+        // Technically, MeciaQuery.matches isn't exactly what we want. It accepts
+        // `screen 300px`, from here, should be rejected. But that would require
+        // page having an invalid sizes value, which I'm not too fuss about.
+        const condition = std.mem.trim(u8, entry[0..split], &std.ascii.whitespace);
+        if (condition.len > 0 and MediaQuery.matches(condition, viewport) == false) {
             continue;
         }
         return px;
@@ -414,20 +416,59 @@ fn sourceSize(sizes: ?[]const u8, viewport: Viewport) f64 {
     return full;
 }
 
-fn lengthPx(value: []const u8, viewport: Viewport) ?f64 {
-    const parsed = units.parse(value) catch return null;
-    if (parsed.value < 0) {
-        return null;
+fn lastComponentStart(entry: []const u8) usize {
+    var i = entry.len;
+    if (i == 0 or entry[i - 1] != ')') {
+        // A token: back to whitespace or the condition's `)`
+        while (i > 0 and !std.ascii.isWhitespace(entry[i - 1]) and entry[i - 1] != ')') : (i -= 1) {}
+        return i;
     }
-    const factor: f64 = switch (parsed.unit) {
+    // A block or a function, calc(...): back to its `(`, then its name
+    var depth: usize = 0;
+    while (i > 0) {
+        i -= 1;
+        switch (entry[i]) {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if (depth == 0) break;
+            },
+            else => {},
+        }
+    }
+    while (i > 0 and (std.ascii.isAlphanumeric(entry[i - 1]) or entry[i - 1] == '-')) : (i -= 1) {}
+    return i;
+}
+
+// `auto`, a percentage, a negative length and the units we don't size (ex,
+// ch...) are invalid, which skips the entry
+fn lengthPx(value: []const u8, viewport: Viewport) ?f64 {
+    const width: f64 = @floatFromInt(viewport.width);
+    const height: f64 = @floatFromInt(viewport.height);
+    if (std.ascii.startsWithIgnoreCase(value, "calc(")) {
+        var parser: Calc.Parser = .{ .tokenizer = .{ .input = value } };
+        const calc = parser.calc() orelse return null;
+        if (calc.number or parser.nextToken() != null or calc.terms[@backingInt(Calc.Term.percent)] != 0) {
+            return null;
+        }
+        const t = calc.terms;
+        const size = t[@backingInt(Calc.Term.px)] +
+            t[@backingInt(Calc.Term.vw)] * width / 100 +
+            t[@backingInt(Calc.Term.vh)] * height / 100 +
+            (t[@backingInt(Calc.Term.em)] + t[@backingInt(Calc.Term.rem)]) * 16;
+        // calc() is clamped to the range, never invalid for being negative
+        return if (std.math.isFinite(size)) @max(size, 0) else null;
+    }
+
+    const parsed = units.parse(value) catch return null;
+    const viewport_size = switch (parsed.unit) {
         // A bare number is only a length when it's 0
-        .none => if (parsed.value == 0) 0 else return null,
-        .em, .rem => 16,
-        .vw => @as(f64, @floatFromInt(viewport.width)) / 100,
-        .vh => @as(f64, @floatFromInt(viewport.height)) / 100,
-        else => units.absoluteLengthFactor(parsed.unit) orelse return null,
+        .none => return if (parsed.value == 0) 0 else null,
+        .vw => width,
+        .vh => height,
+        else => return image_dimensions.length(value),
     };
-    return parsed.value * factor;
+    return if (parsed.value < 0) null else parsed.value * viewport_size / 100;
 }
 
 const Candidate = struct {

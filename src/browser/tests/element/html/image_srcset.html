@@ -113,6 +113,15 @@
   // an entry without a length it can take is skipped
   img.sizes = "nonsense, 300px";
   await check(testing.ORIGIN + "/w320.png");
+  img.sizes = "(max-width: 1px) 2000px, calc(100% - 10px), 300px";
+  await check(testing.ORIGIN + "/w320.png");
+  // a calc(), and a length right after its condition
+  img.sizes = "(min-width: 1px) calc(10em + 2 * 120px)";
+  await check(testing.ORIGIN + "/w640.png");
+  img.sizes = "(min-width:1px)calc(100px + 10vw - 10vw)";
+  await check(testing.ORIGIN + "/w320.png");
+  img.sizes = "(min-width:1px)500px";
+  await check(testing.ORIGIN + "/w640.png");
   img.srcset = "/half.png " + Math.round(window.innerWidth / 2) + "w, /full.png " + window.innerWidth + "w";
   img.sizes = "50vw";
   await check(testing.ORIGIN + "/half.png");
