@@ -11190,8 +11190,9 @@ pub fn customPropertyId(self: *StyleManager, el: *Element, name: []const u8) ?pr
 }
 
 /// Computed value of custom property `id` on `el`, or null when nothing
-/// declares it. The value is returned as-is, no var substitution
-pub fn customPropertyValue(self: *StyleManager, el: *Element, id: properties.Id) ?[]const u8 {
+/// declares it, or when a var() it uses doesn't resolve. Its var()s are
+/// substituted where it's declared, the value then inherits as is.
+pub fn customPropertyValue(self: *StyleManager, allocator: Allocator, el: *Element, id: properties.Id) ?[]const u8 {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
 
@@ -11205,9 +11206,16 @@ pub fn customPropertyValue(self: *StyleManager, el: *Element, id: properties.Id)
 
     var current: ?*Element = el;
     while (current) |elem| : (current = elem.asNode().flatTreeParentElement(self.frame)) {
-        if (self.lazyWinner(elem, id, rules, null)) |winner| {
+        const winner = self.lazyWinner(elem, id, rules, null) orelse continue;
+        if (Var.in(winner.value) == false) {
             return winner.value;
         }
+        var buf: Var.Buffer = undefined;
+        var out: Var.Out = .{ .buf = &buf };
+        if (self.expandVars(elem, .empty, winner.value, &out, 0) == false) {
+            return null;
+        }
+        return allocator.dupe(u8, buf[0..out.len]) catch null;
     }
     return null;
 }
@@ -14188,7 +14196,7 @@ test "StyleManager: memo: an inline write drops only the memos that read it" {
     // No memo reads a custom property
     sm.setCacheLayout(div, .box_width, 100);
     try style.setProperty("--offset", "4px", null, frame);
-    try testing.expectString("4px", sm.customPropertyValue(p, sm.customPropertyId(p, "--offset").?).?);
+    try testing.expectString("4px", sm.customPropertyValue(testing.arena_allocator, p, sm.customPropertyId(p, "--offset").?).?);
     try testing.expectEqual(@as(?f64, 100), sm.getCachedLayout(div, .box_width));
 
     // None of it touched another frame's memos
