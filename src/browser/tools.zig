@@ -904,7 +904,7 @@ pub fn evalScript(
 ) ToolError!ToolResult {
     const z = try arena.dupeSentinel(u8, script, 0);
     const page = try ensurePage(session, registry, null, null);
-    return runEval(arena, page, z, null, null, .text);
+    return runEval(arena, page, z, null, .default, .text);
 }
 
 /// Schema-driven extraction. The schema is parsed in Zig so a syntax error
@@ -923,7 +923,7 @@ pub fn extract(
 
     const script = try std.mem.concatWithSentinel(arena, u8, &.{ schema_walker_prefix, schema_json, schema_walker_suffix }, 0);
     const page = try ensurePage(session, registry, null, null);
-    var result = try runEval(arena, page, script, null, null, .text);
+    var result = try runEval(arena, page, script, null, .default, .text);
     // Checked here, on the full text: callers cap what they pass on.
     if (!result.is_error) result.no_data = isEmptyJson(arena, result.text);
     return result;
@@ -1505,6 +1505,8 @@ pub const EvaluateHandle = struct {
     loader_id: u32,
     promise: lp.js.Promise.Global,
     save: ?[]const u8,
+    /// How long the promise may stay pending.
+    timeout_ms: u32,
 };
 
 pub const StartedEvaluate = union(enum) {
@@ -1576,7 +1578,8 @@ fn beginEvaluate(
     const page = try ensurePage(session, registry, args.url, args.timeout);
 
     const prelude = bridgePrelude(arena, &session.bridge_store) catch return ToolError.OutOfMemory;
-    _ = try runEval(arena, page, prelude, null, null, .text);
+    _ = try runEval(arena, page, prelude, null, .default, .text);
+    const promise_timeout_ms = args.timeout orelse eval_promise_timeout_ms;
 
     // Block scope preserves a trailing expression's value and keeps top-level
     // `let`/`const` from leaking; top-level `await`/`return` need the async IIFE.
@@ -1592,8 +1595,9 @@ fn beginEvaluate(
     ) catch return ToolError.OutOfMemory;
 
     var promise: ?lp.js.Promise.Global = null;
-    const result = try runEval(arena, page, block_script, iife_script, if (on_pending == .hand_back) &promise else null, encoding);
-    if (promise) |p| return .{ .pending = .{ .frame_id = page._frame_id, .loader_id = page._loader_id, .promise = p, .save = args.save } };
+    const promise_wait: PromiseWait = if (on_pending == .hand_back) .{ .hand_back = &promise } else .{ .wait_ms = promise_timeout_ms };
+    const result = try runEval(arena, page, block_script, iife_script, promise_wait, encoding);
+    if (promise) |p| return .{ .pending = .{ .frame_id = page._frame_id, .loader_id = page._loader_id, .promise = p, .save = args.save, .timeout_ms = promise_timeout_ms } };
     return .{ .done = try finishEvaluate(arena, session, registry, page, args.save, result) };
 }
 
@@ -1612,7 +1616,7 @@ fn finishEvaluate(
     const app_allocator = session.browser.app.allocator;
 
     // Sync lp.* before any queued navigation tears down this JS context.
-    const postlude_result: ?ToolResult = runEval(arena, page, bridge_postlude, null, null, .text) catch |err| switch (err) {
+    const postlude_result: ?ToolResult = runEval(arena, page, bridge_postlude, null, .default, .text) catch |err| switch (err) {
         error.OutOfMemory => return ToolError.OutOfMemory,
         else => null,
     };
@@ -1680,6 +1684,8 @@ fn execExtract(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRe
     return result;
 }
 
+/// How long an evaluate waits on the promise its script returns, unless the
+/// call passes a `timeout`.
 pub const eval_promise_timeout_ms: u32 = 30_000;
 
 fn execPageTools(arena: std.mem.Allocator, session: *lp.Session) ToolError![]const u8 {
@@ -1776,7 +1782,7 @@ fn runPageTool(arena: std.mem.Allocator, session: *lp.Session, page: *lp.Frame, 
     if (value.isPromise()) {
         const promise = value.toPromise();
         const loader_id = page._loader_id;
-        if (waitForPromise(page, promise)) |failed| {
+        if (waitForPromise(page, promise, eval_promise_timeout_ms)) |failed| {
             // Nothing will read the result, so let the tool stop, unless a
             // navigation took the signal with the old document.
             if (session.findFrameByLoaderId(loader_id)) |frame| {
@@ -1833,16 +1839,24 @@ fn pageToolResult(arena: std.mem.Allocator, value: lp.js.Value) !ToolResult {
     return .{ .text = text.written(), .is_error = (try obj.get("isError")).isTrue() };
 }
 
+/// What runEval does with a promise the script returns.
+const PromiseWait = union(enum) {
+    /// Wait up to this long for it to settle.
+    wait_ms: u32,
+    /// Persist it here if still pending, and return a placeholder result.
+    hand_back: *?lp.js.Promise.Global,
+
+    const default: PromiseWait = .{ .wait_ms = eval_promise_timeout_ms };
+};
+
 /// Runs `fallback` only if `script` fails to *compile* — a compile failure ran
 /// nothing, so retrying is safe; a runtime throw keeps `script`'s error.
-/// With `pending_out`, a promise still pending is persisted there instead of
-/// waited on, and the returned result is a placeholder.
 fn runEval(
     arena: std.mem.Allocator,
     page: *lp.Frame,
     script: [:0]const u8,
     fallback: ?[:0]const u8,
-    pending_out: ?*?lp.js.Promise.Global,
+    promise_wait: PromiseWait,
     encoding: ValueEncoding,
 ) ToolError!ToolResult {
     var ls: lp.js.Local.Scope = undefined;
@@ -1854,18 +1868,20 @@ fn runEval(
     defer try_catch.deinit();
 
     const js_result = ls.local.compileAndRun(script, null) catch |err| {
-        if (err == error.CompilationError) if (fallback) |fb| return runEval(arena, page, fb, null, pending_out, encoding);
+        if (err == error.CompilationError) if (fallback) |fb| return runEval(arena, page, fb, null, promise_wait, encoding);
         return .{ .text = try formatJsError(arena, &try_catch, err), .is_error = true, .failure = .script_error };
     };
 
     if (js_result.isPromise()) {
         const promise = js_result.toPromise();
-        if (pending_out) |out| if (promise.state() == .pending) {
-            promise.markAsHandled();
-            out.* = promise.persist() catch return ToolError.OutOfMemory;
-            return .{ .text = "" };
-        };
-        if (waitForPromise(page, promise)) |failed| return failed;
+        promise.markAsHandled();
+        switch (promise_wait) {
+            .wait_ms => |ms| if (waitForPromise(page, promise, ms)) |failed| return failed,
+            .hand_back => |out| if (promise.state() == .pending) {
+                out.* = promise.persist() catch return ToolError.OutOfMemory;
+                return .{ .text = "" };
+            },
+        }
         return settledResult(arena, promise, &try_catch, encoding);
     }
 
@@ -1890,7 +1906,7 @@ fn settledResult(arena: std.mem.Allocator, promise: lp.js.Promise, try_catch: *l
 
 /// Runs `page` until `promise` settles. Returns the error result when it
 /// times out or the run is cancelled, null once it settled.
-fn waitForPromise(page: *lp.Frame, promise: lp.js.Promise) ?ToolResult {
+fn waitForPromise(page: *lp.Frame, promise: lp.js.Promise, timeout_ms: u32) ?ToolResult {
     promise.markAsHandled();
 
     const PromiseSettled = struct {
@@ -1900,7 +1916,7 @@ fn waitForPromise(page: *lp.Frame, promise: lp.js.Promise) ?ToolResult {
         }
     };
     var runner = page._session.runner(.{});
-    runner.waitUntil(page._frame_id, eval_promise_timeout_ms, PromiseSettled{ .promise = promise }) catch |err| return switch (err) {
+    runner.waitUntil(page._frame_id, timeout_ms, PromiseSettled{ .promise = promise }) catch |err| return switch (err) {
         error.Cancelled => .{ .text = "promise: cancelled", .is_error = true },
         error.Timeout => .{ .text = "promise: timed out waiting for resolution", .is_error = true },
         else => .{ .text = "promise: tick failed", .is_error = true },
@@ -3113,6 +3129,26 @@ test "evaluate: structured answers with the value as JSON" {
         const json = try call(aa, page.session, &registry, "evaluate", .{ .object = args }, .{ .source = .user, .structured = true });
         try std.testing.expectEqualStrings(case.json, json.text);
     }
+}
+
+test "evaluate: timeout bounds the wait on a returned promise" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+
+    const aa = testing.arena_allocator;
+    const never = try call(aa, page.session, &registry, "evaluate", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"script":"new Promise(() => {})","timeout":50}
+    , .{}), .{ .source = .user });
+    try std.testing.expect(never.is_error);
+    try std.testing.expectEqualStrings("promise: timed out waiting for resolution", never.text);
+
+    const later = try call(aa, page.session, &registry, "evaluate", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"script":"new Promise((r) => setTimeout(() => r('ok'), 20))","timeout":5000}
+    , .{}), .{ .source = .user });
+    try std.testing.expectEqualStrings("ok", later.text);
 }
 
 test "fill: the wrong element type names the constraint" {

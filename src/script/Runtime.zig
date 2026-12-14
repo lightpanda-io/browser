@@ -736,7 +736,7 @@ fn invokeEvaluate(self: *Runtime, context: *const v8.Context, info: *const v8.Fu
                 .resolver = undefined,
                 .arena = arena_state,
                 .call = call,
-                .deadline_ms = self.elapsedMs() + browser_tools.eval_promise_timeout_ms,
+                .deadline_ms = self.elapsedMs() + handle.timeout_ms,
             };
             v8.v8__Global__New(self.env.isolate.handle, resolver, &pending.resolver);
             self.pending_evaluates.append(self.allocator, pending) catch {
@@ -1837,6 +1837,9 @@ test "agent script runtime: a pending evaluate rejects with the page's reason, o
         \\const gone = await never.then(() => null, (e) => e.message);
         \\if (gone === null || !gone.includes("navigated or closed")) throw new Error("navigation: " + gone);
         \\if (await page.evaluate("location.pathname.split('/').pop()") !== "runner1.html") throw new Error("page unusable after the rejection");
+        \\
+        \\const timedOut = await page.evaluate("new Promise(() => {})", { timeout: 50 }).then(() => null, (e) => e.message);
+        \\if (timedOut === null || !timedOut.includes("timed out")) throw new Error("timeout: " + timedOut);
     );
 }
 
