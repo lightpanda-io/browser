@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <head>
+  <meta name=lp-mode content=test>
   <script src="../testing.js"></script>
 </head>
 
@@ -30,8 +31,9 @@
   /* Interaction state can't be resolved statically, so :hover is skipped. */
   #dynamic:hover { --hover-only: nope; }
 
-  /* Values are stored as declared: no var() substitution. */
-  #alias { --base: 4px; --derived: var(--base); }
+  /* var() is substituted where the property is declared, then inherited. */
+  #alias { --base: 4px; --derived: var(--base); --fallback: var(--missing, 2px); --broken: var(--missing); }
+  #alias-child { --base: 9px; }
 
   /* Nearest ancestor wins over a more specific rule further up. */
   #outer.outer.outer { --nearest: far; }
@@ -51,7 +53,7 @@
   <div id="case">case</div>
   <div id="within-block">within-block</div>
   <div id="dynamic">dynamic</div>
-  <div id="alias">alias</div>
+  <div id="alias">alias<div id="alias-child">alias-child</div></div>
   <div id="outer" class="outer"><div class="inner"><span id="nearest">nearest</span></div></div>
   <div id="plain">plain</div>
   <div id="imp-order" class="imp-order">imp-order</div>
@@ -134,11 +136,19 @@
 }
 </script>
 
-<script id=custom_property_no_var_substitution>
+<script id=custom_property_var_substitution>
 {
   const style = getComputedStyle($('#alias'));
   testing.expectEqual('4px', style.getPropertyValue('--base'));
-  testing.expectEqual('var(--base)', style.getPropertyValue('--derived'));
+  testing.expectEqual('4px', style.getPropertyValue('--derived'));
+  testing.expectEqual('2px', style.getPropertyValue('--fallback'));
+  // Invalid at computed-value time: the guaranteed-invalid value.
+  testing.expectEqual('', style.getPropertyValue('--broken'));
+
+  // Inherited already substituted: the child's own --base doesn't change it.
+  const child = getComputedStyle($('#alias-child'));
+  testing.expectEqual('9px', child.getPropertyValue('--base'));
+  testing.expectEqual('4px', child.getPropertyValue('--derived'));
 }
 </script>
 

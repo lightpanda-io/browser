@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <head>
+  <meta name=lp-mode content=test>
   <script src="../testing.js"></script>
 </head>
 
@@ -11,6 +12,9 @@
 <div id=translate_scale style="transform: translateX(10px) scale(2)"></div>
 <div id=rotate style="transform: rotate(45deg)"></div>
 <div id=rotate90 style="transform: rotate(90deg)"></div>
+<div id=quarter_turn style="transform: rotate(0.25turn)"></div>
+<div id=rotate_x90 style="transform: rotateX(90deg)"></div>
+<div id=rotate3d_90 style="transform: rotate3d(1, 1, 0, 90deg)"></div>
 <div id=three_d style="transform: translate3d(1px, 2px, 3px)"></div>
 <div id=identity style="transform: translate(0)"></div>
 <div id=explicit_none style="transform: none"></div>
@@ -21,7 +25,11 @@
   const t = (id) => getComputedStyle(document.getElementById(id)).transform;
   testing.expectEqual('matrix(2, 0, 0, 2, 10, 0)', t('translate_scale'));
   testing.expectEqual('matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)', t('rotate'));
-  testing.expectEqual('matrix(6.12323e-17, 1, -1, 6.12323e-17, 0, 0)', t('rotate90'));
+  // Multiples of 90deg are exact, not cos(pi/2) = 6.12323e-17.
+  testing.expectEqual('matrix(0, 1, -1, 0, 0, 0)', t('rotate90'));
+  testing.expectEqual('matrix(0, 1, -1, 0, 0, 0)', t('quarter_turn'));
+  testing.expectEqual('matrix3d(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1)', t('rotate_x90'));
+  testing.expectEqual('matrix3d(0.5, 0.5, -0.707107, 0, 0.5, 0.5, 0.707107, 0, 0.707107, -0.707107, 0, 0, 0, 0, 0, 1)', t('rotate3d_90'));
   testing.expectEqual('matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1)', t('three_d'));
   testing.expectEqual('matrix(1, 0, 0, 1, 0, 0)', t('identity'));
   testing.expectEqual('none', t('explicit_none'));
@@ -33,6 +41,14 @@
   const el = document.getElementById('translate_scale');
   testing.expectEqual('matrix(2, 0, 0, 2, 10, 0)', getComputedStyle(el).getPropertyValue('transform'));
   testing.expectEqual('translateX(10px) scale(2)', el.style.transform);
+</script>
+
+<script id=dom_matrix_quarter_turns>
+  testing.expectEqual(0, new DOMMatrix().rotate(90).a);
+  testing.expectEqual(0, new DOMMatrix().rotateFromVector(0, 1).a);
+  testing.expectEqual(0, new DOMMatrix().rotateAxisAngle(0, 0, 1, 90).a);
+  testing.expectEqual(0, new DOMMatrix('rotate(90deg)').a);
+  testing.expectEqual('matrix(-1, 0, 0, -1, 0, 0)', new DOMMatrix().rotateSelf(180).toString());
 </script>
 
 <script id=popmotion_pattern>

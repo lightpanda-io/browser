@@ -162,21 +162,20 @@ fn setScale(self: *Transform, sx: f64, sy: f64) !void {
 
 fn setRotate(self: *Transform, angle: f64, cx: f64, cy: f64) !void {
     try ensureFinite(&.{ angle, cx, cy });
-    const radians = angle * std.math.pi / 180.0;
     var matrix = RO.translationMatrix(cx, cy, 0);
-    matrix = RO.multiplyMatrix(matrix, RO.rotateZMatrix(radians));
+    matrix = RO.multiplyMatrix(matrix, RO.rotateZMatrix(angle));
     matrix = RO.multiplyMatrix(matrix, RO.translationMatrix(-cx, -cy, 0));
     try self.applyState(.{ .typ = 4, .angle = angle, .cx = cx, .cy = cy, .matrix = matrix, .is_2d = true });
 }
 
 fn setSkewX(self: *Transform, angle: f64) !void {
     try ensureFinite(&.{angle});
-    try self.applyState(.{ .typ = 5, .angle = angle, .cx = 0, .cy = 0, .matrix = RO.skewMatrix(angle * std.math.pi / 180.0, 0), .is_2d = true });
+    try self.applyState(.{ .typ = 5, .angle = angle, .cx = 0, .cy = 0, .matrix = RO.skewMatrix(angle, 0), .is_2d = true });
 }
 
 fn setSkewY(self: *Transform, angle: f64) !void {
     try ensureFinite(&.{angle});
-    try self.applyState(.{ .typ = 6, .angle = angle, .cx = 0, .cy = 0, .matrix = RO.skewMatrix(0, angle * std.math.pi / 180.0), .is_2d = true });
+    try self.applyState(.{ .typ = 6, .angle = angle, .cx = 0, .cy = 0, .matrix = RO.skewMatrix(0, angle), .is_2d = true });
 }
 
 pub fn getState(self: *const Transform) State {
