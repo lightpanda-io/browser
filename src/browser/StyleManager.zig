@@ -1133,6 +1133,7 @@ const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAs
     .{"class"}, .{"id"},      .{"style"}, .{"hidden"}, .{"type"},
     .{"open"},  .{"popover"}, .{"width"}, .{"height"}, .{"font-size"},
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
+    .{"viewBox"}, // an outer <svg>'s natural ratio
 });
 
 /// When an attribute changes, we only want to invalidate the caches if we care
@@ -4626,6 +4627,14 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
             return .shrink;
         }
         return .fill;
+    }
+    // An outer <svg> with a ratio and no size fills its containing block's
+    // width, its height following (CSS 2 §10.3.2, SVG 2 §8.2)
+    if (width.unit == .auto and vis.item_of != .row and el.isOuterSvg()) {
+        const height, const ratio = self.geometry.ownPair(self.arena.allocator(), el, "height", "aspect_ratio", self.frame);
+        if (height.unit == .auto and ratio.isNone() == false) {
+            return .fill;
+        }
     }
     // A row fills its table; the table and its cells shrink to their content
     if ((vis.box != .block_level and vis.box != .table_row and vis.box != .table_row_group) or el.getTag().isReplacedOrControl() or vis.floated) {
@@ -9361,8 +9370,63 @@ const Geometry = struct {
                     p.aspect_ratio = .{ .width = width, .height = height };
                 }
             },
+            // SVG 2 §8.2: its width and height are presentation attributes,
+            // both attributes as lengths (else its viewBox) its natural ratio
+            .svg => if (el.isOuterSvg()) {
+                if (priorities.get(.width) == 0) {
+                    if (svgLength(el, comptime .wrap("width"))) |length| {
+                        p.width = length;
+                    }
+                }
+                if (priorities.get(.height) == 0) {
+                    if (svgLength(el, comptime .wrap("height"))) |length| {
+                        p.height = length;
+                    }
+                }
+                if (p.aspect_ratio_auto) {
+                    if (svgRatio(el)) |ratio| {
+                        p.aspect_ratio = ratio;
+                    }
+                }
+            },
             else => {},
         }
+    }
+
+    // An SVG length attribute: a CSS length, a bare number being px
+    fn svgLength(el: *Element, name: String) ?Length {
+        const text = std.mem.trim(u8, el.getAttributeSafe(name) orelse return null, &std.ascii.whitespace);
+        if (std.fmt.parseFloat(f32, text)) |number| {
+            return if (number >= 0 and std.math.isFinite(number)) .{ .value = number, .unit = .px } else null;
+        } else |_| {}
+        const length = Length.parse(text);
+        return if (length.unit == .auto) null else length;
+    }
+
+    // Its width and height attributes when both are absolute, else its
+    // viewBox="min-x min-y width height" (commas or spaces between)
+    fn svgRatio(el: *Element) ?Ratio {
+        if (svgLength(el, comptime .wrap("width"))) |width| {
+            if (svgLength(el, comptime .wrap("height"))) |height| {
+                if (width.unit == .px and height.unit == .px and width.value > 0 and height.value > 0) {
+                    return .{ .width = width.value, .height = height.value };
+                }
+            }
+        }
+        const view_box = el.getAttributeSafe(comptime .wrap("viewBox")) orelse return null;
+        var numbers: [4]f32 = undefined;
+        var count: usize = 0;
+        var it = std.mem.tokenizeAny(u8, view_box, ", \t\n\r\x0c");
+        while (it.next()) |token| : (count += 1) {
+            if (count == 4) {
+                return null;
+            }
+            numbers[count] = std.fmt.parseFloat(f32, token) catch return null;
+        }
+        if (count != 4 or !(numbers[2] > 0 and numbers[3] > 0) or !std.math.isFinite(numbers[2] / numbers[3])) {
+            return null;
+        }
+        return .{ .width = numbers[2], .height = numbers[3] };
     }
 
     const DimensionHints = struct {
@@ -12257,7 +12321,8 @@ test "StyleManager: memo: attribute writes no selector reads keep it" {
     try testing.expectEqual(false, sm.hasDisplayNone(p));
 
     // A foreign element's attribute keeps its case: names match ignoring it
-    try testing.expectEqual(false, sm.readsAttribute("viewBox"));
+    try testing.expectEqual(false, sm.readsAttribute("refX"));
+    try testing.expectEqual(true, sm.readsAttribute("VIEWBOX"));
     try testing.expectEqual(true, sm.readsAttribute("Data-Open"));
     try testing.expectEqual(true, sm.readsAttribute("HIDDEN"));
 
