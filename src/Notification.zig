@@ -74,6 +74,7 @@ const EventListeners = struct {
     frame_remove: List = .{},
     frame_destroyed: List = .{},
     frame_created: List = .{},
+    popup_opened: List = .{},
     frame_navigate: List = .{},
     frame_navigated: List = .{},
     frame_navigated_within_document: List = .{},
@@ -110,6 +111,7 @@ const Events = union(enum) {
     frame_remove: FrameRemove,
     frame_destroyed: *const Frame,
     frame_created: *Frame,
+    popup_opened: *const PopupOpened,
     frame_navigate: *const FrameNavigate,
     frame_navigated: *const FrameNavigated,
     frame_navigated_within_document: *const FrameNavigatedWithinDocument,
@@ -142,6 +144,13 @@ const Events = union(enum) {
     download_data: *const DownloadData,
 };
 pub const EventType = std.meta.FieldEnum(Events);
+
+pub const PopupOpened = struct {
+    // The root frame of the popup's Page.
+    popup: *Frame,
+    // The frame whose script opened it, also for a noopener popup.
+    opener: *Frame,
+};
 
 pub const FrameRemove = struct {
     // Root frame id of the Page being removed.

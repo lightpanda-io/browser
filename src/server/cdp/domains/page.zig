@@ -377,7 +377,7 @@ fn navigate(cmd: *CDP.Command) !void {
     }
 
     const session = target.session;
-    const frame = target.mainFrame() orelse return error.FrameNotLoaded;
+    const frame = try rootFrameToNavigate(target);
 
     const encoded_url = try URL.resolveNavigation(frame.call_arena, params.url, .{});
 
@@ -454,6 +454,15 @@ fn setDocumentContent(cmd: *CDP.Command) !void {
     return cmd.sendResult(null, .{});
 }
 
+// The page's root frame, for a navigation.
+fn rootFrameToNavigate(target: *const CDP.Target) !*Frame {
+    const frame = target.mainFrame() orelse return error.FrameNotLoaded;
+    if (frame.window._closed) {
+        return error.TargetClosed;
+    }
+    return frame;
+}
+
 // Fast path that allows using the initial about:blank Frame as-is. Only safe
 // when the frame is still waiting for a navigate AND no JS has been run in the
 // instance (for about:blank, that's only possible via an Runtime.* call)
@@ -474,7 +483,7 @@ fn doReload(cmd: *CDP.Command) !void {
     }
 
     const session = target.session;
-    const frame = target.mainFrame() orelse return error.FrameNotLoaded;
+    const frame = try rootFrameToNavigate(target);
 
     // Capture URL plus the prior navigation's method/body/header before
     // we free the old frame's arena. Replaying the same HTTP
@@ -551,7 +560,7 @@ fn navigateToHistoryEntry(cmd: *CDP.Command) !void {
     }
 
     const session = target.session;
-    const frame = target.mainFrame() orelse return error.FrameNotLoaded;
+    const frame = try rootFrameToNavigate(target);
     const nav = session.navigationFor(frame);
 
     var target_index: ?usize = null;

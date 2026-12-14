@@ -2559,7 +2559,7 @@ pub fn openPopup(self: *Frame, opts: OpenPopupOpts) !*Frame {
         break :blk try URL.resolve(self.call_arena, frame_base, opts.url, .{ .encoding = self.charset });
     };
 
-    const popup = try self._session.openPopup(self.page, .{
+    const popup = try self._session.openPopup(self, .{
         .url = resolved_url,
         .name = opts.name,
         .opener = opts.opener,
