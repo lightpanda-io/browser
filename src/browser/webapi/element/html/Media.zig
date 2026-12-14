@@ -33,6 +33,7 @@ const reflection = @import("../reflection.zig");
 
 const HtmlElement = @import("../Html.zig");
 const wav = @import("../../webaudio/dsp/wav.zig");
+const media_duration = @import("../../../media_duration.zig");
 const TextTrack = @import("../../media/TextTrack.zig");
 const MediaError = @import("../../media/MediaError.zig");
 const TimeRanges = @import("../../media/TimeRanges.zig");
@@ -100,6 +101,9 @@ _paused: bool = true,
 _current_time: f64 = 0,
 // NaN until resource selection gives the element a timeline.
 _duration: f64 = std.math.nan(f64),
+// A video's size, from its file's headers. Null while there's no metadata,
+// and for a file whose size isn't read.
+_video_size: ?media_duration.Size = null,
 _seeking: bool = false,
 // When the position started advancing, on the scheduler's clock.
 _clock_started: ?u64 = null,
@@ -304,6 +308,7 @@ fn resetForLoad(self: *Media) void {
     self._clock_started = null;
     self._current_time = 0;
     self._duration = std.math.nan(f64);
+    self._video_size = null;
     self._played = null;
     self._ready_state = .HAVE_NOTHING;
     self._network_state = .NETWORK_LOADING;
@@ -509,8 +514,8 @@ fn candidateFailed(self: *Media, c: Candidate, reason: Failure, frame: *Frame) !
 }
 
 pub const Fetched = union(enum) {
-    // null: a format we don't read
-    duration: ?f64,
+    // seconds null: a format we don't read
+    duration: struct { seconds: ?f64 = null, size: ?media_duration.Size = null },
     // An MP4's moov is at `offset` of the file at the URL with this hash.
     seek: struct { offset: u64, url: u64 },
     failed,
@@ -534,7 +539,10 @@ fn fetchSettled(self: *Media, result: Fetched, frame: *Frame, should_delay_load:
 
     self._fetching = false;
     switch (result) {
-        .duration => |duration| try self.resourceLoaded(duration orelse fallback_seconds, frame),
+        .duration => |d| {
+            self._video_size = d.size;
+            try self.resourceLoaded(d.seconds orelse fallback_seconds, frame);
+        },
         .seek => |moov| {
             // A third request is one too many: play it for the fallback time.
             if (self._requests >= 2) {

@@ -15,7 +15,7 @@
 
 // The duration of an audio or video file, from its container headers. Nothing
 // is decoded: MP4, WebM/Matroska, MP3 and WAV are read, other formats have no
-// known duration.
+// known duration. For MP4 and WebM/Matroska, the video's size too.
 
 const std = @import("std");
 
@@ -49,6 +49,21 @@ pub fn parse(bytes: []const u8, offset: u64, total: ?u64) Result {
         return wav(bytes);
     }
     return mp3(bytes, total);
+}
+
+pub const Size = struct { width: u32, height: u32 };
+
+/// The size of the first video track, from the bytes `parse` found the
+/// duration in: an MP4 track header's, or a Matroska video track's display
+/// size (else its pixel size). Null for audio and the other formats.
+pub fn videoSize(bytes: []const u8, offset: u64) ?Size {
+    if (offset > 0 or (bytes.len >= 8 and std.mem.eql(u8, bytes[4..8], "ftyp"))) {
+        return mp4VideoSize(bytes);
+    }
+    if (bytes.len >= 4 and std.mem.eql(u8, bytes[0..4], "\x1a\x45\xdf\xa3")) {
+        return matroskaVideoSize(bytes);
+    }
+    return null;
 }
 
 fn seconds(value: f64) Result {
@@ -163,6 +178,56 @@ fn moov(bytes: []const u8) Result {
     return seconds(@as(f64, @floatFromInt(ticks)) / @as(f64, @floatFromInt(timescale)));
 }
 
+fn mp4VideoSize(bytes: []const u8) ?Size {
+    const moov_box = childBox(bytes, "moov") orelse return null;
+    var pos: usize = 0;
+    while (box(moov_box[pos..])) |b| {
+        const end = boxEnd(moov_box, pos, b.size);
+        if (std.mem.eql(u8, b.kind, "trak")) {
+            if (childBox(moov_box[pos + b.header .. end], "tkhd")) |tkhd| {
+                if (trackSize(tkhd)) |size| return size;
+            }
+        }
+        if (b.size == null or end == moov_box.len) {
+            break;
+        }
+        pos = end;
+    }
+    return null;
+}
+
+// The body of the first box of this kind in `bytes`, which may run past the
+// end of `bytes`.
+fn childBox(bytes: []const u8, kind: *const [4]u8) ?[]const u8 {
+    var pos: usize = 0;
+    while (box(bytes[pos..])) |b| {
+        const end = boxEnd(bytes, pos, b.size);
+        if (std.mem.eql(u8, b.kind, kind)) {
+            return bytes[pos + b.header .. end];
+        }
+        if (b.size == null or end == bytes.len) {
+            return null;
+        }
+        pos = end;
+    }
+    return null;
+}
+
+// A track header's width and height, 16.16 fixed point after the matrix. An
+// audio track's are 0.
+fn trackSize(tkhd: []const u8) ?Size {
+    const at: usize = if (tkhd.len > 0 and tkhd[0] == 1) 88 else 76;
+    if (tkhd.len < at + 8) {
+        return null;
+    }
+    const width = std.mem.readInt(u32, tkhd[at..][0..4], .big) >> 16;
+    const height = std.mem.readInt(u32, tkhd[at + 4 ..][0..4], .big) >> 16;
+    if (width == 0 or height == 0) {
+        return null;
+    }
+    return .{ .width = width, .height = height };
+}
+
 fn mehd(mvex: []const u8) u64 {
     var pos: usize = 0;
     while (box(mvex[pos..])) |b| {
@@ -186,6 +251,13 @@ const ebml_info = 0x1549A966;
 const ebml_cluster = 0x1F43B675;
 const ebml_timecode_scale = 0x2AD7B1;
 const ebml_duration = 0x4489;
+const ebml_tracks = 0x1654AE6B;
+const ebml_track_entry = 0xAE;
+const ebml_video = 0xE0;
+const ebml_pixel_width = 0xB0;
+const ebml_pixel_height = 0xBA;
+const ebml_display_width = 0x54B0;
+const ebml_display_height = 0x54BA;
 
 const Element = struct {
     id: u32,
@@ -229,34 +301,97 @@ fn element(bytes: []const u8, at: usize) ?Element {
 }
 
 fn matroska(bytes: []const u8) Result {
+    // Info comes before the first Cluster, usually right after the SeekHead.
+    const data = segmentChild(bytes, ebml_info) orelse return .unknown;
+    return info(data);
+}
+
+// The data of the Segment's first child with this id, when it comes before
+// the first Cluster and is whole in `bytes`.
+fn segmentChild(bytes: []const u8, id: u32) ?[]const u8 {
     // The EBML header, then the Segment.
-    const header = element(bytes, 0) orelse return .unknown;
-    const header_size = header.size orelse return .unknown;
+    const header = element(bytes, 0) orelse return null;
+    const header_size = header.size orelse return null;
     if (header_size > bytes.len - header.data) {
-        return .unknown;
+        return null;
     }
-    const segment = element(bytes, header.data + @as(usize, @intCast(header_size))) orelse return .unknown;
+    const segment = element(bytes, header.data + @as(usize, @intCast(header_size))) orelse return null;
     if (segment.id != ebml_segment) {
-        return .unknown;
+        return null;
     }
 
-    // Info comes before the first Cluster, usually right after the SeekHead.
     var pos = segment.data;
-    while (element(bytes, pos)) |child| {
-        if (child.id == ebml_cluster) {
-            return .unknown;
+    while (element(bytes, pos)) |el| {
+        if (el.id == ebml_cluster) {
+            return null;
         }
-        const size = child.size orelse return .unknown;
-        if (size > bytes.len - child.data) {
-            return .unknown;
+        const size = el.size orelse return null;
+        if (size > bytes.len - el.data) {
+            return null;
         }
-        const data = bytes[child.data..][0..@intCast(size)];
-        if (child.id == ebml_info) {
-            return info(data);
+        const data = bytes[el.data..][0..@intCast(size)];
+        if (el.id == id) {
+            return data;
         }
-        pos = child.data + data.len;
+        pos = el.data + data.len;
     }
-    return .unknown;
+    return null;
+}
+
+fn matroskaVideoSize(bytes: []const u8) ?Size {
+    const tracks = segmentChild(bytes, ebml_tracks) orelse return null;
+    var it: Children = .{ .bytes = tracks };
+    while (it.next()) |entry| {
+        if (entry.id != ebml_track_entry) continue;
+        var in_entry: Children = .{ .bytes = entry.data };
+        while (in_entry.next()) |video| {
+            if (video.id != ebml_video) continue;
+            var pixel: [2]u64 = .{ 0, 0 };
+            var display: [2]u64 = .{ 0, 0 };
+            var in_video: Children = .{ .bytes = video.data };
+            while (in_video.next()) |field| {
+                switch (field.id) {
+                    ebml_pixel_width => pixel[0] = uint(field.data),
+                    ebml_pixel_height => pixel[1] = uint(field.data),
+                    ebml_display_width => display[0] = uint(field.data),
+                    ebml_display_height => display[1] = uint(field.data),
+                    else => {},
+                }
+            }
+            const size = if (display[0] > 0 and display[1] > 0) display else pixel;
+            if (size[0] == 0 or size[1] == 0 or size[0] > std.math.maxInt(u32) or size[1] > std.math.maxInt(u32)) {
+                return null;
+            }
+            return .{ .width = @intCast(size[0]), .height = @intCast(size[1]) };
+        }
+    }
+    return null;
+}
+
+// The whole children of a Matroska element's data, in order.
+const Children = struct {
+    bytes: []const u8,
+    pos: usize = 0,
+
+    fn next(self: *Children) ?struct { id: u32, data: []const u8 } {
+        const el = element(self.bytes, self.pos) orelse return null;
+        const size = el.size orelse return null;
+        if (size > self.bytes.len - el.data) {
+            return null;
+        }
+        const data = self.bytes[el.data..][0..@intCast(size)];
+        self.pos = el.data + data.len;
+        return .{ .id = el.id, .data = data };
+    }
+};
+
+fn uint(data: []const u8) u64 {
+    if (data.len == 0 or data.len > 8) {
+        return 0;
+    }
+    var value: u64 = 0;
+    for (data) |b| value = value << 8 | b;
+    return value;
 }
 
 fn info(bytes: []const u8) Result {
@@ -514,6 +649,49 @@ test "media duration: unknown formats" {
     try testing.expectEqual(@as(Result, .unknown), parse("<!DOCTYPE html>", 0, 15));
     try testing.expectEqual(@as(Result, .unknown), parse("#EXTM3U\n#EXT-X-VERSION:3\n", 0, null));
     try testing.expectEqual(@as(Result, .unknown), parse("OggS\x00\x02", 0, null));
+}
+
+test "media duration: video size" {
+    const fast = @embedFile("tests/fixtures/media/30s_faststart.mp4");
+    try testing.expectEqual(Size{ .width = 16, .height = 16 }, videoSize(fast, 0).?);
+    const last = @embedFile("tests/fixtures/media/30s_moov_last.mp4");
+    try testing.expectEqual(Size{ .width = 32, .height = 32 }, videoSize(last[27099..], 27099).?);
+    // moov isn't in the prefix
+    try testing.expectEqual(null, videoSize(last[0..prefix_size], 0));
+
+    const webm = @embedFile("tests/fixtures/media/30s.webm");
+    try testing.expectEqual(Size{ .width = 16, .height = 16 }, videoSize(webm, 0).?);
+    try testing.expectEqual(null, videoSize(webm[0..40], 0));
+
+    try testing.expectEqual(null, videoSize(@embedFile("tests/fixtures/media/30s_xing_head.mp3"), 0));
+    try testing.expectEqual(null, videoSize("", 0));
+}
+
+test "media duration: MP4 video size from a v1 track header, after an audio track" {
+    // ftyp, then moov: an audio trak (tkhd v0, 0 x 0), a video trak (tkhd v1,
+    // 640 x 360)
+    var file: [16 + 8 + (8 + 8 + 84) + (8 + 8 + 96)]u8 = @splat(0);
+    @memcpy(file[0..16], "\x00\x00\x00\x10ftypisom\x00\x00\x00\x00");
+    std.mem.writeInt(u32, file[16..20], file.len - 16, .big);
+    @memcpy(file[20..24], "moov");
+    var pos: usize = 24;
+    for ([_]struct { version: u8, len: u32, width: u32, height: u32 }{
+        .{ .version = 0, .len = 84, .width = 0, .height = 0 },
+        .{ .version = 1, .len = 96, .width = 640, .height = 360 },
+    }) |t| {
+        std.mem.writeInt(u32, file[pos..][0..4], 16 + t.len, .big);
+        @memcpy(file[pos + 4 ..][0..4], "trak");
+        std.mem.writeInt(u32, file[pos + 8 ..][0..4], 8 + t.len, .big);
+        @memcpy(file[pos + 12 ..][0..4], "tkhd");
+        const body = file[pos + 16 ..][0..t.len];
+        body[0] = t.version;
+        std.mem.writeInt(u32, body[t.len - 8 ..][0..4], t.width << 16, .big);
+        std.mem.writeInt(u32, body[t.len - 4 ..][0..4], t.height << 16, .big);
+        pos += 16 + t.len;
+    }
+    try testing.expectEqual(Size{ .width = 640, .height = 360 }, videoSize(&file, 0).?);
+    // cut inside the video track's header
+    try testing.expectEqual(null, videoSize(file[0 .. file.len - 4], 0));
 }
 
 fn expectSeconds(expected: f64, result: Result) !void {
