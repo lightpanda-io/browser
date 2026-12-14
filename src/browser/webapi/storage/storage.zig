@@ -40,6 +40,10 @@ pub const Shed = struct {
         self._origins.deinit(allocator);
     }
 
+    pub fn get(self: *const Shed, origin: []const u8) ?*Bucket {
+        return self._origins.get(origin);
+    }
+
     pub fn getOrPut(self: *Shed, allocator: Allocator, origin: []const u8) !*Bucket {
         const gop = try self._origins.getOrPut(allocator, origin);
         if (gop.found_existing) return gop.value_ptr.*;
@@ -144,6 +148,10 @@ pub const Lookup = struct {
             i += 1;
         }
         return null;
+    }
+
+    pub fn iterator(self: *const Lookup) std.StringHashMapUnmanaged([]const u8).Iterator {
+        return self._data.iterator();
     }
 
     pub fn getLength(self: *const Lookup) u32 {
