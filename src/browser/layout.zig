@@ -4071,8 +4071,14 @@ fn gridItemWidth(item: *Element, grid: *Element, edges: Edges, owner: *Frame) f6
     const tracks = gridTrackCount(grid, owner);
     const gap = style_manager.gap(grid, .width);
     const placed = style_manager.gridItem(item, grid);
-    const span: f64 = @floatFromInt(Flow.gridSpan(placed.column, tracks));
-    const area = gridTrackWidth(grid, tracks, gap, owner) * span + gap * (span - 1);
+    const span = Flow.gridSpan(placed.column, tracks);
+    const area = if (gridWidths(grid, tracks, gap, owner)) |w| blk: {
+        // The columns it's placed in, from the one gridItemLeft finds
+        const column = @min(gridColumnOf(item, grid, tracks, owner), tracks - 1);
+        var sum: f64 = gap * @as(f64, @floatFromInt(span - 1));
+        for (column..@min(column + span, tracks)) |c| sum += w.width[c];
+        break :blk sum;
+    } else gridTrackWidth(grid, tracks, gap, owner) * @as(f64, @floatFromInt(span)) + gap * @as(f64, @floatFromInt(span - 1));
     const width = @max(0, area - style_manager.inlineMargins(item, area));
     return if (placed.fits) fitContent(item, width, edges, owner) else width;
 }
@@ -4109,10 +4115,124 @@ pub fn gridItemLeft(item: *Element, grid: *Element, owner: *Frame) f64 {
         .grid => |tracks| tracks,
         .block, .row => return 0,
     };
-    _ = boxOffset(item, grid, owner);
-    const column = if (style_manager.layout_memo.getCachedPlacement(item, grid)) |placement| placement.column else gridColumnByWalk(item, grid, tracks, owner);
+    const column = gridColumnOf(item, grid, tracks, owner);
     const gap = style_manager.gap(grid, .width);
+    if (gridWidths(grid, tracks, gap, owner)) |w| {
+        var left: f64 = 0;
+        for (0..@min(column, tracks)) |c| left += w.width[c] + gap;
+        return left;
+    }
     return (gridTrackWidth(grid, tracks, gap, owner) + gap) * @as(f64, @floatFromInt(column));
+}
+
+fn gridColumnOf(item: *Element, grid: *Element, tracks: u32, owner: *Frame) u32 {
+    _ = boxOffset(item, grid, owner);
+    return if (owner._style_manager.layout_memo.getCachedPlacement(item, grid)) |placement| placement.column else gridColumnByWalk(item, grid, tracks, owner);
+}
+
+const GridWidths = struct { width: [8]f64 = @splat(0) };
+
+// A wrapping grid's column widths from the sizes it declares (StyleManager.gridTrackSizes):
+// lengths and percentages (of its width) first, an auto or min-content one its first item's
+// content; what's left goes to the fr ones by their fr and to the capped ones
+// (minmax(0, 948px)), no wider than their cap. Null when the sizes aren't known: the columns then
+// share the width evenly (gridTrackWidth).
+fn gridWidths(grid: *Element, tracks: u32, gap: f64, owner: *Frame) ?GridWidths {
+    const style_manager = &owner._style_manager;
+    const sizes = style_manager.gridTrackSizes(grid);
+    if (sizes == 0 or tracks == 0 or tracks > 8) {
+        return null;
+    }
+    const Kind = StyleManager.GridTrackKind;
+    const inner = innerWidth(grid, owner);
+    var out: GridWidths = .{};
+    var kinds: [8]Kind = @splat(.none);
+    var values: [8]f64 = @splat(0);
+    var fixed: f64 = 0;
+    for (0..tracks) |i| {
+        const encoded: u16 = @truncate(sizes >> @as(u7, @intCast(i * 16)));
+        kinds[i] = @fromBackingInt(@intCast(encoded >> 13));
+        values[i] = @floatFromInt(encoded & 0x1fff);
+        out.width[i] = switch (kinds[i]) {
+            .none => return null,
+            .px => values[i],
+            .percent => inner * values[i] / 1000,
+            .auto, .min_content => gridColumnContent(grid, @intCast(i), tracks, kinds[i] == .min_content, owner),
+            .fr, .capped => 0,
+        };
+        fixed += out.width[i];
+    }
+    var rest = inner - gap * @as(f64, @floatFromInt(tracks - 1)) - fixed;
+    // The flexible ones: fr by their fr, a capped one as 1fr until it reaches its cap
+    var capped_done: [8]bool = @splat(false);
+    var any_flex = false;
+    while (true) {
+        var weight: f64 = 0;
+        for (0..tracks) |i| switch (kinds[i]) {
+            .fr => weight += values[i] / 100,
+            .capped => if (!capped_done[i]) {
+                weight += 1;
+            },
+            else => {},
+        };
+        if (weight == 0) break;
+        any_flex = true;
+        const share = @max(0, rest) / weight;
+        // A cap below its share: it takes its cap, and the others share what's left again
+        var capped_one = false;
+        for (0..tracks) |i| {
+            if (kinds[i] == .capped and !capped_done[i] and share > values[i]) {
+                out.width[i] = values[i];
+                capped_done[i] = true;
+                rest -= values[i];
+                capped_one = true;
+            }
+        }
+        if (capped_one) continue;
+        for (0..tracks) |i| switch (kinds[i]) {
+            .fr => out.width[i] = share * values[i] / 100,
+            .capped => if (!capped_done[i]) {
+                out.width[i] = share;
+            },
+            else => {},
+        };
+        break;
+    }
+    // No flexible column: the auto ones share what's left (stretched, as justify-content: normal)
+    if (!any_flex and rest > 0) {
+        var autos: f64 = 0;
+        for (0..tracks) |i| {
+            if (kinds[i] == .auto) autos += 1;
+        }
+        if (autos > 0) {
+            for (0..tracks) |i| {
+                if (kinds[i] == .auto) out.width[i] += rest / autos;
+            }
+        }
+    }
+    return out;
+}
+
+// The content width of a grid's first item placed alone in column `column`: its min-content or
+// max-content width, with its padding and margins; 0 when none is
+fn gridColumnContent(grid: *Element, column: u32, tracks: u32, min: bool, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    var flow: Flow = .{ .mode = .{ .grid = tracks } };
+    var next = grid.asNode().flatFirstChild(owner);
+    while (next) |node| : (next = node.flatNextSibling(owner)) {
+        const el = node.is(Element) orelse continue;
+        switch (style_manager.flowRole(el)) {
+            .none, .out_of_flow => continue,
+            .block, .line, .float, .line_break => {},
+        }
+        const cell = flow.gridCell(el, tracks, owner);
+        flow.column = cell.column + cell.span;
+        if (cell.column != column or cell.span != 1) continue;
+        const edges: Edges = .of(el, .width, false, owner);
+        const content = if (min) contentWidth(el, .min, owner) else contentWidth(el, .clipped, owner);
+        return content + edges.padding + inlineMargins(el, owner);
+    }
+    return 0;
 }
 
 // The item's column without the cache: the row replayed from its first item
