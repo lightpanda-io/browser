@@ -1,0 +1,38 @@
+<!doctype html>
+<button id="opener">Open</button>
+<dialog id="first"><button id="x" autofocus>First</button></dialog>
+<dialog id="second"><button id="y" autofocus>Second</button><button id="alternate">Alternate</button></dialog>
+<script>
+  const byId = id => document.getElementById(id);
+  const a = byId('first'), b = byId('second');
+  let recipient;
+  document.addEventListener('keydown', event => {
+    if (event.isTrusted && event.key === 'ArrowRight') recipient = event.target.id;
+  });
+
+  function reentrant() {
+    byId('x').addEventListener('focus', () => {
+      a.close();
+      b.showModal();
+    }, { once: true });
+    // A stale focusin after B has opened would redirect the next key.
+    byId('x').addEventListener('focusin', () => byId('alternate').focus(), { once: true });
+    a.showModal();
+  }
+  function closeLower() {
+    a.showModal();
+    b.showModal();
+    a.close();
+  }
+  function reattach() {
+    a.show();
+    a.remove();
+    document.body.append(a);
+    byId('x').focus();
+    a.close();
+  }
+  function nestedFallback() {
+    a.innerHTML = '<dialog open id="inner"><button autofocus>Inner</button></dialog><button>Later</button>';
+    a.show();
+  }
+</script>

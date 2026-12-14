@@ -361,3 +361,76 @@
     testing.expectEqual('via-formmethod', dialog.returnValue)
   }
 </script>
+
+<script id="focus_on_open_and_close">
+  {
+    const opener = document.body.appendChild(document.createElement('button'))
+    const dialog = document.body.appendChild(document.createElement('dialog'))
+    dialog.innerHTML = '<button disabled>Disabled</button><button id="fallback">Close</button><input autofocus>'
+    const fallback = dialog.querySelector('#fallback')
+    const field = dialog.querySelector('input')
+    for (const method of ['showModal', 'show']) {
+      opener.focus()
+      dialog[method]()
+      testing.expectEqual(field, document.activeElement)
+      fallback.focus()
+      dialog[method]()
+      testing.expectEqual(fallback, document.activeElement)
+      dialog.close()
+      testing.expectEqual(opener, document.activeElement)
+    }
+    field.removeAttribute('autofocus')
+    dialog.showModal()
+    testing.expectEqual(fallback, document.activeElement)
+    dialog.close()
+    dialog.autofocus = true
+    dialog.showModal()
+    testing.expectEqual(fallback, document.activeElement)
+    dialog.close()
+    dialog.removeAttribute('autofocus')
+    dialog.replaceChildren()
+    dialog.showModal()
+    testing.expectEqual(dialog, document.activeElement)
+    dialog.close()
+    testing.expectEqual(opener, document.activeElement)
+
+    // Closing a non-modal dialog must preserve a newer choice outside it.
+    const other = document.body.appendChild(document.createElement('button'))
+    dialog.show()
+    other.focus()
+    dialog.close()
+    testing.expectEqual(other, document.activeElement)
+    other.remove()
+    dialog.remove()
+    opener.remove()
+  }
+</script>
+
+<script id="close_with_hidden_focus" type=module>
+  const state = await testing.async();
+  const nextRendering = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+  const opener = document.body.appendChild(document.createElement('button'));
+  const dialog = document.body.appendChild(document.createElement('dialog'));
+  dialog.innerHTML = '<button>Inside</button>';
+  const inside = dialog.firstChild;
+  opener.focus();
+  dialog.showModal();
+  const openActive = document.activeElement;
+
+  // the opener can't take focus back, so it stays on the now-hidden button
+  opener.disabled = true;
+  dialog.close();
+  const syncActive = document.activeElement;
+  await nextRendering();
+  const fixedActive = document.activeElement;
+  dialog.remove();
+  opener.remove();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(inside, openActive);
+    testing.expectEqual(inside, syncActive);
+    testing.expectEqual(document.body, fixedActive);
+  });
+</script>
