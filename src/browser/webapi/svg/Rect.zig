@@ -106,7 +106,7 @@ fn current(self: *const Rect) Value {
     return parse(raw) orelse .{};
 }
 
-fn parse(raw: []const u8) ?Value {
+pub fn parse(raw: []const u8) ?Value {
     var numbers: [4]f64 = undefined;
     var scanner: NumberScanner = .{ .input = raw };
     for (&numbers) |*n| {

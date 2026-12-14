@@ -15,6 +15,10 @@
 
 const std = @import("std");
 
+const h5e = @import("parser/html5ever.zig");
+const units = @import("css/units.zig");
+const SvgRect = @import("webapi/svg/Rect.zig");
+
 pub const Dimensions = struct { width: u32, height: u32 };
 
 /// Read only the image header. The caller supplies a bounded prefix; an
@@ -54,7 +58,7 @@ pub fn parse(bytes: []const u8) ?Dimensions {
     if (bytes.len >= 16 and std.mem.eql(u8, bytes[4..8], "ftyp")) {
         return avif(bytes);
     }
-    return null;
+    return svg(bytes);
 }
 
 // An ISOBMFF box: its four-character type and its body (header skipped).
@@ -196,6 +200,70 @@ fn property(ipco: []const u8, index: u16) ?Box {
     }
     return null;
 }
+
+// As browsers size an SVG image, from its root element's attributes: width
+// and height when they're absolute lengths; a missing one from the other and
+// the viewBox's ratio, else 300 wide or 150 tall (the replaced-element
+// default). `style` is ignored, as in Chrome.
+fn svg(bytes: []const u8) ?Dimensions {
+    const root = "svg";
+    var attrs: SvgAttributes = .{};
+    if (!h5e.xml5ever_root_element(bytes.ptr, bytes.len, root, root.len, &attrs, SvgAttributes.collect)) {
+        return null;
+    }
+    var width = attrs.width;
+    var height = attrs.height;
+    if (width == null and height == null) {
+        width = 300;
+    }
+    if (width == null) {
+        width = if (attrs.ratio) |r| height.? * r else 300;
+    }
+    if (height == null) {
+        height = if (attrs.ratio) |r| width.? / r else 150;
+    }
+    const w = @round(width.?);
+    const h = @round(height.?);
+    if (w > std.math.maxInt(u32) or h > std.math.maxInt(u32)) {
+        return null;
+    }
+    return valid(@intFromFloat(w), @intFromFloat(h));
+}
+
+const SvgAttributes = struct {
+    width: ?f64 = null,
+    height: ?f64 = null,
+    ratio: ?f64 = null,
+
+    fn collect(ctx: *anyopaque, name: h5e.StringSlice, value: h5e.StringSlice) callconv(.c) void {
+        const self: *SvgAttributes = @ptrCast(@alignCast(ctx));
+        const n = name.slice();
+        if (std.mem.eql(u8, n, "width")) {
+            self.width = length(value.slice());
+        } else if (std.mem.eql(u8, n, "height")) {
+            self.height = length(value.slice());
+        } else if (std.mem.eql(u8, n, "viewBox")) {
+            const box = SvgRect.parse(value.slice()) orelse return;
+            if (box.width > 0 and box.height > 0) {
+                self.ratio = box.width / box.height;
+            }
+        }
+    }
+
+    // An absolute length in CSS pixels, em and rem at 16px; null for a
+    // percentage, another relative unit or a negative length.
+    fn length(text: []const u8) ?f64 {
+        const parsed = units.parse(text) catch return null;
+        if (parsed.value < 0) {
+            return null;
+        }
+        const factor = switch (parsed.unit) {
+            .em, .rem => 16,
+            else => units.absoluteLengthFactor(parsed.unit) orelse return null,
+        };
+        return parsed.value * factor;
+    }
+};
 
 fn jpeg(bytes: []const u8) ?Dimensions {
     var orientation: u16 = 1;
@@ -357,9 +425,37 @@ test "image dimensions: AVIF" {
     try testing.expectEqual(null, parse(whole[0..60]));
 }
 
+test "image dimensions: SVG" {
+    const cases = [_]struct { []const u8, ?Dimensions }{
+        .{ "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='40'/>", .{ .width = 120, .height = 40 } },
+        .{ "<svg width=\"120px\" height=\"40.5px\">", .{ .width = 120, .height = 41 } },
+        .{ "<svg width='120' height='40' viewBox='0 0 10 10'>", .{ .width = 120, .height = 40 } },
+        .{ "<svg viewBox='0 0 200 50'>", .{ .width = 300, .height = 75 } },
+        .{ "<svg width='100' viewBox='0 0 200 50'>", .{ .width = 100, .height = 25 } },
+        .{ "<svg height='100' viewBox='0,0,200,50'>", .{ .width = 400, .height = 100 } },
+        .{ "<svg width='100'>", .{ .width = 100, .height = 150 } },
+        .{ "<svg>", .{ .width = 300, .height = 150 } },
+        .{ "<svg width='100%' height='50%' viewBox='0 0 200 50'>", .{ .width = 300, .height = 75 } },
+        .{ "<svg width='2em' height='1em'>", .{ .width = 32, .height = 16 } },
+        .{ "<svg width='72pt' height='36pt'>", .{ .width = 96, .height = 48 } },
+        .{ "<svg width='10mm' height='5mm'>", .{ .width = 38, .height = 19 } },
+        .{ "\xef\xbb\xbf<?xml version='1.0'?>\n<!-- logo -->\n<!DOCTYPE svg>\n<svg\n  data-x='width=\"9\"'\n  width = '64' height=\"32\">", .{ .width = 64, .height = 32 } },
+        .{ "<svg style='width:50px' width='100' height='40'>", .{ .width = 100, .height = 40 } },
+        .{ "<svgx width='1' height='1'>", null },
+        .{ "<html><svg width='1' height='1'>", null },
+        .{ "<svg width='10' height='1", null }, // cut off before '>'
+        // An internal DTD subset (old Illustrator exports): its '>'s don't end the doctype
+        .{ "<?xml version='1.0'?><!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'svg11.dtd' [ <!ENTITY ns_svg 'http://www.w3.org/2000/svg'> ]><svg xmlns='&ns_svg;' width='64' height='32'>", .{ .width = 64, .height = 32 } },
+        .{ "<svg data-a='x>y' width='64' height='32'>", .{ .width = 64, .height = 32 } },
+        .{ "text<svg width='64' height='32'>", null },
+    };
+    for (cases) |c| {
+        try testing.expectEqual(c[1], parse(c[0]));
+    }
+}
+
 test "image dimensions: truncated or invalid headers" {
     try testing.expectEqual(null, parse("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00"));
     try testing.expectEqual(null, parse("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x00\x00\x00\x00\x01"));
     try testing.expectEqual(null, parse("\xff\xd8\xff\xe1\x00\xff\x00"));
-    try testing.expectEqual(null, parse("<svg width='10' height='20'></svg>"));
 }

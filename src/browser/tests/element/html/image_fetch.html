@@ -113,9 +113,8 @@
   state.resolve();
   await state.done(() => {
     testing.expectEqual("load", evt);
-    testing.diverges('Lightpanda does not parse SVG for a natural size', () => {
-      testing.expectEqual(0, img.naturalWidth);
-    });
+    // An SVG with no size of its own: 300x150, as browsers give it
+    testing.expectEqual(300, img.naturalWidth);
   });
 </script>
 
