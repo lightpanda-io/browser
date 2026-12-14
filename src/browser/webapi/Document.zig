@@ -1737,7 +1737,7 @@ fn writeInternal(self: *Document, text: []const []const u8, append_newline: bool
     const has_insertion_point = self._script_created_parser != null or
         (self._current_script != null and self._current_script_parser_blocking and frame._load_state == .parsing);
     if (!has_insertion_point and self._ignore_destructive_writes_counter > 0) {
-        log.warn(.dom, "document.write ignored", .{ .reason = "async or deferred external script" });
+        log.debug(.dom, "document.write ignored", .{ .reason = "async or deferred external script" });
         return;
     }
 
