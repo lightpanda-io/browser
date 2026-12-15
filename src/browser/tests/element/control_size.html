@@ -15,6 +15,9 @@
 <div style="display:flex; width:600px"><input id=grows class=bare style="flex:1"><div style="width:200px"></div></div>
 <div id=wrapper style="display:inline-block"><input id=wrapped class=bare></div>
 <div><input id=checkbox class=bare type=checkbox><input id=radio class=bare type=radio></div>
+<div><input id=file class=bare type=file></div>
+<div><input id=files class=bare type=file multiple></div>
+<div><label id=file_label>A file <input id=file_in_label class=bare type=file></label></div>
 <div><textarea id=cols20 class=bare></textarea></div>
 <div><textarea id=cols30 class=bare cols=30></textarea></div>
 <div><textarea id=cols40 class=bare cols=40></textarea></div>
@@ -52,6 +55,21 @@
     testing.expectEqual(13, rect.width);
     testing.expectEqual(13, rect.height);
   }
+}
+</script>
+
+<script id=file_input>
+{
+  // A button and a label beside it: wider than a button alone, a line tall
+  const rect = (id) => document.getElementById(id).getBoundingClientRect();
+  for (const id of ['file', 'files', 'file_in_label']) {
+    testing.expectTrue(rect(id).width > 100);
+    testing.expectTrue(rect(id).height > 10 && rect(id).height < 40);
+  }
+  testing.expectEqual(rect('file').width, rect('files').width);
+  // a click in its middle lands on it, not on its label
+  const r = rect('file_in_label');
+  testing.expectEqual('file_in_label', document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).id);
 }
 </script>
 

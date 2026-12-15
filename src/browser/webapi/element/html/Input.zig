@@ -151,6 +151,11 @@ pub fn naturalSize(self: *const Input, comptime axis: Element.Axis, font_size: f
             .width => text_measure.width("0", font_size) * @as(f64, @floatFromInt(self.size())) + font_size * 1.25,
             .height => font_size * text_measure.LINE_HEIGHT,
         },
+        // A "Choose File" button and the "No file chosen" label beside it
+        .file => switch (axis) {
+            .width => text_measure.width("Choose File", font_size) + text_measure.width("No file chosen", font_size) + font_size * 1.25,
+            .height => font_size * text_measure.LINE_HEIGHT,
+        },
         else => null,
     };
 }
