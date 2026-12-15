@@ -592,7 +592,9 @@ const Env = struct {
             return 1;
         }
         const cpus = std.Thread.getCpuCount() catch 1;
-        return @min(cpus, 4);
+        // Past 16 the floor is shard startup plus the slowest test, while
+        // each shard still costs ~250MB.
+        return @min(cpus, 16);
     }
 
     fn readEnvInt(map: *const std.process.Environ.Map, key: []const u8) ?usize {
