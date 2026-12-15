@@ -314,6 +314,20 @@ pub extern fn SSL_CTX_set1_verify_cert_store(ctx: ?*SSL_CTX, store: ?*X509_STORE
 pub extern fn SSL_CTX_new(method: *const SSL_METHOD) ?*SSL_CTX;
 pub extern fn SSL_CTX_free(ctx: *SSL_CTX) void;
 pub extern fn SSL_CTX_set1_curves_list(ctx: *SSL_CTX, curves: [*:0]const u8) c_int;
+pub extern fn SSL_CTX_set_grease_enabled(ctx: *SSL_CTX, enabled: c_int) void;
+
+const struct_ssl_st = opaque {};
+pub const SSL = struct_ssl_st;
+const struct_cbb_st = opaque {};
+const CBB = struct_cbb_st;
+const struct_crypto_buffer_st = opaque {};
+pub const CRYPTO_BUFFER = struct_crypto_buffer_st;
+pub extern fn CRYPTO_BUFFER_alloc(out_data: *[*]u8, len: usize) ?*CRYPTO_BUFFER;
+pub extern fn CRYPTO_BUFFER_free(buf: *CRYPTO_BUFFER) void;
+
+const CertCompressFn = *const fn (ssl: *SSL, out: *CBB, in: [*]const u8, in_len: usize) callconv(.c) c_int;
+const CertDecompressFn = *const fn (ssl: *SSL, out: **CRYPTO_BUFFER, uncompressed_len: usize, in: [*]const u8, in_len: usize) callconv(.c) c_int;
+pub extern fn SSL_CTX_add_cert_compression_alg(ctx: *SSL_CTX, alg_id: u16, compress: ?CertCompressFn, decompress: ?CertDecompressFn) c_int;
 
 const struct_ssl_method_st = opaque {};
 const SSL_METHOD = struct_ssl_method_st;

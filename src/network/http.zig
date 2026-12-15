@@ -22,6 +22,7 @@ const lp = @import("lightpanda");
 const URL = @import("../browser/URL.zig");
 const Config = @import("../Config.zig");
 const sys_net = @import("../sys/net.zig");
+const brotli = @import("../sys/brotli.zig");
 const libcurl = @import("../sys/libcurl.zig");
 const crypto = @import("../sys/libcrypto.zig");
 
@@ -576,27 +577,12 @@ pub const Connection = struct {
         }
 
         // TLS.
+        try libcurl.curl_easy_setopt(self._easy, .ssl_ctx_function, sslCtxCallback);
         if (config.tlsVerifyHost()) {
-            // Provide certificate store to connection's SSL_CTX.
-            try libcurl.curl_easy_setopt(self._easy, .ssl_ctx_function, &(struct {
-                fn wrap(
-                    _: *libcurl.Curl,
-                    raw_ssl_ctx: *anyopaque,
-                    raw_x509_store: *anyopaque,
-                ) callconv(.c) libcurl.CurlCode {
-                    const ssl_ctx: *crypto.SSL_CTX = @ptrCast(raw_ssl_ctx);
-                    const store: *crypto.X509_STORE = @ptrCast(raw_x509_store);
-
-                    const result = crypto.SSL_CTX_set1_verify_cert_store(ssl_ctx, store);
-                    if (result != 1) {
-                        return libcurl.CURLE.ABORTED_BY_CALLBACK;
-                    }
-                    return libcurl.CURLE.OK;
-                }
-            }).wrap);
-            // Pass our store to CURLOPT_SSL_CTX_FUNCTION.
             try libcurl.curl_easy_setopt(self._easy, .ssl_ctx_data, certificates.store);
         } else {
+            // No store: if CDP turns verification back on, curl keeps its defaults.
+            try libcurl.curl_easy_setopt(self._easy, .ssl_ctx_data, null);
             try libcurl.curl_easy_setopt(self._easy, .ssl_verify_host, false);
             try libcurl.curl_easy_setopt(self._easy, .ssl_verify_peer, false);
 
@@ -628,6 +614,43 @@ pub const Connection = struct {
             try libcurl.curl_easy_setopt(self._easy, .opensocket_function, opensocketCallback);
             try libcurl.curl_easy_setopt(self._easy, .opensocket_data, @constCast(filter));
         }
+    }
+
+    // Runs for every new TLS connection. `data` is our X509_STORE or null when
+    // verification is off
+    fn sslCtxCallback(_: *libcurl.Curl, raw_ssl_ctx: *anyopaque, data: ?*anyopaque) callconv(.c) libcurl.CurlCode {
+        const ssl_ctx: *crypto.SSL_CTX = @ptrCast(raw_ssl_ctx);
+        if (data) |raw_store| {
+            const store: *crypto.X509_STORE = @ptrCast(raw_store);
+            if (crypto.SSL_CTX_set1_verify_cert_store(ssl_ctx, store) != 1) {
+                return libcurl.CURLE.ABORTED_BY_CALLBACK;
+            }
+        }
+
+        // keeps servers from breaking on values they don't know.
+        crypto.SSL_CTX_set_grease_enabled(ssl_ctx, 1);
+
+        // the server's chain arrives brotli-compressed
+        if (crypto.SSL_CTX_add_cert_compression_alg(ssl_ctx, cert_compression_brotli, null, decompressCertBrotli) != 1) {
+            return libcurl.CURLE.ABORTED_BY_CALLBACK;
+        }
+        return libcurl.CURLE.OK;
+    }
+
+    const cert_compression_brotli: u16 = 2;
+
+    // BoringSSL has already capped uncompressed_len at max_cert_list.
+    fn decompressCertBrotli(_: *crypto.SSL, out: **crypto.CRYPTO_BUFFER, uncompressed_len: usize, in: [*]const u8, in_len: usize) callconv(.c) c_int {
+        var buf: [*]u8 = undefined;
+        const decompressed = crypto.CRYPTO_BUFFER_alloc(&buf, uncompressed_len) orelse return 0;
+
+        var len = uncompressed_len;
+        if (brotli.BrotliDecoderDecompress(in_len, in, &len, buf) != .success or len != uncompressed_len) {
+            crypto.CRYPTO_BUFFER_free(decompressed);
+            return 0;
+        }
+        out.* = decompressed;
+        return 1;
     }
 
     fn discardBody(_: [*]const u8, count: usize, len: usize, _: ?*anyopaque) callconv(.c) usize {
