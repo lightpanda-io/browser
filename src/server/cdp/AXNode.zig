@@ -578,6 +578,39 @@ pub const Writer = struct {
         return props;
     }
 
+    /// Null unless the resolved role is heading. Like Chrome, aria-level wins
+    /// when it is 1-9, unparseable or non-positive values read as 1, and other
+    /// headings fall back to their tag, then to the implicit level 2.
+    pub fn headingLevel(el: *DOMNode.Element, role: []const u8) ?u8 {
+        if (!std.ascii.eqlIgnoreCase(role, "heading")) return null;
+        const raw = el.getAttributeSafe(.wrap("aria-level")) orelse "";
+        if (raw.len != 0) {
+            const level = parseIntLoose(raw) orelse 1;
+            if (level < 1) return 1;
+            if (level <= 9) return @intCast(level);
+        }
+        return switch (el.getTag()) {
+            .h1 => 1,
+            .h2 => 2,
+            .h3 => 3,
+            .h4 => 4,
+            .h5 => 5,
+            .h6 => 6,
+            else => 2,
+        };
+    }
+
+    /// Blink's StringToIntLoose: leading whitespace and trailing garbage are allowed.
+    fn parseIntLoose(raw: []const u8) ?i32 {
+        const s = std.mem.trimStart(u8, raw, &std.ascii.whitespace);
+        var end: usize = 0;
+        if (end < s.len and (s[end] == '+' or s[end] == '-')) end += 1;
+        const digits = end;
+        while (end < s.len and std.ascii.isDigit(s[end])) end += 1;
+        if (end == digits) return null;
+        return std.fmt.parseInt(i32, s[0..end], 10) catch null;
+    }
+
     fn writeAXProperties(self: *const Writer, axnode: AXNode, w: anytype) !void {
         const frame = self.frame;
         const dom_node = axnode.dom;
@@ -593,13 +626,11 @@ pub const Writer = struct {
             .cdata => return,
             .element => {
                 const el = dom_node.subtype(DOMNode.Element);
+                const role = try axnode.getRole();
+                if (headingLevel(el, role)) |level| {
+                    try self.writeAXProperty(.{ .name = .level, .value = .{ .integer = level } }, w);
+                }
                 switch (el.getTag()) {
-                    .h1 => try self.writeAXProperty(.{ .name = .level, .value = .{ .integer = 1 } }, w),
-                    .h2 => try self.writeAXProperty(.{ .name = .level, .value = .{ .integer = 2 } }, w),
-                    .h3 => try self.writeAXProperty(.{ .name = .level, .value = .{ .integer = 3 } }, w),
-                    .h4 => try self.writeAXProperty(.{ .name = .level, .value = .{ .integer = 4 } }, w),
-                    .h5 => try self.writeAXProperty(.{ .name = .level, .value = .{ .integer = 5 } }, w),
-                    .h6 => try self.writeAXProperty(.{ .name = .level, .value = .{ .integer = 6 } }, w),
                     .img => {
                         const img = el.as(DOMNode.Element.Html.Image);
                         const uri = try img.getSrc(self.frame);
@@ -743,7 +774,7 @@ pub const Writer = struct {
                 }
 
                 // Resolved roles gate states. Native select/input states are handled above.
-                const aria = ariaProperties(el, try axnode.getRole());
+                const aria = ariaProperties(el, role);
                 if (aria.expanded) |expanded| {
                     try self.writeAXProperty(.{ .name = .expanded, .value = .{ .booleanOrUndefined = expanded } }, w);
                 }
@@ -2188,6 +2219,30 @@ test "AXNode: role attribute token list" {
     try testing.expectEqual("heading", try AXNode.fromNode(child).getRole());
     child = child.nextSibling().?;
     try testing.expectEqual("heading", try AXNode.fromNode(child).getRole());
+}
+
+test "AXNode: heading level honors aria-level like Chrome" {
+    var page = try testing.pageTest("cdp/accname.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const div = try frame.window._document.createElement("div", null, frame);
+    try Frame.parse.htmlAsChildren(frame, div.asNode(),
+        \\<h3></h3><h3 aria-level="5"></h3><div role="heading" aria-level="4"></div>
+        \\<div role="Heading"></div><h2 aria-level="10"></h2><div role="heading" aria-level="10"></div>
+        \\<div role="heading" aria-level="0"></div><h4 aria-level="abc"></h4><h4 aria-level=" +3x"></h4>
+        \\<h5 aria-level=""></h5><h1 role="button" aria-level="3"></h1><div aria-level="3"></div>
+    );
+
+    const expected = [_]?u8{ 3, 5, 4, 2, 2, 2, 1, 1, 3, 5, null, null };
+    var child = div.firstElementChild();
+    for (expected) |level| {
+        const el = child.?;
+        const role = try AXNode.fromNode(el.asNode()).getRole();
+        try testing.expectEqual(level, AXNode.Writer.headingLevel(el, role));
+        child = el.nextElementSibling();
+    }
+    try testing.expectEqual(null, child);
 }
 
 test "AXNode: writer maps password input to textbox" {
