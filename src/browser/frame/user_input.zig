@@ -354,6 +354,17 @@ fn dispatchPointer(
         .metaKey = g.modifiers.meta,
     }, owner);
     const cancelled = try owner._event_manager.dispatchCancelable(target, event.asEvent());
+    // Light dismiss is not a cancelable default action: a listener can see the
+    // trusted pointer event and the popover is already closed afterwards.
+    if (comptime std.mem.eql(u8, typ, "pointerdown") or std.mem.eql(u8, typ, "pointerup")) {
+        if (!owner.window._closed) {
+            if (target.is(Node)) |node| {
+                popover.lightDismiss(node, std.mem.eql(u8, typ, "pointerdown"), owner) catch |err| {
+                    log.debug(.frame, "popover light dismiss", .{ .err = err, .type = typ });
+                };
+            }
+        }
+    }
     return cancelled or owner.window._closed;
 }
 
