@@ -302,6 +302,10 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
                 return frame.local_arena.print("{d}px", .{used}) catch "0px";
             }
         },
+        .top => if (computedInset(.vertical, .start, element, style_manager, owner, frame)) |value| return value,
+        .bottom => if (computedInset(.vertical, .end, element, style_manager, owner, frame)) |value| return value,
+        .left => if (computedInset(.horizontal, .start, element, style_manager, owner, frame)) |value| return value,
+        .right => if (computedInset(.horizontal, .end, element, style_manager, owner, frame)) |value| return value,
         else => {},
     }
     const inherited = declaredOrInherited(frame.local_arena, style_manager, element, id, owner);
@@ -329,6 +333,80 @@ fn computedLength(id: properties.Id, inherited: Inherited, element: *Element, st
         .owner = owner,
     };
     return lengths.computed(arena, id, inherited.value, Cascade.grammarMode(id, owner), ctx) catch inherited.value;
+}
+
+const InsetEnd = enum { start, end };
+
+/// A positioned box's inset in px. Null means the value should be read as it's
+/// declared.
+fn computedInset(comptime axis: layout.Axis, comptime end: InsetEnd, element: *Element, style_manager: *StyleManager, owner: *Frame, frame: *Frame) ?[]const u8 {
+    const position = style_manager.position(element);
+    if (position == .static) {
+        return null;
+    }
+    if (style_manager.isHidden(element, .{}) or style_manager.hasDisplayContents(element)) {
+        return null;
+    }
+    if (element._type == .svg) {
+        const parent = element.asNode().parentElement() orelse return null;
+        if (parent._type == .svg) {
+            // svg box value is kept as-is
+            return null;
+        }
+    }
+
+    const ids: [2]properties.Id = switch (axis) {
+        .vertical => .{ .top, .bottom },
+        .horizontal => .{ .left, .right },
+    };
+    const own = insetPx(axis, ids[@backingInt(end)], element, style_manager, owner, frame);
+    const used = switch (own) {
+        .px => |px| px,
+        .other => return null,
+        .auto => switch (position) {
+            .static, .sticky => return null,
+            .relative => switch (insetPx(axis, ids[1 - @backingInt(end)], element, style_manager, owner, frame)) {
+                .px => |px| -px,
+                .auto => 0,
+                .other => return null,
+            },
+            .absolute, .fixed => layout.placedInsets(element, axis, owner)[@backingInt(end)],
+        },
+    };
+    return lengths.pxString(frame.local_arena, used) catch null;
+}
+
+const Inset = union(enum) {
+    px: f64,
+    auto,
+    // what we can't size
+    other,
+};
+
+fn insetPx(comptime axis: layout.Axis, id: properties.Id, element: *Element, style_manager: *StyleManager, owner: *Frame, frame: *Frame) Inset {
+    const arena = frame.local_arena;
+    const inherited = declaredOrInherited(arena, style_manager, element, id, owner);
+    if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, inherited.value, &std.ascii.whitespace), "auto")) {
+        return .auto;
+    }
+    const ctx: LengthContext = .{
+        .style_manager = style_manager,
+        .element = inherited.from,
+        .box = element,
+        .arena = arena,
+        .owner = owner,
+    };
+    const mode = Cascade.grammarMode(id, owner);
+    if (std.mem.indexOfScalar(u8, inherited.value, '%') == null) {
+        const px = lengths.toPx(inherited.value, null, mode, ctx) orelse return .other;
+        return .{ .px = px };
+    }
+    const base = layout.insetBase(element, axis, owner) orelse {
+        // A percentage of a height that isn't definite
+        return if (lengths.toPx(inherited.value, 0, mode, ctx) != null) .auto else .other;
+    };
+    const px = lengths.toPx(inherited.value, base, mode, ctx) orelse return .other;
+    return .{ .px = px };
 }
 
 const LengthContext = struct {

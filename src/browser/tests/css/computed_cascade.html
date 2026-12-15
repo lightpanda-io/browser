@@ -759,6 +759,67 @@
 }
 </script>
 
+<style>
+  /* a relative box's percentages are of the 400x300 content box, an
+     absolutely positioned one's of the 440x340 padding box */
+  #ri { position: relative; width: 400px; height: 300px; padding: 20px; font-size: 10px; }
+  .ri { top: 10%; right: 2em; bottom: calc(10% - 1em); left: calc(10% - 100px); }
+  .ri-size { width: 50px; height: 40px; }
+</style>
+<div id=ri>
+  <div id=ri-static class=ri></div>
+  <div id=ri-relative class=ri style="position: relative"></div>
+  <div id=ri-relative-auto style="position: relative"></div>
+  <div id=ri-relative-top style="position: relative; top: 10px"></div>
+  <div id=ri-relative-right style="position: relative; right: 15%"></div>
+  <span id=ri-relative-inline class=ri style="position: relative"></span>
+  <div style="display: flex; width: 300px"><div id=ri-flex-item style="position: relative; top: 10%; bottom: 5%; left: 10%"></div></div>
+  <div id=ri-sticky style="position: sticky; top: 10%; bottom: calc(10% - 1em); left: 2em"></div>
+  <div id=ri-sticky-auto style="position: sticky; top: 1em"></div>
+  <div id=ri-absolute class="ri ri-size" style="position: absolute"></div>
+  <div id=ri-absolute-top class=ri-size style="position: absolute; top: 10px"></div>
+  <div id=ri-fixed class=ri-size style="position: fixed; top: 10%; bottom: calc(10% - 1em); left: 2em; right: 3em"></div>
+  <div id=ri-none class=ri style="position: absolute; display: none"></div>
+  <div id=ri-contents class=ri style="position: relative; display: contents"></div>
+  <svg><rect id=ri-rect class=ri style="position: relative" /></svg>
+</div>
+
+<script id=rendered_insets>
+{
+  // a positioned box's insets in px; auto is the other side turned around
+  // for a relative box, where it's placed for an absolutely positioned one
+  const vh = window.innerHeight;
+  const written = { top: '10%', right: '20px', bottom: 'calc(10% - 10px)', left: 'calc(10% - 100px)' };
+  const relative = { top: '30px', right: '20px', bottom: '20px', left: '-60px' };
+  const expected = {
+    'ri-static': written,
+    'ri-relative': relative,
+    'ri-relative-auto': { top: '0px', right: '0px', bottom: '0px', left: '0px' },
+    'ri-relative-top': { top: '10px', right: '0px', bottom: '-10px', left: '0px' },
+    'ri-relative-right': { top: '0px', right: '60px', bottom: '0px', left: '-60px' },
+    'ri-relative-inline': relative,
+    // a percentage of a height that isn't definite is auto
+    'ri-flex-item': { top: '0px', right: '-30px', bottom: '0px', left: '30px' },
+    // of the scrollport: here the viewport
+    'ri-sticky': { top: `${vh / 10}px`, right: 'auto', bottom: `${vh / 10 - 10}px`, left: '20px' },
+    'ri-sticky-auto': { top: '10px', right: 'auto', bottom: 'auto', left: 'auto' },
+    'ri-absolute': { top: '34px', right: '20px', bottom: '24px', left: '-56px' },
+    'ri-absolute-top': { top: '10px', right: '370px', bottom: '290px', left: '20px' },
+    // of the viewport (its width less a scrollbar's in a browser that draws one)
+    'ri-fixed': { top: `${vh / 10}px`, right: '30px', bottom: `${vh / 10 - 10}px`, left: '20px' },
+    'ri-none': written,
+    'ri-contents': written,
+    'ri-rect': written,
+  };
+  for (const [id, props] of Object.entries(expected)) {
+    const cs = getComputedStyle($('#' + id));
+    for (const [name, value] of Object.entries(props)) {
+      testing.expectEqual(`${id} ${name}: ${value}`, `${id} ${name}: ${cs[name]}`);
+    }
+  }
+}
+</script>
+
 <script id=kept_index>
 {
   // Rebuilds keep the rules the index knows, and stamp their new order

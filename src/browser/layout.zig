@@ -1584,14 +1584,68 @@ pub fn relativeShift(el: *Element, comptime axis: Axis, owner: *Frame) f64 {
         .vertical => style_manager.insets(el, .top, .bottom),
         .horizontal => style_manager.insets(el, .left, .right),
     };
-    const base = style_manager.containingBlock(el);
-    if (start) |s| {
-        return resolveInset(s, base, axis, owner);
+    if (relativeInset(el, start, axis, owner)) |s| {
+        return s;
     }
-    if (end) |e| {
-        return -resolveInset(e, base, axis, owner);
+    if (relativeInset(el, end, axis, owner)) |e| {
+        return -e;
     }
     return 0;
+}
+
+// A relatively positioned box's inset in px.
+fn relativeInset(el: *Element, length: ?StyleManager.BoxLength, comptime axis: Axis, owner: *Frame) ?f64 {
+    return switch (length orelse return null) {
+        .px => |px| px,
+        .percent => |percent| percent.of(insetBase(el, axis, owner) orelse return null),
+    };
+}
+
+/// A positioned box's percentage inset for a given axis.
+pub fn insetBase(el: *Element, comptime axis: Axis, owner: *Frame) ?f64 {
+    const style_manager = &owner._style_manager;
+    switch (style_manager.position(el)) {
+        .static => return null,
+        .sticky, .fixed => return containingSize(null, axis, owner),
+        .absolute => return containingSize(style_manager.containingBlock(el), axis, owner),
+        .relative => {
+            if (axis == .horizontal) {
+                return containingBlockWidth(el, owner);
+            }
+            const base = style_manager.containingBlock(el) orelse return containingSize(null, axis, owner);
+            return definiteInnerHeight(el, base, .percent, owner);
+        },
+    }
+}
+
+/// Where an absolutely positioned or fixed box's margin box sits on the
+/// axis, as the start and end insets that place it there: from its
+/// containing block's padding box, the viewport's for a fixed one.
+pub fn placedInsets(el: *Element, comptime axis: Axis, owner: *Frame) [2]f64 {
+    const style_manager = &owner._style_manager;
+    const base = style_manager.containingBlock(el);
+    var start = switch (axis) {
+        .vertical => boxTop(el, owner) - if (base) |b| boxTop(b, owner) else 0,
+        .horizontal => el.horizontalPositionIn(base, owner) - el.translateX(owner),
+    };
+    if (style_manager.position(el) == .fixed) {
+        // the viewport, wherever it's scrolled to
+        const window = owner.window;
+        start -= @floatFromInt(if (axis == .vertical) window.getScrollY() else window.getScrollX());
+    }
+    const size = switch (axis) {
+        .vertical => blk: {
+            const top, const bottom = blockMargins(el, owner);
+            start -= top;
+            break :blk top + boxHeight(el, owner) + bottom;
+        },
+        .horizontal => blk: {
+            const left = marginOn(el, .left, owner);
+            start -= left;
+            break :blk left + boxWidth(el, owner) + marginOn(el, .right, owner);
+        },
+    };
+    return .{ start, containingSize(base, axis, owner) - start - size };
 }
 
 fn resolveInset(length: StyleManager.BoxLength, base: ?*Element, comptime axis: Axis, owner: *Frame) f64 {

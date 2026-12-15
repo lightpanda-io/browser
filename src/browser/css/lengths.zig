@@ -122,6 +122,12 @@ pub fn computed(allocator: Allocator, id: properties.Id, value: []const u8, mode
     }
 }
 
+/// The px of `value` when it's one length or a calc() of lengths, a
+/// percent of `percent_base`. Null otherwise
+pub fn toPx(value: []const u8, percent_base: ?f64, mode: grammar.Mode, ctx: anytype) ?f64 {
+    return single(std.mem.trim(u8, value, &std.ascii.whitespace), percent_base, mode == .quirks, ctx);
+}
+
 // The sizes Chrome reports without their prefix
 fn unprefixed(value: []const u8) ?[]const u8 {
     const aliases = [_]struct { []const u8, []const u8 }{
@@ -144,7 +150,7 @@ fn keywordWidth(value: []const u8) ?f64 {
     return null;
 }
 
-fn pxString(allocator: Allocator, px: f64) ![]const u8 {
+pub fn pxString(allocator: Allocator, px: f64) ![]const u8 {
     var buf: std.Io.Writer.Allocating = .init(allocator);
     try writePx(&buf.writer, px);
     return buf.written();
