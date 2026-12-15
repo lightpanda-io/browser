@@ -270,9 +270,8 @@ pub fn insertChildRule(self: *CSSStyleSheet, store: *RuleStore, rule: []const u8
         }
     }
 
-    const reads = cascadeReads(&entry, frame);
     try store.insert(frame.page_group.recycling, index, entry);
-    if (reads and store._detached == false) {
+    if (store._detached == false) {
         self.rulesModified(frame);
     }
     return index;
@@ -283,17 +282,10 @@ pub fn deleteChildRule(self: *CSSStyleSheet, store: *RuleStore, index: u32, fram
     if (index >= store.length()) {
         return error.IndexSizeError;
     }
-    const reads = cascadeReads(&store.entries()[index], frame);
     try self.removeRule(store, index, frame);
-    if (reads and store._detached == false) {
+    if (store._detached == false) {
         self.rulesModified(frame);
     }
-}
-
-// Whether adding or removing the rule changes an answer the cascade gives.
-// getComputedStyle's full cascade reads every declaration.
-fn cascadeReads(entry: *const Entry, frame: *const Frame) bool {
-    return StyleManager.readsRule(entry) or frame._session.experimental_features.computedstyle;
 }
 
 fn checkNestable(kind: RuleStore.Kind, in_style: bool) !void {
@@ -322,11 +314,8 @@ fn deleteRule(self: *CSSStyleSheet, index: u32, frame: *Frame) !void {
     if (index >= self._store.length()) {
         return error.IndexSizeError;
     }
-    const reads = cascadeReads(&self._store.entries()[index], frame);
     try self.removeRule(&self._store, index, frame);
-    if (reads) {
-        self.rulesModified(frame);
-    }
+    self.rulesModified(frame);
 }
 
 pub fn replace(self: *CSSStyleSheet, text: []const u8, frame: *Frame) CSSError!js.Promise {
@@ -570,7 +559,6 @@ pub const JsApi = struct {
 };
 
 const testing = @import("../../../testing.zig");
-const CSSStyleProperties = @import("CSSStyleProperties.zig");
 test "WebApi: CSSStyleSheet" {
     testing.silenceLog(&.{.js});
     try testing.htmlRunner("css/stylesheet.html", .{});
@@ -606,57 +594,4 @@ test "WebApi: container @-rule cascade" {
 
 test "WebApi: CSS nesting" {
     try testing.htmlRunner("css/nesting.html", .{});
-}
-
-test "CSSStyleSheet: a rule write or delete the cascade doesn't read skips the rebuild" {
-    const frame = try testing.createFrame();
-    defer testing.test_session.closeAllPages();
-    const sm = &frame._style_manager;
-
-    const doc = frame.document;
-    const html = (try doc.createElement("html", null, frame)).asNode();
-    _ = try doc.asNode().appendChild(html, frame);
-    const body = (try doc.createElement("body", null, frame)).asNode();
-    _ = try html.appendChild(body, frame);
-    try Frame.parse.htmlAsChildren(frame, body, "<div class=\"a\"></div>");
-    const a = body.firstChild().?.as(Element);
-
-    const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
-    try style_el.asNode().setTextContent(".a { display: none; color: red } .b { color: blue } .c { transform: none }", frame);
-    _ = try body.appendChild(style_el.asNode(), frame);
-    const sheet = style_el._sheet orelse return error.NoSheet;
-    try sheet.ensureParsed(frame);
-
-    try testing.expectEqual(true, sm.isHidden(a, .{}));
-    try testing.expectEqual(false, sm.dirty);
-
-    const rule = (try sheet.ruleView(&sheet._store, 0, frame)).as(CSSStyleRule);
-    const style = (try CSSStyleProperties.init(.{ .rule = rule }, frame)).asCSSStyleDeclaration();
-
-    try style.setProperty("color", "green", null, frame);
-    _ = try style.removeProperty("color", frame);
-    try style.setProperty("outline-width", "1px", null, frame);
-    try testing.expectEqual(false, sm.dirty);
-    try testing.expectEqual(true, sm.isHidden(a, .{}));
-
-    // margin-left is read, so a margin write is too
-    try style.setProperty("margin", "1px", null, frame);
-    try testing.expectEqual(true, sm.dirty);
-    try testing.expectEqual(true, sm.isHidden(a, .{}));
-
-    try style.setProperty("--x", "1", null, frame);
-    try testing.expectEqual(true, sm.dirty);
-    try testing.expectEqual(true, sm.isHidden(a, .{}));
-
-    try style.setProperty("display", "block", null, frame);
-    try testing.expectEqual(true, sm.dirty);
-    try testing.expectEqual(false, sm.isHidden(a, .{}));
-
-    try sheet.deleteRule(2, frame);
-    try sheet.deleteRule(1, frame);
-    try testing.expectEqual(false, sm.dirty);
-
-    try sheet.deleteRule(0, frame);
-    try testing.expectEqual(true, sm.dirty);
-    try testing.expectEqual(false, sm.isHidden(a, .{}));
 }

@@ -138,8 +138,7 @@ var_blocks: std.ArrayList([]const Var.Declaration) = .empty,
 // longhands. frame/css_animations.zig reads them to fire the animation events.
 animation_rules: std.enums.EnumArray(Animation.Property, LazyRules) = .initFill(.{}),
 
-// Every rule's declarations. For `--experimental-features computedstyle`
-// (empty when not enabled).
+// Every rule's declarations
 cascade: Cascade = .{},
 
 // The @keyframes names. An animation-name without keyframes runs nothing.
@@ -299,10 +298,12 @@ rebuilt: bool = false,
 // The doc order last_rule_sheet's rules start at. Rules of the document's
 // trees at or past it are all its own (see sheetReplacing).
 last_rule_start: u32 = 0,
+// Where last_rule_sheet's rules start in cascade.sources, the same way
+last_rule_source: u32 = 0,
 
-// Set by sheetReplacing: the next sync drops the rules from this doc order on,
-// then adds the sheet's again from pending_sheets
-truncate_from: ?u32 = null,
+// Set by sheetReplacing: the next sync drops the rules from this doc order
+// (and cascade source) on, then adds the sheet's again from pending_sheets
+truncate_from: ?Cut = null,
 
 // The rules sheetReplacing truncates since the last rebuild
 reindexes: u8 = 0,
@@ -523,9 +524,6 @@ fn parseSheet(self: *StyleManager, build_arena: Allocator, sheet: *CSSStyleSheet
 
 // `sheet`'s url as a rule's `base`
 fn sheetBase(self: *StyleManager, sheet: *const CSSStyleSheet) !u16 {
-    if (self.frame._session.experimental_features.computedstyle == false) {
-        return 0;
-    }
     const href = sheet._href orelse return 0;
     for (self.sheet_bases.items, 1..) |base, i| {
         if (base.ptr == href.ptr) {
@@ -3856,7 +3854,7 @@ pub fn sheetReplacing(self: *StyleManager, sheet: *CSSStyleSheet) bool {
     };
     if (sheet == self.last_rule_sheet) {
         // A sheet after it added no rule: nothing to drop
-        self.truncate_from = self.last_rule_start;
+        self.truncate_from = .{ .doc_order = self.last_rule_start, .source = self.last_rule_source };
     }
     self.reindexes += 1;
     return true;
@@ -3876,9 +3874,8 @@ fn reindexable(self: *const StyleManager, sheet: *CSSStyleSheet) bool {
     if (self.next_doc_order >= MAX_DOC_ORDER / 2) {
         return false;
     }
-    // Neither has a way to take a sheet's own out: keyframes are by name and
-    // the cascade's sources aren't by doc order
-    if (self.animationsEnabled() or self.frame._session.experimental_features.computedstyle) {
+    // Keyframes are by name: no way to take a sheet's own out
+    if (self.animationsEnabled()) {
         return false;
     }
     if (sheet._owner_node != null) {
@@ -3968,21 +3965,29 @@ fn addPendingSheets(self: *StyleManager) !void {
 // A sheet in the document's cascade, not a tree's
 fn addDocumentSheet(self: *StyleManager, build_arena: Allocator, sheet: *CSSStyleSheet) !void {
     const start = self.next_doc_order;
+    const source = self.cascade.sourceCount();
     if (try self.parseSheetIfApplies(build_arena, sheet)) {
         self.last_rule_sheet = sheet;
         self.last_rule_start = start;
+        self.last_rule_source = source;
     }
 }
 
-// Drops the document's rules from doc order `cut` on: last_rule_sheet's
-fn truncateRules(self: *StyleManager, cut: u32) void {
+const Cut = struct {
+    doc_order: u32,
+    source: u32,
+};
+
+// Drops the document's rules from `cut` on: last_rule_sheet's
+fn truncateRules(self: *StyleManager, cut: Cut) void {
     inline for (group_fields) |field| {
-        @field(self, field).truncate(cut);
+        @field(self, field).truncate(cut.doc_order);
     }
     var it = self.lazy_rules.valueIterator();
     while (it.next()) |rules| {
-        rules.truncate(cut);
+        rules.truncate(cut.doc_order);
     }
+    self.cascade.truncate(cut.source);
 }
 
 // As deep as addStoredRules reads
@@ -4188,11 +4193,14 @@ fn parseSheetIfApplies(self: *StyleManager, build_arena: Allocator, sheet: *CSSS
         return false;
     }
     const before = self.next_doc_order;
+    const source = self.cascade.sourceCount();
     self.parseSheet(build_arena, sheet) catch |err| {
         log.err(.browser, "StyleManager parseSheet", .{ .err = err });
         return err;
     };
-    return self.next_doc_order != before;
+    // A rule only the full cascade reads takes no doc order, but its place in
+    // the cascade's order counts all the same
+    return self.next_doc_order != before or self.cascade.sourceCount() != source;
 }
 
 // What the applying sheets hold, for sharing their rules (see rebuild)
@@ -7221,9 +7229,7 @@ fn addStoredRule(self: *StyleManager, entry: *const RuleStore.Entry, selector_te
     if (selector_text.len == 0) {
         return false;
     }
-    if (self.frame._session.experimental_features.computedstyle) {
-        try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container, self.current_base, self.current_tree);
-    }
+    try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container, self.current_base, self.current_tree);
     const folded = extractDeclared(Declarations, &entry._block, self.frame);
     const lazy = try self.extractLazyDeclarations(&entry._block);
 
@@ -7287,12 +7293,15 @@ pub fn ruleInserted(self: *StyleManager, sheet: *CSSStyleSheet, index: u32) void
         return self.sheetModified();
     }
     const before = self.next_doc_order;
+    const source = self.cascade.sourceCount();
     const animations = self.animationRuleCount();
     self.current_base = self.sheetBase(sheet) catch return self.sheetModified();
     const changed = self.addStoredRule(entry, entry.text(), NO_LAYER) catch return self.sheetModified();
-    if (self.next_doc_order != before and sheet != self.last_rule_sheet) {
+    const added = self.next_doc_order != before or self.cascade.sourceCount() != source;
+    if (added and sheet != self.last_rule_sheet) {
         self.last_rule_sheet = sheet;
         self.last_rule_start = before;
+        self.last_rule_source = source;
     }
     if (self.animationRuleCount() != animations) {
         Frame.css_animations.documentChanged(self.frame);
@@ -11034,49 +11043,6 @@ const tracked_ids = blk: {
     break :blk std.StaticStringMap(properties.Id).initComptime(kvs);
 };
 
-/// tracked_ids by id.
-const tracked_bits = blk: {
-    var result: std.StaticBitSet(properties.known_count) = .empty;
-    for (tracked_ids.values()) |id| {
-        result.set(@backingInt(id));
-    }
-    break :blk result;
-};
-
-/// Whether the cascade reads a rule's declaration of `id`: a tracked property,
-/// a custom one, or a box shorthand with a tracked side. Writing one it doesn't
-/// (transform, color...) changes no answer, so needs no rebuild.
-pub fn readsDeclaration(id: properties.Id) bool {
-    const index = @backingInt(id);
-    if (index >= properties.known_count) {
-        // a custom property
-        return true;
-    }
-    if (properties.boxShorthand(id)) |shorthand| {
-        // writing it writes its sides
-        for (shorthand.sides) |side| {
-            if (tracked_bits.isSet(@backingInt(side))) {
-                return true;
-            }
-        }
-    }
-    return tracked_bits.isSet(index);
-}
-
-/// Whether the cascade took anything from a rule, so removing it changes
-/// answers (and frees a selector the buckets hold).
-pub fn readsRule(entry: *const RuleStore.Entry) bool {
-    if (entry._kind != .style or entry._children != null) {
-        return true;
-    }
-    for (entry._block.entries()) |declaration| {
-        if (readsDeclaration(declaration._id)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 /// The id of a property the cascade reads, by its name in any case, or null.
 fn trackedId(name: []const u8) ?properties.Id {
     var buf: [tracked_ids.max_len]u8 = undefined;
@@ -11121,13 +11087,12 @@ pub fn inlineStyleValue(self: *StyleManager, el: *Element, id: properties.Id) ?[
 }
 
 /// The value `el` itself declares for `id`, null when nothing does: its
-/// inline style's, like inlineStyleValue, or with
-/// `--experimental-features computedstyle` the one that wins the cascade of
+/// inline style's, like inlineStyleValue, the one that wins the cascade of
 /// every sheet, its var() substituted.
 pub fn cascadedValue(self: *StyleManager, allocator: Allocator, el: *Element, id: properties.Id) ?[]const u8 {
     // A shorthand stored as its longhands is read back from them, which only
     // the inline style does so far.
-    if (self.frame._session.experimental_features.computedstyle == false or properties.boxShorthand(id) != null or properties.axisShorthand(id) != null) {
+    if (properties.boxShorthand(id) != null or properties.axisShorthand(id) != null) {
         return self.inlineStyleValue(el, id);
     }
     self.assertOwns(el);
@@ -11746,9 +11711,8 @@ pub fn computedFontSize(self: *StyleManager, element: ?*Element) f64 {
     return self.computedFontSizeAt(InlineFontSize{}, element, 0);
 }
 
-/// The font-size getComputedStyle reports: like computedFontSize, but with
-/// `--experimental-features computedstyle` from every sheet too (see
-/// cascadedValue). Layout still measures text at computedFontSize.
+/// The font-size getComputedStyle reports. Layout still measures text at
+/// computedFontSize.
 pub fn cascadedFontSize(self: *StyleManager, allocator: Allocator, element: *Element) f64 {
     self.assertOwns(element);
     return self.computedFontSizeAt(CascadedFontSize{ .allocator = allocator }, element, 0);
@@ -15530,18 +15494,21 @@ test "StyleManager: sheetReplacing: the last sheet's rules are replaced without 
     try first.setTextContent(".a { display: none }", frame);
     _ = try body.insertBefore(first, a.asNode(), frame);
     const last = (try doc.createElement("style", null, frame)).asNode();
-    try last.setTextContent(".b { display: none } .a { content: \"one\" }", frame);
+    try last.setTextContent(".b { display: none } .a { content: \"one\" } .a { cursor: wait }", frame);
     _ = try body.appendChild(last, frame);
     try testing.expectEqual(true, sm.isHidden(b, .{}));
     try testing.expectString("\"one\"", sm.contentValue(a).?);
+    try testing.expectString("wait", sm.cascadedValue(frame.local_arena, a, .cursor).?);
 
-    // Its old rules go, bucketed or lazy, and the new ones come last
-    try last.setTextContent(".a { display: block }", frame);
+    // Its old rules go, bucketed, lazy or the full cascade's, and the new ones
+    // come last
+    try last.setTextContent(".a { display: block } .a { cursor: move }", frame);
     try testing.expectEqual(false, sm.dirty);
-    try testing.expectEqual(2, sm.retired.items.len);
+    try testing.expectEqual(3, sm.retired.items.len);
     try testing.expectEqual(false, sm.isHidden(a, .{}));
     try testing.expectEqual(false, sm.isHidden(b, .{}));
     try testing.expectEqual(null, sm.contentValue(a));
+    try testing.expectString("move", sm.cascadedValue(frame.local_arena, a, .cursor).?);
     try testing.expectEqual(false, sm.dirty);
 
     try last.setTextContent(".b { display: none }", frame);

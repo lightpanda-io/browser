@@ -38,7 +38,6 @@ const log = lp.log;
 const Allocator = std.mem.Allocator;
 
 // The cascade of every property the sheets declare, for getComputedStyle
-// (`--experimental-features computedstyle`).
 const Cascade = @This();
 
 // The rules as the rebuild met them, i.e. in document order
@@ -204,6 +203,46 @@ pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []co
         const order: u32 = @intCast(@min(self.sources.items.len, MAX_ORDER));
         try self.keep(&self.sources.items[self.sources.items.len - 1], order);
         self.winners.clearRetainingCapacity();
+    }
+}
+
+pub fn sourceCount(self: *const Cascade) u32 {
+    return @intCast(self.sources.items.len);
+}
+
+/// Drops the document's sources from `cut` on, for StyleManager.truncateRules.
+/// Its trees' sources, which can come after them, stay.
+pub fn truncate(self: *Cascade, cut: u32) void {
+    const kept = &self.kept;
+    var len = cut;
+    var moved = false;
+    for (self.sources.items[cut..], cut..) |source, i| {
+        if (source.tree != 0) {
+            moved = moved or len != i;
+            self.sources.items[len] = source;
+            len += 1;
+            continue;
+        }
+        if (self.synced == false) {
+            // the next sync drops what it doesn't meet
+            continue;
+        }
+        const key = @intFromPtr(source.declarations.ptr);
+        const known_id = kept.by_block.get(key) orelse continue;
+        const known = &kept.known.items[known_id];
+        if (known.order != @min(i + 1, MAX_ORDER)) {
+            // its block is in the cascade again after this
+            continue;
+        }
+        _ = kept.by_block.remove(key);
+        known.kill();
+        kept.dead += 1;
+    }
+    self.sources.shrinkRetainingCapacity(len);
+    self.winners.clearRetainingCapacity();
+    if (moved) {
+        // A tree's rules now sit elsewhere: the next read numbers them again
+        self.synced = false;
     }
 }
 
@@ -644,27 +683,25 @@ const testing = @import("../../testing.zig");
 
 test "Cascade: getComputedStyle reads the sheets" {
     try testing.htmlRunner("css/computed_cascade.html", .{
-        .experimental_features = .{ .computedstyle = true },
         // a sheet with a url, for the url()s in its rules
         .load_resources = .{ .worker = true, .iframe = true, .stylesheet = true },
     });
 }
 
 test "Cascade: a quirks mode document's unitless lengths" {
-    try testing.htmlRunner("css/computed_quirks.html", .{ .experimental_features = .{ .computedstyle = true } });
+    try testing.htmlRunner("css/computed_quirks.html", .{});
 }
 
 test "Cascade: shadow tree scoping" {
-    try testing.htmlRunner("shadowroot/style_scoping.html", .{ .experimental_features = .{ .computedstyle = true } });
+    try testing.htmlRunner("shadowroot/style_scoping.html", .{});
 }
 
 test "Cascade: adopted style sheets" {
-    try testing.htmlRunner("css/adopted_style_sheets.html", .{ .experimental_features = .{ .computedstyle = true } });
+    try testing.htmlRunner("css/adopted_style_sheets.html", .{});
 }
 
 test "Cascade: shadow trees with the same rules at other urls" {
     try testing.htmlRunner("css/shadow_sheet_url.html", .{
-        .experimental_features = .{ .computedstyle = true },
         .load_resources = .{ .stylesheet = true },
     });
 }

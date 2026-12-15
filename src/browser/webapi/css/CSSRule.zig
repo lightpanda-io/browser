@@ -23,7 +23,6 @@ const Frame = @import("../../Frame.zig");
 const Factory = @import("../../Factory.zig");
 
 const RuleStore = @import("../../css/RuleStore.zig");
-const properties = @import("../../css/properties.zig");
 const StyleManager = @import("../../StyleManager.zig");
 
 const GenericRule = @import("GenericRule.zig");
@@ -111,15 +110,6 @@ pub fn changed(self: *const CSSRule, frame: *Frame) void {
     self._store._sheet.rulesModified(frame);
 }
 
-/// The rule's declaration of `id` changed through rule.style.
-pub fn declarationChanged(self: *const CSSRule, id: properties.Id, frame: *Frame) void {
-    if (StyleManager.readsDeclaration(id) == false and frame._session.experimental_features.computedstyle == false) {
-        // Nothing the cascade answers depends on it
-        return;
-    }
-    self.changed(frame);
-}
-
 pub fn getType(self: *CSSRule) u16 {
     return self.entry()._kind.ruleType();
 }
@@ -201,7 +191,6 @@ pub fn insertChildRule(self: *CSSRule, rule: []const u8, maybe_index: ?u32, fram
 
 pub fn deleteChildRule(self: *CSSRule, index: u32, frame: *Frame) !void {
     // Not childStore: a style rule with nothing nested in it would get a store
-    // (and readsRule would count it as nesting from then on)
     const store = self.entry()._children orelse return error.IndexSizeError;
     return store._sheet.deleteChildRule(store, index, frame);
 }
