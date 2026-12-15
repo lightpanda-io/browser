@@ -441,7 +441,7 @@ fn border(id: Id, value: []const u8, styles: []const []const u8) ?[]const u8 {
             width = if (c.number() != null) "0px" else c.text;
         } else if (style == null and c.isKeyword(styles)) {
             style = c.text;
-        } else if (line_color == null and isColor(c.text)) {
+        } else if (line_color == null and !grammar.isCssWideKeyword(c.text) and isColor(c.text)) {
             line_color = c.text;
         } else {
             return null;
@@ -992,6 +992,9 @@ test "shorthands: outline sets the ring without changing its offset" {
     try expectLonghand("currentcolor", .outline, .@"outline-color", "dashed");
     try expectLonghand(null, .outline, .@"outline-style", "hidden");
     try expectLonghand(null, .outline, .@"outline-style", "solid auto");
+    try expectLonghand("inherit", .outline, .@"outline-color", "inherit");
+    try expectLonghand(null, .outline, .@"outline-style", "5px solid inherit");
+    try expectLonghand(null, .border, .@"border-top-style", "initial solid");
     try expectLonghand(null, .outline, .@"outline-width", "-1px solid");
     try expectLonghand("hidden", .border, .@"border-top-style", "hidden");
     try expectLonghand(null, .border, .@"border-top-style", "auto");
