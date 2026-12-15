@@ -51,6 +51,7 @@
   [data-mode=dark] .themed { cursor: crosshair; }
   [data-mode=dark] { caret-color: rgb(1, 1, 1); }
   .fw:focus-within .fw-target { cursor: not-allowed; }
+  #fw:focus-within { outline-style: solid; }
   .first + .follows { cursor: row-resize; }
 
   .font { font: italic small-caps 700 12px/30px Georgia, serif; }
@@ -347,11 +348,19 @@
   $('#themed').style.cursor = '';
   testing.expectEqual('crosshair', themed.cursor);
 
+  const fw = $('#fw');
+  testing.expectEqual(false, fw.matches(':focus-within'));
+  testing.expectEqual('none', getComputedStyle(fw).outlineStyle);
+
   const target = getComputedStyle($('#fw-target'));
   testing.expectEqual('auto', target.cursor);
   $('#fw-input').focus();
+  testing.expectEqual(true, fw.matches(':focus-within'));
+  testing.expectEqual('solid', getComputedStyle(fw).outlineStyle);
   testing.expectEqual('not-allowed', target.cursor);
   $('#fw-input').blur();
+  testing.expectEqual(false, fw.matches(':focus-within'));
+  testing.expectEqual('none', getComputedStyle(fw).outlineStyle);
   testing.expectEqual('auto', target.cursor);
 
   const follows = getComputedStyle($('#follows'));
