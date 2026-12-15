@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <head>
   <script src="../testing.js"></script>
   <style>
@@ -53,9 +54,14 @@
   testing.expectEqual(10, boxBefore);
   testing.expectEqual(30, $('#box').offsetHeight);
 
-  testing.expectEqual(30, oneAsLast);
-  testing.expectEqual(50, oneAsSecondLast);
-  testing.expectEqual(30, twoAsLast);
+  // Chrome's style resolution skips :last-* / :nth-last-* rules until the
+  // parent finishes parsing (all three read 10), though its matches() agrees
+  // with the DOM as it stands. We style by the DOM as it stands.
+  testing.diverges('backward-positional pseudo-classes match mid-parse', () => {
+    testing.expectEqual(30, oneAsLast);
+    testing.expectEqual(50, oneAsSecondLast);
+    testing.expectEqual(30, twoAsLast);
+  });
   testing.expectEqual(10, $('#one').offsetHeight);
   testing.expectEqual(50, $('#two').offsetHeight);
   testing.expectEqual(30, $('#three').offsetHeight);

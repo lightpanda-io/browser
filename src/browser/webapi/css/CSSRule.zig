@@ -131,14 +131,18 @@ pub fn getCssText(self: *CSSRule, frame: *Frame) ![]const u8 {
 }
 
 fn writeCssText(rule: *const RuleStore.Entry, buf: *std.Io.Writer.Allocating, frame: *Frame) std.Io.Writer.Error!void {
-    if (rule._kind == .style) {
-        return writeStyleRule(rule, buf, frame);
-    }
     const children = rule._children orelse {
+        if (rule._kind == .style) {
+            return writeStyleRule(rule, buf, frame);
+        }
         // kept as written
         return buf.writer.writeAll(rule.text());
     };
-    // A grouping rule. As Chrome writes it: one child a line, not re-indented.
+    if (rule._kind == .style and children.entries().len == 0) {
+        return writeStyleRule(rule, buf, frame);
+    }
+    // A grouping rule, or a style rule with nested rules. As Chrome writes
+    // it: one child a line, not re-indented.
     try buf.writer.print("{s} {{\n", .{rule.text()});
     if (rule._block.length() > 0) {
         // Nested in a style rule, its declarations are that rule's
@@ -154,19 +158,14 @@ fn writeCssText(rule: *const RuleStore.Entry, buf: *std.Io.Writer.Allocating, fr
     try buf.writer.writeByte('}');
 }
 
+// A style rule without nested rules: one line.
 fn writeStyleRule(rule: *const RuleStore.Entry, buf: *std.Io.Writer.Allocating, frame: *Frame) !void {
     try buf.writer.print("{s} {{ ", .{rule.text()});
-    const start = buf.written().len;
-    try CSSStyleDeclaration.formatBlock(&rule._block, &buf.writer, frame);
-    if (rule._children) |children| {
-        for (children.entries()) |*child| {
-            if (buf.written().len > start) {
-                try buf.writer.writeByte(' ');
-            }
-            try writeCssText(child, buf, frame);
-        }
+    if (rule._block.length() > 0) {
+        try CSSStyleDeclaration.formatBlock(&rule._block, &buf.writer, frame);
+        try buf.writer.writeByte(' ');
     }
-    try buf.writer.writeAll(" }");
+    try buf.writer.writeByte('}');
 }
 
 fn getParentRule(self: *const CSSRule) ?*CSSRule {
