@@ -888,8 +888,34 @@
   testing.expectEqual('wait', cs.cursor);
   second.sheet.insertRule('.appended { cursor: help; }', 1);
   testing.expectEqual('help', cs.cursor);
+
+  // a new sheet between them
+  const between = document.createElement('style');
+  between.textContent = '.appended { cursor: move; caret-color: rgb(6, 6, 6); }';
+  document.body.insertBefore(between, second);
+  testing.expectEqual('help', cs.cursor);
+  testing.expectEqual('rgb(6, 6, 6)', cs.caretColor);
+  // and one after both
+  const third = document.createElement('style');
+  third.textContent = '.appended { caret-color: rgb(7, 7, 7); }';
+  document.body.appendChild(third);
+  testing.expectEqual('rgb(7, 7, 7)', cs.caretColor);
+  el.offsetWidth;
+
+  // a sheet before the last one, replaced: its new rules stay before it
+  second.textContent = '.appended { cursor: wait; caret-color: rgb(8, 8, 8); }';
+  testing.expectEqual('wait', cs.cursor);
+  testing.expectEqual('rgb(7, 7, 7)', cs.caretColor);
+  third.textContent = '.appended { color: red; }';
+  testing.expectEqual('rgb(8, 8, 8)', cs.caretColor);
+  second.textContent = '';
+  testing.expectEqual('move', cs.cursor);
+  testing.expectEqual('rgb(6, 6, 6)', cs.caretColor);
+
   el.remove();
   first.remove();
   second.remove();
+  between.remove();
+  third.remove();
 }
 </script>

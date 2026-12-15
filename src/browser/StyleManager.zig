@@ -155,6 +155,9 @@ current_container: u16 = 0,
 sheet_bases: std.ArrayList([]const u8) = .empty,
 current_base: u16 = 0,
 
+// The sheet whose rules are being added, for the full cascade's sources
+current_sheet: ?*const CSSStyleSheet = null,
+
 // The rulesets of the shadow trees whose sheets are in the cascade: trees
 // with the same rules share one. A rule's `tree` is an index + 1 here, 0 for
 // the document's: it only matches in a tree of that ruleset, or the tree's
@@ -298,12 +301,14 @@ rebuilt: bool = false,
 // The doc order last_rule_sheet's rules start at. Rules of the document's
 // trees at or past it are all its own (see sheetReplacing).
 last_rule_start: u32 = 0,
-// Where last_rule_sheet's rules start in cascade.sources, the same way
-last_rule_source: u32 = 0,
 
-// Set by sheetReplacing: the next sync drops the rules from this doc order
-// (and cascade source) on, then adds the sheet's again from pending_sheets
-truncate_from: ?Cut = null,
+// Set by sheetReplacing: the next sync drops the rules from this doc order on,
+// then adds the sheet's again from pending_sheets
+truncate_from: ?u32 = null,
+
+// Set by sheetReplacing: the next sync drops its rules from the full cascade,
+// which has them wherever the sheet is (see Cascade.dropSheet)
+replaced_sheet: ?*const CSSStyleSheet = null,
 
 // The rules sheetReplacing truncates since the last rebuild
 reindexes: u8 = 0,
@@ -519,6 +524,7 @@ fn parseSheet(self: *StyleManager, build_arena: Allocator, sheet: *CSSStyleSheet
     // A <style> is parsed into its store on first use
     try sheet.ensureParsed(self.frame);
     self.current_base = try self.sheetBase(sheet);
+    self.current_sheet = sheet;
     try self.addStoredRules(build_arena, &sheet._store, 0, NO_LAYER, null);
 }
 
@@ -3854,8 +3860,9 @@ pub fn sheetReplacing(self: *StyleManager, sheet: *CSSStyleSheet) bool {
     };
     if (sheet == self.last_rule_sheet) {
         // A sheet after it added no rule: nothing to drop
-        self.truncate_from = .{ .doc_order = self.last_rule_start, .source = self.last_rule_source };
+        self.truncate_from = self.last_rule_start;
     }
+    self.replaced_sheet = sheet;
     self.reindexes += 1;
     return true;
 }
@@ -3954,40 +3961,87 @@ fn addPendingSheets(self: *StyleManager) !void {
         self.truncate_from = null;
         self.truncateRules(cut);
     }
+    if (self.replaced_sheet) |sheet| {
+        self.replaced_sheet = null;
+        self.cascade.dropSheet(sheet);
+    }
 
     const build_arena = try self.frame.getArena(.medium, "StyleManager.addPendingSheets");
     defer build_arena.release();
     for (pending) |sheet| {
+        const source = self.cascade.sourceCount();
         try self.addDocumentSheet(build_arena.allocator(), sheet);
+        self.placeSources(source, sheet);
     }
 }
 
 // A sheet in the document's cascade, not a tree's
 fn addDocumentSheet(self: *StyleManager, build_arena: Allocator, sheet: *CSSStyleSheet) !void {
     const start = self.next_doc_order;
-    const source = self.cascade.sourceCount();
     if (try self.parseSheetIfApplies(build_arena, sheet)) {
         self.last_rule_sheet = sheet;
         self.last_rule_start = start;
-        self.last_rule_source = source;
     }
 }
 
-const Cut = struct {
-    doc_order: u32,
-    source: u32,
-};
+// The full cascade's sources from `start` on are `sheet`'s, just added at the
+// end. Those of a later sheet whose rules take no doc order (only the full
+// cascade reads them) stay after them: last_rule_sheet doesn't see that sheet.
+fn placeSources(self: *StyleManager, start: u32, sheet: *const CSSStyleSheet) void {
+    const sources = self.cascade.sources.items;
+    if (start == sources.len) {
+        return;
+    }
+    const own = self.sheetPosition(sheet) orelse return;
+    var at = start;
+    var seen: ?*const CSSStyleSheet = null;
+    var after = false;
+    while (at > 0) : (at -= 1) {
+        const source = &sources[at - 1];
+        if (source.tree != 0) {
+            continue;
+        }
+        if (source.sheet != seen) {
+            seen = source.sheet;
+            const other = if (source.sheet) |s| self.sheetPosition(s) else null;
+            after = other != null and other.? > own;
+        }
+        if (!after) {
+            break;
+        }
+    }
+    if (at != start) {
+        self.cascade.moveTail(start, at);
+    }
+}
 
-// Drops the document's rules from `cut` on: last_rule_sheet's
-fn truncateRules(self: *StyleManager, cut: Cut) void {
+// Where `sheet` is in the document's cascade: its own sheets, then its
+// adopted ones. Null for another's.
+fn sheetPosition(self: *const StyleManager, sheet: *const CSSStyleSheet) ?usize {
+    const document = self.frame.document;
+    const own: []const *CSSStyleSheet = if (document._style_sheets) |sheets| sheets._sheets.items else &.{};
+    for (own, 0..) |s, i| {
+        if (s == sheet) {
+            return i;
+        }
+    }
+    for (document._adopted_style_sheets.items(), own.len..) |s, i| {
+        if (s == sheet) {
+            return i;
+        }
+    }
+    return null;
+}
+
+// Drops the document's rules from doc order `cut` on: last_rule_sheet's
+fn truncateRules(self: *StyleManager, cut: u32) void {
     inline for (group_fields) |field| {
-        @field(self, field).truncate(cut.doc_order);
+        @field(self, field).truncate(cut);
     }
     var it = self.lazy_rules.valueIterator();
     while (it.next()) |rules| {
-        rules.truncate(cut.doc_order);
+        rules.truncate(cut);
     }
-    self.cascade.truncate(cut.source);
 }
 
 // As deep as addStoredRules reads
@@ -4087,6 +4141,7 @@ fn rebuild(self: *StyleManager) !void {
     // the rebuild reads them with the rest
     self.pending_sheets = .empty;
     self.truncate_from = null;
+    self.replaced_sheet = null;
     self.reindexes = 0;
     // nothing points into them now
     self.freeRetired();
@@ -4193,14 +4248,11 @@ fn parseSheetIfApplies(self: *StyleManager, build_arena: Allocator, sheet: *CSSS
         return false;
     }
     const before = self.next_doc_order;
-    const source = self.cascade.sourceCount();
     self.parseSheet(build_arena, sheet) catch |err| {
         log.err(.browser, "StyleManager parseSheet", .{ .err = err });
         return err;
     };
-    // A rule only the full cascade reads takes no doc order, but its place in
-    // the cascade's order counts all the same
-    return self.next_doc_order != before or self.cascade.sourceCount() != source;
+    return self.next_doc_order != before;
 }
 
 // What the applying sheets hold, for sharing their rules (see rebuild)
@@ -7229,7 +7281,7 @@ fn addStoredRule(self: *StyleManager, entry: *const RuleStore.Entry, selector_te
     if (selector_text.len == 0) {
         return false;
     }
-    try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container, self.current_base, self.current_tree);
+    try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container, self.current_base, self.current_tree, self.current_sheet);
     const folded = extractDeclared(Declarations, &entry._block, self.frame);
     const lazy = try self.extractLazyDeclarations(&entry._block);
 
@@ -7296,12 +7348,12 @@ pub fn ruleInserted(self: *StyleManager, sheet: *CSSStyleSheet, index: u32) void
     const source = self.cascade.sourceCount();
     const animations = self.animationRuleCount();
     self.current_base = self.sheetBase(sheet) catch return self.sheetModified();
+    self.current_sheet = sheet;
     const changed = self.addStoredRule(entry, entry.text(), NO_LAYER) catch return self.sheetModified();
-    const added = self.next_doc_order != before or self.cascade.sourceCount() != source;
-    if (added and sheet != self.last_rule_sheet) {
+    self.placeSources(source, sheet);
+    if (self.next_doc_order != before and sheet != self.last_rule_sheet) {
         self.last_rule_sheet = sheet;
         self.last_rule_start = before;
-        self.last_rule_source = source;
     }
     if (self.animationRuleCount() != animations) {
         Frame.css_animations.documentChanged(self.frame);

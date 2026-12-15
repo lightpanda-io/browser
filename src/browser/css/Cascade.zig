@@ -24,6 +24,7 @@ const Frame = @import("../Frame.zig");
 const StyleManager = @import("../StyleManager.zig");
 
 const Element = @import("../webapi/Element.zig");
+const CSSStyleSheet = @import("../webapi/css/CSSStyleSheet.zig");
 const Selector = @import("../webapi/selector/Selector.zig");
 const SelectorList = @import("../webapi/selector/List.zig");
 const SelectorParser = @import("../webapi/selector/Parser.zig");
@@ -126,6 +127,8 @@ pub const Source = struct {
     base: u16,
     // See StyleManager.trees
     tree: u16,
+    // Whose rule it is, for StyleManager.placeSources and dropSheet
+    sheet: ?*const CSSStyleSheet,
 };
 
 const Rule = struct {
@@ -185,7 +188,7 @@ const MAX_ORDER: u32 = std.math.maxInt(u21);
 const INLINE_PRIORITY: u64 = IMPORTANT_BIT - 1;
 const INLINE_IMPORTANT_PRIORITY: u64 = std.math.maxInt(u64);
 
-pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []const u8, block: *const DeclarationBlock, layer: ?u16, container: u16, base: u16, tree: u16) !void {
+pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []const u8, block: *const DeclarationBlock, layer: ?u16, container: u16, base: u16, tree: u16, sheet: ?*const CSSStyleSheet) !void {
     if (block.length() == 0) {
         return;
     }
@@ -196,6 +199,7 @@ pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []co
         .container = container,
         .base = base,
         .tree = tree,
+        .sheet = sheet,
     });
     if (self.synced) {
         // A rule appended without a rebuild, which moves no version when it
@@ -210,16 +214,17 @@ pub fn sourceCount(self: *const Cascade) u32 {
     return @intCast(self.sources.items.len);
 }
 
-/// Drops the document's sources from `cut` on, for StyleManager.truncateRules.
-/// Its trees' sources, which can come after them, stay.
-pub fn truncate(self: *Cascade, cut: u32) void {
+/// Drops `sheet`'s sources in the document, whose rules
+/// StyleManager.sheetReplacing has it add again. The ones after them move up.
+pub fn dropSheet(self: *Cascade, sheet: *const CSSStyleSheet) void {
     const kept = &self.kept;
-    var len = cut;
-    var moved = false;
-    for (self.sources.items[cut..], cut..) |source, i| {
-        if (source.tree != 0) {
-            moved = moved or len != i;
-            self.sources.items[len] = source;
+    var len: usize = 0;
+    for (self.sources.items, 0..) |source, i| {
+        if (source.tree != 0 or source.sheet != sheet) {
+            if (len != i) {
+                self.sources.items[len] = source;
+                self.renumber(&source, i, len);
+            }
             len += 1;
             continue;
         }
@@ -230,7 +235,7 @@ pub fn truncate(self: *Cascade, cut: u32) void {
         const key = @intFromPtr(source.declarations.ptr);
         const known_id = kept.by_block.get(key) orelse continue;
         const known = &kept.known.items[known_id];
-        if (known.order != @min(i + 1, MAX_ORDER)) {
+        if (known.order != orderAt(i)) {
             // its block is in the cascade again after this
             continue;
         }
@@ -240,10 +245,37 @@ pub fn truncate(self: *Cascade, cut: u32) void {
     }
     self.sources.shrinkRetainingCapacity(len);
     self.winners.clearRetainingCapacity();
-    if (moved) {
-        // A tree's rules now sit elsewhere: the next read numbers them again
-        self.synced = false;
+}
+
+/// Moves the sources from `start` on, just added, to `at`: the ones in
+/// between come after them.
+pub fn moveTail(self: *Cascade, start: u32, at: u32) void {
+    const items = self.sources.items;
+    const moved = items.len - start;
+    std.mem.rotate(Source, items[at..], start - at);
+    for (items[at..], at..) |*source, i| {
+        const from = if (i < at + moved) start + (i - at) else i - moved;
+        self.renumber(source, from, i);
     }
+    self.winners.clearRetainingCapacity();
+}
+
+// A source moved from index `from` to `to`: the order its rule has, when that
+// one is its last (a block twice in the cascade has the later one's)
+fn renumber(self: *Cascade, source: *const Source, from: usize, to: usize) void {
+    if (self.synced == false) {
+        // the next sync numbers every rule
+        return;
+    }
+    const known_id = self.kept.by_block.get(@intFromPtr(source.declarations.ptr)) orelse return;
+    const known = &self.kept.known.items[known_id];
+    if (known.order == orderAt(from)) {
+        known.order = orderAt(to);
+    }
+}
+
+fn orderAt(index: usize) u32 {
+    return @intCast(@min(index + 1, MAX_ORDER));
 }
 
 /// Whether writing attribute `name` can change what a rule's selector matches.
