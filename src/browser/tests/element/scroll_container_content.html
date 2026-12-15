@@ -167,3 +167,74 @@
   $('escapes').scrollTop = 0;
 }
 </script>
+
+<div id="extents">
+  <div id="fits" style="height:100px; width:200px; overflow:auto"><div id="fits-row" style="height:20px"></div></div>
+  <div id="padded" style="height:100px; width:200px; padding:10px; overflow:auto">
+    <div style="height:300px"></div>
+    <div id="padded-row" style="height:20px"></div>
+  </div>
+  <div id="holds-abs" style="position:relative; height:100px; width:200px; overflow:auto">
+    <div style="height:50px"></div>
+    <div id="abs-row" style="position:absolute; top:400px; left:0; width:50px; height:20px"></div>
+  </div>
+  <div id="row-menus" style="height:100px; width:200px; overflow:auto">
+    <div style="height:80px"></div>
+    <div style="position:relative; height:20px">
+      <i style="position:absolute; top:2px; right:2px; width:10px; height:10px"></i>
+      <div id="menu" style="position:absolute; top:20px; left:0; width:100px; height:150px"></div>
+    </div>
+  </div>
+  <div id="abs-escapes" style="height:100px; width:200px; overflow:auto">
+    <div style="height:50px"></div>
+    <div style="position:absolute; top:3000px; left:0; width:50px; height:20px"></div>
+  </div>
+</div>
+
+<script id="a_scroll_stops_where_the_content_ends">
+{
+  const $ = (id) => document.getElementById(id);
+
+  // Nothing overflows: a scroll on either axis stays at 0, and the content
+  // stays where it is
+  const fits = $('fits');
+  const left = $('fits-row').getBoundingClientRect().left;
+  fits.scrollTop = fits.scrollHeight;
+  fits.scrollLeft = 1e6;
+  testing.expectEqual(0, fits.scrollTop);
+  testing.expectEqual(0, fits.scrollLeft);
+  testing.expectEqual(left, $('fits-row').getBoundingClientRect().left);
+
+  // A vertical list scrolled to its end doesn't move sideways
+  const list = $('list');
+  list.scrollTop = list.scrollHeight;
+  testing.expectEqual(0, list.scrollLeft);
+  testing.expectEqual(list.scrollHeight - list.clientHeight, list.scrollTop);
+  list.scrollTop = 0;
+
+  // The padding after the content scrolls too
+  const padded = $('padded');
+  testing.expectEqual(120, padded.clientHeight);
+  testing.expectEqual(340, padded.scrollHeight);
+  padded.scrollTop = 1e6;
+  testing.expectEqual(220, padded.scrollTop);
+  padded.scrollTop = 0;
+
+  // An absolute box it holds is in its scrollable overflow
+  const holds = $('holds-abs');
+  testing.expectEqual(420, holds.scrollHeight);
+  $('abs-row').scrollIntoView({ block: 'nearest' });
+  testing.expectEqual(320, holds.scrollTop);
+  holds.scrollTop = 0;
+
+  // So is one hanging out of a row it's placed in; one inside its row
+  // reaches no further than the row
+  testing.expectEqual(250, $('row-menus').scrollHeight);
+  $('menu').style.display = 'none';
+  testing.expectEqual(100, $('row-menus').scrollHeight);
+  $('menu').style.display = '';
+
+  // One whose containing block is above the scroller isn't
+  testing.expectEqual(100, $('abs-escapes').scrollHeight);
+}
+</script>

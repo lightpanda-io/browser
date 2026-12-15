@@ -1551,9 +1551,13 @@
   testing.expectTrue(guard < 12);
 }
 </script>
+<div id="scrollA" style="width: 100px; height: 100px; overflow: auto"><div style="width: 500px; height: 500px"></div></div>
+<div id="scrollB" style="width: 100px; height: 100px; overflow: auto"><div style="width: 500px; height: 500px"></div></div>
+
 <script id="scrollPosition">
 {
-  const test1 = $('#test1');
+  // Scrollers with room on both axes: a box with nothing to scroll stays at 0
+  const test1 = $('#scrollA');
 
   // Initial scroll position should be 0
   testing.expectEqual(0, test1.scrollTop);
@@ -1574,7 +1578,7 @@
   testing.expectEqual(0, test1.scrollLeft);
 
   // Each element has independent scroll position
-  const test2 = $('#test2');
+  const test2 = $('#scrollB');
   testing.expectEqual(0, test2.scrollTop);
   testing.expectEqual(0, test2.scrollLeft);
 
@@ -1586,7 +1590,7 @@
 
 <script id="scrollMethods">
 {
-  const test3 = $('#test2');
+  const test3 = $('#scrollB');
   test3.scrollTop = 0;
   test3.scrollLeft = 0;
 
@@ -1836,12 +1840,11 @@
   box.scrollTop = 9999;
   testing.expectEqual(400, box.scrollTop);
 
-  // A stronger rule's `auto` wins, leaving no size to clamp to. Chrome
-  // clamps to 0; we can't tell auto from max-height, so we don't clamp.
+  // A stronger rule's `auto` wins: it holds its content, nothing to scroll
   const auto = $('#sheetAuto');
   testing.expectEqual(500, auto.clientHeight);
   auto.scrollTop = 9999;
-  testing.expectEqual(9999, auto.scrollTop);
+  testing.expectEqual(0, auto.scrollTop);
 
   // So does an unresolvable inline value
   testing.expectEqual(500, $('#inlineAuto').clientHeight);
