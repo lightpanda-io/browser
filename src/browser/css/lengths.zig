@@ -18,8 +18,9 @@
 
 //! The computed value of a length property as getComputedStyle reports it,
 //! the way Chrome computes it: lengths in px, percentages as written, and a
-//! calc() folded to its percentage and px. What doesn't parse (min(), max(),
-//! font-relative units we don't size) is written as it is.
+//! calc() folded to its percentage and px; a rendered box's padding all in
+//! px. What doesn't parse (min(), max(), font-relative units we don't size)
+//! is written as it is.
 
 const std = @import("std");
 
@@ -34,6 +35,7 @@ const Allocator = std.mem.Allocator;
 
 pub const Kind = enum {
     length,
+    padding,
     line_height,
     line_width,
 };
@@ -42,7 +44,7 @@ pub fn kind(id: properties.Id) ?Kind {
     return switch (id) {
         .width, .height, .@"min-width", .@"min-height", .@"max-width", .@"max-height" => .length,
         .@"margin-top", .@"margin-right", .@"margin-bottom", .@"margin-left" => .length,
-        .@"padding-top", .@"padding-right", .@"padding-bottom", .@"padding-left" => .length,
+        .@"padding-top", .@"padding-right", .@"padding-bottom", .@"padding-left" => .padding,
         .top, .right, .bottom, .left, .@"inset-block-start", .@"inset-block-end", .@"inset-inline-start", .@"inset-inline-end" => .length,
         .@"row-gap", .@"column-gap", .@"letter-spacing", .@"word-spacing", .@"text-indent", .@"flex-basis" => .length,
         .@"border-top-left-radius", .@"border-top-right-radius", .@"border-bottom-left-radius", .@"border-bottom-right-radius" => .length,
@@ -74,8 +76,9 @@ pub fn isNoLine(style: []const u8) bool {
 
 /// The computed `value` of `id`, whose kind() isn't null. `ctx` gives the px
 /// in an em, a rem, a vw and a vh (em(), rem(), vw(), vh()), asked only for a
-/// value that uses one. In `.quirks`, a number is px (`id`'s grammar allowed
-/// it only where the unitless length quirk does).
+/// value that uses one, and paddingBase(): the width a padding percentage is
+/// of, null to keep it as written. In `.quirks`, a number is px (`id`'s
+/// grammar allowed it only where the unitless length quirk does).
 pub fn computed(allocator: Allocator, id: properties.Id, value: []const u8, mode: grammar.Mode, ctx: anytype) ![]const u8 {
     const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
     const quirks = mode == .quirks;
@@ -91,6 +94,13 @@ pub fn computed(allocator: Allocator, id: properties.Id, value: []const u8, mode
                 if (single(trimmed, null, quirks, ctx)) |px| {
                     if (px == 0) return "normal";
                 }
+            }
+            return walk(allocator, trimmed, null, quirks, ctx);
+        },
+        .padding => {
+            const base = if (std.mem.indexOfScalar(u8, trimmed, '%') != null) ctx.paddingBase() else null;
+            if (single(trimmed, base, quirks, ctx)) |px| {
+                return pxString(allocator, @max(0, px));
             }
             return walk(allocator, trimmed, null, quirks, ctx);
         },
@@ -348,6 +358,8 @@ const testing = @import("../../testing.zig");
 
 // 10px font-size, 20px root, 800x600 viewport
 const TestContext = struct {
+    padding_base: ?f64 = null,
+
     fn em(_: TestContext) f64 {
         return 10;
     }
@@ -359,6 +371,9 @@ const TestContext = struct {
     }
     fn vh(_: TestContext) f64 {
         return 6;
+    }
+    fn paddingBase(self: TestContext) ?f64 {
+        return self.padding_base;
     }
 };
 
@@ -376,6 +391,7 @@ test "lengths: computed" {
         .{ .@"padding-left", "calc(10% - 1em)", "calc(10% - 10px)" },
         .{ .@"padding-left", "calc(2em - 3px)", "17px" },
         .{ .@"padding-left", "max(1em, 5px)", "max(1em, 5px)" },
+        .{ .@"padding-left", "calc(1em - 30px)", "0px" },
         .{ .top, "auto", "auto" },
         .{ .@"max-width", "none", "none" },
         .{ .@"max-width", "-webkit-fill-available", "stretch" },
@@ -419,6 +435,20 @@ test "lengths: computed in quirks mode" {
     };
     for (cases) |c| {
         try testing.expectEqual(c[2], try computed(testing.arena_allocator, c[0], c[1], .quirks, TestContext{}));
+    }
+}
+
+test "lengths: computed padding of a rendered box" {
+    defer testing.reset();
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "10%", "40px" },
+        .{ "calc(10% + 1em)", "50px" },
+        .{ "calc(10% - 100px)", "0px" },
+        .{ "2em", "20px" },
+        .{ "max(10%, 5px)", "max(10%, 5px)" },
+    };
+    for (cases) |c| {
+        try testing.expectEqual(c[1], try computed(testing.arena_allocator, .@"padding-top", c[0], .standards, TestContext{ .padding_base = 400 }));
     }
 }
 

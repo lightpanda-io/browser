@@ -104,6 +104,17 @@
 }
 </script>
 
+<script id=stepDown_min_long>
+{
+  // 2 ** 31 converts to the long -2 ** 31, which can't be negated in 32 bits
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.value = '0';
+  input.stepDown(2 ** 31);
+  testing.expectEqual('2147483648', input.value);
+}
+</script>
+
 <script id=stepUp_stepDown>
 {
   const num = $('#num');

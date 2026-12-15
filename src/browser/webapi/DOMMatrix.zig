@@ -147,11 +147,11 @@ fn scale3dSelf(self: *DOMMatrix, scale_: ?f64, ox_: ?f64, oy_: ?f64, oz_: ?f64) 
 fn rotateSelf(self: *DOMMatrix, rx_: ?f64, ry_: ?f64, rz_: ?f64) !*DOMMatrix {
     var state = self._proto.getState();
     if (ry_ == null and rz_ == null) {
-        state.matrix = RO.multiplyMatrix(state.matrix, RO.rotateZMatrix(RO.toRadians(rx_ orelse 0, .deg)));
+        state.matrix = RO.multiplyMatrix(state.matrix, RO.rotateZMatrix(rx_ orelse 0));
     } else {
-        state.matrix = RO.multiplyMatrix(state.matrix, RO.rotateXMatrix(RO.toRadians(rx_ orelse 0, .deg)));
-        state.matrix = RO.multiplyMatrix(state.matrix, RO.rotateYMatrix(RO.toRadians(ry_ orelse 0, .deg)));
-        state.matrix = RO.multiplyMatrix(state.matrix, RO.rotateZMatrix(RO.toRadians(rz_ orelse 0, .deg)));
+        state.matrix = RO.multiplyMatrix(state.matrix, RO.rotateXMatrix(rx_ orelse 0));
+        state.matrix = RO.multiplyMatrix(state.matrix, RO.rotateYMatrix(ry_ orelse 0));
+        state.matrix = RO.multiplyMatrix(state.matrix, RO.rotateZMatrix(rz_ orelse 0));
         state.is_2d = false;
     }
     return self.applyState(state);
@@ -160,28 +160,28 @@ fn rotateSelf(self: *DOMMatrix, rx_: ?f64, ry_: ?f64, rz_: ?f64) !*DOMMatrix {
 fn rotateFromVectorSelf(self: *DOMMatrix, x_: ?f64, y_: ?f64) !*DOMMatrix {
     const x = x_ orelse 0;
     const y = y_ orelse 0;
-    const rad = if (x == 0 and y == 0) 0 else std.math.atan2(y, x);
+    const deg = if (x == 0 and y == 0) 0 else std.math.radiansToDegrees(std.math.atan2(y, x));
     var state = self._proto.getState();
-    state.matrix = RO.multiplyMatrix(state.matrix, RO.rotateZMatrix(rad));
+    state.matrix = RO.multiplyMatrix(state.matrix, RO.rotateZMatrix(deg));
     return self.applyState(state);
 }
 
 fn rotateAxisAngleSelf(self: *DOMMatrix, x_: ?f64, y_: ?f64, z_: ?f64, angle_: ?f64) !*DOMMatrix {
     var state = self._proto.getState();
-    state.matrix = RO.multiplyMatrix(state.matrix, RO.axisAngleMatrix(x_ orelse 0, y_ orelse 0, z_ orelse 0, RO.toRadians(angle_ orelse 0, .deg)));
+    state.matrix = RO.multiplyMatrix(state.matrix, RO.axisAngleMatrix(x_ orelse 0, y_ orelse 0, z_ orelse 0, angle_ orelse 0));
     if ((x_ orelse 0) != 0 or (y_ orelse 0) != 0) state.is_2d = false;
     return self.applyState(state);
 }
 
 fn skewXSelf(self: *DOMMatrix, sx_: ?f64) !*DOMMatrix {
     var state = self._proto.getState();
-    state.matrix = RO.multiplyMatrix(state.matrix, RO.skewMatrix(RO.toRadians(sx_ orelse 0, .deg), 0));
+    state.matrix = RO.multiplyMatrix(state.matrix, RO.skewMatrix(sx_ orelse 0, 0));
     return self.applyState(state);
 }
 
 fn skewYSelf(self: *DOMMatrix, sy_: ?f64) !*DOMMatrix {
     var state = self._proto.getState();
-    state.matrix = RO.multiplyMatrix(state.matrix, RO.skewMatrix(0, RO.toRadians(sy_ orelse 0, .deg)));
+    state.matrix = RO.multiplyMatrix(state.matrix, RO.skewMatrix(0, sy_ orelse 0));
     return self.applyState(state);
 }
 

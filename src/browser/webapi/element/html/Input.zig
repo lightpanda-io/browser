@@ -1122,10 +1122,10 @@ fn stepUp(self: *Input, n_: ?i32, frame: *Frame) !void {
 }
 
 fn stepDown(self: *Input, n_: ?i32, frame: *Frame) !void {
-    return self.stepBy(-(n_ orelse 1), frame);
+    return self.stepBy(-@as(i64, n_ orelse 1), frame);
 }
 
-fn stepBy(self: *Input, n: i32, frame: *Frame) !void {
+fn stepBy(self: *Input, n: i64, frame: *Frame) !void {
     const typ = self._input_type;
     if (!hasNumericValue(typ)) return error.InvalidStateError;
     const step = self.allowedValueStep() orelse return error.InvalidStateError;

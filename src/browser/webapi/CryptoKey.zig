@@ -140,22 +140,22 @@ pub fn structuredSerialize(self: *const CryptoKey, writer: *js.StructuredWriter)
     writer.writeUint32(@backingInt(self._kind));
     writer.writeUint32(@intFromBool(self._extractable));
     writer.writeUint32(self._usages);
-    writer.writeBytes(self._key);
+    try writer.writeBytes(self._key);
 
     const algorithm = self._algorithm;
-    writer.writeBytes(algorithm.name);
-    writeOptional(writer, algorithm.hash);
-    writeOptional(writer, algorithm.named_curve);
-    writeOptional(writer, algorithm.modulus_length);
-    writeOptional(writer, algorithm.length);
-    writeOptional(writer, algorithm.public_exponent);
+    try writer.writeBytes(algorithm.name);
+    try writeOptional(writer, algorithm.hash);
+    try writeOptional(writer, algorithm.named_curve);
+    try writeOptional(writer, algorithm.modulus_length);
+    try writeOptional(writer, algorithm.length);
+    try writeOptional(writer, algorithm.public_exponent);
 
     switch (self._vary) {
         .pkey => |pkey| {
             const der = common.pkeyDer(pkey, self._kind == .public, writer.local.call_arena) catch return error.DataClone;
-            writer.writeBytes(der);
+            try writer.writeBytes(der);
         },
-        .none, .digest => writer.writeBytes(""),
+        .none, .digest => try writer.writeBytes(""),
     }
 }
 
@@ -206,7 +206,7 @@ pub fn structuredDeserialize(reader: *js.StructuredReader, page: *Page) !*Crypto
 }
 
 /// An optional member: a flag, then the value if there's one.
-fn writeOptional(writer: *js.StructuredWriter, value: anytype) void {
+fn writeOptional(writer: *js.StructuredWriter, value: anytype) !void {
     const v = value orelse {
         writer.writeUint32(0);
         return;
@@ -215,7 +215,7 @@ fn writeOptional(writer: *js.StructuredWriter, value: anytype) void {
     if (@TypeOf(v) == u32) {
         writer.writeUint32(v);
     } else {
-        writer.writeBytes(v);
+        try writer.writeBytes(v);
     }
 }
 

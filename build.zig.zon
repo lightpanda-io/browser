@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .v8 = .{
-            .url = "https://github.com/lightpanda-io/zig-v8-fork/archive/e06bef51487fe7dc33cc75773a27b3e0a478c0d1.tar.gz",
-            .hash = "v8-0.0.0-xddH652AAwAikjYsaQzh90zUsOtVTPdOJRAGHbweAHpB",
+            .url = "https://github.com/lightpanda-io/zig-v8-fork/archive/c088bba5cd9cf3bedc4352b60dd02985df9835aa.tar.gz",
+            .hash = "v8-0.0.0-xddH64uGAwB7iso02EOkIBuo_kRblNvhNR1Yxhwi9JAi",
         },
         // .v8 = .{ .path = "../zig-v8-fork" },
         .brotli = .{

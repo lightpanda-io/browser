@@ -18,6 +18,21 @@
 }
 </script>
 
+<script id="document_fonts_without_frame">
+{
+    // A document that never had a frame has a set of its own.
+    const parsed = new DOMParser().parseFromString('<p>x</p>', 'text/html');
+    const created = document.implementation.createHTMLDocument('x');
+    const xml = document.implementation.createDocument(null, 'root');
+    for (const doc of [parsed, created, xml]) {
+        testing.expectEqual('FontFaceSet', doc.fonts.constructor.name);
+        testing.expectTrue(doc.fonts === doc.fonts);
+        testing.expectTrue(doc.fonts !== document.fonts);
+        testing.expectEqual(0, doc.fonts.size);
+    }
+}
+</script>
+
 <script id="document_fonts_status">
 {
     testing.expectEqual('loaded', document.fonts.status);

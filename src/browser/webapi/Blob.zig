@@ -231,8 +231,8 @@ pub fn acquireRef(self: *Blob) void {
 }
 
 pub fn structuredSerialize(self: *const Blob, writer: *js.StructuredWriter) !void {
-    writer.writeBytes(self._mime);
-    writer.writeBytes(self._slice);
+    try writer.writeBytes(self._mime);
+    try writer.writeBytes(self._slice);
 }
 
 pub fn structuredDeserialize(reader: *js.StructuredReader, page: *Page) !*Blob {

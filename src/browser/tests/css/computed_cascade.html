@@ -702,6 +702,63 @@
 }
 </script>
 
+<style>
+  /* the box's padding is 40px: a percentage of it is of its padding box */
+  #rp { position: relative; width: 400px; height: 300px; padding: 20px; font-size: 10px; }
+  .rp { padding: 10% 2em calc(10% - 1em) calc(5% + 1em); }
+  #rp-negative { padding-left: calc(10% - 100px); padding-top: calc(1em - 30px); }
+</style>
+<div id=rp>
+  <div id=rp-block class=rp></div>
+  <span id=rp-inline class=rp></span>
+  <span id=rp-inline-negative style="padding-left: calc(1em - 30px)"></span>
+  <span id=rp-inline-block class=rp style="display: inline-block"></span>
+  <div id=rp-contents class=rp style="display: contents"></div>
+  <div id=rp-none class=rp style="display: none"></div>
+  <div style="display: contents"><div id=rp-under-contents class=rp></div></div>
+  <div id=rp-absolute class=rp style="position: absolute"></div>
+  <span id=rp-absolute-span class=rp style="position: absolute"></span>
+  <div id=rp-fixed class=rp style="position: fixed"></div>
+  <div style="width: 200px; float: left"><div id=rp-in-float class=rp></div></div>
+  <div id=rp-negative></div>
+  <div id=rp-inline-style style="padding-left: 25%"></div>
+  <svg id=rp-svg class=rp><rect id=rp-rect class=rp /></svg>
+</div>
+
+<script id=rendered_padding>
+{
+  // a laid out box's percentages are of its containing block's width, a
+  // plain inline box or one without a box keeps them
+  const resolved = { paddingTop: '40px', paddingRight: '20px', paddingBottom: '30px', paddingLeft: '30px' };
+  const vw = window.innerWidth;
+  const written = { paddingTop: '10%', paddingRight: '20px', paddingBottom: 'calc(10% - 10px)', paddingLeft: 'calc(5% + 10px)' };
+  const expected = {
+    'rp-block': resolved,
+    'rp-inline': written,
+    'rp-inline-negative': { paddingLeft: '0px' },
+    'rp-inline-block': resolved,
+    'rp-contents': written,
+    'rp-none': written,
+    'rp-under-contents': resolved,
+    'rp-absolute': { paddingTop: '44px', paddingRight: '20px', paddingBottom: '34px', paddingLeft: '32px' },
+    'rp-absolute-span': { paddingTop: '44px', paddingRight: '20px', paddingBottom: '34px', paddingLeft: '32px' },
+    // of the viewport
+    'rp-fixed': { paddingTop: `${vw / 10}px`, paddingRight: '20px', paddingBottom: `${vw / 10 - 10}px`, paddingLeft: `${vw / 20 + 10}px` },
+    'rp-in-float': { paddingTop: '20px', paddingRight: '20px', paddingBottom: '10px', paddingLeft: '20px' },
+    'rp-negative': { paddingTop: '0px', paddingLeft: '0px' },
+    'rp-inline-style': { paddingLeft: '100px' },
+    'rp-svg': resolved,
+    'rp-rect': written,
+  };
+  for (const [id, props] of Object.entries(expected)) {
+    const cs = getComputedStyle($('#' + id));
+    for (const [name, value] of Object.entries(props)) {
+      testing.expectEqual(`${id} ${name}: ${value}`, `${id} ${name}: ${cs[name]}`);
+    }
+  }
+}
+</script>
+
 <script id=kept_index>
 {
   // Rebuilds keep the rules the index knows, and stamp their new order

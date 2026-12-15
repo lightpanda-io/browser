@@ -115,7 +115,7 @@ pub fn getPropertyValue(self: *const CSSStyleDeclaration, property_name: []const
     const owner = element.ownerFrame(frame) orelse return "";
     const style_manager = &owner._style_manager;
     const id = style_manager.customPropertyId(element, normalized) orelse return "";
-    return std.mem.trim(u8, style_manager.customPropertyValue(element, id) orelse "", &std.ascii.whitespace);
+    return std.mem.trim(u8, style_manager.customPropertyValue(frame.local_arena, element, id) orelse "", &std.ascii.whitespace);
 }
 
 pub fn getKnownPropertyValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Frame) []const u8 {
@@ -269,7 +269,7 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
     const style_manager = &owner._style_manager;
 
     if (properties.knownName(id) == null) {
-        return style_manager.customPropertyValue(element, id) orelse "";
+        return style_manager.customPropertyValue(frame.local_arena, element, id) orelse "";
     }
 
     switch (id) {
@@ -324,6 +324,7 @@ fn computedLength(id: properties.Id, inherited: Inherited, element: *Element, st
     const ctx: LengthContext = .{
         .style_manager = style_manager,
         .element = if (is_number) element else inherited.from,
+        .box = element,
         .arena = arena,
         .owner = owner,
     };
@@ -333,7 +334,10 @@ fn computedLength(id: properties.Id, inherited: Inherited, element: *Element, st
 const LengthContext = struct {
     owner: *Frame,
     arena: Allocator,
+    // whose font sizes an em
     element: *Element,
+    // whose value it is
+    box: *Element,
     style_manager: *StyleManager,
 
     pub fn em(self: LengthContext) f64 {
@@ -351,6 +355,24 @@ const LengthContext = struct {
 
     pub fn vh(self: LengthContext) f64 {
         return self.style_manager.viewportUnit(.height);
+    }
+
+    pub fn paddingBase(self: LengthContext) ?f64 {
+        const box = self.box;
+        const style_manager = self.style_manager;
+        if (style_manager.isHidden(box, .{}) or style_manager.hasDisplayContents(box) or style_manager.isPlainInline(box)) {
+            // kept as-is
+            return null;
+        }
+
+        if (box._type == .svg) {
+            const parent = box.asNode().parentElement() orelse return null;
+            if (parent._type == .svg) {
+                // svg box value is kept as-is
+                return null;
+            }
+        }
+        return layout.containingBlockWidth(box, self.owner);
     }
 };
 

@@ -55,7 +55,7 @@ const InterceptState = fetch.InterceptState;
 
 const Target = @This();
 
-pub const max_targets = 16;
+pub const max_targets = 32;
 
 const CapturedResponse = struct {
     body: Body,
@@ -115,6 +115,11 @@ frame_id: ?u32 = null,
 // Set once the target is reported to the client: by Target.createTarget, or
 // by Target.setAutoAttach for a page created another way.
 target_id: ?[14]u8 = null,
+
+// For a popup, the target of the page that opened it
+opener_id: ?[14]u8 = null,
+// And the frame whose script opened it
+opener_frame_id: ?[14]u8 = null,
 
 // The V8 inspector context group of the page's contexts. The target's
 // sessions connect to it, so they only see this page's contexts.
@@ -262,22 +267,28 @@ fn deinitIsolatedWorlds(self: *Target) void {
 // the target; shared by Target.closeTarget, Page.close and
 // Target.disposeBrowserContext.
 // Drivers settle page.close() on detachedFromTarget and drop the target
-// on targetDestroyed, so both are sent.
-// The sessions are detached and the page closed even if sending an event
-// fails: the target is freed either way, and nothing may be left pointing
-// to it.
+// on targetDestroyed, so both are sent (see `destroyed`).
+// The page is closed even if sending an event fails: the target is freed
+// either way, and nothing may be left pointing to it.
 pub fn close(self: *Target) !void {
-    const cdp = self.cdp;
-    const bc = self.bc;
     self.closing = true;
     defer {
-        bc.detachTargetSessions(self);
         if (self.pageHandle()) |handle| {
             handle.close();
         }
         self.deinitIsolatedWorlds();
         self.target_id = null;
     }
+    try self.destroyed();
+}
+
+// The page is closed or closing: tells the clients, and detaches the sessions
+// even if that fails.
+pub fn destroyed(self: *Target) !void {
+    const bc = self.bc;
+    const cdp = self.cdp;
+    defer bc.detachTargetSessions(self);
+
     if (self.target_id) |*target_id| {
         for (bc.attached_sessions.values()) |session| {
             if (session.target != self) {

@@ -82,12 +82,29 @@ fn getTargets(cmd: *CDP.Command) !void {
 
 fn targetInfo(target: *const CDP.Target) ?TargetInfo {
     const target_id = if (target.target_id) |*tid| tid else return null;
+    const frame = target.mainFrame();
     return .{
         .targetId = target_id,
         .title = target.getTitle() orelse "",
         .url = target.getURL() orelse "about:blank",
         .browserContextId = target.bc.id,
+        .openerId = if (target.opener_id) |*oid| oid else null,
+        .openerFrameId = if (target.opener_frame_id) |*fid| fid else null,
+        .canAccessOpener = if (frame) |f| f.window._opener != null else false,
     };
+}
+
+/// A popup a page opened. Drivers find the opener's page from openerId.
+pub fn popupOpened(target: *CDP.Target) !void {
+    const cdp = target.cdp;
+    if (cdp.target_discover) {
+        var info = targetInfo(target).?;
+        info.attached = false;
+        try cdp.sendEvent("Target.targetCreated", .{ .targetInfo = info }, .{});
+    }
+    if (cdp.target_auto_attach) {
+        try doAttachtoTarget(cdp, target, &cdp.link);
+    }
 }
 
 /// Clients such as Browser Use track a tab's URL and title only through this
@@ -248,7 +265,7 @@ fn createTarget(cmd: *CDP.Command) !void {
     // attach to the target only if auto attach is set (by the browser's own
     // connection, whoever created the target)
     if (cmd.cdp.target_auto_attach) {
-        try doAttachtoTarget(cmd, target, &cmd.cdp.link);
+        try doAttachtoTarget(cmd.cdp, target, &cmd.cdp.link);
     }
 
     if (URL.isAboutBlank(params.url) == false) {
@@ -294,7 +311,7 @@ fn attachToTarget(cmd: *CDP.Command) !void {
     // browser session while the page session is live — get a distinct
     // auxiliary session so they don't collide with the primary one.
     if (target.session_id == null) {
-        try doAttachtoTarget(cmd, target, cmd.link);
+        try doAttachtoTarget(cmd.cdp, target, cmd.link);
         return cmd.sendResult(.{ .sessionId = target.session_id }, .{});
     }
 
@@ -577,7 +594,7 @@ fn setAutoAttach(cmd: *CDP.Command) !void {
             if (target.mainFrame()) |frame| {
                 // the target_id == the frame_id of the "root" frame
                 target.target_id = id.toFrameId(frame._frame_id);
-                try doAttachtoTarget(cmd, target, cmd.link);
+                try doAttachtoTarget(cmd.cdp, target, cmd.link);
             }
         }
         try cmd.sendResult(null, .{});
@@ -616,16 +633,16 @@ fn setAutoAttach(cmd: *CDP.Command) !void {
 }
 
 // Attaches `link`, the connection that asked or the one auto-attaching.
-fn doAttachtoTarget(cmd: *CDP.Command, target: *CDP.Target, link: *Link) !void {
+fn doAttachtoTarget(cdp: *CDP, target: *CDP.Target, link: *Link) !void {
     const parent_id = target.session_id;
 
     if (target.session_id == null) {
         // extra_headers should not be kept on a new frame or tab
         target.extra_headers.clearRetainingCapacity();
-        _ = try target.attachPrimarySession(cmd.cdp.session_id_gen.next(), link);
+        _ = try target.attachPrimarySession(cdp.session_id_gen.next(), link);
     }
 
-    try cmd.sendEvent("Target.attachedToTarget", AttachToTarget{
+    try cdp.sendEvent("Target.attachedToTarget", AttachToTarget{
         .sessionId = target.session_id.?,
         .targetInfo = targetInfo(target).?,
     }, .{ .session_id = parent_id, .link = link });
@@ -644,6 +661,8 @@ const TargetInfo = struct {
     attached: bool = true,
     type: []const u8 = "page",
     canAccessOpener: bool = false,
+    openerId: ?[]const u8 = null,
+    openerFrameId: ?[]const u8 = null,
     browserContextId: ?[]const u8 = null,
 };
 
@@ -1466,6 +1485,8 @@ fn createTargets(ctx: *testing.TestContext, count: usize) ![]*CDP.Target {
     try ctx.processMessage(.{ .id = 1, .method = "Target.setAutoAttach", .params = .{ .autoAttach = true, .waitForDebuggerOnStart = false } });
     for (0..count) |i| {
         try ctx.processMessage(.{ .id = 100 + i, .method = "Target.createTarget", .params = .{ .url = "about:blank" } });
+        // Read what's sent, or the test socket's buffer fills up
+        _ = try ctx.getSentMessage(std.math.maxInt(usize));
     }
     const bc = &ctx.cdp().browser_context.?;
     try testing.expectEqual(count, bc.targets.items.len);
@@ -1613,9 +1634,8 @@ test "cdp.target: a page with a popup navigates in place, and closing it closes 
     try navigateTarget(&ctx, a, 2, "cdp/dom1.html");
 
     try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "window.w = window.open('about:blank', 'p'); 1" } });
-    // the popup's own target, not reported yet
     try testing.expectEqual(2, bc.targets.items.len);
-    try testing.expectEqual(null, bc.targets.items[1].target_id);
+    const popup_target_id = bc.targets.items[1].target_id.?;
 
     // Shared with the popup, the page navigates in place. Page.navigate's url
     // and referrer live in the frame's call_arena, which that frees.
@@ -1631,8 +1651,141 @@ test "cdp.target: a page with a popup navigates in place, and closing it closes 
     // The popup and its target go with the page.
     try ctx.processMessage(.{ .id = 6, .method = "Target.closeTarget", .params = .{ .targetId = &a_target_id } });
     try ctx.expectSentResult(.{ .success = true }, .{ .id = 6 });
+    try ctx.expectSentEvent("Target.targetDestroyed", .{ .targetId = &popup_target_id }, .{});
     try testing.expectEqual(0, bc.targets.items.len);
     try testing.expectEqual(0, bc.session.pages.items.len);
+}
+
+test "cdp.target: a popup is reported and attached, and window.close() destroys its target" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const a = (try createTargets(&ctx, 1))[0];
+    const a_target_id = a.target_id.?;
+    const a_frame_id = id.toFrameId(a.frame_id.?);
+    const session_id = a.session_id.?;
+    const bc = &ctx.cdp().browser_context.?;
+    try ctx.processMessage(.{ .id = 2, .method = "Target.setDiscoverTargets", .params = .{ .discover = true } });
+    try navigateTarget(&ctx, a, 3, "cdp/dom1.html");
+
+    try ctx.processMessage(.{ .id = 4, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "window.w = window.open('about:blank'); 1" } });
+    try testing.expectEqual(2, bc.targets.items.len);
+    const popup = bc.targets.items[1];
+    const popup_target_id = popup.target_id.?;
+    const popup_session_id = popup.session_id.?;
+
+    var info: TargetInfo = .{
+        .url = "about:blank",
+        .title = "",
+        .targetId = &popup_target_id,
+        .attached = false,
+        .canAccessOpener = true,
+        .openerId = &a_target_id,
+        .openerFrameId = &a_frame_id,
+        .browserContextId = bc.id,
+    };
+    try ctx.expectSentEvent("Target.targetCreated", .{ .targetInfo = info }, .{});
+    info.attached = true;
+    try ctx.expectSentEvent("Target.attachedToTarget", AttachToTarget{ .sessionId = popup_session_id, .targetInfo = info }, .{});
+
+    // The popup's session reaches the popup's page, the opener's its own.
+    try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .sessionId = popup_session_id, .params = .{ .expression = "location.href + ' ' + (window.opener === null)" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "about:blank false" } }, .{ .id = 5 });
+
+    try ctx.processMessage(.{ .id = 6, .method = "Runtime.evaluate", .sessionId = popup_session_id, .params = .{ .expression = "window.close(); 1" } });
+    _ = try a.session.processQueuedNavigation();
+    try ctx.expectSentEvent("Target.detachedFromTarget", .{
+        .targetId = &popup_target_id,
+        .sessionId = popup_session_id,
+        .reason = "Render process gone.",
+    }, .{});
+    try ctx.expectSentEvent("Target.targetDestroyed", .{ .targetId = &popup_target_id }, .{});
+    try testing.expectEqual(1, bc.targets.items.len);
+    try testing.expectEqual(1, bc.attached_sessions.count());
+
+    try ctx.processMessage(.{ .id = 7, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "w.closed" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "boolean", .value = true } }, .{ .id = 7 });
+}
+
+// Closed over CDP (Playwright's popup.close()), a popup is closed as by
+// window.close(): the opener's reference to it stays usable.
+test "cdp.target: closeTarget on a popup leaves the opener's window reference closed" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const a = (try createTargets(&ctx, 1))[0];
+    const session_id = a.session_id.?;
+    const bc = &ctx.cdp().browser_context.?;
+    try navigateTarget(&ctx, a, 2, "cdp/dom1.html");
+
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "window.w = window.open('about:blank'); window.d = w.document; 1" } });
+    const popup_target_id = bc.targets.items[1].target_id.?;
+    try ctx.processMessage(.{ .id = 4, .method = "Target.closeTarget", .params = .{ .targetId = &popup_target_id } });
+    try ctx.expectSentResult(.{ .success = true }, .{ .id = 4 });
+    try ctx.expectSentEvent("Target.targetDestroyed", .{ .targetId = &popup_target_id }, .{});
+    try testing.expectEqual(1, bc.targets.items.len);
+    try testing.expectEqual(1, bc.session.pages.items.len);
+    // what the server loop does between messages
+    bc.session.processDestroyQueues();
+
+    try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "w.close(); w.closed + ' ' + d.childNodes.length" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "true 1" } }, .{ .id = 5 });
+}
+
+// Between the opener's w.close() and the session removing the popup, the
+// popup's session can't navigate it back open.
+test "cdp.target: a popup closed by its opener refuses Page.navigate" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const a = (try createTargets(&ctx, 1))[0];
+    const session_id = a.session_id.?;
+    const bc = &ctx.cdp().browser_context.?;
+    try navigateTarget(&ctx, a, 2, "cdp/dom1.html");
+
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "window.w = window.open('about:blank'); w.close(); 1" } });
+    const popup = bc.targets.items[1];
+    try ctx.processMessage(.{ .id = 4, .method = "Page.navigate", .sessionId = popup.session_id.?, .params = .{ .url = "http://127.0.0.1:9582/src/browser/tests/cdp/dom2.html" } });
+    try ctx.expectSentError(-31998, "TargetClosed", .{ .id = 4 });
+
+    _ = try a.session.processQueuedNavigation();
+    try testing.expectEqual(1, bc.targets.items.len);
+    try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "w.closed" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "boolean", .value = true } }, .{ .id = 5 });
+}
+
+// Like Chrome, a noopener popup still names its opener, which it can't reach.
+// One opened by a child frame names that frame.
+test "cdp.target: a noopener popup's opener, and a child frame's" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const a = (try createTargets(&ctx, 1))[0];
+    const a_target_id = a.target_id.?;
+    const session_id = a.session_id.?;
+    const bc = &ctx.cdp().browser_context.?;
+    try navigateTarget(&ctx, a, 2, "cdp/dom1.html");
+
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "window.open('about:blank', '', 'noopener')" } });
+    try testing.expectEqual(2, bc.targets.items.len);
+    const noopener = bc.targets.items[1];
+    try ctx.expectSentEvent("Target.attachedToTarget", AttachToTarget{ .sessionId = noopener.session_id.?, .targetInfo = .{
+        .url = "about:blank",
+        .title = "",
+        .targetId = &noopener.target_id.?,
+        .canAccessOpener = false,
+        .openerId = &a_target_id,
+        .openerFrameId = &id.toFrameId(a.frame_id.?),
+        .browserContextId = bc.id,
+    } }, .{});
+
+    const expression = "const f = document.createElement('iframe'); document.body.appendChild(f); f.contentWindow.open('about:blank'); 1";
+    try ctx.processMessage(.{ .id = 4, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = expression } });
+    try testing.expectEqual(3, bc.targets.items.len);
+    const child_frame_id = a.mainFrame().?.child_frames.items[0]._frame_id;
+    const from_child = bc.targets.items[2];
+    try testing.expectEqualSlices(u8, &a_target_id, &from_child.opener_id.?);
+    try testing.expectEqualSlices(u8, &id.toFrameId(child_frame_id), &from_child.opener_frame_id.?);
 }
 
 // A target's state (node registry, isolated worlds) is cleaned up with its
@@ -1666,7 +1819,7 @@ test "cdp.target: createTarget is capped" {
 
     _ = try createTargets(&ctx, CDP.Target.max_targets);
     try ctx.processMessage(.{ .id = 2, .method = "Target.createTarget", .params = .{ .url = "about:blank" } });
-    try ctx.expectSentError(-32000, "Cannot have more than 16 targets at a time", .{ .id = 2 });
+    try ctx.expectSentError(-32000, "Cannot have more than 32 targets at a time", .{ .id = 2 });
 }
 
 // chromedp's flow: auto-attach set on the first tab's session, then each new

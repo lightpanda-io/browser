@@ -86,7 +86,7 @@ pub fn acquireRef(self: *File) void {
 
 pub fn structuredSerialize(self: *const File, writer: *js.StructuredWriter) !void {
     try self._proto.structuredSerialize(writer);
-    writer.writeBytes(self._name);
+    try writer.writeBytes(self._name);
     writer.writeUint64(@bitCast(self._last_modified));
 }
 

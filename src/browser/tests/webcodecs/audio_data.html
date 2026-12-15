@@ -39,6 +39,14 @@
   testing.expectError('TypeError', () => new AudioData({...init, data: new Int16Array(1)}));
   testing.expectError('TypeError', () => new AudioData({...init, format: 'nope'}));
 
+  testing.diverges('Chrome limits numberOfChannels to 32 with a NotSupportedError', () => {
+    // frames * channels * 4 is 2 ** 64: a wrapped size accepted an empty buffer
+    const huge = {...init, format: 'f32-planar', numberOfFrames: 2 ** 31, numberOfChannels: 2 ** 31};
+    testing.expectError('TypeError', () => new AudioData({...huge, data: new ArrayBuffer(0)}));
+    testing.expectError('TypeError', () => new AudioData({...huge, data: new ArrayBuffer(64)}));
+    testing.expectError('TypeError', () => new AudioData({...huge, format: 'u8', data: new ArrayBuffer(0)}));
+  });
+
   testing.diverges('Chrome limits sampleRate to [3000, 768000] with a NotSupportedError', () => {
     // a duration beyond u64 saturates
     testing.expectEqual(2 ** 64, new AudioData({...init, sampleRate: 1e-30}).duration);

@@ -35,6 +35,7 @@ const Node = @import("webapi/Node.zig");
 const Window = @import("webapi/Window.zig");
 const Element = @import("webapi/Element.zig");
 const FileList = @import("webapi/FileList.zig");
+const FontFaceSet = @import("webapi/css/FontFaceSet.zig");
 const PointList = @import("webapi/svg/PointList.zig");
 const StringList = @import("webapi/svg/StringList.zig");
 const EventTarget = @import("webapi/EventTarget.zig");
@@ -188,6 +189,8 @@ blob_urls: Blob.UrlMap = .empty,
 
 _file_lists: std.ArrayList(*FileList) = .empty,
 
+_font_face_sets: std.ArrayList(*FontFaceSet) = .empty,
+
 // Stream bodies still being read by text(), json() and the like.
 _body_reads: std.DoublyLinkedList = .{},
 
@@ -267,6 +270,10 @@ pub fn findWindowByName(self: *const PageGroup, name: []const u8) ?*Page {
     return null;
 }
 
+pub fn trackFontFaceSet(self: *PageGroup, fonts: *FontFaceSet) !void {
+    try self._font_face_sets.append(self.arena, fonts);
+}
+
 // Clears the opener of every Page here that `opener` opened: its frame is
 // being torn down.
 pub fn forgetOpener(self: *const PageGroup, opener: *const Window) void {
@@ -318,6 +325,11 @@ fn deinit(self: *PageGroup) void {
         }
     }
     self._file_lists = .empty;
+
+    for (self._font_face_sets.items) |fonts| {
+        fonts.releaseRef(self);
+    }
+    self._font_face_sets = .empty;
 
     StreamConsumer.releasePending(self);
 

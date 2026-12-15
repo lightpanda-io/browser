@@ -252,9 +252,25 @@ pub fn scaleMatrix(sx: f64, sy: f64, sz: f64) [16]f64 {
     };
 }
 
-pub fn rotateZMatrix(rad: f64) [16]f64 {
-    const c = @cos(rad);
-    const s = @sin(rad);
+// Like Chrome, a multiple of 90deg gets an exact 0 or ±1, not cos(pi/2) =
+// 6.12323e-17, which shows in the resolved transform.
+fn sinCos(deg: f64) struct { f64, f64 } {
+    const quarters = deg / 90.0;
+    if (quarters == @round(quarters) and @abs(quarters) < 1e15) {
+        const n: i64 = @mod(@as(i64, @intFromFloat(quarters)), 4);
+        return switch (n) {
+            0 => .{ 0, 1 },
+            1 => .{ 1, 0 },
+            2 => .{ 0, -1 },
+            else => .{ -1, 0 },
+        };
+    }
+    const rad = deg * std.math.pi / 180.0;
+    return .{ @sin(rad), @cos(rad) };
+}
+
+pub fn rotateZMatrix(deg: f64) [16]f64 {
+    const s, const c = sinCos(deg);
     return .{
         c,  s, 0, 0,
         -s, c, 0, 0,
@@ -263,9 +279,8 @@ pub fn rotateZMatrix(rad: f64) [16]f64 {
     };
 }
 
-pub fn rotateXMatrix(rad: f64) [16]f64 {
-    const c = @cos(rad);
-    const s = @sin(rad);
+pub fn rotateXMatrix(deg: f64) [16]f64 {
+    const s, const c = sinCos(deg);
     return .{
         1, 0,  0, 0,
         0, c,  s, 0,
@@ -274,9 +289,8 @@ pub fn rotateXMatrix(rad: f64) [16]f64 {
     };
 }
 
-pub fn rotateYMatrix(rad: f64) [16]f64 {
-    const c = @cos(rad);
-    const s = @sin(rad);
+pub fn rotateYMatrix(deg: f64) [16]f64 {
+    const s, const c = sinCos(deg);
     return .{
         c, 0, -s, 0,
         0, 1, 0,  0,
@@ -285,8 +299,8 @@ pub fn rotateYMatrix(rad: f64) [16]f64 {
     };
 }
 
-// Rotation by `rad` about the (possibly unnormalised) axis (x, y, z).
-pub fn axisAngleMatrix(x_in: f64, y_in: f64, z_in: f64, rad: f64) [16]f64 {
+// Rotation by `deg` about the (possibly unnormalised) axis (x, y, z).
+pub fn axisAngleMatrix(x_in: f64, y_in: f64, z_in: f64, deg: f64) [16]f64 {
     var x = x_in;
     var y = y_in;
     var z = z_in;
@@ -298,8 +312,7 @@ pub fn axisAngleMatrix(x_in: f64, y_in: f64, z_in: f64, rad: f64) [16]f64 {
     x /= len;
     y /= len;
     z /= len;
-    const c = @cos(rad);
-    const s = @sin(rad);
+    const s, const c = sinCos(deg);
     const t = 1 - c;
     return .{
         t * x * x + c,     t * x * y + s * z, t * x * z - s * y, 0,
@@ -309,12 +322,14 @@ pub fn axisAngleMatrix(x_in: f64, y_in: f64, z_in: f64, rad: f64) [16]f64 {
     };
 }
 
-pub fn skewMatrix(ax_rad: f64, ay_rad: f64) [16]f64 {
+pub fn skewMatrix(ax_deg: f64, ay_deg: f64) [16]f64 {
+    const tan_x = @tan(ax_deg * std.math.pi / 180.0);
+    const tan_y = @tan(ay_deg * std.math.pi / 180.0);
     return .{
-        1,            @tan(ay_rad), 0, 0,
-        @tan(ax_rad), 1,            0, 0,
-        0,            0,            1, 0,
-        0,            0,            0, 1,
+        1,     tan_y, 0, 0,
+        tan_x, 1,     0, 0,
+        0,     0,     1, 0,
+        0,     0,     0, 1,
     };
 }
 
@@ -541,7 +556,7 @@ pub fn parseTransformFunction(function: TransformFunction, syntax: TransformSynt
         try requireAngle(units[0]);
         if (syntax == .svg and units[0] != .none) return error.SyntaxError;
         if (count == 3) try requireUnitless(units[1..3]);
-        var matrix = rotateZMatrix(toRadians(values[0], units[0]));
+        var matrix = rotateZMatrix(toDegrees(values[0], units[0]));
         if (count == 3) {
             matrix = multiplyMatrix(translationMatrix(values[1], values[2], 0), matrix);
             matrix = multiplyMatrix(matrix, translationMatrix(-values[1], -values[2], 0));
@@ -552,16 +567,16 @@ pub fn parseTransformFunction(function: TransformFunction, syntax: TransformSynt
         if (syntax == .svg) return error.SyntaxError;
         try requireCount(count, 1, 1);
         try requireAngle(units[0]);
-        if (Eql(u8, name, "rotateX")) return makeParsedTransform(.rotate_x, rotateXMatrix(toRadians(values[0], units[0])), values, count, false);
-        if (Eql(u8, name, "rotateY")) return makeParsedTransform(.rotate_y, rotateYMatrix(toRadians(values[0], units[0])), values, count, false);
-        return makeParsedTransform(.rotate_z, rotateZMatrix(toRadians(values[0], units[0])), values, count, false);
+        if (Eql(u8, name, "rotateX")) return makeParsedTransform(.rotate_x, rotateXMatrix(toDegrees(values[0], units[0])), values, count, false);
+        if (Eql(u8, name, "rotateY")) return makeParsedTransform(.rotate_y, rotateYMatrix(toDegrees(values[0], units[0])), values, count, false);
+        return makeParsedTransform(.rotate_z, rotateZMatrix(toDegrees(values[0], units[0])), values, count, false);
     }
     if (Eql(u8, name, "rotate3d")) {
         if (syntax == .svg) return error.SyntaxError;
         try requireCount(count, 4, 4);
         try requireUnitless(units[0..3]);
         try requireAngle(units[3]);
-        return makeParsedTransform(.rotate_3d, axisAngleMatrix(values[0], values[1], values[2], toRadians(values[3], units[3])), values, count, false);
+        return makeParsedTransform(.rotate_3d, axisAngleMatrix(values[0], values[1], values[2], toDegrees(values[3], units[3])), values, count, false);
     }
 
     if (Eql(u8, name, "skew")) {
@@ -569,15 +584,15 @@ pub fn parseTransformFunction(function: TransformFunction, syntax: TransformSynt
         try requireCount(count, 1, 2);
         try requireAngle(units[0]);
         if (count == 2) try requireAngle(units[1]);
-        const ay = if (count == 2) toRadians(values[1], units[1]) else 0;
-        return makeParsedTransform(.skew, skewMatrix(toRadians(values[0], units[0]), ay), values, count, true);
+        const ay = if (count == 2) toDegrees(values[1], units[1]) else 0;
+        return makeParsedTransform(.skew, skewMatrix(toDegrees(values[0], units[0]), ay), values, count, true);
     }
     if (Eql(u8, name, "skewX") or Eql(u8, name, "skewY")) {
         try requireCount(count, 1, 1);
         try requireAngle(units[0]);
         if (syntax == .svg and units[0] != .none) return error.SyntaxError;
-        if (Eql(u8, name, "skewX")) return makeParsedTransform(.skew_x, skewMatrix(toRadians(values[0], units[0]), 0), values, count, true);
-        return makeParsedTransform(.skew_y, skewMatrix(0, toRadians(values[0], units[0])), values, count, true);
+        if (Eql(u8, name, "skewX")) return makeParsedTransform(.skew_x, skewMatrix(toDegrees(values[0], units[0]), 0), values, count, true);
+        return makeParsedTransform(.skew_y, skewMatrix(0, toDegrees(values[0], units[0])), values, count, true);
     }
 
     if (Eql(u8, name, "perspective")) {
@@ -619,13 +634,13 @@ fn parseArguments(arguments: []const u8, syntax: TransformSyntax, values: *[16]f
     return count;
 }
 
-pub fn toRadians(value: f64, unit: ParsedValue.Unit) f64 {
+pub fn toDegrees(value: f64, unit: ParsedValue.Unit) f64 {
     return switch (unit) {
-        .rad => value,
-        .grad => value * std.math.pi / 200.0,
-        .turn => value * std.math.tau,
+        .rad => value * 180.0 / std.math.pi,
+        .grad => value * 0.9,
+        .turn => value * 360.0,
         // bare numbers in rotate()/skew() are interpreted as degrees
-        .deg, .none => value * std.math.pi / 180.0,
+        .deg, .none => value,
         .other => value,
     };
 }
@@ -703,11 +718,11 @@ pub fn rotate(self: *const DOMMatrixReadOnly, rx_: ?f64, ry_: ?f64, rz_: ?f64, p
     var is_2d = self._is_2d;
     // With a single argument, it is the Z rotation.
     if (ry_ == null and rz_ == null) {
-        out = multiplyMatrix(out, rotateZMatrix(toRadians(rx_ orelse 0, .deg)));
+        out = multiplyMatrix(out, rotateZMatrix(rx_ orelse 0));
     } else {
-        out = multiplyMatrix(out, rotateXMatrix(toRadians(rx_ orelse 0, .deg)));
-        out = multiplyMatrix(out, rotateYMatrix(toRadians(ry_ orelse 0, .deg)));
-        out = multiplyMatrix(out, rotateZMatrix(toRadians(rz_ orelse 0, .deg)));
+        out = multiplyMatrix(out, rotateXMatrix(rx_ orelse 0));
+        out = multiplyMatrix(out, rotateYMatrix(ry_ orelse 0));
+        out = multiplyMatrix(out, rotateZMatrix(rz_ orelse 0));
         is_2d = false;
     }
     return DOMMatrix.create(out, is_2d, page);
@@ -716,13 +731,13 @@ pub fn rotate(self: *const DOMMatrixReadOnly, rx_: ?f64, ry_: ?f64, rz_: ?f64, p
 fn rotateFromVector(self: *const DOMMatrixReadOnly, x_: ?f64, y_: ?f64, page: *Page) !*DOMMatrix {
     const x = x_ orelse 0;
     const y = y_ orelse 0;
-    const rad = if (x == 0 and y == 0) 0 else std.math.atan2(y, x);
-    return DOMMatrix.create(multiplyMatrix(self._m, rotateZMatrix(rad)), self._is_2d, page);
+    const deg = if (x == 0 and y == 0) 0 else std.math.radiansToDegrees(std.math.atan2(y, x));
+    return DOMMatrix.create(multiplyMatrix(self._m, rotateZMatrix(deg)), self._is_2d, page);
 }
 
 fn rotateAxisAngle(self: *const DOMMatrixReadOnly, x_: ?f64, y_: ?f64, z_: ?f64, angle_: ?f64, page: *Page) !*DOMMatrix {
     return DOMMatrix.create(
-        multiplyMatrix(self._m, axisAngleMatrix(x_ orelse 0, y_ orelse 0, z_ orelse 0, toRadians(angle_ orelse 0, .deg))),
+        multiplyMatrix(self._m, axisAngleMatrix(x_ orelse 0, y_ orelse 0, z_ orelse 0, angle_ orelse 0)),
         // Only a rotation purely about the z axis stays 2D.
         self._is_2d and (x_ orelse 0) == 0 and (y_ orelse 0) == 0,
         page,
@@ -730,11 +745,11 @@ fn rotateAxisAngle(self: *const DOMMatrixReadOnly, x_: ?f64, y_: ?f64, z_: ?f64,
 }
 
 pub fn skewX(self: *const DOMMatrixReadOnly, sx_: ?f64, page: *Page) !*DOMMatrix {
-    return DOMMatrix.create(multiplyMatrix(self._m, skewMatrix(toRadians(sx_ orelse 0, .deg), 0)), self._is_2d, page);
+    return DOMMatrix.create(multiplyMatrix(self._m, skewMatrix(sx_ orelse 0, 0)), self._is_2d, page);
 }
 
 pub fn skewY(self: *const DOMMatrixReadOnly, sy_: ?f64, page: *Page) !*DOMMatrix {
-    return DOMMatrix.create(multiplyMatrix(self._m, skewMatrix(0, toRadians(sy_ orelse 0, .deg))), self._is_2d, page);
+    return DOMMatrix.create(multiplyMatrix(self._m, skewMatrix(0, sy_ orelse 0)), self._is_2d, page);
 }
 
 pub fn multiply(self: *const DOMMatrixReadOnly, other_: ?DOMMatrixInit, page: *Page) !*DOMMatrix {
