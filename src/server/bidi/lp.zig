@@ -34,6 +34,7 @@ pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
         getSemanticTree,
         getNodeDetails,
         getStructuredData,
+        getPageStatus,
         handleUserPrompt,
     }, action) orelse return error.UnknownCommand;
 
@@ -42,6 +43,7 @@ pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
         .getSemanticTree => return getSemanticTree(cmd),
         .getNodeDetails => return getNodeDetails(cmd),
         .getStructuredData => return getStructuredData(cmd),
+        .getPageStatus => return getPageStatus(cmd),
         .handleUserPrompt => return handleUserPrompt(cmd),
     }
 }
@@ -241,6 +243,37 @@ fn getStructuredData(cmd: *BiDi.Command) !void {
     };
     const data = try lp.structured_data.collectStructuredData(top.document.asNode(), cmd.arena, top);
     return cmd.sendResult(.{ .structuredData = data });
+}
+
+// The BiDi version of CDP's LP.getPageStatus: how the top document loaded
+// (url, HTTP status, bot challenge, navigation error) and what the page did
+// that Lightpanda doesn't support or skipped. A top-level navigation resets
+// the counters.
+fn getPageStatus(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        context: []const u8,
+    });
+
+    _ = (try browsing_context.requireContext(cmd, p.context)) orelse return;
+
+    const top = cmd.bidi.user_context.session.currentFrame() orelse {
+        return cmd.sendError("no such frame", "no frame");
+    };
+    const status = &top.page.status;
+
+    return cmd.sendResult(.{
+        .url = top.url,
+        .httpStatus = top._http_status,
+        .botChallenge = top._bot_challenge,
+        .navigateError = if (top._last_navigate_error) |err| @errorName(err) else null,
+        .jsErrors = status.js_errors,
+        .unsupported = status.unsupported,
+        .skipped = status.skipped,
+        .missingGlobals = status.missing_globals,
+        .failed = status.failed,
+        .blocked = status.blocked,
+        .resourceChallenge = status.resource_challenge,
+    });
 }
 
 // The BiDi version of CDP's LP.handleJavaScriptDialog.
@@ -596,6 +629,74 @@ test "bidi.lp: getStructuredData" {
 
     try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.getStructuredData", .params = .{ .context = "nope" } });
     try ctx.expectSentError("no such frame", null, .{ .id = 2 });
+}
+
+test "bidi.lp: getPageStatus" {
+    testing.expectLog(&.{.page_error});
+
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{});
+    ctx.bidi().user_context.session.load_resources = .{};
+    // The iframe and worker skips warn; image and stylesheet are debug.
+    testing.expectLog(&.{ .disabled, .disabled });
+
+    const url = testing.test_server ++ "cdp/page_status.html";
+    try ctx.processMessage(.{ .id = 1, .method = "browsingContext.navigate", .params = .{ .context = context_id, .url = url, .wait = "none" } });
+    try ctx.wait();
+
+    try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.getPageStatus", .params = .{ .context = context_id } });
+    var result = try reply(&ctx, 2);
+    try testing.expectEqual(url, result.get("url").?.string);
+    try testing.expectEqual(200, result.get("httpStatus").?.integer);
+    try testing.expect(result.get("botChallenge").? == .null);
+    try testing.expect(result.get("navigateError").? == .null);
+    try testing.expectEqual(1, result.get("jsErrors").?.integer);
+
+    // Two webgl probes, three paint calls; the 2d context itself and its
+    // path setup don't count.
+    var unsupported = result.get("unsupported").?.object;
+    try testing.expectEqual(2, unsupported.get("webgl").?.integer);
+    try testing.expectEqual(3, unsupported.get("canvas2d").?.integer);
+
+    try testing.expectEqual(0, result.get("missingGlobals").?.array.items.len);
+
+    var skipped = result.get("skipped").?.object;
+    try testing.expectEqual(1, skipped.get("iframe").?.integer);
+    try testing.expectEqual(1, skipped.get("worker").?.integer);
+    try testing.expectEqual(1, skipped.get("image").?.integer);
+    try testing.expectEqual(1, skipped.get("stylesheet").?.integer);
+
+    try testing.expectEqual(0, result.get("failed").?.object.get("fetch").?.integer);
+    try testing.expectEqual(0, result.get("blocked").?.object.get("fetch").?.integer);
+    try testing.expect(result.get("resourceChallenge").? == .null);
+
+    // A new top-level navigation starts over.
+    try ctx.processMessage(.{ .id = 3, .method = "browsingContext.navigate", .params = .{ .context = context_id, .url = testing.test_server ++ "cdp/dialog.html", .wait = "none" } });
+    try ctx.wait();
+
+    try ctx.processMessage(.{ .id = 4, .method = "lp:browsingContext.getPageStatus", .params = .{ .context = context_id } });
+    result = try reply(&ctx, 4);
+    try testing.expectEqual(0, result.get("jsErrors").?.integer);
+    unsupported = result.get("unsupported").?.object;
+    try testing.expectEqual(0, unsupported.get("webgl").?.integer);
+    try testing.expectEqual(0, unsupported.get("canvas2d").?.integer);
+    skipped = result.get("skipped").?.object;
+    try testing.expectEqual(0, skipped.get("iframe").?.integer);
+
+    try ctx.processMessage(.{ .id = 5, .method = "lp:browsingContext.getPageStatus", .params = .{ .context = "nope" } });
+    try ctx.expectSentError("no such frame", null, .{ .id = 5 });
+}
+
+// The result of command `id`.
+fn reply(ctx: *testing.TestContext, id: i64) !std.json.ObjectMap {
+    try ctx.expectSent(.{ .type = "success", .id = id });
+    for (ctx.received.items) |msg| {
+        const got = msg.object.get("id") orelse continue;
+        if (got != .integer or got.integer != id) continue;
+        return msg.object.get("result").?.object;
+    }
+    return error.MessageNotFound;
 }
 
 fn nodeDetails(ctx: *testing.TestContext, id: i64) !std.json.ObjectMap {
