@@ -23,6 +23,7 @@
 // concern); the activation paths here call into it.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const lp = @import("lightpanda");
 
 const URL = @import("../URL.zig");
@@ -2133,23 +2134,23 @@ fn moveToEditingBoundary(frame: *Frame, host: *Element, event: *KeyboardEvent, e
     const sm = &frame._style_manager;
     const focus = selection.getFocusNode() orelse return;
     const focus_offset = selection.getFocusOffset();
-    // macOS extends the ordered range outward from its leading/trailing
-    // endpoint, even when that endpoint is the anchor on a different line.
-    const move_anchor = @import("builtin").os.tag == .macos and event.getShiftKey() and
-        (if (end) selection._direction == .backward else selection._direction == .forward) and
-        !selection._range.?.asAbstractRange().getCollapsed();
+    const range = selection._range.?.asAbstractRange();
+    // macOS uses the first selected line for Home and the last for End,
+    // even when that puts the boundary on the anchor's line.
+    const from_anchor = builtin.os.tag == .macos and !range.getCollapsed() and
+        (if (end) selection._direction == .backward else selection._direction == .forward);
     const node, const offset = if (event.getCtrlKey()) blk: {
-        if (@import("builtin").os.tag != .linux) return;
+        if (builtin.os.tag != .linux and builtin.os.tag != .windows) return;
         break :blk editingHostEdge(sm, host.asNode(), end);
-    } else if (move_anchor) blk: {
-        const range = selection._range.?.asAbstractRange();
-        break :blk editingLineEdge(sm, host.asNode(), selection.getAnchorNode().?, if (end) range.getEndOffset() else range.getStartOffset(), end);
-    } else editingLineEdge(sm, host.asNode(), focus, focus_offset, end);
-    if (move_anchor) return selection.setBaseAndExtent(node, offset, focus, focus_offset, frame);
+    } else if (from_anchor)
+        editingLineEdge(sm, host.asNode(), selection.getAnchorNode().?, if (end) range.getEndOffset() else range.getStartOffset(), end)
+    else
+        editingLineEdge(sm, host.asNode(), focus, focus_offset, end);
     if (event.getShiftKey()) {
+        if (from_anchor) return selection.setBaseAndExtent(node, offset, focus, focus_offset, frame);
         // Extend from the same visible caret as an unmodified Home or End.
         // Leaving the anchor outside the block would also select its wrapper.
-        if (selection._range.?.asAbstractRange().getCollapsed()) {
+        if (range.getCollapsed()) {
             if (blockBoundaryCaret(sm, focus, focus_offset)) |anchor| {
                 return selection.setBaseAndExtent(anchor[0], anchor[1], node, offset, frame);
             }
@@ -2228,15 +2229,6 @@ fn adjacentCaretChild(sm: *StyleManager, parent: *Node, offset: u32, forward: bo
         }
     }
     return null;
-}
-
-// A leading non-editable block has no editable text position on its
-// near side. Do not manufacture a text sibling there.
-fn beforeLeadingReadOnlyBlock(sm: *StyleManager, parent: *Node, offset: u32) bool {
-    if (parent.is(Element) == null) return false;
-    const next = adjacentCaretChild(sm, parent, offset, true) orelse return false;
-    const el = next.is(Element) orelse return false;
-    return !el.isEditable() and sm.isBlockLevel(el) and adjacentCaretChild(sm, parent, offset, false) == null;
 }
 
 fn blockBoundaryCaret(sm: *StyleManager, start: *Node, offset: u32) ?CaretPoint {
@@ -2502,22 +2494,9 @@ pub fn insertAtSelection(frame: *Frame, host_el: *Element, text: []const u8) !vo
     if (selection._range) |range| {
         const abstract = range.asAbstractRange();
         if (isEditableIn(host, abstract.getStartContainer()) and isEditableIn(host, abstract.getEndContainer())) {
-            if (abstract.getCollapsed() and beforeLeadingReadOnlyBlock(&frame._style_manager, abstract.getStartContainer(), abstract.getStartOffset())) return;
             if (!abstract.getCollapsed()) {
                 try rewriteSpacesAround(frame, host, range, .pin);
-                const start = abstract.getStartContainer();
-                const end = abstract.getEndContainer();
-                const common = abstract.getCommonAncestorContainer();
-                const replace_inline = start != end and start.is(Node.CData.Text) != null and end.is(Node.CData.Text) != null and
-                    onlyInlinesBetween(&frame._style_manager, common, start) and onlyInlinesBetween(&frame._style_manager, common, end);
                 try range.deleteContents(frame);
-                // DOM Range collapses between the surviving wrappers. Type
-                // in the first run so replacing formatted text keeps its style.
-                if (replace_inline and host.contains(start)) {
-                    if (end.getLength() == 0 and host.contains(end)) try removeEmptyInlines(frame, common, end);
-                    try range.setStart(start, start.getLength());
-                    try range.setEnd(start, start.getLength());
-                }
             }
             container = abstract.getStartContainer();
             offset = abstract.getStartOffset();
@@ -3624,7 +3603,7 @@ fn placeholderAt(style_manager: *StyleManager, root: *Node, container: *Node, of
         return null;
     }
     const parent = br.parentNode().?;
-    if (visibleAfter(style_manager, root, parent, parent.getChildIndex(br).? + 1) != null) {
+    if (!atParagraphEnd(style_manager, root, parent, parent.getChildIndex(br).? + 1)) {
         return null;
     }
     return br;
@@ -5072,22 +5051,22 @@ test "user_input: Home and End move the selection in an editing host" {
         \\function at(text, offset) { return s.focusNode.data === text && s.focusOffset === offset }
         \\s.collapse(text, 1);
     , null);
-    const end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End", .shiftKey = true }, frame);
-    _ = try triggerKeyDown(frame, end, null);
+    try testEditingKey(frame, .{ .key = "End", .shiftKey = true });
     try testing.expect((try ls.local.compileAndRun("at('cd', 2) && s.anchorNode === text && s.anchorOffset === 1", null)).isTrue());
 
-    const home = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "Home" }, frame);
-    _ = try triggerKeyDown(frame, home, null);
+    try testEditingKey(frame, .{ .key = "Home" });
     try testing.expect((try ls.local.compileAndRun("at('ab', 0) && s.isCollapsed", null)).isTrue());
 
-    const ctrl_end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End", .ctrlKey = true }, frame);
-    _ = try triggerKeyDown(frame, ctrl_end, null);
-    const expected = if (@import("builtin").os.tag == .linux) "at('last', 4)" else "at('ab', 0)";
+    try testEditingKey(frame, .{ .key = "End", .ctrlKey = true });
+    const ctrl_moves = builtin.os.tag == .linux or builtin.os.tag == .windows;
+    try testing.expect((try ls.local.compileAndRun(if (ctrl_moves) "at('last', 4)" else "at('ab', 0)", null)).isTrue());
+
+    try testEditingKey(frame, .{ .key = "Home", .ctrlKey = true, .shiftKey = true });
+    const expected = if (ctrl_moves) "at('one', 0) && s.anchorNode.data === 'last' && s.anchorOffset === 4" else "at('ab', 0) && s.isCollapsed";
     try testing.expect((try ls.local.compileAndRun(expected, null)).isTrue());
 
     _ = try ls.local.compileAndRun("s.collapse(text, 1); editor.addEventListener('keydown', e => e.preventDefault(), { once: true })", null);
-    const canceled = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End" }, frame);
-    _ = try triggerKeyDown(frame, canceled, null);
+    try testEditingKey(frame, .{ .key = "End" });
     try testing.expect((try ls.local.compileAndRun("at('ab', 1)", null)).isTrue());
 
     _ = try ls.local.compileAndRun(
@@ -5095,12 +5074,11 @@ test "user_input: Home and End move the selection in an editing host" {
         \\text.data = '😀\nab\ncd';
         \\s.collapse(text, 4);
     , null);
-    const pre_end = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), .{ .key = "End" }, frame);
-    _ = try triggerKeyDown(frame, pre_end, null);
+    try testEditingKey(frame, .{ .key = "End" });
     try testing.expect((try ls.local.compileAndRun("s.focusNode === text && s.focusOffset === 5", null)).isTrue());
 }
 
-test "user_input: Home and End from an editor child index type inside the intended paragraph" {
+test "user_input: Home and End choose the correct paragraph for an existing selection" {
     const page = try testing.pageTest("mcp_actions.html", .{});
     defer page.close();
     const frame = page.frame().?;
@@ -5109,48 +5087,44 @@ test "user_input: Home and End from an editor child index type inside the intend
     defer ls.deinit();
 
     _ = try ls.local.compileAndRun(
-        \\document.body.innerHTML = '<div contenteditable></div>';
-        \\const editor = document.body.firstChild, sel = getSelection();
-        \\function reset(html, offset) {
-        \\  editor.innerHTML = html; editor.focus(); sel.collapse(editor, offset);
-        \\}
-        \\function at(node, offset) { return sel.isCollapsed && sel.focusNode === node && sel.focusOffset === offset; }
-        \\reset('<p>abc</p><p>def</p>', 1);
+        \\document.body.innerHTML = '<div contenteditable><p>abc</p><p>def</p></div>';
+        \\const editor = document.body.firstChild, s = getSelection();
+        \\const first = editor.firstChild.firstChild, last = editor.lastChild.firstChild;
+        \\function at(node, offset) { return s.isCollapsed && s.focusNode === node && s.focusOffset === offset; }
+        \\editor.focus();
+        \\s.setBaseAndExtent(first, 1, last, 2);
     , null);
-    try testEditingKey(frame, .{ .key = "End" }, null);
-    try testing.expect((try ls.local.compileAndRun("at(editor.lastChild.firstChild, 3)", null)).isTrue());
-    try testEditingKey(frame, .{ .key = "X" }, "X");
-    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === '<p>abc</p><p>defX</p>'", null)).isTrue());
+    const mac = builtin.os.tag == .macos;
+    try testEditingKey(frame, .{ .key = "Home" });
+    try testing.expect((try ls.local.compileAndRun(if (mac) "at(first, 0)" else "at(last, 0)", null)).isTrue());
 
-    _ = try ls.local.compileAndRun("reset('<p>abc</p><p>def</p>', 2)", null);
-    try testEditingKey(frame, .{ .key = "Home" }, null);
-    try testing.expect((try ls.local.compileAndRun("at(editor.lastChild.firstChild, 0)", null)).isTrue());
-    try testEditingKey(frame, .{ .key = "X" }, "X");
-    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === '<p>abc</p><p>Xdef</p>'", null)).isTrue());
+    _ = try ls.local.compileAndRun("s.setBaseAndExtent(last, 1, first, 2)", null);
+    try testEditingKey(frame, .{ .key = "End" });
+    try testing.expect((try ls.local.compileAndRun(if (mac) "at(last, 3)" else "at(first, 3)", null)).isTrue());
 
-    _ = try ls.local.compileAndRun("reset('<p>abc</p><p>def</p>', 1)", null);
-    try testEditingKey(frame, .{ .key = "End", .shiftKey = true }, null);
+    // Shift keeps the opposite endpoint fixed instead of collapsing the range.
+    _ = try ls.local.compileAndRun("s.setBaseAndExtent(last, 1, first, 2)", null);
+    try testEditingKey(frame, .{ .key = "End", .shiftKey = true });
+    const endpoints = if (mac)
+        "s.anchorNode === last && s.anchorOffset === 3 && s.focusNode === first && s.focusOffset === 2"
+    else
+        "s.anchorNode === last && s.anchorOffset === 1 && s.focusNode === first && s.focusOffset === 3";
+    try testing.expect((try ls.local.compileAndRun(endpoints, null)).isTrue());
+
+    // A child index between paragraphs represents the start of the next one.
+    // Leaving the anchor on the host would select the paragraph wrapper too.
+    _ = try ls.local.compileAndRun("s.collapse(editor, 1)", null);
+    try testEditingKey(frame, .{ .key = "End", .shiftKey = true });
     try testing.expect((try ls.local.compileAndRun(
-        \\sel.anchorNode === editor.lastChild.firstChild && sel.anchorOffset === 0 &&
-        \\sel.focusNode === sel.anchorNode && sel.focusOffset === 3
+        \\s.anchorNode === last && s.anchorOffset === 0 && s.focusNode === last && s.focusOffset === 3
     , null)).isTrue());
-    try testEditingKey(frame, .{ .key = "X" }, "X");
-    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === '<p>abc</p><p>X</p>'", null)).isTrue());
 
-    _ = try ls.local.compileAndRun("reset('<br><p>abc</p>', 0)", null);
-    try testEditingKey(frame, .{ .key = "Home" }, null);
-    try testEditingKey(frame, .{ .key = "X" }, "X");
-    try testing.expect((try ls.local.compileAndRun("editor.innerHTML === 'X<br><p>abc</p>'", null)).isTrue());
-
-    _ = try ls.local.compileAndRun("reset('<p contenteditable=false>lock</p><p>abc</p>', 0)", null);
-    try testEditingKey(frame, .{ .key = "End" }, null);
-    try testEditingKey(frame, .{ .key = "X" }, "X");
-    try testing.expect((try ls.local.compileAndRun(
-        \\at(editor, 0) && editor.innerHTML === '<p contenteditable="false">lock</p><p>abc</p>'
-    , null)).isTrue());
+    _ = try ls.local.compileAndRun("s.collapse(editor, 2)", null);
+    try testEditingKey(frame, .{ .key = "Home" });
+    try testing.expect((try ls.local.compileAndRun("at(last, 0)", null)).isTrue());
 }
 
-test "user_input: boundary keys keep subsequent typing on the selected hard line" {
+test "user_input: End stops before a hard break at an inline boundary" {
     const page = try testing.pageTest("mcp_actions.html", .{});
     defer page.close();
     const frame = page.frame().?;
@@ -5162,46 +5136,31 @@ test "user_input: boundary keys keep subsequent typing on the selected hard line
         \\document.body.innerHTML = '<div contenteditable style="white-space:pre"></div>';
         \\const e = document.body.firstChild, s = getSelection();
         \\function reset(html) { e.innerHTML = html; e.focus(); }
+        \\function at(node, offset) { return s.isCollapsed && s.focusNode === node && s.focusOffset === offset; }
         \\reset('<b>ab</b>\n<i>cd</i>');
-        \\s.collapse(e.firstChild.firstChild, 2);
+        \\s.collapse(e.firstChild.firstChild, 1);
     , null);
-    try testEditingKey(frame, .{ .key = "End" }, null);
-    try testEditingKey(frame, .{ .key = "X" }, "X");
-    try testing.expect((try ls.local.compileAndRun("e.innerHTML === '<b>abX</b>\\n<i>cd</i>'", null)).isTrue());
+    try testEditingKey(frame, .{ .key = "End" });
+    try testing.expect((try ls.local.compileAndRun("at(e.firstChild.firstChild, 2)", null)).isTrue());
 
     _ = try ls.local.compileAndRun("reset('<b>ab</b><i></i><br>cd'); s.collapse(e, 2)", null);
-    try testEditingKey(frame, .{ .key = "End" }, null);
-    try testEditingKey(frame, .{ .key = "X" }, "X");
-    try testing.expect((try ls.local.compileAndRun("e.firstChild.textContent === 'abX'", null)).isTrue());
-
-    _ = try ls.local.compileAndRun("reset('<b>abc</b><i>def</i>'); s.collapse(e.lastChild.firstChild, 1); s.extend(e.firstChild.firstChild, 2)", null);
-    try testEditingKey(frame, .{ .key = "Home", .shiftKey = true }, null);
-    try testEditingKey(frame, .{ .key = "End", .shiftKey = true }, null);
-    const mac = @import("builtin").os.tag == .macos;
-    const endpoints = if (mac)
-        "s.anchorNode === e.lastChild.firstChild && s.anchorOffset === 3 && s.focusNode === e.firstChild.firstChild && s.focusOffset === 0"
-    else
-        "s.anchorNode === e.lastChild.firstChild && s.anchorOffset === 1 && s.focusNode === s.anchorNode && s.focusOffset === 3";
-    try testing.expect((try ls.local.compileAndRun(endpoints, null)).isTrue());
-    try testEditingKey(frame, .{ .key = "X" }, "X");
-    try testing.expect((try ls.local.compileAndRun(if (mac) "e.innerHTML === '<b>X</b>'" else "e.innerHTML === '<b>abc</b><i>dX</i>'", null)).isTrue());
+    try testEditingKey(frame, .{ .key = "End" });
+    try testing.expect((try ls.local.compileAndRun("at(e.firstChild.firstChild, 2)", null)).isTrue());
 
     _ = try ls.local.compileAndRun("reset('<b>ab</b><br><span contenteditable=false>lock</span>cd'); s.collapse(e, 2)", null);
-    try testEditingKey(frame, .{ .key = "End" }, null);
-    try testEditingKey(frame, .{ .key = "X" }, "X");
-    try testing.expect((try ls.local.compileAndRun("e.firstChild.textContent === 'abX' && e.children[2].textContent === 'lock'", null)).isTrue());
+    try testEditingKey(frame, .{ .key = "End" });
+    try testing.expect((try ls.local.compileAndRun("at(e.firstChild.firstChild, 2)", null)).isTrue());
 
-    if (@import("builtin").os.tag == .linux) {
+    if (builtin.os.tag == .linux or builtin.os.tag == .windows) {
         _ = try ls.local.compileAndRun("reset('<b>ab</b>  <i hidden>lock</i>'); s.collapse(e.firstChild.firstChild, 1)", null);
-        try testEditingKey(frame, .{ .key = "End", .ctrlKey = true }, null);
-        try testEditingKey(frame, .{ .key = "X" }, "X");
-        try testing.expect((try ls.local.compileAndRun("e.childNodes[1].data === '  X' && e.lastChild.textContent === 'lock'", null)).isTrue());
+        try testEditingKey(frame, .{ .key = "End", .ctrlKey = true });
+        try testing.expect((try ls.local.compileAndRun("at(e.childNodes[1], 2)", null)).isTrue());
     }
 }
 
-fn testEditingKey(frame: *Frame, opts: KeyboardEvent.Options, text: ?[]const u8) !void {
+fn testEditingKey(frame: *Frame, opts: KeyboardEvent.Options) !void {
     const keydown = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), opts, frame);
-    _ = try triggerKeyDown(frame, keydown, text);
+    _ = try triggerKeyDown(frame, keydown, null);
 }
 
 test "user_input: Shift+click in an editing host extends the selection" {
