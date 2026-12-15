@@ -69,6 +69,7 @@ const table = [_]Shorthand{
     .{ .name = .@"border-right", .longhands = &.{ .@"border-right-width", .@"border-right-style", .@"border-right-color" } },
     .{ .name = .@"border-bottom", .longhands = &.{ .@"border-bottom-width", .@"border-bottom-style", .@"border-bottom-color" } },
     .{ .name = .@"border-left", .longhands = &.{ .@"border-left-width", .@"border-left-style", .@"border-left-color" } },
+    .{ .name = .outline, .longhands = &.{ .@"outline-width", .@"outline-style", .@"outline-color" } },
     .{ .name = .background, .longhands = &background_longhands },
     .{ .name = .@"background-position", .longhands = &.{ .@"background-position-x", .@"background-position-y" } },
 };
@@ -165,7 +166,8 @@ pub fn longhand(shorthand: Id, id: Id, value: []const u8) ?[]const u8 {
         .flex => flex(id, trimmed),
         .@"flex-flow" => flexFlow(id, trimmed),
         .gap => gap(id, trimmed),
-        .border, .@"border-top", .@"border-right", .@"border-bottom", .@"border-left" => border(id, trimmed),
+        .border, .@"border-top", .@"border-right", .@"border-bottom", .@"border-left" => border(id, trimmed, &border_styles),
+        .outline => border(id, trimmed, &outline_styles),
         .background, .@"background-position" => unreachable,
         else => null,
     };
@@ -423,10 +425,12 @@ fn gap(id: Id, value: []const u8) ?[]const u8 {
     };
 }
 
-const line_styles = [_][]const u8{ "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset" };
+const line_styles = [_][]const u8{ "none", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset" };
+const border_styles = line_styles ++ [_][]const u8{"hidden"};
+const outline_styles = line_styles ++ [_][]const u8{"auto"};
 
-// `<line-width> || <line-style> || <color>`, for one side or all four
-fn border(id: Id, value: []const u8) ?[]const u8 {
+// Width, style and color in any order. Outlines allow auto instead of hidden.
+fn border(id: Id, value: []const u8, styles: []const []const u8) ?[]const u8 {
     var width: ?[]const u8 = null;
     var style: ?[]const u8 = null;
     var line_color: ?[]const u8 = null;
@@ -435,7 +439,7 @@ fn border(id: Id, value: []const u8) ?[]const u8 {
         if (width == null and (c.isKeyword(&.{ "thin", "medium", "thick" }) or c.isLength(.non_negative))) {
             // `border: 0`, common: a length as Chrome serializes it
             width = if (c.number() != null) "0px" else c.text;
-        } else if (style == null and c.isKeyword(&line_styles)) {
+        } else if (style == null and c.isKeyword(styles)) {
             style = c.text;
         } else if (line_color == null and isColor(c.text)) {
             line_color = c.text;
@@ -447,9 +451,9 @@ fn border(id: Id, value: []const u8) ?[]const u8 {
         return null;
     }
     return switch (id) {
-        .@"border-top-width", .@"border-right-width", .@"border-bottom-width", .@"border-left-width" => width orelse "medium",
-        .@"border-top-style", .@"border-right-style", .@"border-bottom-style", .@"border-left-style" => style orelse "none",
-        .@"border-top-color", .@"border-right-color", .@"border-bottom-color", .@"border-left-color" => line_color orelse "currentcolor",
+        .@"border-top-width", .@"border-right-width", .@"border-bottom-width", .@"border-left-width", .@"outline-width" => width orelse "medium",
+        .@"border-top-style", .@"border-right-style", .@"border-bottom-style", .@"border-left-style", .@"outline-style" => style orelse "none",
+        .@"border-top-color", .@"border-right-color", .@"border-bottom-color", .@"border-left-color", .@"outline-color" => line_color orelse "currentcolor",
         // `border` resets border-image
         else => initial(id),
     };
@@ -977,6 +981,20 @@ test "shorthands: flex-flow, gap, border" {
     try expectLonghand("0px", .border, .@"border-top-width", "0");
     try expectLonghand("env(safe-area-inset-top)", .gap, .@"row-gap", "env(safe-area-inset-top)");
     try expectLonghand(null, .border, .@"border-top-style", "nope");
+}
+
+test "shorthands: outline sets the ring without changing its offset" {
+    try testing.expectEqualSlices(Id, &.{.outline}, covering(.@"outline-style"));
+    try testing.expect(!overrides(.outline, .@"outline-offset"));
+    try expectLonghand("solid", .outline, .@"outline-style", "red 5px solid");
+    try expectLonghand("0px", .outline, .@"outline-width", "0 auto");
+    try expectLonghand("auto", .outline, .@"outline-style", "auto");
+    try expectLonghand("currentcolor", .outline, .@"outline-color", "dashed");
+    try expectLonghand(null, .outline, .@"outline-style", "hidden");
+    try expectLonghand(null, .outline, .@"outline-style", "solid auto");
+    try expectLonghand(null, .outline, .@"outline-width", "-1px solid");
+    try expectLonghand("hidden", .border, .@"border-top-style", "hidden");
+    try expectLonghand(null, .border, .@"border-top-style", "auto");
 }
 
 fn expectLayered(expected: ?[]const u8, shorthand: Id, id: Id, value: []const u8) !void {
