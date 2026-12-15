@@ -33,8 +33,8 @@
 //!     `prefers-reduced-motion` and `prefers-contrast` (no-preference).
 //!   - Range form for `width` / `height` / `device-*`: `(width >= 600px)`,
 //!     `(600px < width)`, `(400px <= width < 800px)`.
-//!   - Length values: `<number>px`, `<number>em` (1em = 16px),
-//!     `<number>rem`, and bare `0`.
+//!   - Length values: `px` and the other absolute units, `em` / `rem`
+//!     (1em = 16px), `vw` / `vh`, and bare `0`.
 //!   - Operators: `,` (OR), `and`, `not`, `only`.
 //!
 //! Per spec, any unrecognized media type, unsupported feature, or malformed
@@ -47,6 +47,7 @@
 const std = @import("std");
 
 const Viewport = @import("../Viewport.zig");
+const units = @import("units.zig");
 
 const range = @import("range.zig");
 const Tokenizer = @import("Tokenizer.zig");
@@ -319,12 +320,12 @@ fn evalRange(text: []const u8, viewport: Viewport) bool {
     if (first == .ident) {
         const size = viewportSize(first.ident, viewport) orelse return false;
         const op = range.operator(&tokenizer) orelse return false;
-        const px = lengthPx(range.nextSignificant(&tokenizer) orelse return false) orelse return false;
+        const px = lengthPx(range.nextSignificant(&tokenizer) orelse return false, viewport) orelse return false;
         if (range.nextSignificant(&tokenizer) != null) return false;
         return op.compare(size, px);
     }
 
-    const left_px = lengthPx(first) orelse return false;
+    const left_px = lengthPx(first, viewport) orelse return false;
     const left_op = range.operator(&tokenizer) orelse return false;
     const name = range.nextSignificant(&tokenizer) orelse return false;
     if (name != .ident) return false;
@@ -337,7 +338,7 @@ fn evalRange(text: []const u8, viewport: Viewport) bool {
 
     const right_op = range.operator(&tokenizer) orelse return false;
     if (left_op.chains(right_op) == false) return false;
-    const right_px = lengthPx(range.nextSignificant(&tokenizer) orelse return false) orelse return false;
+    const right_px = lengthPx(range.nextSignificant(&tokenizer) orelse return false, viewport) orelse return false;
     if (range.nextSignificant(&tokenizer) != null) return false;
     return left and right_op.compare(size, right_px);
 }
@@ -392,12 +393,12 @@ fn evalNameValue(name: []const u8, value: []const u8, viewport: Viewport) bool {
     const width: f64 = @floatFromInt(viewport.width);
     const height: f64 = @floatFromInt(viewport.height);
     return switch (features.get(name) orelse return false) {
-        .width => width == (parseLengthPx(value) orelse return false),
-        .min_width => width >= (parseLengthPx(value) orelse return false),
-        .max_width => width <= (parseLengthPx(value) orelse return false),
-        .height => height == (parseLengthPx(value) orelse return false),
-        .min_height => height >= (parseLengthPx(value) orelse return false),
-        .max_height => height <= (parseLengthPx(value) orelse return false),
+        .width => width == (parseLengthPx(value, viewport) orelse return false),
+        .min_width => width >= (parseLengthPx(value, viewport) orelse return false),
+        .max_width => width <= (parseLengthPx(value, viewport) orelse return false),
+        .height => height == (parseLengthPx(value, viewport) orelse return false),
+        .min_height => height >= (parseLengthPx(value, viewport) orelse return false),
+        .max_height => height <= (parseLengthPx(value, viewport) orelse return false),
         .orientation => {
             if (std.ascii.eqlIgnoreCase(value, "landscape")) return viewport.width >= viewport.height;
             if (std.ascii.eqlIgnoreCase(value, "portrait")) return viewport.height > viewport.width;
@@ -421,28 +422,32 @@ fn evalBoolean(name: []const u8, viewport: Viewport) bool {
     };
 }
 
-/// Parse `<number>px`, `<number>em` (1em=16px), `<number>rem`, or bare `0`:
-/// a single dimension or zero number token. Negative lengths are rejected per
+/// Parse a `<length>`: a single dimension or zero number token. Negative lengths are rejected per
 /// the Media Queries spec (`<length>` in media features may not be negative).
 /// Returns null on any other form.
-fn parseLengthPx(value: []const u8) ?f64 {
+fn parseLengthPx(value: []const u8, viewport: Viewport) ?f64 {
     const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
     var tokenizer: Tokenizer = .{ .input = trimmed };
-    const px = lengthPx(tokenizer.next() orelse return null) orelse return null;
+    const px = lengthPx(tokenizer.next() orelse return null, viewport) orelse return null;
     if (tokenizer.next() != null) return null;
     return px;
 }
 
-fn lengthPx(token: Tokenizer.Token) ?f64 {
+// Viewport units resolve against the viewport (Media Queries 4 §1.3),
+// font-relative ones against the initial font size.
+fn lengthPx(token: Tokenizer.Token, viewport: Viewport) ?f64 {
     return switch (token) {
         .number => |n| if (n.value == 0) 0 else null,
-        .dimension => |d| blk: {
+        .dimension => |d| {
             if (d.value < 0) return null;
             const v: f64 = d.value;
-            if (std.ascii.eqlIgnoreCase(d.unit, "px")) break :blk v;
-            if (std.ascii.eqlIgnoreCase(d.unit, "em")) break :blk v * 16;
-            if (std.ascii.eqlIgnoreCase(d.unit, "rem")) break :blk v * 16;
-            return null;
+            const unit = units.lookup(d.unit) orelse return null;
+            return switch (unit) {
+                .em, .rem => v * 16,
+                .vw => v * @as(f64, @floatFromInt(viewport.width)) / 100,
+                .vh => v * @as(f64, @floatFromInt(viewport.height)) / 100,
+                else => v * (units.absoluteLengthFactor(unit) orelse return null),
+            };
         },
         else => null,
     };
@@ -715,13 +720,27 @@ test "MediaQuery: huge em / rem lengths do not wrap" {
     try testing.expect(matches("(max-width: 268435456em)", v));
 }
 
-test "MediaQuery: unimplemented units fail closed" {
-    const v = Viewport.default;
-    try testing.expect(!matches("(min-width: 5cm)", v));
-    try testing.expect(!matches("(min-width: 50mm)", v));
-    try testing.expect(!matches("(min-width: 10pt)", v));
-    try testing.expect(!matches("(min-width: 1in)", v));
-    try testing.expect(!matches("(min-width: 50vw)", v));
+test "MediaQuery: absolute and viewport units" {
+    const v = Viewport.default; // 1920x1080
+    try testing.expect(matches("(min-width: 5cm)", v));
+    try testing.expect(matches("(min-width: 20in) and (max-width: 20in)", v));
+    try testing.expect(!matches("(min-width: 21in)", v));
+    try testing.expect(matches("(max-width: 51cm)", v));
+    try testing.expect(!matches("(max-width: 50cm)", v));
+    try testing.expect(matches("(max-width: 508mm)", v));
+    try testing.expect(!matches("(max-width: 507mm)", v));
+    try testing.expect(matches("(width: 1440pt)", v));
+    try testing.expect(matches("(width: 120pc)", v));
+    try testing.expect(matches("(width: 100vw)", v));
+    try testing.expect(!matches("(min-width: 101vw)", v));
+    try testing.expect(matches("(height: 100vh)", v));
+    try testing.expect(matches("(50vw < width <= 100vw)", v));
+
+    // Not lengths, or units we don't resolve: fail closed.
+    try testing.expect(!matches("(min-width: 5deg)", v));
+    try testing.expect(!matches("(min-width: 5%)", v));
+    try testing.expect(!matches("(min-width: 5foo)", v));
+    try testing.expect(!matches("(min-width: 1ex)", v));
 }
 
 test "MediaQuery: range syntax" {

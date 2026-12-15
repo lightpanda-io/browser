@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
+<meta name=lp-mode content=test>
 <head>
   <script src="../testing.js"></script>
 </head>
@@ -8,8 +9,9 @@
 </body>
 
 <!--
-  The viewport reported by window.innerWidth / innerHeight is currently
-  hardcoded at 1920×1080. matchMedia evaluates against the same dimensions.
+  matchMedia evaluates against the viewport window.innerWidth / innerHeight
+  report (1920×1080 in Lightpanda, 800×600 in the Chrome runner), so checks
+  near the edge are written relative to it.
 -->
 
 <script id=matchMedia_basic>
@@ -38,18 +40,19 @@
 
 <script id=matchMedia_max_width>
 {
-  const below = window.matchMedia('(max-width: 1024px)');
-  testing.expectEqual('(max-width: 1024px)', below.media);
+  const w = window.innerWidth;
+  const below = window.matchMedia(`(max-width: ${w - 1}px)`);
+  testing.expectEqual(`(max-width: ${w - 1}px)`, below.media);
   testing.expectEqual(false, below.matches);
 
-  const above = window.matchMedia('(max-width: 2000px)');
-  testing.expectEqual(true, above.matches);
+  const at = window.matchMedia(`(max-width: ${w}px)`);
+  testing.expectEqual(true, at.matches);
 }
 </script>
 
 <script id=matchMedia_orientation>
 {
-  // 1920×1080 is landscape.
+  // 1920×1080 and 800×600 are both landscape.
   testing.expectEqual(true, window.matchMedia('(orientation: landscape)').matches);
   testing.expectEqual(false, window.matchMedia('(orientation: portrait)').matches);
 }
@@ -65,26 +68,24 @@
 
 <script id=matchMedia_device_width_height>
 {
-  // The deprecated device-* features resolve against the same 1920×1080
-  // viewport as window.screen.width / .height.
+  // The deprecated device-* features agree with window.screen, which is
+  // what scripts cross-check.
+  const w = screen.width;
+  const h = screen.height;
   testing.expectEqual(true,  window.matchMedia('(min-device-width: 1px)').matches);
-  testing.expectEqual(true,  window.matchMedia('(min-device-width: 1920px)').matches);
-  testing.expectEqual(false, window.matchMedia('(min-device-width: 1921px)').matches);
-  testing.expectEqual(true,  window.matchMedia('(max-device-width: 1920px)').matches);
-  testing.expectEqual(false, window.matchMedia('(max-device-width: 1919px)').matches);
-  testing.expectEqual(true,  window.matchMedia('(device-width: 1920px)').matches);
+  testing.expectEqual(true,  window.matchMedia(`(min-device-width: ${w}px)`).matches);
+  testing.expectEqual(false, window.matchMedia(`(min-device-width: ${w + 1}px)`).matches);
+  testing.expectEqual(true,  window.matchMedia(`(max-device-width: ${w}px)`).matches);
+  testing.expectEqual(false, window.matchMedia(`(max-device-width: ${w - 1}px)`).matches);
+  testing.expectEqual(true,  window.matchMedia(`(device-width: ${w}px)`).matches);
 
-  testing.expectEqual(true,  window.matchMedia('(min-device-height: 1080px)').matches);
-  testing.expectEqual(false, window.matchMedia('(min-device-height: 1081px)').matches);
-  testing.expectEqual(true,  window.matchMedia('(device-height: 1080px)').matches);
+  testing.expectEqual(true,  window.matchMedia(`(min-device-height: ${h}px)`).matches);
+  testing.expectEqual(false, window.matchMedia(`(min-device-height: ${h + 1}px)`).matches);
+  testing.expectEqual(true,  window.matchMedia(`(device-height: ${h}px)`).matches);
 
   // .media round-trips the query as written.
   const mql = window.matchMedia('(min-device-width: 1px)');
   testing.expectEqual('(min-device-width: 1px)', mql.media);
-
-  // They agree with window.screen, which is what scripts cross-check.
-  testing.expectEqual(true, window.matchMedia('(min-device-width: ' + screen.width + 'px)').matches);
-  testing.expectEqual(true, window.matchMedia('(max-device-width: ' + screen.width + 'px)').matches);
 }
 </script>
 
@@ -141,9 +142,9 @@
 
 <script id=matchMedia_em_units>
 {
-  // 1em = 16px. 30em = 480px ≤ 1920px → matches.
+  // 1em = 16px. 30em = 480px fits the viewport.
   testing.expectEqual(true,  window.matchMedia('(min-width: 30em)').matches);
-  // 121em = 1936px > 1920px → does not match.
+  // 121em = 1936px is wider.
   testing.expectEqual(false, window.matchMedia('(min-width: 121em)').matches);
   // Huge em / rem lengths stay huge instead of wrapping.
   testing.expectEqual(false, window.matchMedia('(min-width: 268435456em)').matches);
@@ -160,22 +161,33 @@
 }
 </script>
 
-<script id=matchMedia_unimplemented_units>
+<script id=matchMedia_length_units>
 {
-  // Units the evaluator doesn't claim to support (cm/mm/pt/in/vw/vh) fail closed.
-  testing.expectEqual(false, window.matchMedia('(min-width: 5cm)').matches);
-  testing.expectEqual(false, window.matchMedia('(min-width: 50mm)').matches);
-  testing.expectEqual(false, window.matchMedia('(min-width: 10pt)').matches);
-  testing.expectEqual(false, window.matchMedia('(min-width: 1in)').matches);
-  testing.expectEqual(false, window.matchMedia('(min-width: 50vw)').matches);
+  // Absolute units (96px per inch), and viewport units against the viewport.
+  testing.expectEqual(true,  window.matchMedia('(min-width: 5cm)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 50mm)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 10pt)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 1in)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 1pc)').matches);
+  testing.expectEqual(false, window.matchMedia('(min-width: 1000cm)').matches);
+  testing.expectEqual(true,  window.matchMedia('(min-width: 50vw)').matches);
+  testing.expectEqual(true,  window.matchMedia('(width: 100vw)').matches);
+  testing.expectEqual(false, window.matchMedia('(min-width: 101vw)').matches);
+  testing.expectEqual(true,  window.matchMedia('(height: 100vh)').matches);
+  testing.expectEqual(true,  window.matchMedia('(50vw < width <= 100vw)').matches);
+
+  // Not lengths: fail closed.
+  testing.expectEqual(false, window.matchMedia('(min-width: 5deg)').matches);
+  testing.expectEqual(false, window.matchMedia('(min-width: 5%)').matches);
 }
 </script>
 
 <script id=matchMedia_decimal_lengths>
 {
   // Breakpoint ranges with fractional maxima, as Bootstrap and @artsy/fresnel write them.
-  testing.expectEqual(true,  window.matchMedia('(min-width:1920px) and (max-width:2047.98px)').matches);
-  testing.expectEqual(false, window.matchMedia('(min-width:1200px) and (max-width:1919.98px)').matches);
+  const w = window.innerWidth;
+  testing.expectEqual(true,  window.matchMedia(`(min-width:${w}px) and (max-width:${w + 127.98}px)`).matches);
+  testing.expectEqual(false, window.matchMedia(`(min-width:${w - 720}px) and (max-width:${w - 0.02}px)`).matches);
 }
 </script>
 

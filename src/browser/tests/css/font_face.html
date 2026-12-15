@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <script id="constructor_basic">
@@ -23,8 +24,11 @@
 
 <script id="status_is_loaded">
 {
-    const face = new FontFace("F", "url(f.woff)");
-    testing.expectEqual("loaded", face.status);
+    // local() sources keep Chrome off the network: a url() 404s on load().
+    const face = new FontFace("F", "local(LightpandaMissingFont)");
+    testing.diverges('no font loading: every face reports loaded', () => {
+        testing.expectEqual("loaded", face.status);
+    });
 }
 </script>
 
@@ -37,8 +41,11 @@
 
 <script id="load_returns_promise">
 {
-    const face = new FontFace("F", "url(f.woff)");
-    testing.expectTrue(face.load() instanceof Promise);
+    const face = new FontFace("F", "local(LightpandaMissingFont)");
+    const promise = face.load();
+    testing.expectTrue(promise instanceof Promise);
+    // Chrome rejects: no such local font.
+    promise.catch(() => {});
 }
 </script>
 
@@ -66,33 +73,37 @@
 {
     // load() resolves with the added face for its family, and with one
     // stand-in per other family, the same one on every call.
-    const added = new FontFace("LoadAdded", "url(added.woff)");
+    const added = new FontFace("LoadAdded", "local(LightpandaMissingFont)");
     document.fonts.add(added);
 
+    // Chrome rejects the first (the added face fails to load) and answers
+    // the others with no faces.
     const results = [];
     for (const font of ["16px LoadAdded", "16px LoadA, 'LoadB', serif", "bold 12px loada", "16px LoadA, LoadA"]) {
-        document.fonts.load(font).then((fonts) => results.push(fonts));
+        document.fonts.load(font).then((fonts) => results.push(fonts), () => results.push([]));
     }
 
     testing.onload(() => {
         testing.expectEqual(4, results.length);
         const [own, pair, again, dup] = results;
 
-        testing.expectEqual(1, own.length);
-        testing.expectTrue(own[0] === added);
+        testing.diverges('no font loading: load() answers every family with a loaded face', () => {
+            testing.expectEqual(1, own.length);
+            testing.expectTrue(own[0] === added);
 
-        testing.expectEqual(2, pair.length);
-        testing.expectEqual('LoadA', pair[0].family);
-        testing.expectEqual('LoadB', pair[1].family);
-        testing.expectTrue(pair[0] instanceof FontFace);
-        testing.expectEqual('loaded', pair[0].status);
+            testing.expectEqual(2, pair.length);
+            testing.expectEqual('LoadA', pair[0]?.family);
+            testing.expectEqual('LoadB', pair[1]?.family);
+            testing.expectTrue(pair[0] instanceof FontFace);
+            testing.expectEqual('loaded', pair[0]?.status);
 
-        // Family names match case-insensitively.
-        testing.expectEqual(1, again.length);
-        testing.expectTrue(again[0] === pair[0]);
+            // Family names match case-insensitively.
+            testing.expectEqual(1, again.length);
+            testing.expectTrue(again[0] !== undefined && again[0] === pair[0]);
 
-        testing.expectEqual(1, dup.length);
-        testing.expectTrue(dup[0] === pair[0]);
+            testing.expectEqual(1, dup.length);
+            testing.expectTrue(dup[0] !== undefined && dup[0] === pair[0]);
+        });
     });
 }
 </script>

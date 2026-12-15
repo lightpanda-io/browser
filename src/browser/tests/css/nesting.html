@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <head>
+  <meta name=lp-mode content=test>
   <script src="../testing.js"></script>
 </head>
 
@@ -171,6 +172,31 @@
   sheet.insertRule('#inserted { & > i { display: none; } }', 0);
   testing.expectFalse($('#inserted-inner').checkVisibility());
   testing.expectTrue($('#inserted').checkVisibility());
-  testing.expectEqual('#inserted { & > i { display: none; } }', sheet.cssRules[0].cssText);
+  testing.expectEqual('#inserted {\n  & > i { display: none; }\n}', sheet.cssRules[0].cssText);
+}
+</script>
+
+<script id=nesting_css_text>
+{
+  // A rule with nested rules: declarations, then one child a line, children
+  // not re-indented. Without nested rules, one line.
+  const sheet = $('#dynamic').sheet;
+  const cssText = (rule) => {
+    sheet.insertRule(rule, 0);
+    const text = sheet.cssRules[0].cssText;
+    sheet.deleteRule(0);
+    return text;
+  };
+  testing.expectEqual('#a {\n  color: red;\n  & > i { display: none; }\n}', cssText('#a { color: red; & > i { display: none; } }'));
+  testing.expectEqual('#a {\n  & > i {\n  color: red;\n  & b { color: blue; }\n}\n}', cssText('#a { & > i { color: red; & b { color: blue; } } }'));
+  testing.expectEqual('#a {\n  @media screen {\n  & b { color: red; }\n}\n}', cssText('#a { @media screen { & b { color: red; } } }'));
+  testing.expectEqual('#a {\n  & b { }\n}', cssText('#a { & b { } }'));
+  testing.expectEqual('#a { }', cssText('#a { }'));
+
+  // Back to one line once the last nested rule is deleted.
+  sheet.insertRule('#a { color: red; & b { color: blue; } }', 0);
+  sheet.cssRules[0].deleteRule(0);
+  testing.expectEqual('#a { color: red; }', sheet.cssRules[0].cssText);
+  sheet.deleteRule(0);
 }
 </script>
