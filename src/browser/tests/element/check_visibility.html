@@ -329,7 +329,7 @@
     testing.expectEqual('none', window.getComputedStyle(child).display);
     child.hidden = false;
 
-        // Descendants of a closed-details child are hidden via the ancestor walk.
+    // Descendants of a closed-details child are hidden via the ancestor walk.
     const grandchild = document.createElement('span');
     child.appendChild(grandchild);
     testing.expectEqual(false, grandchild.checkVisibility());

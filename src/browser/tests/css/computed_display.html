@@ -255,6 +255,21 @@
     testing.expectEqual(true, div.checkVisibility());
     testing.expectEqual(true, $('#summary_second').checkVisibility());
     $('#summary_details').open = false;
+
+    // A summary inserted first takes over: the old first one is content
+    const summary_new = document.createElement('summary');
+    $('#summary_details').insertBefore(summary_new, $('#summary_first'));
+    testing.expectEqual(true, summary_new.checkVisibility());
+    testing.expectEqual(false, $('#summary_first').checkVisibility());
+    testing.expectEqual('block', getComputedStyle($('#summary_first')).display);
+    summary_new.remove();
+    testing.expectEqual(true, $('#summary_first').checkVisibility());
+    testing.expectEqual('list-item', getComputedStyle($('#summary_first')).display);
+
+    // Removing the first summary makes the second the details' summary
+    $('#summary_first').remove();
+    testing.expectEqual(true, $('#summary_second').checkVisibility());
+    testing.expectEqual('list-item', getComputedStyle($('#summary_second')).display);
 }
 </script>
 

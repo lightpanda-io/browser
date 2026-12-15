@@ -2449,10 +2449,10 @@ pub fn treeChanged(self: *StyleManager, parent: *Node, child: *Node, previous: ?
         if (op == .inserted and self.dropSubtree(child, memos, &budget) == false) {
             return false;
         }
-    } else if (root != parent or (if (child.is(Element)) |el| self.readsAllSiblings(el, previous, next) else false)) {
+    } else if (root != parent or (if (child.is(Element)) |el| self.readsAllSiblings(el, previous, next) or movesClosedDetailsSummary(parent, el) else false)) {
         // Widened (a :has() anchor, a form), or a match reads every sibling
-        // and there are some: everything under root, which batching can skip
-        // next time
+        // and there are some, or a closed details' first summary can change:
+        // everything under root, which batching can skip next time
         if (op == .removed and self.dropSubtree(child, memos, &budget) == false) {
             return false;
         }
@@ -6935,6 +6935,14 @@ fn inClosedDetails(el: *Element) bool {
     return el.getTag() != .summary or details.summary() != el;
 }
 
+/// A <summary> entering or leaving a closed <details>: it can make another
+/// summary the first, which inClosedDetails reads.
+fn movesClosedDetailsSummary(parent: *Node, child: *Element) bool {
+    if (child.getTag() != .summary) return false;
+    const details = parent.is(Element.Html.Details) orelse return false;
+    return details.isClosed();
+}
+
 /// Centralizes UA-stylesheet display:none truth so `getComputedStyle().display`
 /// (via `hasDisplayNone`) and `el.checkVisibility()` (via `isHidden`) agree.
 /// Spec: HTML Rendering §15.3.1 "Hidden elements".
@@ -6964,7 +6972,7 @@ fn matchesUaDisplayNoneRule(el: *Element, frame: *Frame) bool {
         return true;
     }
 
-    // details:not([open]) > *:not(summary) { display: none } is neverRendered,
+    // A closed details' content, all but its first summary, is neverRendered,
     // which beats an author display too
     return false;
 }
