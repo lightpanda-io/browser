@@ -1864,14 +1864,7 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
                 .summary => {
                     const parent_el = target.parentElement() orelse return;
                     const details = parent_el.is(Element.Html.Details) orelse return;
-                    var maybe_prev = element.previousElementSibling();
-                    while (maybe_prev) |prev| {
-                        if (prev.getTag() == .summary) {
-                            // we found a summary element before the clicked one
-                            return;
-                        }
-                        maybe_prev = prev.previousElementSibling();
-                    }
+                    if (details.summary() != element) return;
                     try details.setOpen(!details.getOpen(), frame);
                 },
                 else => {},

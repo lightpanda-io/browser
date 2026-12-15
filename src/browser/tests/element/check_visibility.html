@@ -299,9 +299,8 @@
     // Closed: <summary> visible, body child hidden
     testing.expectEqual(true, summary.checkVisibility());
     testing.expectEqual(false, child.checkVisibility());
-    testing.diverges('Chrome hides closed details content via ::details-content, child keeps display:block', () => {
-      testing.expectEqual('none', window.getComputedStyle(child).display);
-    });
+    // Chrome hides the content with ::details-content: the child keeps its display
+    testing.expectEqual('block', window.getComputedStyle(child).display);
 
     // Open: child visible
     details.setAttribute('open', '');
@@ -324,6 +323,11 @@
     // and it doesn't make the details taller
     testing.expectEqual(summary.offsetHeight, details.offsetHeight);
     child.style.display = '';
+
+    // A UA rule that hides the child still reports none
+    child.hidden = true;
+    testing.expectEqual('none', window.getComputedStyle(child).display);
+    child.hidden = false;
 
     // Descendants of a closed-details child are hidden via the ancestor walk.
     const grandchild = document.createElement('span');

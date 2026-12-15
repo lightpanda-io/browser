@@ -1565,9 +1565,8 @@ fn computedDisplay(style_manager: *StyleManager, element: *Element, frame: *Fram
         // reaches. A <noscript> or a closed <details>' content has no box
         // whatever its display, but reports the author's (Chrome).
         if (style_manager.hasDisplayNone(current)) {
-            if (style_manager.displayKeyword(current) == .ua or StyleManager.neverRendered(current) == false) {
-                return "none";
-            }
+            if (StyleManager.neverRendered(current) == false) return "none";
+            if (style_manager.displayKeyword(current) == .ua and StyleManager.neverRenderedReportsNone(current, frame)) return "none";
         }
         if (style_manager.hasDisplayContents(current)) {
             return "contents";
@@ -1580,6 +1579,13 @@ fn computedDisplay(style_manager: *StyleManager, element: *Element, frame: *Fram
             else => |keyword| return keyword.computed().?,
         }
     }
+}
+
+/// details > summary:first-of-type { display: list-item }
+fn isDetailsSummary(element: *const Element) bool {
+    const parent = element.asConstNode().parentElement() orelse return false;
+    const details = parent.is(Element.Html.Details) orelse return false;
+    return details.summary() == element;
 }
 
 /// The UA stylesheet's value for `element`, when it isn't the initial value.
@@ -1631,10 +1637,11 @@ fn getDefaultDisplay(element: *const Element) []const u8 {
         .dialog, .dd, .dir, .div, .dl, .dt, .fieldset, .figcaption, .figure,
         .footer, .form, .frame, .frameset, .h1, .h2, .h3, .h4, .h5, .h6, .header,
         .heading, .hgroup, .hr, .legend, .main, .menu, .nav, .ol, .optgroup,
-        .option, .p, .plaintext, .pre, .search, .section, .summary, .ul,
+        .option, .p, .plaintext, .pre, .search, .section, .ul,
         => "block",
         // zig fmt: on
         .li => "list-item",
+        .summary => if (isDetailsSummary(element)) "list-item" else "block",
         .button, .input, .marquee, .meter, .progress, .select, .textarea => "inline-block",
         .table => "table",
         .caption => "table-caption",

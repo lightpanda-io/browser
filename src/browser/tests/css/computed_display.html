@@ -220,7 +220,7 @@
       audio: 'inline', picture: 'inline', meter: 'inline-block', progress: 'inline-block',
       marquee: 'inline-block', svg: 'inline', rect: 'inline', map: 'inline', br: 'inline',
       'x-custom': 'inline', foo: 'inline', abbr: 'inline', ruby: 'ruby', rt: 'ruby-text',
-      li: 'list-item', dt: 'block', dd: 'block', menu: 'block', details: 'block',
+      li: 'list-item', dt: 'block', dd: 'block', menu: 'block', details: 'block', summary: 'list-item',
       article: 'block', section: 'block', figure: 'block', fieldset: 'block', legend: 'block',
       table: 'table', caption: 'table-caption', colgroup: 'table-column-group',
       col: 'table-column', thead: 'table-header-group', tbody: 'table-row-group',
@@ -230,6 +230,46 @@
       testing.expectEqual(tag + ':' + display, tag + ':' + getComputedStyle(box.querySelector(tag)).display);
     }
     box.hidden = true;
+}
+</script>
+
+<details id=summary_details><summary id=summary_first>a</summary><summary id=summary_second>b</summary><div id=details_closed_div>c</div></details>
+<summary id=summary_loose>d</summary>
+
+<script id=details_content>
+{
+    // details > summary:first-of-type { display: list-item }
+    testing.expectEqual('list-item', getComputedStyle($('#summary_first')).display);
+    testing.expectEqual('block', getComputedStyle($('#summary_second')).display);
+    testing.expectEqual('block', getComputedStyle($('#summary_loose')).display);
+
+    // A closed details hides its content without changing its display
+    const div = $('#details_closed_div');
+    testing.expectEqual('block', getComputedStyle(div).display);
+    testing.expectEqual(false, div.checkVisibility());
+    // Only the first summary is the details' summary: the second is content
+    testing.expectEqual(true, $('#summary_first').checkVisibility());
+    testing.expectEqual(false, $('#summary_second').checkVisibility());
+    $('#summary_details').open = true;
+    testing.expectEqual('block', getComputedStyle(div).display);
+    testing.expectEqual(true, div.checkVisibility());
+    testing.expectEqual(true, $('#summary_second').checkVisibility());
+    $('#summary_details').open = false;
+
+    // A summary inserted first takes over: the old first one is content
+    const summary_new = document.createElement('summary');
+    $('#summary_details').insertBefore(summary_new, $('#summary_first'));
+    testing.expectEqual(true, summary_new.checkVisibility());
+    testing.expectEqual(false, $('#summary_first').checkVisibility());
+    testing.expectEqual('block', getComputedStyle($('#summary_first')).display);
+    summary_new.remove();
+    testing.expectEqual(true, $('#summary_first').checkVisibility());
+    testing.expectEqual('list-item', getComputedStyle($('#summary_first')).display);
+
+    // Removing the first summary makes the second the details' summary
+    $('#summary_first').remove();
+    testing.expectEqual(true, $('#summary_second').checkVisibility());
+    testing.expectEqual('list-item', getComputedStyle($('#summary_second')).display);
 }
 </script>
 
