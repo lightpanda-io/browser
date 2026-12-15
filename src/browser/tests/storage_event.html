@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<script src="testing.js"></script>
+<script id="storage_events_reach_other_windows" type="module">
+{
+  const state = await testing.async();
+
+  const writer = document.createElement('iframe');
+  const other = document.createElement('iframe');
+  document.body.append(writer, other);
+  for (const frame of [writer, other]) {
+    frame.contentDocument.open();
+    frame.contentDocument.write('<!DOCTYPE html><title>frame</title>');
+    frame.contentDocument.close();
+  }
+  const writerWindow = writer.contentWindow;
+  const otherWindow = other.contentWindow;
+
+  const seen = [];
+  const remember = (where) => (e) => {
+    const area = e.storageArea === e.target.localStorage ? 'local' : 'session';
+    seen.push([where, e.key, e.oldValue, e.newValue, area, e.url, e.isTrusted, e.bubbles, e.target === e.currentTarget]);
+  };
+  addEventListener('storage', remember('parent'));
+  writerWindow.addEventListener('storage', remember('writer'));
+  otherWindow.addEventListener('storage', remember('other'));
+
+  const flush = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const of = (where) => seen.filter((e) => e[0] === where);
+
+  // Drop anything an earlier test in this process left behind, then clear
+  // again: an empty area does not fire.
+  localStorage.clear();
+  sessionStorage.clear();
+  await flush();
+  seen.length = 0;
+  localStorage.clear();
+  sessionStorage.clear();
+  await flush();
+  testing.expectEqual(0, seen.length);
+
+  // Not synchronous, and not delivered to the window that wrote.
+  let during = 0;
+  const count = () => { during += 1; };
+  addEventListener('storage', count);
+  writerWindow.localStorage.setItem('note', 'one');
+  writerWindow.sessionStorage.setItem('note', 'two');
+  removeEventListener('storage', count);
+  testing.expectEqual(0, during);
+
+  await flush();
+  testing.expectEqual(0, of('writer').length);
+  const parentFirst = of('parent');
+  testing.expectEqual(2, parentFirst.length);
+  for (const event of parentFirst) {
+    testing.expectEqual(null, event[2]);
+    testing.expectEqual(writerWindow.location.href, event[5]);
+    testing.expectEqual(true, event[6]);
+    testing.expectEqual(false, event[7]);
+    testing.expectEqual(true, event[8]);
+  }
+  const parentLocal = parentFirst.find((e) => e[4] === 'local');
+  const parentSession = parentFirst.find((e) => e[4] === 'session');
+  testing.expectEqual('note', parentLocal[1]);
+  testing.expectEqual('one', parentLocal[3]);
+  testing.expectEqual('note', parentSession[1]);
+  testing.expectEqual('two', parentSession[3]);
+  testing.expectEqual(2, of('other').length);
+
+  // The same value again, and removing a missing key, add nothing.
+  const before = seen.length;
+  writerWindow.localStorage.setItem('note', 'one');
+  writerWindow.localStorage.removeItem('absent');
+  await flush();
+  testing.expectEqual(before, seen.length);
+
+  // A later write carries the previous value. removeItem and clear do too.
+  writerWindow.localStorage.setItem('note', 'three');
+  await flush();
+  const updated = of('parent').find((e) => e[3] === 'three');
+  testing.expectEqual('one', updated[2]);
+  testing.expectEqual('local', updated[4]);
+
+  writerWindow.localStorage.removeItem('note');
+  await flush();
+  const removed = of('parent').find((e) => e[1] === 'note' && e[3] === null);
+  testing.expectEqual('three', removed[2]);
+
+  writerWindow.sessionStorage.clear();
+  await flush();
+  const cleared = of('parent').find((e) => e[1] === null && e[4] === 'session');
+  testing.expectEqual(null, cleared[2]);
+  testing.expectEqual(null, cleared[3]);
+
+  // localStorage reaches another top-level page. sessionStorage does not.
+  const popup = window.open('about:blank');
+  const popupSeen = [];
+  popup.addEventListener('storage', (e) => {
+    popupSeen.push(e.storageArea === popup.localStorage ? 'local' : 'session');
+  });
+  const parentBeforePopup = of('parent').length;
+  popup.localStorage.setItem('from-popup', 'p');
+  popup.sessionStorage.setItem('from-popup', 's');
+  await flush();
+  testing.expectEqual(0, popupSeen.length);
+  testing.expectEqual(false, popupSeen.includes('session'));
+  const fromPopup = of('parent').slice(parentBeforePopup);
+  testing.expectEqual(1, fromPopup.length);
+  testing.expectEqual('from-popup', fromPopup[0][1]);
+  testing.expectEqual('p', fromPopup[0][3]);
+  testing.expectEqual('local', fromPopup[0][4]);
+  testing.expectEqual(popup.location.href, fromPopup[0][5]);
+
+  // The page's own write is delivered to the other windows, not to itself.
+  const parentCount = of('parent').length;
+  const otherCount = of('other').length;
+  localStorage.setItem('from-parent', 'yes');
+  await flush();
+  testing.expectEqual(parentCount, of('parent').length);
+  testing.expectEqual(otherCount + 1, of('other').length);
+  testing.expectEqual('from-parent', of('other').at(-1)[1]);
+  testing.expectEqual(true, popupSeen.includes('local'));
+
+  popup.close();
+  state.resolve();
+  await state.done(() => {});
+}
+</script>

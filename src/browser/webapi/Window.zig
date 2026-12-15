@@ -81,6 +81,8 @@ _screen: *Screen,
 _visual_viewport: *VisualViewport,
 _performance: *Performance,
 _cookie_store: ?*CookieStore = null,
+_local_storage: ?*storage.Storage = null,
+_session_storage: ?*storage.Storage = null,
 _idb_factory: ?*idb.IDBFactory = null,
 _caches: ?*CacheStorage = null,
 _reporting_error: bool = false,
@@ -327,14 +329,37 @@ fn bucketForOrigin(self: *Window) ?*storage.Bucket {
     ) catch @panic("OOM");
 }
 
-fn getLocalStorage(self: *Window) ?*storage.Lookup {
+pub fn storageOf(self: *Window, kind: storage.Kind) ?*storage.Storage {
+    const frame = self._frame.get() orelse return null;
     const bucket = self.bucketForOrigin() orelse return null;
-    return &bucket.local;
+    const map = switch (kind) {
+        .local => &bucket.local,
+        .session => &bucket.session,
+    };
+    // A navigation can reuse this window for a new document. The previous
+    // document's Storage object keeps its own map; this document gets another.
+    const slot = switch (kind) {
+        .local => &self._local_storage,
+        .session => &self._session_storage,
+    };
+    if (slot.*) |existing| if (existing._map == map) return existing;
+
+    const holder = frame.page_arena.create(storage.Storage) catch @panic("OOM");
+    holder.* = .{
+        ._map = map,
+        ._kind = kind,
+        ._frame = self._frame,
+    };
+    slot.* = holder;
+    return holder;
 }
 
-fn getSessionStorage(self: *Window) ?*storage.Lookup {
-    const bucket = self.bucketForOrigin() orelse return null;
-    return &bucket.session;
+fn getLocalStorage(self: *Window) ?*storage.Storage {
+    return self.storageOf(.local);
+}
+
+fn getSessionStorage(self: *Window) ?*storage.Storage {
+    return self.storageOf(.session);
 }
 
 fn getCookieStore(self: *Window, exec: *Execution) !*CookieStore {

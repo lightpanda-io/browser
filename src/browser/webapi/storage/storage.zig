@@ -18,11 +18,12 @@
 
 const std = @import("std");
 const js = @import("../../js/js.zig");
+const Frame = @import("../../Frame.zig");
 
 const Allocator = std.mem.Allocator;
 
 pub fn registerTypes() []const type {
-    return &.{Lookup};
+    return &.{Storage};
 }
 
 pub const Cookie = @import("Cookie.zig");
@@ -172,44 +173,116 @@ pub const Lookup = struct {
         }
         return arr;
     }
+};
+
+pub const Kind = enum { local, session };
+
+// Called after a web-facing mutation. CDP writes the map directly and does
+// not go through here, so it does not broadcast.
+pub const NotifyChange = *const fn (*Storage, *Frame, ?[]const u8, ?[]const u8, ?[]const u8) void;
+pub var notify_change: ?NotifyChange = null;
+
+// One Storage object per document. Windows of an origin share the map and
+// keep distinct objects, which is what a storage event's storageArea is.
+pub const Storage = struct {
+    _map: *Lookup,
+    _kind: Kind,
+    _frame: js.FrameHandle,
+
+    pub fn getItem(self: *const Storage, k: []const u8) ?[]const u8 {
+        return self._map.getItem(k);
+    }
+
+    pub fn setItem(self: *Storage, k: []const u8, value: []const u8) !void {
+        const old = self._map.getItem(k);
+        if (old) |existing| if (std.mem.eql(u8, existing, value)) return;
+
+        // setItem frees the previous value, so copy what the event needs first.
+        const frame = self._frame.get();
+        const old_copy, const key_copy, const value_copy = if (frame) |f| blk: {
+            const arena = f.call_arena;
+            break :blk .{
+                if (old) |existing| try arena.dupe(u8, existing) else null,
+                try arena.dupe(u8, k),
+                try arena.dupe(u8, value),
+            };
+        } else .{ null, k, value };
+
+        try self._map.setItem(k, value);
+        if (frame) |f| {
+            if (notify_change) |notify| notify(self, f, key_copy, old_copy, value_copy);
+        }
+    }
+
+    pub fn removeItem(self: *Storage, k: []const u8) void {
+        const old = self._map.getItem(k) orelse return;
+        if (self._frame.get()) |frame| {
+            if (notify_change) |notify| notify(self, frame, k, old, null);
+        }
+        self._map.removeItem(k);
+    }
+
+    pub fn clear(self: *Storage) void {
+        if (self._map.getLength() == 0) return;
+        if (self._frame.get()) |frame| {
+            if (notify_change) |notify| notify(self, frame, null, null, null);
+        }
+        self._map.clear();
+    }
+
+    pub fn key(self: *const Storage, index: u32) ?[]const u8 {
+        return self._map.key(index);
+    }
+
+    pub fn getLength(self: *const Storage) u32 {
+        return self._map.getLength();
+    }
+
+    pub fn keys(self: *const Storage, exec: *const js.Execution) !js.Array {
+        return self._map.keys(exec);
+    }
+
+    fn hasItem(self: *const Storage, k: []const u8) bool {
+        return self._map.hasItem(k);
+    }
 
     pub const JsApi = struct {
-        pub const bridge = js.Bridge(Lookup);
+        pub const bridge = js.Bridge(Storage);
 
         pub const Meta = struct {
             pub const name = "Storage";
             pub var class_id: bridge.ClassId = undefined;
         };
 
-        pub const length = bridge.accessor(Lookup.getLength, null, .{});
-        pub const getItem = bridge.function(Lookup.getItem, .{});
-        pub const setItem = bridge.function(Lookup.setItem, .{});
-        pub const removeItem = bridge.function(Lookup.removeItem, .{});
-        pub const clear = bridge.function(Lookup.clear, .{});
-        pub const key = bridge.function(Lookup.key, .{});
-        pub const @"[str]" = bridge.namedIndexed(Lookup.getItem, Lookup.setItem, Lookup.removeItem, Lookup.keys, Lookup.hasItem, .{ .null_as_undefined = true });
+        pub const length = bridge.accessor(Storage.getLength, null, .{});
+        pub const getItem = bridge.function(Storage.getItem, .{});
+        pub const setItem = bridge.function(Storage.setItem, .{});
+        pub const removeItem = bridge.function(Storage.removeItem, .{});
+        pub const clear = bridge.function(Storage.clear, .{});
+        pub const key = bridge.function(Storage.key, .{});
+        pub const @"[str]" = bridge.namedIndexed(Storage.getItem, Storage.setItem, Storage.removeItem, Storage.keys, Storage.hasItem, .{ .null_as_undefined = true });
         pub const @"[int]" = bridge.indexedReadWrite(_getByIndex, _setByIndex, _removeByIndex, _indexHas, null, .{ .null_as_undefined = true });
 
         // v8 routes storage[9] to the indexed interceptor, so we need to do the
         // int -> string conversion
-        fn _getByIndex(self: *const Lookup, idx: u32) ?[]const u8 {
+        fn _getByIndex(self: *const Storage, idx: u32) ?[]const u8 {
             var buf: [10]u8 = undefined;
-            return self._data.get(std.mem.print(&buf, "{d}", .{idx}) catch unreachable);
+            return self.getItem(std.mem.print(&buf, "{d}", .{idx}) catch unreachable);
         }
 
-        fn _setByIndex(self: *Lookup, idx: u32, value: []const u8) !void {
+        fn _setByIndex(self: *Storage, idx: u32, value: []const u8) !void {
             var buf: [10]u8 = undefined;
             return self.setItem(std.mem.print(&buf, "{d}", .{idx}) catch unreachable, value);
         }
 
-        fn _removeByIndex(self: *Lookup, idx: u32) void {
+        fn _removeByIndex(self: *Storage, idx: u32) void {
             var buf: [10]u8 = undefined;
-            return self.removeItem(std.mem.print(&buf, "{d}", .{idx}) catch unreachable);
+            self.removeItem(std.mem.print(&buf, "{d}", .{idx}) catch unreachable);
         }
 
-        fn _indexHas(self: *const Lookup, idx: u32) bool {
+        fn _indexHas(self: *const Storage, idx: u32) bool {
             var buf: [10]u8 = undefined;
-            return self._data.contains(std.mem.print(&buf, "{d}", .{idx}) catch unreachable);
+            return self.hasItem(std.mem.print(&buf, "{d}", .{idx}) catch unreachable);
         }
     };
 };
@@ -217,4 +290,8 @@ pub const Lookup = struct {
 const testing = @import("../../../testing.zig");
 test "WebApi: Storage" {
     try testing.htmlRunner("storage.html", .{});
+}
+
+test "WebApi: Storage events" {
+    try testing.htmlRunner("storage_event.html", .{});
 }

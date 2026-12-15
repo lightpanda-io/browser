@@ -197,6 +197,8 @@ pub fn init(self: *Session, browser: *Browser, notification: *Notification) !voi
         .load_resources = browser.app.config.loadResources(),
         .experimental_features = browser.app.config.experimentalFeatures(),
     };
+    // Web storage writes broadcast from this. One callback for every session.
+    storage.notify_change = @import("webapi/storage/notify.zig").send;
     errdefer self._console_messages.deinit();
 }
 
