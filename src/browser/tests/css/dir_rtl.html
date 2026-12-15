@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!--
+  dir=rtl sets direction: rtl (HTML's UA style), and the value inherits.
+  A flex row then lays its items out from the right. Values match Chrome.
+-->
+
+<div id=rtl dir=rtl>
+  <p id=text>مرحبا</p>
+  <span id=nested><b id=deep></b></span>
+  <div id=ltr dir=ltr><span id=in-ltr></span></div>
+  <div id=author dir=rtl style="direction: ltr"></div>
+  <div id=initial dir=rtl style="direction: initial"></div>
+  <div id=upper dir=RTL></div>
+</div>
+<div id=plain></div>
+<div id=css style="direction: rtl"><span id=css-child></span></div>
+
+<div id=issue dir=rtl style="width: 400px">
+  <div id=issue-row style="display: flex"><span id=issue-first>first</span><span id=issue-second>second</span></div>
+</div>
+
+<div id=row dir=rtl style="display: flex; width: 400px">
+  <div id=first style="width: 48px; height: 10px"></div>
+  <div id=second style="width: 32px; height: 10px"></div>
+</div>
+
+<div id=wrap dir=rtl style="width: 400px">
+  <div id=inherited-row style="display: flex; width: 200px; gap: 10px">
+    <div id=a style="width: 40px; height: 10px"></div>
+    <div id=b style="width: 20px; height: 10px"></div>
+  </div>
+</div>
+
+<div id=ltr-row style="display: flex; width: 200px">
+  <div id=ltr-first style="width: 40px; height: 10px; margin-left: 8px"></div>
+  <div id=ltr-second style="width: 40px; height: 10px"></div>
+</div>
+
+<div id=rev style="display: flex; flex-direction: row-reverse; width: 200px">
+  <div id=rev-first style="width: 40px; height: 10px"></div>
+  <div id=rev-second style="width: 30px; height: 10px"></div>
+</div>
+
+<div id=rev-rtl dir=rtl style="display: flex; flex-direction: row-reverse; width: 200px">
+  <div id=rev-first-rtl style="width: 40px; height: 10px"></div>
+  <div id=rev-second-rtl style="width: 30px; height: 10px"></div>
+</div>
+
+<div id=margin-row dir=rtl style="display: flex; width: 200px">
+  <div id=margin-first style="width: 40px; height: 10px; margin-right: 10px"></div>
+  <div id=margin-second style="width: 40px; height: 10px"></div>
+</div>
+
+<div id=live style="display: flex; width: 180px">
+  <div id=live1 style="width: 30px; height: 10px"></div>
+  <div id=live2 style="width: 30px; height: 10px"></div>
+</div>
+
+<script id=dir_sets_direction>
+{
+  testing.expectEqual('rtl', getComputedStyle($('#rtl')).direction);
+  testing.expectEqual('rtl', getComputedStyle($('#text')).direction);
+  testing.expectEqual('rtl', getComputedStyle($('#nested')).direction);
+  testing.expectEqual('rtl', getComputedStyle($('#deep')).direction);
+  testing.expectEqual('ltr', getComputedStyle($('#ltr')).direction);
+  testing.expectEqual('ltr', getComputedStyle($('#in-ltr')).direction);
+  testing.expectEqual('ltr', getComputedStyle($('#author')).direction);
+  testing.expectEqual('ltr', getComputedStyle($('#initial')).direction);
+  testing.expectEqual('rtl', getComputedStyle($('#upper')).direction);
+  testing.expectEqual('ltr', getComputedStyle($('#plain')).direction);
+  testing.expectEqual('rtl', getComputedStyle($('#css')).direction);
+  testing.expectEqual('rtl', getComputedStyle($('#css-child')).direction);
+
+  // An author `inherit` beats the dir attribute and takes the parent's value.
+  $('#author').style.direction = 'inherit';
+  testing.expectEqual('rtl', getComputedStyle($('#author')).direction);
+
+  $('#plain').dir = 'rtl';
+  testing.expectEqual('rtl', getComputedStyle($('#plain')).direction);
+  $('#plain').dir = 'ltr';
+  testing.expectEqual('ltr', getComputedStyle($('#plain')).direction);
+  $('#plain').removeAttribute('dir');
+  testing.expectEqual('ltr', getComputedStyle($('#plain')).direction);
+}
+</script>
+
+<script id=flex_row_from_the_right>
+{
+  const row = $('#row').getBoundingClientRect();
+  const first = $('#first').getBoundingClientRect();
+  const second = $('#second').getBoundingClientRect();
+  testing.expectEqual(48, first.width);
+  testing.expectEqual(32, second.width);
+  testing.expectEqual(row.right, first.right);
+  testing.expectEqual(first.left, second.right);
+  testing.expectTrue(first.left > second.left);
+
+  // The issue's shape: dir on an ancestor, a flex row of text from the right.
+  testing.expectEqual('rtl', getComputedStyle($('#issue-row')).direction);
+  const issueFirst = $('#issue-first').getBoundingClientRect();
+  const issueSecond = $('#issue-second').getBoundingClientRect();
+  testing.expectTrue(issueFirst.left > issueSecond.left);
+
+  // Inherited direction, gap included.
+  const irow = $('#inherited-row').getBoundingClientRect();
+  const a = $('#a').getBoundingClientRect();
+  const b = $('#b').getBoundingClientRect();
+  testing.expectEqual('rtl', getComputedStyle($('#inherited-row')).direction);
+  testing.expectEqual(irow.right, a.right);
+  testing.expectEqual(a.left - 10, b.right);
+  testing.expectTrue(a.left > b.left);
+
+  // ltr is unchanged, including a physical left margin.
+  const lrow = $('#ltr-row').getBoundingClientRect();
+  const lf = $('#ltr-first').getBoundingClientRect();
+  const ls = $('#ltr-second').getBoundingClientRect();
+  testing.expectEqual(lrow.left + 8, lf.left);
+  testing.expectEqual(lf.right, ls.left);
+
+  // margin-right sits on the main-start side when direction is rtl.
+  const mrow = $('#margin-row').getBoundingClientRect();
+  const mf = $('#margin-first').getBoundingClientRect();
+  const ms = $('#margin-second').getBoundingClientRect();
+  testing.expectEqual(mrow.right - 10, mf.right);
+  testing.expectEqual(mf.left, ms.right);
+}
+</script>
+
+<script id=row_reverse>
+{
+  const row = $('#rev').getBoundingClientRect();
+  const first = $('#rev-first').getBoundingClientRect();
+  const second = $('#rev-second').getBoundingClientRect();
+  testing.expectEqual(row.right, first.right);
+  testing.expectEqual(first.left, second.right);
+
+  // direction: rtl and row-reverse cancel, so the first item stays on the left.
+  const rrow = $('#rev-rtl').getBoundingClientRect();
+  const rf = $('#rev-first-rtl').getBoundingClientRect();
+  const rs = $('#rev-second-rtl').getBoundingClientRect();
+  testing.expectEqual(rrow.left, rf.left);
+  testing.expectEqual(rf.right, rs.left);
+}
+</script>
+
+<script id=dir_change_relayouts>
+{
+  const row = $('#live');
+  const first = $('#live1');
+  const before = row.getBoundingClientRect();
+  testing.expectEqual(before.left, first.getBoundingClientRect().left);
+
+  row.dir = 'rtl';
+  testing.expectEqual('rtl', getComputedStyle(row).direction);
+  testing.expectEqual('rtl', getComputedStyle($('#live2')).direction);
+  testing.expectEqual(before.right, first.getBoundingClientRect().right);
+
+  // An author direction wins over dir and moves the items back.
+  row.style.direction = 'ltr';
+  testing.expectEqual('ltr', getComputedStyle(row).direction);
+  testing.expectEqual(before.left, first.getBoundingClientRect().left);
+
+  row.style.direction = 'rtl';
+  testing.expectEqual(before.right, first.getBoundingClientRect().right);
+}
+</script>

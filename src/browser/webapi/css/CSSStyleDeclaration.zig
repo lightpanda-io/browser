@@ -1587,6 +1587,9 @@ fn uaDefaultValue(element: *const Element, id: properties.Id) ?[]const u8 {
     return switch (id) {
         .display => getDefaultDisplay(element),
         .color => getDefaultColor(element),
+        // [dir=rtl] { direction: rtl } and [dir=ltr] { direction: ltr }.
+        // The property inherits, so descendants follow unless they set their own.
+        .direction => StyleManager.directionFromDir(element),
         else => null,
     };
 }
@@ -1730,6 +1733,10 @@ test "WebApi: CSSStyleDeclaration computed inheritance" {
 
 test "WebApi: CSSStyleDeclaration content-visibility" {
     try testing.htmlRunner("css/content_visibility.html", .{});
+}
+
+test "WebApi: CSSStyleDeclaration dir rtl" {
+    try testing.htmlRunner("css/dir_rtl.html", .{});
 }
 
 test "CSS property value storage is reused" {

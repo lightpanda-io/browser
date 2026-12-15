@@ -833,6 +833,49 @@ fn wrappedLineHeight(self: *Element, row: *Element, owner: *Frame) ?f64 {
     return item.line.height;
 }
 
+/// True when a flex row's main-start is its right edge: `direction: rtl`,
+/// or `flex-direction: row-reverse`, but not both (they cancel).
+pub fn rowMainReversed(row: *Element, owner: *Frame) bool {
+    const style_manager = &owner._style_manager;
+    const flex = style_manager.flexRow(row) orelse return false;
+    return style_manager.directionRtl(row) != flex.reverse;
+}
+
+/// The item's margin on the main-start side is auto. Left in a normal row,
+/// right when the main-start is the right edge.
+pub fn flexStartMarginAuto(el: *Element, reversed: bool, owner: *Frame) bool {
+    const style_manager = &owner._style_manager;
+    if (style_manager.takesMargins(el) == false) {
+        return false;
+    }
+    if (reversed) {
+        return style_manager.margin(el, .right) == .auto;
+    }
+    return style_manager.margin(el, .left) == .auto;
+}
+
+// The room a flex item takes on the row: its border box and both inline
+// margins (an auto one is 0 here; the free space it absorbs is placed
+// separately). A display: contents item contributes its children.
+fn rowItemOuter(el: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const width = boxWidth(el, owner);
+    if (width == 0 and style_manager.widthSizing(el) == .contents) {
+        return contentsItemWidth(el, owner);
+    }
+    return width + inlineMargins(el, owner);
+}
+
+/// A flex item's left margin edge, from the row's content left. `from_start`
+/// is that distance measured from the main-start (the left, or the right
+/// when `reversed`).
+pub fn rowItemLeft(row: *Element, item: *Element, from_start: f64, reversed: bool, owner: *Frame) f64 {
+    if (reversed == false) {
+        return from_start;
+    }
+    return innerWidth(row, owner) - from_start - rowItemOuter(item, owner);
+}
+
 /// An item's left edge in a wrapping row, from the row's content left: on
 /// its line, after the free space the line's auto margins or justify-content
 /// place there. Null when el isn't one of the row's items.
@@ -845,19 +888,22 @@ pub fn wrappedLeft(el: *Element, row: *Element, owner: *Frame) ?f64 {
     }
     const line = item.line;
     const free = @max(0, item.available - line.width);
-    if (line.autos > 0) {
-        const left_auto: f64 = @floatFromInt(@intFromBool(style_manager.margin(el, .left) == .auto));
-        return s.left + free * (s.autos_before + left_auto) / line.autos;
-    }
-    const row_style = style_manager.flexRow(row) orelse return s.left;
-    return s.left + switch (row_style.justify) {
-        .start => @as(f64, 0),
-        .center => free / 2,
-        .end => free,
-        .space_between => if (line.count > 1) free * s.index / (line.count - 1) else 0,
-        .space_evenly => free * (s.index + 1) / (line.count + 1),
-        .space_around => free * (s.index + 0.5) / line.count,
+    const reversed = rowMainReversed(row, owner);
+    const from_start = if (line.autos > 0) blk: {
+        const start_auto: f64 = @floatFromInt(@intFromBool(flexStartMarginAuto(el, reversed, owner)));
+        break :blk s.left + free * (s.autos_before + start_auto) / line.autos;
+    } else blk: {
+        const row_style = style_manager.flexRow(row) orelse return s.left;
+        break :blk s.left + switch (row_style.justify) {
+            .start => @as(f64, 0),
+            .center => free / 2,
+            .end => free,
+            .space_between => if (line.count > 1) free * s.index / (line.count - 1) else 0,
+            .space_evenly => free * (s.index + 1) / (line.count + 1),
+            .space_around => free * (s.index + 0.5) / line.count,
+        };
     };
+    return rowItemLeft(row, el, from_start, reversed, owner);
 }
 
 // The next child of a flex row that is one of its items: rendered and in flow.
