@@ -22,6 +22,7 @@
 // reaches the other windows of the same top-level page. The window that
 // wrote gets none.
 
+const std = @import("std");
 const lp = @import("lightpanda");
 
 const Frame = @import("../../Frame.zig");
@@ -37,12 +38,13 @@ pub fn send(
     old_value: ?[]const u8,
     new_value: ?[]const u8,
 ) void {
-    const origin = frame.js.origin;
+    // The area's origin, not the document.domain security token.
+    const area = storage.areaKey(frame);
     const top = topFrame(frame);
     const session = frame._session;
     for (session.pages.items) |page| {
         if (page.replacement != null) continue;
-        queueTree(&page.frame, source, frame, origin, top, frame.url, key, old_value, new_value);
+        queueTree(&page.frame, source, frame, area, top, frame.url, key, old_value, new_value);
     }
 }
 
@@ -50,14 +52,14 @@ fn queueTree(
     frame: *Frame,
     source: *storage.Storage,
     source_frame: *Frame,
-    origin: *lp.js.Origin,
+    area: []const u8,
     top: *Frame,
     url: []const u8,
     key: ?[]const u8,
     old_value: ?[]const u8,
     new_value: ?[]const u8,
 ) void {
-    if (!frame.window._closed and frame.js.origin == origin) {
+    if (!frame.window._closed and std.mem.eql(u8, storage.areaKey(frame), area)) {
         const session_reaches = source._kind == .local or topFrame(frame) == top;
         if (session_reaches and frame != source_frame) {
             queueOne(frame, source._kind, url, key, old_value, new_value) catch |err| {
@@ -67,7 +69,7 @@ fn queueTree(
     }
     var i: usize = 0;
     while (i < frame.child_frames.items.len) : (i += 1) {
-        queueTree(frame.child_frames.items[i], source, source_frame, origin, top, url, key, old_value, new_value);
+        queueTree(frame.child_frames.items[i], source, source_frame, area, top, url, key, old_value, new_value);
     }
 }
 

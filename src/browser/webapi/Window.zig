@@ -325,7 +325,7 @@ fn bucketForOrigin(self: *Window) ?*storage.Bucket {
     const frame = self._frame.get() orelse return null;
     return frame._session.storage_shed.getOrPut(
         frame._session.browser.app.allocator,
-        frame.js.origin.key,
+        storage.areaKey(frame),
     ) catch @panic("OOM");
 }
 

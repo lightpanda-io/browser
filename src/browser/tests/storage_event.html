@@ -125,6 +125,58 @@
   testing.expectEqual(true, popupSeen.includes('local'));
 
   popup.close();
+
+  // document.domain rewrites the security token. The storage area stays the
+  // tuple origin, so this frame still shares localStorage and still hears
+  // events. The frame reports back with postMessage: after the domain is set
+  // the parent can no longer read its window.
+  let domainMsg = null;
+  const onDomain = (e) => {
+    if (e.data && e.data.from === 'domain-storage') domainMsg = e.data;
+  };
+  addEventListener('message', onDomain);
+  const relaxed = document.createElement('iframe');
+  relaxed.srcdoc = "<!DOCTYPE html><script>\
+addEventListener('storage', (e) => {\
+  parent.postMessage({\
+    from: 'domain-storage',\
+    key: e.key,\
+    old: e.oldValue,\
+    val: e.newValue,\
+    same: e.storageArea === localStorage,\
+    got: localStorage.getItem('domain'),\
+    url: e.url\
+  }, '*');\
+  if (e.key === 'domain') localStorage.setItem('from-domain', 'out');\
+});\
+document.domain = document.domain;\
+<\/script>";
+  const loaded = new Promise((resolve) => { relaxed.onload = resolve; });
+  document.body.append(relaxed);
+  await loaded;
+
+  const parentBeforeDomain = of('parent').length;
+  const otherBeforeDomain = of('other').length;
+  localStorage.setItem('domain', 'kept');
+  await flush();
+  await flush();
+  removeEventListener('message', onDomain);
+  testing.expectEqual('domain', domainMsg.key);
+  testing.expectEqual(null, domainMsg.old);
+  testing.expectEqual('kept', domainMsg.val);
+  testing.expectEqual(true, domainMsg.same);
+  testing.expectEqual('kept', domainMsg.got);
+  testing.expectEqual(location.href, domainMsg.url);
+
+  // Its own write reaches the windows that did not set document.domain.
+  const fromRelaxed = of('parent').slice(parentBeforeDomain);
+  testing.expectEqual(1, fromRelaxed.length);
+  testing.expectEqual('from-domain', fromRelaxed[0][1]);
+  testing.expectEqual('out', fromRelaxed[0][3]);
+  testing.expectEqual('local', fromRelaxed[0][4]);
+  testing.expectEqual('about:srcdoc', fromRelaxed[0][5]);
+  testing.expectEqual(otherBeforeDomain + 2, of('other').length);
+
   state.resolve();
   await state.done(() => {});
 }

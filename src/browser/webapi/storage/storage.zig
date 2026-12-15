@@ -60,6 +60,20 @@ pub const Shed = struct {
     }
 };
 
+// The storage area is keyed by the tuple origin (scheme, host, port).
+// document.domain rewrites js.origin.key into a '!'-marked effective domain
+// and drops the port; that key is only for DOM access. The tuple origin stays
+// on the frame. Until a navigation commits, js.origin is still the parent's
+// or an opaque one, and that is what selects storage, so only the '!' marker
+// falls back to frame.origin.
+pub fn areaKey(frame: *const Frame) []const u8 {
+    const key = frame.js.origin.key;
+    if (key.len != 0 and key[0] == '!') {
+        return frame.origin orelse key;
+    }
+    return key;
+}
+
 pub const Bucket = struct {
     local: Lookup,
     session: Lookup,
