@@ -170,6 +170,30 @@ pub fn isSharedArrayBuffer(self: Value) bool {
     return v8.v8__Value__IsSharedArrayBuffer(self.handle);
 }
 
+/// Reads the buffer's internal slot: the `detached` property is an accessor
+/// that page code can redefine.
+pub fn isDetachedArrayBuffer(self: Value) bool {
+    // caller must ensure self.isArrayBuffer()
+    return v8.v8__ArrayBuffer__WasDetached(@ptrCast(self.handle));
+}
+
+/// False for the buffer of a WebAssembly.Memory.
+pub fn isDetachableArrayBuffer(self: Value) bool {
+    // caller must ensure self.isArrayBuffer()
+    return v8.v8__ArrayBuffer__IsDetachable(@ptrCast(self.handle));
+}
+
+/// Detaches the buffer itself: its `transfer` method is page code's to
+/// redefine.
+pub fn detachArrayBuffer(self: Value) !void {
+    // caller must ensure self.isDetachableArrayBuffer(): V8 aborts otherwise
+    var out: v8.MaybeBool = undefined;
+    v8.v8__ArrayBuffer__Detach(@ptrCast(self.handle), &out);
+    if (!out.has_value) {
+        return error.JsException;
+    }
+}
+
 /// Whether this converts to a WebIDL BufferSource: an ArrayBuffer, or a view
 /// onto one. Without [AllowShared], a SharedArrayBuffer, or a view onto one,
 /// doesn't.
@@ -182,6 +206,18 @@ pub fn isBufferSource(self: Value) bool {
     }
     const view: *const v8.ArrayBufferView = @ptrCast(self.handle);
     return !js.arrayBufferIsShared(v8.v8__ArrayBufferView__Buffer(view).?);
+}
+
+/// Whether this is an ArrayBuffer, or a view onto one, that has been detached.
+pub fn isDetachedBufferSource(self: Value) bool {
+    if (self.isArrayBuffer()) {
+        return self.isDetachedArrayBuffer();
+    }
+    if (!self.isArrayBufferView()) {
+        return false;
+    }
+    const view: *const v8.ArrayBufferView = @ptrCast(self.handle);
+    return v8.v8__ArrayBuffer__WasDetached(v8.v8__ArrayBufferView__Buffer(view).?);
 }
 
 pub fn taggedOpaque(self: Value) ?TaggedOpaque {
