@@ -319,6 +319,12 @@ fn overrideMimeType(self: *XMLHttpRequest, mime: []const u8) !void {
     }
 }
 
+// After a loadstart handler ran: whether it ended the send() `send_id`
+// started, by abort(), or by open() (and maybe another send()).
+fn sendIsOver(self: *const XMLHttpRequest, send_id: u32) bool {
+    return self._send_id != send_id or self._ready_state != .opened or !self._send_flag;
+}
+
 pub fn send(self: *XMLHttpRequest, body_: ?BodyInit, exec_: *const Execution) !void {
     if (comptime lp.IS_DEBUG) {
         log.debug(.http, "XMLHttpRequest.send", .{ .url = self._url });
@@ -360,12 +366,20 @@ pub fn send(self: *XMLHttpRequest, body_: ?BodyInit, exec_: *const Execution) !v
     // loadstart, before anything is fetched.
     self._upload_pending = self._async and self._request_body != null and self.hasUploadListeners();
     if (self._async) {
+        // A loadstart handler can abort() or open() again, and after open()
+        // it can send() again: that send() made the request, this one is
+        // over. Carrying on would fire the next loadstart for a request
+        // that's gone, or start a second transfer and overwrite
+        // _http_transfer, leaving the first one out of abort()'s reach.
         self._proto.dispatch(.load_start, .{}, exec) catch |err| {
             if (self._send_id == send_id) {
                 self._send_flag = false;
             }
             return err;
         };
+        if (self.sendIsOver(send_id)) {
+            return;
+        }
         if (self._upload_pending) {
             const total = self._request_body.?.len;
             self._upload.?._proto.dispatch(.load_start, .{ .total = total, .length_computable = total != 0 }, exec) catch |err| {
@@ -374,13 +388,9 @@ pub fn send(self: *XMLHttpRequest, body_: ?BodyInit, exec_: *const Execution) !v
                 }
                 return err;
             };
-        }
-        // A loadstart handler can abort() or open() again, and after open()
-        // it can send() again: that send() made the request, this one is
-        // over. Carrying on would start a second transfer and overwrite
-        // _http_transfer, leaving the first one out of abort()'s reach.
-        if (self._send_id != send_id or self._ready_state != .opened or !self._send_flag) {
-            return;
+            if (self.sendIsOver(send_id)) {
+                return;
+            }
         }
     }
 

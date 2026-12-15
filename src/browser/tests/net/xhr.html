@@ -1820,3 +1820,42 @@ handler runs, abort() cancels the re-send and no load is delivered.
     });
   }
 </script>
+
+<script id=xhr_loadstart_ends_the_send type=module>
+  {
+    // A loadstart listener that calls abort() or open() ends that send(): the
+    // upload's loadstart isn't fired for it. One that calls open() and send()
+    // again leaves the events to the new send(). As in Chrome.
+    const run = (action) => new Promise((resolve) => {
+      const log = [];
+      const req = new XMLHttpRequest();
+      req.upload.addEventListener('loadstart', () => log.push('upload.loadstart'));
+      req.addEventListener('loadend', () => log.push('loadend'));
+      let first = true;
+      req.addEventListener('loadstart', () => {
+        log.push('loadstart');
+        if (!first) return;
+        first = false;
+        if (action === 'abort') req.abort();
+        if (action === 'open') req.open('POST', 'http://127.0.0.1:9582/xhr');
+        if (action === 'open+send') {
+          req.open('POST', 'http://127.0.0.1:9582/xhr');
+          req.send('again');
+        }
+      });
+      req.open('POST', 'http://127.0.0.1:9582/xhr');
+      req.send('body');
+      log.push(`send returned ${req.readyState}`);
+      setTimeout(() => resolve(log), 200);
+    });
+    const state = await testing.async();
+    const results = { abort: await run('abort'), open: await run('open'), open_send: await run('open+send') };
+    state.resolve();
+
+    await state.done(() => {
+      testing.expectEqual(['loadstart', 'loadend', 'send returned 0'], results.abort);
+      testing.expectEqual(['loadstart', 'send returned 1'], results.open);
+      testing.expectEqual(['loadstart', 'loadstart', 'upload.loadstart', 'send returned 1', 'loadend'], results.open_send);
+    });
+  }
+</script>
