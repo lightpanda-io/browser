@@ -1095,7 +1095,7 @@ pub fn fileChooserOpening(target: *CDP.Target, event: *const Notification.FileCh
         .frameId = &id.toFrameId(event.frame_id),
         .mode = if (event.multiple) "selectMultiple" else "selectSingle",
         .backendNodeId = node.id,
-        });
+    });
 }
 
 // https://chromedevtools.github.io/devtools-protocol/tot/Page/#event-javascriptDialogClosed
@@ -1109,7 +1109,7 @@ pub fn javascriptDialogClosed(target: *CDP.Target, event: *const Notification.Ja
     try sendPageEvent(target, "Page.javascriptDialogClosed", .{
         .frameId = &id.toFrameId(event.frame_id),
         .result = event.result,
-        .userInput = event.user_input,
+        .userInput = event.user_input orelse "",
     });
 }
 

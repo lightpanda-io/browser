@@ -1451,8 +1451,9 @@ pub const JsApi = struct {
             });
             frame._session.notification.dispatch(.javascript_dialog_closed, &.{
                 .frame_id = frame._frame_id,
+                .dialog_type = "alert",
                 .result = response.accept,
-                .user_input = "",
+                .user_input = null,
             });
         }
     }.alert, .{});
@@ -1468,8 +1469,9 @@ pub const JsApi = struct {
             });
             frame._session.notification.dispatch(.javascript_dialog_closed, &.{
                 .frame_id = frame._frame_id,
+                .dialog_type = "confirm",
                 .result = response.accept,
-                .user_input = "",
+                .user_input = null,
             });
             return response.accept;
         }
@@ -1492,8 +1494,9 @@ pub const JsApi = struct {
             const input: ?[]const u8 = if (response.accept) response.prompt_text orelse default_text orelse "" else null;
             frame._session.notification.dispatch(.javascript_dialog_closed, &.{
                 .frame_id = frame._frame_id,
+                .dialog_type = "prompt",
                 .result = response.accept,
-                .user_input = input orelse "",
+                .user_input = input,
             });
             return input;
         }

@@ -778,6 +778,7 @@ pub fn registerNotifications(bidi: *BiDi) !void {
     try notification.register(.frame_navigate_failed, bidi, onFrameNavigateFailed);
     try notification.register(.frame_dom_content_loaded, bidi, onFrameDOMContentLoaded);
     try notification.register(.javascript_dialog_opening, bidi, onJavascriptDialogOpening);
+    try notification.register(.javascript_dialog_closed, bidi, onJavascriptDialogClosed);
 }
 
 // Gives the answer saved by lp:browsingContext.handleUserPrompt, if any, to the dialog that
@@ -804,6 +805,28 @@ fn onJavascriptDialogOpening(ptr: *anyopaque, event: *const Notification.Javascr
         // We don't report the prompt's default text, the same as CDP's
         // Page.javascriptDialogOpening.
         .defaultValue = "",
+    });
+}
+
+// Sent right after userPromptOpened: our dialogs don't wait for an answer.
+// userText is only for an accepted prompt, the only dialog with user text.
+fn onJavascriptDialogClosed(ptr: *anyopaque, event: *const Notification.JavascriptDialogClosed) !void {
+    const bidi: *BiDi = @ptrCast(@alignCast(ptr));
+    const ctx = &(bidi.browsing_context orelse return);
+
+    const method = "browsingContext.userPromptClosed";
+    const text = event.user_input orelse {
+        return bidi.sendEvent(method, .{
+            .context = &ctx.id,
+            .accepted = event.result,
+            .type = event.dialog_type,
+        });
+    };
+    return bidi.sendEvent(method, .{
+        .context = &ctx.id,
+        .accepted = event.result,
+        .type = event.dialog_type,
+        .userText = text,
     });
 }
 
@@ -1418,4 +1441,68 @@ test "bidi.browsing_context: userPromptOpened" {
         .type = "prompt",
         .defaultValue = "",
     });
+}
+
+test "bidi.browsing_context: userPromptClosed" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{});
+
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"browsingContext.userPromptClosed"} } });
+
+    // no saved answer: dismissed, no userText
+    try evaluateDialog(&ctx, 2, context_id, "confirm('sure?')");
+    try expectPromptClosed(&ctx, 1, context_id, false, "confirm", null);
+
+    try ctx.processMessage(.{ .id = 3, .method = "lp:browsingContext.handleUserPrompt", .params = .{ .context = context_id } });
+    try evaluateDialog(&ctx, 4, context_id, "alert('hi')");
+    try expectPromptClosed(&ctx, 2, context_id, true, "alert", null);
+
+    // accepted with no text given: the prompt's default
+    try ctx.processMessage(.{ .id = 5, .method = "lp:browsingContext.handleUserPrompt", .params = .{ .context = context_id } });
+    try evaluateDialog(&ctx, 6, context_id, "prompt('name?', 'Guest')");
+    try expectPromptClosed(&ctx, 3, context_id, true, "prompt", "Guest");
+
+    try ctx.processMessage(.{ .id = 7, .method = "lp:browsingContext.handleUserPrompt", .params = .{ .context = context_id, .userText = "Ada" } });
+    try evaluateDialog(&ctx, 8, context_id, "prompt('name?', 'Guest')");
+    try expectPromptClosed(&ctx, 4, context_id, true, "prompt", "Ada");
+
+    // dismissed prompt: no userText
+    try evaluateDialog(&ctx, 9, context_id, "prompt('name?', 'Guest')");
+    try expectPromptClosed(&ctx, 5, context_id, false, "prompt", null);
+}
+
+fn evaluateDialog(ctx: *testing.TestContext, id: usize, context_id: []const u8, expression: []const u8) !void {
+    try ctx.processMessage(.{
+        .id = id,
+        .method = "script.evaluate",
+        .params = .{ .expression = expression, .awaitPromise = false, .target = .{ .context = context_id } },
+    });
+    try ctx.expectSent(.{ .type = "success", .id = id });
+}
+
+// Checks the latest userPromptClosed event, and that it is the count-th one:
+// each dialog sends exactly one.
+fn expectPromptClosed(ctx: *testing.TestContext, count: usize, context_id: []const u8, accepted: bool, prompt_type: []const u8, user_text: ?[]const u8) !void {
+    try ctx.read();
+    var seen: usize = 0;
+    var last: ?std.json.ObjectMap = null;
+    for (ctx.received.items) |msg| {
+        const method = msg.object.get("method") orelse continue;
+        if (std.mem.eql(u8, method.string, "browsingContext.userPromptClosed")) {
+            seen += 1;
+            last = msg.object.get("params").?.object;
+        }
+    }
+    try testing.expectEqual(count, seen);
+
+    const params = last.?;
+    try std.testing.expectEqualStrings(context_id, params.get("context").?.string);
+    try testing.expectEqual(accepted, params.get("accepted").?.bool);
+    try std.testing.expectEqualStrings(prompt_type, params.get("type").?.string);
+    if (user_text) |text| {
+        try std.testing.expectEqualStrings(text, params.get("userText").?.string);
+    } else {
+        try testing.expectEqual(null, params.get("userText"));
+    }
 }

@@ -338,9 +338,11 @@ pub const JavascriptDialogOpening = struct {
 // by then the dialog has its answer.
 pub const JavascriptDialogClosed = struct {
     frame_id: u32,
+    dialog_type: []const u8,
     result: bool,
-    // What prompt() returned. "" for alert, confirm and a dismissed prompt.
-    user_input: []const u8,
+    // What an accepted prompt() returned. Null for alert, confirm and a
+    // dismissed prompt.
+    user_input: ?[]const u8,
 };
 
 pub const ModelContextToolEvent = struct {
