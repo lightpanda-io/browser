@@ -101,6 +101,7 @@ wrap_line: ?WrapLine = null,
 flow_resume: ?FlowResume = null,
 origin_memo: ?OriginMemo = null,
 shift_memo: ?ShiftMemo = null,
+reach_memo: ?ReachMemo = null,
 
 // Inline writes the memos take without a bump: a top only drops the
 // element's geometry, a height can stop at a declared one (see heightWritten).
@@ -1676,6 +1677,7 @@ pub fn detachedChanged(self: *StyleManager, node: *Node) bool {
     self.flow_resume = null;
     self.origin_memo = null;
     self.shift_memo = null;
+    self.reach_memo = null;
     self.markQueriesStale();
     if (self.rulesPending()) {
         return true;
@@ -4095,6 +4097,7 @@ fn rebuild(self: *StyleManager) !void {
     self.flow_resume = null;
     self.origin_memo = null;
     self.shift_memo = null;
+    self.reach_memo = null;
 
     self.next_doc_order = 1;
     self.rule_layers = .empty;
@@ -6441,6 +6444,28 @@ pub fn shiftMemo(self: *StyleManager, el: *Element) ?struct { x: f64, y: f64 } {
 
 pub fn setShiftMemo(self: *StyleManager, el: *Element, x: f64, y: f64) void {
     self.shift_memo = .{ .version = self.hitVersion(), .el = el, .x = x, .y = y };
+}
+
+const ReachMemo = struct {
+    version: usize, // geometryVersion without scrolls: no box moved
+    el: *Element,
+    x: f64,
+    y: f64,
+};
+
+/// What layout.positionedReach found for el, kept for the last scroller read:
+/// a scroll moves no box, so the scroll writes clamped by it keep it.
+pub fn reachMemo(self: *StyleManager, el: *Element) ?struct { x: f64, y: f64 } {
+    self.rebuildIfDirty() catch return null;
+    const saved = self.reach_memo orelse return null;
+    if (saved.el != el or saved.version != self.geometryVersion() - self.scroll_bumps) {
+        return null;
+    }
+    return .{ .x = saved.x, .y = saved.y };
+}
+
+pub fn setReachMemo(self: *StyleManager, el: *Element, x: f64, y: f64) void {
+    self.reach_memo = .{ .version = self.geometryVersion() - self.scroll_bumps, .el = el, .x = x, .y = y };
 }
 
 /// Null when the last line walked wasn't `parent`'s, or a box moved since.

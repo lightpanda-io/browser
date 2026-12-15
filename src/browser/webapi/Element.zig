@@ -1971,7 +1971,7 @@ pub fn getScrollHeight(self: *Element, frame: *Frame) f64 {
 
     const owner = self.ownerFrame(frame) orelse return height;
     // The box's height, not the declared one: min-height and max-height apply
-    return @max(layout.boxHeight(self, owner), layout.contentHeight(self, owner));
+    return layout.scrollSize(self, .height, owner);
 }
 
 pub fn getScrollWidth(self: *Element, frame: *Frame) f64 {
@@ -1986,19 +1986,14 @@ pub fn getScrollWidth(self: *Element, frame: *Frame) f64 {
     }
 
     const owner = self.ownerFrame(frame) orelse return self.getElementAxis(frame, .width).value;
-    return @max(layout.boxWidth(self, owner), layout.contentWidth(self, .scrollable, owner));
+    return layout.scrollSize(self, .width, owner);
 }
 
-/// Null where we can't prove a limit, which leaves the offset unbounded:
-/// without an explicit size the client and content measurements collapse onto
-/// the same sum. html and body scroll the viewport, clamped by Window.
+/// How far a scroll can move the element's content: what overflows its
+/// client box, 0 when nothing does. Null for html and body, which scroll the
+/// viewport, clamped by Window.
 fn scrollExtent(self: *Element, frame: *Frame, comptime axis: Axis) ?f64 {
     if (self.isRootContainer()) {
-        return null;
-    }
-
-    if (axis == .width and self.getElementAxis(frame, axis).explicit == false) {
-        // auto width isn't a limit
         return null;
     }
     const client = self.clientAxis(frame, axis);
@@ -2006,10 +2001,7 @@ fn scrollExtent(self: *Element, frame: *Frame, comptime axis: Axis) ?f64 {
         .width => self.getScrollWidth(frame),
         .height => self.getScrollHeight(frame),
     };
-    if (content <= client) {
-        return null;
-    }
-    return content - client;
+    return @max(0, content - client);
 }
 
 // Unlike clientHeight, the root's offsetHeight is the document height.
@@ -3367,11 +3359,9 @@ test "Element: scroll extent" {
     try box.setScrollTop(-1, frame);
     try testing.expectEqual(0, box.getScrollTop(frame));
 
-    // A real browser clamps this one too, to the height of its text. Without a
-    // declared width we don't measure text, so we have no extent to clamp
-    // against and the offset stays unbounded.
+    // Its text fits: nothing to scroll
     try text.setScrollTop(9999, frame);
-    try testing.expectEqual(9999, text.getScrollTop(frame));
+    try testing.expectEqual(0, text.getScrollTop(frame));
 }
 
 test "Element: getTag for every tag name" {

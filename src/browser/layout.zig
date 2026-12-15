@@ -1364,6 +1364,93 @@ pub fn scrollShift(self: *Element, owner: *Frame) Origin {
     return shift;
 }
 
+// scrollWidth or scrollHeight of a box that isn't the root.
+pub fn scrollSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
+    const padding = Edges.of(self, axis, true, owner).padding;
+    const reach = positionedReach(self, owner);
+    return switch (axis) {
+        .width => @max(boxWidth(self, owner), contentWidth(self, .scrollable, owner) + padding, reach.x),
+        .height => @max(boxHeight(self, owner), contentHeight(self, owner) + padding, reach.y),
+    };
+}
+
+// How far right and down from self's top-left the absolute boxes it holds
+// reach. One that escapes to a containing block above self is in that box's
+//  overflow.
+fn positionedReach(self: *Element, owner: *Frame) Origin {
+    const style_manager = &owner._style_manager;
+    if (style_manager.reachMemo(self)) |memo| {
+        return .{ .x = memo.x, .y = memo.y };
+    }
+    var reach: Origin = .{};
+    var from: ?Origin = null;
+    var walker: TreeWalker.FlatExcludeSelf = .init(self.asNode(), .{ .frame = owner });
+    while (walker.next()) |node| {
+        const el = node.is(Element) orelse continue;
+        switch (style_manager.flowRole(el)) {
+            .none => {
+                walker.skipChildren();
+                continue;
+            },
+            .out_of_flow => {},
+            else => continue,
+        }
+        if (style_manager.hasDisplayContents(el)) {
+            continue;
+        }
+        if (style_manager.position(el) == .fixed) {
+            // it and what it holds are the viewport's
+            walker.skipChildren();
+            continue;
+        }
+        // Placed against its containing block on both axes: its offset from
+        // that box is known without the walk to the document's origin
+        const vertical = Anchor.vertical(el, owner);
+        const horizontal = Anchor.horizontal(el, owner);
+        if (vertical != null and horizontal != null and vertical.?.base != null and vertical.?.base == horizontal.?.base) {
+            const block = vertical.?.base.?;
+            const left = el.translateX(owner) + horizontal.?.offset;
+            const top = vertical.?.offset;
+            const far_x = left + boxWidth(el, owner);
+            const far_y = top + boxHeight(el, owner);
+            if (block == self) {
+                reach.x = @max(reach.x, far_x);
+                reach.y = @max(reach.y, far_y);
+                continue;
+            }
+            // Inside its containing block, it reaches no further than that
+            // box, which is in the flow or measured on its own
+            if (left >= 0 and top >= 0 and far_x <= boxWidth(block, owner) and far_y <= boxHeight(block, owner)) {
+                continue;
+            }
+        }
+        const corner = boxOrigin(el, owner, owner);
+        var right = corner.x + boxWidth(el, owner);
+        var bottom = corner.y + boxHeight(el, owner);
+        var block = style_manager.containingBlock(el);
+        const inside = while (block) |box| : (block = style_manager.containingBlock(box)) {
+            if (box == self) {
+                break true;
+            }
+            const clips = style_manager.overflowClipAxes(box);
+            if (clips.x or clips.y) {
+                const clip = boxOrigin(box, owner, owner);
+                if (clips.x) right = std.math.clamp(right, clip.x, clip.x + boxWidth(box, owner));
+                if (clips.y) bottom = std.math.clamp(bottom, clip.y, clip.y + boxHeight(box, owner));
+            }
+        } else false;
+        if (inside == false) {
+            continue;
+        }
+        const start = from orelse boxOrigin(self, owner, owner);
+        from = start;
+        reach.x = @max(reach.x, right - start.x);
+        reach.y = @max(reach.y, bottom - start.y);
+    }
+    style_manager.setReachMemo(self, reach.x, reach.y);
+    return reach;
+}
+
 /// An element whose scroll position moves its content (see ownScroll).
 pub const Scroller = struct {
     el: *Element,

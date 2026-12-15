@@ -87,7 +87,11 @@
 
 <script id=element_scroll_events_coalesce_and_preserve_reentrancy type=module>
   const state = await testing.async();
+  // A scroller with room: a box with nothing to scroll doesn't move
   const element = document.createElement('div');
+  element.style.cssText = 'height: 50px; overflow: auto';
+  element.innerHTML = '<div style="height: 1000px"></div>';
+  document.body.appendChild(element);
   let scrolls = 0;
   let scrollends = 0;
 
