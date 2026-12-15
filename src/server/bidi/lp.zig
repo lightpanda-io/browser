@@ -33,6 +33,7 @@ pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
         dump,
         getSemanticTree,
         getNodeDetails,
+        getStructuredData,
         handleUserPrompt,
     }, action) orelse return error.UnknownCommand;
 
@@ -40,6 +41,7 @@ pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
         .dump => return dump(cmd),
         .getSemanticTree => return getSemanticTree(cmd),
         .getNodeDetails => return getNodeDetails(cmd),
+        .getStructuredData => return getStructuredData(cmd),
         .handleUserPrompt => return handleUserPrompt(cmd),
     }
 }
@@ -223,6 +225,22 @@ fn getNodeDetails(cmd: *BiDi.Command) !void {
         return cmd.sendError("unknown error", @errorName(err));
     };
     return cmd.sendResult(.{ .nodeDetails = details });
+}
+
+// The BiDi version of CDP's LP.getStructuredData: the top document's JSON-LD,
+// OpenGraph, Twitter Card, meta, links and microdata.
+fn getStructuredData(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        context: []const u8,
+    });
+
+    _ = (try browsing_context.requireContext(cmd, p.context)) orelse return;
+
+    const top = cmd.bidi.user_context.session.currentFrame() orelse {
+        return cmd.sendError("no such frame", "no frame");
+    };
+    const data = try lp.structured_data.collectStructuredData(top.document.asNode(), cmd.arena, top);
+    return cmd.sendResult(.{ .structuredData = data });
 }
 
 // The BiDi version of CDP's LP.handleJavaScriptDialog.
@@ -554,6 +572,30 @@ test "bidi.lp: getNodeDetails errors" {
     const frameless_id = try sharedId(&ctx, 6);
     try ctx.processMessage(.{ .id = 7, .method = "lp:browsingContext.getNodeDetails", .params = .{ .context = context_id, .node = .{ .sharedId = frameless_id } } });
     try ctx.expectSentError("no such node", "node is not in a frame", .{ .id = 7 });
+}
+
+test "bidi.lp: getStructuredData" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{ .url = "structured_data.html" });
+
+    try ctx.processMessage(.{ .id = 1, .method = "lp:browsingContext.getStructuredData", .params = .{ .context = context_id } });
+    try ctx.expectSentResult(.{ .structuredData = .{
+        .jsonLd = &.{"{\"@type\":\"Product\",\"name\":\"Blue Kettle\"}"},
+        .microdata = &.{.{
+            .type = &.{"https://schema.org/Product"},
+            .properties = .{
+                .name = &.{"Blue Kettle"},
+                .image = &.{"http://127.0.0.1:9582/img/kettle.jpg"},
+                .price = &.{"25"},
+            },
+        }},
+        .openGraph = .{ .type = "product" },
+        .links = .{ .canonical = "http://127.0.0.1:9582/products/blue-kettle" },
+    } }, .{ .id = 1 });
+
+    try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.getStructuredData", .params = .{ .context = "nope" } });
+    try ctx.expectSentError("no such frame", null, .{ .id = 2 });
 }
 
 fn nodeDetails(ctx: *testing.TestContext, id: i64) !std.json.ObjectMap {
