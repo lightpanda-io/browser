@@ -1062,6 +1062,7 @@ pub fn javascriptDialogOpening(target: *CDP.Target, event: *const Notification.J
 
     try sendPageEvent(target, "Page.javascriptDialogOpening", .{
         .url = event.url,
+        .frameId = &id.toFrameId(event.frame_id),
         .message = event.message,
         .type = event.dialog_type,
         .hasBrowserHandler = false,
@@ -1094,6 +1095,21 @@ pub fn fileChooserOpening(target: *CDP.Target, event: *const Notification.FileCh
         .frameId = &id.toFrameId(event.frame_id),
         .mode = if (event.multiple) "selectMultiple" else "selectSingle",
         .backendNodeId = node.id,
+        });
+}
+
+// https://chromedevtools.github.io/devtools-protocol/tot/Page/#event-javascriptDialogClosed
+// Sent right after Page.javascriptDialogOpening: our dialogs don't wait for
+// Page.handleJavaScriptDialog, so the dialog is already closed.
+pub fn javascriptDialogClosed(target: *CDP.Target, event: *const Notification.JavascriptDialogClosed) !void {
+    if (target.session_id == null) {
+        return;
+    }
+
+    try sendPageEvent(target, "Page.javascriptDialogClosed", .{
+        .frameId = &id.toFrameId(event.frame_id),
+        .result = event.result,
+        .userInput = event.user_input,
     });
 }
 
@@ -3838,4 +3854,63 @@ test "cdp.page: Page events reach the other sessions that enabled Page" {
         const session_id = msg.object.get("sessionId") orelse continue;
         try testing.expect(std.mem.eql(u8, session_id.string, "SID-OFF") == false or msg.object.get("method") == null);
     }
+}
+
+test "cdp.page: javascriptDialogClosed follows each dialog with its answer" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .session_id = "SID-X", .url = "cdp/dialog.html" });
+    const frame = (try testing.firstTarget(bc)).mainFrame().?;
+    const frame_id = id.toFrameId(frame._frame_id);
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    // No answer saved: confirm() gets false.
+    try ls.local.eval("confirm('c1')", null);
+    try expectDialogEvents(&ctx, &frame_id, "c1", false, "");
+
+    try ctx.processMessage(.{ .id = 1, .method = "LP.handleJavaScriptDialog", .params = .{ .accept = true } });
+    try ls.local.eval("confirm('c2')", null);
+    try expectDialogEvents(&ctx, &frame_id, "c2", true, "");
+
+    try ctx.processMessage(.{ .id = 2, .method = "LP.handleJavaScriptDialog", .params = .{ .accept = true, .promptText = "typed" } });
+    try ls.local.eval("prompt('p1', 'default')", null);
+    try expectDialogEvents(&ctx, &frame_id, "p1", true, "typed");
+
+    // Accepted without promptText: prompt() returns its default text.
+    try ctx.processMessage(.{ .id = 3, .method = "LP.handleJavaScriptDialog", .params = .{ .accept = true } });
+    try ls.local.eval("prompt('p2', 'default')", null);
+    try expectDialogEvents(&ctx, &frame_id, "p2", true, "default");
+
+    try ls.local.eval("prompt('p3', 'default')", null);
+    try expectDialogEvents(&ctx, &frame_id, "p3", false, "");
+
+    try ctx.processMessage(.{ .id = 4, .method = "LP.handleJavaScriptDialog", .params = .{ .accept = true } });
+    try ls.local.eval("alert('a1')", null);
+    try expectDialogEvents(&ctx, &frame_id, "a1", true, "");
+}
+
+// The dialog's two events are the last messages sent: opening, then closed.
+fn expectDialogEvents(ctx: *testing.TestContext, frame_id: []const u8, message: []const u8, result: bool, user_input: []const u8) !void {
+    // Waits for the opening event, which also reads the closed one.
+    try ctx.expectSentEvent("Page.javascriptDialogOpening", .{ .message = message }, .{ .session_id = "SID-X" });
+    const received = ctx.received.items;
+    try testing.expect(received.len >= 2);
+
+    const opening = received[received.len - 2].object;
+    try testing.expectEqualSlices(u8, "Page.javascriptDialogOpening", opening.get("method").?.string);
+    const opening_params = opening.get("params").?.object;
+    try testing.expectEqualSlices(u8, message, opening_params.get("message").?.string);
+    try testing.expectEqualSlices(u8, frame_id, opening_params.get("frameId").?.string);
+
+    const closed = received[received.len - 1].object;
+    try testing.expectEqualSlices(u8, "Page.javascriptDialogClosed", closed.get("method").?.string);
+    try testing.expectEqualSlices(u8, "SID-X", closed.get("sessionId").?.string);
+    const params = closed.get("params").?.object;
+    try testing.expectEqualSlices(u8, frame_id, params.get("frameId").?.string);
+    try testing.expectEqual(result, params.get("result").?.bool);
+    try testing.expectEqualSlices(u8, user_input, params.get("userInput").?.string);
 }
