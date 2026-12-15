@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body>
+<p class=p>a</p><p class=p>b</p>
+<form id=form><input type=radio name=r value=1><input type=radio name=r value=2></form>
+
+<script id=item>
+{
+  // item(unsigned long index): the index wraps, and what isn't a number is 0
+  const check = (list) => {
+    const [first, second] = [list[0], list[1]];
+    testing.expectEqual(true, list.item(0) === first && first !== undefined);
+    testing.expectEqual(true, list.item(1) === second && second !== undefined);
+    testing.expectEqual(true, list.item(1.9) === second);
+    testing.expectEqual(null, list.item(list.length));
+    testing.expectEqual(null, list.item(-1));
+    for (const zero of [undefined, null, NaN, Infinity, 'x', {}, 2 ** 32]) {
+      testing.expectEqual(true, list.item(zero) === first);
+    }
+    testing.expectEqual(true, list.item('1') === second);
+    testing.expectEqual(true, list.item(2 ** 32 + 1) === second);
+  };
+  check(document.querySelectorAll('.p'));
+  check(document.body.childNodes);
+  check(document.getElementsByName('r'));
+  check(document.getElementById('form').elements.r);
+  check(document.getElementsByClassName('p'));
+}
+</script>
+<script id=last-of-none>
+{
+  const none = document.querySelectorAll('dialog[open]');
+  testing.expectEqual(null, none.item(none.length - 1));
+}
+</script>
+<script id=touches>
+{
+  const touch = (identifier) => new Touch({ identifier, target: document.body });
+  const { touches } = new TouchEvent('touchstart', { touches: [touch(1), touch(2)] });
+  testing.expectEqual(1, touches.item(0).identifier);
+  testing.expectEqual(2, touches.item(1).identifier);
+  testing.expectEqual(1, touches.item(undefined).identifier);
+  testing.expectEqual(null, touches.item(-1));
+}
+</script>
