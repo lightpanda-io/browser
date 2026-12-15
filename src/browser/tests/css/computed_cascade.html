@@ -7,7 +7,7 @@
 
 <!--
   getComputedStyle for properties layout doesn't track, declared by
-  stylesheets (--experimental-features computedstyle). Values match Chrome.
+  stylesheets. Values match Chrome.
 -->
 
 <style>
@@ -800,5 +800,122 @@
   delete h.dataset.on;
   testing.expectEqual('rgb(0, 0, 0)', getComputedStyle(h).color);
   h.remove();
+}
+</script>
+
+<script id="last_sheet_replaced">
+{
+  // the last sheet's new text drops its old rules from the cascade too
+  const el = document.createElement('div');
+  el.className = 'replaced';
+  document.body.appendChild(el);
+  const style = document.createElement('style');
+  style.textContent = '.replaced { cursor: wait; }';
+  document.body.appendChild(style);
+  const cs = getComputedStyle(el);
+  testing.expectEqual('wait', cs.cursor);
+  el.offsetWidth;
+
+  style.textContent = '.replaced { caret-color: rgb(3, 3, 3); }';
+  testing.expectEqual('auto', cs.cursor);
+  testing.expectEqual('rgb(3, 3, 3)', cs.caretColor);
+
+  style.remove();
+  testing.expectEqual('rgb(0, 0, 0)', cs.caretColor);
+
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('.replaced { cursor: wait; }');
+  document.adoptedStyleSheets = [sheet];
+  testing.expectEqual('wait', cs.cursor);
+  el.offsetWidth;
+  sheet.replaceSync('.replaced { cursor: move; }');
+  testing.expectEqual('move', cs.cursor);
+  sheet.replaceSync('.replaced { caret-color: rgb(3, 3, 3); }');
+  testing.expectEqual('auto', cs.cursor);
+  document.adoptedStyleSheets = [];
+  el.remove();
+}
+</script>
+
+<script id="last_sheet_replaced_with_trees">
+{
+  // a shadow tree's rules come after the document's: they stay
+  const host = document.createElement('div');
+  host.className = 'replaced-host';
+  document.body.appendChild(host);
+  host.attachShadow({ mode: 'open' }).innerHTML = '<style>:host { caret-color: rgb(4, 4, 4); }</style><span>x</span>';
+  const span = host.shadowRoot.querySelector('span');
+  const style = document.createElement('style');
+  style.textContent = '.replaced-host { cursor: wait; }';
+  document.body.appendChild(style);
+  const cs = getComputedStyle(host);
+  testing.expectEqual('wait', cs.cursor);
+  testing.expectEqual('rgb(4, 4, 4)', cs.caretColor);
+  host.offsetWidth;
+
+  style.textContent = '.replaced-host { cursor: move; }';
+  testing.expectEqual('move', cs.cursor);
+  testing.expectEqual('rgb(4, 4, 4)', cs.caretColor);
+  testing.expectEqual('rgb(4, 4, 4)', getComputedStyle(span).caretColor);
+
+  // replaced again before any read
+  style.textContent = '.replaced-host { cursor: help; }';
+  style.textContent = '.replaced-host { caret-color: rgb(5, 5, 5); }';
+  testing.expectEqual('auto', cs.cursor);
+  testing.expectEqual('rgb(5, 5, 5)', cs.caretColor);
+  host.remove();
+  style.remove();
+}
+</script>
+
+<script id="rule_appended_before_cascade_only_sheet">
+{
+  // a sheet with only rules layout doesn't read is still after the others
+  const el = document.createElement('div');
+  el.className = 'appended';
+  document.body.appendChild(el);
+  const first = document.createElement('style');
+  first.textContent = '.appended { display: block; }';
+  document.body.appendChild(first);
+  const second = document.createElement('style');
+  second.textContent = '.appended { cursor: wait; }';
+  document.body.appendChild(second);
+  const cs = getComputedStyle(el);
+  testing.expectEqual('wait', cs.cursor);
+  el.offsetWidth;
+
+  first.sheet.insertRule('.appended { cursor: move; }', 1);
+  testing.expectEqual('wait', cs.cursor);
+  second.sheet.insertRule('.appended { cursor: help; }', 1);
+  testing.expectEqual('help', cs.cursor);
+
+  // a new sheet between them
+  const between = document.createElement('style');
+  between.textContent = '.appended { cursor: move; caret-color: rgb(6, 6, 6); }';
+  document.body.insertBefore(between, second);
+  testing.expectEqual('help', cs.cursor);
+  testing.expectEqual('rgb(6, 6, 6)', cs.caretColor);
+  // and one after both
+  const third = document.createElement('style');
+  third.textContent = '.appended { caret-color: rgb(7, 7, 7); }';
+  document.body.appendChild(third);
+  testing.expectEqual('rgb(7, 7, 7)', cs.caretColor);
+  el.offsetWidth;
+
+  // a sheet before the last one, replaced: its new rules stay before it
+  second.textContent = '.appended { cursor: wait; caret-color: rgb(8, 8, 8); }';
+  testing.expectEqual('wait', cs.cursor);
+  testing.expectEqual('rgb(7, 7, 7)', cs.caretColor);
+  third.textContent = '.appended { color: red; }';
+  testing.expectEqual('rgb(8, 8, 8)', cs.caretColor);
+  second.textContent = '';
+  testing.expectEqual('move', cs.cursor);
+  testing.expectEqual('rgb(6, 6, 6)', cs.caretColor);
+
+  el.remove();
+  first.remove();
+  second.remove();
+  between.remove();
+  third.remove();
 }
 </script>

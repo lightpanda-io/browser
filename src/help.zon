@@ -507,10 +507,6 @@
     \\                           animationcancel for CSS animations, for pages
     \\                           that wait on them. Initial implementation can
     \\                           be CPU-heavy.
-    \\             computedstyle getComputedStyle reads every property from
-    \\                           the stylesheets, not only the ones layout
-    \\                           uses. Shorthands and lengths are currently
-    \\                           returned as written.
     \\             privatecache  Let the HTTP cache (--http-cache-dir) act as a
     \\                           private cache: it also stores responses with a
     \\                           Set-Cookie header (removing the header),

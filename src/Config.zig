@@ -251,7 +251,7 @@ pub const ExperimentalFeatures = packed struct(u7) {
     privatecache: bool = false,
     animation: bool = false,
     webgl: bool = false,
-    computedstyle: bool = false,
+    computedstyle: bool = false, // ignored, always on. Kept for backward compatibility.
     sharedbrowser: bool = false, // serve only
 };
 

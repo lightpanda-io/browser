@@ -24,6 +24,7 @@ const Frame = @import("../Frame.zig");
 const StyleManager = @import("../StyleManager.zig");
 
 const Element = @import("../webapi/Element.zig");
+const CSSStyleSheet = @import("../webapi/css/CSSStyleSheet.zig");
 const Selector = @import("../webapi/selector/Selector.zig");
 const SelectorList = @import("../webapi/selector/List.zig");
 const SelectorParser = @import("../webapi/selector/Parser.zig");
@@ -38,7 +39,6 @@ const log = lp.log;
 const Allocator = std.mem.Allocator;
 
 // The cascade of every property the sheets declare, for getComputedStyle
-// (`--experimental-features computedstyle`).
 const Cascade = @This();
 
 // The rules as the rebuild met them, i.e. in document order
@@ -127,6 +127,8 @@ pub const Source = struct {
     base: u16,
     // See StyleManager.trees
     tree: u16,
+    // Whose rule it is, for StyleManager.placeSources and dropSheet
+    sheet: ?*const CSSStyleSheet,
 };
 
 const Rule = struct {
@@ -186,7 +188,7 @@ const MAX_ORDER: u32 = std.math.maxInt(u21);
 const INLINE_PRIORITY: u64 = IMPORTANT_BIT - 1;
 const INLINE_IMPORTANT_PRIORITY: u64 = std.math.maxInt(u64);
 
-pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []const u8, block: *const DeclarationBlock, layer: ?u16, container: u16, base: u16, tree: u16) !void {
+pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []const u8, block: *const DeclarationBlock, layer: ?u16, container: u16, base: u16, tree: u16, sheet: ?*const CSSStyleSheet) !void {
     if (block.length() == 0) {
         return;
     }
@@ -197,6 +199,7 @@ pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []co
         .container = container,
         .base = base,
         .tree = tree,
+        .sheet = sheet,
     });
     if (self.synced) {
         // A rule appended without a rebuild, which moves no version when it
@@ -205,6 +208,74 @@ pub fn addRule(self: *Cascade, style_manager: *StyleManager, selector_text: []co
         try self.keep(&self.sources.items[self.sources.items.len - 1], order);
         self.winners.clearRetainingCapacity();
     }
+}
+
+pub fn sourceCount(self: *const Cascade) u32 {
+    return @intCast(self.sources.items.len);
+}
+
+/// Drops `sheet`'s sources in the document, whose rules
+/// StyleManager.sheetReplacing has it add again. The ones after them move up.
+pub fn dropSheet(self: *Cascade, sheet: *const CSSStyleSheet) void {
+    const kept = &self.kept;
+    var len: usize = 0;
+    for (self.sources.items, 0..) |source, i| {
+        if (source.tree != 0 or source.sheet != sheet) {
+            if (len != i) {
+                self.sources.items[len] = source;
+                self.renumber(&source, i, len);
+            }
+            len += 1;
+            continue;
+        }
+        if (self.synced == false) {
+            // the next sync drops what it doesn't meet
+            continue;
+        }
+        const key = @intFromPtr(source.declarations.ptr);
+        const known_id = kept.by_block.get(key) orelse continue;
+        const known = &kept.known.items[known_id];
+        if (known.order != orderAt(i)) {
+            // its block is in the cascade again after this
+            continue;
+        }
+        _ = kept.by_block.remove(key);
+        known.kill();
+        kept.dead += 1;
+    }
+    self.sources.shrinkRetainingCapacity(len);
+    self.winners.clearRetainingCapacity();
+}
+
+/// Moves the sources from `start` on, just added, to `at`: the ones in
+/// between come after them.
+pub fn moveTail(self: *Cascade, start: u32, at: u32) void {
+    const items = self.sources.items;
+    const moved = items.len - start;
+    std.mem.rotate(Source, items[at..], start - at);
+    for (items[at..], at..) |*source, i| {
+        const from = if (i < at + moved) start + (i - at) else i - moved;
+        self.renumber(source, from, i);
+    }
+    self.winners.clearRetainingCapacity();
+}
+
+// A source moved from index `from` to `to`: the order its rule has, when that
+// one is its last (a block twice in the cascade has the later one's)
+fn renumber(self: *Cascade, source: *const Source, from: usize, to: usize) void {
+    if (self.synced == false) {
+        // the next sync numbers every rule
+        return;
+    }
+    const known_id = self.kept.by_block.get(@intFromPtr(source.declarations.ptr)) orelse return;
+    const known = &self.kept.known.items[known_id];
+    if (known.order == orderAt(from)) {
+        known.order = orderAt(to);
+    }
+}
+
+fn orderAt(index: usize) u32 {
+    return @intCast(@min(index + 1, MAX_ORDER));
 }
 
 /// Whether writing attribute `name` can change what a rule's selector matches.
@@ -644,27 +715,25 @@ const testing = @import("../../testing.zig");
 
 test "Cascade: getComputedStyle reads the sheets" {
     try testing.htmlRunner("css/computed_cascade.html", .{
-        .experimental_features = .{ .computedstyle = true },
         // a sheet with a url, for the url()s in its rules
         .load_resources = .{ .worker = true, .iframe = true, .stylesheet = true },
     });
 }
 
 test "Cascade: a quirks mode document's unitless lengths" {
-    try testing.htmlRunner("css/computed_quirks.html", .{ .experimental_features = .{ .computedstyle = true } });
+    try testing.htmlRunner("css/computed_quirks.html", .{});
 }
 
 test "Cascade: shadow tree scoping" {
-    try testing.htmlRunner("shadowroot/style_scoping.html", .{ .experimental_features = .{ .computedstyle = true } });
+    try testing.htmlRunner("shadowroot/style_scoping.html", .{});
 }
 
 test "Cascade: adopted style sheets" {
-    try testing.htmlRunner("css/adopted_style_sheets.html", .{ .experimental_features = .{ .computedstyle = true } });
+    try testing.htmlRunner("css/adopted_style_sheets.html", .{});
 }
 
 test "Cascade: shadow trees with the same rules at other urls" {
     try testing.htmlRunner("css/shadow_sheet_url.html", .{
-        .experimental_features = .{ .computedstyle = true },
         .load_resources = .{ .stylesheet = true },
     });
 }
