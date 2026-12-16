@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<body>
+<script src="../../testing.js"></script>
+
+<form id=order>
+  <input name=amount value=42>
+  <button id=total type=button onclick="window.out = amount.value">total</button>
+  <button id=own type=button value=mine onclick="window.out = [value, type, id]">own</button>
+  <div id=div onclick="window.out = typeof amount"></div>
+  <img id=img onclick="window.out = amount.value">
+  <label id=label onclick="window.out = typeof amount"></label>
+  <fieldset id=fieldset onclick="window.out = amount.value"></fieldset>
+</form>
+<input id=outside type=button form=order onclick="window.out = amount.value">
+<a id=link title="its own" onclick="window.out = title"></a>
+<a id=documents onclick="window.out = [getElementById('link').id, documentElement.tagName, document === ownerDocument]"></a>
+<a id=unscopable onclick="remove()"></a>
+
+<script>
+  function run(element) {
+    window.out = undefined;
+    element.onclick(new MouseEvent('click'));
+    return window.out;
+  }
+</script>
+
+<script id=form_owner>
+  for (const id of ['total', 'img', 'fieldset', 'outside']) {
+    testing.expectEqual([id, '42'], [id, run($('#' + id))]);
+  }
+  // in the form, but not one of its controls
+  testing.expectEqual('undefined', run($('#div')));
+  testing.expectEqual('undefined', run($('#label')));
+</script>
+
+<script id=form_own_handler>
+  const form = document.createElement('form');
+  form.innerHTML = '<input name=city value=Paris>';
+  form.setAttribute('onclick', 'window.out = city.value');
+  testing.expectEqual('Paris', run(form));
+</script>
+
+<script id=form_when_compiled>
+{
+  const early = document.createElement('button');
+  early.setAttribute('onclick', 'window.out = typeof amount');
+  testing.expectEqual('function', typeof early.onclick);
+  $('#order').append(early);
+  testing.expectEqual('undefined', run(early));
+
+  const late = document.createElement('button');
+  late.setAttribute('onclick', 'window.out = typeof amount');
+  $('#order').append(late);
+  testing.expectEqual('object', run(late));
+}
+</script>
+
+<script id=form_associated_custom_element>
+  customElements.define('x-amount', class extends HTMLElement { static formAssociated = true; });
+  customElements.define('x-plain', class extends HTMLElement {});
+  for (const [name, expected] of [['x-amount', 'object'], ['x-plain', 'undefined']]) {
+    const custom = document.createElement(name);
+    custom.setAttribute('onclick', 'window.out = typeof amount');
+    $('#order').append(custom);
+    testing.expectEqual([name, expected], [name, run(custom)]);
+  }
+</script>
+
+<script id=element_then_document>
+  document.title = 'the page';
+  testing.expectEqual(['mine', 'button', 'own'], run($('#own')));
+  testing.expectEqual('its own', run($('#link')));
+  testing.expectEqual(['link', 'HTML', true], run($('#documents')));
+</script>
+
+<script id=unscopables>
+{
+  let called = 0;
+  window.remove = () => called++;
+  run($('#unscopable'));
+  testing.expectEqual(1, called);
+  testing.expectEqual(true, $('#unscopable').isConnected);
+
+  const names = (type) => Object.keys(type.prototype[Symbol.unscopables]).join();
+  testing.expectEqual('after,append,before,prepend,remove,replaceChildren,replaceWith,slot', names(Element));
+  testing.expectEqual('append,fullscreen,prepend,replaceChildren', names(Document));
+  testing.expectEqual('append,prepend,replaceChildren', names(DocumentFragment));
+  testing.expectEqual('after,before,remove,replaceWith', names(DocumentType));
+  testing.expectEqual('after,before,remove,replaceWith', names(CharacterData));
+  testing.expectEqual(null, Object.getPrototypeOf(Element.prototype[Symbol.unscopables]));
+
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, Symbol.unscopables);
+  testing.expectEqual([false, false, true], [descriptor.writable, descriptor.enumerable, descriptor.configurable]);
+}
+</script>
+
+<script id=window_handler>
+  // <body onhashchange> is the window's, so it sees neither
+  document.body.setAttribute('onhashchange', 'window.out = [typeof documentElement, typeof tagName]');
+  window.onhashchange(new Event('hashchange'));
+  testing.expectEqual(['undefined', 'undefined'], window.out);
+
+  // <body onclick> is the body's own
+  document.body.setAttribute('onclick', 'window.out = [typeof documentElement, tagName]');
+  testing.expectEqual(['object', 'BODY'], run(document.body));
+  document.body.removeAttribute('onclick');
+</script>
+
+<script id=property_handler>
+  // only a content attribute gets the scopes
+  const button = $('#total');
+  button.onclick = () => { window.out = typeof amount; };
+  testing.expectEqual('undefined', run(button));
+</script>
+</body>

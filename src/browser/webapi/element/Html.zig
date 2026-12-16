@@ -1507,6 +1507,7 @@ pub const Build = struct {
 const testing = @import("../../../testing.zig");
 test "WebApi: HTML.event_listeners" {
     try testing.htmlRunner("element/html/event_listeners.html", .{});
+    try testing.htmlRunner("element/html/inline_handler_scope.html", .{});
 }
 test "WebApi: HTMLElement.props" {
     try testing.htmlRunner("element/html/htmlelement-props.html", .{});

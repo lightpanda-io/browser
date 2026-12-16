@@ -410,6 +410,27 @@ fn createSnapshotContext(
         _ = v8.v8__Script__Run(script, context) orelse return error.ScriptRunFailed;
     }
 
+    if (comptime realm == .window) {
+        // [Unscopable]: not seen by name in an inline event handler, so that
+        // onclick="remove()" calls the page's function.
+        const code_str =
+            \\for (const [type, names] of [
+            \\  [Element, ['after', 'append', 'before', 'prepend', 'remove', 'replaceChildren', 'replaceWith', 'slot']],
+            \\  [Document, ['append', 'fullscreen', 'prepend', 'replaceChildren']],
+            \\  [DocumentFragment, ['append', 'prepend', 'replaceChildren']],
+            \\  [DocumentType, ['after', 'before', 'remove', 'replaceWith']],
+            \\  [CharacterData, ['after', 'before', 'remove', 'replaceWith']],
+            \\]) {
+            \\  const value = Object.create(null);
+            \\  for (const name of names) value[name] = true;
+            \\  Object.defineProperty(type.prototype, Symbol.unscopables, { value, configurable: true });
+            \\}
+        ;
+        const code = v8.v8__String__NewFromUtf8(isolate, code_str.ptr, v8.kNormal, @intCast(code_str.len));
+        const script = v8.v8__Script__Compile(context, code, null) orelse return error.ScriptCompileFailed;
+        _ = v8.v8__Script__Run(script, context) orelse return error.ScriptRunFailed;
+    }
+
     {
         // The global is a js_global instance, so js_global's prototype object,
         // with a `constructor` of its own, would sit above it. Link the global to
