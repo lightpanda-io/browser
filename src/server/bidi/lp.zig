@@ -183,10 +183,7 @@ fn getSemanticTree(cmd: *BiDi.Command) !void {
             // The tree is walked while the reply is serialized. Nothing went
             // out on failure: the message is serialized in full before it's
             // sent.
-            cmd.sendResult(.{ .semanticTree = st }) catch |err| {
-                lp.log.err(.bidi, "semantic tree failed", .{ .err = err });
-                return cmd.sendError("unknown error", @errorName(err));
-            };
+            return cmd.sendResult(.{ .semanticTree = st });
         },
     }
 }
@@ -218,10 +215,7 @@ fn getNodeDetails(cmd: *BiDi.Command) !void {
         // A document without a frame has no styles or layout to describe.
         return cmd.sendError("no such node", "node is not in a frame");
     };
-    const details = st.nodeDetails() catch |err| {
-        lp.log.err(.bidi, "node details failed", .{ .err = err });
-        return cmd.sendError("unknown error", @errorName(err));
-    };
+    const details = try st.nodeDetails();
     return cmd.sendResult(.{ .nodeDetails = details });
 }
 
