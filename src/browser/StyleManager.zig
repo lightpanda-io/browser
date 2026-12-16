@@ -2601,6 +2601,22 @@ const BoxScope = struct {
     }
 };
 
+// The node placed after `node` among `parent`'s children.
+fn nextInFlow(self: *StyleManager, node: *Node, parent: *Element) ?*Node {
+    const entry = self.layout_memo.map.getPtr(parent) orelse return node.flatNextSibling(self.frame);
+    if (entry.marks.walks_through == false) {
+        return node.flatNextSibling(self.frame);
+    }
+    return self.nextThrough(node, parent);
+}
+
+fn nextThrough(self: *StyleManager, node: *Node, parent: *Element) ?*Node {
+    // A none (a hidden slot can have a contents box) has no children placed:
+    // going through it only drops what isn't there
+    const through = if (node.is(Element)) |el| self.generatesBox(el) == false else false;
+    return @import("layout.zig").flowNext(node, parent, through, self.frame);
+}
+
 // `parent`'s children from `index` on, `next` being the first of them, are
 // no longer placed. Their offsets go with it: an element inserted before
 // one moves it to another index, and `placed` growing back over its old
@@ -2621,12 +2637,15 @@ fn forgetOffsetsFrom(self: *StyleManager, parent: *Element, index: u32, next: ?*
             self.flow_resume = null;
         }
     }
+    // Each of the `stale` positions was an element's that layout has seen. They
+    // include a display: contents child's children, where layout walked through
+    // one (see nextInFlow).
+    const walks_through = entry.marks.walks_through;
     var sibling = next;
-    while (sibling) |s| : (sibling = s.flatNextSibling(self.frame)) {
+    while (sibling) |s| : (sibling = if (walks_through) self.nextThrough(s, parent) else s.flatNextSibling(self.frame)) {
         const el = s.is(Element) orelse continue;
-        if (memo.map.getPtr(el)) |e| {
-            e.drop(.offset);
-        }
+        const e = memo.map.getPtr(el) orelse continue;
+        e.drop(.offset);
         stale -= 1;
         if (stale == 0) {
             return;
@@ -2639,7 +2658,7 @@ fn forgetOffsetsFrom(self: *StyleManager, parent: *Element, index: u32, next: ?*
 // Their later siblings move, `parent` and its auto-height ancestors grow or
 // shrink, and so on up. Widths flow the other way, so only the ancestors'
 // content widths can change: unless one of them sizes other boxes by its
-// content (see Entry.sizes_others). Then every width under the topmost one
+// content (see Entry.Marks.sizes_others). Then every width under the topmost one
 // that does goes, and with them the heights there (text wraps at them) and
 // the offsets those place.
 fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bool {
@@ -2653,7 +2672,7 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
     while (true) {
         var entry_: ?*LayoutMemo.Entry = null;
         if (memo.map.getPtr(el)) |entry| {
-            if (entry.sizes_others) {
+            if (entry.marks.sizes_others) {
                 sizing = el;
             }
             if (from) |i| {
@@ -2690,7 +2709,7 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
                 // el stays put, the siblings after it don't
                 if (entry.get(.offset) != null) {
                     from = entry.position + 1;
-                    first = el.asNode().flatNextSibling(self.frame);
+                    first = if (el.asNode().flatTreeParentElement(self.frame)) |up| self.nextInFlow(el.asNode(), up) else null;
                 }
             }
         }
@@ -2774,7 +2793,7 @@ fn dropLayout(self: *StyleManager, root: *Node, dropped: Dropped) void {
                 inline for (.{ .box_width, .content_width, .full_content_width, .min_content_width, .scrollable_content_width, .row_fit, .grow_share }) |kind| {
                     entry.drop(kind);
                 }
-                entry.sizes_others = false;
+                entry.marks.sizes_others = false;
             }
             if (dropped.heights) {
                 // The heights go, and the offsets they place, with the
@@ -2786,7 +2805,7 @@ fn dropLayout(self: *StyleManager, root: *Node, dropped: Dropped) void {
                     entry.drop(.offset);
                 }
                 entry.placed = 0;
-                entry.height_reads_width = false;
+                entry.marks.height_reads_width = false;
                 entry.forgetHeights();
             }
         }
@@ -2810,12 +2829,12 @@ fn dropLayout(self: *StyleManager, root: *Node, dropped: Dropped) void {
 }
 
 // Whether a cached height under root wrapped text at a computed width
-// (Entry.height_reads_width): dropping the widths there drops it too.
+// (Entry.Marks.height_reads_width): dropping the widths there drops it too.
 fn heightsReadWidths(self: *StyleManager, root: *Node) bool {
     var tw = TreeWalker.Full.Elements.init(root, .{});
     while (tw.next()) |el| {
         if (self.layout_memo.map.getPtr(el)) |entry| {
-            if (entry.height_reads_width) {
+            if (entry.marks.height_reads_width) {
                 return true;
             }
         }
@@ -3657,14 +3676,16 @@ fn heightWritten(self: *StyleManager, el: *Element) void {
             return;
         };
         if (index) |i| {
-            self.forgetOffsetsFrom(parent, i + 1, child.asNode().flatNextSibling(self.frame));
+            self.forgetOffsetsFrom(parent, i + 1, self.nextInFlow(child.asNode(), parent));
         }
         entry.drop(.content_height);
         if (entry.heights.sizes_items) {
             self.itemsResized(parent);
         }
-        // html and body take the document's height, so they never stop it
-        if (parent.isRootContainer() == false and (entry.fixedHeight() or parent.getElementAxis(self.frame, .height).explicit)) {
+        // html and body take the document's height, so they never stop it,
+        // nor does a display: contents parent: its children are its box
+        // parent's (see layout.throughBox)
+        if (parent.isRootContainer() == false and self.generatesBox(parent) and (entry.fixedHeight() or parent.getElementAxis(self.frame, .height).explicit)) {
             return;
         }
         self.boxHeightChanged(parent, entry);
@@ -4483,6 +4504,29 @@ pub fn hasDisplayContents(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
     return self.generatesBox(el) == false;
+}
+
+/// Whether a block flow goes through el to its children, in its place.
+pub noinline fn flowsThrough(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    return self.generatesBox(el) == false;
+}
+
+/// Whether parent's block flow went through a display: contents child (see
+/// Entry.Marks.walks_through)
+pub fn walksThrough(self: *StyleManager, parent: *Element) bool {
+    const memo = self.freshLayoutMemo() orelse return false;
+    const entry = memo.map.getPtr(parent) orelse return false;
+    return entry.marks.walks_through;
+}
+
+/// parent's block flow went through a display: contents child (see
+/// Entry.Marks.walks_through)
+pub fn setWalksThrough(self: *StyleManager, parent: *Element) void {
+    _ = self.freshLayoutMemo() orelse return;
+    const entry = self.layoutEntry(parent) orelse return;
+    entry.marks.walks_through = true;
 }
 
 /// Own property, not inherited; honors the UA hidden-element rules.
@@ -5984,19 +6028,28 @@ const LayoutMemo = struct {
         // In a wrapping grid, the column the offset's row puts it at
         column: u16 = 0,
 
-        // A width cached on another element reads this one's content or
-        // children: a box sized by its content sizes the boxes inside it, a
-        // flex row's items size each other. A change under it can't keep
-        // the widths (see boxesMoved).
-        sizes_others: bool = false,
-        // Its content height wraps text at its computed width: dropping that
-        // width drops the heights too (see dropLayout)
-        height_reads_width: bool = false,
+        marks: Marks = .{},
         // How its height flows down to the boxes under it (see heightWritten)
         heights: Heights = .{},
         // What its box parent makes of its height (see flexHeight): what it
         // depends on moves or restyles the element, which drops the entry
         flex: FlexHeight = .unknown,
+
+        // One byte: the entry is at its size budget
+        const Marks = packed struct(u8) {
+            // A width cached on another element reads this one's content or
+            // children: a box sized by its content sizes the boxes inside it,
+            // a flex row's items size each other. A change under it can't
+            // keep the widths (see boxesMoved).
+            sizes_others: bool = false,
+            // Its content height wraps text at its computed width: dropping
+            // that width drops the heights too (see dropLayout)
+            height_reads_width: bool = false,
+            // Its block flow went through a display: contents child to that
+            // one's children, which take positions after it (see nextInFlow)
+            walks_through: bool = false,
+            _: u5 = 0,
+        };
 
         const Heights = packed struct(u8) {
             // A wrapping flex row whose items' offsets layout.zig placed on
@@ -6219,11 +6272,11 @@ pub fn setCacheItemHeight(self: *StyleManager, el: *Element, height: f64, conten
 }
 
 /// el's content height wraps text at its computed width (see
-/// Entry.height_reads_width).
+/// Entry.Marks.height_reads_width).
 pub fn setHeightReadsWidth(self: *StyleManager, el: *Element) void {
     _ = self.freshLayoutMemo() orelse return;
     if (self.layoutEntry(el)) |entry| {
-        entry.height_reads_width = true;
+        entry.marks.height_reads_width = true;
     } else {
         // Can't be remembered: the next change drops everything
         self.unscoped_sizing = true;
@@ -6243,11 +6296,11 @@ pub fn setWrapsItems(self: *StyleManager, el: *Element) void {
 }
 
 /// A width being cached reads el's content, or its children (see
-/// Entry.sizes_others).
+/// Entry.Marks.sizes_others).
 pub fn setSizesOthers(self: *StyleManager, el: *Element) void {
     _ = self.freshLayoutMemo() orelse return;
     if (self.layoutEntry(el)) |entry| {
-        entry.sizes_others = true;
+        entry.marks.sizes_others = true;
     } else {
         // Can't be remembered: the next change drops everything
         self.unscoped_sizing = true;
@@ -6630,7 +6683,7 @@ fn freshLayoutMemo(self: *StyleManager) ?*LayoutMemo {
 }
 
 /// Callers must have run rebuildIfDirty, which resets the memo.
-fn visibilityProps(self: *StyleManager, el: *Element) Visibility.Computed {
+noinline fn visibilityProps(self: *StyleManager, el: *Element) Visibility.Computed {
     return self.visibility.inheritedProps(self.arena.allocator(), el, self.frame);
 }
 
