@@ -288,3 +288,43 @@
   testing.expectEqual('', div.style.cssText);
 }
 </script>
+
+<script id="indexedAccess">
+{
+  // CSSStyleDeclaration's indexed getter mirrors item(i), out of range is undefined
+  const s = document.createElement('div').style;
+  s.cssText = 'color: red; margin-top: 1px';
+  testing.expectEqual(2, s.length);
+  testing.expectEqual('color', s[0]);
+  testing.expectEqual('margin-top', s[1]);
+  testing.expectEqual(undefined, s[2]);
+  testing.expectEqual(true, 0 in s);
+  testing.expectEqual(false, 2 in s);
+  // Chrome also lists every camelCase property name; only check the indexes.
+  testing.expectEqual('0,1', Object.keys(s).filter(k => /^\d+$/.test(k)).join(','));
+
+  const names = [];
+  for (let i = 0; i < s.length; i++) {
+    names.push(s[i]);
+  }
+  testing.expectEqual('color,margin-top', names.join(','));
+
+  const empty = document.createElement('div').style;
+  testing.expectEqual(undefined, empty[0]);
+
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('p { padding-left: 2px; display: block }');
+  const rs = sheet.cssRules[0].style;
+  testing.expectEqual('padding-left', rs[0]);
+  testing.expectEqual('display', rs[1]);
+  testing.expectEqual(rs.item(1), rs[1]);
+  testing.expectEqual(undefined, rs[2]);
+
+  // Indexes follow the computed style's own length, whatever it reports.
+  const cs = getComputedStyle($('#test-div'));
+  for (let i = 0; i < cs.length; i++) {
+    testing.expectEqual(cs.item(i), cs[i]);
+  }
+  testing.expectEqual(undefined, cs[cs.length]);
+}
+</script>

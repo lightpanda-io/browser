@@ -193,6 +193,15 @@ pub const JsApi = struct {
         pub const shared_instance = true;
     };
 
-    pub const @"[int]" = bridge.indexed(getIndexed, null, .{});
+    pub const @"[int]" = bridge.indexed(getIndexed, getIndexes, .{});
     pub const @"[str]" = bridge.namedIndexed(CSSStyleProperties.getNamed, CSSStyleProperties.setNamed, null, null, null, .{ .ce_reactions = true });
+
+    fn getIndexes(self: *CSSStyleProperties, exec: *const js.Execution) !js.Array {
+        const len = self.asCSSStyleDeclaration().length();
+        var arr = exec.js.local.?.newArray(len);
+        for (0..len) |i| {
+            _ = try arr.set(@intCast(i), i, .{});
+        }
+        return arr;
+    }
 };
