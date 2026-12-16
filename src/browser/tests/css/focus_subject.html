@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+
+<!--
+  :focus on the rule's subject. The focused control widens, and the width
+  follows the focus when it moves to another control.
+-->
+
+<style>
+  body { margin: 0 }
+  input { width: 100px; border: 0; padding: 0 }
+  input:focus { width: 300px }
+  #hint { display: none }
+  #field:focus + #hint { display: block }
+</style>
+
+<input id=field><span id=hint>hint</span>
+<input id=field2>
+<input id=late>
+
+<script id="subject_width">
+{
+  const field = $('#field');
+  const field2 = $('#field2');
+
+  testing.expectEqual(100, field.offsetWidth);
+  testing.expectEqual('100px', getComputedStyle(field).width);
+  testing.expectEqual(false, $('#hint').checkVisibility());
+
+  field.focus();
+  testing.expectEqual(true, field.matches(':focus'));
+  testing.expectEqual(300, field.offsetWidth);
+  testing.expectEqual('300px', getComputedStyle(field).width);
+  testing.expectEqual(100, field2.offsetWidth);
+  testing.expectEqual(true, $('#hint').checkVisibility());
+
+  field2.focus();
+  testing.expectEqual(100, field.offsetWidth);
+  testing.expectEqual(300, field2.offsetWidth);
+  testing.expectEqual(false, $('#hint').checkVisibility());
+
+  field2.blur();
+  testing.expectEqual(100, field2.offsetWidth);
+  testing.expectEqual('100px', getComputedStyle(field2).width);
+}
+</script>
+
+<script id="sheet_added_while_focused">
+{
+  // A sheet that arrives after focus still applies to the focused control.
+  const late = $('#late');
+  late.focus();
+
+  const style = document.createElement('style');
+  style.textContent = '#late:focus { display: none }';
+  document.head.appendChild(style);
+
+  testing.expectEqual(false, late.checkVisibility());
+  late.blur();
+  testing.expectEqual(true, late.checkVisibility());
+}
+</script>

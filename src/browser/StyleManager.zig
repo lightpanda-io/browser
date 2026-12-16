@@ -7916,10 +7916,9 @@ pub fn unwrapWhere(selector: Selector.Selector) Selector.Selector {
 }
 
 /// Returns the best bucket key for a compound selector, or null if the
-/// selector should be skipped: a pseudo-element, or `:focus` / `:target` on
-/// the subject. `:focus-within` is kept. A focus move already drops what it
-/// reaches, and the subject has to match it for the rule to apply. The parser
-/// already dropped the ones that can never match (active, visited, etc.)
+/// selector should be skipped: a pseudo-element, or one the parser marked as
+/// never matching (active, visited, etc.). `:focus`, `:focus-within` and
+/// `:target` are kept: a focus move or fragment change drops what they reach.
 /// Priority: id > class > tag > other
 pub fn getBucketKey(compound: Selector.Compound) ?BucketKey {
     var best_key: BucketKey = .other;
@@ -7935,14 +7934,12 @@ pub fn getBucketKey(compound: Selector.Compound) ?BucketKey {
             },
             .pseudo_class => |pc| {
                 switch (pc) {
-                    // A rule whose subject is one of these is never bucketed.
-                    .focus, .target => return null,
                     // The element _has_ to match the argument, so we can key
                     // this to whatever the argument's subject requires. A list
                     // (`:where(.a, .b)`) doesn't have to match any, so that
                     // always lands in .other
                     .where, .is => |list| if (list.len == 1) {
-                        // An argument we'd skip (`:where(.a:focus)`) gives no key
+                        // An argument we'd skip gives no key
                         const inner = getBucketKey(list[0].rightmost()) orelse continue;
                         best_key = best_key.orBetter(inner);
                     },
@@ -12012,6 +12009,12 @@ test "StyleManager: stylesheet :scope is the root element" {
     try testing.htmlRunner("css/scope_pseudo.html", .{});
 }
 
+test "StyleManager: :focus, :focus-within and :target on the subject" {
+    try testing.htmlRunner("css/focus_within.html", .{});
+    try testing.htmlRunner("css/focus_subject.html", .{});
+    try testing.htmlRunner("css/target_subject.html", .{});
+}
+
 test "StyleManager: position" {
     try testing.htmlRunner("css/position.html", .{});
 }
@@ -12279,8 +12282,13 @@ test "StyleManager: placeSelector: keys inside a single-argument :where/:is" {
         .{ ":where([data-x])", .other },
         .{ ":where(.a, .b)", .other },
         .{ ":not(.a)", .other },
-        .{ ":where(.a:focus)", .other },
-        // :focus-within on the subject is filed, keyed like any other compound
+        // :focus, :focus-within and :target on the subject are filed, keyed
+        // like any other compound
+        .{ ":where(.a:focus)", .{ .subject = .{ .class = "a" } } },
+        .{ ":where(.a):focus", .{ .subject = .{ .class = "a" } } },
+        .{ "input:focus", .{ .subject = .{ .tag = .input } } },
+        .{ "#here:target", .{ .subject = .{ .id = "here" } } },
+        .{ ":target", .other },
         .{ ":where(.a:focus-within)", .{ .subject = .{ .class = "a" } } },
         .{ "#wide:focus-within", .{ .subject = .{ .id = "wide" } } },
         .{ "div:focus-within", .{ .subject = .{ .tag = .div } } },
@@ -12291,12 +12299,6 @@ test "StyleManager: placeSelector: keys inside a single-argument :where/:is" {
         const selectors = try SelectorParser.parseList(arena, case[0]);
         try testing.expectEqual(case[1], placeSelector(unwrapWhere(selectors[0])).?);
     }
-
-    // :focus or :target on the subject still skips the rule
-    const focus = try SelectorParser.parseList(arena, ":where(.a):focus");
-    try testing.expectEqual(null, placeSelector(unwrapWhere(focus[0])));
-    const target = try SelectorParser.parseList(arena, "#here:target");
-    try testing.expectEqual(null, placeSelector(unwrapWhere(target[0])));
 }
 
 test "StyleManager: :has only counts the authored relative selector" {
@@ -12961,8 +12963,7 @@ test "StyleManager: memo: a focus move drops what :focus and :focus-within reach
     _ = try html.appendChild(body, frame);
     try Frame.parse.htmlAsChildren(frame, body, "<div><span><input></span><p class=a></p></div><section><input><b></b></section><aside><u></u><u></u><u></u><u></u><u></u><u></u><u></u><u></u></aside>");
     const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
-    // A rule whose subject is :focus is never bucketed: it reads nothing
-    try style_el.asNode().setTextContent("input:focus { display: none } .a { visibility: hidden }", frame);
+    try style_el.asNode().setTextContent(".a { visibility: hidden }", frame);
     _ = try body.appendChild(style_el.asNode(), frame);
     const div = body.firstChild().?;
     const first = div.firstChild().?.firstChild().?.as(Element);
