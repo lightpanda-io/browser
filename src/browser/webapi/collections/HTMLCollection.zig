@@ -288,6 +288,7 @@ pub const JsApi = struct {
 const testing = @import("../../../testing.zig");
 test "WebApi: indexed properties" {
     try testing.htmlRunner("collections/indexed_properties.html", .{});
+    try testing.htmlRunner("collections/item.html", .{});
 }
 
 test "WebApi: collections' Array.prototype iterators" {

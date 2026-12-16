@@ -111,7 +111,11 @@ pub const JsApi = struct {
 
     pub const length = bridge.accessor(NodeList.length, null, .{});
     pub const @"[]" = bridge.indexed(NodeList.indexedGet, getIndexes, .{ .null_as_undefined = true });
-    pub const item = bridge.function(NodeList.getAtIndex, .{});
+    pub const item = bridge.function(_item, .{});
+    // An unsigned long: -1 wraps to past the end, what isn't a number is 0
+    fn _item(self: *NodeList, index: u32, frame: *Frame) ?*Node {
+        return self.getAtIndex(index, frame);
+    }
     pub const array_iterator = bridge.arrayIterator(.{ .iterable = true });
 
     fn getIndexes(self: *NodeList, frame: *Frame) !js.Array {

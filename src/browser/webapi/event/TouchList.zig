@@ -41,7 +41,7 @@ fn length(self: *const TouchList) u32 {
     return @intCast(self._touches.len);
 }
 
-pub fn item(self: *TouchList, index: usize) ?*Touch {
+pub fn item(self: *TouchList, index: u32) ?*Touch {
     if (index >= self._touches.len) {
         return null;
     }

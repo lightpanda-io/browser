@@ -126,7 +126,10 @@ pub const JsApi = struct {
 
     pub const length = bridge.accessor(RadioNodeList.getLength, null, .{});
     pub const @"[]" = bridge.indexed(RadioNodeList.getAtIndex, null, .{ .null_as_undefined = true });
-    pub const item = bridge.function(RadioNodeList.getAtIndex, .{});
+    pub const item = bridge.function(_item, .{});
+    fn _item(self: *RadioNodeList, index: u32) ?*Node {
+        return self.getAtIndex(index);
+    }
     pub const value = bridge.accessor(RadioNodeList.getValue, RadioNodeList.setValue, .{});
 };
 
