@@ -300,6 +300,8 @@
   testing.expectEqual(undefined, s[2]);
   testing.expectEqual(true, 0 in s);
   testing.expectEqual(false, 2 in s);
+  // Chrome also lists every camelCase property name; only check the indexes.
+  testing.expectEqual('0,1', Object.keys(s).filter(k => /^\d+$/.test(k)).join(','));
 
   const names = [];
   for (let i = 0; i < s.length; i++) {
