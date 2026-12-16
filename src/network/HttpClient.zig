@@ -1963,7 +1963,7 @@ fn processOneMessage(self: *Client, msg: http.Handles.MultiMessage, transfer: *T
     // (and data) already reached the consumer, so it can't be transparently
     // retried as an auth challenge — don't even offer it to CDP, parking it
     // would strand the already-queued events.
-    if (!transfer.res.stream.started and (effective_err == null or effective_err.? == error.RecvError)) {
+    if (!transfer.res.stream.started and (effective_err == null or effective_err.? == error.RecvError or effective_err.? == error.CouldntConnect)) {
         transfer.detectAuthChallenge(msg.conn);
     }
 
@@ -4331,11 +4331,11 @@ pub const Transfer = struct {
         if (conn.getResponseHeader("WWW-Authenticate", 0)) |hdr| {
             transfer._auth_challenge = http.AuthChallenge.parse(status, .server, hdr.value) catch null;
         } else if (conn.getConnectHeader("WWW-Authenticate", 0)) |hdr| {
-            transfer._auth_challenge = http.AuthChallenge.parse(status, .server, hdr.value) catch null;
+            transfer._auth_challenge = http.AuthChallenge.parse(connect_status, .server, hdr.value) catch null;
         } else if (conn.getResponseHeader("Proxy-Authenticate", 0)) |hdr| {
             transfer._auth_challenge = http.AuthChallenge.parse(status, .proxy, hdr.value) catch null;
         } else if (conn.getConnectHeader("Proxy-Authenticate", 0)) |hdr| {
-            transfer._auth_challenge = http.AuthChallenge.parse(status, .proxy, hdr.value) catch null;
+            transfer._auth_challenge = http.AuthChallenge.parse(connect_status, .proxy, hdr.value) catch null;
         } else {
             // A 401/407 without a challenge header is a plain response, not
             // an auth challenge (e.g. a JSON API with session auth).
