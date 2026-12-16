@@ -38,6 +38,7 @@ const Frame = @import("Frame.zig");
 const Factory = @import("Factory.zig");
 const Browser = @import("Browser.zig");
 const PageGroup = @import("PageGroup.zig");
+const VirtualTime = @import("VirtualTime.zig");
 pub const Runner = @import("Runner.zig");
 
 const log = lp.log;
@@ -128,6 +129,8 @@ _console_capture: bool = false,
 // configured external resources (images, stylesheet, worker, iframe) to load
 load_resources: Config.LoadResources,
 
+virtual_time: ?VirtualTime.Budget = null,
+
 // opt-in unstable features (--experimental-features)
 experimental_features: Config.ExperimentalFeatures,
 
@@ -195,6 +198,7 @@ pub fn init(self: *Session, browser: *Browser, notification: *Notification) !voi
         .cookie_jar = storage.Cookie.Jar.init(allocator, notification),
         ._console_messages = .init(allocator),
         .load_resources = browser.app.config.loadResources(),
+        .virtual_time = if (browser.app.config.virtualTimeBudgetMs()) |ms| .init(ms) else null,
         .experimental_features = browser.app.config.experimentalFeatures(),
     };
     errdefer self._console_messages.deinit();
@@ -415,10 +419,15 @@ fn installNewActivePage(self: *Session, frame_id: u32, group: ?*PageGroup, index
     errdefer _ = self.pages.orderedRemove(i);
 
     const frame = &page.frame;
-    // Inform CDP the main frame has been created so it can point its page
-    // handle at the new frame.
-    self.notification.dispatch(.frame_created, frame);
+    self.publishActivePage(frame);
     return frame;
+}
+
+/// Inform CDP the main frame has been created so it can point its page handle
+/// at the new frame.
+fn publishActivePage(self: *Session, frame: *Frame) void {
+    if (self.virtual_time) |*vt| vt.reset();
+    self.notification.dispatch(.frame_created, frame);
 }
 
 pub fn createPage(self: *Session) !PageHandle {
@@ -883,6 +892,15 @@ pub fn scheduleNavigation(_: *Session, frame: *Frame) !void {
     return frame.page.scheduleNavigation(frame);
 }
 
+pub fn hasQueuedNavigation(self: *const Session) bool {
+    for (self.pages.items) |page| {
+        if (page.queued_navigation.items.len != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Drain one page's queued navigations and return whether any page had work.
 // Processing a root navigation mutates self.pages, so it's safer to do this
 // just once, signal the caller, and have them call again. We use a cursor
@@ -1135,7 +1153,7 @@ fn navigateRootInPlace(self: *Session, page: *Page, url_: [:0]const u8, opts_: F
     };
     frame.window._name = saved_name;
     frame.window._opener = saved_opener;
-    self.notification.dispatch(.frame_created, frame);
+    self.publishActivePage(frame);
 
     frame.navigate(url, opts) catch |err| {
         log.debug(.browser, "root navigation in place", .{ .err = err, .url = url });
@@ -1331,7 +1349,7 @@ pub fn commitPendingPage(self: *Session, replacement: *Page) !void {
     // set, so the session still reports an in-flight nav and CDP's frameCreated
     // skips the captured_responses / frame_arena reset that would wipe the
     // response we just received.
-    self.notification.dispatch(.frame_created, &replacement.frame);
+    self.publishActivePage(&replacement.frame);
 
     // Step 3: promote — clear `replaces` and unlink OLD so  `livePage()`
     // resolve to `replacement` (both share OLD's frame_id). OLD stays allocated
