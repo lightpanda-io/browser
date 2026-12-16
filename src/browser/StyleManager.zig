@@ -4915,7 +4915,8 @@ pub const WidthSizing = union(enum) {
     percent: Percent, // Of the containing block
     fill, // The containing block's width
     grow, // A flex item that grows
-    shrink, // Shrink-to-fit its content
+    shrink, // Shrink-to-fit its content, no wider than the space it has
+    intrinsic, // min-, max- or fit-content: its content's width, whatever the space
     contents, // display: contents  generates no box
 };
 
@@ -4936,7 +4937,7 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
         return .{ .fixed = @max(0, px) };
     }
     if (width.unit == .content) {
-        return .shrink;
+        return .intrinsic;
     }
     if (vis.position.outOfFlow()) {
         // Pinned on both sides, it stretches between them (CSS 2 §10.3.7).
