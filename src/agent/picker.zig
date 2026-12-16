@@ -21,6 +21,8 @@
 //! before — or without — the isocline REPL.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const win = @import("../sys/win.zig");
 const lp = @import("lightpanda");
 const ansi = @import("ansi.zig");
 
@@ -98,10 +100,54 @@ const ChoiceState = struct {
     }
 };
 
-const RawTerminal = struct {
+const RawTerminal = switch (builtin.os.tag) {
+    .windows => WindowsRawTerminal,
+    else => PosixRawTerminal,
+};
+
+const WindowsRawTerminal = struct {
+    input_mode: std.os.windows.DWORD,
+    output_mode: std.os.windows.DWORD,
+
+    fn enable() error{NotInteractive}!WindowsRawTerminal {
+        const stdin = win.nt.stdin();
+        const stderr = win.nt.stderr();
+
+        const input_mode = win.nt.getConsoleMode(stdin) catch return error.NotInteractive;
+        const output_mode = win.nt.getConsoleMode(stderr) catch return error.NotInteractive;
+
+        // The frames are escape sequences.
+        win.nt.setConsoleMode(stderr, output_mode | win.nt.ENABLE_VIRTUAL_TERMINAL_PROCESSING) catch {
+            return error.NotInteractive;
+        };
+
+        // No Ctrl+C signal, line buffering or echo; keys arrive as the
+        // escape sequences `readChoiceInput` parses.
+        const cooked = win.nt.ENABLE_PROCESSED_INPUT | win.nt.ENABLE_LINE_INPUT | win.nt.ENABLE_ECHO_INPUT;
+        const raw = (input_mode & ~cooked) | win.nt.ENABLE_VIRTUAL_TERMINAL_INPUT;
+        win.nt.setConsoleMode(stdin, raw) catch {
+            // A refused mode may have been applied anyway.
+            win.nt.setConsoleMode(stdin, input_mode) catch {};
+            win.nt.setConsoleMode(stderr, output_mode) catch {};
+            return error.NotInteractive;
+        };
+
+        // See `PosixRawTerminal.enable`.
+        win.nt.writeAllSync(win.nt.stdout(), ansi.kitty_legacy) catch {};
+        return .{ .input_mode = input_mode, .output_mode = output_mode };
+    }
+
+    fn restore(self: *const WindowsRawTerminal) void {
+        win.nt.writeAllSync(win.nt.stdout(), ansi.kitty_pop) catch {};
+        win.nt.setConsoleMode(win.nt.stdin(), self.input_mode) catch {};
+        win.nt.setConsoleMode(win.nt.stderr(), self.output_mode) catch {};
+    }
+};
+
+const PosixRawTerminal = struct {
     original: std.posix.termios,
 
-    fn enable() error{NotInteractive}!RawTerminal {
+    fn enable() error{NotInteractive}!PosixRawTerminal {
         if (!interactiveTty()) return error.NotInteractive;
         // A tty that refuses raw mode is non-interactive for our purposes.
         const original = std.posix.tcgetattr(std.posix.STDIN_FILENO) catch return error.NotInteractive;
@@ -124,11 +170,14 @@ const RawTerminal = struct {
         // cursor keys arrive as CSI-u the byte reader can't parse; push the
         // legacy encoding to force plain arrows. restore() pops back to
         // whatever the REPL had pushed.
+        // FIXME: Add writeAll for POSIX too?
+        // FIXME: Error handling.
         _ = std.c.write(std.posix.STDOUT_FILENO, ansi.kitty_legacy.ptr, ansi.kitty_legacy.len);
         return .{ .original = original };
     }
 
-    fn restore(self: *const RawTerminal) void {
+    fn restore(self: *const PosixRawTerminal) void {
+        // Ditto.
         _ = std.c.write(std.posix.STDOUT_FILENO, ansi.kitty_pop.ptr, ansi.kitty_pop.len);
         std.posix.tcsetattr(std.posix.STDIN_FILENO, .FLUSH, self.original) catch {};
     }
@@ -234,14 +283,28 @@ fn readChoiceInput() !ChoiceInput {
 }
 
 fn readChoiceByte() !?u8 {
-    var buf: [1]u8 = undefined;
-    const n = std.posix.read(std.posix.STDIN_FILENO, &buf) catch |err| switch (err) {
-        error.WouldBlock => return null,
-        error.InputOutput => return error.ReadFailed,
-        else => return err,
-    };
-    if (n == 0) return null;
-    return buf[0];
+    var char: u8 = 0;
+    switch (builtin.os.tag) {
+        .windows => {
+            // End of stream is an error, so `null` only means "no byte yet".
+            _ = win.nt.readSync(win.nt.stdin(), @ptrCast(&char)) catch |err| switch (err) {
+                error.WouldBlock => return null,
+                else => return err,
+            };
+
+            return char;
+        },
+        else => {
+            const read = std.posix.read(std.posix.STDIN_FILENO, @ptrCast(&char)) catch |err| switch (err) {
+                error.WouldBlock => return null,
+                error.InputOutput => return error.ReadFailed,
+                else => return err,
+            };
+            if (read == 0) return null;
+
+            return char;
+        },
+    }
 }
 
 test "ChoiceState: arrows wrap and enter selects highlighted item" {
