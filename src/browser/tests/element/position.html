@@ -742,6 +742,34 @@
 }
 </script>
 
+<script id="positionedBoxPercentHeightOfAutoBlock">
+{
+  // A positioned box's percentage height resolves against its containing
+  // block's even when that one's is auto (CSS 2 §10.5 makes it auto only in
+  // flow): nationalgeographic.com's card links, `position: absolute;
+  // height: 100%` over the card, take clicks anywhere on it
+  const card = document.createElement('div');
+  card.style.cssText = 'position: relative; display: flex; width: 300px';
+  card.innerHTML = '<a href="#" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1"><div style="height: 50%"></div></a><div style="height: 96px"></div><div>title</div>';
+  document.body.appendChild(card);
+  const link = card.firstElementChild;
+  testing.expectEqual(96, link.offsetHeight);
+  // It's definite: a percentage inside it resolves
+  testing.expectEqual(48, link.firstElementChild.offsetHeight);
+  const r = card.lastElementChild.getBoundingClientRect();
+  testing.expectTrue(link.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)));
+
+  // It follows the block as that grows, and its own limits clamp it
+  card.children[1].style.height = '200px';
+  testing.expectEqual(200, link.offsetHeight);
+  link.style.height = '50%';
+  testing.expectEqual(100, link.offsetHeight);
+  link.style.maxHeight = '40px';
+  testing.expectEqual(40, link.offsetHeight);
+  card.remove();
+}
+</script>
+
 <script id="fixedInsetOverlayCoversWhatsBelow">
 {
   // #4263: a busy overlay over a form. A control below the overlay's own

@@ -2154,6 +2154,13 @@ fn ownHeight(self: *Element, flex: StyleManager.FlexHeight, cached_content: ?f64
         if (percentHeight(self, percent, owner)) |height| {
             return .{ .height = clampHeight(self, edges.outer(height), edges, owner), .source = .fixed };
         }
+        if (style_manager.isOutOfFlow(self)) {
+            // Of a containing block whose height follows its content: an
+            // absolutely positioned box's percentage still resolves (CSS 2
+            // §10.5), not cached, as insetHeight's
+            const space = containingSize(style_manager.containingBlock(self), .vertical, owner);
+            return .{ .height = clampHeight(self, edges.outer(@max(0, percent.of(space))), edges, owner), .source = .insets };
+        }
     }
     if (insetHeight(self, edges, owner)) |height| {
         return .{ .height = height, .source = .insets };
@@ -2257,14 +2264,16 @@ fn findDefinite(self: *Element, owner: *Frame) ?bool {
     if (self.getElementAxis(owner, .height).explicit) {
         return true;
     }
+    if (style_manager.isOutOfFlow(self)) {
+        // Its percentage resolves whatever its containing block's height
+        // (see ownHeight)
+        return style_manager.heightPercent(self) != null or style_manager.heightInsets(self) != null;
+    }
     if (style_manager.heightPercent(self) != null) {
         const base = style_manager.containingBlock(self) orelse return true;
         if (knownDefiniteFor(self, base, .percent, owner) orelse return null) {
             return true;
         }
-    }
-    if (style_manager.isOutOfFlow(self)) {
-        return style_manager.heightInsets(self) != null;
     }
     switch (flexOf(self, style_manager.getCachedHeights(self), owner)) {
         .row => return knownDefiniteFor(self, style_manager.boxParent(self) orelse return false, .item, owner),
