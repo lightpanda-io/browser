@@ -71,12 +71,19 @@
   const v = document.createElement('video');
   const events = record(v);
   v.src = '/media/30s.mp4?mp4';
+  // No size before the metadata.
+  const before = [v.videoWidth, v.videoHeight];
+  let at_metadata = null;
+  v.addEventListener('loadedmetadata', () => { at_metadata = [v.videoWidth, v.videoHeight]; });
   await first(v, 'canplaythrough', 'error');
 
   state.resolve();
   await state.done(() => {
     testing.expectEqual(ready.join(','), events.join(','));
     testing.expectEqual(30, v.duration);
+    testing.expectEqual([0, 0], before);
+    // From the track header, by loadedmetadata.
+    testing.expectEqual([16, 16], at_metadata);
     testing.expectEqual(4, v.readyState);
     testing.expectEqual(1, v.networkState);
     testing.expectEqual(null, v.error);
@@ -93,6 +100,8 @@
   state.resolve();
   await state.done(() => {
     testing.expectEqual(30, v.duration);
+    testing.expectEqual(32, v.videoWidth);
+    testing.expectEqual(32, v.videoHeight);
   });
 </script>
 
@@ -134,6 +143,8 @@
   state.resolve();
   await state.done(() => {
     testing.expectEqual(30, v.duration);
+    testing.expectEqual(16, v.videoWidth);
+    testing.expectEqual(16, v.videoHeight);
   });
 </script>
 
@@ -321,5 +332,24 @@
   await state.done(() => {
     testing.expectEqual(false, events.includes('error'));
     testing.expectEqual(30, v.duration);
+  });
+</script>
+
+<script id="video-size-reset" type=module>
+  // A new load forgets the old file's size until its own metadata.
+  const state = await testing.async();
+  const v = document.createElement('video');
+  v.src = '/media/moov_last.mp4?first';
+  await first(v, 'canplaythrough', 'error');
+  const loaded = [v.videoWidth, v.videoHeight];
+  v.src = '/media/404.mp4?second';
+  const reloading = [v.videoWidth, v.videoHeight];
+  await first(v, 'error');
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual([32, 32], loaded);
+    testing.expectEqual([0, 0], reloading);
+    testing.expectEqual([0, 0], [v.videoWidth, v.videoHeight]);
   });
 </script>
