@@ -356,18 +356,18 @@ const MediaLoad = struct {
         const body = transfer.responseBody();
         if (self.offset > 0 and status != 206) {
             // The range was ignored: this is the start of the file again.
-            return self.settle(.{ .duration = .{} });
+            return self.settle(.{ .metadata = .{} });
         }
         // The body is only the partial prefix the request asked for.
         const result = media_duration.parse(body, self.offset, totalSize(transfer, status));
         self.settle(switch (result) {
-            .duration => |seconds| .{ .duration = .{ .seconds = seconds, .size = media_duration.videoSize(body, self.offset) } },
+            .duration => |seconds| .{ .metadata = .{ .seconds = seconds, .size = media_duration.videoSize(body, self.offset) } },
             // A server that ignored the first range would ignore this one.
             .seek => |offset| if (status == 206) .{ .seek = .{
                 .offset = offset,
                 .url = self.url_hash,
-            } } else .{ .duration = .{} },
-            .unknown => if (isDocument(transfer.contentType(), body)) .undecodable else .{ .duration = .{} },
+            } } else .{ .metadata = .{} },
+            .unknown => if (isDocument(transfer.contentType(), body)) .undecodable else .{ .metadata = .{} },
         });
     }
 

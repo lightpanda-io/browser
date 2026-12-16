@@ -225,6 +225,17 @@ fn trackSize(tkhd: []const u8) ?Size {
     if (width == 0 or height == 0) {
         return null;
     }
+    // The size is before the matrix (a b u, c d v, x y w), which turns a
+    // phone's portrait video stored landscape by 90° or 270°: a and d are 0.
+    // Chrome reports the turned size.
+    const matrix = tkhd[at - 36 ..][0..36];
+    const a = std.mem.readInt(u32, matrix[0..4], .big);
+    const b = std.mem.readInt(u32, matrix[4..8], .big);
+    const c = std.mem.readInt(u32, matrix[12..16], .big);
+    const d = std.mem.readInt(u32, matrix[16..20], .big);
+    if (a == 0 and d == 0 and b != 0 and c != 0) {
+        return .{ .width = height, .height = width };
+    }
     return .{ .width = width, .height = height };
 }
 
@@ -406,8 +417,7 @@ fn info(bytes: []const u8) Result {
         const data = bytes[child.data..][0..@intCast(size)];
         switch (child.id) {
             ebml_timecode_scale => if (data.len > 0 and data.len <= 8) {
-                scale = 0;
-                for (data) |b| scale = scale << 8 | b;
+                scale = uint(data);
             },
             ebml_duration => duration = switch (data.len) {
                 4 => @as(f32, @bitCast(std.mem.readInt(u32, data[0..4], .big))),
@@ -667,7 +677,7 @@ test "media duration: video size" {
     try testing.expectEqual(null, videoSize("", 0));
 }
 
-test "media duration: MP4 video size from a v1 track header, after an audio track" {
+test "media duration: MP4 video size from a v1 track header, after an audio track, turned" {
     // ftyp, then moov: an audio trak (tkhd v0, 0 x 0), a video trak (tkhd v1,
     // 640 x 360)
     var file: [16 + 8 + (8 + 8 + 84) + (8 + 8 + 96)]u8 = @splat(0);
@@ -692,6 +702,12 @@ test "media duration: MP4 video size from a v1 track header, after an audio trac
     try testing.expectEqual(Size{ .width = 640, .height = 360 }, videoSize(&file, 0).?);
     // cut inside the video track's header
     try testing.expectEqual(null, videoSize(file[0 .. file.len - 4], 0));
+
+    // turned 90°, as a phone stores a portrait video: b 1, c -1
+    const matrix = file[file.len - 96 + 52 ..][0..36];
+    std.mem.writeInt(u32, matrix[4..8], 0x0001_0000, .big);
+    std.mem.writeInt(u32, matrix[12..16], 0xFFFF_0000, .big);
+    try testing.expectEqual(Size{ .width = 360, .height = 640 }, videoSize(&file, 0).?);
 }
 
 fn expectSeconds(expected: f64, result: Result) !void {

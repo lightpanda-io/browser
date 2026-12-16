@@ -515,7 +515,7 @@ fn candidateFailed(self: *Media, c: Candidate, reason: Failure, frame: *Frame) !
 
 pub const Fetched = union(enum) {
     // seconds null: a format we don't read
-    duration: struct { seconds: ?f64 = null, size: ?media_duration.Size = null },
+    metadata: struct { seconds: ?f64 = null, size: ?media_duration.Size = null },
     // An MP4's moov is at `offset` of the file at the URL with this hash.
     seek: struct { offset: u64, url: u64 },
     failed,
@@ -539,9 +539,9 @@ fn fetchSettled(self: *Media, result: Fetched, frame: *Frame, should_delay_load:
 
     self._fetching = false;
     switch (result) {
-        .duration => |d| {
-            self._video_size = d.size;
-            try self.resourceLoaded(d.seconds orelse fallback_seconds, frame);
+        .metadata => |m| {
+            self._video_size = m.size;
+            try self.resourceLoaded(m.seconds orelse fallback_seconds, frame);
         },
         .seek => |moov| {
             // A third request is one too many: play it for the fallback time.
