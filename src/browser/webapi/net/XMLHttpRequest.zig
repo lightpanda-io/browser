@@ -57,6 +57,11 @@ _http_transfer: ?*Transfer = null,
 // number of inflight requests, we can have multiple, e.g. xhr calling its own
 // send from the onload callback
 _active_requests: u8 = 0,
+// Keeps our JS object alive while a request is inflight. The identity map only
+// holds it weakly: without this, a GC could collect a request the page doesn't
+// reference, and its events would reach a new JS object, without the
+// properties the page had set on it.
+_strong_ref: ?*js.GlobalSlot = null,
 _send_flag: bool = false,
 // Bumped by every send(), so a send() that ran JS can tell whether a handler
 // called open() and send() again: _ready_state and _send_flag alone look the
@@ -187,6 +192,10 @@ fn releaseSelfRef(self: *XMLHttpRequest) void {
     if (self._active_requests == 0) {
         self._arena.report();
         self.reportResponseData();
+        if (self._strong_ref) |strong_ref| {
+            self._strong_ref = null;
+            strong_ref.release();
+        }
     }
     self.releaseRef(self._exec.pageGroup());
 }
@@ -394,6 +403,11 @@ pub fn send(self: *XMLHttpRequest, body_: ?BodyInit, exec_: *const Execution) !v
         }
     }
 
+    if (self._strong_ref == null) {
+        errdefer self._send_flag = false;
+        const js_obj = try exec_.js.local.?.zigValueToJs(self, .{});
+        self._strong_ref = try js.newTrackedSlot(exec_.js, js_obj.handle);
+    }
     self.acquireRef();
     self._active_requests += 1;
 
@@ -1113,7 +1127,7 @@ pub const JsApi = struct {
     pub const DONE = bridge.property(@backingInt(XMLHttpRequest.ReadyState.done), .{ .template = true });
 
     pub const onreadystatechange = EventTarget.handlerAccessor(XMLHttpRequest, "readystatechange");
-    pub const upload = bridge.accessor(XMLHttpRequest.getUpload, null, .{});
+    pub const upload = bridge.accessor(XMLHttpRequest.getUpload, null, .{ .cache = .{ .internal = 1 } });
     pub const timeout = bridge.fastAccessor("_timeout", XMLHttpRequest.setTimeout);
     pub const withCredentials = bridge.fastAccessor("_with_credentials", XMLHttpRequest.setWithCredentials);
     pub const open = bridge.function(XMLHttpRequest.open, .{});
@@ -1309,4 +1323,88 @@ test "WebApi: worker XHR listeners are dropped when the XHR is freed" {
         \\fired;
     , null);
     try testing.expectEqual(0, try fired.toF64());
+}
+
+test "WebApi: a pending XHR keeps its JS object, a finished one doesn't" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    try frame.navigate("http://localhost:9582/", .{});
+    try testing.waitForFrame();
+
+    const isolate = testing.test_session.browser.env.isolate;
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\globalThis.seen = [];
+            \\for (const how of ['load', 'error', 'abort', 'resend']) {
+            \\  const xhr = new XMLHttpRequest();
+            \\  xhr.mine = how;
+            \\  xhr.onloadend = function() {
+            \\    seen.push(this.mine);
+            \\    if (this.mine !== 'resend' || this.again) return;
+            \\    this.again = true;
+            \\    this.open('GET', '/xhr');
+            \\    this.send();
+            \\  };
+            \\  xhr.open('GET', how === 'error' ? 'http://localhost:1/' : '/xhr');
+            \\  xhr.send();
+            \\  if (how === 'abort') xhr.abort();
+            \\}
+            \\{
+            \\  const xhr = new XMLHttpRequest();
+            \\  xhr.upload.mine = 'upload';
+            \\  xhr.upload.onload = function() { seen.push(this.mine); };
+            \\  xhr.onload = function() { seen.push(this.upload.mine); };
+            \\  xhr.open('POST', '/xhr');
+            \\  xhr.send('x');
+            \\}
+        , null);
+    }
+
+    // Not env.memoryPressureNotification: it skips small heaps.
+    for (0..3) |_| {
+        isolate.memoryPressureNotification(.critical);
+    }
+    try testing.waitForFrame();
+
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        const seen = try ls.local.exec("seen.sort().join(',')", null);
+        try testing.expectEqual("abort,error,load,resend,resend,upload,upload", try seen.toStringSlice());
+    }
+
+    // A WeakRef keeps its target for the rest of the job, hence not above.
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\globalThis.refs = [];
+            \\globalThis.done = 0;
+            \\for (let i = 0; i < 5; i++) {
+            \\  const xhr = new XMLHttpRequest();
+            \\  refs.push(new WeakRef(xhr));
+            \\  xhr.upload.mine = xhr;
+            \\  xhr.onloadend = () => done++;
+            \\  xhr.open('GET', '/xhr');
+            \\  xhr.send();
+            \\}
+        , null);
+    }
+    try testing.waitForFrame();
+
+    for (0..3) |_| {
+        isolate.memoryPressureNotification(.critical);
+    }
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const result = try ls.local.exec("done + ' done, ' + refs.filter((ref) => ref.deref()).length + ' alive'", null);
+    try testing.expectEqual("5 done, 0 alive", try result.toStringSlice());
 }

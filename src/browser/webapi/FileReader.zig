@@ -100,20 +100,20 @@ fn getError(self: *const FileReader) ?[]const u8 {
     return self._error;
 }
 
-fn readAsArrayBuffer(self: *FileReader, blob: *Blob) !void {
-    try self.readInternal(blob, .arraybuffer, null);
+fn readAsArrayBuffer(self: *FileReader, blob: *Blob, exec: *const Execution) !void {
+    try self.readInternal(blob, .arraybuffer, null, exec);
 }
 
-fn readAsBinaryString(self: *FileReader, blob: *Blob) !void {
-    try self.readInternal(blob, .binary_string, null);
+fn readAsBinaryString(self: *FileReader, blob: *Blob, exec: *const Execution) !void {
+    try self.readInternal(blob, .binary_string, null, exec);
 }
 
-fn readAsText(self: *FileReader, blob: *Blob, encoding_: ?[]const u8) !void {
-    try self.readInternal(blob, .text, encoding_);
+fn readAsText(self: *FileReader, blob: *Blob, encoding_: ?[]const u8, exec: *const Execution) !void {
+    try self.readInternal(blob, .text, encoding_, exec);
 }
 
-fn readAsDataURL(self: *FileReader, blob: *Blob) !void {
-    try self.readInternal(blob, .data_url, null);
+fn readAsDataURL(self: *FileReader, blob: *Blob, exec: *const Execution) !void {
+    try self.readInternal(blob, .data_url, null, exec);
 }
 
 const ReadType = enum {
@@ -123,7 +123,7 @@ const ReadType = enum {
     data_url,
 };
 
-fn readInternal(self: *FileReader, blob: *Blob, read_type: ReadType, encoding_: ?[]const u8) !void {
+fn readInternal(self: *FileReader, blob: *Blob, read_type: ReadType, encoding_: ?[]const u8, exec_: *const Execution) !void {
     // The read is a chain of tasks on the reader's own scheduler, which goes
     // with its realm.
     //
@@ -132,6 +132,10 @@ fn readInternal(self: *FileReader, blob: *Blob, read_type: ReadType, encoding_: 
     if (self._ready_state == .loading) {
         return error.InvalidStateError;
     }
+
+    const js_obj = try exec_.js.local.?.zigValueToJs(self, .{});
+    const strong_ref = try js.newTrackedSlot(exec_.js, js_obj.handle);
+    errdefer strong_ref.release();
 
     self._error = null;
     self._result = null;
@@ -144,6 +148,7 @@ fn readInternal(self: *FileReader, blob: *Blob, read_type: ReadType, encoding_: 
     const task = try exec._factory.create(ReadTask{
         .blob = blob,
         .reader = self,
+        .strong_ref = strong_ref,
         .step = .load_start,
         .read_type = read_type,
         .generation = self._generation,
@@ -189,6 +194,10 @@ const ReadTask = struct {
     blob: *Blob,
     generation: u32,
     reader: *FileReader,
+    // Keeps the reader's JS object alive until the read is over. The identity
+    // map only holds it weakly, and a new one wouldn't have the properties the
+    // page had set on it.
+    strong_ref: *js.GlobalSlot,
     read_type: ReadType,
     encoding: ?[]const u8,
 
@@ -198,6 +207,7 @@ const ReadTask = struct {
         const reader = self.reader;
         const group = reader._exec.pageGroup();
 
+        self.strong_ref.release();
         self.blob.releaseRef(group);
         reader.releaseRef(group);
         group.factory.destroy(self);
@@ -420,4 +430,72 @@ pub const JsApi = struct {
 const testing = @import("../../testing.zig");
 test "WebApi: FileReader" {
     try testing.htmlRunner("file_reader.html", .{});
+}
+
+test "WebApi: a reading FileReader keeps its JS object, a finished one doesn't" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    try frame.navigate("http://localhost:9582/", .{});
+    try testing.waitForFrame();
+
+    const isolate = testing.test_session.browser.env.isolate;
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\globalThis.seen = [];
+            \\for (const how of ['load', 'abort', 'reread']) {
+            \\  const reader = new FileReader();
+            \\  reader.mine = how;
+            \\  reader.onloadend = function() { seen.push(this.mine); };
+            \\  reader.readAsText(new Blob(['x']));
+            \\  if (how !== 'load') reader.abort();
+            \\  if (how === 'reread') reader.readAsText(new Blob(['y']));
+            \\}
+        , null);
+    }
+
+    // Not env.memoryPressureNotification: it skips small heaps.
+    for (0..3) |_| {
+        isolate.memoryPressureNotification(.critical);
+    }
+    try testing.waitForFrame();
+
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        const seen = try ls.local.exec("seen.sort().join(',')", null);
+        try testing.expectEqual("abort,load,reread,reread", try seen.toStringSlice());
+    }
+
+    // A WeakRef keeps its target for the rest of the job, hence not above.
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\globalThis.refs = [];
+            \\globalThis.done = 0;
+            \\for (let i = 0; i < 5; i++) {
+            \\  const reader = new FileReader();
+            \\  refs.push(new WeakRef(reader));
+            \\  reader.onloadend = () => done++;
+            \\  reader.readAsText(new Blob(['x']));
+            \\}
+        , null);
+    }
+    try testing.waitForFrame();
+
+    for (0..3) |_| {
+        isolate.memoryPressureNotification(.critical);
+    }
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const result = try ls.local.exec("done + ' done, ' + refs.filter((ref) => ref.deref()).length + ' alive'", null);
+    try testing.expectEqual("5 done, 0 alive", try result.toStringSlice());
 }
