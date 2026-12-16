@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
+<meta name=lp-mode content=test>
 <head>
   <script src="../testing.js"></script>
 </head>
@@ -29,6 +30,7 @@
 <div class=upper><span id=inherited>unavailable</span></div>
 <div class=upper><span id=reset class=reset>Mixed Case</span></div>
 <span id=lower class=lower>UNAVAILABLE</span>
+<span id=sharp-s class=upper>straße</span>
 <span id=cap class=cap>hello wORLD, it's  é-mail 1st</span>
 <span id=id-wins class=upper>Mixed</span>
 <span id=combo class=combo>wide</span>
@@ -99,6 +101,7 @@ bar	'baz</div>
   testing.expectEqual('UNAVAILABLE', it('inherited'));
   testing.expectEqual('Mixed Case', it('reset'));
   testing.expectEqual('unavailable', it('lower'));
+  testing.expectEqual('STRASSE', it('sharp-s'));
   testing.expectEqual("Hello WORLD, It's É-Mail 1st", it('cap'));
   testing.expectEqual('mixed', it('id-wins'));
   testing.diverges('Chrome ships full-width behind a flag', () => {
@@ -129,9 +132,9 @@ bar	'baz</div>
     'Foox-Bar',
     'foobar',
     'foo Bar',
-    "_foo A_b 'Bar' ’Baz’ It’s “Quo” X'y",
+    "_Foo A_b 'Bar' ’Baz’ It’s “Quo” X'y",
     'Foo\u00a0Bar A\u00adb A\u200bB A\u200cb A·b A×B',
-    'É-Mail Ñu Σx Жw ßa ǅa E\u0301a',
+    'É-Mail Ñu Σx Жw Ssa ǅa E\u0301a',
     'A.B A,B A:B A/B A@B A+B A&B A!B A?B A«B» ¿Qué',
     '3d 3.5k X2y 123abc Abc123def',
     '日本Abc Abc日本',

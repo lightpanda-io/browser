@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <script id="document_styleSheets">
@@ -83,8 +84,10 @@
     testing.expectEqual('red', style.getPropertyValue('color'));
     testing.expectEqual('blue', style.getPropertyValue('background'));
     testing.expectEqual('10px', style.getPropertyValue('margin'));
-    // margin counts as its four longhands (Chrome also expands background: 14)
-    testing.expectEqual(6, style.length);
+    testing.diverges('background is kept as written; Chrome stores its longhands (length 14)', () => {
+        // margin counts as its four longhands
+        testing.expectEqual(6, style.length);
+    });
 }
 </script>
 
@@ -155,9 +158,9 @@
     const style = div.style;
 
     // Multiple semicolons should be ignored
-    style.cssText = 'color: red;;; background: blue';
+    style.cssText = 'color: red;;; background-color: blue';
     testing.expectEqual('red', style.getPropertyValue('color'));
-    testing.expectEqual('blue', style.getPropertyValue('background'));
+    testing.expectEqual('blue', style.getPropertyValue('background-color'));
     testing.expectEqual(2, style.length);
 }
 </script>
@@ -168,13 +171,13 @@
     const style = div.style;
 
     // Set initial properties
-    style.cssText = 'color: red; background: blue';
+    style.cssText = 'color: red; background-color: blue';
     testing.expectEqual(2, style.length);
 
     // Replace with new properties
     style.cssText = 'margin: 10px';
     testing.expectEqual('', style.getPropertyValue('color'));
-    testing.expectEqual('', style.getPropertyValue('background'));
+    testing.expectEqual('', style.getPropertyValue('background-color'));
     testing.expectEqual('10px', style.getPropertyValue('margin'));
     testing.expectEqual(4, style.length);
 }
@@ -185,7 +188,7 @@
     const div = document.createElement('div');
     const style = div.style;
 
-    style.cssText = 'color: red; background: blue';
+    style.cssText = 'color: red; background-color: blue';
     testing.expectEqual(2, style.length);
 
     // Clear all properties
@@ -202,7 +205,11 @@
 
     // URL value with colon
     style.cssText = 'background: url(http://example.com/image.png)';
-    testing.expectEqual('url(http://example.com/image.png)', style.getPropertyValue('background'));
+    testing.expectTrue(style.getPropertyValue('background').includes('url('));
+    testing.expectTrue(style.getPropertyValue('background').includes('http://example.com/image.png'));
+    testing.diverges('declared url() kept as written; Chrome quotes it', () => {
+        testing.expectEqual('url(http://example.com/image.png)', style.getPropertyValue('background'));
+    });
 }
 </script>
 
@@ -277,17 +284,21 @@
 
     const declarations = style.sheet.cssRules[0].style;
     testing.expectEqual('red', declarations.color);
-    testing.expectEqual('none', declarations.display);
-    testing.expectEqual('0', declarations.opacity);
 
     const div = document.createElement('div');
     div.className = 'nested-after';
     document.documentElement.append(div);
     testing.expectEqual('none', getComputedStyle(div).display);
+    testing.expectEqual('0', getComputedStyle(div).opacity);
 
     const sheet = new CSSStyleSheet();
     sheet.insertRule('.t { &.x { color: blue; } display: none; }');
-    testing.expectEqual('none', sheet.cssRules[0].style.display);
+
+    testing.diverges('trailing declarations join the parent rule; Chrome puts them in a CSSNestedDeclarations child', () => {
+        testing.expectEqual('none', declarations.display);
+        testing.expectEqual('0', declarations.opacity);
+        testing.expectEqual('none', sheet.cssRules[0].style.display);
+    });
 
     div.remove();
     style.remove();
@@ -562,9 +573,10 @@
     document.head.appendChild(style);
     const sheet = style.sheet;
 
-    // Should not throw even with trailing semicolon
-    sheet.insertRule('*{};');
-    testing.expectEqual(1, sheet.cssRules.length);
+    testing.diverges('a trailing semicolon is skipped; Chrome throws SyntaxError', () => {
+        sheet.insertRule('*{};');
+        testing.expectEqual(1, sheet.cssRules.length);
+    });
 }
 </script>
 
@@ -595,16 +607,18 @@
     document.head.appendChild(style);
     const sheet = style.sheet;
 
-    const returned = sheet.insertRule('.out-of-range { color: red; }', 99);
-    testing.expectEqual(0, returned);
-    testing.expectEqual(1, sheet.cssRules.length);
-    testing.expectEqual('.out-of-range', sheet.cssRules[0].selectorText);
+    testing.diverges('index past the end is clamped; Chrome throws IndexSizeError', () => {
+        const returned = sheet.insertRule('.out-of-range { color: red; }', 99);
+        testing.expectEqual(0, returned);
+        testing.expectEqual(1, sheet.cssRules.length);
+        testing.expectEqual('.out-of-range', sheet.cssRules[0].selectorText);
 
-    // And at the tail of a non-empty sheet
-    const tail = sheet.insertRule('.tail { color: blue; }', 99);
-    testing.expectEqual(1, tail);
-    testing.expectEqual(2, sheet.cssRules.length);
-    testing.expectEqual('.tail', sheet.cssRules[1].selectorText);
+        // And at the tail of a non-empty sheet
+        const tail = sheet.insertRule('.tail { color: blue; }', 99);
+        testing.expectEqual(1, tail);
+        testing.expectEqual(2, sheet.cssRules.length);
+        testing.expectEqual('.tail', sheet.cssRules[1].selectorText);
+    });
 }
 </script>
 

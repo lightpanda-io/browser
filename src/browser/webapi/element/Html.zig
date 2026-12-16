@@ -1151,11 +1151,20 @@ fn applyTextTransform(text: []u8, transform: TextTransform, in_word_before: bool
         };
         var mapped = cp;
         switch (transform) {
-            .uppercase => mapped = upperCodepoint(cp),
+            .uppercase => {
+                if (cp == 0xDF) {
+                    // ß -> SS, two bytes like ß
+                    @memcpy(text[i..][0..2], "SS");
+                }
+                mapped = upperCodepoint(cp);
+            },
             .lowercase => mapped = lowerCodepoint(cp),
             .capitalize => switch (wordClass(cp)) {
                 .word => {
                     if (in_word == false) {
+                        if (cp == 0xDF) {
+                            @memcpy(text[i..][0..2], "Ss");
+                        }
                         mapped = titleCodepoint(cp);
                     }
                     in_word = true;
@@ -1191,11 +1200,11 @@ fn endsInWord(text: []const u8, in_word_before: bool) bool {
 }
 
 const WordClass = enum {
-    // starts or continues a word: letters, digits and `_` ("2nd", "_foo"
-    // and "state_of" are each one word)
+    // starts or continues a word: letters and digits ("2nd" is one word)
     word,
-    // continues a word but doesn't start one: apostrophes, middle dot, soft
-    // hyphen, ZWNJ / ZWJ and combining marks ("it's", but "'Quoted'")
+    // continues a word but doesn't start one: `_`, apostrophes, middle dot,
+    // soft hyphen, ZWNJ / ZWJ and combining marks ("state_of", "it's", but
+    // "_Foo" and "'Quoted'")
     mid,
     // ends a word: whitespace, NBSP, ZWSP, other punctuation and symbols
     other,
@@ -1204,8 +1213,8 @@ const WordClass = enum {
 // Word boundaries for `capitalize`. Uses the same logic as Chrome.
 fn wordClass(cp: u21) WordClass {
     return switch (cp) {
-        'a'...'z', 'A'...'Z', '0'...'9', '_', 0xAA, 0xB5, 0xBA => .word,
-        '\'', 0xAD, 0xB7, 0x300...0x36F, 0x200C, 0x200D, 0x2019 => .mid,
+        'a'...'z', 'A'...'Z', '0'...'9', 0xAA, 0xB5, 0xBA => .word,
+        '_', '\'', 0xAD, 0xB7, 0x300...0x36F, 0x200C, 0x200D, 0x2019 => .mid,
         else => switch (cp) {
             // the rest of ASCII and Latin-1 punctuation, × and ÷, general
             // and CJK punctuation, CJK ideographs, kana and Hangul
@@ -1228,7 +1237,8 @@ fn titleCodepoint(cp: u21) u21 {
 
 // Simple case mappings that keep the UTF-8 length: Latin-1, Latin
 // Extended-A, basic Greek and Cyrillic. Other scripts pass through, as do
-// mappings that change the length (ß -> SS, ı -> I, İ -> i̇).
+// mappings that change the length (ı -> I, İ -> i̇). ß -> SS is in
+// applyTextTransform.
 fn upperCodepoint(cp: u21) u21 {
     return switch (cp) {
         'a'...'z' => cp - 0x20,
