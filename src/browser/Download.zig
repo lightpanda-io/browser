@@ -38,6 +38,9 @@ guid: [36]u8,
 file: ?std.Io.File = null,
 /// Suggested filename surfaced to the client, arena-owned.
 filename: []const u8,
+/// Absolute path of `file`, arena-owned. `null` when there is no file, or
+/// when a relative downloadPath couldn't be resolved.
+path: ?[]const u8 = null,
 /// Bytes received so far.
 received: usize = 0,
 // Total bytes, filled if HTTP response advertised one.
@@ -67,6 +70,7 @@ fn init(frame: *Frame, transfer: *HttpClient.Transfer, maybe_suggestion: ?[]cons
         try latin1ToUtf8(frame.page_arena, name);
 
     const succeeded = isSuccessStatus(transfer.responseStatus() orelse 0);
+    var maybe_path: ?[]const u8 = null;
     const maybe_file: ?std.Io.File = if (succeeded == false) null else switch (session.download_behavior) {
         inline .allow, .allow_and_name => |behavior| blk: {
             const download_path = session.download_path orelse {
@@ -80,7 +84,23 @@ fn init(frame: *Frame, transfer: *HttpClient.Transfer, maybe_suggestion: ?[]cons
             try cwd.createDirPath(lp.io, download_path);
             var dir = try cwd.openDir(lp.io, download_path, .{});
             defer dir.close(lp.io);
-            break :blk try dir.createFile(lp.io, on_disk_name, .{ .truncate = true });
+            const file = try dir.createFile(lp.io, on_disk_name, .{ .truncate = true });
+            errdefer file.close(lp.io);
+            // Like Chrome, join the downloadPath the client gave us. A
+            // relative one means nothing to the client, so resolve it.
+            maybe_path = if (std.fs.path.isAbsolute(download_path))
+                try std.fs.path.join(frame.page_arena, &.{ download_path, on_disk_name })
+            else
+                dir.realPathFileAlloc(lp.io, on_disk_name, frame.page_arena) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    // Not every platform can resolve it (Linux needs /proc),
+                    // and the file is written either way: report no path.
+                    else => path: {
+                        log.warn(.frame, "download path", .{ .err = err, .url = url });
+                        break :path null;
+                    },
+                };
+            break :blk file;
         },
         .deny => unreachable, // Must be handled before.
         .stream => null, // Will be streamed over CDP, no need to file.
@@ -101,6 +121,7 @@ fn init(frame: *Frame, transfer: *HttpClient.Transfer, maybe_suggestion: ?[]cons
         .guid = guid,
         .file = maybe_file,
         .filename = filename,
+        .path = maybe_path,
         .received = 0,
         // Like Chrome, a failed download reports 0/0 bytes, whatever the
         // response advertised.
@@ -248,6 +269,7 @@ fn report(self: *const Download, state: lp.Notification.DownloadProgress.State) 
             .total_bytes = self.total orelse self.received,
             .received_bytes = self.received,
             .state = state,
+            .file_path = if (state == .completed) self.path else null,
         });
     }
 }
