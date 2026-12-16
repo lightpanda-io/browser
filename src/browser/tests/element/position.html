@@ -588,6 +588,39 @@
 }
 </script>
 
+<script id="shrinkToFitBoxesWrapAtTheirSpace">
+{
+  // A shrink-to-fit box is its content's width, but no wider than the space
+  // it has: its text wraps there (CSS 2 §10.3.5). A wider box covers its
+  // neighbours, and a click at its centre lands on them.
+  const words = 'word '.repeat(100);
+  const section = document.createElement('div');
+  section.style.cssText = 'width: 300px; position: relative';
+  document.body.appendChild(section);
+  const width = (html) => {
+    section.innerHTML = html;
+    return section.querySelector('#stf').getBoundingClientRect().width;
+  };
+  for (const css of ['display: inline-block', 'display: table', 'position: absolute', 'float: left']) {
+    testing.expectEqual(300, width(`<div id=stf style="${css}">${words}</div>`), css);
+  }
+  // Less the offset on its pinned side
+  testing.expectEqual(100, width(`<div id=stf style="position: absolute; left: 200px">${words}</div>`));
+  // A button, in flow and as a column flex item (sanity.io's tabs)
+  testing.expectEqual(300, width(`<button id=stf>${words}</button>`));
+  testing.expectEqual(300, width(`<div style="display: flex; flex-direction: column"><button id=stf style="display: flex; flex-direction: column">${words}</button></div>`));
+  // An inline box around blocks is as wide as they are (nrk.no's teasers)
+  testing.expectEqual(300, width(`<a id=stf href="#"><div>${words}</div><div>x</div></a>`));
+
+  // Text that doesn't wrap, a select's options and the intrinsic keywords
+  // keep their content's width
+  testing.expectTrue(width(`<div id=stf style="display: inline-block; white-space: nowrap">${words}</div>`) > 300);
+  testing.expectTrue(width(`<select id=stf><option>${words}</option></select>`) > 300);
+  testing.expectTrue(width(`<div id=stf style="width: max-content">${words}</div>`) > 300);
+  section.remove();
+}
+</script>
+
 <script id="positionedBoxStretchesBetweenVerticalOffsets">
 {
   // The height's twin of positionedBoxStretchesBetweenOffsets: with an auto
@@ -1967,11 +2000,9 @@
   wrap.innerHTML = `<div style="display: flex; width: 200px"><div id="tw-item">${words}</div></div>`;
   testing.expectEqual(200, rect('tw-item').width);
 
-  // A shrink-to-fit box sized by wrapping text takes its widest line at the
-  // viewport's width
+  // A shrink-to-fit box sized by wrapping text is as wide as its container
   wrap.innerHTML = `<span id="tw-shrink" style="display: inline-block">${words}</span>`;
-  const shrink = rect('tw-shrink').width;
-  testing.expectTrue(shrink <= window.innerWidth && shrink > window.innerWidth - 100);
+  testing.expectEqual(600, rect('tw-shrink').width);
 
   wrap.remove();
 }

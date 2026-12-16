@@ -70,11 +70,14 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
             .fixed => |width| edges.outer(width),
             .percent => |percent| edges.outer(@max(0, percent.of(containingBlockWidth(self, owner)))),
             .fill => if (style_manager.gridItemFits(self)) fitContent(self, fillWidth(self, owner), edges, owner) else fillWidth(self, owner),
-            .grow, .shrink => shrunk: {
-                // The boxes inside it take their width from its content's
-                style_manager.setSizesOthers(self);
-                break :shrunk @max(own.value, contentWidth(self, .clipped, owner) + edges.padding);
-            },
+            // Shrink-to-fit (CSS 2 §10.3.5): its content's width, its text
+            // wrapping at the space it has. A control other than a button
+            // keeps its own size, a select its longest option's.
+            .grow, .shrink => if (self.getTag().isReplacedOrControl() and self.getTag() != .button)
+                @max(own.value, intrinsicWidth(self, edges, owner))
+            else
+                @max(own.value, fitContent(self, fillWidth(self, owner), edges, owner)),
+            .intrinsic => @max(own.value, intrinsicWidth(self, edges, owner)),
             .contents => unreachable,
         };
         break :blk clampWidth(self, width, .box, edges, owner);
@@ -274,7 +277,7 @@ fn widthContribution(self: *Element, comptime mode: ContentMode, owner: *Frame) 
     const edges: Edges = .of(self, .width, false, owner);
     const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
         .fixed => |width| edges.outer(width),
-        .shrink, .grow => @max(own.value, contentWidth(self, mode, owner) + edges.padding),
+        .shrink, .grow, .intrinsic => @max(own.value, contentWidth(self, mode, owner) + edges.padding),
         // A control's own size counts, not its children's, except for
         // min-content, where a percentage lets it compress to nothing (CSS
         // Sizing §5.2.2)
@@ -362,7 +365,7 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
     const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
         .fixed => |width| edges.outer(width),
         .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
-        .shrink, .grow, .fill => @max(own.value, contentWidth(self, .full, owner) + edges.padding),
+        .shrink, .grow, .intrinsic, .fill => @max(own.value, contentWidth(self, .full, owner) + edges.padding),
         .contents => unreachable,
     };
     const base = clampWidth(self, width, .box, edges, owner);
@@ -3057,12 +3060,17 @@ fn gridItemWidth(item: *Element, grid: *Element, edges: Edges, owner: *Frame) f6
     return if (placed.fits) fitContent(item, width, edges, owner) else width;
 }
 
+// Its content's width, its text unwrapped.
+fn intrinsicWidth(self: *Element, edges: Edges, owner: *Frame) f64 {
+    // The boxes inside it take their width from its content's
+    owner._style_manager.setSizesOthers(self);
+    return contentWidth(self, .clipped, owner) + edges.padding;
+}
+
 // fit-content (CSS Sizing §5.1): its content's width, but no wider than
 // `available` unless its longest word needs it.
 fn fitContent(self: *Element, available: f64, edges: Edges, owner: *Frame) f64 {
-    // The boxes inside it take their width from its content's
-    owner._style_manager.setSizesOthers(self);
-    const width = contentWidth(self, .clipped, owner) + edges.padding;
+    const width = intrinsicWidth(self, edges, owner);
     if (width <= available) {
         return width;
     }
