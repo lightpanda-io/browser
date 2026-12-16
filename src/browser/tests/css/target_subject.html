@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+
+<!--
+  :target on the rule's subject: a CSS-only modal or tab that shows when the
+  fragment names it, whether the fragment is set by script or by a link.
+-->
+
+<style>
+  body { margin: 0 }
+  .modal { display: none; width: 200px }
+  .modal:target { display: block }
+  #tab-b { width: 100px }
+  #tab-b:target { width: 300px }
+</style>
+
+<a id=open-a href="#modal-a">open a</a>
+<a id=open-tab href="#tab-b">open tab</a>
+<div class=modal id=modal-a><button id=inside>ok</button></div>
+<div class=modal id=modal-b></div>
+<div id=tab-b>tab</div>
+
+<script id="location_hash">
+{
+  const a = $('#modal-a');
+  const b = $('#modal-b');
+  testing.expectEqual(false, a.checkVisibility());
+  testing.expectEqual('none', getComputedStyle(a).display);
+
+  location.hash = '#modal-a';
+  testing.expectEqual(true, a.checkVisibility());
+  testing.expectEqual('block', getComputedStyle(a).display);
+  testing.expectEqual(200, a.offsetWidth);
+  testing.expectEqual(true, $('#inside').checkVisibility());
+  testing.expectEqual(false, b.checkVisibility());
+
+  location.hash = '#modal-b';
+  testing.expectEqual(false, a.checkVisibility());
+  testing.expectEqual(true, b.checkVisibility());
+
+  location.hash = '';
+  testing.expectEqual(false, b.checkVisibility());
+}
+</script>
+
+<script id="link_click">
+{
+  const a = $('#modal-a');
+  testing.expectEqual(false, a.checkVisibility());
+  $('#open-a').click();
+  testing.expectEqual('#modal-a', location.hash);
+  testing.expectEqual(true, a.checkVisibility());
+
+  const tab = $('#tab-b');
+  testing.expectEqual(100, tab.offsetWidth);
+  $('#open-tab').click();
+  testing.expectEqual(false, a.checkVisibility());
+  testing.expectEqual(300, tab.offsetWidth);
+  testing.expectEqual('300px', getComputedStyle(tab).width);
+
+  location.hash = '';
+  testing.expectEqual(100, tab.offsetWidth);
+}
+</script>

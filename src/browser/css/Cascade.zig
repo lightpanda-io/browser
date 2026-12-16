@@ -645,7 +645,7 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
     for (selectors) |selector| {
         try collectAttributeNames(arena, index, selector);
         const matched = StyleManager.unwrapWhere(selector);
-        // Null for what never matches here: a pseudo-element, :focus
+        // Null for what never matches here: a pseudo-element
         const key = StyleManager.getBucketKey(matched.rightmost()) orelse continue;
         const rule_id: u32 = @intCast(index.rules.items.len);
         try index.rules.append(arena, .{
