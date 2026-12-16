@@ -52,6 +52,29 @@ struct PrescanSink {
     template_depth: Cell<u32>,
 }
 
+// https://mimesniff.spec.whatwg.org/#javascript-mime-type
+fn is_javascript_type(mime: &str) -> bool {
+    matches!(
+        mime.to_ascii_lowercase().as_str(),
+        "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
+}
+
 impl PrescanSink {
     fn attr<'a>(tag: &'a Tag, name: &LocalName) -> Option<&'a Attribute> {
         tag.attrs
@@ -64,9 +87,9 @@ impl PrescanSink {
     }
 
     fn scan_script(&self, tag: &Tag) {
-        // Mirrors ScriptManager.addFromElement: nomodule scripts and a blank
-        // src are skipped, and only classic javascript and module types are
-        // fetched.
+        // Mirrors ScriptManager.addFromElement and scriptKind: nomodule
+        // scripts and a blank src are skipped, and only classic javascript and
+        // module types are fetched.
         if Self::attr(tag, &local_name!("nomodule")).is_some() {
             return;
         }
@@ -78,13 +101,18 @@ impl PrescanSink {
             return;
         }
         let kind = match Self::attr(tag, &local_name!("type")) {
-            None => KIND_SCRIPT,
+            None => match Self::attr(tag, &local_name!("language")) {
+                Some(attr)
+                    if !attr.value.is_empty()
+                        && !is_javascript_type(&format!("text/{}", &*attr.value)) =>
+                {
+                    return;
+                }
+                _ => KIND_SCRIPT,
+            },
             Some(attr) => {
                 let t: &str = &attr.value;
-                if t.is_empty()
-                    || t.eq_ignore_ascii_case("application/javascript")
-                    || t.eq_ignore_ascii_case("text/javascript")
-                {
+                if t.is_empty() || is_javascript_type(t.trim_matches(html_space)) {
                     KIND_SCRIPT
                 } else if t.eq_ignore_ascii_case("module") {
                     KIND_MODULE

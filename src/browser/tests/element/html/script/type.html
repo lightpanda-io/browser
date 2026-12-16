@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<body></body>
+<script src="../../../testing.js"></script>
+
+<script>
+  // Whether an inline script with these attributes runs.
+  function runs(attributes) {
+    window.ran = false;
+    const script = document.createElement('script');
+    for (const [name, value] of Object.entries(attributes)) {
+      script.setAttribute(name, value);
+    }
+    script.textContent = 'window.ran = true';
+    document.body.appendChild(script);
+    script.remove();
+    return window.ran;
+  }
+
+  const LANGUAGES = [
+    'ecmascript', 'javascript', 'javascript1.0', 'javascript1.1', 'javascript1.2', 'javascript1.3',
+    'javascript1.4', 'javascript1.5', 'jscript', 'livescript', 'x-ecmascript', 'x-javascript',
+  ];
+  const TYPES = LANGUAGES.map((language) => 'text/' + language).concat([
+    'application/ecmascript', 'application/javascript', 'application/x-ecmascript', 'application/x-javascript',
+  ]);
+</script>
+
+<script type="application/x-javascript">window.parsed_type = true;</script>
+<script language="vbscript">window.parsed_language = true;</script>
+
+<script id=parsed>
+  testing.expectEqual(true, window.parsed_type);
+  testing.expectEqual(undefined, window.parsed_language);
+</script>
+
+<script id=type>
+  for (const type of TYPES) {
+    testing.expectEqual([type, true], [type, runs({ type })]);
+    testing.expectEqual([type, true], [type, runs({ type: type.toUpperCase() })]);
+    testing.expectEqual([type, true], [type, runs({ type: ' \t\n\f\r' + type + ' \t\n\f\r' })]);
+  }
+  testing.expectEqual(true, runs({}));
+  testing.expectEqual(true, runs({ type: '' }));
+</script>
+
+<script id=type_not_javascript>
+  const others = [
+    ' ', 'javascript', 'text/javascript1.6', 'text/javascript; charset=utf-8', 'text/ javascript',
+    'text/javascript\0', 'application/jscript', 'text/json', 'application/json', 'application/ld+json',
+    'text/template', 'text/vbscript', ' module ', ' importmap ',
+  ];
+  for (const type of others) {
+    testing.expectEqual([type, false], [type, runs({ type })]);
+  }
+</script>
+
+<script id=language>
+  for (const language of LANGUAGES) {
+    testing.expectEqual([language, true], [language, runs({ language })]);
+    testing.expectEqual([language, true], [language, runs({ language: language.toUpperCase() })]);
+  }
+  testing.expectEqual(true, runs({ language: '' }));
+  for (const language of [' ', 'vbscript', 'javascript1.6', 'javascript ', ' javascript', 'text/javascript']) {
+    testing.expectEqual([language, false], [language, runs({ language })]);
+  }
+</script>
+
+<script id=type_wins_over_language>
+  testing.expectEqual(true, runs({ type: 'text/javascript', language: 'vbscript' }));
+  testing.expectEqual(true, runs({ type: '', language: 'vbscript' }));
+  testing.expectEqual(false, runs({ type: 'text/template', language: 'javascript' }));
+</script>

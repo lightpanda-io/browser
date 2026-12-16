@@ -212,6 +212,61 @@ fn waitForPreload(self: *ScriptManager, url: [:0]const u8) ?*Script {
     }
 }
 
+// https://html.spec.whatwg.org/#prepare-the-script-element, the "type string"
+fn scriptKind(element: *const Element) ?Script.Extra.FrameExtra.Kind {
+    const script_type = element.getAttributeInterned("type") orelse {
+        const language = element.getAttributeSafe(comptime .wrap("language")) orelse return .javascript;
+        // the type is "text/" + language
+        return if (language.len == 0 or javascript_text_types.has(language)) .javascript else null;
+    };
+    if (script_type.len == 0 or isJavaScriptType(std.mem.trim(u8, script_type, "\t\n\x0c\r "))) {
+        return .javascript;
+    }
+    // Like Chrome, whitespace around these isn't trimmed.
+    if (std.ascii.eqlIgnoreCase(script_type, "module")) {
+        return .module;
+    }
+    if (std.ascii.eqlIgnoreCase(script_type, "importmap")) {
+        return .importmap;
+    }
+    // A data block: application/json, application/ld+json, text/template, ...
+    return null;
+}
+
+// https://mimesniff.spec.whatwg.org/#javascript-mime-type-essence-match
+fn isJavaScriptType(mime: []const u8) bool {
+    const slash = std.mem.indexOfScalar(u8, mime, '/') orelse return false;
+    const subtype = mime[slash + 1 ..];
+    if (std.ascii.eqlIgnoreCase(mime[0..slash], "text")) {
+        return javascript_text_types.has(subtype);
+    }
+    return std.ascii.eqlIgnoreCase(mime[0..slash], "application") and javascript_application_types.has(subtype);
+}
+
+const eqlIgnoreCase = std.static_string_map.eqlAsciiIgnoreCase;
+
+const javascript_text_types = std.StaticStringMapWithEql(void, eqlIgnoreCase).initComptime(.{
+    .{"ecmascript"},
+    .{"javascript"},
+    .{"javascript1.0"},
+    .{"javascript1.1"},
+    .{"javascript1.2"},
+    .{"javascript1.3"},
+    .{"javascript1.4"},
+    .{"javascript1.5"},
+    .{"jscript"},
+    .{"livescript"},
+    .{"x-ecmascript"},
+    .{"x-javascript"},
+});
+
+const javascript_application_types = std.StaticStringMapWithEql(void, eqlIgnoreCase).initComptime(.{
+    .{"ecmascript"},
+    .{"javascript"},
+    .{"x-ecmascript"},
+    .{"x-javascript"},
+});
+
 pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_element: *Element.Html.Script, comptime ctx: []const u8) !void {
     if (script_element._executed) {
         // If a script tag gets dynamically created and added to the dom:
@@ -231,29 +286,7 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
         return;
     }
 
-    const kind: Script.Extra.FrameExtra.Kind = blk: {
-        const script_type = element.getAttributeInterned("type") orelse break :blk .javascript;
-        if (script_type.len == 0) {
-            break :blk .javascript;
-        }
-        if (std.ascii.eqlIgnoreCase(script_type, "application/javascript")) {
-            break :blk .javascript;
-        }
-        if (std.ascii.eqlIgnoreCase(script_type, "text/javascript")) {
-            break :blk .javascript;
-        }
-        if (std.ascii.eqlIgnoreCase(script_type, "module")) {
-            break :blk .module;
-        }
-        if (std.ascii.eqlIgnoreCase(script_type, "importmap")) {
-            break :blk .importmap;
-        }
-
-        // "type" could be anything, but only the above are ones we need to process.
-        // Common other ones are application/json, application/ld+json, text/template
-
-        return;
-    };
+    const kind = scriptKind(element) orelse return;
 
     const frame = self.frame;
     const base_url = frame.base();
