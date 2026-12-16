@@ -1770,7 +1770,64 @@ fn boxOffset(self: *Element, parent: *Element, owner: *Frame) f64 {
     if (owner._style_manager.getCachedOffset(self, parent)) |offset| {
         return offset;
     }
+    return placeOffset(self, parent, owner);
+}
+
+// noinline: we want boxOffset to be inlined where possible
+noinline fn placeOffset(self: *Element, parent: *Element, owner: *Frame) f64 {
+    if (throughBox(parent, owner)) |box| {
+        // The box's flow places it
+        return boxOffset(self, box, owner) - boxOffset(parent, box, owner);
+    }
     return placeChild(self, parent, owner).offset;
+}
+
+// The box in whose block flow a "display: contents" element's children go, in
+// its place.
+fn throughBox(el: *Element, owner: *Frame) ?*Element {
+    const style_manager = &owner._style_manager;
+    if (style_manager.flowsThrough(el) == false) {
+        return null;
+    }
+    const box = style_manager.boxParent(el) orelse return null;
+    return if (style_manager.childFlow(box) == .block) box else null;
+}
+
+/// The node after `node` in `parent`'s block flow: into a display: contents
+/// element (`through`), and back out past its last child
+pub fn flowNext(node: *Node, parent: *Element, through: bool, owner: *Frame) ?*Node {
+    if (through) {
+        if (node.flatFirstChild(owner)) |child| {
+            return child;
+        }
+    }
+    var current = node;
+    while (true) {
+        if (current.flatNextSibling(owner)) |next| {
+            return next;
+        }
+        const up = current.flatParent(owner) orelse return null;
+        if (up == parent.asNode()) {
+            return null;
+        }
+        current = up;
+    }
+}
+
+const FlowStep = struct {
+    out: bool,
+    node: *Node,
+};
+
+fn flowPrevious(node: *Node, parent: *Element) ?FlowStep {
+    if (node.previousSibling()) |previous| {
+        return .{ .node = previous, .out = false };
+    }
+    const up = node._parent orelse return null;
+    if (up == parent.asNode() or up.is(Element) == null) {
+        return null;
+    }
+    return .{ .node = up, .out = true };
 }
 
 /// A float's left edge, its margin's, from its parent's content left (see
@@ -1835,7 +1892,10 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
 
     var keeps_newlines: ?bool = null;
     var line_height: ?f64 = null;
-    while (next) |node| : (next = node.flatNextSibling(owner)) {
+    // Whether next goes into the node (see flowNext)
+    var through = false;
+    while (next) |node| : (next = if (flow.mode == .block) flowNext(node, parent, through, owner) else node.flatNextSibling(owner)) {
+        through = false;
         const el = node.is(Element) orelse {
             if (flow.mode == .block) {
                 if (node.is(Node.CData.Text)) |text| {
@@ -1854,6 +1914,22 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
             style_manager.offset_steps += 1;
         }
         const role = style_manager.flowRole(el);
+        // A display: contents element's role is .line
+        if (flow.mode == .block and role == .line and style_manager.flowsThrough(el)) {
+            // No box: its children go on in this flow. Its offset is where
+            // they start, which theirs are kept from (see boxOffset).
+            through = true;
+            style_manager.setWalksThrough(parent);
+            const offset = start + flow.offset;
+            if (placed == position and style_manager.setCacheOffset(el, position, offset, 0)) {
+                placed += 1;
+            }
+            position += 1;
+            if (el == self) {
+                return .{ .offset = offset };
+            }
+            continue;
+        }
         if (el == self and position <= placed and flow.floats.bottom() > flow.offset) {
             // Reading the siblings after it goes on from here, once its
             // offset is cached (see StyleManager.flowResume)
@@ -1914,11 +1990,24 @@ fn resumePoint(self: *Element, parent: *Element, gap: f64, owner: *Frame) ?Resum
     if (style_manager.getCachedPlaced(parent) == 0) {
         return null;
     }
+
     const self_node = self.asNode();
     if (self_node._flags.assigned_slot or self_node.isOutsideFlatTree()) {
         // Slotted nodes aren't DOM siblings, the others aren't laid out
         return null;
     }
+
+    const in_wrapper = if (self_node._parent) |up| up != parent.asNode() and up.is(Element) != null else false;
+    if (in_wrapper or style_manager.walksThrough(parent)) {
+        return resumeWalk(true, self, parent, gap, owner);
+    }
+
+    return resumeWalk(false, self, parent, gap, owner);
+}
+
+fn resumeWalk(comptime through: bool, self: *Element, parent: *Element, gap: f64, owner: *Frame) ?ResumePoint {
+    const style_manager = &owner._style_manager;
+    const self_node = self.asNode();
 
     // A line-level box sits at its line's top whatever the line's height, so
     // the line-level sibling right before it is enough: Flow.at puts that one
@@ -1932,8 +2021,28 @@ fn resumePoint(self: *Element, parent: *Element, gap: f64, owner: *Frame) ?Resum
     // isn't measured again by every read along it.
     var line_top: ?f64 = null;
     var keeps_newlines: ?bool = null;
-    var previous = self_node.previousSibling();
-    while (previous) |node| : (previous = node.previousSibling()) {
+    // The node before, and (through) whether the walk came out of it (see
+    // flowPrevious), for the one after it
+    var previous: ?*Node = null;
+    var out = false;
+    var next_previous: ?*Node = null;
+    var next_out = false;
+    if (through) {
+        const step = flowPrevious(self_node, parent);
+        previous = if (step) |st| st.node else null;
+        out = if (step) |st| st.out else false;
+    } else {
+        previous = self_node.previousSibling();
+    }
+    while (previous) |node| : ({
+        previous = if (through) next_previous else node.previousSibling();
+        out = next_out;
+    }) {
+        if (through) {
+            const step = flowPrevious(node, parent);
+            next_previous = if (step) |st| st.node else null;
+            next_out = if (step) |st| st.out else false;
+        }
         const el = node.is(Element) orelse {
             if (adjacent or line_top != null) {
                 if (node.is(Node.CData.Text)) |text| {
@@ -1948,7 +2057,23 @@ fn resumePoint(self: *Element, parent: *Element, gap: f64, owner: *Frame) ?Resum
             }
             continue;
         };
-        switch (style_manager.flowRole(el)) {
+        const role = style_manager.flowRole(el);
+        if (through and role == .line and style_manager.flowsThrough(el)) {
+            // No box: its children are the flow's. From after it, on to its
+            // last child, where the DOM is the flat tree; from its first
+            // child, on before it.
+            if (out == false) {
+                if (el._flags.shadow_host or node.is(Element.Html.Slot) != null) {
+                    return null;
+                }
+                if (node.lastChild()) |last| {
+                    next_previous = last;
+                    next_out = false;
+                }
+            }
+            continue;
+        }
+        switch (role) {
             // A float is replayed: the flow after it holds it
             .none, .out_of_flow, .float => continue,
             .line_break => {
@@ -1961,7 +2086,7 @@ fn resumePoint(self: *Element, parent: *Element, gap: f64, owner: *Frame) ?Resum
                     // The line between the two starts after this break,
                     // which no float reaches below
                     if (placement.column != Flow.beside_floats) {
-                        return .{ .next = node.nextSibling(), .position = placement.position + 1, .offset = top };
+                        return .{ .next = if (through) flowNext(node, parent, false, owner) else node.nextSibling(), .position = placement.position + 1, .offset = top };
                     }
                 }
                 line_top = placement.offset - blockMargins(el, owner)[0];
@@ -1971,7 +2096,7 @@ fn resumePoint(self: *Element, parent: *Element, gap: f64, owner: *Frame) ?Resum
                 if (adjacent) {
                     if (style_manager.getCachedPlacement(el, parent)) |placement| {
                         if (placement.column != Flow.beside_floats) {
-                            return .{ .next = node.nextSibling(), .position = placement.position + 1, .offset = placement.offset - blockMargins(el, owner)[0] };
+                            return .{ .next = if (through) flowNext(node, parent, false, owner) else node.nextSibling(), .position = placement.position + 1, .offset = placement.offset - blockMargins(el, owner)[0] };
                         }
                     }
                     adjacent = false;
@@ -1987,7 +2112,7 @@ fn resumePoint(self: *Element, parent: *Element, gap: f64, owner: *Frame) ?Resum
         if (placement.column == Flow.beside_floats) {
             continue;
         }
-        return .{ .next = node.nextSibling(), .position = placement.position + 1, .offset = placement.offset + boxHeight(el, owner) + gap, .margin = blockMargins(el, owner)[1] };
+        return .{ .next = if (through) flowNext(node, parent, false, owner) else node.nextSibling(), .position = placement.position + 1, .offset = placement.offset + boxHeight(el, owner) + gap, .margin = blockMargins(el, owner)[1] };
     }
     return null;
 }
@@ -2517,10 +2642,18 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
     var keeps_newlines: ?bool = null;
 
     var flow: Flow = .of(self, owner);
-    var children: TreeWalker.FlatChildren = .init(self.asNode(), .{ .frame = owner });
-    while (children.next()) |node| {
+    var next = self.asNode().flatFirstChild(owner);
+    // Whether next goes into the node (see flowNext)
+    var through = false;
+    while (next) |node| : (next = if (flow.mode == .block) flowNext(node, self, through, owner) else node.flatNextSibling(owner)) {
+        through = false;
         if (node.is(Element)) |el| {
             const role = style_manager.flowRole(el);
+            if (flow.mode == .block and role == .line and style_manager.flowsThrough(el)) {
+                // No box: its children go on in this flow (its role is .line)
+                through = true;
+                continue;
+            }
             if (wrap) |*w| {
                 // The text so far is the lines above a block, or the
                 // lines a <br> ends

@@ -1087,6 +1087,39 @@
 }
 </script>
 
+<script id="displayContentsChildrenStackInTheParentsFlow">
+{
+  // A display: contents element's children are its parent's, in its place:
+  // the ones of two such siblings stack, they don't start at the same top
+  // (calendly.com wraps each section in a display: contents astro-island)
+  const section = document.createElement('div');
+  section.style.width = '400px';
+  document.body.appendChild(section);
+  const topsOf = (ids) => ids.map(id => section.querySelector('#' + id).getBoundingClientRect().top - section.getBoundingClientRect().top);
+  const tops = (html, ids) => {
+    section.innerHTML = html;
+    return topsOf(ids);
+  };
+  const two = '<div style="display: contents"><div id=a style="height: 100px"></div></div><div style="display: contents"><div id=b style="height: 50px"></div></div><div id=c style="height: 10px"></div>';
+  testing.expectEqual([0, 100, 150], tops(two, ['a', 'b', 'c']));
+  testing.expectEqual(160, section.offsetHeight);
+  // As items of a flex column
+  section.style.display = 'flex';
+  section.style.flexDirection = 'column';
+  testing.expectEqual([0, 100, 150], tops(two, ['a', 'b', 'c']));
+  section.style.display = 'block';
+
+  // Their margins collapse with the siblings', through nested wrappers
+  testing.expectEqual([0, 70, 135], tops('<div id=a style="height: 40px; margin-bottom: 30px"></div><div style="display: contents"><div id=b style="height: 40px; margin: 20px 0 10px"></div></div><div style="display: contents"><div style="display: contents"><div id=c style="height: 40px; margin-top: 25px"></div></div></div>', ['a', 'b', 'c']));
+
+  // A child inserted first in one, after a read, moves the ones after it
+  tops(two, ['a', 'b', 'c']);
+  section.querySelector('#b').insertAdjacentHTML('beforebegin', '<div id=n style="height: 5px"></div>');
+  testing.expectEqual([0, 100, 105, 155], topsOf(['a', 'n', 'b', 'c']));
+  section.remove();
+}
+</script>
+
 <script id="inlineBoxIsNotAContainingBlock">
 {
   // A block inside an inline box sizes off the block around it (#4213: a
