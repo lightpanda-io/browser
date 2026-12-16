@@ -67,6 +67,9 @@
   const no_search = await cache.match('/a');
   const ignore_search = await cache.match('/a?y=2', { ignoreSearch: true });
   const post = await cache.match(new Request('/a?x=1', { method: 'POST' }));
+  const post_ignore = await cache.match(new Request('/a?x=1', { method: 'POST' }), { ignoreMethod: true });
+  const storage_post = await caches.match(new Request('/a?x=1', { method: 'POST' }), { cacheName: 'put-match' });
+  const storage_post_ignore = await caches.match(new Request('/a?x=1', { method: 'POST' }), { cacheName: 'put-match', ignoreMethod: true });
 
   // put replaces
   await cache.put('/a?x=1', new Response('replaced'));
@@ -93,6 +96,9 @@
     testing.expectEqual(undefined, no_search);
     testing.expectTrue(ignore_search instanceof Response);
     testing.expectEqual(undefined, post);
+    testing.expectTrue(post_ignore instanceof Response);
+    testing.expectEqual(undefined, storage_post);
+    testing.expectTrue(storage_post_ignore instanceof Response);
 
     testing.expectEqual('replaced', replaced);
     testing.expectEqual(1, keys.length);
@@ -149,6 +155,8 @@
   const one = await cache.delete('/d?x=1');
   const after_one = (await cache.keys()).length;
   await cache.put('/d?x=1', new Response('1'));
+  const post = await cache.delete(new Request('/other', { method: 'POST' }));
+  const post_ignore = await cache.delete(new Request('/d?x=1', { method: 'POST' }), { ignoreMethod: true });
   const all = await cache.delete('/d', { ignoreSearch: true });
   const keys = await cache.keys();
 
@@ -157,6 +165,8 @@
     testing.expectEqual(false, miss);
     testing.expectEqual(true, one);
     testing.expectEqual(2, after_one);
+    testing.expectEqual(false, post);
+    testing.expectEqual(true, post_ignore);
     testing.expectEqual(true, all);
     testing.expectEqual(1, keys.length);
     testing.expectTrue(keys[0].url.endsWith('/other'));
