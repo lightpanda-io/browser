@@ -1387,6 +1387,7 @@ fn getLayoutMetrics(cmd: *CDP.Command) !void {
 }
 
 const testing = @import("../testing.zig");
+const Event = @import("../../../browser/webapi/Event.zig");
 
 test "cdp.page: fileChooserOpened for the file inputs the user clicks" {
     var ctx = try testing.context();
@@ -1421,6 +1422,26 @@ test "cdp.page: fileChooserOpened for the file inputs the user clicks" {
         frame.js.localScope(&ls);
         defer ls.deinit();
         _ = try ls.local.compileAndRun("document.getElementById('one').click()", null);
+    }
+    // Nor are its listeners for the page's own trusted events, or for the
+    // pointer moving: nothing.
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.compileAndRun(
+            \\window.picked = [];
+            \\for (const type of ['DOMContentLoaded', 'mousemove']) {
+            \\  document.addEventListener(type, () => {
+            \\    picked.push(type);
+            \\    document.getElementById('one').click();
+            \\  }, { once: true });
+            \\}
+        , null);
+        const event = try Event.initTrusted(.wrap("DOMContentLoaded"), .{ .bubbles = true }, frame.page);
+        try frame._event_manager.dispatch(frame.document.asEventTarget(), event);
+        try ctx.processMessage(.{ .id = 17, .method = "Input.dispatchMouseEvent", .params = .{ .type = "mouseMoved", .x = 100, .y = 300 } });
+        try testing.expectEqual("DOMContentLoaded,mousemove", try (try ls.local.compileAndRun("picked.join()", null)).toStringSlice());
     }
     // A disabled input: nothing.
     try click(&ctx, 4, 215);

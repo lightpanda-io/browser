@@ -51,10 +51,11 @@ base: *EventManagerBase,
 // 'load' event (e.g. amazon product page has no listener and ~350 resources)
 has_dom_load_listener: bool,
 
-// How many trusted events are being dispatched, listeners and default action
-// included. What runs meanwhile is the user's doing: a click() from a click
-// listener, or a label's, can open a file chooser.
-trusted_depth: u32 = 0,
+// How many of the user's clicks and key presses are being dispatched,
+// listeners and default action included (see isActivation). What runs
+// meanwhile is the user's doing: a click() from a click listener, or a
+// label's, can open a file chooser.
+activation_depth: u32 = 0,
 
 pub fn init(base: *EventManagerBase, frame: *Frame) EventManager {
     return .{
@@ -191,6 +192,30 @@ pub fn hasHandler(self: *EventManager, target: *EventTarget, typ: []const u8) bo
     return self.base.hasHandler(target, typ);
 }
 
+// Whether event is a click or key press of the user's. Most trusted events
+// aren't: a page's load events, or the pointer moving, don't let a script open
+// a file chooser in Chrome.
+fn isActivation(event: *const Event) bool {
+    if (event._is_trusted == false) {
+        return false;
+    }
+    const types: std.StaticStringMap(void) = .initComptime(.{
+        .{ "pointerdown", {} },
+        .{ "mousedown", {} },
+        .{ "pointerup", {} },
+        .{ "mouseup", {} },
+        .{ "touchend", {} },
+        .{ "click", {} },
+        .{ "dblclick", {} },
+        .{ "auxclick", {} },
+        .{ "contextmenu", {} },
+        .{ "keydown", {} },
+        .{ "keypress", {} },
+        .{ "keyup", {} },
+    });
+    return types.has(event._type_string.str());
+}
+
 fn dispatchNode(self: *EventManager, target: *Node, event: *Event) !void {
     const target_et = target.asEventTarget();
     event._target = target_et;
@@ -222,10 +247,10 @@ fn dispatchNode(self: *EventManager, target: *Node, event: *Event) !void {
     const frame = self.frame;
 
     // Declared before the default action's defer, so it lasts through it.
-    const trusted = event._is_trusted;
-    if (trusted) self.trusted_depth += 1;
-    defer if (trusted) {
-        self.trusted_depth -= 1;
+    const activation = isActivation(event);
+    if (activation) self.activation_depth += 1;
+    defer if (activation) {
+        self.activation_depth -= 1;
     };
 
     var was_handled = false;
