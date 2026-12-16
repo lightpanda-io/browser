@@ -7915,8 +7915,10 @@ pub fn unwrapWhere(selector: Selector.Selector) Selector.Selector {
     return inner[0];
 }
 
-/// Returns the best bucket key for a compound selector, or null if it contains
-/// a dynamic pseudo-class we should skip (focus, target, etc.). The parser
+/// Returns the best bucket key for a compound selector, or null if the
+/// selector should be skipped: a pseudo-element, or `:focus` / `:target` on
+/// the subject. `:focus-within` is kept. A focus move already drops what it
+/// reaches, and the subject has to match it for the rule to apply. The parser
 /// already dropped the ones that can never match (active, visited, etc.)
 /// Priority: id > class > tag > other
 pub fn getBucketKey(compound: Selector.Compound) ?BucketKey {
@@ -7932,11 +7934,9 @@ pub fn getBucketKey(compound: Selector.Compound) ?BucketKey {
                 // Keep current best_key if we have something better
             },
             .pseudo_class => |pc| {
-                // Skip dynamic pseudo-classes - they depend on interaction state
                 switch (pc) {
-                    .focus, .focus_within, .target => {
-                        return null; // Skip this selector entirely
-                    },
+                    // A rule whose subject is one of these is never bucketed.
+                    .focus, .target => return null,
                     // The element _has_ to match the argument, so we can key
                     // this to whatever the argument's subject requires. A list
                     // (`:where(.a, .b)`) doesn't have to match any, so that
@@ -12016,6 +12016,10 @@ test "StyleManager: position" {
     try testing.htmlRunner("css/position.html", .{});
 }
 
+test "StyleManager: :focus-within on the subject" {
+    try testing.htmlRunner("css/focus_within.html", .{});
+}
+
 test "StyleManager: var()" {
     try testing.htmlRunner("css/var.html", .{});
 }
@@ -12276,15 +12280,23 @@ test "StyleManager: placeSelector: keys inside a single-argument :where/:is" {
         .{ ":where(.a, .b)", .other },
         .{ ":not(.a)", .other },
         .{ ":where(.a:focus)", .other },
+        // :focus-within on the subject is filed, keyed like any other compound
+        .{ ":where(.a:focus-within)", .{ .subject = .{ .class = "a" } } },
+        .{ "#wide:focus-within", .{ .subject = .{ .id = "wide" } } },
+        .{ "div:focus-within", .{ .subject = .{ .tag = .div } } },
+        .{ ":focus-within", .other },
+        .{ "div > :focus-within", .{ .parent = .{ .tag = .div } } },
     };
     for (cases) |case| {
         const selectors = try SelectorParser.parseList(arena, case[0]);
         try testing.expectEqual(case[1], placeSelector(unwrapWhere(selectors[0])).?);
     }
 
-    // a dynamic pseudo-class outside the argument still skips the rule
+    // :focus or :target on the subject still skips the rule
     const focus = try SelectorParser.parseList(arena, ":where(.a):focus");
     try testing.expectEqual(null, placeSelector(unwrapWhere(focus[0])));
+    const target = try SelectorParser.parseList(arena, "#here:target");
+    try testing.expectEqual(null, placeSelector(unwrapWhere(target[0])));
 }
 
 test "StyleManager: :has only counts the authored relative selector" {

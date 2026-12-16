@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+
+<!--
+  :focus-within on the rule's subject. A child with focus widens the box,
+  and the width follows the focus when it moves to another box.
+-->
+
+<style>
+  body { margin: 0 }
+  #wide:focus-within { width: 300px; }
+  #wide { width: 100px; }
+  #other:focus-within { width: 300px; }
+  #other { width: 100px; }
+</style>
+
+<div id=wide><span><input id=field></span></div>
+<div id=other><input id=field2></div>
+<div id=late><input id=late-field></div>
+
+<script id="subject_width">
+{
+  const wide = $('#wide');
+  const other = $('#other');
+
+  testing.expectEqual(false, wide.matches(':focus-within'));
+  testing.expectEqual(100, wide.offsetWidth);
+  testing.expectEqual('100px', getComputedStyle(wide).width);
+  testing.expectEqual(100, other.offsetWidth);
+
+  $('#field').focus();
+  testing.expectEqual(true, wide.matches(':focus-within'));
+  testing.expectEqual(false, other.matches(':focus-within'));
+  testing.expectEqual(300, wide.offsetWidth);
+  testing.expectEqual('300px', getComputedStyle(wide).width);
+  testing.expectEqual(100, other.offsetWidth);
+
+  // The common ancestor stays :focus-within; only the two boxes flip.
+  $('#field2').focus();
+  testing.expectEqual(false, wide.matches(':focus-within'));
+  testing.expectEqual(true, other.matches(':focus-within'));
+  testing.expectEqual(100, wide.offsetWidth);
+  testing.expectEqual(300, other.offsetWidth);
+
+  $('#field2').blur();
+  testing.expectEqual(false, other.matches(':focus-within'));
+  testing.expectEqual(100, other.offsetWidth);
+}
+</script>
+
+<script id="sheet_added_while_focused">
+{
+  // A sheet that arrives after focus still applies to the focused box.
+  const late = $('#late');
+  $('#late-field').focus();
+  testing.expectEqual(true, late.matches(':focus-within'));
+
+  const style = document.createElement('style');
+  style.textContent = '#late:focus-within { width: 240px } #late { width: 80px }';
+  document.head.appendChild(style);
+
+  testing.expectEqual(240, late.offsetWidth);
+  $('#late-field').blur();
+  testing.expectEqual(80, late.offsetWidth);
+}
+</script>
