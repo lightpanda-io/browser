@@ -432,7 +432,7 @@ fn dispatch(self: *BiDi, json: []const u8, input_: ?InputMessage) anyerror!void 
         if (err == error.UnknownCommand and cmd.answered == false) {
             return unknownCommand(&cmd, method);
         }
-        cmd.failed(err);
+        cmd.failed(method, err);
     };
 }
 
@@ -475,7 +475,7 @@ pub fn onHttpCommand(self: *BiDi, command: http_command.Command) void {
         .input = .{ .http = command },
     };
     http_command.process(&cmd) catch |err| {
-        cmd.failed(err);
+        cmd.failed(@tagName(command), err);
     };
 }
 
@@ -558,15 +558,15 @@ pub const Command = struct {
         return self.bidi.sendEvent(method, p);
     }
 
-    fn failed(self: *Command, err: anyerror) void {
+    fn failed(self: *Command, name: []const u8, err: anyerror) void {
         if (self.answered) {
             if (err != error.InvalidParams) {
                 // params answers its own error.InvalidParams
-                lp.log.warn(.bidi, "command failed after answering", .{ .err = err, .reply = self.reply() });
+                lp.log.warn(.bidi, "command failed after answering", .{ .command = name, .err = err });
             }
             return;
         }
-        lp.log.err(.bidi, "command failed", .{ .err = err, .reply = self.reply() });
+        lp.log.err(.bidi, "command failed", .{ .command = name, .err = err });
         self.sendError("unknown error", @errorName(err)) catch {};
     }
 };
