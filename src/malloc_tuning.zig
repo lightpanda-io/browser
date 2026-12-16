@@ -96,8 +96,9 @@ fn miFree(_: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void {
 
 pub fn apply() void {
     if (comptime is_mimalloc) {
-        // An idle server makes no allocator calls to run mimalloc's delayed
-        // purge, so freed pages would stay resident.
+        // Purge on free instead of delaying: otherwise long-lived idle
+        // connections hold freed pages until close (when trim() runs), and
+        // pages freed after trim() stay resident while the server is idle.
         if (std.c.getenv("MIMALLOC_PURGE_DELAY") == null) {
             mi_option_set(mi_option_purge_delay, 0);
         }

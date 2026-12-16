@@ -586,9 +586,11 @@ fn linkMimalloc(b: *Build, mod: *Build.Module, deps: Deps, section: bool) void {
     lib_mod.addCMacro("MI_MALLOC_OVERRIDE", "1");
     lib_mod.addCMacro("MI_LIBC_MUSL", "1");
     lib_mod.addCMacro("MI_BUILD_RELEASE", "1");
-    // With THP allowed, mimalloc only purges 2MB ranges, so most freed
-    // memory stays resident. MIMALLOC_ALLOW_THP=1 still overrides it.
-    lib_mod.addCMacro("MI_DEFAULT_ALLOW_THP", "0");
+    // mimalloc's default (2) avoids splitting THP by only purging 2MB ranges,
+    // leaving freed pages resident. 1 keeps THP enabled for the process (V8
+    // included) while purging at 4KB granularity; MIMALLOC_ALLOW_THP still
+    // overrides it.
+    lib_mod.addCMacro("MI_DEFAULT_ALLOW_THP", "1");
 
     const lib = sectionize(b.addLibrary(.{ .name = "mimalloc", .root_module = lib_mod }), section);
     mod.linkLibrary(lib);
