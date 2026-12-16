@@ -1689,6 +1689,62 @@ fn expectAuthThenRedirect(url: [:0]const u8, source: []const u8, expected: []con
     try testing.expectEqualSlices(u8, expected, probe.body.items);
 }
 
+fn expectConnectAuthRequired(ctx: anytype, probe: *ResponseStageProbe) !*CDP.BrowserContext {
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-AU", .session_id = "SID-AU" });
+    var proxy_buf: [32]u8 = undefined;
+    const proxy = try std.mem.printSentinel(&proxy_buf, "http://127.0.0.1:{d}", .{testing.base.testHttpPort()}, 0);
+    try bc.cdp.browser.http_client.changeProxy(proxy);
+    bc.http_proxy_changed = true;
+    try enableAuthHandling(ctx);
+
+    try probe.start(bc, "https://127.0.0.1:9582/");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.expectSentEvent("Fetch.authRequired", .{
+        .requestId = "INT-0000000002",
+        .authChallenge = .{ .source = "Proxy", .realm = "test" },
+    }, .{ .session_id = "SID-AU" });
+    return bc;
+}
+
+test "cdp.Fetch: a proxy refusing the CONNECT raises authRequired, CancelAuth fails the request" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    const bc = try expectConnectAuthRequired(&ctx, &probe);
+
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
+        .requestId = "INT-0000000002",
+        .authChallengeResponse = .{ .response = "CancelAuth" },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try probe.tickUntilSettled(bc);
+    try testing.expect(probe.err.? == error.CouldntConnect);
+    try testing.expectEqual(0, bc.cdp.browser.http_client.intercepted);
+}
+
+test "cdp.Fetch: continueWithAuth ProvideCredentials sends proxy credentials on the CONNECT" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    const bc = try expectConnectAuthRequired(&ctx, &probe);
+
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
+        .requestId = "INT-0000000002",
+        .authChallengeResponse = .{ .response = "ProvideCredentials", .username = "u", .password = "p" },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try probe.tickUntilSettled(bc);
+    try testing.expect(probe.err.? == error.CouldntConnect);
+    try testing.expectEqual(1, sentEventCount(&ctx, "Fetch.authRequired"));
+    try testing.expectEqual(0, bc.cdp.browser.http_client.intercepted);
+}
+
 test "cdp.Fetch: continueWithAuth proxy credentials never reach a server" {
     try expectAuthThenRedirect("http://127.0.0.1:9582/auth/proxy/same", "Proxy", "NONE");
 }

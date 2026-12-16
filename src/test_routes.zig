@@ -159,6 +159,22 @@ pub fn handle(req: *std.http.Server.Request) !void {
 
     const path = req.head.target;
 
+    if (req.head.method == .CONNECT) {
+        var it = req.iterateHeaders();
+        while (it.next()) |header| {
+            if (std.ascii.eqlIgnoreCase(header.name, "proxy-authorization") and std.mem.eql(u8, header.value, "Basic dTpw")) {
+                return req.respond("", .{ .status = .forbidden, .keep_alive = false });
+            }
+        }
+        return req.respond("", .{
+            .status = .proxy_auth_required,
+            .keep_alive = false,
+            .extra_headers = &.{
+                .{ .name = "Proxy-Authenticate", .value = "Basic realm=\"test\"" },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/reset")) {
         // A test process gets its own server, so this state starts fresh for
         // it. A long-lived `zig build test-server` is reset per fixture instead.
