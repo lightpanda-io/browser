@@ -17,6 +17,8 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const is_windows = builtin.os.tag == .windows;
 const lp = @import("lightpanda");
 const Allocator = std.mem.Allocator;
 
@@ -60,7 +62,10 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args) !void {
-    lp.core_dump.disableIfRequested();
+    // Suppressing crash core dumps are POSIX only currently.
+    if (!comptime is_windows) {
+        lp.core_dump.disableIfRequested();
+    }
     lp.malloc_tuning.apply();
     lp.crash_handler.attachSignalHandlers();
 
