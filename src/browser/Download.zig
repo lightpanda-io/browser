@@ -38,7 +38,8 @@ guid: [36]u8,
 file: ?std.Io.File = null,
 /// Suggested filename surfaced to the client, arena-owned.
 filename: []const u8,
-/// Absolute path of `file`, arena-owned. `null` when there is no file.
+/// Absolute path of `file`, arena-owned. `null` when there is no file, or
+/// when a relative downloadPath couldn't be resolved.
 path: ?[]const u8 = null,
 /// Bytes received so far.
 received: usize = 0,
@@ -90,7 +91,15 @@ fn init(frame: *Frame, transfer: *HttpClient.Transfer, maybe_suggestion: ?[]cons
             maybe_path = if (std.fs.path.isAbsolute(download_path))
                 try std.fs.path.join(frame.page_arena, &.{ download_path, on_disk_name })
             else
-                try dir.realPathFileAlloc(lp.io, on_disk_name, frame.page_arena);
+                dir.realPathFileAlloc(lp.io, on_disk_name, frame.page_arena) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    // Not every platform can resolve it (Linux needs /proc),
+                    // and the file is written either way: report no path.
+                    else => path: {
+                        log.warn(.frame, "download path", .{ .err = err, .url = url });
+                        break :path null;
+                    },
+                };
             break :blk file;
         },
         .deny => unreachable, // Must be handled before.
