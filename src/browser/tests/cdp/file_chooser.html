@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<style>
+  body { margin: 0 }
+  .at { position: absolute; left: 0; width: 200px; height: 30px; margin: 0; padding: 0; border: 0 }
+</style>
+<input id=one class=at style="top: 0" type=file>
+<input id=many class=at style="top: 50px" type=file multiple>
+<label id=label class=at style="top: 100px" for=hidden>Choose a file</label>
+<input id=hidden type=file style="display: none">
+<button id=pick class=at style="top: 150px" onclick="document.getElementById('hidden2').click()">Upload</button>
+<input id=hidden2 type=file style="display: none">
+<input id=disabled class=at style="top: 200px" type=file disabled>

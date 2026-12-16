@@ -1821,6 +1821,18 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
             const input = html_element.subtype(Element.Html.Input);
             switch (input._input_type) {
                 .submit, .image, .reset, .button => {},
+                .file => {
+                    if (element.isDisabled()) return;
+                    // As in Chrome, only the user opens a file chooser.
+                    if (user_initiated or frame._event_manager.activation_depth > 0) {
+                        frame._session.notification.dispatch(.file_chooser_opening, &.{
+                            .frame_id = frame._frame_id,
+                            .input = target,
+                            .multiple = element.hasAttributeInterned("multiple"),
+                        });
+                    }
+                    return;
+                },
                 else => return,
             }
             if (element.isDisabled()) return;
