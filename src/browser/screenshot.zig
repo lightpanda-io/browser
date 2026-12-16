@@ -932,15 +932,19 @@ const Builder = struct {
         }
     }
 
-    fn open(self: *Builder, iter: RenderTree.Slotted, epilogue: Epilogue) Error!void {
-        return self.stack.append(self.arena, .{ .iter = iter, .epilogue = epilogue });
+    fn open(self: *Builder, iter: RenderTree.Slotted, close_with: Epilogue) Error!void {
+        return self.stack.append(self.arena, .{ .iter = iter, .epilogue = close_with });
+    }
+
+    fn openContent(self: *Builder, el: *Element, boxed: bool, close_with: Epilogue) Error!void {
+        return self.open(.init(self.tree.content(el, boxed)), close_with);
     }
 
     fn renderChild(self: *Builder, child: RenderTree.Child) Error!void {
-        if (child.separated) self.pending_space = true;
+        if (child.separated and !child.hidden) self.pending_space = true;
         switch (child.what) {
-            .element => |display| try self.renderElement(child.node.subtype(Node.Element), display),
-            .text => |text| try self.renderText(text),
+            .element => |display| try self.renderElement(child.node.subtype(Node.Element), display, child.hidden),
+            .text => |text| if (!child.hidden) try self.renderText(text),
         }
     }
 
@@ -967,35 +971,47 @@ const Builder = struct {
         self.pending_space = std.ascii.isWhitespace(text[text.len - 1]);
     }
 
-    fn renderElement(self: *Builder, el: *Element, display: StyleManager.Display) Error!void {
+    fn renderElement(self: *Builder, el: *Element, display: StyleManager.Display, hidden: bool) Error!void {
         const tag = el.getTag();
         const boxed = display == .flex or display == .grid;
 
         switch (tag) {
             .h1, .h2, .h3, .h4, .h5, .h6 => {
-                const level: u8 = switch (tag) {
-                    .h1 => 1,
-                    .h2 => 2,
-                    .h3 => 3,
-                    .h4 => 4,
-                    .h5 => 5,
-                    else => 6,
-                };
-                try self.openBlock(.heading, level);
-                return self.open(.init(self.tree.content(el, boxed)), .block);
+                if (hidden) {
+                    try self.closeBlock();
+                } else {
+                    const level: u8 = switch (tag) {
+                        .h1 => 1,
+                        .h2 => 2,
+                        .h3 => 3,
+                        .h4 => 4,
+                        .h5 => 5,
+                        else => 6,
+                    };
+                    try self.openBlock(.heading, level);
+                }
+                return self.openContent(el, boxed, .block);
             },
             .pre => {
+                if (hidden and !RenderTree.hasVisibleContent(el, self.frame)) {
+                    try self.closeBlock();
+                    return;
+                }
                 try self.openBlock(.pre, 0);
                 const prev = self.pre_node;
                 self.pre_node = el.asNode();
-                return self.open(.init(self.tree.content(el, boxed)), .{ .pre = prev });
+                return self.openContent(el, boxed, .{ .pre = prev });
             },
             .hr => {
+                if (hidden) {
+                    try self.closeBlock();
+                    return;
+                }
                 try self.openBlock(.rule, 0);
                 return self.closeBlock();
             },
             .br => {
-                if (self.pre_node != null) return self.append("\n");
+                if (self.pre_node != null and !hidden) return self.append("\n");
                 if (!self.has_content) return;
                 // A hard break within the block: parley honors '\n'.
                 try self.append("\n");
@@ -1009,10 +1025,16 @@ const Builder = struct {
                     self.list_stack[self.list_depth] = .{ .ordered = tag == .ol, .index = 1 };
                     self.list_depth += 1;
                 }
-                return self.open(.init(self.tree.content(el, boxed)), .{ .list = pushed });
+                return self.openContent(el, boxed, .{ .list = pushed });
             },
             .li => {
                 try self.closeBlock();
+                if (hidden) {
+                    if (self.list_depth > 0 and self.list_stack[self.list_depth - 1].ordered) {
+                        self.list_stack[self.list_depth - 1].index += 1;
+                    }
+                    return self.openContent(el, boxed, .block);
+                }
                 // A stray <li> outside any list still gets a bullet.
                 const stray = self.list_depth == 0;
                 if (stray) self.list_depth = 1;
@@ -1023,14 +1045,16 @@ const Builder = struct {
                 } else {
                     self.pending_marker = "•";
                 }
-                return self.open(.init(self.tree.content(el, boxed)), .{ .list_item = stray });
+                return self.openContent(el, boxed, .{ .list_item = stray });
             },
             .blockquote => {
                 try self.closeBlock();
+                if (hidden) return self.openContent(el, boxed, .block);
                 self.quote_depth +|= 1;
-                return self.open(.init(self.tree.content(el, boxed)), .blockquote);
+                return self.openContent(el, boxed, .blockquote);
             },
             .img => {
+                if (hidden) return;
                 const alt = el.getAttributeInterned("alt") orelse return;
                 if (isAllWhitespace(alt)) return;
                 self.italic += 1;
@@ -1041,8 +1065,9 @@ const Builder = struct {
                 return;
             },
             .input => {
-                const type_attr = el.getAttributeInterned("type") orelse return;
-                if (std.ascii.eqlIgnoreCase(type_attr, "checkbox")) {
+                if (hidden) return;
+                const input = el.is(Element.Html.Input) orelse return;
+                if (input._input_type == .checkbox) {
                     const checked = el.getAttributeInterned("checked") != null;
                     try self.appendWord(if (checked) "☑" else "☐");
                     self.pending_space = true;
@@ -1050,9 +1075,12 @@ const Builder = struct {
                 return;
             },
             .a => {
+                // Intentionally drop link styling/annotation on a hidden anchor
+                // while still descending for any visibility:visible child text.
+                if (hidden) return self.openContent(el, boxed, .none);
                 const href = el.getAttributeInterned("href");
                 const label = el.getAttributeInterned("aria-label") orelse el.getAttributeInterned("title");
-                const info = RenderTree.analyzeContent(el.asNode(), self.frame);
+                const info = RenderTree.analyzeContent(el, self.frame);
                 if (!info.has_visible and label == null) return;
 
                 // Same split as markdown: an anchor wrapping blocks, or one
@@ -1078,7 +1106,7 @@ const Builder = struct {
                     .standalone = standalone,
                 } };
                 if (info.has_visible) {
-                    return self.open(.init(self.tree.content(el, boxed)), epilogue);
+                    return self.openContent(el, boxed, epilogue);
                 }
                 try self.renderText(label.?);
                 return self.close(epilogue);
@@ -1093,7 +1121,7 @@ const Builder = struct {
                     self.pending_space = true;
                 }
                 if (tag == .th) self.bold += 1;
-                return self.open(.init(self.tree.content(el, boxed)), .{ .cell = tag == .th });
+                return self.openContent(el, boxed, .{ .cell = tag == .th });
             },
             else => {},
         }
@@ -1108,7 +1136,7 @@ const Builder = struct {
             .code => self.mono += 1,
             else => {},
         }
-        return self.open(.init(self.tree.content(el, boxed)), .{ .element = tag });
+        return self.openContent(el, boxed, .{ .element = tag });
     }
 
     // Finish the element after renderElement has written the children
@@ -1328,12 +1356,12 @@ const BoxCollector = struct {
     fn renderChild(self: *BoxCollector, child: RenderTree.Child) Error!void {
         if (child.separated) self.segment().pending_space = true;
         switch (child.what) {
-            .element => |display| try self.renderElement(child.node.as(Element), display),
+            .element => |display| try self.renderElement(child.node.as(Element), display, child.hidden),
             .text => |text| try self.renderText(text),
         }
     }
 
-    fn renderElement(self: *BoxCollector, el: *Element, display: StyleManager.Display) Error!void {
+    fn renderElement(self: *BoxCollector, el: *Element, display: StyleManager.Display, hidden: bool) Error!void {
         const tag = el.getTag();
         switch (tag) {
             .br => return self.append(self.segment(), "\n"),
@@ -1349,7 +1377,7 @@ const BoxCollector = struct {
         const style: Style = .of(el, tag);
         const content = self.tree.content(el, display == .flex or display == .grid);
         const parent_hidden = self.hidden;
-        self.hidden = style_manager.hasVisibilityHiddenInherited(el);
+        self.hidden = hidden;
 
         // An item of a column flex or a one-column grid is blockified,
         // whatever its display: a block of its own (flowRole and alongside
@@ -2115,20 +2143,39 @@ test "browser.screenshot: collect honours strip flags" {
     );
 
     const arena = testing.arena_allocator;
-    const S = struct {
-        fn text(b: LpBlock, a: Allocator) ![]const u8 {
-            var out: std.ArrayList(u8) = .empty;
-            for (b.spans[0..b.spans_len]) |sp| try out.appendSlice(a, sp.text[0..sp.len]);
-            return out.items;
-        }
-    };
 
     const all = try collect(arena, .{ .root = div.asNode() }, frame);
     try testing.expectEqual(4, all.len);
 
     const stripped = try collect(arena, .{ .root = div.asNode(), .strip = .{ .shell = true, .ui = true } }, frame);
     try testing.expectEqual(1, stripped.len);
-    try testing.expectEqual("Body text", try S.text(stripped[0], arena));
+    try testing.expectEqual("Body text", try blockText(stripped[0], arena));
+}
+
+test "browser.screenshot: collect omits visibility:hidden text while keeping structure" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const doc = frame.window._document;
+    const div = try doc.createElement("div", null, frame);
+    try Frame.parse.htmlAsChildren(frame, div.asNode(),
+        \\<p>line1<br style="visibility:hidden">line2</p>
+        \\<ol><li>one</li><li style="visibility:hidden">two</li><li>three</li></ol>
+        \\<div style="visibility:hidden">gone<p style="visibility:visible">back</p></div>
+        \\<p><b style="visibility:hidden"><span style="visibility:visible">bold</span></b></p>
+    );
+
+    const arena = testing.arena_allocator;
+    const blocks = try collect(arena, .{ .root = div.asNode() }, frame);
+    try testing.expectEqual(5, blocks.len);
+    try testing.expectEqual("line1\nline2", try blockText(blocks[0], arena));
+    try testing.expectEqual("1.", blocks[1].marker[0..blocks[1].marker_len]);
+    try testing.expectEqual("one", try blockText(blocks[1], arena));
+    try testing.expectEqual("3.", blocks[2].marker[0..blocks[2].marker_len]);
+    try testing.expectEqual("three", try blockText(blocks[2], arena));
+    try testing.expectEqual("back", try blockText(blocks[3], arena));
+    try testing.expectEqual("bold", try blockText(blocks[4], arena));
+    try testing.expectEqual(SPAN_BOLD, blocks[4].spans[0].flags);
 }
 
 test "browser.screenshot: deep nesting doesn't overflow the native stack" {
@@ -2165,9 +2212,17 @@ fn layoutTestBody(frame: *Frame, html: []const u8) !*Node {
     return body;
 }
 
+fn blockText(b: LpBlock, arena: Allocator) ![]const u8 {
+    return spansText(b.spans[0..b.spans_len], arena);
+}
+
 fn boxText(b: LpBox, arena: Allocator) ![]const u8 {
+    return spansText(b.spans[0..b.spans_len], arena);
+}
+
+fn spansText(spans: []const LpSpan, arena: Allocator) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    for (b.spans[0..b.spans_len]) |span| {
+    for (spans) |span| {
         try out.appendSlice(arena, span.text[0..span.len]);
     }
     return out.items;

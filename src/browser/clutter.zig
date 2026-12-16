@@ -135,6 +135,7 @@ const Stats = struct {
     // A descendant that keeps a <div> from reading as a paragraph.
     block_child: bool = false,
     data_table: bool = false,
+    hidden: bool = false,
 
     candidate: bool = false,
     score: f32 = 0,
@@ -262,6 +263,7 @@ const Pass = struct {
     fn walkChild(self: *Pass, child: RenderTree.Child, ctx: Ctx, parent: *Stats) !void {
         switch (child.what) {
             .text => |text| {
+                if (child.hidden) return;
                 const m = measureText(text);
                 parent.text += m.len;
                 parent.commas += m.commas;
@@ -282,11 +284,11 @@ const Pass = struct {
                 }
 
                 const st = try self.arena.create(Stats);
-                st.* = .{};
+                st.* = .{ .hidden = child.hidden };
                 try self.stats.put(self.arena, el, st);
 
                 var inner = ctx;
-                switch (tag) {
+                if (!child.hidden) switch (tag) {
                     // Unlike readability: without href, <a> is a placeholder
                     // (tag chips, JS buttons), and its text is not link text.
                     .a => if (el.getAttributeSafe(comptime .wrap("href"))) |href| {
@@ -302,7 +304,7 @@ const Pass = struct {
                     // built from <td> is still a header row.
                     .caption, .col, .colgroup, .tfoot, .thead => st.table_parts = true,
                     else => {},
-                }
+                };
 
                 if (el.is(Slot)) |slot| {
                     var it = self.tree.slotted(slot);
@@ -326,7 +328,7 @@ const Pass = struct {
                 }
 
                 parent.add(st);
-                parent.countSelf(countedAs(tag, st), 1);
+                if (!child.hidden) parent.countSelf(countedAs(tag, st), 1);
                 parent.textish += if (isTextish(tag)) st.text else st.textish;
                 if (blocksParagraph(tag) or st.block_child) {
                     parent.block_child = true;
@@ -565,7 +567,7 @@ const Pass = struct {
         while (ancestor) |a| : (ancestor = self.parentElement(a)) {
             const ast = self.stats.get(a) orelse break;
             ast.sub(st);
-            ast.countSelf(countedAs(tag, st), -1);
+            if (!st.hidden) ast.countSelf(countedAs(tag, st), -1);
             ast.textish -= textish;
         }
     }
@@ -650,6 +652,7 @@ const Pass = struct {
         while (it.next()) |child| {
             switch (child.what) {
                 .text => |text| {
+                    if (child.hidden) continue;
                     for (text) |c| {
                         if (n == buf.len) return buf;
                         buf[n] = c;
@@ -700,6 +703,7 @@ const Pass = struct {
         while (it.next()) |child| {
             switch (child.what) {
                 .text => |text| {
+                    if (child.hidden) continue;
                     const trimmed = std.mem.trimEnd(u8, text, &std.ascii.whitespace);
                     if (trimmed.len > 0) last = trimmed[trimmed.len - 1];
                 },
@@ -742,7 +746,7 @@ const Pass = struct {
         while (it.next()) |child| {
             switch (child.what) {
                 .text => |text| {
-                    if (self.pruned.contains(child.node)) continue;
+                    if (child.hidden or self.pruned.contains(child.node)) continue;
                     n += measureText(text).len;
                 },
                 .element => {
@@ -986,6 +990,14 @@ test "clutter: the HTML dump leaves out what the markdown dump does" {
     try testing.expectEqual(null, std.mem.find(u8, out, "INNER_HIDDEN"));
     try testing.expectEqual(null, std.mem.find(u8, out, "INNER_ARIA"));
     try testing.expectEqual(null, std.mem.find(u8, out, "INNER_TEMPLATE"));
+}
+
+test "clutter: pruning a visibility:hidden input does not underflow ancestor counts" {
+    const out = try extract(
+        "<div class=\"article\"><input style=\"visibility:hidden\">" ++
+            "<p>" ++ prose ++ "</p><p>" ++ prose ++ "</p><p>" ++ prose ++ "</p></div>",
+    );
+    try testing.expectEqual(true, std.mem.find(u8, out, "wild lactobacillaceae") != null);
 }
 
 fn extract(html: []const u8) ![]const u8 {

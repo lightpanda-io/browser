@@ -62,11 +62,16 @@ pub const Child = struct {
     // flex/grid items are separate boxes however inline their tags
     // are, and the whitespace between them doesn't render.
     separated: bool,
+    // Computed visibility: hidden (or collapse). The element's own
+    // box and direct text don't paint, but a descendant can set
+    // visibility: visible, so walkers still descend into elements.
+    hidden: bool = false,
 };
 
 /// The rendering children of one parent, in tree order.
 const Children = struct {
     boxed: bool,
+    hidden: bool = false,
     yielded: bool = false,
     next_node: ?*Node,
     tree: *const RenderTree,
@@ -74,7 +79,7 @@ const Children = struct {
     pub fn next(self: *Children) ?Child {
         while (self.next_node) |node| {
             self.next_node = node.nextSibling();
-            var child = self.tree.classify(node, .{ .boxed = self.boxed }) orelse {
+            var child = self.tree.classify(node, .{ .boxed = self.boxed, .hidden = self.hidden }) orelse {
                 self.tree.recordSkipped(node);
                 continue;
             };
@@ -90,17 +95,18 @@ const Children = struct {
 pub const Slotted = struct {
     tree: *const RenderTree,
     assigned: []const *Node,
+    hidden: bool = false,
     fallback: Children,
 
     pub fn init(children_: Children) Slotted {
-        return .{ .tree = children_.tree, .assigned = &.{}, .fallback = children_ };
+        return .{ .tree = children_.tree, .assigned = &.{}, .hidden = children_.hidden, .fallback = children_ };
     }
 
     pub fn next(self: *Slotted) ?Child {
         while (self.assigned.len > 0) {
             const node = self.assigned[0];
             self.assigned = self.assigned[1..];
-            return self.tree.classify(node, .{ .slotted = true }) orelse {
+            return self.tree.classify(node, .{ .slotted = true, .hidden = self.hidden }) orelse {
                 self.tree.recordSkipped(node);
                 continue;
             };
@@ -120,8 +126,15 @@ fn recordSkipped(self: *const RenderTree, node: *Node) void {
 }
 
 pub fn children(self: *const RenderTree, parent: *Node, boxed: bool) Children {
-    const skips = if (parent.is(Element)) |el| self.skipsContents(el) else false;
-    return .{ .tree = self, .next_node = if (skips) null else parent.firstChild(), .boxed = boxed };
+    const first = parent.firstChild() orelse return .{ .tree = self, .next_node = null, .boxed = boxed };
+    const hidden = if (parent.is(Element)) |el| blk: {
+        if (self.skipsContents(el)) return .{ .tree = self, .next_node = null, .boxed = boxed };
+        break :blk isVisibilityHidden(el, self.frame);
+    } else if (parent.flatTreeParentElement(self.frame)) |host|
+        isVisibilityHidden(host, self.frame)
+    else
+        false;
+    return .{ .tree = self, .next_node = first, .boxed = boxed, .hidden = hidden };
 }
 
 // content-visibility: hidden renders the element, but not its children
@@ -135,16 +148,19 @@ fn skipsContents(self: *const RenderTree, el: *Element) bool {
 /// through <slot>). Applies to open and closed roots alike.
 pub fn content(self: *const RenderTree, el: *Element, boxed: bool) Children {
     const shadow = el.hostedShadowRoot(self.frame) orelse return self.children(el.asNode(), boxed);
-    return .{ .tree = self, .next_node = if (self.skipsContents(el)) null else shadow.asNode().firstChild(), .boxed = boxed };
+    const first = shadow.asNode().firstChild() orelse return .{ .tree = self, .next_node = null, .boxed = boxed };
+    if (self.skipsContents(el)) return .{ .tree = self, .next_node = null, .boxed = boxed };
+    return .{ .tree = self, .next_node = first, .boxed = boxed, .hidden = isVisibilityHidden(el, self.frame) };
 }
 
 pub fn slotted(self: *const RenderTree, slot: *Slot) Slotted {
     const assigned = slot.assignedNodes(null, self.frame) catch &.{};
+    if (assigned.len == 0) return .init(self.children(slot.asNode(), false));
     return .{
         .tree = self,
         .assigned = assigned,
-        // Only consulted when nothing is assigned.
-        .fallback = self.children(slot.asNode(), false),
+        .hidden = isVisibilityHidden(slot.asElement(), self.frame),
+        .fallback = .{ .tree = self, .next_node = null, .boxed = false },
     };
 }
 
@@ -153,13 +169,14 @@ const ClassifyOpts = struct {
     // Reached through a <slot>'s assignment: the element's own `slot`
     // attribute then no longer excludes it.
     slotted: bool = false,
+    hidden: bool = false,
 };
 
 /// How `node` renders, or null when it doesn't.
 pub fn classify(self: *const RenderTree, node: *Node, opts: ClassifyOpts) ?Child {
     if (node.is(Element)) |el| {
-        const d = self.display(el, opts.slotted) orelse return null;
-        return .{ .node = node, .what = .{ .element = d }, .separated = false };
+        const info = self.display(el, opts.slotted) orelse return null;
+        return .{ .node = node, .what = .{ .element = info.display }, .separated = false, .hidden = info.hidden };
     }
     const text_node = node.is(Node.CData.Text) orelse return null;
     if (self.state.pruned) |set| {
@@ -181,32 +198,37 @@ pub fn classify(self: *const RenderTree, node: *Node, opts: ClassifyOpts) ?Child
             }
         }
     }
-    return .{ .node = node, .what = .{ .text = text }, .separated = false };
+    return .{ .node = node, .what = .{ .text = text }, .separated = false, .hidden = opts.hidden };
 }
 
-fn display(self: *const RenderTree, el: *Element, is_slotted: bool) ?StyleManager.Display {
-    const d = visibleDisplay(el, self.frame) orelse {
+const DisplayInfo = struct {
+    display: StyleManager.Display,
+    hidden: bool,
+};
+
+fn display(self: *const RenderTree, el: *Element, is_slotted: bool) ?DisplayInfo {
+    const info: DisplayInfo = visibleDisplay(el, self.frame) orelse blk: {
         if (el.asNode() != self.state.root) {
             return null;
         }
-        return .other;
+        break :blk .{ .display = .other, .hidden = isVisibilityHidden(el, self.frame) };
     };
     if (dump_html.shouldStripElement(el, self.state.strip, self.state.pruned, self.frame)) {
         return null;
     }
     if (!is_slotted and el.getSlot() != null) return null;
-    return d;
+    return info;
 }
 
 /// The element's own display when it renders; null when it doesn't. Own
 /// state only: ancestors are handled by not descending into them.
-fn visibleDisplay(el: *Element, frame: *Frame) ?StyleManager.Display {
+fn visibleDisplay(el: *Element, frame: *Frame) ?DisplayInfo {
     const tag = el.getTag();
     if (tag.isMetadata() or tag == .svg) {
         return null;
     }
 
-    const owner = el.ownerFrame(frame) orelse return .other;
+    const owner = el.ownerFrame(frame) orelse return .{ .display = .other, .hidden = false };
     const d = owner._style_manager.display(el);
     if (d == .none) {
         return null;
@@ -221,7 +243,7 @@ fn visibleDisplay(el: *Element, frame: *Frame) ?StyleManager.Display {
             return null;
         }
     }
-    return d;
+    return .{ .display = d, .hidden = owner._style_manager.hasVisibilityHiddenInherited(el) };
 }
 
 fn holdsBlock(el: *Element, frame: *Frame) bool {
@@ -230,13 +252,23 @@ fn holdsBlock(el: *Element, frame: *Frame) bool {
     while (tw.next()) |node| {
         const child = node.is(Element) orelse continue;
         const tag = child.getTag();
-        if (tag.isMetadata() or tag == .svg or style_manager.display(child) == .none) {
+        if (tag.isMetadata() or tag == .svg or style_manager.display(child) == .none or style_manager.contentSkip(child) == .contents) {
             tw.skipChildren();
-        } else if (style_manager.isBlockLevel(child)) {
+        } else if (style_manager.isBlockLevel(child) and !style_manager.hasVisibilityHiddenInherited(child)) {
             return true;
         }
     }
     return false;
+}
+
+fn isVisibilityHidden(el: *Element, frame: *Frame) bool {
+    const owner = el.ownerFrame(frame) orelse return false;
+    return owner._style_manager.hasVisibilityHiddenInherited(el);
+}
+
+fn isTextVisibilityHidden(node: *Node, frame: *Frame) bool {
+    const parent = node.flatTreeParentElement(frame) orelse return false;
+    return isVisibilityHidden(parent, frame);
 }
 
 fn isVisibleElement(el: *Element, frame: *Frame) bool {
@@ -266,14 +298,18 @@ pub fn isStandaloneAnchor(el: *Element, frame: *Frame) bool {
         return false;
     }
 
+    if (isVisibilityHidden(parent_el, frame)) {
+        return true;
+    }
+
     var prev = node.previousSibling();
     while (prev) |p| : (prev = p.previousSibling()) {
         if (isSignificantText(p)) {
             return false;
         }
         if (p.is(Element)) |pe| {
-            if (isVisibleElement(pe, frame)) {
-                break;
+            if (visibleDisplay(pe, frame)) |info| {
+                if (!info.hidden) break;
             }
         }
     }
@@ -284,8 +320,8 @@ pub fn isStandaloneAnchor(el: *Element, frame: *Frame) bool {
             return false;
         }
         if (n.is(Element)) |ne| {
-            if (isVisibleElement(ne, frame)) {
-                break;
+            if (visibleDisplay(ne, frame)) |info| {
+                if (!info.hidden) break;
             }
         }
     }
@@ -389,12 +425,12 @@ fn measure(self: *const RenderTree, node: *Node, where: Measure.Where, m: *Measu
 
 fn measureChild(self: *const RenderTree, child: Child, where: Measure.Where, m: *Measure) void {
     switch (child.what) {
-        .text => |text| m.count(text, where),
+        .text => |text| if (!child.hidden) m.count(text, where),
         .element => |d| {
             const el = child.node.subtype(Element);
             const inner: Measure.Where = .{
                 .shell = where.shell or dump_html.isShellElement(el),
-                .link = where.link or (el.getTag() == .a and el.getAttributeInterned("href") != null),
+                .link = where.link or (!child.hidden and el.getTag() == .a and el.getAttributeInterned("href") != null),
             };
             if (el.is(Slot)) |slot| {
                 var it = self.slotted(slot);
@@ -417,33 +453,51 @@ const ContentInfo = struct {
     has_block: bool,
 };
 
-pub fn analyzeContent(root: *Node, frame: *Frame) ContentInfo {
+fn isCheckbox(el: *Element) bool {
+    const input = el.is(Element.Html.Input) orelse return false;
+    return input._input_type == .checkbox;
+}
+
+fn elementSkipsContents(el: *Element, frame: *Frame) bool {
+    const owner = el.ownerFrame(frame) orelse return false;
+    return owner._style_manager.contentSkip(el) == .contents;
+}
+
+pub fn hasVisibleContent(root: *Element, frame: *Frame) bool {
+    return scanContent(root, frame, false).has_visible;
+}
+
+pub fn analyzeContent(root: *Element, frame: *Frame) ContentInfo {
+    return scanContent(root, frame, true);
+}
+
+fn scanContent(root: *Element, frame: *Frame, comptime need_block: bool) ContentInfo {
     var result: ContentInfo = .{ .has_visible = false, .has_block = false };
-    var tw = TreeWalker.FullExcludeSelf.init(root, .{});
+    if (elementSkipsContents(root, frame)) return result;
+
+    var tw = TreeWalker.FlatExcludeSelf.init(root.asNode(), .{ .frame = frame });
     while (tw.next()) |node| {
         if (isSignificantText(node)) {
+            if (isTextVisibilityHidden(node, frame)) continue;
             result.has_visible = true;
-            if (result.has_block) {
-                return result;
-            }
+            if (!need_block or result.has_block) return result;
         } else if (node.is(Element)) |el| {
-            if (!isVisibleElement(el, frame)) {
+            const info = visibleDisplay(el, frame) orelse {
                 tw.skipChildren();
-            } else {
+                continue;
+            };
+            if (!info.hidden) {
                 const tag = el.getTag();
-                if (tag == .img) {
+                if (!result.has_visible and (tag == .img or isCheckbox(el))) {
                     result.has_visible = true;
-                    if (result.has_block) {
-                        return result;
-                    }
+                    if (!need_block or result.has_block) return result;
                 }
-                if (tag.isBlock()) {
+                if (need_block and !result.has_block and tag.isBlock()) {
                     result.has_block = true;
-                    if (result.has_visible) {
-                        return result;
-                    }
+                    if (result.has_visible) return result;
                 }
             }
+            if (elementSkipsContents(el, frame)) tw.skipChildren();
         }
     }
     return result;
@@ -454,20 +508,25 @@ pub fn soleHref(root: *Node, frame: *Frame) ?[]const u8 {
     var found: ?[]const u8 = null;
     var tw = TreeWalker.FullExcludeSelf.init(root, .{});
     while (tw.next()) |node| {
-        if (isSignificantText(node)) return null;
-        const el = node.is(Element) orelse continue;
-        if (!isVisibleElement(el, frame)) {
-            tw.skipChildren();
+        if (isSignificantText(node)) {
+            if (!isTextVisibilityHidden(node, frame)) return null;
             continue;
         }
-        switch (el.getTag()) {
-            .img => return null,
-            .a => if (el.getAttributeInterned("href")) |href| {
-                if (found != null) return null;
-                found = href;
-                tw.skipChildren();
-            },
-            else => {},
+        const el = node.is(Element) orelse continue;
+        const info = visibleDisplay(el, frame) orelse {
+            tw.skipChildren();
+            continue;
+        };
+        if (!info.hidden) {
+            switch (el.getTag()) {
+                .img => return null,
+                .a => if (el.getAttributeInterned("href")) |href| {
+                    if (found != null) return null;
+                    found = href;
+                    tw.skipChildren();
+                },
+                else => {},
+            }
         }
     }
     return found;
@@ -480,13 +539,17 @@ pub fn codeText(allocator: std.mem.Allocator, root: *Node, frame: *Frame) ![]con
     var tw = TreeWalker.FullExcludeSelf.init(root, .{});
     while (tw.next()) |node| {
         if (node.is(Node.CData.Text)) |text| {
-            try aw.writer.writeAll(text.ownData());
+            if (!isTextVisibilityHidden(node, frame)) {
+                try aw.writer.writeAll(text.ownData());
+            }
             continue;
         }
         const el = node.is(Element) orelse continue;
-        if (!isVisibleElement(el, frame)) {
+        const info = visibleDisplay(el, frame) orelse {
             tw.skipChildren();
-        } else if (el.getTag() == .img) {
+            continue;
+        };
+        if (el.getTag() == .img and !info.hidden) {
             try aw.writer.writeAll(el.getAttributeInterned("alt") orelse "");
         }
     }
@@ -521,6 +584,13 @@ test "RenderTree: resolveStrip ignores what other strip bits already drop" {
     // balance toward keeping the shell.
     try testing.expectEqual(false, try shellSurvives(
         \\<nav><p>All of the text on this page lives inside a nav element.</p></nav><main>hi<script>var a_very_long_script_body_that_is_not_content = 1;</script></main>
+    ));
+}
+
+test "RenderTree: resolveStrip ignores visibility:hidden text" {
+    // Hidden dropdown menu text in <nav> should not tip the balance to undo shell stripping.
+    try testing.expectEqual(true, try shellSurvives(
+        \\<nav><div style="visibility:hidden"><p>A very long collapsed dropdown menu that should not count as visible shell prose.</p></div></nav><main><p>Article text.</p></main>
     ));
 }
 
