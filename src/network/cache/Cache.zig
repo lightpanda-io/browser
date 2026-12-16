@@ -44,12 +44,10 @@ pub fn init(allocator: std.mem.Allocator, config: *const lp.Config) !Cache {
         return .{ .kind = .noop };
     };
 
-    const sqlite = SqliteCache.init(
-        allocator,
-        .{ .path = cache_path },
-        config.httpCacheEntryLimit(),
-        config.experimentalFeatures().privatecache,
-    ) catch |err| {
+    const sqlite = SqliteCache.init(allocator, .{ .path = cache_path }, .{
+        .entry_limit = config.httpCacheEntryLimit(),
+        .privatecache = config.experimentalFeatures().privatecache,
+    }) catch |err| {
         log.err(.cache, "failed to init", .{
             .kind = "SqliteCache",
             .path = cache_path,
@@ -85,21 +83,24 @@ pub fn get(self: *Cache, arena: std.mem.Allocator, body_allocator: std.mem.Alloc
     };
 }
 
-/// Stores the response if it is cacheable; returns whether it did. The
-/// candidate's names and values only need to outlive the call.
-pub fn put(self: *Cache, arena: std.mem.Allocator, candidate: CacheCandidate, body: []const u8) !bool {
+/// Queues the response if it is cacheable; returns whether it did. Never
+/// fails: a write that can't be queued is dropped. The candidate's names and
+/// values only need to outlive the call.
+pub fn put(self: *Cache, arena: std.mem.Allocator, candidate: CacheCandidate, body: []const u8) bool {
     switch (self.kind) {
         .noop => return false,
         inline else => |*c| {
-            const req = try tryCache(arena, candidate, self.private_cache) orelse return false;
+            const req = tryCache(arena, candidate, self.private_cache) catch |err| {
+                log.warn(.cache, "put dropped", .{ .url = candidate.url, .err = err });
+                return false;
+            } orelse return false;
             log.debug(.cache, "put", .{ .put = req });
-            try c.put(req, body);
-            return true;
+            return c.put(req, body);
         },
     }
 }
 
-pub fn putScriptCache(self: *Cache, url: []const u8, body: []const u8, bytes: []const u8, muted: bool) !void {
+pub fn putScriptCache(self: *Cache, url: []const u8, body: []const u8, bytes: []const u8, muted: bool) void {
     return switch (self.kind) {
         .noop => {},
         inline else => |*c| c.putScriptCache(url, body, bytes, muted),
@@ -113,20 +114,23 @@ pub fn evict(self: *Cache, url: []const u8) void {
     };
 }
 
-pub fn renew(self: *Cache, arena: std.mem.Allocator, req: RenewResponse) !void {
+pub fn renew(self: *Cache, arena: std.mem.Allocator, req: RenewResponse) void {
     switch (self.kind) {
         .noop => {},
         inline else => |*c| {
             // The 304's headers replace the stored ones, so its Set-Cookie
             // would be stored too.
             var renewed = req;
-            renewed.headers = try withoutSetCookie(arena, req.headers);
-            return c.renew(arena, renewed);
+            renewed.headers = withoutSetCookie(arena, req.headers) catch |err| {
+                log.warn(.cache, "renew dropped", .{ .url = req.url, .err = err });
+                return;
+            };
+            c.renew(renewed);
         },
     }
 }
 
-pub fn clear(self: *Cache) !void {
+pub fn clear(self: *Cache) void {
     return switch (self.kind) {
         .noop => {},
         inline else => |*c| c.clear(),
@@ -840,12 +844,12 @@ test "Cache: renew strips a 304's Set-Cookie" {
         defer arena.deinit();
 
         var cache: Cache = .{
-            .kind = .{ .sqlite = try SqliteCache.init(testing.allocator, .memory, 0, false) },
+            .kind = .{ .sqlite = try SqliteCache.init(testing.allocator, .memory, .{ .writes = .immediate }) },
             .private_cache = mode,
         };
         defer cache.deinit();
 
-        const stored = try cache.put(arena.allocator(), .{
+        const stored = cache.put(arena.allocator(), .{
             .timestamp = test_now,
             .url = "https://example.com",
             .status = 200,
@@ -858,7 +862,7 @@ test "Cache: renew strips a 304's Set-Cookie" {
         }, "hello");
         try testing.expectEqual(true, stored);
 
-        try cache.renew(arena.allocator(), .{
+        cache.renew(arena.allocator(), .{
             .url = "https://example.com",
             .timestamp = test_now + 10,
             .headers = &.{

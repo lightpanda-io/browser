@@ -974,7 +974,7 @@ test "ScriptManager: a cached cross-origin script's code cache doesn't carry mut
     testing.silenceLog(&.{.page_error});
 
     const client = &testing.test_session.browser.http_client;
-    var cache: Cache = .{ .kind = .{ .sqlite = try SqliteCache.init(testing.allocator, .memory, 0, false) } };
+    var cache: Cache = .{ .kind = .{ .sqlite = try SqliteCache.init(testing.allocator, .memory, .{ .writes = .immediate }) } };
     defer cache.deinit();
     const previous = client.cache;
     client.cache = &cache;

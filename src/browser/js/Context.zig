@@ -623,9 +623,7 @@ fn flushModuleCodeCaches(self: *Context, local: *const js.Local) void {
         defer code_cache.deinit();
 
         // A module script is never muted (always fetched in cors mode).
-        self.script_manager.client.cache.putScriptCache(pending.key, pending.text, code_cache.bytes(), false) catch |err| {
-            log.warn(.cache, "put module script cache", .{ .url = pending.url, .err = err });
-        };
+        self.script_manager.client.cache.putScriptCache(pending.key, pending.text, code_cache.bytes(), false);
     }
 }
 

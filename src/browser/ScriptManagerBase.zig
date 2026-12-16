@@ -1224,9 +1224,7 @@ pub const Script = struct {
             return;
         };
         defer allocator.free(bytes);
-        self.manager.client.cache.putScriptCache(sc.key, text, bytes, self.muted) catch |err| {
-            log.warn(.cache, "put script cache", .{ .url = self.url, .err = err });
-        };
+        self.manager.client.cache.putScriptCache(sc.key, text, bytes, self.muted);
     }
 
     // Frame-only: fires load/error on the <script> element itself,

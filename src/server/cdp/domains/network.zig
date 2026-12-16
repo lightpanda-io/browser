@@ -331,7 +331,7 @@ fn clearBrowserCache(cmd: *CDP.Command) !void {
     // Chrome accepts that and clears the jar; reject only on truly malformed JSON.
     const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
     const network = bc.cdp.browser.http_client.network;
-    try network.cache.clear();
+    network.cache.clear();
     return cmd.sendResult(null, .{});
 }
 
