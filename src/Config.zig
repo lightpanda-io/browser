@@ -17,6 +17,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zenai = @import("zenai");
 const lp = @import("lightpanda");
 
@@ -1525,11 +1526,57 @@ test "Config: advertiseHost preserves concrete host when not a wildcard" {
     try std.testing.expectEqualStrings("127.0.0.1", config.advertiseHost());
 }
 
+/// `parseArgs` for an argv. Windows hands a process one command line
+/// instead, which is built from `argv` here.
+fn parseTestArgs(allocator: Allocator, argv: []const [*:0]const u8) !Config {
+    if (comptime builtin.os.tag != .windows) {
+        return parseArgs(allocator, .{ .vector = argv });
+    }
+
+    var utf8_buf: [1024]u8 = undefined;
+    var utf16_buf: [1024]u16 = undefined;
+    const command_line = windowsCommandLine(&utf8_buf, argv);
+    const len = try std.unicode.utf8ToUtf16Le(&utf16_buf, command_line);
+    return parseArgs(allocator, .{ .vector = utf16_buf[0..len] });
+}
+
+/// Joins `argv` into a command line, quoted so that Windows' argument
+/// parsing gives the same arguments back.
+fn windowsCommandLine(buf: []u8, argv: []const [*:0]const u8) []const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    for (argv, 0..) |arg_ptr, i| {
+        const arg = std.mem.span(arg_ptr);
+        if (i != 0) w.writeByte(' ') catch unreachable;
+
+        const quoted = arg.len == 0 or std.mem.findAny(u8, arg, " \t\r\n\"") != null;
+        if (quoted) w.writeByte('"') catch unreachable;
+        var backslashes: usize = 0;
+        for (arg) |c| {
+            switch (c) {
+                '\\' => backslashes += 1,
+                '"' => {
+                    // Backslashes before a quote are doubled, and one more
+                    // escapes the quote itself.
+                    w.splatByteAll('\\', backslashes + 1) catch unreachable;
+                    backslashes = 0;
+                },
+                else => backslashes = 0,
+            }
+            w.writeByte(c) catch unreachable;
+        }
+        if (quoted) {
+            // So are those before the closing quote.
+            w.splatByteAll('\\', backslashes) catch unreachable;
+            w.writeByte('"') catch unreachable;
+        }
+    }
+    return w.buffered();
+}
+
 test "Config: parseArgs refuses a mozilla user-agent" {
     log.expectLog(&.{.app});
     const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--user-agent", "mozilla/1.0" };
-    const proc_args: std.process.Args = .{ .vector = &argv };
-    try std.testing.expectError(error.InvalidArgument, parseArgs(std.testing.allocator, proc_args));
+    try std.testing.expectError(error.InvalidArgument, parseTestArgs(std.testing.allocator, &argv));
 }
 
 test "Config: parseArgs --v8-maglev-invocation-count" {
@@ -1539,27 +1586,23 @@ test "Config: parseArgs --v8-maglev-invocation-count" {
 
     {
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "https://example.com" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(2000, config.v8MaglevInvocationCount());
     }
     {
         const argv = [_][*:0]const u8{ "lightpanda", "serve", "--v8-maglev-invocation-count", "1" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(1, config.v8MaglevInvocationCount());
     }
     {
         const argv = [_][*:0]const u8{ "lightpanda", "serve", "--v8-maglev-invocation-count", "16000" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(16000, config.v8MaglevInvocationCount());
     }
     for ([_][*:0]const u8{ "0", "16001", "70000", "x" }) |value| {
         log.expectLog(&.{.app});
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--v8-maglev-invocation-count", value };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), proc_args));
+        try std.testing.expectError(error.InvalidArgument, parseTestArgs(arena.allocator(), &argv));
     }
 }
 
@@ -1570,21 +1613,18 @@ test "Config: parseArgs --http-version" {
 
     {
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "https://example.com" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(.auto, config.httpVersion());
     }
     {
         const argv = [_][*:0]const u8{ "lightpanda", "serve", "--http-version", "1.1" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(.@"1.1", config.httpVersion());
     }
     {
         log.expectLog(&.{.app});
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--http-version", "3" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        try std.testing.expectError(error.InvalidArgument, parseArgs(std.testing.allocator, proc_args));
+        try std.testing.expectError(error.InvalidArgument, parseTestArgs(std.testing.allocator, &argv));
     }
 }
 
@@ -1595,33 +1635,28 @@ test "Config: parseArgs --http-session-timeout" {
 
     {
         const argv = [_][*:0]const u8{ "lightpanda", "serve" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(60_000, config.httpSessionTimeout());
     }
     {
         // 0 disables the reaper
         const argv = [_][*:0]const u8{ "lightpanda", "serve", "--http-session-timeout", "0" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(null, config.httpSessionTimeout());
     }
     {
         const argv = [_][*:0]const u8{ "lightpanda", "mcp" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(null, config.httpSessionTimeout());
     }
     {
         const argv = [_][*:0]const u8{ "lightpanda", "mcp", "--http-session-timeout", "600" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(600_000, config.httpSessionTimeout());
     }
     {
         const argv = [_][*:0]const u8{ "lightpanda", "mcp", "--http-session-timeout", "0" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(null, config.httpSessionTimeout());
     }
 }
@@ -1632,34 +1667,34 @@ test "Config: mcp --tools and --list-tools" {
 
     {
         const argv = [_][*:0]const u8{ "lightpanda", "mcp" };
-        const config = try parseArgs(arena.allocator(), .{ .vector = &argv });
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(McpTools.full, config.mcpTools());
         try std.testing.expectEqual(false, config.mode.mcp.list_tools);
     }
     {
         const argv = [_][*:0]const u8{ "lightpanda", "mcp", "--tools", "goto,tree" };
-        const config = try parseArgs(arena.allocator(), .{ .vector = &argv });
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(try lp.mcp.tools.parseEnabled("tree,goto"), config.mcpTools());
     }
     {
         const argv = [_][*:0]const u8{ "lightpanda", "mcp", "--tools", "goto", "--tools", "tree,goto" };
-        const config = try parseArgs(arena.allocator(), .{ .vector = &argv });
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(try lp.mcp.tools.parseEnabled("goto,tree"), config.mcpTools());
     }
     {
         log.expectLog(&.{.app});
         const argv = [_][*:0]const u8{ "lightpanda", "mcp", "--tools", "goto,markdwon" };
-        try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), .{ .vector = &argv }));
+        try std.testing.expectError(error.InvalidArgument, parseTestArgs(arena.allocator(), &argv));
     }
     {
         const argv = [_][*:0]const u8{ "lightpanda", "mcp", "--list-tools" };
-        const config = try parseArgs(arena.allocator(), .{ .vector = &argv });
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(true, config.mode.mcp.list_tools);
     }
     {
         log.expectLog(&.{.app});
         const argv = [_][*:0]const u8{ "lightpanda", "mcp", "--tools" };
-        try std.testing.expectError(error.MissingArgument, parseArgs(arena.allocator(), .{ .vector = &argv }));
+        try std.testing.expectError(error.MissingArgument, parseTestArgs(arena.allocator(), &argv));
     }
 }
 
@@ -1678,8 +1713,7 @@ test "Config: httpMaxConcurrent default scales with --cdp-max-connections on ser
         .{ .argv = &.{ "lightpanda", "mcp" }, .expected = 40 },
     };
     for (cases) |case| {
-        const proc_args: std.process.Args = .{ .vector = case.argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), case.argv);
         try std.testing.expectEqual(case.expected, config.httpMaxConcurrent());
     }
 }
@@ -1690,16 +1724,14 @@ test "Config: parseArgs --dump tells a url from a misspelt format" {
 
     {
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--dump", "markdown.com" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqual(.html, config.mode.fetch.dump);
         try std.testing.expectEqualStrings("markdown.com", config.mode.fetch.url.items[0]);
     }
     {
         log.expectLog(&.{.app});
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--dump", "markdwon", "https://example.com" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), proc_args));
+        try std.testing.expectError(error.InvalidArgument, parseTestArgs(arena.allocator(), &argv));
     }
 }
 
@@ -1709,15 +1741,13 @@ test "Config: parseArgs tells a url from a misspelt command" {
 
     {
         const argv = [_][*:0]const u8{ "lightpanda", "version.io" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expectEqualStrings("version.io", config.mode.fetch.url.items[0]);
     }
     {
         log.expectLog(&.{.app});
         const argv = [_][*:0]const u8{ "lightpanda", "versoin" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        try std.testing.expectError(error.UnknownCommand, parseArgs(arena.allocator(), proc_args));
+        try std.testing.expectError(error.UnknownCommand, parseTestArgs(arena.allocator(), &argv));
     }
 }
 
@@ -1810,14 +1840,12 @@ test "Config: parseArgs refuses an invalid --locale and --timezone" {
     {
         log.expectLog(&.{.app});
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--locale", "en_US" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        try std.testing.expectError(error.InvalidArgument, parseArgs(std.testing.allocator, proc_args));
+        try std.testing.expectError(error.InvalidArgument, parseTestArgs(std.testing.allocator, &argv));
     }
     {
         log.expectLog(&.{.app});
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--timezone", "Europe/ Paris" };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        try std.testing.expectError(error.InvalidArgument, parseArgs(std.testing.allocator, proc_args));
+        try std.testing.expectError(error.InvalidArgument, parseTestArgs(std.testing.allocator, &argv));
     }
 }
 
@@ -1841,8 +1869,7 @@ test "Config: parseArgs refuses an invalid --http-header" {
     for (invalid) |header| {
         log.expectLog(&.{.app});
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--http-header", header };
-        const proc_args: std.process.Args = .{ .vector = &argv };
-        try std.testing.expectError(error.InvalidArgument, parseArgs(std.testing.allocator, proc_args));
+        try std.testing.expectError(error.InvalidArgument, parseTestArgs(std.testing.allocator, &argv));
     }
 }
 
@@ -1858,8 +1885,7 @@ test "Config: parseArgs accumulates repeated list flags" {
         "--block-cidrs",      "-10.0.0.42/32",
         "http://example.com",
     };
-    const proc_args: std.process.Args = .{ .vector = &argv };
-    const config = try parseArgs(arena.allocator(), proc_args);
+    const config = try parseTestArgs(arena.allocator(), &argv);
 
     var paths = config.adblockLists().?;
     try std.testing.expectEqualStrings("easylist.txt", paths.next().?);
@@ -1882,8 +1908,7 @@ test "Config: parseArgs collects --http-header" {
         "--http-header",      " \tX-Empty \t: \t",
         "http://example.com",
     };
-    const proc_args: std.process.Args = .{ .vector = &argv };
-    const config = try parseArgs(arena.allocator(), proc_args);
+    const config = try parseTestArgs(arena.allocator(), &argv);
 
     const headers = config.httpHeaders();
     try std.testing.expectEqual(2, headers.len);
@@ -2083,7 +2108,7 @@ test "Config: parseArgs --load-resources defaults stylesheets on for mcp and age
         .{ .argv = &.{ "lightpanda", "fetch", "--load-resources", "beacon", "https://example.com" }, .stylesheet = false, .image = false, .beacon = true },
     };
     for (cases) |case| {
-        const config = try parseArgs(arena.allocator(), .{ .vector = case.argv });
+        const config = try parseTestArgs(arena.allocator(), case.argv);
         const resources = config.loadResources();
         try std.testing.expectEqual(case.stylesheet, resources.stylesheet);
         try std.testing.expectEqual(case.image, resources.image);
@@ -2105,7 +2130,7 @@ test "Config: --unix-socket rejects TCP flags and bad paths" {
     for (cases) |vector| {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
-        try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), .{ .vector = vector }));
+        try std.testing.expectError(error.InvalidArgument, parseTestArgs(arena.allocator(), vector));
     }
 }
 
@@ -2113,6 +2138,6 @@ test "Config: --unix-socket" {
     const vector = [_][*:0]const u8{ "lightpanda", "serve", "--unix-socket", "/tmp/lp.sock", "--protocol", "webdriver" };
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const config = try parseArgs(arena.allocator(), .{ .vector = &vector });
+    const config = try parseTestArgs(arena.allocator(), &vector);
     try std.testing.expectEqualStrings("/tmp/lp.sock", config.mode.serve.unix_socket.?);
 }
