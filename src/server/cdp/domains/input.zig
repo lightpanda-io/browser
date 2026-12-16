@@ -17,6 +17,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const log = @import("lightpanda").log;
 const CDP = @import("../CDP.zig");
 const Frame = @import("../../../browser/Frame.zig");
 const Touch = @import("../../../browser/webapi/event/Touch.zig");
@@ -54,6 +55,10 @@ fn dispatchKeyEvent(cmd: *CDP.Command) !void {
         autoRepeat: bool = false,
         // Reported as keyCode and which by keydown and keyup, as in Chrome.
         windowsVirtualKeyCode: u32 = 0,
+        // Editing commands to run in place of the key's default action, unless
+        // the keydown is cancelled. Browser Use selects a field's text with
+        // `selectAll` before typing over it; Puppeteer sends them on macOS.
+        commands: []const []const u8 = &.{},
         // Many optional parameters are not implemented yet, see documentation url.
 
         const Type = enum {
@@ -93,6 +98,9 @@ fn dispatchKeyEvent(cmd: *CDP.Command) !void {
             const event = try KeyboardEvent.initTrusted(comptime .wrap("keydown"), opts, frame);
             const prevented = try Frame.user_input.triggerKeyDown(frame, event, text);
             target.suppress_next_char = prevented and text == null;
+            if (!prevented) {
+                try runEditingCommands(frame, params.commands);
+            }
         },
         .keyUp => {
             const event = try KeyboardEvent.initTrusted(comptime .wrap("keyup"), opts, frame);
@@ -108,6 +116,17 @@ fn dispatchKeyEvent(cmd: *CDP.Command) !void {
             const event = try KeyboardEvent.initTrusted(comptime .wrap("keypress"), opts, frame);
             try Frame.user_input.typeChar(frame, element, event, t);
         },
+    }
+}
+
+// Chrome looks editing commands up by name, ignoring case.
+fn runEditingCommands(frame: *Frame, commands: []const []const u8) !void {
+    for (commands) |command| {
+        if (std.ascii.eqlIgnoreCase(command, "selectAll")) {
+            try Frame.user_input.selectAll(frame);
+        } else {
+            log.debug(.not_implemented, "Input.dispatchKeyEvent", .{ .param = "commands", .command = command });
+        }
     }
 }
 
@@ -414,6 +433,46 @@ test "cdp.input: dispatchKeyEvent exposes autoRepeat on keyboard events" {
     const expected = "keydown:Backspace:false,keydown:Backspace:true,keyup:Backspace:false," ++
         "keydown:Backspace:false,keydown:Backspace:true,keyup:Backspace:false,keydown:a:true,keypress:a:true,keyup:a:true,keypress:a:true";
     try testing.expectEqualSlices(u8, expected, actual);
+}
+
+test "cdp.input: dispatchKeyEvent runs the selectAll editing command" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{});
+    const page = try bc.session.createPage();
+    const frame = page.frame().?;
+
+    try frame.navigate("http://localhost:9582/src/browser/tests/mcp_actions.html", .{ .reason = .address_bar, .kind = .{ .push = null } });
+    try testing.waitForPage(bc);
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\const inp = document.getElementById('inp');
+        \\inp.value = 'old';
+        \\inp.focus();
+        \\inp.setSelectionRange(3, 3);
+    , null);
+
+    // Browser Use's agent recipe: a bare "a" carrying the command, no modifier.
+    try ctx.processMessage(.{ .id = 1, .method = "Input.dispatchKeyEvent", .params = .{ .type = "rawKeyDown", .key = "a", .code = "KeyA", .commands = &[_][]const u8{"selectAll"} } });
+    try ctx.processMessage(.{ .id = 2, .method = "Input.dispatchKeyEvent", .params = .{ .type = "keyUp", .key = "a", .code = "KeyA" } });
+    try testing.expect((try ls.local.compileAndRun("inp.selectionStart === 0 && inp.selectionEnd === 3", null)).isTrue());
+    try ctx.processMessage(.{ .id = 3, .method = "Input.insertText", .params = .{ .text = "new" } });
+    try testing.expect((try ls.local.compileAndRun("inp.value === 'new'", null)).isTrue());
+
+    // Names are matched without case, as Chrome does ("SelectAll" from Browser Use's fill_input).
+    _ = try ls.local.compileAndRun("inp.setSelectionRange(3, 3)", null);
+    try ctx.processMessage(.{ .id = 4, .method = "Input.dispatchKeyEvent", .params = .{ .type = "rawKeyDown", .key = "a", .code = "KeyA", .commands = &[_][]const u8{"SelectAll"} } });
+    try testing.expect((try ls.local.compileAndRun("inp.selectionStart === 0 && inp.selectionEnd === 3", null)).isTrue());
+
+    // A cancelled keydown runs no command.
+    _ = try ls.local.compileAndRun("inp.setSelectionRange(3, 3); inp.addEventListener('keydown', (e) => e.preventDefault())", null);
+    try ctx.processMessage(.{ .id = 5, .method = "Input.dispatchKeyEvent", .params = .{ .type = "rawKeyDown", .key = "a", .code = "KeyA", .commands = &[_][]const u8{"selectAll"} } });
+    try testing.expect((try ls.local.compileAndRun("inp.selectionStart === 3 && inp.selectionEnd === 3", null)).isTrue());
 }
 
 test "cdp.input: insertText replaces select()ed value of email and number inputs" {
