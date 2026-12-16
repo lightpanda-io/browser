@@ -17,11 +17,9 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const js = @import("../js/js.zig");
-const Frame = @import("../Frame.zig");
-const GenericIterator = @import("collections/iterator.zig").Entry;
 
 pub fn registerTypes() []const type {
-    return &.{ MimeTypeArray, MimeType, ValueIterator };
+    return &.{ MimeTypeArray, MimeType };
 }
 
 const MimeTypeArray = @This();
@@ -53,18 +51,6 @@ const MimeType = struct {
     };
 };
 
-fn values(_: *const MimeTypeArray, frame: *Frame) !*ValueIterator {
-    return .init(.{}, frame);
-}
-
-const ValueIterator = GenericIterator(Iterator, null);
-
-const Iterator = struct {
-    pub fn next(_: *Iterator, _: *Frame) ?*MimeType {
-        return null;
-    }
-};
-
 pub const JsApi = struct {
     pub const bridge = js.Bridge(MimeTypeArray);
 
@@ -93,5 +79,5 @@ pub const JsApi = struct {
     }.wrap, .{});
 
     pub const namedItem = bridge.function(MimeTypeArray.getByName, .{});
-    pub const symbol_iterator = bridge.iterator(MimeTypeArray.values, .{});
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
 };

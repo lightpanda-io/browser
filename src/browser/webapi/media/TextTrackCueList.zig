@@ -64,6 +64,7 @@ pub const JsApi = struct {
 
     pub const length = bridge.accessor(TextTrackCueList.getLength, null, .{});
     pub const @"[]" = bridge.indexed(TextTrackCueList.item, getIndexes, .{ .null_as_undefined = true });
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
     pub const getCueById = bridge.function(TextTrackCueList.getCueById, .{});
 
     fn getIndexes(self: *TextTrackCueList, exec: *const js.Execution) !js.Array {

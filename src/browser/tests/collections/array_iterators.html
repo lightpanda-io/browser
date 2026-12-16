@@ -4,6 +4,9 @@
 
 <form><input name=r type=radio><input name=r type=radio></form>
 <p class="a b">x</p>
+<select id=sel><option>a<option>b</select>
+<svg><polyline id=pl points="1 2 3 4" transform="translate(1 2) scale(3)" requiredExtensions="a b"/></svg>
+<style>@media screen, print { p { color: red } } p { color: blue }</style>
 
 <!--
 Web IDL: NodeList and DOMTokenList have %Array.prototype%'s forEach, entries,
@@ -31,6 +34,56 @@ Chrome 158.
   testing.expectEqual(true, RadioNodeList.prototype.forEach === A.forEach);
   testing.expectEqual(true, HTMLFormControlsCollection.prototype[Symbol.iterator] === A.values);
   testing.expectEqual(false, "forEach" in HTMLCollection.prototype);
+}
+</script>
+
+<!--
+Web IDL: every interface with an indexed getter has %Array.prototype%.values
+as @@iterator, and no forEach, entries, keys or values unless it's iterable.
+Values from Chrome 159.
+-->
+<script id=indexed_getter_interfaces>
+{
+  const A = Array.prototype;
+  const interfaces = [
+    HTMLAllCollection, DOMStringList, StyleSheetList, CSSRuleList, MediaList,
+    NamedNodeMap, FileList, DataTransferItemList, PluginArray, MimeTypeArray,
+    TouchList, TextTrackList, TextTrackCueList, HTMLFormElement, HTMLSelectElement,
+    CSSStyleDeclaration, SVGPointList, SVGStringList, SVGTransformList,
+  ];
+  for (const C of interfaces) {
+    testing.expectEqual(true, C.prototype[Symbol.iterator] === A.values);
+    const d = Object.getOwnPropertyDescriptor(C.prototype, Symbol.iterator);
+    testing.expectEqual("w-c", `${d.writable ? "w" : "-"}${d.enumerable ? "e" : "-"}${d.configurable ? "c" : "-"}`);
+    for (const k of ["forEach", "entries", "keys", "values"]) {
+      testing.expectEqual(false, k in C.prototype);
+    }
+  }
+
+  testing.expectEqual(document.all.length, [...document.all].length);
+  testing.expectEqual(["a", "b"], [...document.getElementById("sel")].map((o) => o.text));
+  testing.expectEqual(2, [...document.forms[0]].length);
+  testing.expectEqual(["class"], [...document.querySelector("p").attributes].map((a) => a.name));
+  const sheet = [...document.styleSheets].at(-1);
+  testing.expectEqual(2, [...sheet.cssRules].length);
+  testing.expectEqual(["screen", "print"], [...sheet.cssRules[0].media]);
+  testing.expectEqual(0, [...document.createElement("video").textTracks].length);
+  testing.expectEqual(0, [...new DataTransfer().items].length);
+
+  const style = document.createElement("div").style;
+  style.color = "red";
+  style.width = "1px";
+  testing.expectEqual("color", style[0]);
+  testing.expectEqual(undefined, style[2]);
+  testing.expectEqual(["color", "width"], [...style]);
+
+  const pl = document.getElementById("pl");
+  testing.expectEqual(3, pl.points[1].x);
+  testing.expectEqual(undefined, pl.points[2]);
+  testing.expectEqual([1, 3], [...pl.points].map((p) => p.x));
+  testing.expectEqual(["a", "b"], [...pl.requiredExtensions]);
+  testing.expectEqual(undefined, pl.requiredExtensions[2]);
+  testing.expectEqual([2, 3], [...pl.transform.baseVal].map((t) => t.type));
 }
 </script>
 

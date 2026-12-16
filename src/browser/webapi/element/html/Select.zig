@@ -622,6 +622,7 @@ pub const JsApi = struct {
     pub const validity = bridge.accessor(Select.getValidity, null, .{});
     pub const validationMessage = bridge.accessor(Select.getValidationMessage, null, .{});
     pub const @"[int]" = bridge.indexed(Select.getOptionAt, null, .{ .null_as_undefined = true });
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
     pub const item = bridge.function(Select.item, .{});
     pub const namedItem = bridge.function(Select.namedItem, .{});
     pub const add = bridge.function(Select.add, .{ .ce_reactions = true });

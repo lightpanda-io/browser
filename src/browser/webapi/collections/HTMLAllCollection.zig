@@ -22,9 +22,7 @@ const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
 const Node = @import("../Node.zig");
 const Element = @import("../Element.zig");
-const TreeWalker = @import("../TreeWalker.zig");
 const NodeLive = @import("node_live.zig").NodeLive;
-const Execution = js.Execution;
 
 const HTMLAllCollection = @This();
 
@@ -92,23 +90,6 @@ pub fn callable(self: *HTMLAllCollection, arg: CAllAsFunctionArg, frame: *Frame)
     };
 }
 
-pub fn iterator(self: *HTMLAllCollection, exec: *const Execution) !*Iterator {
-    return Iterator.init(.{
-        .list = self,
-        .tw = self._nodes._tw.clone(),
-    }, exec);
-}
-
-const GenericIterator = @import("iterator.zig").Entry;
-pub const Iterator = GenericIterator(struct {
-    list: *HTMLAllCollection,
-    tw: TreeWalker.FullExcludeSelf,
-
-    pub fn next(self: *@This(), _: *const Execution) ?*Element {
-        return self.list._nodes.nextTw(&self.tw);
-    }
-}, null);
-
 pub const JsApi = struct {
     pub const bridge = js.Bridge(HTMLAllCollection);
 
@@ -144,7 +125,7 @@ pub const JsApi = struct {
     }.wrap, .{});
 
     pub const namedItem = bridge.function(HTMLAllCollection.getByName, .{});
-    pub const symbol_iterator = bridge.iterator(HTMLAllCollection.iterator, .{});
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
 
     pub const callable = bridge.callable(HTMLAllCollection.callable, .{});
 };

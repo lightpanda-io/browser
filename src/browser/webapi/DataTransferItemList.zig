@@ -66,34 +66,6 @@ pub fn clear(self: *DataTransferItemList, frame: *Frame) !void {
     return self._data_transfer.clearItems(frame);
 }
 
-pub fn iterator(self: *DataTransferItemList, exec: *const js.Execution) !*Iterator {
-    return Iterator.init(.{
-        .index = 0,
-        .list = self,
-    }, exec);
-}
-
-const GenericIterator = @import("collections/iterator.zig").Entry;
-pub const Iterator = GenericIterator(struct {
-    index: u32,
-    list: *DataTransferItemList,
-
-    pub fn acquireRef(self: *@This()) void {
-        self.list.acquireRef();
-    }
-
-    pub fn releaseRef(self: *@This(), group: *PageGroup) void {
-        self.list.releaseRef(group);
-    }
-
-    pub fn next(self: *@This(), _: *const js.Execution) ?*DataTransferItem {
-        const index = self.index;
-        const it = self.list.item(index) orelse return null;
-        self.index = index + 1;
-        return it;
-    }
-}, null);
-
 pub const JsApi = struct {
     pub const bridge = js.Bridge(DataTransferItemList);
 
@@ -107,7 +79,7 @@ pub const JsApi = struct {
     pub const remove = bridge.function(DataTransferItemList.remove, .{});
     pub const clear = bridge.function(DataTransferItemList.clear, .{});
     pub const @"[]" = bridge.indexed(DataTransferItemList.item, getIndexes, .{ .null_as_undefined = true });
-    pub const symbol_iterator = bridge.iterator(DataTransferItemList.iterator, .{});
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
 
     fn getIndexes(self: *DataTransferItemList, exec: *const js.Execution) !js.Array {
         const len = self.getLength();

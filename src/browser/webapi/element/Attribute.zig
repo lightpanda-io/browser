@@ -26,7 +26,6 @@ const Factory = @import("../../Factory.zig");
 
 const Node = @import("../Node.zig");
 const Element = @import("../Element.zig");
-const GenericIterator = @import("../collections/iterator.zig").Entry;
 
 const String = lp.String;
 const Allocator = std.mem.Allocator;
@@ -35,7 +34,6 @@ pub fn registerTypes() []const type {
     return &.{
         Attribute,
         NamedNodeMap,
-        NamedNodeMap.Iterator,
     };
 }
 
@@ -678,21 +676,6 @@ pub const NamedNodeMap = struct {
         return self.removeByName(try self._element.attributeNameNS(namespace, local_name, frame), frame);
     }
 
-    pub fn iterator(self: *const NamedNodeMap, frame: *Frame) !*Iterator {
-        return .init(.{ .list = self }, frame);
-    }
-
-    pub const Iterator = GenericIterator(struct {
-        index: usize = 0,
-        list: *const NamedNodeMap,
-
-        pub fn next(self: *@This(), frame: *Frame) !?*Attribute {
-            const index = self.index;
-            self.index = index + 1;
-            return self.list.getAtIndex(index, frame);
-        }
-    }, null);
-
     pub const JsApi = struct {
         pub const bridge = js.Bridge(NamedNodeMap);
 
@@ -750,7 +733,7 @@ pub const NamedNodeMap = struct {
             }
             return self.getAtIndex(@intCast(index), frame);
         }
-        pub const symbol_iterator = bridge.iterator(NamedNodeMap.iterator, .{});
+        pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
     };
 };
 

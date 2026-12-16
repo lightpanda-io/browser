@@ -358,6 +358,7 @@ pub const JsApi = struct {
     };
 
     pub const @"[int]" = bridge.indexed(Form.getAtIndex, null, .{ .null_as_undefined = true });
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
     pub const @"[str]" = bridge.namedIndexed(Form.namedItem, null, null, null, struct {
         fn wrap(self: *Form, field_name: []const u8, frame: *Frame) !u32 {
             if (field_name.len == 0) {

@@ -119,6 +119,7 @@ pub const JsApi = struct {
 
     pub const length = bridge.accessor(TextTrackList.getLength, null, .{});
     pub const @"[]" = bridge.indexed(TextTrackList.item, getIndexes, .{ .null_as_undefined = true });
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
     pub const getTrackById = bridge.function(TextTrackList.getTrackById, .{});
     pub const onchange = EventTarget.handlerAccessor(TextTrackList, "change");
     pub const onaddtrack = EventTarget.handlerAccessor(TextTrackList, "addtrack");

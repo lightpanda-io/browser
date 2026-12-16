@@ -99,5 +99,6 @@ pub const JsApi = struct {
     pub const length = bridge.accessor(MediaList.getLength, null, .{});
     pub const item = bridge.function(MediaList.item, .{});
     pub const @"[]" = bridge.indexed(MediaList.item, null, .{ .null_as_undefined = true });
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
     pub const toString = bridge.function(MediaList.getMediaText, .{});
 };

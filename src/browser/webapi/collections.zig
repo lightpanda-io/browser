@@ -32,7 +32,6 @@ pub fn registerTypes() []const type {
         HTMLCollection,
         @import("collections/NodeList.zig"),
         @import("collections/HTMLAllCollection.zig"),
-        @import("collections/HTMLAllCollection.zig").Iterator,
         HTMLOptionsCollection,
         HTMLFormControlsCollection,
         RadioNodeList,
