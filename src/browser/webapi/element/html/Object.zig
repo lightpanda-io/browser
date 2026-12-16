@@ -24,6 +24,7 @@ const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 
 const HtmlElement = @import("../Html.zig");
+const Form = @import("Form.zig");
 
 const Object = @This();
 
@@ -36,6 +37,10 @@ pub fn asElement(self: *Object) *Element {
 }
 pub fn asNode(self: *Object) *Node {
     return self.asElement().asNode();
+}
+
+fn getForm(self: *Object) ?*Form {
+    return Form.ownerOf(self.asElement());
 }
 
 pub const JsApi = struct {
@@ -63,4 +68,5 @@ pub const JsApi = struct {
     pub const archive = reflect.string("archive");
     pub const @"align" = reflect.string("align");
     pub const name = reflect.string("name");
+    pub const form = bridge.accessor(Object.getForm, null, .{});
 };

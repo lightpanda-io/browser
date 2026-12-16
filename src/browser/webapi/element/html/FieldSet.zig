@@ -26,6 +26,7 @@ const Element = @import("../../Element.zig");
 const collections = @import("../../collections.zig");
 
 const HtmlElement = @import("../Html.zig");
+const Form = @import("Form.zig");
 
 const FieldSet = @This();
 
@@ -38,6 +39,10 @@ pub fn asElement(self: *FieldSet) *Element {
 }
 pub fn asNode(self: *FieldSet) *Node {
     return self.asElement().asNode();
+}
+
+fn getForm(self: *FieldSet) ?*Form {
+    return Form.ownerOf(self.asElement());
 }
 
 fn getElements(self: *FieldSet, frame: *Frame) collections.NodeLive(.listed) {
@@ -57,6 +62,7 @@ pub const JsApi = struct {
     pub const disabled = reflect.boolean("disabled");
     pub const name = reflect.string("name");
     pub const @"type" = bridge.property("fieldset", .{ .template = false, .readonly = true });
+    pub const form = bridge.accessor(FieldSet.getForm, null, .{});
     pub const elements = bridge.accessor(FieldSet.getElements, null, .{ .cache = .{ .internal = 1 } });
 };
 

@@ -26,6 +26,7 @@ const Frame = @import("../../../Frame.zig");
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 const HtmlElement = @import("../Html.zig");
+const Form = @import("Form.zig");
 const TreeWalker = @import("../../TreeWalker.zig");
 const Select = @import("Select.zig");
 
@@ -148,6 +149,11 @@ fn setSelectedness(self: *Option, selected: bool) void {
     }
 }
 
+fn getForm(self: *Option) ?*Form {
+    const select = self.ownerSelect() orelse return null;
+    return select.getForm();
+}
+
 /// The <select> whose list of options holds this option.
 pub fn ownerSelect(self: *Option) ?*Select {
     const parent = self.asNode().parentNode() orelse return null;
@@ -204,6 +210,7 @@ pub const JsApi = struct {
     pub const selected = bridge.accessor(Option.getSelected, Option.setSelected, .{});
     pub const defaultSelected = bridge.accessor(Option.getDefaultSelected, Option.setDefaultSelected, .{ .ce_reactions = true });
     pub const disabled = reflect.boolean("disabled");
+    pub const form = bridge.accessor(Option.getForm, null, .{});
     pub const index = bridge.accessor(Option.getIndex, null, .{});
 };
 
