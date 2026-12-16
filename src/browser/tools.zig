@@ -903,7 +903,7 @@ pub fn evalScript(
     script: []const u8,
 ) ToolError!ToolResult {
     const z = try arena.dupeSentinel(u8, script, 0);
-    const page = try ensurePage(session, registry, null, null);
+    const page = try ensurePage(arena, session, registry, null, null);
     return runEval(arena, page, z, null, .default, .text);
 }
 
@@ -922,7 +922,7 @@ pub fn extract(
     if (!valid) return error.InvalidParams;
 
     const script = try std.mem.concatWithSentinel(arena, u8, &.{ schema_walker_prefix, schema_json, schema_walker_suffix }, 0);
-    const page = try ensurePage(session, registry, null, null);
+    const page = try ensurePage(arena, session, registry, null, null);
     var result = try runEval(arena, page, script, null, .default, .text);
     // Checked here, on the full text: callers cap what they pass on.
     if (!result.is_error) result.no_data = isEmptyJson(arena, result.text);
@@ -1083,7 +1083,8 @@ fn navErrorNote(arena: std.mem.Allocator, frame: *const lp.Frame) !?[]const u8 {
 
 fn execGoto(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError![]const u8 {
     const args = try parseArgs(GotoParams, arena, arguments);
-    const result = try performGoto(session, registry, args.url, .{ .timeout = args.timeout, .wait_until = args.waitUntil });
+    const url = try resolveNavigationUrl(arena, session.currentFrame(), args.url);
+    const result = try performGoto(session, registry, url, .{ .timeout = args.timeout, .wait_until = args.waitUntil });
     const status = if (session.currentFrame()) |frame| navStatus(arena, frame) else "unknown";
     return switch (result) {
         .completed => arena.print("Navigated. HTTP {s}.", .{status}),
@@ -1144,7 +1145,7 @@ fn execMarkdown(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeR
     };
     const args = try parseArgsOrDefault(Params, arena, arguments);
     const timer: std.Io.Timestamp = .now(lp.io, .boot);
-    const page = try ensurePage(session, registry, args.url, args.timeout);
+    const page = try ensurePage(arena, session, registry, args.url, args.timeout);
     // Resolved hrefs land in local_arena, and no JS call returns to reset it.
     defer page.resetLocalArena();
 
@@ -1212,7 +1213,7 @@ const HtmlParams = struct {
 
 fn execHtml(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError![]const u8 {
     const args = try parseArgsOrDefault(HtmlParams, arena, arguments);
-    const page = try ensurePage(session, registry, args.url, args.timeout);
+    const page = try ensurePage(arena, session, registry, args.url, args.timeout);
     defer page.resetLocalArena();
 
     const target = try resolveScope(session, registry, page, args.selector, args.backendNodeId);
@@ -1239,7 +1240,7 @@ fn execScreenshot(arena: std.mem.Allocator, session: *lp.Session, registry: *Nod
     } else if (!inline_image) {
         return .{ .text = "pass `path`: this client cannot display an inline image", .is_error = true };
     }
-    const page = try ensurePage(session, registry, args.url, args.timeout);
+    const page = try ensurePage(arena, session, registry, args.url, args.timeout);
     const scope = try resolveScope(session, registry, page, args.selector, args.backendNodeId);
     const state = lp.RenderTree.resolve(arena, scope, args.strip, page) catch return ToolError.OutOfMemory;
     var opts: lp.screenshot.Opts = .fromViewport(page.page.getViewport(), args.fullPage, args.mode);
@@ -1279,7 +1280,7 @@ fn execLinks(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
         timeout: ?u32 = null,
     };
     const args = try parseArgsOrDefault(Params, arena, arguments);
-    const page = try ensurePage(session, registry, args.url, args.timeout);
+    const page = try ensurePage(arena, session, registry, args.url, args.timeout);
 
     var links_list = lp.links.collectLinks(arena, page.document.asNode(), page) catch
         return ToolError.InternalError;
@@ -1301,7 +1302,7 @@ fn execTree(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegis
         delta: bool = false,
     };
     const args = try parseArgsOrDefault(TreeParams, arena, arguments);
-    const page = try ensurePage(session, registry, args.url, args.timeout);
+    const page = try ensurePage(arena, session, registry, args.url, args.timeout);
 
     const root_node = (try resolveOptionalNode(registry, args.backendNodeId)) orelse page.document.asNode();
     const st = lp.SemanticTree.init(arena, root_node, .{ .persisted = registry }, page, .{
@@ -1445,7 +1446,7 @@ fn execNodeDetails(arena: std.mem.Allocator, session: *lp.Session, registry: *No
 
 fn execInteractiveElements(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError![]const u8 {
     const args = try parseArgsOrDefault(UrlParams, arena, arguments);
-    const page = try ensurePage(session, registry, args.url, args.timeout);
+    const page = try ensurePage(arena, session, registry, args.url, args.timeout);
 
     const elements = lp.interactive.collectInteractiveElements(page.document.asNode(), arena, page) catch
         return ToolError.InternalError;
@@ -1456,7 +1457,7 @@ fn execInteractiveElements(arena: std.mem.Allocator, session: *lp.Session, regis
 
 fn execStructuredData(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError![]const u8 {
     const args = try parseArgsOrDefault(UrlParams, arena, arguments);
-    const page = try ensurePage(session, registry, args.url, args.timeout);
+    const page = try ensurePage(arena, session, registry, args.url, args.timeout);
 
     const data = lp.structured_data.collectStructuredData(page.document.asNode(), arena, page) catch
         return ToolError.InternalError;
@@ -1470,7 +1471,7 @@ fn execDetectForms(arena: std.mem.Allocator, session: *lp.Session, registry: *No
         includeValidation: bool = false,
     };
     const args = try parseArgsOrDefault(Params, arena, arguments);
-    const page = try ensurePage(session, registry, args.url, args.timeout);
+    const page = try ensurePage(arena, session, registry, args.url, args.timeout);
 
     const forms_data = lp.forms.collectForms(arena, page.document.asNode(), page, args.includeValidation) catch
         return ToolError.InternalError;
@@ -1575,7 +1576,7 @@ fn beginEvaluate(
     on_pending: enum { wait, hand_back },
     encoding: ValueEncoding,
 ) ToolError!StartedEvaluate {
-    const page = try ensurePage(session, registry, args.url, args.timeout);
+    const page = try ensurePage(arena, session, registry, args.url, args.timeout);
 
     const prelude = bridgePrelude(arena, &session.bridge_store) catch return ToolError.OutOfMemory;
     _ = try runEval(arena, page, prelude, null, .default, .text);
@@ -2850,8 +2851,9 @@ pub fn renderJson(arena: std.mem.Allocator, value: anytype, options: std.json.St
     return std.json.Stringify.valueAlloc(arena, value, options) catch ToolError.InternalError;
 }
 
-fn ensurePage(session: *lp.Session, registry: *NodeRegistry, url: ?[:0]const u8, timeout: ?u32) ToolError!*lp.Frame {
-    if (url) |u| {
+fn ensurePage(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, url: ?[:0]const u8, timeout: ?u32) ToolError!*lp.Frame {
+    if (url) |raw| {
+        const u = try resolveNavigationUrl(arena, session.currentFrame(), raw);
         if (session.currentFrame()) |frame| {
             const is_loaded = frame._parse_state != .pre and frame._last_navigate_error == null;
             // Reloading would discard what a redirect or in-page navigation did.
@@ -2882,6 +2884,26 @@ pub const StartedGoto = union(enum) {
     /// What is wrong with the arguments; nothing was navigated.
     invalid: []const u8,
 };
+
+/// A link copied from a page's markdown or HTML may come as the page wrote it,
+/// so a relative reference resolves against `frame` as following the link
+/// would. Anything else keeps address-bar handling, where `example.com` is a
+/// host: a bare `page.html` is ambiguous and stays a host too.
+fn resolveNavigationUrl(arena: std.mem.Allocator, frame: ?*lp.Frame, url: [:0]const u8) ToolError![:0]const u8 {
+    if (!isRelativeReference(url)) return url;
+    const f = frame orelse return ToolError.FrameNotLoaded;
+    return lp.URL.resolve(arena, f.base(), url, .{ .encoding = f.charset }) catch ToolError.NavigationFailed;
+}
+
+fn isRelativeReference(url: []const u8) bool {
+    if (url.len == 0) return false;
+    return switch (url[0]) {
+        '/', '?', '#' => true,
+        '.' => std.mem.eql(u8, url, ".") or std.mem.eql(u8, url, "..") or
+            std.mem.startsWith(u8, url, "./") or std.mem.startsWith(u8, url, "../"),
+        else => false,
+    };
+}
 
 /// Open a fresh top-level page and start its navigation. The frame is non-null
 /// right after createPage but navigate can change/null it, so callers re-fetch.
@@ -2946,8 +2968,13 @@ pub fn startGoto(
         .invalid => |result| return .{ .invalid = result.text },
         .ok => |args| args,
     };
+    const base: ?*lp.Frame = if (receiver_frame_id) |fid|
+        if (session.livePage(fid)) |p| &p.frame else null
+    else
+        session.currentFrame();
+    const url = try resolveNavigationUrl(arena, base, args.url);
     if (receiver_frame_id) |fid| closePage(session, registry, fid);
-    const page = try openPage(session, args.url);
+    const page = try openPage(session, url);
     return .{ .started = .{
         .frame_id = page.frame_id,
         .timeout_ms = args.timeout orelse default_nav_timeout_ms,
@@ -3513,6 +3540,52 @@ test "tools: treeDelta places added and moved nodes, and gives up on a reorder" 
     try std.testing.expect(try treeDelta(aa, old, swapped) == null);
     try std.testing.expect(try treeDelta(aa, old, try aa.print("{s}[+3 more @7]\n", .{new})) == null);
     try std.testing.expect(try treeDelta(aa, old, "1 RootWebArea 'Shop'\n") == null);
+}
+
+test "tools: goto resolves a relative url against the current page" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    const session = testing.test_session;
+    defer if (session.primaryPage()) |page| page.close();
+
+    const aa = testing.arena_allocator;
+    const steps = [_]struct { url: []const u8, expected: []const u8 }{
+        .{ .url = "http://localhost:9582/src/browser/tests/mcp_nav.html", .expected = "http://localhost:9582/src/browser/tests/mcp_nav.html" },
+        .{ .url = "../tests/mcp_nav.html?a=1", .expected = "http://localhost:9582/src/browser/tests/mcp_nav.html?a=1" },
+        .{ .url = "/src/browser/tests/mcp_nav.html", .expected = "http://localhost:9582/src/browser/tests/mcp_nav.html" },
+        .{ .url = "?b=2", .expected = "http://localhost:9582/src/browser/tests/mcp_nav.html?b=2" },
+        .{ .url = "#top", .expected = "http://localhost:9582/src/browser/tests/mcp_nav.html?b=2#top" },
+    };
+    for (steps) |step| {
+        const args = try std.json.parseFromSliceLeaky(std.json.Value, aa, try aa.print("{{\"url\":\"{s}\"}}", .{step.url}), .{});
+        const r = try call(aa, session, &registry, "goto", args, .{ .source = .user });
+        try std.testing.expectEqualStrings("Navigated. HTTP 200 OK.", r.text);
+        try std.testing.expectEqualStrings(step.expected, session.currentFrame().?.url);
+    }
+}
+
+test "tools: goto refuses a relative url when no page is loaded" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    const session = testing.test_session;
+    if (session.primaryPage()) |page| page.close();
+
+    const aa = testing.arena_allocator;
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"../page.html"}
+    , .{});
+    try std.testing.expectError(ToolError.FrameNotLoaded, call(aa, session, &registry, "goto", args, .{ .source = .user }));
+}
+
+test "tools: isRelativeReference" {
+    for ([_][]const u8{ "/a", "//cdn.example.com/a", "./a", "../a", ".", "..", "?q=1", "#x" }) |url| {
+        try std.testing.expect(isRelativeReference(url));
+    }
+    for ([_][]const u8{ "", "https://example.com/", "example.com", "page.html", ".hidden", "about:blank" }) |url| {
+        try std.testing.expect(!isRelativeReference(url));
+    }
 }
 
 test "tools: goto flags an error status instead of reporting success" {

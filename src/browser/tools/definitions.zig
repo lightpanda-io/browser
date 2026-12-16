@@ -66,7 +66,7 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "url": { "type": "string", "description": "The URL to navigate to, must be a valid URL." },
+                \\    "url": { "type": "string", "description": "The URL to navigate to: absolute, or relative to the current page (/path, ../page.html, ?q=1, #section)." },
                 \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." },
                 \\    "waitUntil": { "type": "string", "enum":
             ++ lp.Config.tagJsonArray(lp.Config.WaitUntil) ++
