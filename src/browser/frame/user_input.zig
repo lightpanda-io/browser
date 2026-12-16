@@ -2140,7 +2140,7 @@ fn moveToEditingBoundary(frame: *Frame, host: *Element, event: *KeyboardEvent, e
     const from_anchor = builtin.os.tag == .macos and !range.getCollapsed() and
         (if (end) selection._direction == .backward else selection._direction == .forward);
     const node, const offset = if (event.getCtrlKey()) blk: {
-        if (builtin.os.tag != .linux and builtin.os.tag != .windows) return;
+        if (builtin.os.tag == .macos) return;
         break :blk editingHostEdge(sm, host.asNode(), end);
     } else if (from_anchor)
         editingLineEdge(sm, host.asNode(), selection.getAnchorNode().?, if (end) range.getEndOffset() else range.getStartOffset(), end)
@@ -3687,7 +3687,7 @@ fn caretNeighbor(style_manager: *StyleManager, host: *Node, container: *Node, of
         if (!el.isEditable() or dump.isVoidElement(el) or isTablePart(el)) {
             return .{ .node = .{ .node = node, .crossed = crossed } };
         }
-        if (!style_manager.isPlainInline(el)) {
+        if (!isTextInline(style_manager, el)) {
             if (!style_manager.isBlockLevel(el)) {
                 // an inline-block
                 return .{ .node = .{ .node = node, .crossed = crossed } };
@@ -5058,7 +5058,7 @@ test "user_input: Home and End move the selection in an editing host" {
     try testing.expect((try ls.local.compileAndRun("at('ab', 0) && s.isCollapsed", null)).isTrue());
 
     try testEditingKey(frame, .{ .key = "End", .ctrlKey = true });
-    const ctrl_moves = builtin.os.tag == .linux or builtin.os.tag == .windows;
+    const ctrl_moves = builtin.os.tag != .macos;
     try testing.expect((try ls.local.compileAndRun(if (ctrl_moves) "at('last', 4)" else "at('ab', 0)", null)).isTrue());
 
     try testEditingKey(frame, .{ .key = "Home", .ctrlKey = true, .shiftKey = true });
@@ -5151,7 +5151,7 @@ test "user_input: End stops before a hard break at an inline boundary" {
     try testEditingKey(frame, .{ .key = "End" });
     try testing.expect((try ls.local.compileAndRun("at(e.firstChild.firstChild, 2)", null)).isTrue());
 
-    if (builtin.os.tag == .linux or builtin.os.tag == .windows) {
+    if (builtin.os.tag != .macos) {
         _ = try ls.local.compileAndRun("reset('<b>ab</b>  <i hidden>lock</i>'); s.collapse(e.firstChild.firstChild, 1)", null);
         try testEditingKey(frame, .{ .key = "End", .ctrlKey = true });
         try testing.expect((try ls.local.compileAndRun("at(e.childNodes[1], 2)", null)).isTrue());
