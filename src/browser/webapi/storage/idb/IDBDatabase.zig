@@ -42,15 +42,25 @@ _name: []const u8,
 _version: i64,
 _txn: ?*IDBTransaction = null, // only set during upgradeneeded
 _closed: bool = false,
+_exec: js.ExecutionHandle,
+_connection: Engine.Connection,
 
 pub fn init(exec: *Execution, engine: *Engine, database_id: i64, name: []const u8, version: i64) !*IDBDatabase {
-    return exec._factory.eventTarget(IDBDatabase{
+    const self = try exec._factory.eventTarget(IDBDatabase{
         ._proto = undefined,
         ._engine = engine,
         ._database_id = database_id,
         ._name = name,
         ._version = version,
+        ._exec = exec.handle(),
+        ._connection = .{ .ctx = exec.js, .name = name },
     });
+    engine.addConnection(&self._connection);
+    return self;
+}
+
+pub fn fromConnection(conn: *Engine.Connection) *IDBDatabase {
+    return @fieldParentPtr("_connection", conn);
 }
 
 pub fn asEventTarget(self: *IDBDatabase) *EventTarget {
@@ -231,6 +241,9 @@ fn normalizeStoreNames(arena: Allocator, store_names: StoreNames) ![]const []con
 
 pub fn close(self: *IDBDatabase) void {
     self._closed = true;
+    if (self._exec.get() != null) {
+        self._engine.removeConnection(&self._connection);
+    }
 }
 
 pub fn getName(self: *const IDBDatabase) []const u8 {
@@ -264,4 +277,5 @@ pub const JsApi = struct {
     pub const close = bridge.function(IDBDatabase.close, .{});
     pub const onerror = EventTarget.handlerAccessor(IDBDatabase, "error");
     pub const onabort = EventTarget.handlerAccessor(IDBDatabase, "abort");
+    pub const onversionchange = EventTarget.handlerAccessor(IDBDatabase, "versionchange");
 };
