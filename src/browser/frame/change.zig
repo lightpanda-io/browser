@@ -61,8 +61,8 @@ pub fn inertStyleSet(element: *Element, frame: *Frame) void {
     }
 }
 
-/// An image's natural size changed (it loaded, or failed): its box and its
-/// aspect ratio follow it.
+/// An image's natural size changed (it loaded, failed or lost its source):
+/// its box and its aspect ratio follow it.
 pub fn imageSized(element: *Element, frame: *Frame) void {
     if (element.ownerFrame(frame) == null or detachedHandled(element.asNode(), frame)) {
         return;

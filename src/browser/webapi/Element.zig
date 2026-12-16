@@ -1722,14 +1722,9 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
     }
 
     // The natural size, for when CSS overrides the attributes (`width:
-    // auto`). A canvas' are its own; an image's stand in until it has loaded
-    // and its header said its size.
+    // auto`). A loaded image's comes from its header; until then its
+    // attributes stand in. A canvas' attributes are its own.
     if (tag == .img or tag == .canvas) {
-        if (self.getAttributeSafe(comptime .wrap(@tagName(axis)))) |attr| {
-            if (std.fmt.parseFloat(f64, attr)) |parsed| {
-                return .{ .value = parsed, .explicit = true };
-            } else |_| {}
-        }
         if (self.is(Html.Image)) |img| {
             const natural = switch (axis) {
                 .width => img._natural_width,
@@ -1738,6 +1733,11 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
             if (natural > 0) {
                 return .{ .value = @floatFromInt(natural), .explicit = true };
             }
+        }
+        if (self.getAttributeInterned(@tagName(axis))) |attr| {
+            if (std.fmt.parseFloat(f64, attr)) |parsed| {
+                return .{ .value = parsed, .explicit = true };
+            } else |_| {}
         }
     }
 

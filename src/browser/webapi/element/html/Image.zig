@@ -276,8 +276,7 @@ fn imageAddedCallback(self: *Image, frame: *Frame) !void {
     self._selected_hash = std.hash.Wyhash.hash(0, src);
     if (src.len == 0) {
         self._broken = true;
-        self._natural_width = 0;
-        self._natural_height = 0;
+        self.setNaturalSize(0, 0, frame);
         if (self.hasSourceToSelect()) {
             return frame.queueImageEvent(self, .@"error");
         }
@@ -295,10 +294,19 @@ fn imageAddedCallback(self: *Image, frame: *Frame) !void {
     Frame.resource_load.image(frame, self, src) catch |err| {
         log.debug(.http, "image fetch", .{ .err = err, .src = src });
         self._broken = true;
-        self._natural_width = 0;
-        self._natural_height = 0;
+        self.setNaturalSize(0, 0, frame);
         return frame.queueImageEvent(self, .@"error");
     };
+}
+
+/// Its box and aspect ratio follow its natural size: a change restyles it.
+pub fn setNaturalSize(self: *Image, width: u32, height: u32, frame: *Frame) void {
+    if (width == self._natural_width and height == self._natural_height) {
+        return;
+    }
+    self._natural_width = width;
+    self._natural_height = height;
+    Frame.change.imageSized(self.asElement(), frame);
 }
 
 /// An insertion or <picture> mutation: only restart the load if it changed the
