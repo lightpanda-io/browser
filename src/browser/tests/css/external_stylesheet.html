@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
+<meta name=lp-mode content=test>
 <head>
   <script src="../testing.js"></script>
   <link id="ext" rel="stylesheet" href="/styles/visibility.css">
@@ -57,11 +58,13 @@
     link.rel = 'stylesheet';
     link.href = '/styles/404.css';
 
+    testing.beginBrowserLog('Chrome logs the failed load');
     const evt = await new Promise(resolve => {
       link.addEventListener('load', () => resolve('load'));
       link.addEventListener('error', () => resolve('error'));
       document.head.appendChild(link);
     });
+    testing.endBrowserLog();
 
     state.resolve();
     await state.done(() => {
@@ -108,7 +111,9 @@
 
     state.resolve();
     await state.done(() => {
-      testing.expectEqual('error', evt);
+      testing.diverges('sheets over Frame.MAX_STYLESHEET_BYTES fire error; Chrome has no cap', () => {
+        testing.expectEqual('error', evt);
+      });
     });
   </script>
 
@@ -152,7 +157,9 @@
       testing.expectEqual(baseline + 1, afterFirst);
       testing.expectEqual('load', second);
       testing.expectEqual(afterFirst, afterSecond);
-      testing.expectTrue(firstSheet === sheet);
+      testing.diverges('the reloaded sheet is updated in place; Chrome creates a new CSSStyleSheet', () => {
+        testing.expectTrue(firstSheet === sheet);
+      });
       testing.expectEqual(testing.ORIGIN + '/styles/visibility2.css', sheetHref);
       testing.expectEqual(1, sheetRulesLen);
       testing.expectEqual('.ext-hide-2', sheetSelector);
@@ -218,16 +225,17 @@
     link.rel = 'stylesheet';
     link.href = '/styles/visibility2.css';
 
-    const baseline = document.styleSheets.length;
+    // Other module scripts may add unrelated sheets while the loads are pending.
+    const ownedSheets = () => Array.from(document.styleSheets).filter(sheet => sheet.ownerNode === link).length;
 
     await new Promise(resolve => {
       link.addEventListener('load', () => resolve(), { once: true });
       document.head.appendChild(link);
     });
-    const afterAppend = document.styleSheets.length;
+    const afterAppend = ownedSheets();
 
     link.remove();
-    const afterRemove = document.styleSheets.length;
+    const afterRemove = ownedSheets();
 
     // Re-appending must register fresh — the disconnect cleanup
     // cleared link._sheet so the cached short-circuit doesn't apply.
@@ -235,13 +243,13 @@
       link.addEventListener('load', () => resolve(), { once: true });
       document.head.appendChild(link);
     });
-    const afterReappend = document.styleSheets.length;
+    const afterReappend = ownedSheets();
 
     state.resolve();
     await state.done(() => {
-      testing.expectEqual(baseline + 1, afterAppend);
-      testing.expectEqual(baseline, afterRemove);
-      testing.expectEqual(baseline + 1, afterReappend);
+      testing.expectEqual(1, afterAppend);
+      testing.expectEqual(0, afterRemove);
+      testing.expectEqual(1, afterReappend);
     });
   </script>
 
@@ -249,7 +257,6 @@
     // A link in a shadow tree adds its sheet to the shadow root's list, and
     // removing the host takes it out
     const state = await testing.async();
-    const baseline = document.styleSheets.length;
 
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -263,7 +270,7 @@
     });
     const shadowAfterLoad = shadow.styleSheets.length;
     const listed = shadow.styleSheets[0].ownerNode === link;
-    const documentAfterLoad = document.styleSheets.length;
+    const inDocument = Array.from(document.styleSheets).some(sheet => sheet.ownerNode === link);
 
     host.remove();
     const shadowAfterRemove = shadow.styleSheets.length;
@@ -272,7 +279,7 @@
     await state.done(() => {
       testing.expectEqual(1, shadowAfterLoad);
       testing.expectEqual(true, listed);
-      testing.expectEqual(baseline, documentAfterLoad);
+      testing.expectEqual(false, inDocument);
       testing.expectEqual(0, shadowAfterRemove);
     });
   </script>
