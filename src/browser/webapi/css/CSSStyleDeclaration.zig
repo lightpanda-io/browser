@@ -1779,6 +1779,10 @@ pub const JsApi = struct {
         return self.item(@intCast(index), frame);
     }
 
+    // The indexed getter is on CSSStyleProperties: every instance is one, and
+    // V8 doesn't give a subclass its parent's interceptors.
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
+
     pub const getPropertyValue = bridge.function(CSSStyleDeclaration.getPropertyValue, .{});
     pub const getPropertyPriority = bridge.function(CSSStyleDeclaration.getPropertyPriority, .{});
     pub const setProperty = bridge.function(_setProperty, .{ .ce_reactions = true });

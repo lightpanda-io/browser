@@ -21,23 +21,11 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const PageGroup = @import("../../PageGroup.zig");
-const GenericIterator = @import("iterator.zig").Entry;
-
-pub const KeyIterator = GenericIterator(Iterator, "0");
-pub const ValueIterator = GenericIterator(Iterator, "1");
-pub const EntryIterator = GenericIterator(Iterator, null);
-
-const Execution = js.Execution;
 
 // not registered in collections.zig, because this is one of the rare
 // collections that's also available in Worker
 pub fn registerTypes() []const type {
-    return &.{
-        DOMStringList,
-        DOMStringList.KeyIterator,
-        DOMStringList.ValueIterator,
-        DOMStringList.EntryIterator,
-    };
+    return &.{DOMStringList};
 }
 
 pub const DOMStringList = @This();
@@ -78,36 +66,6 @@ pub fn contains(self: *const DOMStringList, string: []const u8) bool {
     return false;
 }
 
-pub fn keys(self: *const DOMStringList, exec: *Execution) !*KeyIterator {
-    return .init(.{ .items = self._items }, exec);
-}
-
-pub fn values(self: *const DOMStringList, exec: *Execution) !*ValueIterator {
-    return .init(.{ .items = self._items }, exec);
-}
-
-pub fn entries(self: *const DOMStringList, exec: *Execution) !*EntryIterator {
-    return .init(.{ .items = self._items }, exec);
-}
-
-// The iterator borrows the (page-arena) slice rather than the DOMStringList, so
-// it's safe regardless of the wrapper's lifetime.
-const Iterator = struct {
-    index: u32 = 0,
-    items: []const []const u8,
-
-    const Entry = struct { u32, []const u8 };
-
-    pub fn next(self: *Iterator, _: *Execution) ?Entry {
-        const index = self.index;
-        if (index >= self.items.len) {
-            return null;
-        }
-        self.index = index + 1;
-        return .{ index, self.items[index] };
-    }
-};
-
 pub const JsApi = struct {
     pub const bridge = js.Bridge(DOMStringList);
 
@@ -126,9 +84,6 @@ pub const JsApi = struct {
         return self.item(@intCast(index));
     }
 
-    pub const keys = bridge.function(DOMStringList.keys, .{});
-    pub const values = bridge.function(DOMStringList.values, .{});
-    pub const entries = bridge.function(DOMStringList.entries, .{});
-    pub const symbol_iterator = bridge.iterator(DOMStringList.values, .{});
     pub const @"[]" = bridge.indexed(DOMStringList.item, null, .{ .null_as_undefined = true });
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
 };

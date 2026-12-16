@@ -192,6 +192,14 @@ pub const JsApi = struct {
     pub const clear = bridge.function(TransformList.clear, .{});
     pub const initialize = bridge.function(TransformList.initialize, .{});
     pub const getItem = bridge.function(TransformList.getItem, .{});
+    pub const @"[]" = bridge.indexed(_indexed, null, .{});
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
+    fn _indexed(self: *TransformList, index: u32, frame: *Frame) !*Transform {
+        if (index >= try self.getLength(frame)) {
+            return error.NotHandled;
+        }
+        return self.getItem(index, frame);
+    }
     pub const insertItemBefore = bridge.function(TransformList.insertItemBefore, .{});
     pub const replaceItem = bridge.function(TransformList.replaceItem, .{});
     pub const removeItem = bridge.function(TransformList.removeItem, .{});

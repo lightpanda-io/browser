@@ -1022,6 +1022,22 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
                 // Web IDL: @@iterator is { writable, enumerable: false, configurable }.
                 v8.v8__Template__Set(@ptrCast(prototype), js_name, @ptrCast(function_template), v8.DontEnum);
             },
+            bridge.ArrayIterator => {
+                // Each context gets its own Array.prototype functions.
+                if (value.iterable) {
+                    inline for (.{
+                        .{ "forEach", v8.kArrayProto_forEach },
+                        .{ "entries", v8.kArrayProto_entries },
+                        .{ "keys", v8.kArrayProto_keys },
+                        .{ "values", v8.kArrayProto_values },
+                    }) |entry| {
+                        const js_name = v8.v8__String__NewFromUtf8(isolate, entry[0].ptr, v8.kNormal, entry[0].len);
+                        v8.v8__Template__SetIntrinsicDataProperty(@ptrCast(prototype), @ptrCast(js_name), entry[1], v8.None);
+                    }
+                }
+                const js_name = v8.v8__Symbol__GetIterator(isolate);
+                v8.v8__Template__SetIntrinsicDataProperty(@ptrCast(prototype), js_name, v8.kArrayProto_values, v8.DontEnum);
+            },
             bridge.Property => {
                 // Comptime-known property values: never an over-long string.
                 const js_value = switch (value.value) {

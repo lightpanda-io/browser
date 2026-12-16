@@ -206,6 +206,14 @@ pub const JsApi = struct {
     pub const clear = bridge.function(PointList.clear, .{});
     pub const initialize = bridge.function(PointList.initialize, .{});
     pub const getItem = bridge.function(PointList.getItem, .{});
+    pub const @"[]" = bridge.indexed(_indexed, null, .{});
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
+    fn _indexed(self: *PointList, index: u32, frame: *Frame) !*DOMPoint {
+        if (index >= try self.getLength(frame)) {
+            return error.NotHandled;
+        }
+        return self.getItem(index, frame);
+    }
     pub const insertItemBefore = bridge.function(PointList.insertItemBefore, .{});
     pub const replaceItem = bridge.function(PointList.replaceItem, .{});
     pub const removeItem = bridge.function(PointList.removeItem, .{});

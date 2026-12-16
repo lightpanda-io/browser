@@ -229,6 +229,14 @@ pub const JsApi = struct {
     pub const clear = bridge.function(StringList.clear, .{});
     pub const initialize = bridge.function(StringList.initialize, .{});
     pub const getItem = bridge.function(StringList.getItem, .{});
+    pub const @"[]" = bridge.indexed(_indexed, null, .{});
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
+    fn _indexed(self: *StringList, index: u32, frame: *Frame) ![]const u8 {
+        if (index >= try self.getLength(frame)) {
+            return error.NotHandled;
+        }
+        return self.getItem(index, frame);
+    }
     pub const insertItemBefore = bridge.function(StringList.insertItemBefore, .{});
     pub const replaceItem = bridge.function(StringList.replaceItem, .{});
     pub const removeItem = bridge.function(StringList.removeItem, .{});

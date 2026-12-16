@@ -24,7 +24,6 @@ const File = @import("File.zig");
 pub fn registerTypes() []const type {
     return &.{
         FileList,
-        FileList.Iterator,
     };
 }
 
@@ -67,26 +66,6 @@ pub fn structuredDeserialize(reader: *js.StructuredReader, page: *Page) !*FileLi
     return self;
 }
 
-pub fn iterator(self: *FileList, exec: *const js.Execution) !*Iterator {
-    return Iterator.init(.{
-        .index = 0,
-        .list = self,
-    }, exec);
-}
-
-const GenericIterator = @import("collections/iterator.zig").Entry;
-pub const Iterator = GenericIterator(struct {
-    index: u32,
-    list: *FileList,
-
-    pub fn next(self: *@This(), _: *const js.Execution) ?*File {
-        const index = self.index;
-        const file = self.list.item(index) orelse return null;
-        self.index = index + 1;
-        return file;
-    }
-}, null);
-
 pub const JsApi = struct {
     pub const bridge = js.Bridge(FileList);
 
@@ -98,7 +77,7 @@ pub const JsApi = struct {
     pub const length = bridge.accessor(FileList.getLength, null, .{});
     pub const item = bridge.function(FileList.item, .{});
     pub const @"[]" = bridge.indexed(FileList.item, getIndexes, .{ .null_as_undefined = true });
-    pub const symbol_iterator = bridge.iterator(FileList.iterator, .{});
+    pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
 
     fn getIndexes(self: *FileList, exec: *const js.Execution) !js.Array {
         const len = self.getLength();

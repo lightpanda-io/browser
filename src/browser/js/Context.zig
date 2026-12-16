@@ -195,8 +195,8 @@ pub fn fromObject(handle: *const v8.Object) ?*Context {
 
 /// Returns the Context and v8::Context for the given isolate.
 /// If the current context is from a destroyed Context (e.g., navigated-away iframe),
-/// falls back to the incumbent context (the calling context).
-/// Returns null if neither context has a valid Context struct (both were destroyed).
+/// falls back to the incumbent context (the calling context), then the entered one.
+/// Returns null if none of them has a valid Context struct.
 pub fn fromIsolate(isolate: js.Isolate) ?struct { *Context, *const v8.Context } {
     const v8_context = v8.v8__Isolate__GetCurrentContext(isolate.handle) orelse return null;
     if (fromC(v8_context)) |ctx| {
@@ -206,8 +206,17 @@ pub fn fromIsolate(isolate: js.Isolate) ?struct { *Context, *const v8.Context } 
     // The current context's Context struct has been freed (e.g., iframe navigated away).
     // Fall back to the incumbent context (the calling context).
     const v8_incumbent = v8.v8__Isolate__GetIncumbentContext(isolate.handle) orelse return null;
-    const ctx = fromC(v8_incumbent) orelse return null;
-    return .{ ctx, v8_incumbent };
+    if (fromC(v8_incumbent)) |ctx| {
+        return .{ ctx, v8_incumbent };
+    }
+
+    // The incumbent is the topmost JS frame, which can be a builtin of the
+    // freed realm: its Array.prototype.values iterating one of its lists
+    // reads our indexed getter. Fall back to the context the running script
+    // entered.
+    const v8_entered = v8.v8__Isolate__GetEnteredOrMicrotaskContext(isolate.handle) orelse return null;
+    const ctx = fromC(v8_entered) orelse return null;
+    return .{ ctx, v8_entered };
 }
 
 pub fn deinit(self: *Context) void {

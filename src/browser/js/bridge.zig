@@ -73,6 +73,10 @@ pub fn Builder(comptime T: type) type {
             return Iterator.init(T, func, opts);
         }
 
+        pub fn arrayIterator(comptime opts: ArrayIterator) ArrayIterator {
+            return opts;
+        }
+
         pub fn callable(comptime func: anytype, comptime opts: Callable.Opts) Callable {
             return Callable.init(T, func, opts);
         }
@@ -681,6 +685,13 @@ pub const Iterator = struct {
             }.wrap,
         };
     }
+};
+
+// An interface with an indexed getter thatgets `Array.prototype`.values as its
+// Iff it's also `iterable<T>`, The `forEach`, `entries`, `keys` and `values` from
+// `iterable<T>.
+pub const ArrayIterator = struct {
+    iterable: bool,
 };
 
 const Callable = struct {

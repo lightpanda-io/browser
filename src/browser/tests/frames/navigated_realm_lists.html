@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<head></head>
+<body>
+  <meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<script src="support/navigated_realm.js"></script>
+
+<!--
+Lists of an iframe that has since navigated, kept by its parent. Their
+forEach and @@iterator are the old realm's Array.prototype functions, which
+read the list through its indexed getter: it still works from here.
+-->
+
+<script id=lists type=module>
+  const state = await testing.async();
+
+  const kept = await navigatedRealm('iframe', (w) => {
+    const d = w.document;
+    d.body.innerHTML = '<p class="a b">x</p><p>y</p>';
+    return {
+      list: d.querySelectorAll('p'),
+      collection: d.getElementsByTagName('p'),
+      tokens: d.querySelector('p').classList,
+    };
+  });
+
+  const spread = [...kept.list].map((p) => p.textContent);
+  const each = [];
+  kept.list.forEach((p, i) => each.push(i + p.textContent));
+  const collection = Array.from(kept.collection, (p) => p.textContent);
+  const tokens = [...kept.tokens.entries()].map(String);
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['x', 'y'], spread);
+    testing.expectEqual(['0x', '1y'], each);
+    testing.expectEqual(['x', 'y'], collection);
+    testing.expectEqual(['0,a', '1,b'], tokens);
+  });
+</script>
+</body>

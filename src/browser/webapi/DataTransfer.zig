@@ -44,7 +44,6 @@ pub fn registerTypes() []const type {
         DataTransfer,
         DataTransferItem,
         DataTransferItemList,
-        DataTransferItemList.Iterator,
     };
 }
 
