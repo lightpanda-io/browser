@@ -179,6 +179,9 @@ pub fn downloadProgress(bc: *CDP.BrowserContext, msg: *const Notification.Downlo
             .completed => "completed",
             .canceled => "canceled",
         },
+        // Experimental and optional: only on a completed download that was
+        // written to disk.
+        .filePath = msg.file_path,
     }, .{ .session_id = bc.download_session_id });
 }
 
@@ -554,15 +557,75 @@ test "cdp.browser: setDownloadBehavior writes an attachment to disk and emits ev
         .totalBytes = 30,
         .receivedBytes = 0,
     }, .{});
+    const file_path = try std.fs.path.join(testing.allocator, &.{ download_path, "report.csv" });
+    defer testing.allocator.free(file_path);
     try ctx.expectSentEvent("Browser.downloadProgress", .{
         .state = "completed",
         .totalBytes = 30,
         .receivedBytes = 30,
+        .filePath = file_path,
     }, .{});
 
     const written = try tmp.dir.readFileAlloc(testing.io, "report.csv", testing.allocator, .limited(1024));
     defer testing.allocator.free(written);
     try testing.expectEqualSlices(u8, "col1,col2\nhello,world\n42,1337\n", written);
+}
+
+test "cdp.browser: a completed download reports its filePath" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const download_path = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(download_path);
+
+    const bc = try ctx.loadBrowserContext(.{ .session_id = "SID-DL" });
+
+    // allowAndName stores the file under its guid, and filePath says so.
+    try ctx.processMessage(.{
+        .id = 40,
+        .method = "Browser.setDownloadBehavior",
+        .params = .{
+            .behavior = "allowAndName",
+            .downloadPath = download_path,
+            .eventsEnabled = true,
+        },
+    });
+    try ctx.expectSentResult(null, .{ .id = 40 });
+
+    const frame = (try bc.session.createPage()).frame().?;
+    try frame.navigate("http://127.0.0.1:9582/download/report.csv", .{});
+    try testing.waitForPage(bc);
+    // Reads the events off the socket, so they're in ctx.received.
+    try ctx.expectSentEvent("Browser.downloadProgress", .{ .state = "completed" }, .{});
+
+    const in_progress = try downloadProgressEvent(&ctx, "inProgress");
+    try testing.expect(in_progress.get("filePath") == null);
+
+    const completed = try downloadProgressEvent(&ctx, "completed");
+    const guid = completed.get("guid").?.string;
+    const expected = try std.fs.path.join(testing.allocator, &.{ download_path, guid });
+    defer testing.allocator.free(expected);
+    try testing.expectEqualSlices(u8, expected, completed.get("filePath").?.string);
+
+    const written = try tmp.dir.readFileAlloc(testing.io, guid, testing.allocator, .limited(1024));
+    defer testing.allocator.free(written);
+    try testing.expectEqualSlices(u8, "col1,col2\nhello,world\n42,1337\n", written);
+}
+
+// The params of the last Browser.downloadProgress event in `state`.
+fn downloadProgressEvent(ctx: *testing.TestContext, state: []const u8) !std.json.ObjectMap {
+    var i = ctx.received.items.len;
+    while (i > 0) {
+        i -= 1;
+        const msg = ctx.received.items[i];
+        const method = msg.object.get("method") orelse continue;
+        if (std.mem.eql(u8, method.string, "Browser.downloadProgress") == false) continue;
+        const params = msg.object.get("params").?.object;
+        if (std.mem.eql(u8, params.get("state").?.string, state)) return params;
+    }
+    return error.NoDownloadProgress;
 }
 
 test "cdp.browser: stream behavior streams an attachment navigation as LP.downloadData" {
@@ -596,6 +659,9 @@ test "cdp.browser: stream behavior streams an attachment navigation as LP.downlo
         .totalBytes = 30,
         .receivedBytes = 30,
     }, .{});
+    // No file was written, so there's no filePath.
+    const completed = try downloadProgressEvent(&ctx, "completed");
+    try testing.expect(completed.get("filePath") == null);
 
     // The body went over CDP, so it isn't rendered as a page.
     try ctx.processMessage(.{ .id = 39, .method = "Runtime.evaluate", .params = .{

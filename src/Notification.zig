@@ -389,6 +389,9 @@ pub const DownloadProgress = struct {
     total_bytes: u64,
     received_bytes: u64,
     state: State,
+    // Absolute path of the file on disk. Set only when `state` is `completed`
+    // and the download was written to a file (not streamed over CDP).
+    file_path: ?[]const u8 = null,
 
     pub const State = enum {
         in_progress,
