@@ -402,11 +402,8 @@ fn getOptionAt(self: *Select, index: usize, frame: *Frame) ?*Element {
     return options.getAtIndex(index, frame);
 }
 
-fn item(self: *Select, index: i32, frame: *Frame) ?*Element {
-    if (index < 0) {
-        return null;
-    }
-    return self.getOptionAt(@intCast(index), frame);
+fn item(self: *Select, index: u32, frame: *Frame) ?*Element {
+    return self.getOptionAt(index, frame);
 }
 
 // select.namedItem(name): the first option whose id or name is `name`.

@@ -49,7 +49,7 @@ fn length(self: *const CSSRuleList, frame: *Frame) !u32 {
     return (try self.parsedStore(frame)).length();
 }
 
-fn item(self: *const CSSRuleList, index: usize, frame: *Frame) !?*CSSRule {
+fn item(self: *const CSSRuleList, index: u32, frame: *Frame) !?*CSSRule {
     const store = try self.parsedStore(frame);
     if (index >= store.length()) {
         return null;
@@ -68,5 +68,6 @@ pub const JsApi = struct {
 
     pub const length = bridge.accessor(CSSRuleList.length, null, .{});
     pub const @"[]" = bridge.indexed(CSSRuleList.item, null, .{ .null_as_undefined = true });
+    pub const item = bridge.function(CSSRuleList.item, .{});
     pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
 };

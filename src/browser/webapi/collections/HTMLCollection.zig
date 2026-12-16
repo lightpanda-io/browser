@@ -274,11 +274,8 @@ pub const JsApi = struct {
     }
 
     pub const item = bridge.function(_item, .{});
-    fn _item(self: *HTMLCollection, index: i32, frame: *Frame) ?*Element {
-        if (index < 0) {
-            return null;
-        }
-        return self.getAtIndex(@intCast(index), frame);
+    fn _item(self: *HTMLCollection, index: u32, frame: *Frame) ?*Element {
+        return self.getAtIndex(index, frame);
     }
 
     pub const namedItem = bridge.function(HTMLCollection.getByName, .{});

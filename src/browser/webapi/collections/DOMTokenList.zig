@@ -60,7 +60,7 @@ pub fn length(self: *const DOMTokenList, frame: *Frame) !u32 {
 }
 
 // TODO: soooo..inefficient
-pub fn item(self: *const DOMTokenList, index: usize, frame: *Frame) !?[]const u8 {
+pub fn item(self: *const DOMTokenList, index: u32, frame: *Frame) !?[]const u8 {
     var i: usize = 0;
 
     const allocator = frame.local_arena;
@@ -291,13 +291,7 @@ pub const JsApi = struct {
     };
 
     pub const length = bridge.accessor(DOMTokenList.length, null, .{});
-    pub const item = bridge.function(_item, .{});
-    fn _item(self: *const DOMTokenList, index: i32, frame: *Frame) !?[]const u8 {
-        if (index < 0) {
-            return null;
-        }
-        return self.item(@intCast(index), frame);
-    }
+    pub const item = bridge.function(DOMTokenList.item, .{});
 
     pub const contains = bridge.function(DOMTokenList.contains, .{});
     pub const supports = bridge.function(DOMTokenList.supports, .{});

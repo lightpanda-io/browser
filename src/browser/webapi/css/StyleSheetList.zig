@@ -56,7 +56,7 @@ pub fn length(self: *const StyleSheetList) u32 {
     return @intCast(self._sheets.items.len);
 }
 
-pub fn item(self: *const StyleSheetList, index: usize) ?*CSSStyleSheet {
+pub fn item(self: *const StyleSheetList, index: u32) ?*CSSStyleSheet {
     if (index >= self._sheets.items.len) return null;
     return self._sheets.items[index];
 }
@@ -107,5 +107,6 @@ pub const JsApi = struct {
 
     pub const length = bridge.accessor(StyleSheetList.length, null, .{});
     pub const @"[]" = bridge.indexed(StyleSheetList.item, null, .{ .null_as_undefined = true });
+    pub const item = bridge.function(StyleSheetList.item, .{});
     pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
 };

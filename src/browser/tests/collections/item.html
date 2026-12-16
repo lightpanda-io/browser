@@ -4,6 +4,10 @@
 <body>
 <p class=p>a</p><p class=p>b</p>
 <form id=form><input type=radio name=r value=1><input type=radio name=r value=2></form>
+<select id=select><option>a</option><option>b</option></select>
+<div id=attrs class="a b" title=t></div>
+<style>.a { color: red } .b { color: blue }</style>
+<style>.c { color: green }</style>
 
 <script id=item>
 {
@@ -26,6 +30,32 @@
   check(document.getElementsByName('r'));
   check(document.getElementById('form').elements.r);
   check(document.getElementsByClassName('p'));
+  check(document.getElementById('select'));
+  check(document.getElementById('attrs').attributes);
+  check(document.getElementById('attrs').classList);
+  check(document.styleSheets);
+  check(document.styleSheets[0].cssRules);
+}
+</script>
+<script id=plugins_item>
+{
+  for (const list of [navigator.plugins, navigator.mimeTypes]) {
+    testing.expectEqual(true, list.item(list.length) === null);
+    testing.expectEqual(true, list.item(-1) === null);
+  }
+}
+</script>
+<script id=style_item>
+{
+  // CSSStyleDeclaration.item() returns '' past the end, not null
+  const style = document.createElement('div').style;
+  style.cssText = 'color: red; width: 1px';
+  testing.expectEqual('color', style.item(0));
+  testing.expectEqual('width', style.item(1));
+  testing.expectEqual('', style.item(2));
+  testing.expectEqual('', style.item(-1));
+  testing.expectEqual('color', style.item(undefined));
+  testing.expectEqual('width', style.item(2 ** 32 + 1));
 }
 </script>
 <script id=last-of-none>
