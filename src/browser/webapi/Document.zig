@@ -42,6 +42,7 @@ const DocumentTimeline = @import("animation/DocumentTimeline.zig");
 
 const Node = @import("Node.zig");
 const Element = @import("Element.zig");
+const ShadowRoot = @import("ShadowRoot.zig");
 const Location = @import("Location.zig");
 const collections = @import("collections.zig");
 const DOMTreeWalker = @import("DOMTreeWalker.zig");
@@ -1691,7 +1692,11 @@ fn getCurrentScript(self: *const Document) ?*Element.Html.Script {
         // _current_script = null.
         return null;
     }
-    return self._current_script;
+    const script = self._current_script orelse return null;
+    if (script.asNode().getRootNode(.{}).is(ShadowRoot) != null) {
+        return null;
+    }
+    return script;
 }
 
 fn getDir(self: *Document) []const u8 {
