@@ -723,15 +723,8 @@ pub const NamedNodeMap = struct {
         pub const removeNamedItem = bridge.function(NamedNodeMap.removeByName, .{ .ce_reactions = true });
         pub const removeNamedItemNS = bridge.function(NamedNodeMap.removeByNameNS, .{ .ce_reactions = true });
         pub const item = bridge.function(_item, .{});
-        fn _item(self: *const NamedNodeMap, index: i32, frame: *Frame) !?*Attribute {
-            // the bridge.indexed handles this, so if we want
-            //   list.item(-2) to return the same as list[-2] we need to
-            // 1 - take an i32 for the index
-            // 2 - return null if it's < 0
-            if (index < 0) {
-                return null;
-            }
-            return self.getAtIndex(@intCast(index), frame);
+        fn _item(self: *const NamedNodeMap, index: u32, frame: *Frame) !?*Attribute {
+            return self.getAtIndex(index, frame);
         }
         pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });
     };

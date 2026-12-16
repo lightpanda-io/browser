@@ -116,11 +116,8 @@ pub const JsApi = struct {
     }.wrap, .{ .null_as_undefined = true });
 
     pub const item = bridge.function(struct {
-        fn wrap(self: *HTMLAllCollection, index: i32, frame: *Frame) ?*Element {
-            if (index < 0) {
-                return null;
-            }
-            return self.getAtIndex(@intCast(index), frame);
+        fn wrap(self: *HTMLAllCollection, index: u32, frame: *Frame) ?*Element {
+            return self.getAtIndex(index, frame);
         }
     }.wrap, .{});
 

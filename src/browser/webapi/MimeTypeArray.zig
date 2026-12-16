@@ -70,11 +70,8 @@ pub const JsApi = struct {
     }.wrap, .{ .null_as_undefined = true });
 
     pub const item = bridge.function(struct {
-        fn wrap(self: *const MimeTypeArray, index: i32) ?*MimeType {
-            if (index < 0) {
-                return null;
-            }
-            return self.getAtIndex(@intCast(index));
+        fn wrap(self: *const MimeTypeArray, index: u32) ?*MimeType {
+            return self.getAtIndex(index);
         }
     }.wrap, .{});
 

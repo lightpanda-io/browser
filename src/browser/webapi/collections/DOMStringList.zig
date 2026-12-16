@@ -50,7 +50,7 @@ pub fn length(self: *const DOMStringList) u32 {
     return @intCast(self._items.len);
 }
 
-pub fn item(self: *const DOMStringList, index: usize) ?[]const u8 {
+pub fn item(self: *const DOMStringList, index: u32) ?[]const u8 {
     if (index >= self._items.len) {
         return null;
     }
@@ -76,13 +76,7 @@ pub const JsApi = struct {
 
     pub const length = bridge.accessor(DOMStringList.length, null, .{});
     pub const contains = bridge.function(DOMStringList.contains, .{});
-    pub const item = bridge.function(_item, .{});
-    fn _item(self: *const DOMStringList, index: i32) ?[]const u8 {
-        if (index < 0) {
-            return null;
-        }
-        return self.item(@intCast(index));
-    }
+    pub const item = bridge.function(DOMStringList.item, .{});
 
     pub const @"[]" = bridge.indexed(DOMStringList.item, null, .{ .null_as_undefined = true });
     pub const array_iterator = bridge.arrayIterator(.{ .iterable = false });

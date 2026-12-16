@@ -72,11 +72,8 @@ pub const JsApi = struct {
     }.wrap, .{ .null_as_undefined = true });
 
     pub const item = bridge.function(struct {
-        fn wrap(self: *const PluginArray, index: i32) ?*Plugin {
-            if (index < 0) {
-                return null;
-            }
-            return self.getAtIndex(@intCast(index));
+        fn wrap(self: *const PluginArray, index: u32) ?*Plugin {
+            return self.getAtIndex(index);
         }
     }.wrap, .{});
 
