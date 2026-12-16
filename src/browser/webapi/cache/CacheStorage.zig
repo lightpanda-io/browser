@@ -52,7 +52,7 @@ fn keys(_: *CacheStorage, exec: *const Execution) !js.Promise {
 
 const MatchOptions = struct {
     cacheName: ?[]const u8 = null,
-    ignoreMethod: bool = false, // TODO
+    ignoreMethod: bool = false,
     ignoreSearch: bool = false,
     ignoreVary: bool = false, // TODO
 };
@@ -60,11 +60,16 @@ const MatchOptions = struct {
 fn match(_: *CacheStorage, input: Request.Input, opts_: ?MatchOptions, exec: *const Execution) !js.Promise {
     const origin = try storeOrigin(exec);
     const opts = opts_ orelse MatchOptions{};
+    const query: Cache.QueryOptions = .{
+        .ignoreMethod = opts.ignoreMethod,
+        .ignoreSearch = opts.ignoreSearch,
+        .ignoreVary = opts.ignoreVary,
+    };
     if (opts.cacheName) |name| {
         const bucket = origin.find(name) orelse return exec.js.local.?.resolvePromise({});
-        return Cache.matchIn(&.{bucket}, input, opts.ignoreSearch, exec);
+        return Cache.matchIn(&.{bucket}, input, query, exec);
     }
-    return Cache.matchIn(origin.buckets.values(), input, opts.ignoreSearch, exec);
+    return Cache.matchIn(origin.buckets.values(), input, query, exec);
 }
 
 // Unavailable for an opaque origin, e.g. about:blank. The bridge turns the
