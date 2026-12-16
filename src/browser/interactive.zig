@@ -453,7 +453,9 @@ fn isDialog(el: *Element, frame: *Frame) bool {
     return std.ascii.eqlIgnoreCase(std.mem.trim(u8, modal, &std.ascii.whitespace), "true");
 }
 
-// ARIA `role` is a space-separated fallback list; the first token wins.
+/// The first token of the `role` fallback list that names an ARIA role, in
+/// lowercase. Like Chrome, unknown tokens are skipped and deprecated synonyms
+/// resolve to their replacement.
 pub fn explicitRole(el: *Element) ?[]const u8 {
     // ElementInternals.role is a custom element's default role.
     const attr = el.getAttributeInterned("role") orelse blk: {
@@ -461,8 +463,155 @@ pub fn explicitRole(el: *Element) ?[]const u8 {
         const internals = custom._internals orelse return null;
         break :blk internals.getAria("role") orelse return null;
     };
-    var it = std.mem.tokenizeAny(u8, attr, " \t\n\r");
-    return it.next();
+    var it = std.mem.tokenizeAny(u8, attr, &std.ascii.whitespace);
+    while (it.next()) |token| {
+        if (ariaRole(token)) |role| return role;
+    }
+    return null;
+}
+
+fn ariaRole(token: []const u8) ?[]const u8 {
+    // Non-abstract roles of Chrome's aria_properties.json5.
+    const roles = std.StaticStringMap(void).initComptime(.{
+        .{"alert"},
+        .{"alertdialog"},
+        .{"application"},
+        .{"article"},
+        .{"banner"},
+        .{"blockquote"},
+        .{"button"},
+        .{"caption"},
+        .{"cell"},
+        .{"checkbox"},
+        .{"code"},
+        .{"columnheader"},
+        .{"combobox"},
+        .{"comment"},
+        .{"complementary"},
+        .{"contentinfo"},
+        .{"definition"},
+        .{"deletion"},
+        .{"dialog"},
+        .{"doc-abstract"},
+        .{"doc-acknowledgments"},
+        .{"doc-afterword"},
+        .{"doc-appendix"},
+        .{"doc-backlink"},
+        .{"doc-biblioentry"},
+        .{"doc-bibliography"},
+        .{"doc-biblioref"},
+        .{"doc-chapter"},
+        .{"doc-colophon"},
+        .{"doc-conclusion"},
+        .{"doc-cover"},
+        .{"doc-credit"},
+        .{"doc-credits"},
+        .{"doc-dedication"},
+        .{"doc-endnote"},
+        .{"doc-endnotes"},
+        .{"doc-epigraph"},
+        .{"doc-epilogue"},
+        .{"doc-errata"},
+        .{"doc-example"},
+        .{"doc-footnote"},
+        .{"doc-foreword"},
+        .{"doc-glossary"},
+        .{"doc-glossref"},
+        .{"doc-index"},
+        .{"doc-introduction"},
+        .{"doc-noteref"},
+        .{"doc-notice"},
+        .{"doc-pagebreak"},
+        .{"doc-pagefooter"},
+        .{"doc-pageheader"},
+        .{"doc-pagelist"},
+        .{"doc-part"},
+        .{"doc-preface"},
+        .{"doc-prologue"},
+        .{"doc-pullquote"},
+        .{"doc-qna"},
+        .{"doc-subtitle"},
+        .{"doc-tip"},
+        .{"doc-toc"},
+        .{"document"},
+        .{"emphasis"},
+        .{"feed"},
+        .{"figure"},
+        .{"form"},
+        .{"generic"},
+        .{"graphics-document"},
+        .{"graphics-object"},
+        .{"graphics-symbol"},
+        .{"grid"},
+        .{"gridcell"},
+        .{"group"},
+        .{"heading"},
+        .{"image"},
+        .{"insertion"},
+        .{"link"},
+        .{"list"},
+        .{"listbox"},
+        .{"listitem"},
+        .{"log"},
+        .{"main"},
+        .{"mark"},
+        .{"marquee"},
+        .{"math"},
+        .{"menu"},
+        .{"menubar"},
+        .{"menuitem"},
+        .{"menuitemcheckbox"},
+        .{"menuitemradio"},
+        .{"meter"},
+        .{"navigation"},
+        .{"none"},
+        .{"note"},
+        .{"option"},
+        .{"paragraph"},
+        .{"progressbar"},
+        .{"radio"},
+        .{"radiogroup"},
+        .{"region"},
+        .{"row"},
+        .{"rowgroup"},
+        .{"rowheader"},
+        .{"scrollbar"},
+        .{"search"},
+        .{"searchbox"},
+        .{"sectionfooter"},
+        .{"sectionheader"},
+        .{"separator"},
+        .{"slider"},
+        .{"spinbutton"},
+        .{"status"},
+        .{"strong"},
+        .{"subscript"},
+        .{"suggestion"},
+        .{"superscript"},
+        .{"switch"},
+        .{"tab"},
+        .{"table"},
+        .{"tablist"},
+        .{"tabpanel"},
+        .{"term"},
+        .{"textbox"},
+        .{"time"},
+        .{"timer"},
+        .{"toolbar"},
+        .{"tooltip"},
+        .{"tree"},
+        .{"treegrid"},
+        .{"treeitem"},
+    });
+    const max_len = "doc-acknowledgments".len;
+    if (token.len > max_len) return null;
+    var buf: [max_len]u8 = undefined;
+    const lowered = std.ascii.lowerString(&buf, token);
+    if (roles.getIndex(lowered)) |i| return roles.keys()[i];
+    if (std.mem.eql(u8, lowered, "directory")) return "list";
+    if (std.mem.eql(u8, lowered, "img")) return "image";
+    if (std.mem.eql(u8, lowered, "presentation")) return "none";
+    return null;
 }
 
 /// Null for elements with no role (interactive only by listener or tabindex).
@@ -649,6 +798,34 @@ test "browser.interactive: an element with a role takes only its accessible name
     try testing.expectEqual(null, elements[2].name);
     try testing.expectEqual("button", elements[3].role.?);
     try testing.expectEqual("More", elements[3].name.?);
+}
+
+test "browser.interactive: roles match like Chrome" {
+    const elements = try testInteractive(
+        \\<div role="BUTTON" tabindex="0">Save</div>
+        \\<span role="foo Link">Docs</span>
+        \\<div role="foo" tabindex="0">Plain</div>
+    );
+    defer testing.test_session.closeAllPages();
+    try testing.expectEqual(3, elements.len);
+    try testing.expectEqual("button", elements[0].role.?);
+    try testing.expectEqual("Save", elements[0].name.?);
+    try testing.expectEqual("link", elements[1].role.?);
+    try testing.expectEqual("Docs", elements[1].name.?);
+    try testing.expectEqual(null, elements[2].role);
+    try testing.expectEqual("Plain", elements[2].name.?);
+
+    const frame = testing.test_session.currentFrame().?;
+    const div = try frame.window._document.createElement("div", null, frame);
+    try Frame.parse.htmlAsChildren(frame, div.asNode(),
+        \\<p role="IMG"></p><p role="Presentation"></p><p role="directory"></p><p role="doc-Acknowledgments"></p><p role=" "></p>
+    );
+    const expected = [_][]const u8{ "image", "none", "list", "doc-acknowledgments", "" };
+    var child = div.firstElementChild();
+    for (expected) |role| {
+        try testing.expectEqual(role, explicitRole(child.?) orelse "");
+        child = child.?.nextElementSibling();
+    }
 }
 
 test "browser.interactive: button" {
