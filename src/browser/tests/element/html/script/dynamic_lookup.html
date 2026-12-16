@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<body>
+<script src="../../../testing.js"></script>
+
+<script>
+  let found = [];
+  function script(source) {
+    const element = document.createElement('script');
+    element.textContent = source;
+    return element;
+  }
+  function box(id, source) {
+    const element = document.createElement('div');
+    element.id = id;
+    const after = document.createElement('p');
+    after.id = id + '_after';
+    element.append(script(source), after);
+    return element;
+  }
+</script>
+
+<script id=sees_what_it_was_inserted_with>
+{
+  found = [];
+  document.body.append(box('one', `
+    found.push(document.getElementById('one'), document.querySelector('#one_after'), one_after);
+  `));
+  const after = document.body.lastChild.lastChild;
+  testing.expectEqual(3, found.length);
+  testing.expectEqual(true, found[0] === document.body.lastChild);
+  testing.expectEqual(true, found[1] === after);
+  testing.expectEqual(true, found[2] === after);
+}
+</script>
+
+<script id=its_changes_stay>
+{
+  // an element the script removes isn't found afterwards
+  document.body.append(box('two', `document.getElementById('two_after').remove()`));
+  testing.expectEqual(null, document.getElementById('two_after'));
+
+  // nor under the id it had
+  document.body.insertBefore(box('three', `document.getElementById('three').id = 'renamed'`), document.body.firstChild);
+  testing.expectEqual(null, document.getElementById('three'));
+  testing.expectEqual(true, document.getElementById('renamed') === document.body.firstChild);
+}
+</script>
+
+<script id=connected_callback_once>
+{
+  // a custom element defined by the script it was inserted with
+  let connected = 0;
+  window.define = () => customElements.define('defined-late', class extends HTMLElement {
+    connectedCallback() { connected++; }
+  });
+  const host = document.createElement('div');
+  host.append(script('define()'), document.createElement('defined-late'));
+  document.body.append(host);
+  testing.expectEqual(1, connected);
+}
+</script>
+</body>
