@@ -96,8 +96,9 @@ const EventListeners = struct {
     http_request_served_from_cache: List = .{},
     http_response_data: List = .{},
     http_response_header_done: List = .{},
-    javascript_dialog_opening: List = .{},
     file_chooser_opening: List = .{},
+    javascript_dialog_opening: List = .{},
+    javascript_dialog_closed: List = .{},
     console_message: List = .{},
     runtime_console_message: List = .{},
     exception_thrown: List = .{},
@@ -134,8 +135,9 @@ const Events = union(enum) {
     http_request_done: *const RequestDone,
     http_response_data: *const ResponseData,
     http_response_header_done: *const ResponseHeaderDone,
-    javascript_dialog_opening: *const JavascriptDialogOpening,
     file_chooser_opening: *const FileChooserOpening,
+    javascript_dialog_opening: *const JavascriptDialogOpening,
+    javascript_dialog_closed: *const JavascriptDialogClosed,
     console_message: *const ConsoleMessage,
     runtime_console_message: *const ConsoleMessage,
     exception_thrown: *const ExceptionThrown,
@@ -330,6 +332,17 @@ pub const JavascriptDialogOpening = struct {
     // Headless mode auto-dismisses if no listener fills it in: confirm→false,
     // prompt→null, alert→void (default-zero DialogResponse).
     response: *DialogResponse,
+};
+
+// Dispatched right after javascript_dialog_opening: dialogs never wait, so
+// by then the dialog has its answer.
+pub const JavascriptDialogClosed = struct {
+    frame_id: u32,
+    dialog_type: []const u8,
+    result: bool,
+    // What an accepted prompt() returned. Null for alert, confirm and a
+    // dismissed prompt.
+    user_input: ?[]const u8,
 };
 
 pub const ModelContextToolEvent = struct {

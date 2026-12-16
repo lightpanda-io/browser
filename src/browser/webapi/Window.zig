@@ -1439,6 +1439,8 @@ pub const JsApi = struct {
 
     pub const alert = bridge.function(struct {
         fn alert(_: *const Window, message: ?[]const u8, frame: *Frame) void {
+            // Return value is void; we still pop a pre-armed response so the
+            // CDP client's pre-arm doesn't leak across to the next dialog.
             var response: Notification.DialogResponse = .{};
             frame._session.notification.dispatch(.javascript_dialog_opening, &.{
                 .frame_id = frame._frame_id,
@@ -1447,8 +1449,12 @@ pub const JsApi = struct {
                 .dialog_type = "alert",
                 .response = &response,
             });
-            // Return value is void; we still pop a pre-armed response so the
-            // CDP client's pre-arm doesn't leak across to the next dialog.
+            frame._session.notification.dispatch(.javascript_dialog_closed, &.{
+                .frame_id = frame._frame_id,
+                .dialog_type = "alert",
+                .result = response.accept,
+                .user_input = null,
+            });
         }
     }.alert, .{});
     pub const confirm = bridge.function(struct {
@@ -1460,6 +1466,12 @@ pub const JsApi = struct {
                 .message = message orelse "",
                 .dialog_type = "confirm",
                 .response = &response,
+            });
+            frame._session.notification.dispatch(.javascript_dialog_closed, &.{
+                .frame_id = frame._frame_id,
+                .dialog_type = "confirm",
+                .result = response.accept,
+                .user_input = null,
             });
             return response.accept;
         }
@@ -1474,13 +1486,19 @@ pub const JsApi = struct {
                 .dialog_type = "prompt",
                 .response = &response,
             });
-            if (!response.accept) return null;
             // Pre-armed promptText wins when present. Otherwise fall back to
             // the dialog's defaultText (second arg to window.prompt) — Chrome's
             // accept-without-typing behavior. If both are absent, return ""
             // per CDP spec
             // (https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-handleJavaScriptDialog).
-            return response.prompt_text orelse default_text orelse "";
+            const input: ?[]const u8 = if (response.accept) response.prompt_text orelse default_text orelse "" else null;
+            frame._session.notification.dispatch(.javascript_dialog_closed, &.{
+                .frame_id = frame._frame_id,
+                .dialog_type = "prompt",
+                .result = response.accept,
+                .user_input = input,
+            });
+            return input;
         }
     }.prompt, .{});
 
