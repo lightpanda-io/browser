@@ -53,13 +53,23 @@ const State = struct {
     list_stack: [32]ListState = undefined,
     pre_node: ?*Node = null,
     in_code: bool = false,
-    in_table: bool = false,
+    // Nesting depth: a table inside a cell has no markdown form, so
+    // only the outermost one writes rows.
+    table_depth: usize = 0,
     table_row_index: usize = 0,
     table_col_count: usize = 0,
     last_char_was_newline: bool = true,
     after_list_marker: bool = false,
     after_heading_marker: bool = false,
     in_heading: bool = false,
+
+    fn inTable(self: *const State) bool {
+        return self.table_depth > 0;
+    }
+
+    fn inNestedTable(self: *const State) bool {
+        return self.table_depth > 1;
+    }
 };
 
 fn shouldAddSpacing(tag: Element.Tag) bool {
@@ -339,23 +349,29 @@ const Context = struct {
 
         const has_visible = !hidden or switch (tag) {
             .hr => false,
-            .tr => self.state.in_table and RenderTree.hasVisibleContent(el, self.frame),
+            .tr => self.state.inTable() and RenderTree.hasVisibleContent(el, self.frame),
             else => shouldAddSpacing(tag) and RenderTree.hasVisibleContent(el, self.frame),
         };
 
         // Ensure block elements start on a new line
-        if (tag.isBlock() and !self.state.in_table) {
+        if (tag.isBlock() and !self.state.inTable()) {
             try self.ensureNewline();
             if (shouldAddSpacing(tag) and has_visible) {
                 try self.writer.writeByte('\n');
             }
-        } else if (tag == .tr) {
+        } else if (tag == .tr and !self.state.inNestedTable()) {
             if (has_visible) {
                 try self.ensureNewline();
             }
+        } else if (self.state.inNestedTable() and (tag == .tr or tag == .td or tag == .th)) {
+            // A row and its first cell share one separator.
+            if (!hidden and !self.state.last_char_was_newline) {
+                try self.writer.writeByte(' ');
+                self.state.last_char_was_newline = true;
+            }
         } else if (tag == .li or tag == .dt or tag == .dd) {
             // A table row has to stay on one line.
-            if (!self.state.in_table) {
+            if (!self.state.inTable()) {
                 try self.ensureNewline();
             } else if (!hidden and !self.state.last_char_was_newline) {
                 try self.writer.writeByte(' ');
@@ -432,16 +448,20 @@ const Context = struct {
                 self.state.after_list_marker = true;
             },
             .table => {
-                self.state.in_table = true;
-                self.state.table_row_index = 0;
-                self.state.table_col_count = 0;
+                self.state.table_depth += 1;
+                if (!self.state.inNestedTable()) {
+                    self.state.table_row_index = 0;
+                    self.state.table_col_count = 0;
+                }
             },
             .tr => {
+                // A nested table's rows and cells stay inline in the outer cell.
+                if (self.state.inNestedTable()) return self.openContent(el, boxed, .none);
                 self.state.table_col_count = 0;
                 try self.writer.writeByte('|');
             },
             .td, .th => {
-                if (hidden and !self.state.in_table) {
+                if (self.state.inNestedTable() or (hidden and !self.state.inTable())) {
                     return self.openContent(el, boxed, .none);
                 }
                 // The padding stands in for a line start, so the cell's
@@ -451,7 +471,7 @@ const Context = struct {
             },
             .blockquote => if (!hidden) {
                 // A table row has to stay on one line.
-                if (self.state.in_table) {
+                if (self.state.inTable()) {
                     try self.writer.writeAll("> ");
                     self.state.last_char_was_newline = false;
                 } else {
@@ -510,7 +530,7 @@ const Context = struct {
             },
             .br => {
                 if (hidden and self.state.last_char_was_newline) return;
-                if (self.state.in_table) {
+                if (self.state.inTable()) {
                     try self.writer.writeByte(' ');
                 } else {
                     try self.writer.writeByte('\n');
@@ -590,7 +610,7 @@ const Context = struct {
         const tag = switch (epilogue) {
             .none => return,
             .block => {
-                if (!self.state.in_table) try self.ensureNewline();
+                if (!self.state.inTable()) try self.ensureNewline();
                 return;
             },
             .element => |t| t,
@@ -655,7 +675,7 @@ const Context = struct {
                 if (self.state.list_depth > 0) self.state.list_depth -= 1;
             },
             .table => {
-                self.state.in_table = false;
+                self.state.table_depth -= 1;
             },
             .tr => {
                 try self.writer.writeByte('\n');
@@ -675,12 +695,12 @@ const Context = struct {
                 self.state.last_char_was_newline = false;
             },
             .dt, .dd => {
-                if (!self.state.in_table) try self.ensureNewline();
+                if (!self.state.inTable()) try self.ensureNewline();
             },
             else => {},
         }
 
-        if (tag.isBlock() and !self.state.in_table) {
+        if (tag.isBlock() and !self.state.inTable()) {
             try self.ensureNewline();
         }
     }
@@ -703,7 +723,7 @@ const Context = struct {
         }
 
         // A table cell or a heading holds only inline content.
-        const line_start = !self.state.in_table and !self.state.after_heading_marker and
+        const line_start = !self.state.inTable() and !self.state.after_heading_marker and
             (self.state.last_char_was_newline or self.state.after_list_marker);
         // Whether the text runs straight on from what was written before it.
         const leading = !self.state.last_char_was_newline and !std.ascii.isWhitespace(text[0]);
@@ -741,7 +761,7 @@ const Context = struct {
     // A GFM table splits a row into cells before it parses code spans, so
     // a `|` inside a code span in a table still has to be escaped.
     fn writeCode(self: *Context, text: []const u8) !void {
-        if (!self.state.in_table) return self.writer.writeAll(text);
+        if (!self.state.inTable()) return self.writer.writeAll(text);
         var start: usize = 0;
         for (text, 0..) |c, i| {
             if (c != '|') continue;
@@ -800,7 +820,7 @@ const Context = struct {
                 // Raw HTML or an autolink.
                 '<' => if (next) |n| std.ascii.isAlphabetic(n) or n == '/' or n == '!' or n == '?' else opts.at_end,
                 '&' => isEntity(text[i + 1 ..], opts.at_end),
-                '|' => self.state.in_table or (line_start and delimiter_like),
+                '|' => self.state.inTable() or (line_start and delimiter_like),
                 // List item, thematic break, setext underline, table.
                 '-', ':' => line_start and delimiter_like,
                 '+', '=' => line_start and allOf(text, c),
@@ -1060,6 +1080,24 @@ test "browser.markdown: table" {
         \\| Head 1 | Head 2 |
         \\|---|---|
         \\| Cell 1 | Cell 2 |
+        \\
+    );
+}
+
+test "browser.markdown: nested table flattens into its cell" {
+    try testMarkdownHTML(
+        \\<table><tr><th>A</th><th>B</th></tr>
+        \\<tr><td><table><tr><td>i1</td><td>i2</td></tr><tr><td>i3</td><td>i4</td></tr></table> x|y</td><td>b1</td></tr>
+        \\<tr><td>a2</td><td>b2</td></tr></table>
+        \\<p>after</p>
+    ,
+        \\
+        \\| A | B |
+        \\|---|---|
+        \\| i1 i2 i3 i4 x\|y | b1 |
+        \\| a2 | b2 |
+        \\
+        \\after
         \\
     );
 }
