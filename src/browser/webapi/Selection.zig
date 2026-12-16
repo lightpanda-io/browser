@@ -99,7 +99,7 @@ fn getDirection(self: *const Selection) []const u8 {
     return @tagName(self._direction);
 }
 
-fn getFocusNode(self: *const Selection) ?*Node {
+pub fn getFocusNode(self: *const Selection) ?*Node {
     const range = self._range orelse return null;
 
     const node = switch (self._direction) {
@@ -110,7 +110,7 @@ fn getFocusNode(self: *const Selection) ?*Node {
     return if (node.isConnected()) node else null;
 }
 
-fn getFocusOffset(self: *const Selection) u32 {
+pub fn getFocusOffset(self: *const Selection) u32 {
     const range = self._range orelse return 0;
     const focus_node = self.getFocusNode() orelse return 0;
     if (!focus_node.isConnected()) return 0;
