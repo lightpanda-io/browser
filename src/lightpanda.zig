@@ -17,6 +17,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 comptime {
     // Strong __clear_cache overriding compiler_rt's broken aarch64 one
@@ -103,7 +104,10 @@ pub const io: std.Io = io_threaded.io();
 /// need the real process environment (env-var lookups, spawned children) use
 /// this instead.
 pub fn environ() std.process.Environ {
-    return .{ .block = .{ .slice = std.mem.span(std.c.environ) } };
+    return switch (comptime builtin.os.tag) {
+        .windows => .{ .block = .global },
+        else => .{ .block = .{ .slice = std.mem.span(std.c.environ) } },
+    };
 }
 
 /// Environ.Map view of `environ` for spawned children that should inherit the
