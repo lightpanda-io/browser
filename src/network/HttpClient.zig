@@ -3687,6 +3687,9 @@ pub const Transfer = struct {
         }
         const target = self.timingTarget() orelse return;
         const origin = target.origin orelse "null";
+        if (!URL.isSameOrigin(self.req.url, origin)) {
+            self._timing.left_origin = true;
+        }
         if (!URL.isSameOrigin(self.req.url, origin) and !URL.isSameOrigin(url, self.req.url)) {
             self._timing.tainted = true;
         }
@@ -3824,6 +3827,14 @@ pub const Transfer = struct {
 
         if (target) |tt| {
             info.timing_allow = self.res.header != null and t.timing_allow and timingAllowPassed(tt.origin, self.req.url, self.res.headers, t.tainted);
+            // The page gets an opaque response: Timing-Allow-Origin exposes
+            // the timings, not the status or headers.
+            // https://fetch.spec.whatwg.org/#concept-response-tainting
+            if (self.req.request_mode == .no_cors and (t.left_origin or !URL.isSameOrigin(self.req.url, tt.origin orelse "null"))) {
+                info.status = 0;
+                info.content_type = "";
+                info.content_encoding = "";
+            }
             tt.performance.addResource(info) catch |err| {
                 log.err(.http, "resource timing", .{ .err = err, .req = self });
             };
@@ -5045,6 +5056,8 @@ const ResourceTiming = struct {
     redirect_count: u16 = 0,
     // A navigation only exposes its redirects if they all stayed on one origin.
     cross_origin_redirect: bool = false,
+    // A hop before the final one was cross-origin to the document.
+    left_origin: bool = false,
 
     const CacheState = enum { none, local, validated };
 

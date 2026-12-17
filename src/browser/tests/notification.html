@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="./testing.js"></script>
 
 <script id=Notification>
@@ -15,7 +16,12 @@
   const permission = await Notification.requestPermission();
   state.resolve();
   await state.done(() => {
-    testing.expectEqual("default", permission);
+    // headless Chrome denies without asking; we answer as if the prompt was dismissed
+    if (testing.IS_TEST_RUNNER) {
+      testing.expectEqual("default", permission);
+    } else {
+      testing.expectEqual("denied", permission);
+    }
   });
 }
 </script>
@@ -27,7 +33,7 @@
   testing.expectEqual(true, n instanceof EventTarget);
   testing.expectEqual("hello", n.title);
   testing.expectEqual("world", n.body);
-  testing.expectEqual("i.png", n.icon);
+  testing.expectEqual(new URL("i.png", location.href).href, n.icon);
   testing.expectEqual("t", n.tag);
   testing.expectEqual("en", n.lang);
   testing.expectEqual("rtl", n.dir);
@@ -44,7 +50,29 @@
   testing.expectEqual("auto", n.dir);
   testing.expectEqual(false, n.silent);
   testing.expectEqual(false, n.requireInteraction);
+  testing.expectEqual("", n.icon);
+  testing.expectEqual("", n.image);
+  testing.expectEqual("", n.badge);
   // close() is a no-op but must exist and not throw.
   n.close();
+}
+</script>
+
+<script id=Notification#urls>
+{
+  const n = new Notification("u", { image: "../x.png", badge: "/b.png" });
+  testing.expectEqual(new URL("../x.png", location.href).href, n.image);
+  testing.expectEqual(location.origin + "/b.png", n.badge);
+
+  // Chrome leaves an empty or unparsable URL empty instead of throwing
+  testing.expectEqual("", new Notification("u", { icon: "" }).icon);
+  testing.expectEqual("", new Notification("u", { icon: "http://[x" }).icon);
+}
+</script>
+
+<script id=Notification#dir>
+{
+  testing.expectEqual("ltr", new Notification("d", { dir: "ltr" }).dir);
+  testing.expectError("TypeError", () => new Notification("d", { dir: "up" }));
 }
 </script>

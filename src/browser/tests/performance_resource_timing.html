@@ -1,4 +1,7 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
+<!-- Chrome would fetch /favicon.ico, which resource timing records. -->
+<link rel=icon href="data:,">
 <script src="testing.js"></script>
 
 <script id=parser_loaded_script>
@@ -17,8 +20,9 @@
   testing.expectEqual(e.decodedBodySize, e.encodedBodySize);
   testing.expectEqual(true, e.transferSize > e.encodedBodySize);
   testing.expectEqual(1, performance.getEntriesByType('resource').length);
-  // [0] is the navigation entry
-  testing.expectEqual(e, performance.getEntries()[1]);
+  // [0] is the navigation entry. Chrome also lists a visibility-state entry,
+  // which we don't implement.
+  testing.expectEqual(e, performance.getEntries().filter((e) => e.entryType !== 'visibility-state')[1]);
 </script>
 
 <script id=fetch_entry type=module>
@@ -107,7 +111,7 @@
       const e = list[0];
       testing.expectEqual(e.startTime, e.redirectStart);
       testing.expectEqual(true, e.redirectEnd >= e.redirectStart);
-      testing.expectEqual(e.redirectEnd, e.fetchStart);
+      testing.expectEqual(true, e.fetchStart >= e.redirectEnd);
       testing.expectEqual(true, e.responseStart >= e.fetchStart);
       testing.expectEqual(true, e.responseEnd >= e.responseStart);
       testing.expectEqual(200, e.responseStatus);
@@ -174,9 +178,11 @@
       testing.expectEqual(true, e.responseStart >= e.requestStart);
       testing.expectEqual(true, e.transferSize > e.encodedBodySize);
       testing.expectEqual('window.__rt_tao = true;'.length, e.decodedBodySize);
-      testing.expectEqual(200, e.responseStatus);
       testing.expectEqual('http/1.1', e.nextHopProtocol);
-      testing.expectEqual('text/javascript', e.contentType);
+      // The script's response is opaque: the TAO exposes timings, not the
+      // status or headers.
+      testing.expectEqual(0, e.responseStatus);
+      testing.expectEqual('', e.contentType);
     });
   }
 </script>

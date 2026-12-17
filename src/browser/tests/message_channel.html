@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <body>
 <script src="testing.js"></script>
 <script id="basic" type=module>
@@ -229,26 +230,28 @@
 <script id="transfer-closed-port" type=module>
   // a closed (disentangled) port still serializes: bad data throws and the
   // transferred ports detach
-  const channel = new MessageChannel();
-  channel.port1.close();
+  testing.diverges('Chrome returns before serializing on a closed port; the spec serializes first', () => {
+    const channel = new MessageChannel();
+    channel.port1.close();
 
-  let name = 'no error';
-  try {
-    channel.port1.postMessage(Symbol());
-  } catch (e) {
-    name = e.name;
-  }
-  testing.expectEqual('DataCloneError', name);
+    let name = 'no error';
+    try {
+      channel.port1.postMessage(Symbol());
+    } catch (e) {
+      name = e.name;
+    }
+    testing.expectEqual('DataCloneError', name);
 
-  const other = new MessageChannel();
-  channel.port1.postMessage(null, [other.port1]);
-  name = 'no error';
-  try {
+    const other = new MessageChannel();
     channel.port1.postMessage(null, [other.port1]);
-  } catch (e) {
-    name = e.name;
-  }
-  testing.expectEqual('DataCloneError', name);
+    name = 'no error';
+    try {
+      channel.port1.postMessage(null, [other.port1]);
+    } catch (e) {
+      name = e.name;
+    }
+    testing.expectEqual('DataCloneError', name);
+  });
 </script>
 
 <script id="window-transfer-forms" type=module>
