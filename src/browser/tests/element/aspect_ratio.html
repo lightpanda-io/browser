@@ -105,6 +105,51 @@
 }
 </script>
 
+<script id="tall_content">
+{
+  const root = $('#ar-root');
+  const height = (id) => $('#' + id).getBoundingClientRect().height;
+  const heights = {
+    '': 300,
+    'overflow: hidden': 100,
+    'overflow: auto': 100,
+    'overflow: scroll': 100,
+    'overflow-x: hidden': 100,
+    'overflow-y: hidden': 100,
+    // not a scroll container
+    'overflow: clip': 300,
+    'min-height: auto': 300,
+    'min-height: 0': 100,
+    'min-height: 120px': 120,
+    'max-height: 80px': 80,
+    'overflow: hidden; min-height: 150px': 150,
+    'overflow: hidden; padding: 10px 0': 120,
+    'overflow: hidden; padding: 10px 0; box-sizing: border-box': 100,
+  };
+  for (const [style, expected] of Object.entries(heights)) {
+    root.innerHTML = `<div id="ar-tall-content" style="aspect-ratio: 2; width: 200px; ${style}"><div style="height: 300px"></div></div>`;
+    testing.expectEqual([style, expected], [style, height('ar-tall-content')]);
+  }
+
+  // What follows it moves with it, and the content's height stays its own
+  root.innerHTML = `<div id="ar-clip" style="aspect-ratio: 2; width: 200px"><div id="ar-inner" style="height: 300px"></div></div><div id="ar-next"></div>`;
+  const top = () => $('#ar-next').getBoundingClientRect().top - $('#ar-clip').getBoundingClientRect().top;
+  testing.expectEqual(300, top());
+  $('#ar-clip').style.overflow = 'hidden';
+  testing.expectEqual(100, top());
+  testing.expectEqual(300, height('ar-inner'));
+  testing.expectEqual(300, $('#ar-clip').scrollHeight);
+  $('#ar-clip').style.overflow = '';
+  testing.expectEqual(300, top());
+  $('#ar-clip').style.minHeight = '0';
+  testing.expectEqual(100, top());
+  $('#ar-inner').style.height = '400px';
+  testing.expectEqual(100, top());
+  $('#ar-clip').style.minHeight = '';
+  testing.expectEqual(400, top());
+}
+</script>
+
 <script id="changes">
 {
   const root = $('#ar-root');
