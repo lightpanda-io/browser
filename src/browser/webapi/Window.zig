@@ -457,20 +457,29 @@ pub fn reflectingHandlerAccessor(comptime T: type, comptime typ: []const u8) js.
     return js.Bridge(T).accessor(H.get, H.set, .{});
 }
 
-// The execution of this window's realm: not the running one when a method is
-// borrowed from another window. Null once the window has no browsing context.
-fn execution(self: *const Window) ?*Execution {
-    const ctx = self._frame.js() orelse return null;
-    return &ctx.execution;
+pub fn fetch(self: *const Window, input: Fetch.Input, options: ?Fetch.InitOpts, exec: *Execution) !js.Promise {
+    const target = self.realm(exec) orelse return exec.js.typeError("The global scope is shutting down");
+    const local = exec.js.local.?;
+    if (target == exec) {
+        return Fetch.init(input, options, local, exec);
+    }
+
+    // A promise of the running realm would never settle if that realm went
+    // away before the response.
+    const promise = blk: {
+        var ls: js.Local.Scope = undefined;
+        target.js.localScope(&ls);
+        defer ls.deinit();
+        const promise = try Fetch.init(input, options, &ls.local, target);
+        break :blk try promise.persist();
+    };
+    defer promise.release();
+    return local.toLocal(promise);
 }
 
-pub fn fetch(_: *const Window, input: Fetch.Input, options: ?Fetch.InitOpts, exec: *const js.Execution) !js.Promise {
-    return Fetch.init(input, options, exec);
-}
-
-pub fn setTimeout(self: *Window, handler: Timers.LegacyHandler, delay_ms: ?i32, params: js.Variadic(js.Value.Global)) !u32 {
+pub fn setTimeout(self: *Window, handler: Timers.LegacyHandler, delay_ms: ?i32, params: js.Variadic(js.Value.Global), running: *Execution) !u32 {
     // Like Chrome, a window without a browsing context schedules nothing.
-    const exec = self.execution() orelse return 0;
+    const exec = self.realm(running) orelse return 0;
     const cb = try handler.resolve(exec);
     return self._timers.schedule(exec, cb, Timers.delayFromJs(delay_ms), .{
         .repeat = false,
@@ -479,8 +488,8 @@ pub fn setTimeout(self: *Window, handler: Timers.LegacyHandler, delay_ms: ?i32, 
     });
 }
 
-pub fn setInterval(self: *Window, handler: Timers.LegacyHandler, delay_ms: ?i32, params: js.Variadic(js.Value.Global)) !u32 {
-    const exec = self.execution() orelse return 0;
+pub fn setInterval(self: *Window, handler: Timers.LegacyHandler, delay_ms: ?i32, params: js.Variadic(js.Value.Global), running: *Execution) !u32 {
+    const exec = self.realm(running) orelse return 0;
     const cb = try handler.resolve(exec);
     return self._timers.schedule(exec, cb, Timers.delayFromJs(delay_ms), .{
         .repeat = true,
@@ -489,8 +498,8 @@ pub fn setInterval(self: *Window, handler: Timers.LegacyHandler, delay_ms: ?i32,
     });
 }
 
-pub fn requestAnimationFrame(self: *Window, cb: js.Function.Global) !u32 {
-    const exec = self.execution() orelse return 0;
+pub fn requestAnimationFrame(self: *Window, cb: js.Function.Global, running: *Execution) !u32 {
+    const exec = self.realm(running) orelse return 0;
     return self._timers.schedule(exec, cb, 5, .{
         .repeat = false,
         .params = &.{},
@@ -518,8 +527,8 @@ pub fn cancelAnimationFrame(self: *Window, id: u32) void {
 const RequestIdleCallbackOpts = struct {
     timeout: ?u32 = null,
 };
-pub fn requestIdleCallback(self: *Window, cb: js.Function.Global, opts_: ?RequestIdleCallbackOpts) !u32 {
-    const exec = self.execution() orelse return 0;
+pub fn requestIdleCallback(self: *Window, cb: js.Function.Global, opts_: ?RequestIdleCallbackOpts, running: *Execution) !u32 {
+    const exec = self.realm(running) orelse return 0;
     const opts = opts_ orelse RequestIdleCallbackOpts{};
     return self._timers.schedule(exec, cb, opts.timeout orelse 50, .{
         .mode = .idle,
@@ -637,8 +646,8 @@ pub fn notifyExceptionThrown(err: js.Value, location: js.Value.ErrorLocation, ki
     });
 }
 
-pub fn matchMedia(_: *const Window, query: []const u8, frame: *Frame) !*MediaQueryList {
-    return MediaQueryList.init(query, frame);
+pub fn matchMedia(self: *const Window, query: []const u8, frame: *Frame) !*MediaQueryList {
+    return MediaQueryList.init(query, self._frame, frame);
 }
 
 pub fn getComputedStyle(_: *const Window, element: *Element, pseudo_element: ?[]const u8, frame: *Frame) !*CSSStyleProperties {
@@ -666,6 +675,7 @@ pub fn getComputedStyle(_: *const Window, element: *Element, pseudo_element: ?[]
 //     navigates the existing popup instead of spawning a new one.
 //   * `url` empty or missing opens about:blank.
 pub fn open(self: *Window, url_: ?[]const u8, target_: ?[]const u8, features_: ?[]const u8, frame: *Frame) !?Access {
+    const self_frame = self._frame.get() orelse return null;
     const raw_url = url_ orelse "";
     const target = target_ orelse "";
     const features = features_ orelse "";
@@ -680,12 +690,13 @@ pub fn open(self: *Window, url_: ?[]const u8, target_: ?[]const u8, features_: ?
         };
     }
 
-    // _self / _parent / _top navigate the current browsing context.
+    // _self / _parent / _top are relative to this window. The URL and the
+    // referrer are the caller's.
     if (std.ascii.eqlIgnoreCase(target, "_self") or
         std.ascii.eqlIgnoreCase(target, "_parent") or
         std.ascii.eqlIgnoreCase(target, "_top"))
     {
-        const nav_target = switch (frame.resolveTargetFrame(target)) {
+        const nav_target = switch (self_frame.resolveTargetFrame(target)) {
             .frame => |f| f,
             .blank => unreachable,
         };
@@ -1136,6 +1147,25 @@ fn replaceGlobalProperty(self: *Window, value: js.Value, comptime name: []const 
     const frame = self._frame.get() orelse return;
     const global = frame.js.globalObject(value.local);
     _ = global.defineOwnProperty(name, value, 0);
+}
+
+// The execution of this window's realm: not the running one when a method is
+// borrowed from another window. Null once the window has no browsing context.
+fn execution(self: *const Window) ?*Execution {
+    const ctx = self._frame.js() orelse return null;
+    return &ctx.execution;
+}
+
+// Where a method called on this window does its work.
+fn realm(self: *const Window, running: *Execution) ?*Execution {
+    const frame = self._frame.get() orelse return null;
+    if (frame == running.js.global.frame) {
+        // Use the running frame. This is the common case AND the uncommon case
+        // where it's an IsolatedWorld for the same frame
+        return running;
+    }
+    // This is a different frame
+    return self.execution();
 }
 
 pub const Access = union(enum) {

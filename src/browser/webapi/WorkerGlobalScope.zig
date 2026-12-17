@@ -490,7 +490,7 @@ pub fn reportException(self: *WorkerGlobalScope, thrown: JS.Thrown) !void {
 }
 
 pub fn fetch(_: *const WorkerGlobalScope, input: Fetch.Input, options: ?Fetch.InitOpts, exec: *const JS.Execution) !JS.Promise {
-    return Fetch.init(input, options, exec);
+    return Fetch.init(input, options, exec.js.local.?, exec);
 }
 
 fn queueMicrotask(self: *WorkerGlobalScope, cb: JS.Function) void {
