@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .row { display: flex; width: 400px }
+  .row div { width: 40px }
+</style>
+<body><div id="root"></div></body>
+
+<script>
+  const root = document.getElementById('root');
+  // The tops of the elements with an id in a flex row, from the row's
+  const tops = () => {
+    const row = root.firstElementChild;
+    return [...row.querySelectorAll('[id]')].map((el) => el.getBoundingClientRect().top - row.getBoundingClientRect().top);
+  };
+  const row = (style, items) => {
+    root.innerHTML = `<div class="row" style="${style}">${items}</div>`;
+    return tops();
+  };
+  const item = (height, style = '') => `<div id="i${height}" style="height: ${height}px; ${style}"></div>`;
+</script>
+
+<script id="align_items">
+{
+  const items = item(60) + item(30) + '<div id="content"><div style="height: 10px"></div></div>';
+  const expected = {
+    '': { '': [0, 0, 0], 'height: 100px': [0, 0, 0], 'height: 20px': [0, 0, 0] },
+    'flex-start': { '': [0, 0, 0], 'height: 100px': [0, 0, 0], 'height: 20px': [0, 0, 0] },
+    'center': { '': [0, 15, 25], 'height: 100px': [20, 35, 45], 'min-height: 100px': [20, 35, 45], 'height: 20px': [-20, -5, 5] },
+    'flex-end': { '': [0, 30, 50], 'height: 100px': [40, 70, 90], 'min-height: 100px': [40, 70, 90], 'height: 20px': [-40, -10, 10] },
+    'end': { 'height: 100px': [40, 70, 90] },
+    'self-end': { 'height: 100px': [40, 70, 90] },
+    'unsafe center': { 'height: 20px': [-20, -5, 5] },
+    'safe center': { 'height: 100px': [20, 35, 45], 'height: 20px': [0, 0, 5] },
+    'safe end': { 'height: 100px': [40, 70, 90], 'height: 20px': [0, 0, 10] },
+  };
+  for (const [align, heights] of Object.entries(expected)) {
+    for (const [height, at] of Object.entries(heights)) {
+      testing.expectEqual([align, height, at], [align, height, row(`align-items: ${align}; ${height}`, items)]);
+    }
+  }
+}
+</script>
+
+<script id="align_self">
+{
+  const place = (self, items = 'flex-end') => row(`height: 100px; align-items: ${items}`, item(30, `align-self: ${self}`))[0];
+  testing.expectEqual(70, place('auto'));
+  testing.expectEqual(0, place('flex-start'));
+  testing.expectEqual(0, place('stretch'));
+  testing.expectEqual(35, place('center'));
+  testing.expectEqual(70, place('flex-end', 'center'));
+
+  testing.expectEqual([35], row('height: 100px; place-items: center', item(30)));
+  testing.expectEqual([70], row('height: 100px', item(30, 'place-self: end')));
+}
+</script>
+
+<script id="margins_and_padding">
+{
+  testing.expectEqual([38], row('height: 100px; align-items: center', item(30, 'margin: 10px 0 4px')));
+  testing.expectEqual([66], row('height: 100px; align-items: flex-end', item(30, 'margin: 10px 0 4px')));
+  testing.expectEqual([42], row('height: 100px; align-items: center; box-sizing: border-box; padding: 20px 0 6px', item(30)));
+
+  // An auto margin takes the free space, whatever the alignment
+  for (const align of ['stretch', 'center', 'flex-end']) {
+    const items = item(30, 'margin-top: auto') + item(20, 'margin: auto') + item(10, 'margin-bottom: auto');
+    testing.expectEqual([align, [70, 40, 0]], [align, row(`height: 100px; align-items: ${align}`, items)]);
+  }
+  // None to take
+  testing.expectEqual([0], row('height: 20px; align-items: center', item(30, 'margin: auto')));
+}
+</script>
+
+<script id="positioned_items">
+{
+  testing.expectEqual([40], row('height: 100px; align-items: center', item(30, 'position: relative; top: 5px')));
+  // An absolute child without insets goes where it would as the only item
+  const absolute = item(30, 'position: absolute') + item(20, 'position: absolute; top: 7px') + item(10);
+  testing.expectEqual([35, 7, 45], row('position: relative; height: 100px; align-items: center', absolute));
+}
+</script>
+
+<script id="items_in_a_contents_wrapper">
+{
+  testing.expectEqual([35], row('height: 100px; align-items: center', `<div style="display: contents">${item(30)}</div>`));
+}
+</script>
+
+<script id="wrapping_row">
+{
+  // On its line, which is as tall as its tallest item
+  const items = '<div id="a" style="width: 250px; height: 60px"></div><div id="b" style="width: 100px; height: 20px"></div>' +
+    '<div id="c" style="width: 250px; height: 10px"></div><div id="d" style="width: 100px; height: 40px"></div>';
+  testing.expectEqual([0, 0, 60, 60], row('flex-wrap: wrap', items));
+  testing.expectEqual([0, 20, 75, 60], row('flex-wrap: wrap; align-items: center', items));
+  testing.expectEqual([0, 40, 90, 60], row('flex-wrap: wrap; align-items: flex-end', items));
+
+  // An absolute child after the first line is still placed in the whole row
+  const lines = '<div style="width: 250px; height: 60px"></div><div style="width: 250px; height: 60px"></div>';
+  const absolute = lines + item(20, 'position: absolute');
+  testing.expectEqual([50], row('position: relative; flex-wrap: wrap; align-items: center', absolute));
+  testing.expectEqual([90], row('position: relative; flex-wrap: wrap; align-items: center; height: 200px', absolute));
+  testing.expectEqual([180], row('position: relative; flex-wrap: wrap; align-items: flex-end; height: 200px', absolute));
+  // At the row's top when nothing shifts it, not at its line's
+  for (const align of ['stretch', 'flex-start']) {
+    testing.expectEqual([align, [0]], [align, row(`position: relative; flex-wrap: wrap; align-items: ${align}`, absolute)]);
+  }
+  // Below its own margin
+  const with_margin = lines + item(20, 'position: absolute; margin: 10px 0 4px');
+  for (const [align, top] of [['stretch', 10], ['center', 93], ['flex-end', 176]]) {
+    testing.expectEqual([align, [top]], [align, row(`position: relative; flex-wrap: wrap; align-items: ${align}; height: 200px`, with_margin)]);
+  }
+
+  // Read last to first, and again
+  const ids = ['d', 'c', 'b', 'a'];
+  row('flex-wrap: wrap; align-items: center', '');
+  root.firstElementChild.innerHTML = items;
+  const top = (id) => document.getElementById(id).getBoundingClientRect().top - root.getBoundingClientRect().top;
+  testing.expectEqual([60, 75, 20, 0], ids.map(top));
+  testing.expectEqual([60, 75, 20, 0], ids.map(top));
+
+  // The second line's tallest item grows: the one before it on the line
+  // moves, the first line doesn't
+  document.getElementById('d').style.height = '80px';
+  testing.expectEqual([60, 95, 20, 0], ids.map(top));
+  document.getElementById('a').style.height = '100px';
+  testing.expectEqual([100, 135, 40, 0], ids.map(top));
+}
+</script>
+
+<script id="items_move_with_the_row">
+{
+  // What's in it moves with an item, and a later item moves one before it
+  row('align-items: center', '<div id="first"><div id="in_first" style="height: 10px"></div></div><div id="second" style="height: 50px"></div>');
+  testing.expectEqual([20, 20, 0], tops());
+  const second = document.getElementById('second');
+  second.style.height = '90px';
+  testing.expectEqual([40, 40, 0], tops());
+  second.appendChild(document.createElement('div')).style.height = '200px';
+  second.style.height = '';
+  testing.expectEqual([95, 95, 0], tops());
+  second.remove();
+  testing.expectEqual([0, 0], tops());
+
+  const style = root.firstElementChild.style;
+  style.height = '100px';
+  testing.expectEqual([45, 45], tops());
+  style.alignItems = 'flex-end';
+  testing.expectEqual([90, 90], tops());
+  document.getElementById('first').style.alignSelf = 'flex-start';
+  testing.expectEqual([0, 0], tops());
+}
+</script>
+
+<script id="centered_page">
+{
+  // As tall as the viewport, or as html with a percentage
+  const body = document.body;
+  const card = document.createElement('div');
+  card.style.cssText = 'width: 100px; height: 100px';
+  root.innerHTML = '';
+  body.appendChild(card);
+  const middle = (window.innerHeight - 100) / 2;
+  for (const [html, style] of [['', 'min-height: 100vh'], ['height: 100%', 'min-height: 100%'], ['height: 100%', 'height: 100%']]) {
+    document.documentElement.style.cssText = html;
+    body.style.cssText = `display: flex; align-items: center; ${style}`;
+    testing.expectEqual([style, window.innerHeight], [style, body.getBoundingClientRect().height]);
+    testing.expectEqual([style, middle], [style, card.getBoundingClientRect().top]);
+  }
+  // Content taller than that makes it grow
+  card.style.height = '5000px';
+  body.style.cssText = 'display: flex; min-height: 100vh';
+  testing.expectEqual(5000, body.getBoundingClientRect().height);
+
+  card.remove();
+  document.documentElement.style.cssText = '';
+  body.style.cssText = '';
+}
+</script>
+
+<script id="hit_test">
+{
+  // The label is in the middle of the button, over the box behind it
+  root.innerHTML = `<div class="row" style="position: relative; height: 60px; align-items: center">
+    <div id="behind" style="position: absolute; inset: 0; width: auto; z-index: 1"></div>
+    <div id="label" style="position: relative; z-index: 2; width: 100px; height: 20px"></div></div>`;
+  const at = (y) => document.elementFromPoint(50, root.getBoundingClientRect().top + y).id;
+  testing.expectEqual('label', at(30));
+  testing.expectEqual('behind', at(10));
+  testing.expectEqual('behind', at(50));
+  root.innerHTML = '';
+}
+</script>

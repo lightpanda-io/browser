@@ -770,9 +770,13 @@ fn walkWrapped(self: *Element, row: *Element, comptime whole_line: bool, owner: 
             }
         }
         const el = s.el orelse continue;
-        const offset = start + s.top + if (s.item) blockMargins(el, owner)[0] else 0;
+        // An out-of-flow child is placed as if it were the row's only item: from
+        // the row's top, not its line's (see crossShift)
+        const offset = start + blockMargins(el, owner)[0] + if (s.item) s.top else 0;
         if (placed == s.position) {
-            if (style_manager.setCacheOffset(el, s.position, offset, if (s.item and s.starts_line) 0 else 1)) {
+            const column: u16 = if (s.item and s.starts_line) 0 else 1;
+            const shifted: u16 = if (style_manager.crossPlace(el) != null) cross_shifted else 0;
+            if (style_manager.setCacheOffset(el, s.position, offset, column | shifted)) {
                 placed += 1;
             }
         }
@@ -815,7 +819,7 @@ fn wrapResumePoint(self: *Element, row: *Element, start: f64, owner: *Frame) ?Re
             continue;
         };
         cached = true;
-        if (placement.column == 0) {
+        if (placement.column & ~cross_shifted == 0) {
             return .{ .next = node, .position = placement.position, .offset = placement.offset - start - blockMargins(el, owner)[0] };
         }
     }
@@ -1767,10 +1771,37 @@ fn boxSize(el: *Element, comptime axis: Axis, owner: *Frame) f64 {
 // after it (for body, the whole document). What's cached includes the
 // padding, which a padding change drops along with the offsets.
 fn boxOffset(self: *Element, parent: *Element, owner: *Frame) f64 {
-    if (owner._style_manager.getCachedOffset(self, parent)) |offset| {
-        return offset;
+    if (owner._style_manager.getCachedPlacement(self, parent)) |placement| {
+        if (placement.column & ~@as(u16, 1) == cross_shifted) {
+            return placement.offset + crossShift(self, owner);
+        }
+        return placement.offset;
     }
     return placeOffset(self, parent, owner);
+}
+
+// The column of a wrapping row's item (see walkWrapped) that its line's
+// alignment moves from its cached offset, by crossShift: that follows the
+// heights of the items after it too, which an offset doesn't (see
+// StyleManager.heightWritten).
+const cross_shifted: u16 = 1 << 14;
+
+// How far down a flex row's alignment, or its own auto margins, move an item
+// from the top of the row, or of its line. Up, when it's the larger.
+noinline fn crossShift(self: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const place = style_manager.crossPlace(self) orelse return 0;
+    // An out-of-flow child is placed as if it were the row's only item
+    const space = if (place.wraps and style_manager.isOutOfFlow(self) == false)
+        wrappedLineHeight(self, place.row, owner) orelse return 0
+    else
+        innerHeight(place.row, owner);
+    const above, const below = blockMargins(self, owner);
+    const free = space - above - boxHeight(self, owner) - below;
+    if (free < 0 and place.safe) {
+        return 0;
+    }
+    return free * place.above;
 }
 
 // noinline: we want boxOffset to be inlined where possible
@@ -1853,13 +1884,13 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
     if (flow.mode == .row) {
         if (style_manager.flexWraps(parent)) {
             if (walkWrapped(self, parent, false, owner)) |item| {
-                return .{ .offset = item.offset };
+                return .{ .offset = item.offset + crossShift(self, owner) };
             }
             return .{ .offset = start };
         }
-        // A row's children all sit at its content's top, below their own
-        // top margin (see Flow.at): nothing to stack, so nothing to cache.
-        return .{ .offset = start + blockMargins(self, owner)[0] };
+        // A row's children are all placed from its content's top, below their
+        // own top margin (see Flow.at): nothing to stack, so nothing to cache.
+        return .{ .offset = start + blockMargins(self, owner)[0] + crossShift(self, owner) };
     }
 
     var next = parent.asNode().flatFirstChild(owner);

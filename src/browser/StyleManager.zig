@@ -5069,9 +5069,18 @@ pub fn takesNaturalSize(self: *StyleManager, el: *Element, comptime axis: Elemen
 /// A root container's declared height. html's percentage is of the viewport,
 /// body's of html's declared height (none if html has none).
 pub fn rootHeight(self: *StyleManager, el: *Element) ?f64 {
+    return self.rootLength(el, "height");
+}
+
+/// Like rootHeight, its min-height: 0 when it has none.
+pub fn rootMinHeight(self: *StyleManager, el: *Element) f64 {
+    return self.rootLength(el, "min_height") orelse 0;
+}
+
+fn rootLength(self: *StyleManager, el: *Element, comptime prop: []const u8) ?f64 {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
-    const length = self.geometry.ownProp(self.arena.allocator(), el, "height", self.frame);
+    const length = self.geometry.ownProp(self.arena.allocator(), el, prop, self.frame);
     if (length.percentage()) |percent| {
         const base: f64 = switch (el.getTag()) {
             .html => @floatFromInt(self.frame.page.getViewport().height),
@@ -5334,21 +5343,89 @@ pub fn blockMargins(self: *StyleManager, el: *Element) [2]Percent {
     return result;
 }
 
-const SelfAlignment = enum(u2) {
+const SelfAlignment = enum(u3) {
     auto,
     stretch,
-    other,
+    start, // and what isn't modelled: baseline
+    center,
+    end,
+    // Like start when the item is larger than its container
+    safe_center,
+    safe_end,
+
+    const keywords: std.StaticStringMapWithEql(SelfAlignment, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
+        .{ "auto", .auto },
+        .{ "normal", .stretch },
+        .{ "stretch", .stretch },
+        .{ "legacy", .stretch },
+        .{ "center", .center },
+        .{ "end", .end },
+        .{ "flex-end", .end },
+        .{ "self-end", .end },
+    });
 
     fn parse(value: []const u8) SelfAlignment {
-        if (std.ascii.eqlIgnoreCase(value, "auto")) {
-            return .auto;
+        var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
+        var keyword = it.next() orelse return .start;
+        const safe = std.ascii.eqlIgnoreCase(keyword, "safe");
+        if (safe or std.ascii.eqlIgnoreCase(keyword, "unsafe")) {
+            keyword = it.next() orelse return .start;
         }
-        if (std.ascii.eqlIgnoreCase(value, "normal") or std.ascii.eqlIgnoreCase(value, "stretch") or std.ascii.eqlIgnoreCase(value, "legacy")) {
-            return .stretch;
+        const alignment = keywords.get(keyword) orelse return .start;
+        if (safe) {
+            return switch (alignment) {
+                .center => .safe_center,
+                .end => .safe_end,
+                else => alignment,
+            };
         }
-        return .other;
+        return alignment;
     }
 };
+
+/// Where a flex row puts one of its items on the cross axis, when it isn't at
+/// the top (see layout.crossShift).
+pub const CrossPlace = struct {
+    row: *Element, // its box parent
+    wraps: bool,
+    // The fraction of the free space above the item
+    above: f64,
+    // Not when there's none: the item overflows at the bottom only
+    safe: bool,
+};
+
+/// Null for one at the top, or that isn't a flex row's child.
+pub fn crossPlace(self: *StyleManager, el: *Element) ?CrossPlace {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return null;
+    const own = self.visibilityProps(el);
+    if (own.item_of != .row or own.box == .contents or own.display == .none) {
+        return null;
+    }
+    const row = self.boxParent(el) orelse return null;
+    const row_props = self.visibilityProps(row);
+    if (own.position.outOfFlow() == false) {
+        // An auto margin takes the free space before the alignment does
+        const top, const bottom = self.geometry.ownPair(self.arena.allocator(), el, "margin_top", "margin_bottom", self.frame);
+        if (top.unit == .auto or bottom.unit == .auto) {
+            if (top.unit != .auto) {
+                return null;
+            }
+            return .{ .row = row, .wraps = row_props.flex_wrap, .above = if (bottom.unit == .auto) 0.5 else 1, .safe = true };
+        }
+    }
+    const alignment = if (own.align_self == .auto) row_props.align_items else own.align_self;
+    return .{
+        .row = row,
+        .wraps = row_props.flex_wrap,
+        .above = switch (alignment) {
+            .auto, .stretch, .start => return null,
+            .center, .safe_center => 0.5,
+            .end, .safe_end => 1,
+        },
+        .safe = alignment == .safe_center or alignment == .safe_end,
+    };
+}
 
 /// What el's box parent makes of its height when el is one of its flex
 /// items: a column sizes its items together (layout.sizeColumn), a row
@@ -5387,9 +5464,9 @@ pub fn flexHeight(self: *StyleManager, el: *Element) FlexHeight {
         return .column;
     }
     const stretches = switch (own.align_self) {
-        .auto => row_props.stretch_items,
+        .auto => row_props.align_items == .stretch,
         .stretch => true,
-        .other => false,
+        else => false,
     };
     if (stretches == false) {
         return .none;
@@ -5635,7 +5712,7 @@ pub fn gridItemFits(self: *StyleManager, el: *Element) bool {
 
 fn justifiedIn(self: *StyleManager, item: Grid.Computed, grid: *Element) bool {
     const alignment = if (item.justify_self == .auto) self.gridProps(grid).justify_items else item.justify_self;
-    return alignment == .other;
+    return alignment != .stretch and alignment != .auto;
 }
 
 pub const Alongside = enum {
@@ -9303,7 +9380,7 @@ const Visibility = struct {
         flex_column: ?bool = null,
         flex_wrap: ?bool = null,
         justify: ?Justify = null,
-        stretch_items: ?bool = null,
+        align_items: ?SelfAlignment = null,
         align_self: ?SelfAlignment = null,
         // Inner null: an explicit inherit, which still wins the cascade
         visibility_hidden: ??bool = null,
@@ -9329,7 +9406,7 @@ const Visibility = struct {
                 .@"flex-wrap" => {
                     self.flex_wrap = isWrap(value);
                 },
-                .@"align-items" => self.stretch_items = SelfAlignment.parse(value) == .stretch,
+                .@"align-items" => self.align_items = SelfAlignment.parse(value),
                 .@"align-self" => self.align_self = SelfAlignment.parse(value),
                 .@"justify-content" => {
                     self.justify = Justify.parse(value);
@@ -9401,7 +9478,7 @@ const Visibility = struct {
         flex_column: bool = false,
         flex_wrap: bool = false,
         justify: Justify = .start,
-        stretch_items: bool = true,
+        align_items: SelfAlignment = .stretch,
         align_self: SelfAlignment = .auto,
         author_display: bool = false,
         // Null takes the parent's value
@@ -9441,7 +9518,7 @@ const Visibility = struct {
         flex_column: bool = false,
         flex_wrap: bool = false,
         justify: Justify = .start,
-        stretch_items: bool = true,
+        align_items: SelfAlignment = .stretch,
         align_self: SelfAlignment = .auto,
         visibility_hidden: bool = false, // inherited
         pointer_events_none: bool = false, // inherited
@@ -9466,7 +9543,7 @@ const Visibility = struct {
         // A <br> that breaks its line (see FlowRole.line_break): not in a
         // flex or grid container, whose items are blockified
         line_break: bool = false,
-        _: u28 = 0,
+        _: u25 = 0,
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
@@ -9482,7 +9559,7 @@ const Visibility = struct {
                 .flex_column = own.flex_column,
                 .flex_wrap = own.flex_wrap,
                 .justify = own.justify,
-                .stretch_items = own.stretch_items,
+                .align_items = own.align_items,
                 .align_self = own.align_self,
                 .visibility_hidden = own.visibility_hidden orelse parent.visibility_hidden,
                 .pointer_events_none = own.pointer_events_none orelse parent.pointer_events_none,
@@ -10742,7 +10819,7 @@ const Grid = struct {
         }
     };
 
-    const Computed = packed struct(u125) {
+    const Computed = packed struct(u127) {
         tracks: u8 = 0,
         fill_px: u16 = 0,
         flow_column: bool = false,
@@ -15296,6 +15373,13 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.abs { position: absolute; top: 3px; left: 4px } .ib { position: absolute; right: 2px }
         \\.row { display: flex; visibility: hidden } .hid { display: none; top: 1px }
         \\.abs.on { left: 0; right: 0 } .blk + .same { height: 11px }
+        ,
+        // Rows that align their items, whose heights move the ones before them
+        \\.blk { height: 10px } .tall { height: 30px } .box { min-height: 60px }
+        \\.row { display: flex; align-items: center } .on.row { flex-wrap: wrap }
+        \\.wide { width: 200px; align-self: flex-end } .ib { margin: auto }
+        \\.same { align-items: flex-end; margin-top: 3px } .on.same { align-self: safe center }
+        \\.abs { position: absolute } .hid { display: none } .tall + .blk { height: 18px }
         ,
     };
     const classes = [_][]const u8{ "blk", "tall", "box", "hid", "ib", "abs", "wide", "on", "row", "same" };
