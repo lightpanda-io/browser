@@ -19,3 +19,4 @@
 //! Windows APIs and bindings used throughout browser.
 
 pub const nt = @import("win/nt.zig");
+pub const kernel32 = @import("win/kernel32.zig");
