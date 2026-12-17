@@ -50,11 +50,10 @@ const Metric = struct {
 fn getMetrics(cmd: *CDP.Command) !void {
     const target = try cmd.target();
     const stats = target.session.browser.env.isolate.getHeapStatistics();
-    const now_us: f64 = @floatFromInt(lp.datetime.microTimestamp(.boot));
 
     var buf: [5]Metric = undefined;
     var metrics: std.ArrayList(Metric) = .initBuffer(&buf);
-    metrics.appendAssumeCapacity(.{ .name = "Timestamp", .value = now_us / std.time.us_per_s });
+    metrics.appendAssumeCapacity(.{ .name = "Timestamp", .value = lp.datetime.floatTimestamp(.boot) });
 
     if (target.mainPage()) |page| {
         const frames = countFrames(&page.frame);
