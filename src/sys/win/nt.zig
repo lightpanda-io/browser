@@ -16,7 +16,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! Implements utilities for Windows NT API.
+//! Implements utilities for Windows Native API.
 //! _Ziggifies_ here and there but not necessarily.
 
 const std = @import("std");
