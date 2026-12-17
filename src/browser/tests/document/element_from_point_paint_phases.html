@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .short { height: 10px }
+  .box { width: 200px; height: 40px }
+  #root span { line-height: 40px }
+</style>
+<body><div id="root"></div></body>
+
+<script id="paint_phases">
+{
+  // What's hit where `early`, in a 10px high box, overflows onto `late`
+  const root = document.getElementById('root');
+  const hit = (early, late, style = '') => {
+    root.innerHTML = `<div style="${style}"><div class="short">${early}</div><div>${late}</div></div>`;
+    const a = document.getElementById('early').getBoundingClientRect();
+    const b = document.getElementById('late').getBoundingClientRect();
+    testing.expectTrue(a.bottom > b.top + 2);
+    return document.elementFromPoint(b.left + 20, (b.top + a.bottom) / 2)?.id;
+  };
+  const text = 'xxxxxxxxxxxxxxxxxxxx';
+  const kinds = {
+    block: (id) => `<div id="${id}" class="box"></div>`,
+    block_in_inline: (id) => `<a href="#"><div id="${id}" class="box"></div></a>`,
+    float: (id) => `<div id="${id}" class="box" style="float: left"></div>`,
+    text: (id) => `<div id="${id}" class="box" style="line-height: 40px">${text}</div>`,
+    span: (id) => `<span id="${id}">${text}</span>`,
+    inline_block: (id) => `<span id="${id}" class="box" style="display: inline-block"></span>`,
+    in_inline_block: (id) => `<span class="box" style="display: inline-block"><div id="${id}" class="box"></div></span>`,
+    button: (id) => `<button id="${id}" class="box"></button>`,
+    flex_item: (id) => `<div style="display: flex"><div id="${id}" class="box"></div></div>`,
+    column_item: (id) => `<div style="display: flex; flex-direction: column"><div id="${id}" class="box"></div></div>`,
+    grid_item: (id) => `<div style="display: grid"><div id="${id}" class="box"></div></div>`,
+  };
+  const inline = ['span', 'inline_block', 'in_inline_block', 'button', 'flex_item', 'column_item', 'grid_item'];
+  const blocks = ['block', 'block_in_inline'];
+
+  const check = (expected, early, late) => {
+    testing.expectEqual([early, late, expected], [early, late, hit(kinds[early]('early'), kinds[late]('late'))]);
+  };
+  for (const early of inline) {
+    // Inline content, and what's painted like it, is above the blocks
+    for (const late of blocks) {
+      check('early', early, late);
+    }
+    // and in tree order with the rest of it, a block's text included
+    for (const late of [...inline, 'text']) {
+      check('late', early, late);
+    }
+  }
+  for (const early of blocks) {
+    for (const late of Object.keys(kinds)) {
+      check('late', early, late);
+    }
+  }
+  // Floats are between the two
+  for (const late of [...blocks, 'text']) {
+    check('early', 'float', late);
+  }
+  for (const late of inline.filter((kind) => kind.includes('item') === false)) {
+    testing.expectEqual(['float', late, 'late'], ['float', late, hit(kinds.float('early'), `<div style="position: absolute; left: 0; top: 10px">${kinds[late]('late')}</div>`)]);
+  }
+
+  // The same inside a box that orders its content itself
+  const wrappers = ['position: relative', 'position: relative; z-index: 1', 'display: inline-block', 'float: left', 'overflow: hidden'];
+  for (const style of wrappers) {
+    for (const [early, late, expected] of [['span', 'block', 'early'], ['flex_item', 'block', 'early'], ['block', 'block', 'late'], ['span', 'text', 'late']]) {
+      testing.expectEqual([style, early, late, expected], [style, early, late, hit(kinds[early]('early'), kinds[late]('late'), `${style}; width: 300px`)]);
+    }
+  }
+
+  // A positioned box is above all of it
+  root.innerHTML = `<div class="short">${kinds.in_inline_block('early')}</div><div style="position: relative"><div id="late" class="box"></div></div>`;
+  testing.expectEqual('late', document.elementFromPoint(20, 25).id);
+  root.innerHTML = '';
+}
+</script>

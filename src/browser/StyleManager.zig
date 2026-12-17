@@ -51,6 +51,7 @@ const CSSStyleSheet = @import("webapi/css/CSSStyleSheet.zig");
 const log = lp.log;
 const String = lp.String;
 const Allocator = std.mem.Allocator;
+const isAllWhitespace = @import("../string.zig").isAllWhitespace;
 
 // Tracks the CSS properties the renderless layout acts on (display, visibility,
 // opacity, pointer-events, overflow, width, height) and text-transform, which
@@ -4656,6 +4657,40 @@ pub fn zIndex(self: *StyleManager, el: *Element) ZIndex {
     return self.geometry.ownProp(self.arena.allocator(), el, "z_index", self.frame);
 }
 
+// When `el`, a box that isn't positioned, paints in its flow, and whether its
+// subtree does with it. A block in an inline box is a block.
+fn paintPhase(self: *StyleManager, el: *Element) struct { PaintOrder.Phase, bool } {
+    const vis = self.visibilityProps(el);
+    if (vis.item_of != .none) {
+        return .{ .@"inline", true };
+    }
+    if (vis.floated) {
+        return .{ .float, true };
+    }
+    return switch (vis.box) {
+        .atomic_inline => .{ .@"inline", true },
+        .inline_level => .{ .@"inline", el.getTag().isReplacedOrControl() },
+        .contents => .{ .@"inline", false },
+        .block_level, .table, .table_row, .table_row_group, .table_cell => .{ .block, false },
+    };
+}
+
+// The phase of `el`'s own box.
+fn ownPaintPhase(self: *StyleManager, el: *Element) PaintOrder.Phase {
+    const phase, const is_unit = self.paintPhase(el);
+    if (phase != .@"inline" or is_unit) {
+        return phase;
+    }
+    var child = el.asNode().firstChild();
+    while (child) |node| : (child = node.nextSibling()) {
+        const child_el = node.is(Element) orelse continue;
+        if (self.flowRole(child_el) == .block) {
+            return .block;
+        }
+    }
+    return phase;
+}
+
 /// What a box passes on to its subtree of where it paints (CSS 2.1 Appendix
 /// E). A positioned box with a z-index makes a stacking context: everything
 /// in its subtree paints inside it, ordered there, and the whole of it sits
@@ -4668,12 +4703,23 @@ pub const Stacking = struct {
     anchor: ?*Element = null,
     // The box makes the innermost context
     root: bool = false,
+    // The innermost box since then that the flow paints as a unit
+    unit: ?*const PaintOrder.Unit = null,
 
     /// `el`'s, from its parent's. Reads the z-index of a positioned box,
     /// and allocates for one with a z-index.
     pub fn of(allocator: Allocator, above: Stacking, el: *Element, facts: HitFacts, style_manager: *StyleManager) !Stacking {
         if (facts.positioned() == false) {
-            return .{ .contexts = above.contexts, .anchor = above.anchor };
+            var unit = above.unit;
+            if (facts.contents == false) {
+                const phase, const is_unit = style_manager.paintPhase(el);
+                if (is_unit) {
+                    const own = try allocator.create(PaintOrder.Unit);
+                    own.* = .{ .box = el, .phase = phase, .up = above.unit };
+                    unit = own;
+                }
+            }
+            return .{ .contexts = above.contexts, .anchor = above.anchor, .unit = unit };
         }
         const z = style_manager.zIndex(el);
         if (z == .auto) {
@@ -4686,13 +4732,22 @@ pub const Stacking = struct {
         return .{ .contexts = contexts, .root = true };
     }
 
-    /// Where the box itself paints
-    pub fn order(self: Stacking) PaintOrder {
+    /// Where `el`, the box this is the stacking of, itself paints
+    pub fn order(self: Stacking, el: *Element, style_manager: *StyleManager) PaintOrder {
         // A context's own box paints at its bottom, under all it holds
         if (self.root) {
-            return .{ .contexts = self.contexts, .level = std.math.minInt(i64) };
+            return .{ .contexts = self.contexts, .level = std.math.minInt(i64), .box = el };
         }
-        return .{ .contexts = self.contexts, .level = if (self.anchor == null) -1 else 0, .anchor = self.anchor };
+        // So do a positioned box's and a unit's
+        const at_bottom = if (self.unit) |unit| unit.box == el else self.anchor == el;
+        return .{
+            .contexts = self.contexts,
+            .level = if (self.anchor == null) -1 else 0,
+            .anchor = self.anchor,
+            .unit = self.unit,
+            .phase = if (at_bottom) .bottom else style_manager.ownPaintPhase(el),
+            .box = el,
+        };
     }
 };
 
@@ -4704,10 +4759,35 @@ pub const PaintOrder = struct {
     level: i64,
     // On level 0: the positioned box whose place in tree order it paints at
     anchor: ?*Element = null,
+    // In the flow of the context or the anchor, see flowCovers
+    unit: ?*const Unit = null,
+    phase: Phase = .bottom,
+    box: *Element,
 
     pub const Context = struct {
         box: ?*Element, // null: the box's own level
         level: i64,
+    };
+
+    /// What a flow paints, bottom first (Appendix E, steps 4, 5 and 7)
+    pub const Phase = enum { bottom, block, float, @"inline" };
+
+    /// A float, an inline-block, or a flex or grid item: its whole subtree
+    /// paints in its own phase, ordered there. Only a positioned box in it
+    /// escapes.
+    pub const Unit = struct {
+        box: *Element,
+        phase: Phase,
+        up: ?*const Unit, // the one it's in
+
+        fn depth(self: Unit) usize {
+            var n: usize = 0;
+            var up = self.up;
+            while (up) |unit| : (up = unit.up) {
+                n += 1;
+            }
+            return n;
+        }
     };
 
     /// Paints over `other`, the earlier of the two in tree order
@@ -4722,6 +4802,9 @@ pub const PaintOrder = struct {
             if (mine.box != null and mine.box == theirs.box) {
                 // Inside the same context, the order in it decides
                 continue;
+            }
+            if (mine.box == null and theirs.box == null and self.anchor == other.anchor) {
+                return self.flowCovers(other, frame);
             }
             // On one level, the later in tree order paints on top. A box
             // above the flow paints at its anchor's place, which is earlier
@@ -4739,6 +4822,61 @@ pub const PaintOrder = struct {
             }
             return true;
         }
+    }
+
+    // covers, for two boxes of one flow: the phases of what holds them in the
+    // innermost unit they share decide
+    fn flowCovers(self: PaintOrder, other: PaintOrder, frame: *const Frame) bool {
+        var mine: Unit = .{ .box = self.box, .phase = self.phase, .up = self.unit };
+        var theirs: Unit = .{ .box = other.box, .phase = other.phase, .up = other.unit };
+        var my_depth = mine.depth();
+        var their_depth = theirs.depth();
+        while (my_depth > their_depth) : (my_depth -= 1) {
+            mine = mine.up.?.*;
+        }
+        while (their_depth > my_depth) : (their_depth -= 1) {
+            theirs = theirs.up.?.*;
+        }
+        while (mine.up) |my_up| {
+            const their_up = theirs.up.?;
+            if (my_up.box == their_up.box) {
+                break;
+            }
+            mine = my_up.*;
+            theirs = their_up.*;
+        }
+
+        if (@backingInt(mine.phase) >= @backingInt(theirs.phase)) {
+            return true;
+        }
+        if (mine.phase != .block) {
+            // A float under earlier inline content. Lines make room for
+            // floats, but layout doesn't shorten them: the float is the one
+            // that shows there.
+            return true;
+        }
+        // A block in an inline box, which layout gives a box around it
+        var up = mine.box.asNode().flatTreeParentElement(frame);
+        while (up) |el| : (up = el.asNode().flatTreeParentElement(frame)) {
+            if (el == theirs.box) {
+                return true;
+            }
+        }
+        // The block's own text is inline content too. Where in the block it
+        // is isn't known here: all of the block counts. It makes room for a
+        // float.
+        return theirs.phase == .@"inline" and (mine.box.getTag().isReplacedOrControl() or hasOwnText(mine.box));
+    }
+
+    fn hasOwnText(el: *Element) bool {
+        var child = el.asNode().firstChild();
+        while (child) |node| : (child = node.nextSibling()) {
+            const text = node.is(Node.CData.Text) orelse continue;
+            if (isAllWhitespace(text.ownData()) == false) {
+                return true;
+            }
+        }
+        return false;
     }
 
     fn at(self: PaintOrder, i: usize) Context {
@@ -15329,7 +15467,7 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
                 const left = el.horizontalPosition(frame);
                 try placed.append(arena, .{
                     .el = el,
-                    .order = stacking.order(),
+                    .order = stacking.order(el, sm),
                     .top = top,
                     .left = left,
                     .bottom = top + layout.boxHeight(el, frame),

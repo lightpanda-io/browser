@@ -2423,12 +2423,7 @@ pub fn clone(self: *Element, deep: bool, document: *const Node.Document, frame: 
 pub fn scrollIntoViewIfNeeded(self: *Element, center_if_needed: ?bool, frame: *Frame) void {
     // CDP's DOM.scrollIntoViewIfNeeded too: what a driver runs before a click
     const alignment: ScrollAlign = if (center_if_needed orelse true) .center_if_needed else .nearest;
-    self.revealInScrollContainers(alignment, alignment, frame);
-    const delta = self.windowDelta(alignment, frame);
-    if (delta != 0) {
-        const window = frame.window;
-        window.scrollTo(.{ .x = 0 }, @intFromFloat(@max(0, @as(f64, @floatFromInt(window.getScrollY())) + delta))) catch {};
-    }
+    self.reveal(alignment, alignment, frame);
 }
 
 const ScrollIntoViewOpts = union(enum) {
@@ -2468,11 +2463,14 @@ const ScrollAlign = enum {
             .end => @round(start + size - (port_start + port_size)),
             .center => @round(start + size / 2 - (port_start + port_size / 2)),
             .nearest => blk: {
-                if (start < port_start or size > port_size) {
-                    break :blk @floor(start - port_start);
+                const from_start = start - port_start;
+                const from_end = start + size - (port_start + port_size);
+                if ((from_start < 0) == (from_end > 0)) {
+                    // everything is shown or it already fills the scrollport
+                    break :blk 0;
                 }
-                const overflow = start + size - (port_start + port_size);
-                break :blk if (overflow > 0) @ceil(overflow) else 0;
+                const to_start = (from_start < 0) == (size <= port_size);
+                break :blk if (to_start) @floor(from_start) else @ceil(from_end);
             },
             .center_if_needed => blk: {
                 const end = start + size;
@@ -2498,31 +2496,35 @@ pub fn scrollIntoView(self: *Element, opts: ?ScrollIntoViewOpts, frame: *Frame) 
             inline_align = .parse(d.@"inline", .nearest);
         },
     };
-    self.revealInScrollContainers(block, inline_align, frame);
-    const window = frame.window;
-    const delta = self.windowDelta(block, frame);
-    window.scrollTo(.{ .x = 0 }, @intFromFloat(@max(0, @as(f64, @floatFromInt(window.getScrollY())) + delta))) catch {};
+    self.reveal(block, inline_align, frame);
 }
 
-// How far the window scrolls, vertically, to show the element as `block`
-// aligns it, once its scroll containers have (revealInScrollContainers)
-fn windowDelta(self: *Element, block: ScrollAlign, frame: *Frame) f64 {
+// Scrolls what the element is in and then the window.
+fn reveal(self: *Element, block: ScrollAlign, inline_align: ScrollAlign, frame: *Frame) void {
+    if (self.revealInScrollContainers(block, inline_align, frame) == false) {
+        return;
+    }
     const window = frame.window;
-    const y = self.shownOrigin(frame).y;
-    return block.delta(y, self.boxAxis(frame, .height), @floatFromInt(window.getScrollY()), @floatFromInt(window.getInnerHeight()));
+    const origin = self.shownOrigin(frame);
+    const left = inline_align.delta(origin.x, self.boxAxis(frame, .width), @floatFromInt(window.getScrollX()), @floatFromInt(window.getInnerWidth()));
+    const top = block.delta(origin.y, self.boxAxis(frame, .height), @floatFromInt(window.getScrollY()), @floatFromInt(window.getInnerHeight()));
+    window.scrollBy(.{ .opts = .{ .left = std.math.lossyCast(i32, left), .top = std.math.lossyCast(i32, top) } }, null) catch {};
 }
 
 // Each scroll container that moves the element, nearest first, scrolls so
-// the element's box sits in its own as `block` and `inline` align it.
-fn revealInScrollContainers(self: *Element, block: ScrollAlign, inline_align: ScrollAlign, frame: *Frame) void {
-    const owner = self.ownerFrame(frame) orelse return;
+// the element's box sits in its own as `block` and `inline` align it. It
+// returns whether or not th window's scroll moves it too.
+fn revealInScrollContainers(self: *Element, block: ScrollAlign, inline_align: ScrollAlign, frame: *Frame) bool {
+    const owner = self.ownerFrame(frame) orelse return false;
     const style_manager = &owner._style_manager;
     var el = self;
     // The boxes whose scroll moves it, as layout.scrollShift walks them
-    while (layout.placingBox(el, style_manager.position(el), owner)) |container| {
+    while (true) {
+        const position = style_manager.position(el);
+        const container = layout.placingBox(el, position, owner) orelse return position != .fixed;
         el = container;
         if (container.isRootContainer()) {
-            return;
+            return true;
         }
         if (style_manager.isScrollContainer(container) == false or style_manager.hasDisplayContents(container)) {
             continue;
