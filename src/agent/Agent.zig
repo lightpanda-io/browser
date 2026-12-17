@@ -473,7 +473,7 @@ fn globalTools() []const ProviderTool {
     return global_tools_storage[0..browser_tools.tool_defs.len];
 }
 
-/// Called from the sighandler thread. Flips `cancel_requested` for the LLM
+/// Called from a `SignalHandler` thread. Flips `cancel_requested` for the LLM
 /// streaming/HTTP probe and any code polling `Session.isCancelled`, then asks
 /// V8 to bail out of whatever JS is running. No terminal touches from this
 /// context.
@@ -488,10 +488,10 @@ fn requestCancel(self: *Agent) void {
     self.ts.browser.env.requestTerminate();
 }
 
-/// Lives in main's stack so it can be registered with the sighandler before the
-/// agent thread exists. The agent attaches once constructed and detaches before
-/// deinit, so the sighandler-thread listener can fire safely whether or not an
-/// agent is currently up.
+/// Lives in main's stack so it can be registered with `SignalHandler` before
+/// the agent thread exists. The agent attaches once constructed and detaches
+/// before deinit, so the `SignalHandler` handler can fire safely whether or not
+/// an agent is currently up.
 pub const SigBridge = struct {
     agent: std.atomic.Value(?*Agent) = .init(null),
 

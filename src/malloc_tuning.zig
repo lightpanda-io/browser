@@ -80,24 +80,22 @@ fn userConfigured() bool {
 }
 
 const testing = @import("testing.zig");
-extern fn setenv(name: [*:0]u8, value: [*:0]u8, override: c_int) c_int;
-extern fn unsetenv(name: [*:0]u8) c_int;
 
 test "malloc_tuning: glibc env overrides" {
-    _ = unsetenv(@constCast("MALLOC_MMAP_THRESHOLD_"));
-    _ = unsetenv(@constCast("GLIBC_TUNABLES"));
+    _ = testing.unsetenv(@constCast("MALLOC_MMAP_THRESHOLD_"));
+    _ = testing.unsetenv(@constCast("GLIBC_TUNABLES"));
     try testing.expectEqual(false, userConfigured());
 
-    _ = setenv(@constCast("GLIBC_TUNABLES"), @constCast("glibc.malloc.arena_max=2"), 1);
-    defer _ = unsetenv(@constCast("GLIBC_TUNABLES"));
+    _ = testing.setenv(@constCast("GLIBC_TUNABLES"), @constCast("glibc.malloc.arena_max=2"), 1);
+    defer _ = testing.unsetenv(@constCast("GLIBC_TUNABLES"));
     try testing.expectEqual(false, userConfigured());
 
-    _ = setenv(@constCast("GLIBC_TUNABLES"), @constCast("glibc.malloc.arena_max=2:glibc.malloc.mmap_threshold=65536"), 1);
+    _ = testing.setenv(@constCast("GLIBC_TUNABLES"), @constCast("glibc.malloc.arena_max=2:glibc.malloc.mmap_threshold=65536"), 1);
     try testing.expectEqual(true, userConfigured());
 
-    _ = unsetenv(@constCast("GLIBC_TUNABLES"));
-    _ = setenv(@constCast("MALLOC_MMAP_THRESHOLD_"), @constCast("65536"), 1);
-    defer _ = unsetenv(@constCast("MALLOC_MMAP_THRESHOLD_"));
+    _ = testing.unsetenv(@constCast("GLIBC_TUNABLES"));
+    _ = testing.setenv(@constCast("MALLOC_MMAP_THRESHOLD_"), @constCast("65536"), 1);
+    defer _ = testing.unsetenv(@constCast("MALLOC_MMAP_THRESHOLD_"));
     try testing.expectEqual(true, userConfigured());
 }
 

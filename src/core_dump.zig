@@ -27,9 +27,12 @@
 //! noise, and a browser core can capture the contents of arbitrary pages.
 //! `LIGHTPANDA_DISABLE_CORE_DUMP` lets an operator drop the cores while
 //! leaving the default behavior (and local debugging) untouched.
+//!
+//! Currently no-op on Windows.
 
 const std = @import("std");
 const builtin = @import("builtin");
+const is_windows = builtin.os.tag == .windows;
 const lp = @import("lightpanda.zig");
 
 const log = lp.log;
@@ -42,13 +45,12 @@ pub fn disableIfRequested() void {
 }
 
 fn shouldDisable() bool {
-    if (builtin.target.os.tag == .windows) return false;
     return std.c.getenv("LIGHTPANDA_DISABLE_CORE_DUMP") != null;
 }
 
-// Zeroes only the soft limit; that is what the kernel consults when deciding
-// whether to dump (including the piped-`core_pattern` opt-out), and keeping the
-// hard limit lets the process raise it again if it ever needs to.
+/// Zeroes only the soft limit; that is what the kernel consults when deciding
+/// whether to dump (including the piped-`core_pattern` opt-out), and keeping the
+/// hard limit lets the process raise it again if it ever needs to.
 fn disable() !void {
     var limit = try std.posix.getrlimit(.CORE);
     limit.cur = 0;
@@ -57,20 +59,19 @@ fn disable() !void {
 
 const testing = @import("testing.zig");
 
-extern fn setenv(name: [*:0]u8, value: [*:0]u8, override: c_int) c_int;
-extern fn unsetenv(name: [*:0]u8) c_int;
-
 test "core_dump: disabled only when the env var is set" {
-    _ = unsetenv(@constCast("LIGHTPANDA_DISABLE_CORE_DUMP"));
+    if (is_windows) return error.SkipZigTest;
+
+    _ = testing.unsetenv(@constCast("LIGHTPANDA_DISABLE_CORE_DUMP"));
     try testing.expectEqual(false, shouldDisable());
 
-    _ = setenv(@constCast("LIGHTPANDA_DISABLE_CORE_DUMP"), @constCast(""), 1);
-    defer _ = unsetenv(@constCast("LIGHTPANDA_DISABLE_CORE_DUMP"));
+    _ = testing.setenv(@constCast("LIGHTPANDA_DISABLE_CORE_DUMP"), @constCast(""), 1);
+    defer _ = testing.unsetenv(@constCast("LIGHTPANDA_DISABLE_CORE_DUMP"));
     try testing.expectEqual(true, shouldDisable());
 }
 
 test "core_dump: disable zeroes the soft RLIMIT_CORE" {
-    if (builtin.target.os.tag == .windows) return;
+    if (is_windows) return error.SkipZigTest;
 
     const original = try std.posix.getrlimit(.CORE);
     defer std.posix.setrlimit(.CORE, original) catch {};

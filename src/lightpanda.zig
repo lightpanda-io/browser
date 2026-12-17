@@ -17,6 +17,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 comptime {
     // Strong __clear_cache overriding compiler_rt's broken aarch64 one
@@ -40,6 +41,10 @@ pub const build_config = @import("build_config");
 pub const String = @import("string.zig").String;
 pub const ToolSession = @import("ToolSession.zig");
 pub const Notification = @import("Notification.zig");
+pub const SignalHandler = switch (builtin.os.tag) {
+    .windows => @import("signal_handler/win.zig"),
+    else => @import("signal_handler/posix.zig"),
+};
 pub const Server = @import("server/Server.zig");
 pub const Base64Writer = @import("Base64Writer.zig");
 pub const LimitedWriter = @import("LimitedWriter.zig");
@@ -103,7 +108,10 @@ pub const io: std.Io = io_threaded.io();
 /// need the real process environment (env-var lookups, spawned children) use
 /// this instead.
 pub fn environ() std.process.Environ {
-    return .{ .block = .{ .slice = std.mem.span(std.c.environ) } };
+    return switch (comptime builtin.os.tag) {
+        .windows => .{ .block = .global },
+        else => .{ .block = .{ .slice = std.mem.span(std.c.environ) } },
+    };
 }
 
 /// Environ.Map view of `environ` for spawned children that should inherit the

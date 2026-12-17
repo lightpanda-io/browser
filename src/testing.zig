@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 const zenai = @import("zenai");
 const http = @import("network/http.zig");
 const sys_net = @import("sys/net.zig");
+const libc = @import("sys/libc.zig");
 const libcurl = @import("sys/libcurl.zig");
 
 const log = lp.log;
@@ -578,9 +579,9 @@ pub const MockDecisions = struct {
     pub fn startAs(arena: std.mem.Allocator, provider: Provider) !MockDecisions {
         const mock: MockDecisions = .{ .provider = provider };
         mock.stop();
-        _ = setenv(@constCast(App.decision_provider_env_var_name), @constCast(@tagName(provider)), 1);
+        _ = libc.setenv(@constCast(App.decision_provider_env_var_name), @constCast(@tagName(provider)), 1);
         const base_url = try arena.printSentinel("http://127.0.0.1:{d}", .{testHttpPort()}, 0);
-        _ = setenv(@constCast(mock.baseUrlEnvVarName()), base_url, 1);
+        _ = libc.setenv(@constCast(mock.baseUrlEnvVarName()), base_url, 1);
         mock.setKey("test-key");
         return mock;
     }
@@ -612,7 +613,7 @@ pub const MockDecisions = struct {
     pub fn startWithoutKey() MockDecisions {
         const mock: MockDecisions = .{ .provider = .typesafe };
         mock.stop();
-        _ = setenv(@constCast(App.decision_provider_env_var_name), @constCast("typesafe"), 1);
+        _ = libc.setenv(@constCast(App.decision_provider_env_var_name), @constCast("typesafe"), 1);
         return mock;
     }
 
@@ -621,7 +622,7 @@ pub const MockDecisions = struct {
             .typesafe => zenai.typesafe.env_var_name,
             .gemini => gemini_key_env_var_name,
         };
-        _ = setenv(@constCast(name), @constCast(key), 1);
+        _ = libc.setenv(@constCast(name), @constCast(key), 1);
     }
 
     fn baseUrlEnvVarName(self: MockDecisions) [:0]const u8 {
@@ -641,12 +642,9 @@ pub const MockDecisions = struct {
             "GOOGLE_GENAI_USE_VERTEXAI",
             zenai.decisions.gemini_base_url_env_var_name,
         };
-        for (names) |name| _ = unsetenv(@constCast(name));
+        for (names) |name| _ = libc.unsetenv(@constCast(name));
     }
 };
-
-pub extern fn setenv(name: [*:0]u8, value: [*:0]u8, override: c_int) c_int;
-pub extern fn unsetenv(name: [*:0]u8) c_int;
 
 pub var test_config: Config = undefined;
 
@@ -812,3 +810,6 @@ test "tests:afterEach" {
         return error.UnmetLogExpectation;
     }
 }
+
+pub const setenv = libc.setenv;
+pub const unsetenv = libc.unsetenv;

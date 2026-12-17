@@ -36,7 +36,10 @@ const Build = blk: {
 
 pub fn build(b: *Build) !void {
     const optimize = b.standardOptimizeOption(.{});
-    const requested_target = b.standardTargetOptions(.{});
+    const requested_target = b.standardTargetOptions(.{
+        // Windows is MSVC-ABI only, as V8 is.
+        .default_target = if (builtin.os.tag == .windows) .{ .abi = .msvc } else .{},
+    });
 
     const enable_tsan = b.option(bool, "tsan", "Enable Thread Sanitizer") orelse false;
     const enable_asan = b.option(bool, "asan", "Enable Address Sanitizer") orelse false;
@@ -73,6 +76,7 @@ pub fn build(b: *Build) !void {
         // Explicit version => bundled CRT, https://codeberg.org/ziglang/zig/issues/31272
         .glibc_version = devFastGlibcVersion(b),
     }) else requested_target;
+    const target_is_windows = target.result.os.tag == .windows;
 
     // Dependencies never follow -Doptimize, and they build for the requested
     // target rather than the dev_fast bundled-CRT query, so debug and release
@@ -89,7 +93,8 @@ pub fn build(b: *Build) !void {
 
     // Without an explicit -Dprebuilt_v8_path, pick up whatever `make
     // download-v8` cached rather than building V8 from source.
-    const prebuilt_v8_path = prebuilt_v8_path_option orelse if (enable_tsan or enable_asan) null else findPrebuiltV8(b, target, dev_fast);
+    // Windows takes V8 from panda-fusion instead.
+    const prebuilt_v8_path = prebuilt_v8_path_option orelse if (enable_tsan or enable_asan or target_is_windows) null else findPrebuiltV8(b, target, dev_fast);
     const snapshot_path = b.option([]const u8, "snapshot_path", "Path to v8 snapshot");
     const wpt_extensions = b.option(bool, "wpt_extensions", "Extend WebAPI with WPT driver behavior") orelse false;
     const shared_v8 = b.option(bool, "shared_v8", "Link V8 as a shared library") orelse (dev_fast or (prebuilt_v8_path != null and std.mem.endsWith(u8, prebuilt_v8_path.?, ".so")));
@@ -97,6 +102,25 @@ pub fn build(b: *Build) !void {
     // Hot-code layout for the Linux release artifacts, see orderfile/README.md.
     // Opt-in (CI passes it): it needs LLD and costs link time on every build.
     const orderfile = b.option([]const u8, "orderfile", "Linker script packing hot sections, e.g. orderfile/lightpanda.ld (Linux/LLD release builds)");
+
+    if (target_is_windows) {
+        const problem: ?[]const u8 = if (builtin.os.tag != .windows)
+            "need a Windows host"
+        else if (target.result.cpu.arch != .x86_64 or target.result.abi != .msvc)
+            "are x86_64-windows-msvc only"
+        else if (enable_tsan or enable_asan)
+            "don't support -Dtsan and -Dasan"
+        else if (prebuilt_v8_path_option != null or shared_v8)
+            "take V8 from panda-fusion; drop -Dprebuilt_v8_path and -Dshared_v8"
+        else if (orderfile != null)
+            "don't support -Dorderfile"
+        else
+            null;
+        if (problem) |message| {
+            std.debug.print("Windows builds {s}\n", .{message});
+            return error.UnsupportedWindowsBuild;
+        }
+    }
 
     const version = resolveVersion(b);
     std.debug.print("Lightpanda {f}\n", .{version});
@@ -115,12 +139,17 @@ pub fn build(b: *Build) !void {
         .target = target,
         .optimize = optimize,
         .link_libc = true,
-        .link_libcpp = true,
+        // On Windows the C++ standard library is the libc++ inside V8's archive.
+        .link_libcpp = !target_is_windows,
         .sanitize_c = enable_csan,
         .sanitize_thread = enable_tsan,
     });
     lightpanda_module.addImport("lightpanda", lightpanda_module); // allow circular "lightpanda" import
     lightpanda_module.addImport("build_config", opts.createModule());
+    if (target_is_windows) {
+        // Before any other library, see `windowsCompilerRt`.
+        lightpanda_module.linkLibrary(windowsCompilerRt(b, target));
+    }
 
     const fmt_step = b.step("fmt", "Check code formatting");
     const fmt = b.addFmt(.{
@@ -132,10 +161,13 @@ pub fn build(b: *Build) !void {
 
     // With an orderfile, the prebuilt V8 archive is rewritten so its hot
     // functions' sections can be addressed by the linker script.
-    const v8_archive: ?Build.LazyPath = if (prebuilt_v8_path) |path| .{ .cwd_relative = path } else null;
-    const v8_for_link = if (orderfile != null and v8_archive != null and !shared_v8) markHotSections(b, v8_archive.?) else v8_archive;
-    linkV8(b, lightpanda_module, enable_asan, enable_tsan, v8_for_link, shared_v8);
-    linkCurl(b, lightpanda_module, deps, enable_tsan, orderfile != null);
+    const boringssl = if (target_is_windows) linkFusion(b, lightpanda_module) else blk: {
+        const v8_archive: ?Build.LazyPath = if (prebuilt_v8_path) |path| .{ .cwd_relative = path } else null;
+        const v8_for_link = if (orderfile != null and v8_archive != null and !shared_v8) markHotSections(b, v8_archive.?) else v8_archive;
+        linkV8(b, lightpanda_module, enable_asan, enable_tsan, v8_for_link, shared_v8);
+        break :blk buildBoringSsl(b, deps.target, deps.optimize, orderfile != null);
+    };
+    linkCurl(b, lightpanda_module, deps, boringssl, enable_tsan, orderfile != null);
     linkRust(b, lightpanda_module, deps, prebuilt_rust_path);
     linkZenai(b, lightpanda_module);
     linkIsocline(b, lightpanda_module, deps);
@@ -214,12 +246,13 @@ pub fn build(b: *Build) !void {
             .use_llvm = use_llvm,
             .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .simple },
         });
+        if (target_is_windows) tests.bundle_compiler_rt = false;
         const run_tests = b.addRunArtifact(tests);
         const test_step = b.step("test", "Run unit tests");
         test_step.dependOn(&run_tests.step);
     }
 
-    {
+    if (!target_is_windows) {
         // kcov can't read line info from the self-hosted backend's DWARF.
         const cov_tests = b.addTest(.{
             .root_module = lightpanda_module,
@@ -290,6 +323,11 @@ fn addExe(b: *Build, config: ExeConfig, name: []const u8, check_name: []const u8
             },
         }),
     });
+
+    if (config.target.result.os.tag == .windows) {
+        // See `windowsCompilerRt`.
+        exe.bundle_compiler_rt = false;
+    }
 
     if (config.orderfile) |path| {
         // Per-function/per-datum sections exist only so the orderfile script
@@ -439,7 +477,46 @@ fn linkV8(
     mod.addImport("v8", dep.module("v8"));
 }
 
+/// compiler-rt as a library of its own. Zig's compiler-rt and the
+/// `compiler_builtins` in the Rust archive define the same helpers, and on
+/// COFF neither is weak. Zig links its compiler-rt last, by which time some of
+/// Rust's are already in: a duplicate symbol error. Linked first, Zig's
+/// resolves them all and Rust's are never loaded.
+fn windowsCompilerRt(b: *Build, target: Build.ResolvedTarget) *Build.Step.Compile {
+    const lib = b.addLibrary(.{
+        .name = "compiler_rt",
+        .root_module = b.createModule(.{
+            .root_source_file = b.addWriteFiles().add("empty.zig", ""),
+            .target = target,
+            .optimize = .fast,
+        }),
+    });
+    lib.bundle_compiler_rt = true;
+    return lib;
+}
+
+/// V8 and BoringSSL for Windows targets, built by the same toolchain and
+/// against the same libc++. Returns BoringSSL's libraries.
+fn linkFusion(b: *Build, mod: *Build.Module) [2]*Build.Step.Compile {
+    // No `cache_root`: the package keeps its own V8 checkout.
+    const dep = b.dependency("panda-fusion", .{
+        .target = mod.resolved_target.?,
+        .optimize = mod.optimize.?,
+        .inspector_subtype = false,
+    });
+    mod.addImport("v8", dep.module("v8"));
+
+    return .{ dep.artifact("ssl"), dep.artifact("crypto") };
+}
+
 fn linkRust(b: *Build, mod: *Build.Module, deps: Deps, prebuilt_rust_path: ?[]const u8) void {
+    if (deps.target.result.os.tag == .windows) {
+        // What Rust's standard library imports (rustc --print native-static-libs).
+        for ([_][]const u8{ "ntdll", "userenv", "ws2_32", "dbghelp", "synchronization" }) |name| {
+            mod.linkSystemLibrary(name, .{});
+        }
+    }
+
     if (prebuilt_rust_path) |path| {
         mod.addObjectFile(.{ .cwd_relative = path });
         return;
@@ -451,6 +528,14 @@ fn linkRust(b: *Build, mod: *Build.Module, deps: Deps, prebuilt_rust_path: ?[]co
     // One cargo workspace, one staticlib (src/rust/Cargo.toml explains why).
     const exec_cargo = b.addSystemCommand(&.{ "cargo", "build", "--profile", profile, "--manifest-path" });
     exec_cargo.addFileArg(b.path("src/rust/ffi/Cargo.toml"));
+
+    const target_is_windows = deps.target.result.os.tag == .windows;
+    if (target_is_windows) {
+        // The static C runtime, as V8 uses.
+        const crt_static = "-Ctarget-feature=+crt-static";
+        const rustflags = if (b.graph.environ_map.get("RUSTFLAGS")) |flags| b.fmt("{s} {s}", .{ flags, crt_static }) else crt_static;
+        exec_cargo.setEnvironmentVariable("RUSTFLAGS", rustflags);
+    }
 
     const out_subdir = if (deps.target.query.isNative()) profile_dir else blk: {
         const triple = deps.rust_target orelse rustTriple(b, deps.target.result);
@@ -473,7 +558,7 @@ fn linkRust(b: *Build, mod: *Build.Module, deps: Deps, prebuilt_rust_path: ?[]co
     const rust_step = b.step("rust", "Build the Rust staticlib (requires cargo)");
     rust_step.dependOn(&exec_cargo.step);
 
-    const obj = out_dir.path(b, out_subdir).path(b, "liblightpanda_ffi.a");
+    const obj = out_dir.path(b, out_subdir).path(b, if (target_is_windows) "lightpanda_ffi.lib" else "liblightpanda_ffi.a");
     mod.addObjectFile(obj);
 }
 
@@ -564,16 +649,37 @@ fn linkPcre2(b: *Build, mod: *Build.Module, deps: Deps, enable_csan: ?std.zig.Sa
 
     const translator = translateC(b, mod, deps, lib.getEmittedIncludeTree().path(b, "pcre2.h"));
     translator.defineCMacro("PCRE2_CODE_UNIT_WIDTH", "8");
+    if (deps.target.result.os.tag == .windows) {
+        // Otherwise the declarations are dllimport.
+        translator.defineCMacro("PCRE2_STATIC", "1");
+    }
     mod.addImport("pcre2", translator.mod);
 }
 
-fn linkCurl(b: *Build, mod: *Build.Module, deps: Deps, is_tsan: bool, section: bool) void {
+fn linkCurl(b: *Build, mod: *Build.Module, deps: Deps, boringssl: [2]*Build.Step.Compile, is_tsan: bool, section: bool) void {
     const curl = buildCurl(b, deps.target, deps.optimize, is_tsan, section);
     mod.linkLibrary(curl);
 
     const dep = b.dependency("curl", .{});
     const translator = translateC(b, mod, deps, dep.path("include/curl/curl.h"));
     translator.addIncludePath(dep.path("include"));
+    if (deps.target.result.os.tag == .windows) {
+        // Otherwise the declarations are dllimport.
+        translator.defineCMacro("CURL_STATICLIB", "1");
+        // curl.h includes Winsock, whose headers translate-c can't parse.
+        // These stand in for them with the few types curl.h needs.
+        // FIXME: Include these from somewhere else(?)
+        const winsock = b.addWriteFiles();
+        _ = winsock.add("winsock2.h",
+            \\typedef unsigned long long SOCKET;
+            \\#define INVALID_SOCKET (SOCKET)(~0)
+            \\struct sockaddr { unsigned short sa_family; char sa_data[14]; };
+            \\typedef struct fd_set { unsigned int fd_count; SOCKET fd_array[64]; } fd_set;
+            \\
+        );
+        _ = winsock.add("ws2tcpip.h", "");
+        translator.addIncludePath(winsock.getDirectory());
+    }
     mod.addImport("curl", translator.mod);
 
     // zlib and brotli are linked to curl for their installed headers, and to
@@ -592,8 +698,13 @@ fn linkCurl(b: *Build, mod: *Build.Module, deps: Deps, is_tsan: bool, section: b
     const nghttp2 = buildNghttp2(b, deps.target, deps.optimize, is_tsan, section);
     curl.root_module.linkLibrary(nghttp2);
 
-    const boringssl = buildBoringSsl(b, deps.target, deps.optimize, section);
     for (boringssl) |lib| curl.root_module.linkLibrary(lib);
+
+    if (deps.target.result.os.tag == .windows) {
+        for ([_][]const u8{ "ws2_32", "crypt32", "bcrypt", "iphlpapi" }) |name| {
+            curl.root_module.linkSystemLibrary(name, .{});
+        }
+    }
 
     if (deps.target.result.os.tag == .macos) {
         // needed for proxying on mac
@@ -624,7 +735,11 @@ fn buildZlib(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimiz
     lib.installHeadersDirectory(dep.path(""), "", .{});
     mod.addCSourceFiles(.{
         .root = dep.path(""),
-        .flags = &.{
+        .flags = if (target.result.os.tag == .windows) &.{
+            "-DHAVE_SYS_TYPES_H",
+            "-DHAVE_STDINT_H",
+            "-DHAVE_STDDEF_H",
+        } else &.{
             "-DHAVE_SYS_TYPES_H",
             "-DHAVE_STDINT_H",
             "-DHAVE_STDDEF_H",
@@ -691,23 +806,34 @@ fn buildZstd(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimiz
     const lib = sectionize(b.addLibrary(.{ .name = "zstd", .root_module = mod }), section);
     lib.installHeader(dep.path("lib/zstd.h"), "zstd.h");
     lib.installHeader(dep.path("lib/zstd_errors.h"), "zstd_errors.h");
+    // The x86_64 BMI2 fast path is GNU assembly.
+    // TODO: Enable asm for Windows.
+    const use_asm = target.result.os.tag != .windows;
     // curl only decodes, so the compressor is left out.
     mod.addCSourceFiles(.{
         .root = dep.path("lib"),
-        .flags = &.{
+        .flags = if (use_asm) &.{
             // RFC 9659 caps the zstd content coding's window at 8MB, as Chrome does.
             "-DZSTD_MAXWINDOWSIZE_DEFAULT=(1<<23)",
+        } else &.{
+            "-DZSTD_MAXWINDOWSIZE_DEFAULT=(1<<23)",
+            "-DZSTD_DISABLE_ASM",
         },
         .files = &.{
-            "common/debug.c",                    "common/entropy_common.c",
-            "common/error_private.c",            "common/fse_decompress.c",
-            "common/xxhash.c",                   "common/zstd_common.c",
-            "decompress/huf_decompress.c",       "decompress/zstd_ddict.c",
-            "decompress/zstd_decompress.c",      "decompress/zstd_decompress_block.c",
-            // Empty unless the x86_64 BMI2 fast path is enabled.
-            "decompress/huf_decompress_amd64.S",
+            "common/debug.c",               "common/entropy_common.c",
+            "common/error_private.c",       "common/fse_decompress.c",
+            "common/xxhash.c",              "common/zstd_common.c",
+            "decompress/huf_decompress.c",  "decompress/zstd_ddict.c",
+            "decompress/zstd_decompress.c", "decompress/zstd_decompress_block.c",
         },
     });
+    if (use_asm) {
+        mod.addCSourceFiles(.{
+            .root = dep.path("lib"),
+            // Empty unless the x86_64 BMI2 fast path is enabled.
+            .files = &.{"decompress/huf_decompress_amd64.S"},
+        });
+    }
 
     return lib;
 }
@@ -749,7 +875,12 @@ fn buildNghttp2(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Opti
     lib.installHeadersDirectory(dep.path("lib/includes/nghttp2"), "nghttp2", .{});
     mod.addCSourceFiles(.{
         .root = dep.path("lib"),
-        .flags = &.{
+        .flags = if (target.result.os.tag == .windows) &.{
+            "-DNGHTTP2_STATICLIB",
+            "-DHAVE_TIME_H",
+            // The Microsoft C runtime has no ssize_t.
+            "-Dssize_t=__int64",
+        } else &.{
             "-DNGHTTP2_STATICLIB",
             "-DHAVE_TIME_H",
             "-DHAVE_ARPA_INET_H",
@@ -792,13 +923,15 @@ fn buildCurl(
     const is_android = abi.isAndroid();
     const is_linux = os == .linux;
     const is_darwin = os.isDarwin();
-    const is_windows = os == .windows;
+    const target_is_windows = os == .windows;
+    // The Microsoft C runtime has no POSIX headers.
+    const is_msvc = abi == .msvc;
     const is_netbsd = os == .netbsd;
     const is_openbsd = os == .openbsd;
     const is_freebsd = os == .freebsd;
 
     const byte_size = struct {
-        fn it(b2: *std.Build, target2: Build.ResolvedTarget, name: []const u8, comptime ctype: std.Target.CType) []const u8 {
+        fn it(b2: *std.Build, target2: Build.ResolvedTarget, name: []const u8, ctype: std.Target.CType) []const u8 {
             return b2.fmt("#define SIZEOF_{s} {d}", .{ name, target2.result.cTypeByteSize(ctype).? });
         }
     }.it;
@@ -837,7 +970,7 @@ fn buildCurl(
         .CURL_DISABLE_TFTP = true,
         .CURL_DISABLE_WEBSOCKETS = false, // Enable WebSocket support
 
-        .ssize_t = null,
+        .ssize_t = if (is_msvc) "__int64" else null,
         ._FILE_OFFSET_BITS = 64,
 
         .USE_IPV6 = true,
@@ -854,141 +987,141 @@ fn buildCurl(
         .SIZEOF_INT_CODE = byte_size(b, target, "INT", .int),
         .SIZEOF_LONG_CODE = byte_size(b, target, "LONG", .long),
 
-        .SIZEOF_OFF_T_CODE = byte_size(b, target, "OFF_T", .longlong),
+        .SIZEOF_OFF_T_CODE = byte_size(b, target, "OFF_T", if (target_is_windows) .long else .longlong),
         .SIZEOF_CURL_OFF_T_CODE = byte_size(b, target, "CURL_OFF_T", .longlong),
-        .SIZEOF_CURL_SOCKET_T_CODE = byte_size(b, target, "CURL_SOCKET_T", .int),
+        .SIZEOF_CURL_SOCKET_T_CODE = byte_size(b, target, "CURL_SOCKET_T", if (target_is_windows) .longlong else .int),
 
         .SIZEOF_SIZE_T_CODE = byte_size(b, target, "SIZE_T", .longlong),
         .SIZEOF_TIME_T_CODE = byte_size(b, target, "TIME_T", .longlong),
 
         // headers availability
-        .HAVE_ARPA_INET_H = !is_windows,
-        .HAVE_DIRENT_H = true,
+        .HAVE_ARPA_INET_H = !target_is_windows,
+        .HAVE_DIRENT_H = !is_msvc,
         .HAVE_FCNTL_H = true,
-        .HAVE_IFADDRS_H = !is_windows,
-        .HAVE_IO_H = is_windows,
-        .HAVE_LIBGEN_H = true,
+        .HAVE_IFADDRS_H = !target_is_windows,
+        .HAVE_IO_H = target_is_windows,
+        .HAVE_LIBGEN_H = !is_msvc,
         .HAVE_LINUX_TCP_H = is_linux and is_gnu,
         .HAVE_LOCALE_H = true,
-        .HAVE_NETDB_H = !is_windows,
+        .HAVE_NETDB_H = !target_is_windows,
         .HAVE_NETINET_IN6_H = is_android,
-        .HAVE_NETINET_IN_H = !is_windows,
-        .HAVE_NETINET_TCP_H = !is_windows,
-        .HAVE_NETINET_UDP_H = !is_windows,
-        .HAVE_NET_IF_H = !is_windows,
-        .HAVE_POLL_H = !is_windows,
-        .HAVE_PWD_H = !is_windows,
+        .HAVE_NETINET_IN_H = !target_is_windows,
+        .HAVE_NETINET_TCP_H = !target_is_windows,
+        .HAVE_NETINET_UDP_H = !target_is_windows,
+        .HAVE_NET_IF_H = !target_is_windows,
+        .HAVE_POLL_H = !target_is_windows,
+        .HAVE_PWD_H = !target_is_windows,
         .HAVE_STDATOMIC_H = true,
         .HAVE_STDBOOL_H = true,
-        .HAVE_STRINGS_H = true,
+        .HAVE_STRINGS_H = !is_msvc,
         .HAVE_STROPTS_H = false,
         .HAVE_SYS_EVENTFD_H = is_linux or is_freebsd or is_netbsd,
-        .HAVE_SYS_FILIO_H = !is_linux and !is_windows,
-        .HAVE_SYS_IOCTL_H = !is_windows,
-        .HAVE_SYS_PARAM_H = true,
-        .HAVE_SYS_POLL_H = !is_windows,
-        .HAVE_SYS_RESOURCE_H = !is_windows,
-        .HAVE_SYS_SELECT_H = !is_windows,
-        .HAVE_SYS_SOCKIO_H = !is_linux and !is_windows,
+        .HAVE_SYS_FILIO_H = !is_linux and !target_is_windows,
+        .HAVE_SYS_IOCTL_H = !target_is_windows,
+        .HAVE_SYS_PARAM_H = !is_msvc,
+        .HAVE_SYS_POLL_H = !target_is_windows,
+        .HAVE_SYS_RESOURCE_H = !target_is_windows,
+        .HAVE_SYS_SELECT_H = !target_is_windows,
+        .HAVE_SYS_SOCKIO_H = !is_linux and !target_is_windows,
         .HAVE_SYS_TYPES_H = true,
-        .HAVE_SYS_UN_H = !is_windows,
-        .HAVE_SYS_UTIME_H = is_windows,
-        .HAVE_TERMIOS_H = !is_windows,
+        .HAVE_SYS_UN_H = !target_is_windows,
+        .HAVE_SYS_UTIME_H = target_is_windows,
+        .HAVE_TERMIOS_H = !target_is_windows,
         .HAVE_TERMIO_H = is_linux,
-        .HAVE_UNISTD_H = true,
-        .HAVE_UTIME_H = true,
+        .HAVE_UNISTD_H = !is_msvc,
+        .HAVE_UTIME_H = !is_msvc,
 
         // general environment
         .CURL_KRB5_VERSION = null,
         .CURL_PATCHSTAMP = null,
-        .HAVE_ALARM = !is_windows,
+        .HAVE_ALARM = !target_is_windows,
         .HAVE_ARC4RANDOM = is_android,
         .HAVE_ATOMIC = true,
         .HAVE_BOOL_T = true,
         .HAVE_BUILTIN_AVAILABLE = true,
-        .HAVE_CLOCK_GETTIME_MONOTONIC = !is_darwin and !is_windows,
+        .HAVE_CLOCK_GETTIME_MONOTONIC = !is_darwin and !target_is_windows,
         .HAVE_CLOCK_GETTIME_MONOTONIC_RAW = is_linux,
-        .HAVE_GETEUID = !is_windows,
-        .HAVE_GETPPID = !is_windows,
-        .HAVE_GETTIMEOFDAY = true,
+        .HAVE_GETEUID = !target_is_windows,
+        .HAVE_GETPPID = !target_is_windows,
+        .HAVE_GETTIMEOFDAY = !is_msvc,
         .HAVE_GLIBC_STRERROR_R = is_gnu,
-        .HAVE_GMTIME_R = !is_windows,
-        .HAVE_LOCALTIME_R = !is_windows,
+        .HAVE_GMTIME_R = !target_is_windows,
+        .HAVE_LOCALTIME_R = !target_is_windows,
         .HAVE_MACH_ABSOLUTE_TIME = is_darwin,
-        .HAVE_MEMRCHR = !is_darwin and !is_windows,
-        .HAVE_POSIX_STRERROR_R = !is_gnu and !is_windows,
-        .HAVE_THREADS_POSIX = !is_windows,
+        .HAVE_MEMRCHR = !is_darwin and !target_is_windows,
+        .HAVE_POSIX_STRERROR_R = !is_gnu and !target_is_windows,
+        .HAVE_THREADS_POSIX = !target_is_windows,
         .HAVE_SETLOCALE = true,
-        .HAVE_SETRLIMIT = !is_windows,
-        .HAVE_SIGACTION = !is_windows,
-        .HAVE_SIGINTERRUPT = !is_windows,
+        .HAVE_SETRLIMIT = !target_is_windows,
+        .HAVE_SIGACTION = !target_is_windows,
+        .HAVE_SIGINTERRUPT = !target_is_windows,
         .HAVE_SIGNAL = true,
-        .HAVE_SIGSETJMP = !is_windows,
-        .HAVE_STRCASECMP = !is_windows,
-        .HAVE_STRCMPI = false,
-        .HAVE_STRERROR_R = !is_windows,
-        .HAVE_STRICMP = false,
+        .HAVE_SIGSETJMP = !target_is_windows,
+        .HAVE_STRCASECMP = !target_is_windows,
+        .HAVE_STRCMPI = target_is_windows,
+        .HAVE_STRERROR_R = !target_is_windows,
+        .HAVE_STRICMP = target_is_windows,
         .HAVE_STRUCT_TIMEVAL = true,
         .HAVE_TIME_T_UNSIGNED = false,
         .HAVE_UTIME = true,
-        .HAVE_UTIMES = !is_windows,
-        .HAVE_WRITABLE_ARGV = !is_windows,
-        .USE_RESOLV_THREADED = !is_windows,
+        .HAVE_UTIMES = !target_is_windows,
+        .HAVE_WRITABLE_ARGV = !target_is_windows,
+        .USE_RESOLV_THREADED = true,
 
         // filesystem, network
         .HAVE_ACCEPT4 = is_linux or is_freebsd or is_netbsd or is_openbsd,
-        .HAVE_BASENAME = true,
-        .HAVE_CLOSESOCKET = is_windows,
-        .HAVE_DECL_FSEEKO = !is_windows,
+        .HAVE_BASENAME = !is_msvc,
+        .HAVE_CLOSESOCKET = target_is_windows,
+        .HAVE_DECL_FSEEKO = !target_is_windows,
         .HAVE_EVENTFD = is_linux or is_freebsd or is_netbsd,
-        .HAVE_FCHMOD = !is_windows,
-        .HAVE_FCNTL = !is_windows,
-        .HAVE_FCNTL_O_NONBLOCK = !is_windows,
-        .HAVE_FNMATCH = !is_windows,
+        .HAVE_FCHMOD = !target_is_windows,
+        .HAVE_FCNTL = !target_is_windows,
+        .HAVE_FCNTL_O_NONBLOCK = !target_is_windows,
+        .HAVE_FNMATCH = !target_is_windows,
         .HAVE_FREEADDRINFO = true,
-        .HAVE_FSEEKO = !is_windows,
+        .HAVE_FSEEKO = !target_is_windows,
         .HAVE_FSETXATTR = is_darwin or is_linux or is_netbsd,
         .HAVE_FSETXATTR_5 = is_linux or is_netbsd,
         .HAVE_FSETXATTR_6 = is_darwin,
         .HAVE_GETADDRINFO = true,
-        .HAVE_GETADDRINFO_THREADSAFE = is_linux or is_freebsd or is_netbsd,
+        .HAVE_GETADDRINFO_THREADSAFE = is_linux or is_freebsd or is_netbsd or target_is_windows,
         .HAVE_GETHOSTBYNAME_R = is_linux or is_freebsd,
         .HAVE_GETHOSTBYNAME_R_3 = false,
         .HAVE_GETHOSTBYNAME_R_5 = false,
         .HAVE_GETHOSTBYNAME_R_6 = is_linux,
         .HAVE_GETHOSTNAME = true,
-        .HAVE_GETIFADDRS = if (is_windows) false else !is_android or target.result.os.versionRange().linux.android >= 24,
+        .HAVE_GETIFADDRS = if (target_is_windows) false else !is_android or target.result.os.versionRange().linux.android >= 24,
         .HAVE_GETPASS_R = is_netbsd,
         .HAVE_GETPEERNAME = true,
-        .HAVE_GETPWUID = !is_windows,
-        .HAVE_GETPWUID_R = !is_windows,
-        .HAVE_GETRLIMIT = !is_windows,
+        .HAVE_GETPWUID = !target_is_windows,
+        .HAVE_GETPWUID_R = !target_is_windows,
+        .HAVE_GETRLIMIT = !target_is_windows,
         .HAVE_GETSOCKNAME = true,
-        .HAVE_IF_NAMETOINDEX = !is_windows,
-        .HAVE_IOCTLSOCKET = is_windows,
+        .HAVE_IF_NAMETOINDEX = !target_is_windows,
+        .HAVE_IOCTLSOCKET = target_is_windows,
         .HAVE_IOCTLSOCKET_CAMEL = false,
         .HAVE_IOCTLSOCKET_CAMEL_FIONBIO = false,
-        .HAVE_IOCTLSOCKET_FIONBIO = is_windows,
-        .HAVE_IOCTL_FIONBIO = !is_windows,
-        .HAVE_IOCTL_SIOCGIFADDR = !is_windows,
-        .HAVE_OPENDIR = true,
-        .HAVE_PIPE = !is_windows,
+        .HAVE_IOCTLSOCKET_FIONBIO = target_is_windows,
+        .HAVE_IOCTL_FIONBIO = !target_is_windows,
+        .HAVE_IOCTL_SIOCGIFADDR = !target_is_windows,
+        .HAVE_OPENDIR = !is_msvc,
+        .HAVE_PIPE = !target_is_windows,
         .HAVE_PIPE2 = is_linux or is_freebsd or is_netbsd or is_openbsd,
-        .HAVE_POLL = !is_windows,
-        .HAVE_REALPATH = !is_windows,
+        .HAVE_POLL = !target_is_windows,
+        .HAVE_REALPATH = !target_is_windows,
         .HAVE_RECV = true,
-        .HAVE_SA_FAMILY_T = !is_windows,
-        .HAVE_SCHED_YIELD = !is_windows,
+        .HAVE_SA_FAMILY_T = !target_is_windows,
+        .HAVE_SCHED_YIELD = !target_is_windows,
         .HAVE_SEND = true,
-        .HAVE_SENDMMSG = !is_darwin and !is_windows,
-        .HAVE_SENDMSG = !is_windows,
+        .HAVE_SENDMMSG = !is_darwin and !target_is_windows,
+        .HAVE_SENDMSG = !target_is_windows,
         .HAVE_SETSOCKOPT_SO_NONBLOCK = false,
         .HAVE_SOCKADDR_IN6_SIN6_SCOPE_ID = true,
         .HAVE_SOCKET = true,
-        .HAVE_SOCKETPAIR = !is_windows,
+        .HAVE_SOCKETPAIR = !target_is_windows,
         .HAVE_STRUCT_SOCKADDR_STORAGE = true,
         .HAVE_SUSECONDS_T = is_android or is_ios,
-        .USE_UNIX_SOCKETS = !is_windows,
+        .USE_UNIX_SOCKETS = !target_is_windows,
     };
 
     const curl_config = b.addConfigHeader(.{
@@ -1009,6 +1142,8 @@ fn buildCurl(
             "-DHAVE_CONFIG_H",
             "-DCURL_STATICLIB",
             "-DBUILDING_LIBCURL",
+            // Otherwise nghttp2's declarations are dllimport on Windows.
+            "-DNGHTTP2_STATICLIB",
         },
         .files = &.{
             // You can include all files from lib, libcurl uses #ifdef-guards to exclude code for disabled functions
@@ -1102,6 +1237,7 @@ fn rustTriple(b: *Build, target: std.Target) []const u8 {
         else
             b.fmt("{s}-unknown-linux-gnu", .{arch}),
         .macos => b.fmt("{s}-apple-darwin", .{arch}),
+        .windows => b.fmt("{s}-pc-windows-msvc", .{arch}),
         else => |tag| std.debug.panic("no Rust target triple for {t}; pass -Drust_target", .{tag}),
     };
 }

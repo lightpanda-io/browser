@@ -17,6 +17,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const lp = @import("lightpanda");
 const log = lp.log;
@@ -457,10 +458,18 @@ pub fn Builder(comptime commands: anytype) type {
 
         /// Parses executable name, command and options via single call.
         pub fn parse(allocator: Allocator, proc_args: std.process.Args) !struct { []const u8, Union } {
-            var args = std.process.Args.Iterator.init(proc_args);
+            var args = switch (comptime builtin.os.tag) {
+                .windows => try std.process.Args.Iterator.initAllocator(proc_args, allocator),
+                else => std.process.Args.Iterator.init(proc_args),
+            };
             defer args.deinit();
 
-            const exec_name = std.fs.path.basename(args.next().?);
+            // On Windows the iterator owns the argument strings, so the name is
+            // copied to outlive it.
+            const exec_name = try allocator.dupe(u8, std.fs.path.basename(args.next().?));
+            errdefer allocator.free(exec_name);
+            // For the legacy fallback, which parses the arguments again.
+            const after_exec_name = args;
 
             const cmd_str: []const u8 = args.next() orelse "serve";
             inline for (commands) |command| {
@@ -509,13 +518,10 @@ pub fn Builder(comptime commands: anytype) type {
                 return .{ exec_name, @unionInit(Union, "help", .help) };
             }
 
-            // "cmd_str" wasn't a command but an option. We can't reset args, but
-            // we can create a new one. Not great, but this fallback is temporary
-            // as we transition to this command mode approach.
-            args.deinit();
-            args = std.process.Args.Iterator.init(proc_args);
-            // Skip the `exec_name`.
-            _ = args.skip();
+            // "cmd_str" wasn't a command but an option, so rewind to parse it
+            // as one. Not great, but this fallback is temporary as we
+            // transition to this command mode approach.
+            args = after_exec_name;
 
             inline for (commands) |command| {
                 if (std.mem.eql(u8, @tagName(command_enum), command.name)) {

@@ -1881,8 +1881,8 @@ test "agent script runtime: goto resolves $LP_* placeholders" {
     const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
     defer runtime.deinit();
 
-    _ = setenv(@constCast("LP_RUNTIME_GOTO_BASE"), @constCast("http://localhost:9582"), 1);
-    defer _ = unsetenv(@constCast("LP_RUNTIME_GOTO_BASE"));
+    _ = testing.setenv(@constCast("LP_RUNTIME_GOTO_BASE"), @constCast("http://localhost:9582"), 1);
+    defer _ = testing.unsetenv(@constCast("LP_RUNTIME_GOTO_BASE"));
 
     try runTestScript(runtime,
         \\const page = new Page();
@@ -1891,9 +1891,6 @@ test "agent script runtime: goto resolves $LP_* placeholders" {
         \\if (btn !== "Click Me") throw new Error("wrong page: " + btn);
     );
 }
-
-extern fn setenv(name: [*:0]u8, value: [*:0]u8, override: c_int) c_int;
-extern fn unsetenv(name: [*:0]u8) c_int;
 
 test "agent script runtime: goto with invalid arguments rejects instead of crashing" {
     defer testing.test_session.closeAllPages();
