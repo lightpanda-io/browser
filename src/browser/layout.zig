@@ -2307,7 +2307,8 @@ fn ownHeight(self: *Element, flex: StyleManager.FlexHeight, cached_content: ?f64
 }
 
 // The height its aspect ratio gives the box's used width. A box with
-// content is no shorter than it (min-height: auto); a replaced box has none.
+// content is no shorter than it (min-height: auto), unless it's a scroll
+// container or has a min-height (CSS Sizing 4 §5.1); a replaced box has none.
 fn ratioHeight(self: *Element, aspect: StyleManager.UsedAspectRatio, edges: Edges, cached_content: ?f64, owner: *Frame) OwnHeight {
     const style_manager = &owner._style_manager;
     style_manager.setHeightReadsWidth(self);
@@ -2315,7 +2316,11 @@ fn ratioHeight(self: *Element, aspect: StyleManager.UsedAspectRatio, edges: Edge
         @max(edges.padding, aspect.ratio.heightOf(boxWidth(self, owner)))
     else
         aspect.ratio.heightOf(innerWidth(self, owner)) + edges.padding;
-    if (self.getTag().isReplacedOrControl() or style_manager.sizeContainment(self) == .size) {
+    if (self.getTag().isReplacedOrControl() or
+        style_manager.sizeContainment(self) == .size or
+        style_manager.isScrollContainer(self) or
+        style_manager.heightLimits(self).min != null)
+    {
         return .{ .height = clampHeight(self, height, edges, owner), .source = .fixed };
     }
     const content = cached_content orelse measureContentHeight(self, owner);
