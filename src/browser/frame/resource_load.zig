@@ -306,8 +306,7 @@ const ImageLoad = struct {
             img._complete = true;
             img._broken = kind == .@"error";
             const dimensions = if (kind == .load) self.dimensions else null;
-            img._natural_width = if (dimensions) |d| d.width else 0;
-            img._natural_height = if (dimensions) |d| d.height else 0;
+            img.setNaturalSize(if (dimensions) |d| d.width else 0, if (dimensions) |d| d.height else 0, frame);
         }
 
         // Released before anything below, because everything below can run JS
