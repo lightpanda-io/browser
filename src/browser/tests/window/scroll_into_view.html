@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  /* Its scrollbars are there from the start */
+  html { overflow: scroll }
+</style>
+<body></body>
+
+<script id=scrollIntoView_scrolls_the_window_sideways>
+  const field = document.body.appendChild(document.createElement('div'));
+  const abs = (id, left, top, width) => `<div id="${id}" style="position: absolute; left: ${left}px; top: ${top}px; width: ${width}px; height: 100px"></div>`;
+  // Without the scrollbars
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
+  field.innerHTML = abs('field', 0, 0, vw * 4) + abs('floor', 0, vh * 4, 10) + abs('off', vw * 2, vh * 2, 100) +
+    abs('cut', vw - 50, 10, 100) + abs('corner', 10, 10, 100) + abs('wide', 100, vh * 2, vw * 2) +
+    '<div id="pinned" style="position: fixed; left: 10px; top: 10px; width: 100px; height: 100px"><div id="in_pinned" style="height: 10px"></div></div>';
+
+  const after = (id, start, fn) => {
+    window.scrollTo(start, 0);
+    fn(document.getElementById(id));
+    return window.scrollX;
+  };
+  const into = (opts) => (el) => el.scrollIntoView(opts);
+  const if_needed = (center) => (el) => el.scrollIntoViewIfNeeded(center);
+
+  // inline: 'nearest' is the default
+  testing.expectEqual(vw + 100, after('off', 0, into()));
+  testing.expectEqual(vw + 100, after('off', 0, into(false)));
+  testing.expectEqual(vw * 2, after('off', 0, into({ inline: 'start' })));
+  testing.expectEqual(Math.round(vw * 2 + 50 - vw / 2), after('off', 0, into({ inline: 'center' })));
+  testing.expectEqual(vw + 100, after('off', 0, into({ inline: 'end' })));
+  testing.expectEqual(Math.round(vw * 2 + 50 - vw / 2), after('off', 0, if_needed()));
+  testing.expectEqual(vw + 100, after('off', 0, if_needed(false)));
+
+  // Partly shown: the nearest edge. Shown: stays where it is.
+  testing.expectEqual(50, after('cut', 0, if_needed()));
+  testing.expectEqual(50, after('cut', 0, into()));
+  testing.expectEqual(200, after('cut', 200, into()));
+  testing.expectEqual(0, after('corner', 0, into()));
+  testing.expectEqual(10, after('corner', 500, into()));
+
+  // Wider than the viewport: fills it
+  testing.expectEqual(100, after('wide', 0, into()));
+  testing.expectEqual(500, after('wide', 500, into()));
+  testing.expectEqual(vw + 100, after('wide', vw * 2, into()));
+
+  // No scroll moves a fixed box
+  for (const id of ['pinned', 'in_pinned']) {
+    for (const fn of [into(), into({ block: 'center', inline: 'center' }), if_needed()]) {
+      window.scrollTo(500, 500);
+      fn(document.getElementById(id));
+      testing.expectEqual([500, 500], [window.scrollX, window.scrollY]);
+    }
+  }
+  field.remove();
+  window.scrollTo(0, 0);
+</script>
