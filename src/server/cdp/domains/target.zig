@@ -85,6 +85,7 @@ fn targetInfo(target: *const CDP.Target) ?TargetInfo {
     const frame = target.mainFrame();
     return .{
         .targetId = target_id,
+        .attached = target.session_id != null,
         .title = target.getTitle() orelse "",
         .url = target.getURL() orelse "about:blank",
         .browserContextId = target.bc.id,
@@ -98,9 +99,7 @@ fn targetInfo(target: *const CDP.Target) ?TargetInfo {
 pub fn popupOpened(target: *CDP.Target) !void {
     const cdp = target.cdp;
     if (cdp.target_discover) {
-        var info = targetInfo(target).?;
-        info.attached = false;
-        try cdp.sendEvent("Target.targetCreated", .{ .targetInfo = info }, .{});
+        try cdp.sendEvent("Target.targetCreated", .{ .targetInfo = targetInfo(target).? }, .{});
     }
     if (cdp.target_auto_attach) {
         try doAttachtoTarget(cdp, target, &cdp.link);
@@ -1209,7 +1208,8 @@ test "cdp.target: getTargetInfo" {
                 .type = "page",
                 .title = "",
                 .url = "about:blank",
-                .attached = true,
+                // no session attached to it, as in Chrome
+                .attached = false,
                 .canAccessOpener = false,
             },
         }, .{ .id = 11 });
@@ -1752,6 +1752,43 @@ test "cdp.target: a popup closed by its opener refuses Page.navigate" {
     try testing.expectEqual(1, bc.targets.items.len);
     try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "w.closed" } });
     try ctx.expectSentResult(.{ .result = .{ .type = "boolean", .value = true } }, .{ .id = 5 });
+}
+
+test "cdp.target: a popup attached after it loaded has its context" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Target.setDiscoverTargets", .params = .{ .discover = true } });
+    try ctx.processMessage(.{ .id = 2, .method = "Target.createTarget", .params = .{ .url = "about:blank" } });
+    const bc = &ctx.cdp().browser_context.?;
+    const a = bc.targets.items[0];
+    const a_target_id = a.target_id.?;
+    try ctx.processMessage(.{ .id = 3, .method = "Target.attachToTarget", .params = .{ .targetId = &a_target_id, .flatten = true } });
+    try navigateTarget(&ctx, a, 4, "cdp/dom1.html");
+
+    try ctx.processMessage(.{ .id = 5, .method = "Runtime.evaluate", .sessionId = a.session_id.?, .params = .{ .expression = "window.open('dom2.html'); 1" } });
+    try testing.expectEqual(2, bc.targets.items.len);
+    const popup = bc.targets.items[1];
+    const popup_target_id = popup.target_id.?;
+    var runner = popup.session.runner(.{});
+    try runner.waitForFrame(popup.frame_id.?, 2000, .{ .until = .done });
+    try testing.expectEqual(null, popup.session_id);
+
+    try ctx.expectSentEvent("Target.targetInfoChanged", .{ .targetInfo = TargetInfo{
+        .url = "http://127.0.0.1:9582/src/browser/tests/cdp/dom2.html",
+        .title = "",
+        .targetId = &popup_target_id,
+        .attached = false,
+        .canAccessOpener = true,
+        .openerId = &a_target_id,
+        .openerFrameId = &id.toFrameId(a.frame_id.?),
+        .browserContextId = bc.id,
+    } }, .{});
+
+    try ctx.processMessage(.{ .id = 6, .method = "Target.attachToTarget", .params = .{ .targetId = &popup_target_id, .flatten = true } });
+    const popup_session_id = popup.session_id.?;
+    try ctx.processMessage(.{ .id = 7, .method = "Runtime.evaluate", .sessionId = popup_session_id, .params = .{ .expression = "location.pathname" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "/src/browser/tests/cdp/dom2.html" } }, .{ .id = 7 });
 }
 
 // Like Chrome, a noopener popup still names its opener, which it can't reach.

@@ -771,12 +771,17 @@ pub fn frameChildFrameDetached(target: *CDP.Target, event: *const Notification.F
 }
 
 pub fn frameNavigated(arena: Allocator, target: *CDP.Target, event: *const Notification.FrameNavigated) !void {
-    // detachTarget could be called, in which case, we still have a frame doing
-    // things, but no session.
-    const session_id = target.session_id orelse return;
-
     const frame_id = &id.toFrameId(event.frame_id);
     const loader_id = &id.toLoaderId(event.loader_id);
+
+    const session_id = target.session_id orelse {
+        // No session, e.g. a target not attched yet. Discovery sitll follows the
+        // URL so that a session can attach later to find thew new document's context
+        const frame = target.session.findFrameByFrameId(event.frame_id) orelse return error.FrameNotFound;
+        const root_frame = target.mainFrame() orelse return error.FrameNotLoaded;
+        try target_domain.sendTargetInfoChanged(target, event.frame_id);
+        return registerDefaultContext(arena, target, frame, frame_id, loader_id, event.frame_id == root_frame._frame_id);
+    };
 
     var cdp = target.cdp;
 
@@ -852,23 +857,7 @@ pub fn frameNavigated(arena: Allocator, target: *CDP.Target, event: *const Notif
         .frame = FrameWriter{ .target = target, .frame = frame },
     });
     try target_domain.sendTargetInfoChanged(target, event.frame_id);
-
-    {
-        const aux_data = try arena.print("{{\"isDefault\":true,\"type\":\"default\",\"frameId\":\"{s}\",\"loaderId\":\"{s}\"}}", .{ frame_id, loader_id });
-
-        var ls: js.Local.Scope = undefined;
-        frame.js.localScope(&ls);
-        defer ls.deinit();
-
-        try target.bc.inspector().contextCreated(
-            target.group_id,
-            &ls.local,
-            "",
-            frame.origin orelse "",
-            aux_data,
-            is_root_frame,
-        );
-    }
+    try registerDefaultContext(arena, target, frame, frame_id, loader_id, is_root_frame);
     // A worldName preload script seeds its world into every frame. This is the
     // only way for a world to reach a frame besides the explicit Page.createIsolatedWorld.
     for (target.scripts_on_new_document.items) |script| {
@@ -938,9 +927,28 @@ pub fn frameNavigated(arena: Allocator, target: *CDP.Target, event: *const Notif
     try cdp.sendEvent("DOM.documentUpdated", null, .{ .session_id = session_id });
 }
 
+// The inspector assigns the context its id and announces it to the sessions
+// with Runtime enabled, now or when one enables it later.
+fn registerDefaultContext(arena: Allocator, target: *CDP.Target, frame: *Frame, frame_id: []const u8, loader_id: []const u8, is_root_frame: bool) !void {
+    const aux_data = try arena.print("{{\"isDefault\":true,\"type\":\"default\",\"frameId\":\"{s}\",\"loaderId\":\"{s}\"}}", .{ frame_id, loader_id });
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    try target.bc.inspector().contextCreated(
+        target.group_id,
+        &ls.local,
+        "",
+        frame.origin orelse "",
+        aux_data,
+        is_root_frame,
+    );
+}
+
 pub fn frameNavigatedWithinDocument(target: *CDP.Target, event: *const Notification.FrameNavigatedWithinDocument) !void {
     if (target.session_id == null) {
-        return;
+        return target_domain.sendTargetInfoChanged(target, event.frame_id);
     }
     const frame_id = &id.toFrameId(event.frame_id);
 
