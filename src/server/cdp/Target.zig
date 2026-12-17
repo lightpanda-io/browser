@@ -182,6 +182,7 @@ extra_headers: std.ArrayList(http.Header) = .empty,
 
 intercept_state: InterceptState,
 fetch_session_id: ?[]const u8 = null,
+fetch_handle_auth: bool = false,
 
 // Request bodies retained for Network.getRequestPostData, which can be
 // called after the transfer is gone. Capped at max_post_data_size.
@@ -339,7 +340,7 @@ pub fn findFrame(self: *const Target, frame_id: u32) ?*Frame {
 // unlinks the old page before aborting its transfers, and the failures of its
 // child frames' requests must still reach the target. Transfers with no frame
 // (e.g. a test's) go to the first target.
-fn ownsTransfer(self: *const Target, transfer: *const HttpClient.Transfer) bool {
+pub fn ownsTransfer(self: *const Target, transfer: *const HttpClient.Transfer) bool {
     const req = &transfer.req;
     if (req.root_frame_id != 0) {
         return self.frame_id == req.root_frame_id;
@@ -590,6 +591,7 @@ pub fn fetchEnable(self: *Target, patterns: ?[]const fetch.RequestPattern, authR
     errdefer self.fetchDisable();
     try self.intercept_state.setPatterns(patterns);
     self.fetch_session_id = session_id;
+    self.fetch_handle_auth = authRequests;
     const notification = self.bc.notification;
     try notification.register(.http_request_intercept, self, onHttpRequestIntercept);
     try notification.register(.http_response_intercept, self, onHttpResponseIntercept);
@@ -602,7 +604,7 @@ pub fn fetchDisableForSession(self: *Target, session_id: []const u8) void {
     const active_session_id = self.fetch_session_id orelse return;
     if (std.mem.eql(u8, active_session_id, session_id)) {
         self.fetchDisable();
-        fetch.releaseIntercepts(self);
+        fetch.releaseIntercepts(self.cdp, self);
     }
 }
 
@@ -613,6 +615,7 @@ fn fetchDisable(self: *Target) void {
     notification.unregister(.http_request_auth_required, self);
     self.intercept_state.clearPatterns();
     self.fetch_session_id = null;
+    self.fetch_handle_auth = false;
 }
 
 pub fn lifecycleEventsEnable(self: *Target) !void {

@@ -2845,7 +2845,7 @@ test "cdp.page: Fetch.failRequest on a script navigation" {
 
     try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
     try ctx.expectSentResult(null, .{ .id = 1 });
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.enable" });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.enable", .sessionId = "SID-FR" });
     try ctx.expectSentResult(null, .{ .id = 2 });
 
     {
@@ -2857,7 +2857,7 @@ test "cdp.page: Fetch.failRequest on a script navigation" {
         _ = try ls.local.exec("location.href = 'hi.html?aborted'", null);
     }
     try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001" }, .{});
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.failRequest", .params = .{ .requestId = "INT-0000000001", .errorReason = "Aborted" } });
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.failRequest", .sessionId = "SID-FR", .params = .{ .requestId = "INT-0000000001", .errorReason = "Aborted" } });
     try ctx.expectSentResult(null, .{ .id = 3 });
     try ctx.expectSentEvent("Network.loadingFailed", .{ .errorText = "net::ERR_ABORTED", .canceled = true }, .{});
     try testing.waitForPage(bc);
@@ -2872,7 +2872,7 @@ test "cdp.page: Fetch.failRequest on a script navigation" {
         _ = try ls.local.exec("location.href = 'hi.html?failed'", null);
     }
     try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000002" }, .{});
-    try ctx.processMessage(.{ .id = 4, .method = "Fetch.failRequest", .params = .{ .requestId = "INT-0000000002", .errorReason = "Failed" } });
+    try ctx.processMessage(.{ .id = 4, .method = "Fetch.failRequest", .sessionId = "SID-FR", .params = .{ .requestId = "INT-0000000002", .errorReason = "Failed" } });
     try ctx.expectSentResult(null, .{ .id = 4 });
 
     // Any other reason is a network error: like Chrome, an error document

@@ -108,6 +108,8 @@ browser_context_arena: std.heap.ArenaAllocator,
 
 // Files handed out as IO stream handles (Page.printToPDF ReturnAsStream).
 streams: @import("domains/io.zig").Streams,
+// A browser session's own Fetch.enable
+browser_fetch: @import("domains/fetch.zig").BrowserFetch,
 
 pub fn init(self: *CDP, app: *App, socket: posix.socket_t, inbox: *Inbox) !void {
     const allocator = app.allocator;
@@ -127,6 +129,7 @@ pub fn init(self: *CDP, app: *App, socket: posix.socket_t, inbox: *Inbox) !void 
             .browser_context_arena = std.heap.ArenaAllocator.init(allocator),
             .browser_session_arena = std.heap.ArenaAllocator.init(allocator),
             .streams = .{ .allocator = allocator },
+            .browser_fetch = .{ .intercept_state = try .init(allocator) },
         };
     }
 
@@ -153,6 +156,7 @@ pub fn deinit(self: *CDP) void {
     self.message_arena.deinit();
     self.notification_arena.deinit();
     self.browser_context_arena.deinit();
+    self.browser_fetch.deinit();
     self.browser_sessions.deinit(self.allocator);
     self.browser_session_arena.deinit();
     self.streams.deinit();
@@ -694,6 +698,7 @@ pub const BrowserContext = struct {
         try notification.register(.file_chooser_opening, self, onFileChooserOpening);
         try notification.register(.javascript_dialog_opening, self, onJavascriptDialogOpening);
         try notification.register(.javascript_dialog_closed, self, onJavascriptDialogClosed);
+        try cdp.browser_fetch.register(notification);
     }
 
     pub fn deinit(self: *BrowserContext) void {
@@ -718,6 +723,7 @@ pub const BrowserContext = struct {
         }
         self.targets.deinit(allocator);
 
+        self.cdp.browser_fetch.contextClosing(self.notification);
         self.notification.unregisterAll(self);
 
         if (self.cdp.app.config.cookieJarFile()) |cookie_jar_path| {

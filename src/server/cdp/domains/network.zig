@@ -2126,7 +2126,7 @@ test "cdp.Network: redirect hop precedes Fetch pause and carries redirectRespons
 
     try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
     try ctx.expectSentResult(null, .{ .id = 1 });
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.enable" });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.enable", .sessionId = "SID-REDIRECT" });
     try ctx.expectSentResult(null, .{ .id = 2 });
 
     const CallbackContext = struct {
@@ -2186,6 +2186,7 @@ test "cdp.Network: redirect hop precedes Fetch pause and carries redirectRespons
     try ctx.processMessage(.{
         .id = 3,
         .method = "Fetch.continueRequest",
+        .sessionId = "SID-REDIRECT",
         .params = .{
             .requestId = "INT-0000000001",
             .headers = &[_]HttpClient.Header{.{ .name = "x-hop", .value = "127.0.0.1:9582" }},
@@ -2214,6 +2215,7 @@ test "cdp.Network: redirect hop precedes Fetch pause and carries redirectRespons
     try ctx.processMessage(.{
         .id = 4,
         .method = "Fetch.continueRequest",
+        .sessionId = "SID-REDIRECT",
         .params = .{
             .requestId = "INT-0000000002",
             .headers = &[_]HttpClient.Header{.{ .name = "x-hop", .value = "localhost:9582" }},
@@ -2240,7 +2242,7 @@ test "cdp.Network: a fulfilled 3xx reports the redirect hop and pauses its targe
 
     try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
     try ctx.expectSentResult(null, .{ .id = 1 });
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.enable" });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.enable", .sessionId = "SID-FULFILL" });
     try ctx.expectSentResult(null, .{ .id = 2 });
 
     const CallbackContext = struct {
@@ -2295,6 +2297,7 @@ test "cdp.Network: a fulfilled 3xx reports the redirect hop and pauses its targe
     try ctx.processMessage(.{
         .id = 3,
         .method = "Fetch.fulfillRequest",
+        .sessionId = "SID-FULFILL",
         .params = .{
             .requestId = "INT-0000000001",
             .responseCode = 302,
@@ -2321,7 +2324,7 @@ test "cdp.Network: a fulfilled 3xx reports the redirect hop and pauses its targe
     }, .{ .session_id = "SID-FULFILL" });
     try ctx.expectSentResult(null, .{ .id = 3 });
 
-    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000002" } });
+    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueRequest", .sessionId = "SID-FULFILL", .params = .{ .requestId = "INT-0000000002" } });
     try ctx.expectSentResult(null, .{ .id = 4 });
 
     for (0..50) |_| {
