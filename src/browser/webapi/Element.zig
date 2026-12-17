@@ -2157,6 +2157,14 @@ pub fn translateX(self: *Element, frame: *Frame) f64 {
     return CSS.parseTranslateX(style.asCSSStyleDeclaration().getKnownPropertyValue(.transform, frame));
 }
 
+// from_start is the margin edge's distance from the main-start. A reversed
+// row's main-start is the right edge, so the left edge is what's left of the item.
+fn placeRowItem(row: ?*Element, node: *Node, from_start: f64, reversed: bool, owner: *Frame) f64 {
+    const r = row orelse return from_start;
+    const el = node.is(Element) orelse return from_start;
+    return layout.rowItemLeft(r, el, from_start, reversed, owner);
+}
+
 /// How far a parent's children sit from its left edge, one after the other:
 /// asked in document order, each sibling is measured once (a hit test asks
 /// for many children of one parent).
@@ -2172,6 +2180,9 @@ pub const LineCursor = struct {
     keeps_newlines: ?bool = null,
     // A flex row's free space, read at the first offset; null for none
     space: ??layout.RowSpace = null,
+    // A flex row's main-start is its right edge (direction: rtl, or
+    // flex-direction: row-reverse). Read once; a resumed cursor keeps it.
+    reversed: ?bool = null,
     // A row's gap between its items, read at the first offsetOf
     gap: ?f64 = null,
     // In a row: the items before `next`, and, with space to place, their
@@ -2321,19 +2332,35 @@ pub const LineCursor = struct {
         }
         if (self.mode == .row) {
             self.addTextItem();
-            // The node goes a gap after the item before it
+            // The node goes a gap after the item before it, measured from
+            // the main-start. A rtl row's main-start is its right edge.
             const x = if (self.items > 0) self.x + self.gap.? else self.x;
-            const placed = space orelse return x;
+            const row = if (self.text) |t| t.parent else null;
+            const reversed = self.mainReversed(owner);
+            const placed = space orelse return placeRowItem(row, node, x, reversed, owner);
             var autos = self.autos;
             if (placed.auto != 0) {
                 if (node.is(Element)) |el| {
-                    const left = style_manager.margin(el, .left) == .auto and style_manager.takesMargins(el);
-                    autos += @floatFromInt(@intFromBool(left));
+                    autos += @floatFromInt(@intFromBool(layout.flexStartMarginAuto(el, reversed, owner)));
                 }
             }
-            return x + placed.lead + placed.between * self.items + placed.auto * autos;
+            const from_start = x + placed.lead + placed.between * self.items + placed.auto * autos;
+            return placeRowItem(row, node, from_start, reversed, owner);
         }
         return self.x + if (self.text) |*t| t.widthBefore() else 0;
+    }
+
+    fn mainReversed(self: *LineCursor, owner: *Frame) bool {
+        if (self.reversed) |known| {
+            return known;
+        }
+        const known = known: {
+            if (self.mode != .row) break :known false;
+            const text = self.text orelse break :known false;
+            break :known layout.rowMainReversed(text.parent, owner);
+        };
+        self.reversed = known;
+        return known;
     }
 
     // A row's next item, a gap after the one before it

@@ -1169,11 +1169,12 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
 /// Attributes the engine reads whatever the rules: class and id selectors,
 /// inline style, the UA hidden-element rules (matchesUaDisplayNoneRule),
 /// img/iframe sizes (Element.getElementAxis), SVG's font-size presentation
-/// attribute (computedFontSizeAt) and a <br>'s clear (Geometry.finish).
+/// attribute (computedFontSizeAt), a <br>'s clear (Geometry.finish) and the
+/// `dir` attribute (HTML's UA `direction`, see directionFromDir).
 const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
     .{"class"}, .{"id"},      .{"style"}, .{"hidden"}, .{"type"},
     .{"open"},  .{"popover"}, .{"width"}, .{"height"}, .{"font-size"},
-    .{"clear"},
+    .{"clear"}, .{"dir"},
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
 });
 
@@ -3771,6 +3772,9 @@ const property_reach = blk: {
         }
         result[@backingInt(id)] = memos;
     }
+    // Not a group's property. A flex row's main-start is the right edge when
+    // the used value is rtl (layout.rowItemLeft), so a change drops widths.
+    result[@backingInt(properties.Id.direction)].insert(.layout);
     // An axis shorthand reaches what its longhands do
     for (properties.axis_shorthands) |shorthand| {
         result[@backingInt(shorthand.name)] = result[@backingInt(shorthand.x)].unionWith(result[@backingInt(shorthand.y)]);
@@ -5275,6 +5279,9 @@ pub fn heightPercent(self: *StyleManager, el: *Element) ?Percent {
 pub const FlexRow = struct {
     wraps: bool,
     justify: Justify,
+    // flex-direction: row-reverse. direction: rtl flips the same axis, so
+    // the two together start at the left again (layout.rowMainReversed).
+    reverse: bool,
 };
 
 pub fn flexRow(self: *StyleManager, el: *Element) ?FlexRow {
@@ -5284,7 +5291,52 @@ pub fn flexRow(self: *StyleManager, el: *Element) ?FlexRow {
     if (visibility.display != .flex or visibility.flex_column) {
         return null;
     }
-    return .{ .wraps = visibility.flex_wrap, .justify = visibility.justify };
+    return .{ .wraps = visibility.flex_wrap, .justify = visibility.justify, .reverse = visibility.flex_reverse };
+}
+
+/// The UA stylesheet's `direction` for an element that carries `dir`.
+/// HTML maps `dir="rtl"` and `dir="ltr"` (ASCII case-insensitive) to the
+/// `direction` property; any other value, including `auto`, leaves it unset
+/// so the property inherits. https://html.spec.whatwg.org/multipage/rendering.html#bidi-rendering
+pub fn directionFromDir(element: *const Element) ?[]const u8 {
+    const value = element.getDir() orelse return null;
+    if (std.ascii.eqlIgnoreCase(value, "rtl")) return "rtl";
+    if (std.ascii.eqlIgnoreCase(value, "ltr")) return "ltr";
+    return null;
+}
+
+const CssWide = enum { initial, inherit, unset, revert };
+
+fn cssWide(value: []const u8) ?CssWide {
+    const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+    if (std.ascii.eqlIgnoreCase(trimmed, "initial")) return .initial;
+    if (std.ascii.eqlIgnoreCase(trimmed, "inherit")) return .inherit;
+    if (std.ascii.eqlIgnoreCase(trimmed, "unset")) return .unset;
+    if (std.ascii.eqlIgnoreCase(trimmed, "revert") or std.ascii.eqlIgnoreCase(trimmed, "revert-layer")) return .revert;
+    return null;
+}
+
+/// Whether `el`'s used `direction` is rtl. The same walk getComputedStyle
+/// takes: an author value, else the `dir` attribute, else the parent's.
+pub fn directionRtl(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    var current = el;
+    while (true) {
+        if (self.cascadedValue(self.frame.local_arena, current, .direction)) |value| {
+            if (cssWide(value)) |keyword| {
+                switch (keyword) {
+                    .initial => return false,
+                    .inherit, .unset => {},
+                    .revert => if (directionFromDir(current)) |dir| return std.mem.eql(u8, dir, "rtl"),
+                }
+            } else {
+                return std.ascii.eqlIgnoreCase(std.mem.trim(u8, value, &std.ascii.whitespace), "rtl");
+            }
+        } else if (directionFromDir(current)) |dir| {
+            return std.mem.eql(u8, dir, "rtl");
+        }
+        current = current.asNode().flatTreeParentElement(self.frame) orelse return false;
+    }
 }
 
 /// el's left and right margins together: what it takes on its line beyond
@@ -9164,6 +9216,7 @@ const Visibility = struct {
         keyword: ?DisplayKeyword = null,
         flex_column: ?bool = null,
         flex_wrap: ?bool = null,
+        flex_reverse: ?bool = null,
         justify: ?Justify = null,
         stretch_items: ?bool = null,
         align_self: ?SelfAlignment = null,
@@ -9187,6 +9240,7 @@ const Visibility = struct {
                 },
                 .@"flex-direction" => {
                     self.flex_column = isColumnDirection(value);
+                    self.flex_reverse = isRowReverse(value);
                 },
                 .@"flex-wrap" => {
                     self.flex_wrap = isWrap(value);
@@ -9199,11 +9253,15 @@ const Visibility = struct {
                 .@"flex-flow" => {
                     self.flex_column = false;
                     self.flex_wrap = false;
+                    self.flex_reverse = false;
                     // Either order; an omitted one resets to row or nowrap
                     var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
                     while (it.next()) |token| {
                         if (isColumnDirection(token)) {
                             self.flex_column = true;
+                        }
+                        if (isRowReverse(token)) {
+                            self.flex_reverse = true;
                         }
                         if (isWrap(token)) {
                             self.flex_wrap = true;
@@ -9246,6 +9304,11 @@ const Visibility = struct {
             return std.ascii.eqlIgnoreCase(trimmed, "column") or std.ascii.eqlIgnoreCase(trimmed, "column-reverse");
         }
 
+        fn isRowReverse(value: []const u8) bool {
+            const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+            return std.ascii.eqlIgnoreCase(trimmed, "row-reverse");
+        }
+
         fn isWrap(value: []const u8) bool {
             const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
             return std.ascii.eqlIgnoreCase(trimmed, "wrap") or std.ascii.eqlIgnoreCase(trimmed, "wrap-reverse");
@@ -9262,6 +9325,7 @@ const Visibility = struct {
         box: Box = .inline_level,
         flex_column: bool = false,
         flex_wrap: bool = false,
+        flex_reverse: bool = false,
         justify: Justify = .start,
         stretch_items: bool = true,
         align_self: SelfAlignment = .auto,
@@ -9302,6 +9366,7 @@ const Visibility = struct {
         keyword: DisplayKeyword = .ua,
         flex_column: bool = false,
         flex_wrap: bool = false,
+        flex_reverse: bool = false,
         justify: Justify = .start,
         stretch_items: bool = true,
         align_self: SelfAlignment = .auto,
@@ -9328,7 +9393,7 @@ const Visibility = struct {
         // A <br> that breaks its line (see FlowRole.line_break): not in a
         // flex or grid container, whose items are blockified
         line_break: bool = false,
-        _: u28 = 0,
+        _: u27 = 0,
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
@@ -9343,6 +9408,7 @@ const Visibility = struct {
                 .keyword = own.keyword,
                 .flex_column = own.flex_column,
                 .flex_wrap = own.flex_wrap,
+                .flex_reverse = own.flex_reverse,
                 .justify = own.justify,
                 .stretch_items = own.stretch_items,
                 .align_self = own.align_self,
