@@ -45,16 +45,27 @@ jobs:
         include:
           - arch: x86_64
             runner: blacksmith-4vcpu-ubuntu-2204
-            cpu_flag: -Dcpu=x86_64
+            target_flag: -Dcpu=x86_64
+            libc: glibc
+          - arch: x86_64
+            runner: blacksmith-4vcpu-ubuntu-2204
+            target_flag: -Dtarget=x86_64-linux-musl
+            libc: musl
           - arch: aarch64
             # apt.llvm.org no longer publishes an LLVM 23 repo for 22.04
             # see https://github.com/lightpanda-io/zig-v8-fork/pull/199
             runner: ubuntu-24.04-arm
-            cpu_flag: -Dcpu=generic
+            target_flag: -Dcpu=generic
+            libc: glibc
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target_flag: -Dtarget=aarch64-linux-musl
+            libc: musl
 
     env:
       ARCH: ${{ matrix.arch }}
       OS: linux
+      LIBC: ${{ matrix.libc }}
 
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -69,32 +80,33 @@ jobs:
         with:
           os: ${{env.OS}}
           arch: ${{env.ARCH}}
+          libc: ${{env.LIBC}}
 
       - name: v8 snapshot
-        run: zig build -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast snapshot_creator -- src/snapshot.bin
+        run: zig build -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast ${{ matrix.libc == 'musl' && matrix.target_flag || '' }} snapshot_creator -- src/snapshot.bin
 
       - name: zig build
-        run: zig build -Dsnapshot_path=../../snapshot.bin -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast -Dorderfile=orderfile/lightpanda.ld ${{ matrix.cpu_flag }} ${{ env.VERSION_FLAG }}
+        run: zig build -Dsnapshot_path=../../snapshot.bin -Dprebuilt_v8_path=v8/libc_v8.a -Doptimize=fast -Dorderfile=orderfile/lightpanda.ld ${{ matrix.target_flag }} ${{ env.VERSION_FLAG }}
 
       # Reference partials for the docs site, pulled daily by its
       # browser-reference workflow. A debug build: the output doesn't depend
       # on the optimize mode, it compiles far faster than ReleaseFast, and its
       # flags match the snapshot step's so the C deps come from the cache.
       - name: docs reference
-        if: matrix.arch == 'x86_64'
+        if: matrix.arch == 'x86_64' && matrix.libc == 'glibc'
         run: |
           zig build  -Ddev_fast -Dprebuilt_v8_path=v8/libc_v8.so docs
           tar -czf lightpanda-docs.tar.gz -C zig-out/docs .
 
       - name: Rename binary
-        run: mv zig-out/bin/lightpanda lightpanda-${{ env.ARCH }}-${{ env.OS }}
+        run: mv zig-out/bin/lightpanda lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}
 
       # Debug info is over half the binary. Ship it stripped, with the debug
       # info as a separate release asset (and on s3) to symbolize crash reports
       # (addr2line -e lightpanda-ARCH-linux.debug ADDR...).
       - name: Split debug info
         run: |
-          BIN=lightpanda-${{ env.ARCH }}-${{ env.OS }}
+          BIN=lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}
           objcopy --only-keep-debug --compress-debug-sections=zlib $BIN $BIN.debug
           objcopy --strip-all --add-gnu-debuglink=$BIN.debug $BIN
           ls -l $BIN $BIN.debug
@@ -102,17 +114,17 @@ jobs:
       - name: upload on s3
         run: |
           export DIR=`git show --no-patch --no-notes --pretty='%cs_%h'`
-          aws s3 cp --storage-class=GLACIER_IR lightpanda-${{ env.ARCH }}-${{ env.OS }} s3://lpd-nightly-build/${DIR}/lightpanda-${{ env.ARCH }}-${{ env.OS }}
-          aws s3 cp --storage-class=GLACIER_IR lightpanda-${{ env.ARCH }}-${{ env.OS }}.debug s3://lpd-nightly-build/${DIR}/lightpanda-${{ env.ARCH }}-${{ env.OS }}.debug
-          aws s3 cp lightpanda-${{ env.ARCH }}-${{ env.OS }} s3://lpd-nightly-build/${RELEASE}/lightpanda-${{ env.ARCH }}-${{ env.OS }}
-          aws s3 cp lightpanda-${{ env.ARCH }}-${{ env.OS }}.debug s3://lpd-nightly-build/${RELEASE}/lightpanda-${{ env.ARCH }}-${{ env.OS }}.debug
-          aws s3 cp lightpanda-${{ env.ARCH }}-${{ env.OS }} s3://lpd-nightly-build/agent-${RELEASE}/lightpanda-agent-${{ env.ARCH }}-${{ env.OS }}
+          aws s3 cp --storage-class=GLACIER_IR lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }} s3://lpd-nightly-build/${DIR}/lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}
+          aws s3 cp --storage-class=GLACIER_IR lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}.debug s3://lpd-nightly-build/${DIR}/lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}.debug
+          aws s3 cp lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }} s3://lpd-nightly-build/${RELEASE}/lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}
+          aws s3 cp lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}.debug s3://lpd-nightly-build/${RELEASE}/lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}.debug
+          aws s3 cp lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }} s3://lpd-nightly-build/agent-${RELEASE}/lightpanda-agent-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}
 
       - name: Upload the build
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
         with:
           allowUpdates: true
-          artifacts: lightpanda-${{ env.ARCH }}-${{ env.OS }},lightpanda-${{ env.ARCH }}-${{ env.OS }}.debug${{ matrix.arch == 'x86_64' && ',lightpanda-docs.tar.gz' || '' }}
+          artifacts: lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }},lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}.debug${{ matrix.arch == 'x86_64' && matrix.libc == 'glibc' && ',lightpanda-docs.tar.gz' || '' }}
           tag: ${{ env.RELEASE }}
           prerelease: ${{ env.CHANNEL == 'prerelease' }}
           makeLatest: ${{ env.CHANNEL == 'release' }}
@@ -120,8 +132,8 @@ jobs:
       - name: Share binary with packaging jobs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: lightpanda-${{ env.ARCH }}-${{ env.OS }}
-          path: lightpanda-${{ env.ARCH }}-${{ env.OS }}
+          name: lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}
+          path: lightpanda-${{ env.ARCH }}-${{ env.OS }}${{ matrix.libc == 'musl' && '-musl' || '' }}
           retention-days: 1
 
   build-macos:
