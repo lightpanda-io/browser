@@ -36,15 +36,21 @@ _media: []const u8,
 // What listeners last observed; `change` fires when the viewport flips it.
 _matches: bool,
 
-pub fn init(query: []const u8, frame: *Frame) !*MediaQueryList {
-    const media = try frame.dupeString(query);
-    const self = try frame._factory.eventTarget(MediaQueryList{
+// `handle` is the frame of the window that matchMedia() was called on. When
+// it's gone, the list is allocated from the caller's `frame`.
+pub fn init(query: []const u8, handle: js.FrameHandle, frame: *Frame) !*MediaQueryList {
+    const target = handle.get();
+    const owner = target orelse frame;
+    const media = try owner.dupeString(query);
+    const self = try owner._factory.eventTarget(MediaQueryList{
         ._proto = undefined,
         ._media = media,
-        ._frame = frame.handle(),
-        ._matches = MediaQuery.matches(media, frame.page.getViewport()),
+        ._frame = handle,
+        ._matches = if (target) |t| MediaQuery.matches(media, t.page.getViewport()) else false,
     });
-    try frame._media_query_lists.append(frame.page_arena, self);
+    if (target) |t| {
+        try t._media_query_lists.append(t.page_arena, self);
+    }
     return self;
 }
 

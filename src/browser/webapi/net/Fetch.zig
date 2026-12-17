@@ -71,7 +71,9 @@ pub const Completion = struct {
     };
 };
 
-pub fn init(input: Input, options: ?InitOpts, exec: *const Execution) !js.Promise {
+// `local` is a scope of `exec`'s realm, which isn't the running realm when
+// fetch() was borrowed from another window.
+pub fn init(input: Input, options: ?InitOpts, local: *const js.Local, exec: *const Execution) !js.Promise {
     // Errors returned from here reject the promise (see Caller.handleError).
     const request = try Request.init(input, options, exec);
 
@@ -84,10 +86,10 @@ pub fn init(input: Input, options: ?InitOpts, exec: *const Execution) !js.Promis
         return exec.js.typeError("Fetch can't be navigate");
     }
 
-    const resolver = exec.js.local.?.createPromiseResolver();
+    const resolver = local.createPromiseResolver();
     if (request._signal) |signal| {
         if (signal._aborted) {
-            resolver.reject("fetch aborted", try AbortSignal.reasonJsValue(signal._reason, exec.js.local.?));
+            resolver.reject("fetch aborted", try AbortSignal.reasonJsValue(signal._reason, local));
             return resolver.promise();
         }
     }

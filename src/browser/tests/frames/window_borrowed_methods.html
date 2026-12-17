@@ -79,3 +79,83 @@
     });
   }
 </script>
+
+<script id=borrowed_fetch type=module>
+  {
+    const state = await testing.async();
+    const frame = await loadFrame();
+    const fetch_ = frame.contentWindow.fetch;
+
+    // Resolved against `this` window's document, not the lender's.
+    const response = await fetch_.call(window, 'support/page.html');
+
+    const aborted = await fetch_.call(window, '/echo_method', { signal: AbortSignal.abort() })
+      .then(() => 'ok', (e) => e.name);
+
+    // Outlives the lending realm.
+    const pending = fetch_.call(window, '/echo_method').then((r) => r.text());
+    await navigate(frame);
+    const text = await pending;
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual(new URL('support/page.html', location.href).href, response.url);
+      testing.expectEqual(true, response instanceof Response);
+      testing.expectEqual('AbortError', aborted);
+      testing.expectEqual(true, text.includes('method=GET'));
+    });
+  }
+</script>
+
+<script id=borrowed_match_media type=module>
+  {
+    const state = await testing.async();
+    const frame = await loadFrame();
+    const mql = frame.contentWindow.matchMedia.call(window, '(min-width: 1px)');
+    const before = mql.matches;
+    await navigate(frame);
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual(true, before);
+      testing.expectEqual(true, mql.matches);
+      testing.expectEqual('(min-width: 1px)', mql.media);
+    });
+  }
+</script>
+
+<script id=borrowed_open type=module>
+  {
+    const state = await testing.async();
+    const opened = (frame) => new Promise((resolve) => {
+      frame.onload = () => {
+        frame.onload = null;
+        resolve();
+      };
+    });
+
+    // The target is relative to `this` window, the URL to the caller's.
+    const self_frame = await loadFrame();
+    const w = self_frame.contentWindow;
+    let loaded = opened(self_frame);
+    const self_result = window.open.call(w, 'support/page.html', '_self');
+    await loaded;
+
+    const parent_frame = await loadFrame();
+    const p = parent_frame.contentWindow;
+    const inner = p.document.createElement('iframe');
+    p.document.documentElement.appendChild(inner);
+    loaded = opened(parent_frame);
+    const parent_result = window.open.call(inner.contentWindow, 'support/page.html', '_parent');
+    await loaded;
+
+    const expected = new URL('support/page.html', location.href).href;
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual(true, self_result === w);
+      testing.expectEqual(expected, w.location.href);
+      testing.expectEqual(true, parent_result === p);
+      testing.expectEqual(expected, p.location.href);
+    });
+  }
+</script>

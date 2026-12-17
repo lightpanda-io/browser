@@ -1850,6 +1850,58 @@ test "cdp.frame: navigator.locks read from an isolated world belongs to the main
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "true" } }, .{ .id = 3 });
 }
 
+// The worlds of a frame share its Window, but each has its own realm.
+test "cdp.frame: fetch from an isolated world resolves with a Response of that world" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-IW", .url = "hi.html", .target_id = "FID-000000000X".* });
+    const root = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    const root_id = id.toFrameId(root._frame_id);
+
+    try ctx.processMessage(.{ .id = 1, .method = "Page.createIsolatedWorld", .params = .{
+        .frameId = &root_id,
+        .worldName = "utility",
+        .grantUniveralAccess = true,
+    } });
+    const world_ctx = try isolatedWorldContextId(bc, root);
+
+    try ctx.processMessage(.{ .id = 2, .method = "Runtime.evaluate", .params = .{
+        .expression = "fetch('/echo_method').then((r) => String(r instanceof Response))",
+        .contextId = world_ctx,
+        .awaitPromise = true,
+    } });
+    const client = &bc.cdp.browser.http_client;
+    for (0..100) |_| {
+        if (client.activity().http == 0) break;
+        _ = try client.tick(20);
+    }
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "true" } }, .{ .id = 2 });
+}
+
+test "cdp.frame: string timer of an isolated world runs in that world" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-IW", .url = "hi.html", .target_id = "FID-000000000X".* });
+    const root = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    const root_id = id.toFrameId(root._frame_id);
+
+    try ctx.processMessage(.{ .id = 1, .method = "Page.createIsolatedWorld", .params = .{
+        .frameId = &root_id,
+        .worldName = "utility",
+        .grantUniveralAccess = true,
+    } });
+    const world_ctx = try isolatedWorldContextId(bc, root);
+
+    try ctx.processMessage(.{ .id = 2, .method = "Runtime.evaluate", .params = .{
+        .expression = "globalThis.marker = 'world'; new Promise((r) => { globalThis.done = r; setTimeout('globalThis.done?.(marker)', 0); setTimeout(() => r('main'), 100); })",
+        .contextId = world_ctx,
+        .awaitPromise = true,
+    } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "world" } }, .{ .id = 2 });
+}
+
 // A script inserted from an isolated world runs in the main world, as
 // Playwright's setContent (document.write from its utility world) expects.
 test "cdp.frame: script inserted from an isolated world runs in the main world" {
