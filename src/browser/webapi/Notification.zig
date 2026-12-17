@@ -19,6 +19,7 @@
 const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
+const URL = @import("../URL.zig");
 const PageGroup = @import("../PageGroup.zig");
 
 const EventTarget = @import("EventTarget.zig");
@@ -39,15 +40,23 @@ _image: []const u8 = "",
 _badge: []const u8 = "",
 _tag: []const u8 = "",
 _lang: []const u8 = "",
-_dir: []const u8 = "auto",
+_dir: Direction = .auto,
 _silent: bool = false,
 _require_interaction: bool = false,
 _renotify: bool = false,
 
+const Direction = enum {
+    auto,
+    ltr,
+    rtl,
+
+    pub const js_enum_from_string = true;
+};
+
 const Options = struct {
     badge: ?[]const u8 = null,
     body: ?[]const u8 = null,
-    dir: ?[]const u8 = null,
+    dir: Direction = .auto,
     icon: ?[]const u8 = null,
     image: ?[]const u8 = null,
     lang: ?[]const u8 = null,
@@ -67,16 +76,28 @@ pub fn init(title: []const u8, options_: ?Options, exec: *const Execution) !*Not
         ._proto = undefined,
         ._title = try arena.dupe(u8, title),
         ._body = if (options.body) |v| try arena.dupe(u8, v) else "",
-        ._icon = if (options.icon) |v| try arena.dupe(u8, v) else "",
-        ._image = if (options.image) |v| try arena.dupe(u8, v) else "",
-        ._badge = if (options.badge) |v| try arena.dupe(u8, v) else "",
+        ._icon = try resolveURL(arena, options.icon, exec),
+        ._image = try resolveURL(arena, options.image, exec),
+        ._badge = try resolveURL(arena, options.badge, exec),
         ._tag = if (options.tag) |v| try arena.dupe(u8, v) else "",
         ._lang = if (options.lang) |v| try arena.dupe(u8, v) else "",
-        ._dir = if (options.dir) |d| try arena.dupe(u8, d) else "auto",
+        ._dir = options.dir,
         ._silent = options.silent orelse false,
         ._require_interaction = options.requireInteraction orelse false,
         ._renotify = options.renotify orelse false,
     });
+}
+
+// Chrome leaves an empty or unparsable URL empty; the spec throws a TypeError.
+fn resolveURL(arena: *lp.Arena, url_: ?[]const u8, exec: *const Execution) ![]const u8 {
+    const url = url_ orelse return "";
+    if (url.len == 0) {
+        return "";
+    }
+    return URL.resolve(arena.allocator(), exec.base(), url, .{ .encoding = exec.charset.* }) catch |err| switch (err) {
+        error.TypeError => "",
+        else => err,
+    };
 }
 
 pub fn deinit(self: *Notification, group: *PageGroup) void {
@@ -128,7 +149,7 @@ fn getLang(self: *const Notification) []const u8 {
     return self._lang;
 }
 fn getDir(self: *const Notification) []const u8 {
-    return self._dir;
+    return @tagName(self._dir);
 }
 
 pub const JsApi = struct {
