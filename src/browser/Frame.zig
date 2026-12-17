@@ -3140,7 +3140,8 @@ pub fn removeNode(self: *Frame, parent: *Node, child: *Node, opts: RemoveNodeOpt
     const next_sibling = child.nextSibling();
 
     // Capture child's index before removal for live range updates (DOM spec remove steps 4-7)
-    const child_index_for_ranges: ?u32 = if (self._live_ranges.first != null)
+    // Like Chrome, a range inside child isn't moved to an internal fragment.
+    const child_index_for_ranges: ?u32 = if (self._live_ranges.first != null and isInternalFragment(parent) == false)
         parent.getChildIndex(child)
     else
         null;
@@ -3832,6 +3833,11 @@ fn updateRangesForNodeInsertion(self: *Frame, parent: *Node, child_index: u32) v
         const ar: *AbstractRange = @fieldParentPtr("_range_link", link);
         ar.updateForNodeInsertion(parent, child_index);
     }
+}
+
+fn isInternalFragment(node: *Node) bool {
+    const fragment = node.is(Node.DocumentFragment) orelse return false;
+    return fragment._internal;
 }
 
 /// Update all live ranges after a node removal.

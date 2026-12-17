@@ -1496,13 +1496,9 @@ pub fn appendNodes(self: *Node, nodes: []const NodeOrText, frame: *Frame) !void 
         _ = try self.appendChild(child, frame);
         return;
     }
-    const fragment = try DocumentFragment.init(self.getDocument(frame), frame);
+    const fragment = try DocumentFragment.initInternal(self.getDocument(frame), frame);
     const fragment_node = fragment.asNode();
-    // The fragment is internal — JS never sees it, and no mutation record
-    // targets it — so it can be reclaimed once its children have moved out.
-    // If conversion or insertion failed, nodes left inside stay parented to
-    // it (per spec), so it must live on.
-    defer if (fragment_node.firstChild() == null) frame._factory.destroy(fragment);
+    defer fragment.deinitInternal(frame);
     for (nodes) |node_or_text| {
         const child = try node_or_text.toNode(self.getDocument(frame));
         _ = try fragment_node.appendChild(child, frame);
@@ -1516,9 +1512,9 @@ pub fn prependNodes(self: *Node, nodes: []const NodeOrText, frame: *Frame) !void
         _ = try self.insertBefore(child, self.firstChild(), frame);
         return;
     }
-    const fragment = try DocumentFragment.init(self.getDocument(frame), frame);
+    const fragment = try DocumentFragment.initInternal(self.getDocument(frame), frame);
     const fragment_node = fragment.asNode();
-    defer if (fragment_node.firstChild() == null) frame._factory.destroy(fragment);
+    defer fragment.deinitInternal(frame);
     for (nodes) |node_or_text| {
         const child = try node_or_text.toNode(self.getDocument(frame));
         _ = try fragment_node.appendChild(child, frame);
@@ -1539,11 +1535,9 @@ pub fn replaceWithNodes(self: *Node, nodes: []const NodeOrText, frame: *Frame) !
         return;
     }
 
-    const fragment = try DocumentFragment.init(self.getDocument(frame), frame);
+    const fragment = try DocumentFragment.initInternal(self.getDocument(frame), frame);
     const fragment_node = fragment.asNode();
-    defer if (fragment_node.firstChild() == null) {
-        frame._factory.destroy(fragment);
-    };
+    defer fragment.deinitInternal(frame);
     for (nodes) |node_or_text| {
         const child = try node_or_text.toNode(self.getDocument(frame));
         _ = try fragment_node.appendChild(child, frame);
@@ -1563,9 +1557,9 @@ pub fn replaceChildren(self: *Node, nodes: []const NodeOrText, frame: *Frame) !v
         // Several nodes are converted into a fragment first, as append and
         // prepend do: a node passed twice is inserted once, and nodes taken
         // from this parent don't leave a removal record behind.
-        const fragment = try DocumentFragment.init(self.getDocument(frame), frame);
+        const fragment = try DocumentFragment.initInternal(self.getDocument(frame), frame);
         const fragment_node = fragment.asNode();
-        defer if (fragment_node.firstChild() == null) frame._factory.destroy(fragment);
+        defer fragment.deinitInternal(frame);
         for (nodes) |node_or_text| {
             const child = try node_or_text.toNode(self.getDocument(frame));
             _ = try fragment_node.appendChild(child, frame);

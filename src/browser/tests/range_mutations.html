@@ -315,3 +315,74 @@
   testing.expectEqual(0, range.endOffset);
 }
 </script>
+
+<script id=range_in_detached_node_inserted_with_others>
+{
+  // Several nodes go through an internal fragment, which a range can't see.
+  const inserts = {
+    append: (host, node) => host.append(node, 'x'),
+    prepend: (host, node) => host.prepend(node, 'x'),
+    replaceChildren: (host, node) => host.replaceChildren(node, 'x'),
+    replaceWith: (host, node) => {
+      const old = document.createElement('i');
+      host.appendChild(old);
+      old.replaceWith(node, 'x');
+    },
+  };
+
+  for (const insert of Object.values(inserts)) {
+    const host = document.createElement('div');
+    const span = document.createElement('span');
+    span.textContent = 'hi';
+
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    insert(host, span);
+
+    testing.expectEqual(span, range.startContainer);
+    testing.expectEqual(0, range.startOffset);
+    testing.expectEqual(span, range.endContainer);
+    testing.expectEqual(1, range.endOffset);
+    testing.expectEqual(span, host.firstChild);
+  }
+}
+</script>
+
+<script id=range_in_fragment_of_failed_insert>
+{
+  const inserts = {
+    append: (host, nodes) => host.append(...nodes),
+    prepend: (host, nodes) => host.prepend(...nodes),
+    replaceChildren: (host, nodes) => host.replaceChildren(...nodes),
+    replaceWith: (host, nodes) => {
+      const old = document.createElement('i');
+      host.appendChild(old);
+      old.replaceWith(...nodes);
+    },
+  };
+
+  for (const insert of Object.values(inserts)) {
+    const a = document.createElement('a');
+    const b = document.createElement('b');
+    const outer = document.createElement('p');
+    const host = document.createElement('div');
+    outer.appendChild(host);
+
+    // outer can't go inside its own descendant
+    testing.expectError('HierarchyRequestError', () => insert(host, [a, outer, b]));
+
+    testing.diverges('Chrome validates before moving the nodes, per spec they stay in the fragment', () => {
+      const fragment = a.parentNode;
+      testing.expectEqual(Node.DOCUMENT_FRAGMENT_NODE, fragment.nodeType);
+
+      const range = document.createRange();
+      range.setStart(fragment, 3);
+      range.setEnd(fragment, 3);
+      fragment.removeChild(a);
+      fragment.removeChild(b);
+      testing.expectEqual(1, range.startOffset);
+      testing.expectEqual(1, range.endOffset);
+    });
+  }
+}
+</script>
