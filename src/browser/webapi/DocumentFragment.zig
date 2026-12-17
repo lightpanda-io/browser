@@ -33,6 +33,7 @@ pub const Proto = Node;
 
 _type: Type,
 _proto: *Node,
+_internal: bool = false,
 _template: ?*Template = null,
 
 pub const Type = union(enum) {
@@ -61,6 +62,32 @@ pub fn init(document: *const Node.Document, frame: *Frame) !*DocumentFragment {
         ._type = .generic,
         ._proto = undefined,
     });
+}
+
+// Various functions accumulation mutations inside of a temporary
+// DocumentFragment. This is spec-compliant, for a couple different reasons, but
+// observers are a main one (e.g. MO sees 1 event with N addedNodes, not N events)
+// This is internal, and we destroy it after the move/append/whatever is complete.
+// BUT, if something fails, the the nodes that we "temporarily" accumulated into
+// the DocumentFragment are still reachable and their parent is now the
+// DocumentFragment, so it can't be destroyed.
+// TL;DR - an internal DF is _internal = true, on success, we delete it. On
+// failure, it just becomes a normal DF.
+pub fn initInternal(document: *const Node.Document, frame: *Frame) !*DocumentFragment {
+    const self = try init(document, frame);
+    self._internal = true;
+    return self;
+}
+
+pub fn deinitInternal(self: *DocumentFragment, frame: *Frame) void {
+    if (self.asNode().firstChild() == null) {
+        // JS never saw it, and no mutation record or live range targets it.
+        frame._factory.destroy(self);
+        return;
+    }
+    // Conversion or insertion failed. The nodes left inside stay there and
+    // are reachable (and might already be reached) by JS.
+    self._internal = false;
 }
 
 pub fn getHost(self: *const DocumentFragment) ?*Element {
