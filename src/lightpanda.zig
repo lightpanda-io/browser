@@ -41,6 +41,10 @@ pub const build_config = @import("build_config");
 pub const String = @import("string.zig").String;
 pub const ToolSession = @import("ToolSession.zig");
 pub const Notification = @import("Notification.zig");
+pub const SignalHandler = switch (builtin.os.tag) {
+    .windows => @import("signal_handler/win.zig"),
+    else => @import("signal_handler/posix.zig"),
+};
 pub const Server = @import("server/Server.zig");
 pub const Base64Writer = @import("Base64Writer.zig");
 pub const LimitedWriter = @import("LimitedWriter.zig");
