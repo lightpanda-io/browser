@@ -463,11 +463,7 @@ fn detachFromTarget(cmd: *CDP.Command) !void {
     // A browser session detaches alone: the other sessions keep working.
     if (params.sessionId) |session_id| {
         if (cmd.cdp.browser_sessions.swapRemove(session_id)) {
-            if (cmd.browser_context) |bc| {
-                for (bc.targets.items) |target| {
-                    target.fetchDisableForSession(session_id);
-                }
-            }
+            cmd.cdp.browser_fetch.disableForSession(session_id);
             try cmd.sendEvent("Target.detachedFromTarget", .{
                 .sessionId = session_id,
             }, .{});
@@ -1048,15 +1044,18 @@ test "cdp.target: detaching a browser session disables its Fetch" {
     try ctx.processMessage(.{ .id = 2, .method = "Target.attachToBrowserTarget" });
     try ctx.processMessage(.{ .id = 3, .method = "Fetch.enable", .sessionId = "BSID-1" });
     try ctx.expectSentResult(null, .{ .id = 3, .session_id = "BSID-1" });
-    try testing.expectEqualSlices(u8, "BSID-1", target.fetch_session_id.?);
+    // the browser session's own Fetch, not the page's
+    const browser_fetch = &ctx.cdp().browser_fetch;
+    try testing.expectEqualSlices(u8, "BSID-1", browser_fetch.session_id.?);
+    try testing.expectEqual(null, target.fetch_session_id);
 
     // another browser session's detach leaves it enabled
     try ctx.processMessage(.{ .id = 4, .method = "Target.detachFromTarget", .params = .{ .sessionId = "BSID-2" } });
-    try testing.expectEqualSlices(u8, "BSID-1", target.fetch_session_id.?);
+    try testing.expectEqualSlices(u8, "BSID-1", browser_fetch.session_id.?);
 
     try ctx.processMessage(.{ .id = 5, .method = "Target.detachFromTarget", .params = .{ .sessionId = "BSID-1" } });
     try ctx.expectSentResult(null, .{ .id = 5 });
-    try testing.expectEqual(null, target.fetch_session_id);
+    try testing.expectEqual(false, browser_fetch.enabled);
 }
 
 test "cdp.target: closeTarget" {

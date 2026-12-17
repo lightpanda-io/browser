@@ -103,6 +103,10 @@ fn commandSessionId(cmd: *CDP.Command, target: *CDP.Target) ![]const u8 {
 }
 
 fn disable(cmd: *CDP.Command) !void {
+    if (browserRoute(cmd)) |route| {
+        cmd.cdp.browser_fetch.disableForSession(route.session_id);
+        return cmd.sendResult(null, .{});
+    }
     const target = try cmd.target();
     target.fetchDisableForSession(try commandSessionId(cmd, target));
     return cmd.sendResult(null, .{});
@@ -115,82 +119,339 @@ fn enable(cmd: *CDP.Command) !void {
             return cmd.sendError(-32602, "Can't specify empty patterns with handleAuth set", .{});
         }
     }
+    if (browserRoute(cmd)) |route| {
+        try cmd.cdp.browser_fetch.enable(params.patterns, params.handleAuthRequests, route.session_id);
+        return cmd.sendResult(null, .{});
+    }
     const target = try cmd.target();
     try target.fetchEnable(params.patterns, params.handleAuthRequests, try commandSessionId(cmd, target));
     return cmd.sendResult(null, .{});
 }
 
+// A Fetch command for the browser layer: sent with no session (as in Chrome,
+// the connection is itself the browser's session) or through a browser
+// session (Target.attachToBrowserTarget). Null for a page session's.
+const BrowserRoute = struct {
+    // null for the connection's own
+    session_id: ?[]const u8,
+};
+
+fn browserRoute(cmd: *const CDP.Command) ?BrowserRoute {
+    const session_id = cmd.routing_session_id orelse return .{ .session_id = null };
+    return .{ .session_id = cmd.cdp.browser_sessions.getKey(session_id) orelse return null };
+}
+
+// The layer whose request ids a command answers
+fn commandOwner(cmd: *CDP.Command) !?*CDP.Target {
+    if (browserRoute(cmd) != null) {
+        // the browser's session
+        return null;
+    }
+    return try cmd.target();
+}
+
+fn interceptState(cdp: *CDP, owner: ?*CDP.Target) *InterceptState {
+    const target = owner orelse return &cdp.browser_fetch.intercept_state;
+    return &target.intercept_state;
+}
+
+// A browser session's Fetch.enable (or one sent with no session) pauses the requests of every target,
+// popups included, and sends its events to that session. This actually nests
+// outsid eof each Target's own fetch, so that a request will pause on its page
+// session first and then on the browser session (and a response does that the
+// other way around).
+pub const BrowserFetch = struct {
+    enabled: bool = false,
+    // Where its events go: null for the connection's own session.
+    session_id: ?[]const u8 = null,
+    handle_auth: bool = false,
+    intercept_state: InterceptState,
+
+    pub fn deinit(self: *BrowserFetch) void {
+        self.intercept_state.deinit();
+    }
+
+    fn cdp(self: *BrowserFetch) *CDP {
+        return @fieldParentPtr("browser_fetch", self);
+    }
+
+    fn enable(self: *BrowserFetch, patterns: ?[]const RequestPattern, handle_auth: bool, session_id: ?[]const u8) !void {
+        self.disable(); // in case of multiple calls
+        errdefer self.disable();
+        try self.intercept_state.setPatterns(patterns);
+        self.enabled = true;
+        self.session_id = session_id;
+        self.handle_auth = handle_auth;
+        if (self.cdp().browser_context) |*bc| {
+            try self.register(bc.notification);
+        }
+    }
+
+    // On Fetch.enable, and for a browser context created after it.
+    pub fn register(self: *BrowserFetch, notification: *Notification) !void {
+        if (!self.enabled) {
+            return;
+        }
+        try notification.register(.http_request_intercept, self, onRequestIntercept);
+        try notification.register(.http_response_intercept, self, onResponseIntercept);
+        if (self.handle_auth) {
+            try notification.register(.http_request_auth_required, self, onAuthRequired);
+        }
+    }
+
+    pub fn contextClosing(self: *BrowserFetch, notification: *Notification) void {
+        const client = &self.cdp().browser.http_client;
+        while (self.intercept_state.waiting.pop()) |entry| {
+            const transfer = pausedTransfer(client, entry.value) orelse continue;
+            transfer.abortParked(error.ClientDisconnect);
+        }
+        notification.unregisterAll(self);
+    }
+
+    // `session_id` null: the connection's own session.
+    pub fn disableForSession(self: *BrowserFetch, session_id: ?[]const u8) void {
+        if (!self.enabled) {
+            return;
+        }
+        const same = if (self.session_id) |active| (if (session_id) |sid| std.mem.eql(u8, active, sid) else false) else session_id == null;
+        if (same) {
+            self.disable();
+            releaseIntercepts(self.cdp(), null);
+        }
+    }
+
+    fn disable(self: *BrowserFetch) void {
+        if (self.cdp().browser_context) |*bc| {
+            bc.notification.unregister(.http_request_intercept, self);
+            bc.notification.unregister(.http_response_intercept, self);
+            bc.notification.unregister(.http_request_auth_required, self);
+        }
+        self.intercept_state.clearPatterns();
+        self.enabled = false;
+        self.session_id = null;
+        self.handle_auth = false;
+    }
+
+    fn onRequestIntercept(ctx: *anyopaque, intercept: *const Notification.RequestIntercept) !void {
+        const self: *BrowserFetch = @ptrCast(@alignCast(ctx));
+        const c = self.cdp();
+        const layer = Layer.ofBrowser(c) orelse return;
+        const transfer = intercept.transfer;
+        if (!layer.pausesRequest(transfer)) {
+            return;
+        }
+        // The target's own Fetch pauses it first, and hands it on.
+        if (ownerLayer(c, transfer)) |inner| {
+            if (inner.pausesRequest(transfer)) {
+                return;
+            }
+        }
+        const bc = &c.browser_context.?;
+        const arena = bc.acquireNotificationArena();
+        defer bc.releaseNotificationArena();
+        try pauseRequest(arena, c, layer, transfer);
+        intercept.wait_for_interception.* = true;
+    }
+
+    fn onResponseIntercept(ctx: *anyopaque, intercept: *const Notification.ResponseIntercept) !void {
+        const self: *BrowserFetch = @ptrCast(@alignCast(ctx));
+        const c = self.cdp();
+        const layer = Layer.ofBrowser(c) orelse return;
+        if (!layer.pausesResponse(intercept.transfer)) {
+            return;
+        }
+        const bc = &c.browser_context.?;
+        const arena = bc.acquireNotificationArena();
+        defer bc.releaseNotificationArena();
+        try pauseResponse(arena, c, layer, intercept.transfer);
+        intercept.wait_for_interception.* = true;
+    }
+
+    // Answered by one layer: the target's when it handles auth, else this one.
+    fn onAuthRequired(ctx: *anyopaque, intercept: *const Notification.RequestAuthRequired) !void {
+        const self: *BrowserFetch = @ptrCast(@alignCast(ctx));
+        const c = self.cdp();
+        const layer = Layer.ofBrowser(c) orelse return;
+        const transfer = intercept.transfer;
+        if (!layer.pausesRequest(transfer)) {
+            return;
+        }
+        if (ownerLayer(c, transfer)) |inner| {
+            if (inner.target.?.fetch_handle_auth and inner.pausesRequest(transfer)) {
+                return;
+            }
+        }
+        const bc = &c.browser_context.?;
+        const arena = bc.acquireNotificationArena();
+        defer bc.releaseNotificationArena();
+        try pauseAuth(arena, c, layer, transfer);
+        intercept.wait_for_interception.* = true;
+    }
+};
+
+// A Fetch.enable a request can pause on, and the session its events go to.
+const Layer = struct {
+    // null for the connection's own (the browser layer's only)
+    session_id: ?[]const u8,
+    state: *InterceptState,
+    // null for the browser session's
+    target: ?*CDP.Target,
+
+    fn ofTarget(target: *CDP.Target) ?Layer {
+        return .{
+            .session_id = target.fetch_session_id orelse return null,
+            .state = &target.intercept_state,
+            .target = target,
+        };
+    }
+
+    fn ofBrowser(cdp: *CDP) ?Layer {
+        if (!cdp.browser_fetch.enabled) {
+            return null;
+        }
+        return .{
+            .session_id = cdp.browser_fetch.session_id,
+            .state = &cdp.browser_fetch.intercept_state,
+            .target = null,
+        };
+    }
+
+    fn pausesRequest(self: Layer, transfer: *const HttpClient.Transfer) bool {
+        return self.state.matches(.Request, transfer.req.url, transfer.req.resource_type);
+    }
+
+    fn pausesResponse(self: Layer, transfer: *const HttpClient.Transfer) bool {
+        // continueRequest's interceptResponse overrides the patterns for this
+        // hop. Only a page session sets it (see continueRequest).
+        if (self.target != null) {
+            if (transfer._intercept_response) |pause| {
+                return pause;
+            }
+        }
+        return self.state.matches(.Response, transfer.req.url, transfer.req.resource_type);
+    }
+
+    fn postDataLimit(self: Layer) usize {
+        const target = self.target orelse return (network.BufferLimits{}).post_data;
+        return target.network_limits.post_data;
+    }
+};
+
+// The Fetch layer of the target the transfer belongs to, if it enabled one.
+fn ownerLayer(cdp: *CDP, transfer: *const HttpClient.Transfer) ?Layer {
+    const bc = &(cdp.browser_context orelse return null);
+    for (bc.targets.items) |target| {
+        if (target.ownsTransfer(transfer)) {
+            return Layer.ofTarget(target);
+        }
+    }
+    return null;
+}
+
+// The layer `from` is done with a paused request: the browser session's
+// pauses it next, else it goes out.
+fn passRequest(arena: Allocator, cdp: *CDP, from: ?*CDP.Target, transfer: *HttpClient.Transfer) !void {
+    if (from != null) {
+        if (Layer.ofBrowser(cdp)) |outer| {
+            if (outer.pausesRequest(transfer)) {
+                return pauseRequest(arena, cdp, outer, transfer);
+            }
+        }
+    }
+    return cdp.browser.http_client.continueIntercepted(transfer);
+}
+
+// The layer `from` is done with a paused response: the target's pauses it
+// next, else it's delivered.
+fn passResponse(arena: Allocator, cdp: *CDP, from: ?*CDP.Target, transfer: *HttpClient.Transfer) !void {
+    if (from == null) {
+        if (ownerLayer(cdp, transfer)) |inner| {
+            if (inner.pausesResponse(transfer)) {
+                return pauseResponse(arena, cdp, inner, transfer);
+            }
+        }
+    }
+    return cdp.browser.http_client.continueInterceptedResponse(transfer);
+}
+
 pub fn requestIntercept(arena: Allocator, target: *CDP.Target, intercept: *const Notification.RequestIntercept) !void {
     // The session that enabled Fetch owns its interception events.
-    const session_id = target.fetch_session_id orelse return;
-
-    const transfer = intercept.transfer;
-    if (!target.intercept_state.matches(.Request, transfer.req.url, transfer.req.resource_type)) {
+    const layer = Layer.ofTarget(target) orelse return;
+    if (!layer.pausesRequest(intercept.transfer)) {
         // Leaves wait_for_interception false: the request proceeds untouched.
         return;
     }
+    try pauseRequest(arena, target.cdp, layer, intercept.transfer);
+    intercept.wait_for_interception.* = true;
+}
 
-    // We keep it around to wait for modifications to the request.
-    // TODO: What to do when receiving replies for a previous frame's requests?
+// We keep it around to wait for modifications to the request.
+// TODO: What to do when receiving replies for a previous frame's requests?
+fn pauseRequest(arena: Allocator, cdp: *CDP, layer: Layer, transfer: *HttpClient.Transfer) !void {
+    const intercept_id = try layer.state.put(transfer.id);
+    errdefer _ = layer.state.remove(intercept_id);
 
-    const intercept_id = try target.intercept_state.put(transfer.id);
-    errdefer _ = target.intercept_state.remove(intercept_id);
-
-    try target.cdp.sendEvent("Fetch.requestPaused", .{
+    try cdp.sendEvent("Fetch.requestPaused", .{
         .requestId = &id.toInterceptId(intercept_id),
         .frameId = &id.toFrameId(transfer.req.frame_id),
-        .request = network.RequestWriter.init(arena, transfer, target.network_limits.post_data),
+        .request = network.RequestWriter.init(arena, transfer, layer.postDataLimit()),
         .resourceType = fetchResourceType(transfer.req.resource_type),
         .networkId = &id.toRequestId(transfer), // matches the Network REQ-ID
-    }, .{ .session_id = session_id });
+    }, .{ .session_id = layer.session_id });
 
     log.debug(.cdp, "request intercept", .{
         .state = "paused",
         .id = transfer.id,
         .url = transfer.req.url,
+        .browser = layer.target == null,
     });
     // Await either continueRequest, failRequest or fulfillRequest
-
-    intercept.wait_for_interception.* = true;
 }
 
 pub fn responseIntercept(arena: Allocator, target: *CDP.Target, intercept: *const Notification.ResponseIntercept) !void {
-    const session_id = target.fetch_session_id orelse return;
-
+    const layer = Layer.ofTarget(target) orelse return;
     const transfer = intercept.transfer;
-    // continueRequest's interceptResponse overrides the patterns for this hop.
-    const pause = transfer._intercept_response orelse target.intercept_state.matches(.Response, transfer.req.url, transfer.req.resource_type);
-    if (pause == false) {
+    if (!layer.pausesResponse(transfer)) {
         // Leaves wait_for_interception false: the response is delivered untouched.
         return;
     }
+    // The browser session's Fetch pauses it first, and hands it on.
+    if (Layer.ofBrowser(target.cdp)) |outer| {
+        if (outer.pausesResponse(transfer)) {
+            return;
+        }
+    }
+    try pauseResponse(arena, target.cdp, layer, transfer);
+    intercept.wait_for_interception.* = true;
+}
 
-    const intercept_id = try target.intercept_state.put(transfer.id);
-    errdefer _ = target.intercept_state.remove(intercept_id);
+fn pauseResponse(arena: Allocator, cdp: *CDP, layer: Layer, transfer: *HttpClient.Transfer) !void {
+    const intercept_id = try layer.state.put(transfer.id);
+    errdefer _ = layer.state.remove(intercept_id);
 
     // The stage is told by the fields present: a network failure carries
     // responseErrorReason, a response (final or redirect) its status and headers.
     switch (transfer._response_pause) {
-        .failed => |failure| try target.cdp.sendEvent("Fetch.requestPaused", .{
+        .failed => |failure| try cdp.sendEvent("Fetch.requestPaused", .{
             .requestId = &id.toInterceptId(intercept_id),
             .frameId = &id.toFrameId(transfer.req.frame_id),
-            .request = network.RequestWriter.init(arena, transfer, target.network_limits.post_data),
+            .request = network.RequestWriter.init(arena, transfer, layer.postDataLimit()),
             .resourceType = fetchResourceType(transfer.req.resource_type),
             .responseErrorReason = cdpErrorReason(failure.err),
             .networkId = &id.toRequestId(transfer), // matches the Network REQ-ID
-        }, .{ .session_id = session_id }),
+        }, .{ .session_id = layer.session_id }),
         .final, .cached, .redirect => {
             const head = transfer.res.header orelse return error.MissingResponseHead;
-            try target.cdp.sendEvent("Fetch.requestPaused", .{
+            try cdp.sendEvent("Fetch.requestPaused", .{
                 .requestId = &id.toInterceptId(intercept_id),
                 .frameId = &id.toFrameId(transfer.req.frame_id),
-                .request = network.RequestWriter.init(arena, transfer, target.network_limits.post_data),
+                .request = network.RequestWriter.init(arena, transfer, layer.postDataLimit()),
                 .resourceType = fetchResourceType(transfer.req.resource_type),
                 .responseStatusCode = head.status,
                 .responseStatusText = SafeString.wrap(transfer.statusText() orelse ""),
                 .responseHeaders = HeaderEntriesWriter{ .headers = transfer.responseHeaders() },
                 .networkId = &id.toRequestId(transfer), // matches the Network REQ-ID
-            }, .{ .session_id = session_id });
+            }, .{ .session_id = layer.session_id });
         },
     }
 
@@ -199,10 +460,9 @@ pub fn responseIntercept(arena: Allocator, target: *CDP.Target, intercept: *cons
         .id = transfer.id,
         .url = transfer.req.url,
         .pause = std.meta.activeTag(transfer._response_pause),
+        .browser = layer.target == null,
     });
     // Await continueResponse, continueRequest, fulfillRequest or failRequest
-
-    intercept.wait_for_interception.* = true;
 }
 
 // A Fetch.HeaderEntry array. Names and values are the server's octets, which
@@ -227,10 +487,10 @@ const HeaderEntriesWriter = struct {
 // The transfer a response-stage intercept id holds, left in the intercept
 // state. Null when the id is unknown, the transfer is gone, or the pause is
 // not at the response stage.
-fn pausedResponse(target: *CDP.Target, request_id: []const u8) !?*HttpClient.Transfer {
+fn pausedResponse(cdp: *CDP, intercept_state: *const InterceptState, request_id: []const u8) !?*HttpClient.Transfer {
     const intercept_id = try idFromRequestId(request_id);
-    const transfer_id = target.intercept_state.get(intercept_id) orelse return null;
-    const transfer = target.cdp.browser.http_client.findTransfer(transfer_id) orelse return null;
+    const transfer_id = intercept_state.get(intercept_id) orelse return null;
+    const transfer = cdp.browser.http_client.findTransfer(transfer_id) orelse return null;
     if (transfer.state != .parked or transfer.state.parked != .intercept_response) {
         return null;
     }
@@ -258,16 +518,26 @@ fn pausedTransfer(client: *HttpClient, transfer_id: u32) ?*HttpClient.Transfer {
     };
 }
 
-// The session that enabled Fetch detached or disabled it. Like Chrome, each
-// request it paused goes on as if it had never been intercepted. Fetch is
-// already off, so none of them pauses again here.
-pub fn releaseIntercepts(target: *CDP.Target) void {
-    const client = &target.cdp.browser.http_client;
-    while (target.intercept_state.waiting.pop()) |entry| {
+// The session that enabled Fetch (`owner`'s, null for the browser session's)
+// detached or disabled it. Like Chrome, each request it paused goes on as if
+// that layer had never intercepted it: the other layer can still pause it.
+// This one's Fetch is already off, so none of them pauses here again.
+pub fn releaseIntercepts(cdp: *CDP, owner: ?*CDP.Target) void {
+    const state = interceptState(cdp, owner);
+    const bc = &(cdp.browser_context orelse {
+        // no context, no transfers left to release
+        state.waiting.clearRetainingCapacity();
+        return;
+    });
+    const arena = bc.acquireNotificationArena();
+    defer bc.releaseNotificationArena();
+
+    const client = &cdp.browser.http_client;
+    while (state.waiting.pop()) |entry| {
         const transfer = pausedTransfer(client, entry.value) orelse continue;
         const released = switch (transfer.state.parked) {
-            .intercept_request => client.continueIntercepted(transfer),
-            .intercept_response => client.continueInterceptedResponse(transfer),
+            .intercept_request => passRequest(arena, cdp, owner, transfer),
+            .intercept_response => passResponse(arena, cdp, owner, transfer),
             .intercept_auth => client.cancelAuthChallenge(transfer),
             .cors, .robots => unreachable,
         };
@@ -276,7 +546,8 @@ pub fn releaseIntercepts(target: *CDP.Target) void {
 }
 
 fn continueResponse(cmd: *CDP.Command) !void {
-    const target = try cmd.target();
+    const owner = try commandOwner(cmd);
+    const intercept_state = interceptState(cmd.cdp, owner);
     const params = (try cmd.params(struct {
         requestId: []const u8, // "INT-{d}"
         responseCode: ?u16 = null,
@@ -290,10 +561,10 @@ fn continueResponse(cmd: *CDP.Command) !void {
         return error.NotImplemented;
     }
 
-    const transfer = (try pausedResponse(target, params.requestId)) orelse {
+    const transfer = (try pausedResponse(cmd.cdp, intercept_state, params.requestId)) orelse {
         return cmd.sendError(-32000, "Invalid InterceptionId.", .{});
     };
-    _ = target.intercept_state.remove(try idFromRequestId(params.requestId));
+    _ = intercept_state.remove(try idFromRequestId(params.requestId));
 
     log.debug(.cdp, "response intercept", .{
         .state = "continue",
@@ -301,18 +572,18 @@ fn continueResponse(cmd: *CDP.Command) !void {
         .url = transfer.req.url,
     });
 
-    try target.cdp.browser.http_client.continueInterceptedResponse(transfer);
+    try passResponse(cmd.arena, cmd.cdp, owner, transfer);
     return cmd.sendResult(null, .{});
 }
 
 fn getResponseBody(cmd: *CDP.Command) !void {
-    const target = try cmd.target();
+    const intercept_state = interceptState(cmd.cdp, try commandOwner(cmd));
     const params = (try cmd.params(struct {
         requestId: []const u8, // "INT-{d}"
     })) orelse return error.InvalidParams;
 
     const no_body = "Can only get response body on requests captured after headers received.";
-    const transfer = (try pausedResponse(target, params.requestId)) orelse {
+    const transfer = (try pausedResponse(cmd.cdp, intercept_state, params.requestId)) orelse {
         return cmd.sendError(-32000, no_body, .{});
     };
     const body = switch (transfer._response_pause) {
@@ -327,7 +598,8 @@ fn getResponseBody(cmd: *CDP.Command) !void {
 }
 
 fn continueRequest(cmd: *CDP.Command) !void {
-    const target = try cmd.target();
+    const owner = try commandOwner(cmd);
+    const intercept_state = interceptState(cmd.cdp, owner);
     const params = (try cmd.params(struct {
         requestId: []const u8, // INT-{d}"
         url: ?[]const u8 = null,
@@ -337,20 +609,25 @@ fn continueRequest(cmd: *CDP.Command) !void {
         interceptResponse: ?bool = null,
     })) orelse return error.InvalidParams;
 
-    if (try pausedResponse(target, params.requestId)) |transfer| {
+    if (owner == null and params.interceptResponse != null) {
+        // A transfer has one interceptResponse override, the page session's.
+        log.debug(.not_implemented, "Fetch.continueRequest", .{ .param = "interceptResponse on a browser session" });
+        return error.NotImplemented;
+    }
+
+    if (try pausedResponse(cmd.cdp, intercept_state, params.requestId)) |transfer| {
         // The request has already been sent: like Chrome, its overrides are
         // ignored, except that a url on a redirect replaces its Location.
         if (params.url) |url| switch (transfer._response_pause) {
             .redirect => transfer._response_pause = .{ .redirect = try transfer.arena.dupe(u8, url) },
             else => {},
         };
-        _ = target.intercept_state.remove(try idFromRequestId(params.requestId));
-        try target.cdp.browser.http_client.continueInterceptedResponse(transfer);
+        _ = intercept_state.remove(try idFromRequestId(params.requestId));
+        try passResponse(cmd.arena, cmd.cdp, owner, transfer);
         return cmd.sendResult(null, .{});
     }
 
-    const client = &target.cdp.browser.http_client;
-    var intercept_state = &target.intercept_state;
+    const client = &cmd.cdp.browser.http_client;
     const intercept_id = try idFromRequestId(params.requestId);
 
     const transfer_id = intercept_state.remove(intercept_id) orelse return error.RequestNotFound;
@@ -394,7 +671,7 @@ fn continueRequest(cmd: *CDP.Command) !void {
         transfer._intercept_response = intercept_response;
     }
 
-    try client.continueIntercepted(transfer);
+    try passRequest(cmd.arena, cmd.cdp, owner, transfer);
     return cmd.sendResult(null, .{});
 }
 
@@ -406,7 +683,7 @@ const AuthChallengeResponse = enum {
 };
 
 fn continueWithAuth(cmd: *CDP.Command) !void {
-    const target = try cmd.target();
+    const intercept_state = interceptState(cmd.cdp, try commandOwner(cmd));
     const params = (try cmd.params(struct {
         requestId: []const u8, // "INT-{d}"
         authChallengeResponse: struct {
@@ -416,8 +693,7 @@ fn continueWithAuth(cmd: *CDP.Command) !void {
         },
     })) orelse return error.InvalidParams;
 
-    const client = &target.cdp.browser.http_client;
-    var intercept_state = &target.intercept_state;
+    const client = &cmd.cdp.browser.http_client;
     const intercept_id = try idFromRequestId(params.requestId);
 
     const transfer_id = intercept_state.get(intercept_id) orelse return error.RequestNotFound;
@@ -451,7 +727,7 @@ fn continueWithAuth(cmd: *CDP.Command) !void {
 }
 
 fn fulfillRequest(cmd: *CDP.Command) !void {
-    const target = try cmd.target();
+    const intercept_state = interceptState(cmd.cdp, try commandOwner(cmd));
 
     const params = (try cmd.params(struct {
         requestId: []const u8, // "INT-{d}"
@@ -467,8 +743,7 @@ fn fulfillRequest(cmd: *CDP.Command) !void {
         return error.NotImplemented;
     }
 
-    const client = &target.cdp.browser.http_client;
-    var intercept_state = &target.intercept_state;
+    const client = &cmd.cdp.browser.http_client;
     const intercept_id = try idFromRequestId(params.requestId);
 
     const transfer_id = intercept_state.remove(intercept_id) orelse return error.RequestNotFound;
@@ -498,14 +773,13 @@ fn fulfillRequest(cmd: *CDP.Command) !void {
 }
 
 fn failRequest(cmd: *CDP.Command) !void {
-    const target = try cmd.target();
+    const intercept_state = interceptState(cmd.cdp, try commandOwner(cmd));
     const params = (try cmd.params(struct {
         requestId: []const u8, // "INT-{d}"
         errorReason: network.ErrorReason,
     })) orelse return error.InvalidParams;
 
-    const client = &target.cdp.browser.http_client;
-    var intercept_state = &target.intercept_state;
+    const client = &cmd.cdp.browser.http_client;
     const intercept_id = try idFromRequestId(params.requestId);
 
     const transfer_id = intercept_state.remove(intercept_id) orelse return error.RequestNotFound;
@@ -526,28 +800,28 @@ fn failRequest(cmd: *CDP.Command) !void {
 }
 
 pub fn requestAuthRequired(arena: Allocator, target: *CDP.Target, intercept: *const Notification.RequestAuthRequired) !void {
-    const session_id = target.fetch_session_id orelse return;
-
+    const layer = Layer.ofTarget(target) orelse return;
     // Auth challenges are only surfaced for requests the patterns select.
-    const transfer = intercept.transfer;
-    if (!target.intercept_state.matches(.Request, transfer.req.url, transfer.req.resource_type)) {
+    if (!layer.pausesRequest(intercept.transfer)) {
         return;
     }
+    try pauseAuth(arena, target.cdp, layer, intercept.transfer);
+    intercept.wait_for_interception.* = true;
+}
 
-    // We keep it around to wait for modifications to the request.
-    // NOTE: we assume whomever created the request created it with a lifetime of the Page.
-    // TODO: What to do when receiving replies for a previous frame's requests?
-
-    const intercept_id = try target.intercept_state.put(transfer.id);
-    errdefer _ = target.intercept_state.remove(intercept_id);
+// We keep it around to wait for modifications to the request.
+// NOTE: we assume whomever created the request created it with a lifetime of the Page.
+// TODO: What to do when receiving replies for a previous frame's requests?
+fn pauseAuth(arena: Allocator, cdp: *CDP, layer: Layer, transfer: *HttpClient.Transfer) !void {
+    const challenge = transfer._auth_challenge orelse return error.NullAuthChallenge;
+    const intercept_id = try layer.state.put(transfer.id);
+    errdefer _ = layer.state.remove(intercept_id);
     const request = &transfer.req;
 
-    const challenge = transfer._auth_challenge orelse return error.NullAuthChallenge;
-
-    try target.cdp.sendEvent("Fetch.authRequired", .{
+    try cdp.sendEvent("Fetch.authRequired", .{
         .requestId = &id.toInterceptId(intercept_id),
         .frameId = &id.toFrameId(request.frame_id),
-        .request = network.RequestWriter.init(arena, transfer, target.network_limits.post_data),
+        .request = network.RequestWriter.init(arena, transfer, layer.postDataLimit()),
         .resourceType = fetchResourceType(request.resource_type),
         .authChallenge = .{
             .origin = "", // TODO get origin, could be the proxy address for example.
@@ -556,16 +830,15 @@ pub fn requestAuthRequired(arena: Allocator, target: *CDP.Target, intercept: *co
             .realm = challenge.realm orelse "",
         },
         .networkId = &id.toRequestId(transfer),
-    }, .{ .session_id = session_id });
+    }, .{ .session_id = layer.session_id });
 
     log.debug(.cdp, "request auth required", .{
         .state = "paused",
         .id = transfer.id,
         .url = transfer.req.url,
+        .browser = layer.target == null,
     });
     // Await continueWithAuth
-
-    intercept.wait_for_interception.* = true;
 }
 
 // The CDP Network.ErrorReason for a network failure paused at the response
@@ -594,7 +867,7 @@ fn idFromRequestId(request_id: []const u8) !u32 {
     return std.fmt.parseInt(u32, request_id[4..], 10) catch return error.InvalidParams;
 }
 
-// Stored in CDP. Holds the `Fetch.enable` patterns and maps intercept ids to
+// Stored in a Target, and in CDP for a browser session. Holds the `Fetch.enable` patterns and maps intercept ids to
 // *transfer ids* (not *Transfer pointers) of paused transfers waiting for CDP
 // continueRequest/fulfillRequest/failRequest/continueWithAuth. Anyone resolving
 // an entry must look the transfer up via `Client.findTransfer(id)` — if the
@@ -944,6 +1217,8 @@ test "cdp.Fetch: enable compiles patterns, disable clears them" {
 // the outcome through the request's own callbacks.
 const ResponseStageProbe = struct {
     streaming: bool = false,
+    // No page: like a CorsGate or RobotsGate fetch, no page teardown aborts it.
+    ownerless: bool = false,
     status: u16 = 0,
     body: std.ArrayList(u8) = .empty,
     done: bool = false,
@@ -978,9 +1253,9 @@ const ResponseStageProbe = struct {
     }
 
     fn start(self: *ResponseStageProbe, bc: *CDP.BrowserContext, url: [:0]const u8) !void {
-        const page = try bc.session.createPage();
+        const frame_id = if (self.ownerless) 0 else (try bc.session.createPage()).frame_id;
         try bc.cdp.browser.http_client.request(.{
-            .frame_id = page.frame_id,
+            .frame_id = frame_id,
             .loader_id = 7,
             .method = .GET,
             .url = url,
@@ -1030,10 +1305,17 @@ fn sentPausedParams(ctx: anytype, request_id: []const u8) !std.json.ObjectMap {
     return error.PausedEventNotSent;
 }
 
+// A Fetch command with no session is the browser's: a page's goes through its
+// session, here the first target's.
+fn pageSessionId(ctx: anytype) []const u8 {
+    return ctx.cdp().browser_context.?.targets.items[0].session_id.?;
+}
+
 fn enableResponseStage(ctx: anytype) !void {
     try ctx.processMessage(.{
         .id = 1,
         .method = "Fetch.enable",
+        .sessionId = pageSessionId(ctx),
         .params = .{ .patterns = .{.{ .urlPattern = "*", .requestStage = "Response" }} },
     });
     try ctx.expectSentResult(null, .{ .id = 1 });
@@ -1070,11 +1352,11 @@ test "cdp.Fetch: response stage pauses a final response and continueResponse del
     try testing.expectEqual(false, probe.done);
     try testing.expectEqual(0, probe.body.items.len);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.getResponseBody", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.getResponseBody", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001" } });
     // repeat("1234567890", 10), base64 like Chrome even for text
     try ctx.expectSentResult(.{ .body = "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MA==", .base64Encoded = true }, .{ .id = 2 });
 
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 3 });
 
     try probe.tickUntilSettled(bc);
@@ -1113,7 +1395,7 @@ test "cdp.Fetch: response stage reports a non-UTF-8 status text and headers as s
     try testing.expectEqualSlices(u8, "La\xC2\xA0Paz", latin1_value.?);
     try testing.expect(latin1_name);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueResponse", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueResponse", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 2 });
     try probe.tickUntilSettled(bc);
     try testing.expectEqual(null, probe.err);
@@ -1131,7 +1413,7 @@ test "cdp.Fetch: response stage failRequest fails the request without delivering
     try probe.start(bc, "http://127.0.0.1:9582/xhr");
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.failRequest", .params = .{ .requestId = "INT-0000000001", .errorReason = "Aborted" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.failRequest", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001", .errorReason = "Aborted" } });
     try ctx.expectSentResult(null, .{ .id = 2 });
 
     try probe.tickUntilSettled(bc);
@@ -1155,6 +1437,7 @@ test "cdp.Fetch: response stage fulfillRequest replaces the response" {
     try ctx.processMessage(.{
         .id = 2,
         .method = "Fetch.fulfillRequest",
+        .sessionId = "SID-RS",
         .params = .{
             .requestId = "INT-0000000001",
             .responseCode = 200,
@@ -1175,7 +1458,7 @@ test "cdp.Fetch: fulfillRequest stores the response's cookies" {
     defer ctx.deinit();
 
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-FC", .session_id = "SID-FC", .target_id = "TID-FC-0000000".*, .url = "hi.html" });
-    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable" });
+    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable", .sessionId = "SID-FC" });
     try ctx.expectSentResult(null, .{ .id = 1 });
 
     {
@@ -1189,6 +1472,7 @@ test "cdp.Fetch: fulfillRequest stores the response's cookies" {
     try ctx.processMessage(.{
         .id = 2,
         .method = "Fetch.fulfillRequest",
+        .sessionId = "SID-FC",
         .params = .{
             .requestId = "INT-0000000001",
             .responseCode = 200,
@@ -1229,10 +1513,10 @@ test "cdp.Fetch: response stage getResponseBody returns a binary body byte-exact
     var encoded: [std.base64.standard.Encoder.calcSize(png.len)]u8 = undefined;
     _ = std.base64.standard.Encoder.encode(&encoded, png);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.getResponseBody", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.getResponseBody", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(.{ .body = &encoded, .base64Encoded = true }, .{ .id = 2 });
 
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 3 });
     try probe.tickUntilSettled(bc);
     try testing.expectEqualSlices(u8, png, probe.body.items);
@@ -1262,11 +1546,11 @@ test "cdp.Fetch: response stage pauses a redirect response, then the response it
     }
     try testing.expectEqualSlices(u8, "http://127.0.0.1:9582/xhr", location.?);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.getResponseBody", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.getResponseBody", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentError(-32000, "Can only get response body on requests captured after headers received.", .{ .id = 2 });
 
     // Releasing the redirect follows it; the redirected request's response pauses in turn.
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 3 });
     try ResponseStageProbe.tickUntilPaused(bc, 1);
     try ctx.expectSentEvent("Fetch.requestPaused", .{
@@ -1275,7 +1559,7 @@ test "cdp.Fetch: response stage pauses a redirect response, then the response it
         .responseStatusCode = 200,
     }, .{ .session_id = "SID-RS" });
 
-    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueResponse", .params = .{ .requestId = "INT-0000000002" } });
+    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueResponse", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000002" } });
     try ctx.expectSentResult(null, .{ .id = 4 });
     try probe.tickUntilSettled(bc);
     try testing.expectEqual(null, probe.err);
@@ -1294,7 +1578,7 @@ test "cdp.Fetch: response stage continueRequest ignores request overrides, but a
     try probe.start(bc, "http://127.0.0.1:9582/xhr/redirect");
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-RS", .params = .{
         .requestId = "INT-0000000001",
         .url = "http://127.0.0.1:9582/images/small.png",
         .method = "POST",
@@ -1307,7 +1591,7 @@ test "cdp.Fetch: response stage continueRequest ignores request overrides, but a
     }, .{ .session_id = "SID-RS" });
 
     // Not a redirect: the url is ignored, like the rest.
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueRequest", .params = .{
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueRequest", .sessionId = "SID-RS", .params = .{
         .requestId = "INT-0000000002",
         .url = "http://127.0.0.1:9582/xhr",
     } });
@@ -1322,7 +1606,7 @@ test "cdp.Fetch: continueRequest interceptResponse pauses the response without a
     var ctx = try testing.context();
     defer ctx.deinit();
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-RS", .session_id = "SID-RS" });
-    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable", .params = .{ .patterns = .{.{ .urlPattern = "*" }} } });
+    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable", .sessionId = "SID-RS", .params = .{ .patterns = .{.{ .urlPattern = "*" }} } });
     try ctx.expectSentResult(null, .{ .id = 1 });
 
     var probe: ResponseStageProbe = .{};
@@ -1330,7 +1614,7 @@ test "cdp.Fetch: continueRequest interceptResponse pauses the response without a
     try probe.start(bc, "http://127.0.0.1:9582/xhr");
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001", .interceptResponse = true } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001", .interceptResponse = true } });
     try ctx.expectSentResult(null, .{ .id = 2 });
     try ResponseStageProbe.tickUntilPaused(bc, 1);
     try ctx.expectSentEvent("Fetch.requestPaused", .{
@@ -1340,10 +1624,10 @@ test "cdp.Fetch: continueRequest interceptResponse pauses the response without a
     }, .{ .session_id = "SID-RS" });
     try testing.expectEqual(false, probe.done);
 
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.getResponseBody", .params = .{ .requestId = "INT-0000000002" } });
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.getResponseBody", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000002" } });
     try ctx.expectSentResult(.{ .body = "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MA==", .base64Encoded = true }, .{ .id = 3 });
 
-    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueResponse", .params = .{ .requestId = "INT-0000000002" } });
+    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueResponse", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000002" } });
     try ctx.expectSentResult(null, .{ .id = 4 });
     try probe.tickUntilSettled(bc);
     try testing.expectEqual(null, probe.err);
@@ -1355,7 +1639,7 @@ test "cdp.Fetch: continueRequest interceptResponse covers one hop, its redirect 
     var ctx = try testing.context();
     defer ctx.deinit();
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-RS", .session_id = "SID-RS" });
-    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable", .params = .{ .patterns = .{.{ .urlPattern = "*" }} } });
+    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable", .sessionId = "SID-RS", .params = .{ .patterns = .{.{ .urlPattern = "*" }} } });
     try ctx.expectSentResult(null, .{ .id = 1 });
 
     var probe: ResponseStageProbe = .{};
@@ -1363,7 +1647,7 @@ test "cdp.Fetch: continueRequest interceptResponse covers one hop, its redirect 
     try probe.start(bc, "http://127.0.0.1:9582/xhr/redirect");
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001", .interceptResponse = true } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001", .interceptResponse = true } });
     try ctx.expectSentResult(null, .{ .id = 2 });
     try ResponseStageProbe.tickUntilPaused(bc, 1);
     try ctx.expectSentEvent("Fetch.requestPaused", .{
@@ -1374,7 +1658,7 @@ test "cdp.Fetch: continueRequest interceptResponse covers one hop, its redirect 
 
     // Following the redirect starts a new hop: its request pauses, and
     // without a new interceptResponse its response does not.
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .params = .{ .requestId = "INT-0000000002" } });
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000002" } });
     try ctx.expectSentResult(null, .{ .id = 3 });
     try ResponseStageProbe.tickUntilPaused(bc, 1);
     try ctx.expectSentEvent("Fetch.requestPaused", .{
@@ -1383,7 +1667,7 @@ test "cdp.Fetch: continueRequest interceptResponse covers one hop, its redirect 
     }, .{ .session_id = "SID-RS" });
     try testing.expectEqual(null, (try sentPausedParams(&ctx, "INT-0000000003")).get("responseStatusCode"));
 
-    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000003" } });
+    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueRequest", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000003" } });
     try ctx.expectSentResult(null, .{ .id = 4 });
     try probe.tickUntilSettled(bc);
     try testing.expectEqual(null, probe.err);
@@ -1396,7 +1680,7 @@ test "cdp.Fetch: continueRequest interceptResponse false skips a matching Respon
     var ctx = try testing.context();
     defer ctx.deinit();
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-RS", .session_id = "SID-RS" });
-    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable", .params = .{ .patterns = .{
+    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable", .sessionId = "SID-RS", .params = .{ .patterns = .{
         .{ .urlPattern = "*" },
         .{ .urlPattern = "*", .requestStage = "Response" },
     } } });
@@ -1407,7 +1691,7 @@ test "cdp.Fetch: continueRequest interceptResponse false skips a matching Respon
     try probe.start(bc, "http://127.0.0.1:9582/xhr");
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001", .interceptResponse = false } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001", .interceptResponse = false } });
     try ctx.expectSentResult(null, .{ .id = 2 });
     try probe.tickUntilSettled(bc);
     try testing.expectEqual(null, probe.err);
@@ -1437,11 +1721,11 @@ test "cdp.Fetch: response stage pauses a network failure with responseErrorReaso
     try testing.expectEqual(null, paused.get("responseStatusCode"));
     try testing.expectEqual(null, paused.get("responseHeaders"));
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.getResponseBody", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.getResponseBody", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentError(-32000, "Can only get response body on requests captured after headers received.", .{ .id = 2 });
 
     // Releasing it unchanged reports the original failure.
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .sessionId = "SID-RS", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 3 });
     try probe.tickUntilSettled(bc);
     try testing.expectEqual(error.CouldntConnect, probe.err.?);
@@ -1492,6 +1776,7 @@ fn expectPauseReleasedBy(command: anytype) !void {
         try ctx.processMessage(.{
             .id = 1,
             .method = "Fetch.enable",
+            .sessionId = "SID-RP",
             .params = .{ .patterns = .{.{ .urlPattern = "*", .requestStage = stage }} },
         });
         try ctx.expectSentResult(null, .{ .id = 1 });
@@ -1517,13 +1802,14 @@ test "cdp.Fetch: detaching the session that enabled Fetch releases its paused re
 }
 
 test "cdp.Fetch: Fetch.disable releases the paused requests" {
-    try expectPauseReleasedBy(.{ .id = 2, .method = "Fetch.disable" });
+    try expectPauseReleasedBy(.{ .id = 2, .method = "Fetch.disable", .sessionId = "SID-RP" });
 }
 
 fn enableAuthHandling(ctx: anytype) !void {
     try ctx.processMessage(.{
         .id = 1,
         .method = "Fetch.enable",
+        .sessionId = pageSessionId(ctx),
         .params = .{ .patterns = .{.{ .urlPattern = "*" }}, .handleAuthRequests = true },
     });
     try ctx.expectSentResult(null, .{ .id = 1 });
@@ -1549,7 +1835,7 @@ test "cdp.Fetch: a 401 without WWW-Authenticate is delivered, not an auth challe
     try probe.start(bc, "http://127.0.0.1:9582/status/401");
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-AU", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 2 });
 
     try probe.tickUntilSettled(bc);
@@ -1571,7 +1857,7 @@ fn expectAuthDeclinedDeliversResponse(decline: anytype) !void {
     try probe.start(bc, "http://127.0.0.1:9582/xhr/401");
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-AU", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 2 });
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
@@ -1595,14 +1881,14 @@ fn expectAuthDeclinedDeliversResponse(decline: anytype) !void {
 }
 
 test "cdp.Fetch: continueWithAuth Default delivers the 401" {
-    try expectAuthDeclinedDeliversResponse(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
+    try expectAuthDeclinedDeliversResponse(.{ .id = 3, .method = "Fetch.continueWithAuth", .sessionId = "SID-AU", .params = .{
         .requestId = "INT-0000000002",
         .authChallengeResponse = .{ .response = "Default" },
     } });
 }
 
 test "cdp.Fetch: continueWithAuth CancelAuth delivers the 401" {
-    try expectAuthDeclinedDeliversResponse(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
+    try expectAuthDeclinedDeliversResponse(.{ .id = 3, .method = "Fetch.continueWithAuth", .sessionId = "SID-AU", .params = .{
         .requestId = "INT-0000000002",
         .authChallengeResponse = .{ .response = "CancelAuth" },
     } });
@@ -1623,12 +1909,12 @@ test "cdp.Fetch: continueWithAuth ProvideCredentials retries, a declined retry d
     try probe.start(bc, "http://127.0.0.1:9582/xhr/401");
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-AU", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 2 });
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
     // The test server rejects any credentials: the retry is challenged again.
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .sessionId = "SID-AU", .params = .{
         .requestId = "INT-0000000002",
         .authChallengeResponse = .{ .response = "ProvideCredentials", .username = "u", .password = "p" },
     } });
@@ -1636,7 +1922,7 @@ test "cdp.Fetch: continueWithAuth ProvideCredentials retries, a declined retry d
     try ResponseStageProbe.tickUntilPaused(bc, 1);
     try ctx.expectSentEvent("Fetch.authRequired", .{ .requestId = "INT-0000000003" }, .{ .session_id = "SID-AU" });
 
-    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueWithAuth", .params = .{
+    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueWithAuth", .sessionId = "SID-AU", .params = .{
         .requestId = "INT-0000000003",
         .authChallengeResponse = .{ .response = "CancelAuth" },
     } });
@@ -1660,6 +1946,7 @@ fn expectAuthThenRedirect(url: [:0]const u8, source: []const u8, expected: []con
     try ctx.processMessage(.{
         .id = 1,
         .method = "Fetch.enable",
+        .sessionId = "SID-AU",
         .params = .{ .patterns = .{.{ .urlPattern = "http://127.0.0.1:9582/auth/*" }}, .handleAuthRequests = true },
     });
     try ctx.expectSentResult(null, .{ .id = 1 });
@@ -1669,7 +1956,7 @@ fn expectAuthThenRedirect(url: [:0]const u8, source: []const u8, expected: []con
     try probe.start(bc, url);
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-AU", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 2 });
     try ResponseStageProbe.tickUntilPaused(bc, 1);
     try ctx.expectSentEvent("Fetch.authRequired", .{
@@ -1677,7 +1964,7 @@ fn expectAuthThenRedirect(url: [:0]const u8, source: []const u8, expected: []con
         .authChallenge = .{ .source = source, .realm = "test" },
     }, .{ .session_id = "SID-AU" });
 
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .sessionId = "SID-AU", .params = .{
         .requestId = "INT-0000000002",
         .authChallengeResponse = .{ .response = "ProvideCredentials", .username = "u", .password = "p" },
     } });
@@ -1700,7 +1987,7 @@ fn expectConnectAuthRequired(ctx: anytype, probe: *ResponseStageProbe) !*CDP.Bro
     try probe.start(bc, "https://127.0.0.1:9582/");
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
-    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-AU", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 2 });
     try ResponseStageProbe.tickUntilPaused(bc, 1);
     try ctx.expectSentEvent("Fetch.authRequired", .{
@@ -1717,7 +2004,7 @@ test "cdp.Fetch: a proxy refusing the CONNECT raises authRequired, CancelAuth fa
     defer probe.deinit();
     const bc = try expectConnectAuthRequired(&ctx, &probe);
 
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .sessionId = "SID-AU", .params = .{
         .requestId = "INT-0000000002",
         .authChallengeResponse = .{ .response = "CancelAuth" },
     } });
@@ -1734,7 +2021,7 @@ test "cdp.Fetch: continueWithAuth ProvideCredentials sends proxy credentials on 
     defer probe.deinit();
     const bc = try expectConnectAuthRequired(&ctx, &probe);
 
-    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .params = .{
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .sessionId = "SID-AU", .params = .{
         .requestId = "INT-0000000002",
         .authChallengeResponse = .{ .response = "ProvideCredentials", .username = "u", .password = "p" },
     } });
@@ -1764,7 +2051,7 @@ test "cdp.Fetch: continueRequest headers don't change the CORS preflight" {
     const client = &bc.cdp.browser.http_client;
     const page = try bc.session.createPage();
 
-    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable" });
+    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable", .sessionId = "SID-CP" });
     try ctx.expectSentResult(null, .{ .id = 1 });
 
     // The preflight of /echo_headers only allows x-hop. Each case has its own
@@ -1819,7 +2106,7 @@ test "cdp.Fetch: continueRequest headers don't change the CORS preflight" {
         try ResponseStageProbe.tickUntilPaused(bc, 1);
 
         pauses += 1;
-        try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{
+        try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-CP", .params = .{
             .requestId = try std.mem.print(&buf, "INT-{d:0>10}", .{pauses}),
             .headers = case.client,
         } });
@@ -1829,7 +2116,7 @@ test "cdp.Fetch: continueRequest headers don't change the CORS preflight" {
         if (case.preflight) {
             try ResponseStageProbe.tickUntilPaused(bc, 1);
             pauses += 1;
-            try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueRequest", .params = .{
+            try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueRequest", .sessionId = "SID-CP", .params = .{
                 .requestId = try std.mem.print(&buf, "INT-{d:0>10}", .{pauses}),
             } });
         }
@@ -1860,7 +2147,7 @@ test "cdp.Fetch: continueWithAuth on a request-stage pause is rejected and keeps
     try ResponseStageProbe.tickUntilPaused(bc, 1);
 
     for ([_][]const u8{ "CancelAuth", "ProvideCredentials" }, 2..) |response, cmd_id| {
-        try ctx.processMessage(.{ .id = cmd_id, .method = "Fetch.continueWithAuth", .params = .{
+        try ctx.processMessage(.{ .id = cmd_id, .method = "Fetch.continueWithAuth", .sessionId = "SID-AU", .params = .{
             .requestId = "INT-0000000001",
             .authChallengeResponse = .{ .response = response },
         } });
@@ -1871,12 +2158,12 @@ test "cdp.Fetch: continueWithAuth on a request-stage pause is rejected and keeps
     try testing.expectEqual(1, bc.cdp.browser.http_client.intercepted);
 
     // Still paused at the request stage: continueRequest resumes it.
-    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueRequest", .sessionId = "SID-AU", .params = .{ .requestId = "INT-0000000001" } });
     try ctx.expectSentResult(null, .{ .id = 4 });
     try ResponseStageProbe.tickUntilPaused(bc, 1);
     try ctx.expectSentEvent("Fetch.authRequired", .{ .requestId = "INT-0000000002" }, .{ .session_id = "SID-AU" });
 
-    try ctx.processMessage(.{ .id = 5, .method = "Fetch.continueWithAuth", .params = .{
+    try ctx.processMessage(.{ .id = 5, .method = "Fetch.continueWithAuth", .sessionId = "SID-AU", .params = .{
         .requestId = "INT-0000000002",
         .authChallengeResponse = .{ .response = "Default" },
     } });
@@ -1906,7 +2193,7 @@ fn expectCommandOnStoppedPauseIsNoop(command: anytype) !void {
     defer ctx.deinit();
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-SP", .session_id = "SID-SP", .target_id = "TID-SP-0000000".*, .url = "hi.html" });
 
-    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable", .params = .{ .patterns = .{.{ .urlPattern = "*/xhr" }} } });
+    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable", .sessionId = "SID-SP", .params = .{ .patterns = .{.{ .urlPattern = "*/xhr" }} } });
     try ctx.expectSentResult(null, .{ .id = 1 });
 
     const frame = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
@@ -1938,13 +2225,372 @@ fn expectCommandOnStoppedPauseIsNoop(command: anytype) !void {
 }
 
 test "cdp.Fetch: continueRequest on a pause stopLoading is aborting is a no-op" {
-    try expectCommandOnStoppedPauseIsNoop(.{ .id = 2, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001" } });
+    try expectCommandOnStoppedPauseIsNoop(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-SP", .params = .{ .requestId = "INT-0000000001" } });
 }
 
 test "cdp.Fetch: failRequest on a pause stopLoading is aborting is a no-op" {
-    try expectCommandOnStoppedPauseIsNoop(.{ .id = 2, .method = "Fetch.failRequest", .params = .{ .requestId = "INT-0000000001", .errorReason = "Failed" } });
+    try expectCommandOnStoppedPauseIsNoop(.{ .id = 2, .method = "Fetch.failRequest", .sessionId = "SID-SP", .params = .{ .requestId = "INT-0000000001", .errorReason = "Failed" } });
 }
 
 test "cdp.Fetch: fulfillRequest on a pause stopLoading is aborting is a no-op" {
-    try expectCommandOnStoppedPauseIsNoop(.{ .id = 2, .method = "Fetch.fulfillRequest", .params = .{ .requestId = "INT-0000000001", .responseCode = 200 } });
+    try expectCommandOnStoppedPauseIsNoop(.{ .id = 2, .method = "Fetch.fulfillRequest", .sessionId = "SID-SP", .params = .{ .requestId = "INT-0000000001", .responseCode = 200 } });
+}
+
+// Attaches a browser session (BSID-1) and enables Fetch on it for `stage`.
+fn enableBrowserFetch(ctx: anytype, comptime stage: []const u8) !void {
+    return enableBrowserFetchWith(ctx, stage, false);
+}
+
+fn enableBrowserFetchWith(ctx: anytype, comptime stage: []const u8, handle_auth: bool) !void {
+    try ctx.processMessage(.{ .id = 50, .method = "Target.attachToBrowserTarget" });
+    try ctx.expectSentResult(.{ .sessionId = "BSID-1" }, .{ .id = 50 });
+    try ctx.processMessage(.{
+        .id = 51,
+        .method = "Fetch.enable",
+        .sessionId = "BSID-1",
+        .params = .{ .patterns = .{.{ .urlPattern = "*", .requestStage = stage }}, .handleAuthRequests = handle_auth },
+    });
+    try ctx.expectSentResult(null, .{ .id = 51, .session_id = "BSID-1" });
+}
+
+fn enablePageFetch(ctx: anytype, comptime stage: []const u8) !void {
+    try ctx.processMessage(.{
+        .id = 52,
+        .method = "Fetch.enable",
+        .sessionId = pageSessionId(ctx),
+        .params = .{ .patterns = .{.{ .urlPattern = "*", .requestStage = stage }} },
+    });
+    try ctx.expectSentResult(null, .{ .id = 52 });
+}
+
+fn expectProbeLoaded(bc: *CDP.BrowserContext, probe: *const ResponseStageProbe) !void {
+    try probe.tickUntilSettled(bc);
+    try testing.expectEqual(null, probe.err);
+    try testing.expectEqualSlices(u8, repeat("1234567890", 10), probe.body.items);
+    try testing.expectEqual(0, bc.cdp.browser.http_client.intercepted);
+}
+
+test "cdp.Fetch: a browser session's Fetch pauses a page's request, before any context exists" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    try enableBrowserFetch(&ctx, "Request");
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-BF", .session_id = "SID-BF" });
+
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    try probe.start(bc, "http://127.0.0.1:9582/xhr");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.expectSentEvent("Fetch.requestPaused", .{
+        .requestId = "INT-0000000001",
+        .request = .{ .url = "http://127.0.0.1:9582/xhr" },
+    }, .{ .session_id = "BSID-1" });
+
+    // Its ids are its own: the page session doesn't know this one.
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-BF", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentError(-31998, "RequestNotFound", .{ .id = 2 });
+
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueRequest", .sessionId = "BSID-1", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 3, .session_id = "BSID-1" });
+    try expectProbeLoaded(bc, &probe);
+}
+
+// As in Chrome, a request pauses on its page session, then, as the page
+// session changed it, on the browser session.
+test "cdp.Fetch: a request pauses on the page session, then on the browser session" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-BF", .session_id = "SID-BF" });
+    try enablePageFetch(&ctx, "Request");
+    try enableBrowserFetch(&ctx, "Request");
+
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    try probe.start(bc, "http://127.0.0.1:9582/xhr");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001" }, .{ .session_id = "SID-BF" });
+    try testing.expectEqual(1, sentEventCount(&ctx, "Fetch.requestPaused"));
+
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-BF", .params = .{
+        .requestId = "INT-0000000001",
+        .headers = .{.{ .name = "X-Page", .value = "yes" }},
+    } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try ctx.expectSentEvent("Fetch.requestPaused", .{
+        .requestId = "INT-0000000001",
+        .request = .{ .url = "http://127.0.0.1:9582/xhr", .headers = .{ .@"X-Page" = "yes" } },
+    }, .{ .session_id = "BSID-1" });
+    try testing.expectEqual(1, bc.cdp.browser.http_client.intercepted);
+
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueRequest", .sessionId = "BSID-1", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 3, .session_id = "BSID-1" });
+    try expectProbeLoaded(bc, &probe);
+}
+
+test "cdp.Fetch: a page session's fulfillRequest skips the browser session" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-BF", .session_id = "SID-BF" });
+    try enablePageFetch(&ctx, "Request");
+    try enableBrowserFetch(&ctx, "Request");
+
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    try probe.start(bc, "http://127.0.0.1:9582/xhr");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.fulfillRequest", .sessionId = "SID-BF", .params = .{ .requestId = "INT-0000000001", .responseCode = 200, .body = "b2s=" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try probe.tickUntilSettled(bc);
+    try testing.expectEqualSlices(u8, "ok", probe.body.items);
+    try testing.expectEqual(1, sentEventCount(&ctx, "Fetch.requestPaused"));
+}
+
+// The other way around for a response: the browser session first.
+test "cdp.Fetch: a response pauses on the browser session, then on the page session" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-BF", .session_id = "SID-BF" });
+    try enablePageFetch(&ctx, "Response");
+    try enableBrowserFetch(&ctx, "Response");
+
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    try probe.start(bc, "http://127.0.0.1:9582/xhr");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001", .responseStatusCode = 200 }, .{ .session_id = "BSID-1" });
+    try testing.expectEqual(1, sentEventCount(&ctx, "Fetch.requestPaused"));
+
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueResponse", .sessionId = "BSID-1", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 2, .session_id = "BSID-1" });
+    try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001", .responseStatusCode = 200 }, .{ .session_id = "SID-BF" });
+    try testing.expectEqual(false, probe.done);
+
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .sessionId = "SID-BF", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try expectProbeLoaded(bc, &probe);
+}
+
+// Detaching the browser session releases its pause to the next layer: here
+// the page session, which pauses the response in turn.
+test "cdp.Fetch: detaching the browser session hands its paused response to the page session" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-BF", .session_id = "SID-BF" });
+    try enablePageFetch(&ctx, "Response");
+    try enableBrowserFetch(&ctx, "Response");
+
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    try probe.start(bc, "http://127.0.0.1:9582/xhr");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001" }, .{ .session_id = "BSID-1" });
+
+    try ctx.processMessage(.{ .id = 2, .method = "Target.detachFromTarget", .params = .{ .sessionId = "BSID-1" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try testing.expectEqual(false, bc.cdp.browser_fetch.enabled);
+    try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001" }, .{ .session_id = "SID-BF" });
+
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueResponse", .sessionId = "SID-BF", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try expectProbeLoaded(bc, &probe);
+}
+
+test "cdp.Fetch: a browser session's Fetch.disable releases its paused requests" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-BF", .session_id = "SID-BF" });
+    try enableBrowserFetch(&ctx, "Request");
+
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    try probe.start(bc, "http://127.0.0.1:9582/xhr");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.disable", .sessionId = "BSID-1" });
+    try ctx.expectSentResult(null, .{ .id = 2, .session_id = "BSID-1" });
+    try expectProbeLoaded(bc, &probe);
+}
+
+// #5209: a popup is a target of its own, which its opener's Fetch doesn't
+// cover. The browser session's does, from the popup's first request.
+test "cdp.Fetch: a browser session's Fetch pauses a popup's first request" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    try enableBrowserFetch(&ctx, "Request");
+    try ctx.processMessage(.{ .id = 1, .method = "Target.createTarget", .params = .{ .url = "about:blank" } });
+    const bc = &ctx.cdp().browser_context.?;
+    const opener = bc.targets.items[0];
+    try ctx.processMessage(.{ .id = 2, .method = "Target.attachToTarget", .params = .{ .targetId = &opener.target_id.?, .flatten = true } });
+    const session_id = opener.session_id.?;
+
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "window.open('http://127.0.0.1:9582/src/browser/tests/cdp/dom2.html'); 1" } });
+    try ctx.expectSentResult(.{ .result = .{ .value = 1 } }, .{ .id = 3 });
+    try ctx.expectSentEvent("Fetch.requestPaused", .{
+        .requestId = "INT-0000000001",
+        .request = .{ .url = "http://127.0.0.1:9582/src/browser/tests/cdp/dom2.html" },
+        .resourceType = "Document",
+    }, .{ .session_id = "BSID-1" });
+
+    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueRequest", .sessionId = "BSID-1", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 4, .session_id = "BSID-1" });
+    const popup = bc.targets.items[1];
+    var runner = popup.session.runner(.{});
+    try runner.waitForFrame(popup.frame_id.?, 2000, .{ .until = .done });
+    try testing.expectEqual(0, bc.cdp.browser.http_client.intercepted);
+}
+
+// No page teardown reaches an ownerless transfer: the context's own does.
+test "cdp.Fetch: closing the browser context aborts a browser session's ownerless pause" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-BF", .session_id = "SID-BF" });
+    try enableBrowserFetch(&ctx, "Request");
+
+    var probe: ResponseStageProbe = .{ .ownerless = true };
+    defer probe.deinit();
+    try probe.start(bc, "http://127.0.0.1:9582/xhr");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001" }, .{ .session_id = "BSID-1" });
+
+    const cdp = ctx.cdp();
+    cdp.disposeBrowserContext();
+    try testing.expectEqual(0, cdp.browser.http_client.intercepted);
+    try testing.expectEqual(0, cdp.browser_fetch.intercept_state.pendingIntercepts().len);
+    // failed, and on a later tick (abortParked fails it async)
+    for (0..100) |_| {
+        if (probe.err != null) break;
+        _ = try cdp.browser.http_client.tick(20);
+    }
+    try testing.expectEqual(error.ClientDisconnect, probe.err.?);
+    try testing.expectEqual(false, probe.done);
+
+    // Its Fetch stays on, for the next context.
+    try testing.expectEqualSlices(u8, "BSID-1", cdp.browser_fetch.session_id.?);
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "BSID-1", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentError(-31998, "RequestNotFound", .{ .id = 2 });
+}
+
+test "cdp.Fetch: a browser session that handles auth answers the challenge" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-BF", .session_id = "SID-BF" });
+    try enableBrowserFetchWith(&ctx, "Request", true);
+
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    try probe.start(bc, "http://127.0.0.1:9582/xhr/401");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "BSID-1", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 2, .session_id = "BSID-1" });
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.expectSentEvent("Fetch.authRequired", .{
+        .requestId = "INT-0000000002",
+        .authChallenge = .{ .source = "Server", .realm = "test" },
+    }, .{ .session_id = "BSID-1" });
+
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueWithAuth", .sessionId = "BSID-1", .params = .{
+        .requestId = "INT-0000000002",
+        .authChallengeResponse = .{ .response = "CancelAuth" },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3, .session_id = "BSID-1" });
+    try probe.tickUntilSettled(bc);
+    try testing.expectEqual(401, probe.status);
+    try testing.expectEqual(0, bc.cdp.browser.http_client.intercepted);
+}
+
+// One layer answers a challenge: the page session when it handles auth.
+test "cdp.Fetch: an auth challenge goes to the page session when both handle auth" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-BF", .session_id = "SID-BF" });
+    try enableAuthHandling(&ctx);
+    try enableBrowserFetchWith(&ctx, "Request", true);
+
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    try probe.start(bc, "http://127.0.0.1:9582/xhr/401");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-BF", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001" }, .{ .session_id = "BSID-1" });
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueRequest", .sessionId = "BSID-1", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 3, .session_id = "BSID-1" });
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.expectSentEvent("Fetch.authRequired", .{ .requestId = "INT-0000000002" }, .{ .session_id = "SID-BF" });
+    try testing.expectEqual(1, sentEventCount(&ctx, "Fetch.authRequired"));
+
+    try ctx.processMessage(.{ .id = 4, .method = "Fetch.continueWithAuth", .sessionId = "SID-BF", .params = .{
+        .requestId = "INT-0000000002",
+        .authChallengeResponse = .{ .response = "CancelAuth" },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try probe.tickUntilSettled(bc);
+    try testing.expectEqual(401, probe.status);
+    try testing.expectEqual(0, bc.cdp.browser.http_client.intercepted);
+}
+
+// The requestPaused events sent, in order, one "<sessionId or ROOT> <url>" a line.
+fn pausedEvents(ctx: anytype, arena: Allocator) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (ctx.received.items) |message| {
+        const m = message.object.get("method") orelse continue;
+        if (!std.mem.eql(u8, m.string, "Fetch.requestPaused")) continue;
+        const session = if (message.object.get("sessionId")) |sid| sid.string else "ROOT";
+        const url = message.object.get("params").?.object.get("request").?.object.get("url").?.string;
+        try out.print(arena, "{s} {s}\n", .{ session, url });
+    }
+    return out.items;
+}
+
+// As in Chrome, the connection is itself a browser session: a Fetch.enable
+// with no session covers every target, the popup's first request included,
+// and its events carry no session.
+test "cdp.Fetch: Fetch.enable with no session pauses a popup's first request" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    try ctx.processMessage(.{ .id = 1, .method = "Target.createTarget", .params = .{ .url = "about:blank" } });
+    const bc = &ctx.cdp().browser_context.?;
+    const opener = bc.targets.items[0];
+    try ctx.processMessage(.{ .id = 2, .method = "Target.attachToTarget", .params = .{ .targetId = &opener.target_id.?, .flatten = true } });
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.enable", .params = .{ .patterns = .{.{ .urlPattern = "*" }} } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try testing.expectEqual(null, opener.fetch_session_id);
+
+    try ctx.processMessage(.{ .id = 4, .method = "Runtime.evaluate", .sessionId = opener.session_id.?, .params = .{ .expression = "window.open('http://127.0.0.1:9582/src/browser/tests/cdp/dom2.html'); 1" } });
+    try ctx.expectSentResult(.{ .result = .{ .value = 1 } }, .{ .id = 4 });
+    try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001" }, .{});
+    try testing.expectEqualSlices(u8, "ROOT http://127.0.0.1:9582/src/browser/tests/cdp/dom2.html\n", try pausedEvents(&ctx, testing.arena_allocator));
+
+    try ctx.processMessage(.{ .id = 5, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 5 });
+    const popup = bc.targets.items[1];
+    var runner = popup.session.runner(.{});
+    try runner.waitForFrame(popup.frame_id.?, 2000, .{ .until = .done });
+    try testing.expectEqual(0, bc.cdp.browser.http_client.intercepted);
+
+    try ctx.processMessage(.{ .id = 6, .method = "Fetch.disable" });
+    try ctx.expectSentResult(null, .{ .id = 6 });
+    try testing.expectEqual(false, bc.cdp.browser_fetch.enabled);
+}
+
+// With Fetch on both the connection and the page session, the page's request
+// pauses on the page session, then on the connection's.
+test "cdp.Fetch: Fetch.enable with no session nests outside the page session's" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-BF", .session_id = "SID-BF" });
+    try ctx.processMessage(.{ .id = 1, .method = "Fetch.enable" });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try enablePageFetch(&ctx, "Request");
+
+    var probe: ResponseStageProbe = .{};
+    defer probe.deinit();
+    try probe.start(bc, "http://127.0.0.1:9582/xhr");
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+    try ctx.processMessage(.{ .id = 2, .method = "Fetch.continueRequest", .sessionId = "SID-BF", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try ctx.processMessage(.{ .id = 3, .method = "Fetch.continueRequest", .params = .{ .requestId = "INT-0000000001" } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try expectProbeLoaded(bc, &probe);
+    try testing.expectEqualSlices(u8, "SID-BF http://127.0.0.1:9582/xhr\nROOT http://127.0.0.1:9582/xhr\n", try pausedEvents(&ctx, testing.arena_allocator));
 }
