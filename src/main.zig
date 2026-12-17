@@ -25,7 +25,7 @@ const Allocator = std.mem.Allocator;
 const log = lp.log;
 const App = lp.App;
 const Config = lp.Config;
-const SigHandler = @import("Sighandler.zig");
+const SignalHandler = lp.SignalHandler;
 pub const panic = lp.crash_handler.panic;
 
 pub const std_options: std.Options = .{
@@ -114,10 +114,8 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
         else => {},
     }
 
-    // must be installed before any other threads
-    const sighandler = try main_arena.create(SigHandler);
-    sighandler.* = .{ .arena = main_arena };
-    try sighandler.install();
+    // Must be installed before any other threads.
+    try SignalHandler.install(main_arena);
 
     // _app is global to handle graceful shutdown.
     var app = try App.init(allocator, &args);
@@ -161,7 +159,7 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
             };
             defer server.deinit();
 
-            try sighandler.on(lp.Server.shutdown, .{server});
+            SignalHandler.set(lp.Server.shutdown, server);
 
             server.run();
         },
@@ -243,9 +241,9 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
             // We need Browser to be createdin fetchThread and to get a reference
             // to it here.
             var ft: FetchTerminator = .{};
-            try sighandler.on(FetchTerminator.terminate, .{&ft});
+            SignalHandler.set(FetchTerminator.terminate, &ft);
             if (opts.terminate_ms) |ms| {
-                try sighandler.deadline(ms);
+                try SignalHandler.deadline(ms);
             }
 
             var fetch_err: ?anyerror = null;
@@ -270,7 +268,7 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
                 const http_server = try lp.mcp.HttpServer.init(allocator, app, app.config.httpSessionTimeout());
                 defer http_server.deinit();
                 // A signal stops the accept loop, run() returns, deinit joins.
-                try sighandler.on(lp.mcp.HttpServer.stop, .{http_server});
+                SignalHandler.set(lp.mcp.HttpServer.stop, http_server);
                 http_server.run(address) catch |err| {
                     log.fatal(.mcp, "mcp http error", .{ .err = err });
                     return err;
@@ -285,7 +283,7 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
                     return;
                 };
                 cdp_server = try lp.Server.init(app, .{ .ip = address });
-                try sighandler.on(lp.Server.shutdown, .{cdp_server.?});
+                SignalHandler.set(lp.Server.shutdown, cdp_server.?);
             }
             defer if (cdp_server) |s| s.deinit();
 
@@ -308,10 +306,10 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
 
             // Ctrl-C cancels the current turn; signals never kill the
             // process. `/quit` (or Ctrl-D on an empty prompt) exits.
-            sighandler.no_hard_exit = true;
+            SignalHandler.setNoHardExit();
 
             var sig_bridge: lp.Agent.SigBridge = .{};
-            try sighandler.on(lp.Agent.SigBridge.onSignal, .{&sig_bridge});
+            SignalHandler.set(lp.Agent.SigBridge.onSignal, &sig_bridge);
 
             var failed: bool = false;
             var cancelled: bool = false;
@@ -409,7 +407,7 @@ fn fetchThread(app: *App, ft: *FetchTerminator, urls: []const [:0]const u8, fetc
 
     ft.storeBrowser(&browser);
     // if this exits normally, we want to disarm the FetchTerminator so that
-    // any subsequent sighandlers don't try to shutdown an already (or in-the-
+    // any later `SignalHandler` call doesn't try to shutdown an already (or in-the-
     // process-of) shutting down browser/env
     defer ft.releaseBrowser();
 
