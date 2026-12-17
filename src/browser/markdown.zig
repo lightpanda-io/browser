@@ -239,8 +239,8 @@ const Context = struct {
     // what follows after the children
     const Epilogue = union(enum) {
         none,
-        // A standalone anchor without href: its own line, but no link syntax.
-        standalone_text,
+        // Ends the line outside a table without element-specific markers.
+        block,
         element: Element.Tag,
         block_anchor: struct { href: []const u8, label: ?[]const u8 },
         inline_anchor: struct { href: []const u8, standalone: bool },
@@ -309,16 +309,21 @@ const Context = struct {
         return self.stack.append(self.frame.local_arena, .{ .iter = iter, .epilogue = epilogue });
     }
 
+    fn openContent(self: *Context, el: *Element, boxed: bool, epilogue: Epilogue) Error!void {
+        return self.open(.init(self.tree.content(el, boxed)), epilogue);
+    }
+
     fn renderChild(self: *Context, child: RenderTree.Child) Error!void {
         switch (child.what) {
             .element => |display| {
                 const el = child.node.subtype(Node.Element);
-                if (child.separated and !el.getTag().isBlock() and !self.state.last_char_was_newline) {
+                if (!child.hidden and child.separated and !el.getTag().isBlock() and !self.state.last_char_was_newline) {
                     try self.writer.writeByte(' ');
                 }
-                try self.renderElement(el, display);
+                try self.renderElement(el, display, child.hidden);
             },
             .text => |text| {
+                if (child.hidden) return;
                 if (child.separated and !self.state.last_char_was_newline) {
                     try self.writer.writeByte(' ');
                 }
@@ -328,33 +333,47 @@ const Context = struct {
     }
 
     // write the element's opening markers and push its contents
-    fn renderElement(self: *Context, el: *Element, display: StyleManager.Display) Error!void {
+    fn renderElement(self: *Context, el: *Element, display: StyleManager.Display, hidden: bool) Error!void {
         const tag = el.getTag();
         const boxed = display == .flex or display == .grid;
+
+        const has_visible = !hidden or switch (tag) {
+            .hr => false,
+            .tr => self.state.in_table and RenderTree.hasVisibleContent(el, self.frame),
+            else => shouldAddSpacing(tag) and RenderTree.hasVisibleContent(el, self.frame),
+        };
 
         // Ensure block elements start on a new line
         if (tag.isBlock() and !self.state.in_table) {
             try self.ensureNewline();
-            if (shouldAddSpacing(tag)) {
+            if (shouldAddSpacing(tag) and has_visible) {
                 try self.writer.writeByte('\n');
             }
         } else if (tag == .tr) {
-            try self.ensureNewline();
+            if (has_visible) {
+                try self.ensureNewline();
+            }
         } else if (tag == .li or tag == .dt or tag == .dd) {
             // A table row has to stay on one line.
             if (!self.state.in_table) {
                 try self.ensureNewline();
-            } else if (!self.state.last_char_was_newline) {
+            } else if (!hidden and !self.state.last_char_was_newline) {
                 try self.writer.writeByte(' ');
             }
         }
 
-        // Markdown syntax is literal inside a code span or fence, so inline
-        // markup keeps only its text.
-        if (self.state.pre_node != null or self.state.in_code) {
+        // Skip hidden containers with no visible descendants (and void <hr>)
+        // so we don't walk their subtree a second time.
+        if (hidden and !has_visible and (shouldAddSpacing(tag) or tag == .tr)) return;
+
+        // Markdown syntax is literal inside a code span or fence, and omitted
+        // on hidden inline elements (including <a>, matching links.zig /
+        // hit-testing), while still descending for visible children.
+        if (hidden or self.state.pre_node != null or self.state.in_code) {
             switch (tag) {
-                .a, .b, .strong, .i, .em, .s, .del, .code => return self.open(.init(self.tree.content(el, boxed)), .none),
+                .a, .b, .strong, .i, .em, .s, .del, .code => return self.openContent(el, boxed, .none),
                 .img => {
+                    if (hidden) return;
                     const alt = el.getAttributeInterned("alt") orelse return;
                     try self.writer.writeAll(alt);
                     self.state.last_char_was_newline = false;
@@ -366,6 +385,7 @@ const Context = struct {
 
         switch (tag) {
             .h1, .h2, .h3, .h4, .h5, .h6 => {
+                if (hidden) return self.openContent(el, boxed, .block);
                 const level: usize = switch (tag) {
                     .h1 => 1,
                     .h2 => 2,
@@ -392,6 +412,12 @@ const Context = struct {
                 }
             },
             .li => {
+                if (hidden) {
+                    if (self.state.list_depth > 0 and self.state.list_stack[self.state.list_depth - 1].type == .ordered) {
+                        self.state.list_stack[self.state.list_depth - 1].index += 1;
+                    }
+                    return self.openContent(el, boxed, .block);
+                }
                 const indent = if (self.state.list_depth > 0) self.state.list_depth - 1 else 0;
                 for (0..indent) |_| try self.writer.writeAll("  ");
 
@@ -415,12 +441,15 @@ const Context = struct {
                 try self.writer.writeByte('|');
             },
             .td, .th => {
+                if (hidden and !self.state.in_table) {
+                    return self.openContent(el, boxed, .none);
+                }
                 // The padding stands in for a line start, so the cell's
                 // first item doesn't add a second space.
                 self.state.last_char_was_newline = true;
                 try self.writer.writeByte(' ');
             },
-            .blockquote => {
+            .blockquote => if (!hidden) {
                 // A table row has to stay on one line.
                 if (self.state.in_table) {
                     try self.writer.writeAll("> ");
@@ -430,7 +459,7 @@ const Context = struct {
                     quote.* = .init(self.writer);
                     self.writer = &quote.writer;
                     self.state.last_char_was_newline = true;
-                    return self.open(.init(self.tree.content(el, boxed)), .{ .blockquote = quote });
+                    return self.openContent(el, boxed, .{ .blockquote = quote });
                 }
             },
             .pre => {
@@ -444,7 +473,7 @@ const Context = struct {
                 // An empty span would read as a literal pair of backticks.
                 const text = try RenderTree.codeText(self.frame.call_arena, el.asNode(), self.frame);
                 if (isAllWhitespace(text)) {
-                    return self.open(.init(self.tree.content(el, boxed)), .none);
+                    return self.openContent(el, boxed, .none);
                 }
                 // A code span can't hold a link, so a link holding the whole
                 // span is written around it instead.
@@ -460,7 +489,7 @@ const Context = struct {
                 if (ticks > 1) try self.writer.writeByte(' ');
                 self.state.in_code = true;
                 self.state.last_char_was_newline = false;
-                return self.open(.init(self.tree.content(el, boxed)), .{ .inline_code = .{ .ticks = ticks, .href = href } });
+                return self.openContent(el, boxed, .{ .inline_code = .{ .ticks = ticks, .href = href } });
             },
             .b, .strong => {
                 try self.writer.writeAll("**");
@@ -480,6 +509,7 @@ const Context = struct {
                 return;
             },
             .br => {
+                if (hidden and self.state.last_char_was_newline) return;
                 if (self.state.in_table) {
                     try self.writer.writeByte(' ');
                 } else {
@@ -508,18 +538,18 @@ const Context = struct {
                 // Without href, <a> is a placeholder, not a hyperlink.
                 const href_raw = el.getAttributeInterned("href") orelse {
                     if (!RenderTree.isStandaloneAnchor(el, frame)) {
-                        return self.open(.init(self.tree.content(el, boxed)), .none);
+                        return self.openContent(el, boxed, .none);
                     }
                     try self.ensureNewline();
-                    return self.open(.init(self.tree.content(el, boxed)), .standalone_text);
+                    return self.openContent(el, boxed, .block);
                 };
 
-                const info = RenderTree.analyzeContent(el.asNode(), frame);
+                const info = RenderTree.analyzeContent(el, frame);
                 const label = getAnchorLabel(el);
                 const href = self.resolveHref(href_raw);
 
                 if (info.has_block) {
-                    return self.open(.init(self.tree.content(el, boxed)), .{ .block_anchor = .{
+                    return self.openContent(el, boxed, .{ .block_anchor = .{
                         .href = href,
                         .label = label,
                     } });
@@ -533,14 +563,15 @@ const Context = struct {
 
                 const epilogue: Epilogue = .{ .inline_anchor = .{ .href = href, .standalone = standalone } };
                 if (info.has_visible) {
-                    return self.open(.init(self.tree.content(el, boxed)), epilogue);
+                    return self.openContent(el, boxed, epilogue);
                 }
                 try self.writer.writeAll(label orelse "");
                 return self.close(epilogue);
             },
             .input => {
-                const type_attr = el.getAttributeInterned("type") orelse return;
-                if (std.ascii.eqlIgnoreCase(type_attr, "checkbox")) {
+                if (hidden) return;
+                const input = el.is(Element.Html.Input) orelse return;
+                if (input._input_type == .checkbox) {
                     const checked = el.getAttributeInterned("checked") != null;
                     try self.writer.writeAll(if (checked) "[x] " else "[ ] ");
                     self.state.last_char_was_newline = false;
@@ -551,15 +582,15 @@ const Context = struct {
             else => {},
         }
 
-        return self.open(.init(self.tree.content(el, boxed)), .{ .element = tag });
+        return self.openContent(el, boxed, .{ .element = tag });
     }
 
     // Finish the element after renderElement has written the children
     fn close(self: *Context, epilogue: Epilogue) Error!void {
         const tag = switch (epilogue) {
             .none => return,
-            .standalone_text => {
-                try self.ensureNewline();
+            .block => {
+                if (!self.state.in_table) try self.ensureNewline();
                 return;
             },
             .element => |t| t,
@@ -1457,6 +1488,130 @@ test "browser.markdown: anchor with only hidden content falls back to label" {
     try testMarkdownHTML(
         \\<a href="/x" aria-label="Label"><span hidden>secret</span></a>
     , "[Label](http://localhost/x)\n");
+    try testMarkdownHTML(
+        \\<a href="/x" aria-label="Label"><span style="visibility:hidden">secret</span></a>
+    , "[Label](http://localhost/x)\n");
+}
+
+test "browser.markdown: visibility:hidden is omitted, visibility:visible descendants render" {
+    try testMarkdownHTML(
+        \\<p>Visible text</p><p style="visibility:hidden">Should not appear (visibility: hidden)</p><p style="display:none">Should not appear (display: none)</p>
+    , "\nVisible text\n");
+
+    // Collapsed menu structure: no list markers, links, checkboxes, images, or blank lines.
+    try testMarkdownHTML(
+        \\<p>Before</p>
+        \\<div style="visibility:hidden">
+        \\  <h2>Menu</h2>
+        \\  <input type="checkbox">
+        \\  <img src="/logo.png" alt="Logo">
+        \\  <ul><li><a href="/main">Main page</a></li><li><a href="/about" aria-label="About"></a></li></ul>
+        \\  <hr>
+        \\</div>
+        \\<p>After</p>
+    , "\nBefore\n\nAfter\n");
+
+    // visibility:collapse behaves like hidden; visibility:visible re-enables rendering.
+    try testMarkdownHTML(
+        \\<div style="visibility:hidden">gone<p style="visibility:visible">back</p>still gone</div>
+        \\<p style="visibility:collapse">collapsed</p>
+    , "\nback\n");
+
+    try testMarkdownHTML(
+        \\<p>a <span style="visibility:hidden">skip <b style="visibility:visible">shown</b> skip</span> c</p>
+    , "\na **shown** c\n");
+
+    // Visible anchor wrapping hidden text with a visible descendant.
+    try testMarkdownHTML(
+        \\<a href="/x"><span style="visibility:hidden">skip <b style="visibility:visible">real</b></span></a>
+    , "[**real**](http://localhost/x)\n");
+
+    // Inline code ignores visibility:hidden spans when checking emptiness, backtick runs, and sole link.
+    try testMarkdownHTML(
+        \\<p>before <code><span style="visibility:hidden">secret</span></code> after</p>
+        \\<p><code><span style="visibility:hidden">skip</span><a href="/y">ok</a></code></p>
+        \\<p><code>foo <span style="visibility:hidden">``bar``</span> baz</code></p>
+    , "\nbefore  after\n\n[`ok`](http://localhost/y)\n\n`foo  baz`\n");
+
+    // Hidden table cells keep their column slots; all-hidden rows and tables emit nothing.
+    try testMarkdownHTML(
+        \\<table>
+        \\  <tr><th>A</th><th>B</th><th>C</th></tr>
+        \\  <tr><td>1</td><td style="visibility:hidden">2</td><td>3</td></tr>
+        \\  <tr style="visibility:hidden"><td>4</td><td>5</td><td>6</td></tr>
+        \\  <tr style="visibility:hidden"><td>7</td><td style="visibility:visible">8</td><td>9</td></tr>
+        \\</table>
+        \\<div style="visibility:hidden"><table><tr><td>gone</td></tr></table></div>
+        \\<table style="visibility:hidden"><tr><td><input type="checkbox" style="visibility:visible"></td></tr></table>
+    ,
+        \\
+        \\| A | B | C |
+        \\|---|---|---|
+        \\| 1 |  | 3 |
+        \\|  | 8 |  |
+        \\
+        \\| [ ]  |
+        \\|---|
+        \\
+    );
+
+    // A hidden <br> still breaks the line between visible text, without adding blank lines when nothing precedes it.
+    try testMarkdownHTML(
+        \\<p>line1<br style="visibility:hidden">line2</p>
+        \\<div style="visibility:hidden">a<br>b<br>c</div>
+        \\<table><tr><td>x<br style="visibility:hidden">y</td></tr></table>
+    , "\nline1\nline2\n\n| x y |\n|---|\n");
+
+    // Hidden blocks keep block boundaries, <pre> keeps its fence/whitespace for visible descendants,
+    // and hidden lists/items keep nesting depth and <ol> numbering.
+    try testMarkdownHTML(
+        \\<span>a</span><div style="visibility:hidden"><span style="visibility:visible">b</span></div><span>c</span>
+    , "a\nb\nc\n");
+    try testMarkdownHTML(
+        \\<p>a</p><p style="visibility:hidden"><span style="visibility:visible">b</span></p><p>c</p>
+    , "\na\n\nb\n\nc\n");
+    try testMarkdownHTML(
+        \\<pre style="visibility:hidden">all hidden</pre>
+        \\<pre style="visibility:hidden">skip<span style="visibility:visible">  a  b
+        \\  c</span></pre>
+    ,
+        \\
+        \\```
+        \\  a  b
+        \\  c
+        \\```
+        \\
+    );
+    try testMarkdownHTML(
+        \\<ol><li>one</li><li style="visibility:hidden">two</li><li>three</li></ol>
+        \\<ul style="visibility:hidden"><li>x<ul style="visibility:hidden"><li style="visibility:visible">nested</li></ul></li></ul>
+    , "1. one\n3. three\n  - nested\n");
+}
+
+test "browser.markdown: stylesheet visibility:hidden is skipped" {
+    const page = try testing.test_session.createPage();
+    defer page.close();
+    try page.navigate(
+        "data:text/html,<style>.dropdown{visibility:hidden}.dropdown .shown{visibility:visible}</style>" ++
+            "<p>Article</p><div class=dropdown><ul><li><a href=http://localhost/menu>Menu</a></li></ul><p class=shown>Open</p></div>",
+        .{},
+    );
+    try testing.waitForFrame();
+    const frame = page.frame().?;
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try dump(.{ .root = frame.document.asNode() }, .{}, &aw.writer, frame);
+
+    try testing.expectString("\nArticle\n\nOpen\n", aw.written());
+}
+
+test "browser.markdown: visibility:hidden across shadow slot" {
+    try testMarkdownShadow(
+        \\hidden light text<span style="visibility:visible">shown light</span>
+    ,
+        \\<div style="visibility:hidden"><slot></slot></div>
+    , "shown light\n");
 }
 
 test "browser.markdown: scoped dump of a hidden subtree still renders it" {
