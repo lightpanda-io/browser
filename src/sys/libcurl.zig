@@ -30,7 +30,7 @@ pub const CurlCode = c.CURLcode;
 pub const CurlSList = c.curl_slist;
 pub const CurlHeader = c.curl_header;
 pub const CurlSocket = c.curl_socket_t;
-const CurlOffT = c.curl_off_t;
+pub const CurlOffT = c.curl_off_t;
 
 // CURLOPT_HEADEROPT: route CURLOPT_HTTPHEADER to the server only and
 // CURLOPT_PROXYHEADER to the proxy (CONNECT and plain-HTTP-via-proxy
@@ -727,7 +727,7 @@ pub fn curl_easy_getinfo(easy: *Curl, comptime info: CurlInfo, out: anytype) Err
         .size_download_t,
         .conn_id,
         => blk: {
-            const p: *c.curl_off_t = out;
+            const p: *CurlOffT = out;
             break :blk c.curl_easy_getinfo(easy, inf, p);
         },
         .private => blk: {
