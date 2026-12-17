@@ -1023,7 +1023,7 @@ fn scrollAxis(target: *Element, comptime axis: Element.Axis, delta: i32, frame: 
         .width => .{ .opts = .{ .left = delta } },
         .height => .{ .opts = .{ .top = delta } },
     };
-    return frame.window.scrollBy(opts, null, frame);
+    return frame.window.scrollBy(opts, null);
 }
 
 fn deltaToScroll(d: f64) i32 {

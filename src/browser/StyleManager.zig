@@ -14827,7 +14827,7 @@ test "StyleManager: memo: a kept origin moves with the scroll under a fixed box"
     // From the fixed box's kept origin
     try testing.expectEqual(layout.Origin{ .x = 5, .y = 30 }, layout.boxOrigin(b, frame, frame));
 
-    frame.window.scrollTo(.{ .x = 0 }, 100, frame) catch {};
+    frame.window.scrollTo(.{ .x = 0 }, 100) catch {};
     try testing.expectEqual(layout.Origin{ .x = 5, .y = 130 }, layout.boxOrigin(b, frame, frame));
     try testing.expectEqual(layout.boxTop(b, frame), layout.boxOrigin(b, frame, frame).y);
 }

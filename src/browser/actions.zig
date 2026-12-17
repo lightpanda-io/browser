@@ -195,7 +195,7 @@ pub const ScrollResult = struct {
 
 pub fn scroll(node: ?*DOMNode, x: ?i32, y: ?i32, frame: *Frame) !ScrollResult {
     const n = node orelse {
-        frame.window.scrollTo(.{ .opts = .{ .left = x, .top = y } }, null, frame) catch |err| {
+        frame.window.scrollTo(.{ .opts = .{ .left = x, .top = y } }, null) catch |err| {
             lp.log.debug(.app, "scroll failed", .{ .err = err });
             return error.ActionFailed;
         };

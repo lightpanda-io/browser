@@ -419,8 +419,8 @@ fn intersect(a: Rect, b: Rect) ?Rect {
 fn viewportRect(frame: *Frame) Rect {
     const window = frame.window;
     return .{
-        .width = @floatFromInt(window.getInnerWidth(frame)),
-        .height = @floatFromInt(window.getInnerHeight(frame)),
+        .width = @floatFromInt(window.getInnerWidth()),
+        .height = @floatFromInt(window.getInnerHeight()),
     };
 }
 

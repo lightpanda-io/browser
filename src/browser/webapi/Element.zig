@@ -2427,7 +2427,7 @@ pub fn scrollIntoViewIfNeeded(self: *Element, center_if_needed: ?bool, frame: *F
     const delta = self.windowDelta(alignment, frame);
     if (delta != 0) {
         const window = frame.window;
-        window.scrollTo(.{ .x = 0 }, @intFromFloat(@max(0, @as(f64, @floatFromInt(window.getScrollY())) + delta)), frame) catch {};
+        window.scrollTo(.{ .x = 0 }, @intFromFloat(@max(0, @as(f64, @floatFromInt(window.getScrollY())) + delta))) catch {};
     }
 }
 
@@ -2501,7 +2501,7 @@ pub fn scrollIntoView(self: *Element, opts: ?ScrollIntoViewOpts, frame: *Frame) 
     self.revealInScrollContainers(block, inline_align, frame);
     const window = frame.window;
     const delta = self.windowDelta(block, frame);
-    window.scrollTo(.{ .x = 0 }, @intFromFloat(@max(0, @as(f64, @floatFromInt(window.getScrollY())) + delta)), frame) catch {};
+    window.scrollTo(.{ .x = 0 }, @intFromFloat(@max(0, @as(f64, @floatFromInt(window.getScrollY())) + delta))) catch {};
 }
 
 // How far the window scrolls, vertically, to show the element as `block`
@@ -2509,7 +2509,7 @@ pub fn scrollIntoView(self: *Element, opts: ?ScrollIntoViewOpts, frame: *Frame) 
 fn windowDelta(self: *Element, block: ScrollAlign, frame: *Frame) f64 {
     const window = frame.window;
     const y = self.shownOrigin(frame).y;
-    return block.delta(y, self.boxAxis(frame, .height), @floatFromInt(window.getScrollY()), @floatFromInt(window.getInnerHeight(frame)));
+    return block.delta(y, self.boxAxis(frame, .height), @floatFromInt(window.getScrollY()), @floatFromInt(window.getInnerHeight()));
 }
 
 // Each scroll container that moves the element, nearest first, scrolls so

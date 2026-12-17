@@ -202,7 +202,13 @@ pub const LegacyHandler = union(enum) {
                 if (value.isSymbol()) {
                     return error.InvalidArgument;
                 }
-                const fun = try exec.js.local.?.compileFunction(try value.toString(), &.{}, &.{});
+                const source = try value.toString();
+                // In the timer's realm, which could be different than the caller's
+                // when the method came from another window.
+                var ls: js.Local.Scope = undefined;
+                exec.js.localScope(&ls);
+                defer ls.deinit();
+                const fun = try ls.local.compileFunction(source, &.{}, &.{});
                 return fun.persist();
             },
         }

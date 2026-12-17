@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- A Window method borrowed from another window's realm acts on its `this`
+     window, not on the realm it came from: the timer belongs to `this`,
+     outlives the lending realm and compiles a string in `this` realm. -->
+
+<script>
+  function loadFrame() {
+    return new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.onload = () => {
+        // Skip the load of the initial about:blank document.
+        if (frame.contentWindow.location.pathname !== '/echo_method') return;
+        frame.onload = null;
+        resolve(frame);
+      };
+      frame.src = '/echo_method';
+      document.body.appendChild(frame);
+    });
+  }
+
+  function navigate(frame) {
+    return new Promise((resolve) => {
+      frame.onload = () => {
+        frame.onload = null;
+        resolve();
+      };
+      frame.src = '/echo_method?next';
+    });
+  }
+</script>
+
+<script id=borrowed_window_methods type=module>
+  {
+    const state = await testing.async();
+    document.body.style.height = '5000px';
+    const frame = await loadFrame();
+    const w = frame.contentWindow;
+    window.marker = 'parent';
+    w.marker = 'child';
+    const own = (name) => Object.getOwnPropertyDescriptor(w, name);
+
+    const fired = [];
+    own('setTimeout').value.call(window, 'window.ran_in = marker', 0);
+    own('setTimeout').value.call(window, () => fired.push('timeout'), 5);
+    own('requestAnimationFrame').value.call(window, () => fired.push('animation frame'));
+
+    let scrolled = false;
+    document.addEventListener('scroll', () => { scrolled = true; });
+    own('scrollTo').value.call(window, 0, 50);
+
+    const cookie_store = own('cookieStore').get.call(window);
+    own('name').set.call(window, 'borrowed');
+    const names = [window.name, w.name];
+
+    // The lending realm goes away before any of it runs.
+    await navigate(frame);
+    await new Promise((r) => setTimeout(r, 50));
+    let cookie_get = 'pending';
+    try {
+      await cookie_store.get('borrowed');
+      cookie_get = 'ok';
+    } catch (e) {
+      cookie_get = e.name;
+    }
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual('parent', window.ran_in);
+      testing.expectEqual(undefined, w.ran_in);
+      testing.expectEqual(['animation frame', 'timeout'], fired.sort());
+      testing.expectEqual(50, window.scrollY);
+      testing.expectEqual(true, scrolled);
+      testing.expectEqual(true, cookie_store === window.cookieStore);
+      testing.expectEqual('ok', cookie_get);
+      testing.expectEqual(['borrowed', ''], names);
+    });
+  }
+</script>
