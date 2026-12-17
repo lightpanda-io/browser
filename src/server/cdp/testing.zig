@@ -394,3 +394,31 @@ pub fn sentResult(ctx: *TestContext, msg_id: i64) !std.json.ObjectMap {
     }
     return error.MessageNotFound;
 }
+
+// The params of the last event named `method` read so far.
+pub fn lastSentEvent(ctx: *const TestContext, method: []const u8) !std.json.ObjectMap {
+    var i = ctx.received.items.len;
+    while (i > 0) {
+        i -= 1;
+        const obj = switch (ctx.received.items[i]) {
+            .object => |o| o,
+            else => continue,
+        };
+        const m = obj.get("method") orelse continue;
+        if (m != .string or std.mem.eql(u8, m.string, method) == false) {
+            continue;
+        }
+        const params = obj.get("params") orelse return error.NoParams;
+        return params.object;
+    }
+    return error.EventNotFound;
+}
+
+// A JSON number as f64. A float with no fraction is written like an integer.
+pub fn jsonFloat(value: std.json.Value) !f64 {
+    return switch (value) {
+        .float => |f| f,
+        .integer => |i| @floatFromInt(i),
+        else => error.NotANumber,
+    };
+}

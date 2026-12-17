@@ -870,7 +870,7 @@ fn onFrameNavigate(ptr: *anyopaque, msg: *const Notification.FrameNavigate) !voi
     try bidi.sendEvent("browsingContext.navigationStarted", .{
         .context = &ctx.id,
         .navigation = &ctx.navigation_id,
-        .timestamp = msg.timestamp,
+        .timestamp = navigationTimestamp(),
         .url = msg.url,
     });
 }
@@ -882,7 +882,7 @@ fn onFrameNavigateFailed(ptr: *anyopaque, msg: *const Notification.FrameNavigate
     try bidi.sendEvent("browsingContext.navigationFailed", .{
         .context = &ctx.id,
         .navigation = &ctx.navigation_id,
-        .timestamp = msg.timestamp,
+        .timestamp = navigationTimestamp(),
         .url = msg.url,
     });
 
@@ -904,11 +904,18 @@ fn navigationErrorMessage(buf: []u8, err: anyerror) []const u8 {
 }
 
 fn onFrameDOMContentLoaded(ptr: *anyopaque, msg: *const Notification.FrameDOMContentLoaded) !void {
-    return frameLifecycleEvent(ptr, "browsingContext.domContentLoaded", .interactive, msg.frame_id, msg.timestamp);
+    return frameLifecycleEvent(ptr, "browsingContext.domContentLoaded", .interactive, msg.frame_id);
 }
 
 fn onFrameLoaded(ptr: *anyopaque, msg: *const Notification.FrameLoaded) !void {
-    return frameLifecycleEvent(ptr, "browsingContext.load", .complete, msg.frame_id, msg.timestamp);
+    return frameLifecycleEvent(ptr, "browsingContext.load", .complete, msg.frame_id);
+}
+
+// NavigationInfo.timestamp is a time value for the current date and time in
+// UTC: milliseconds since the epoch. Notifications are dispatched as the
+// event happens, so the time it is sent is the time it happened.
+fn navigationTimestamp() u64 {
+    return lp.datetime.milliTimestamp(.real);
 }
 
 fn frameLifecycleEvent(
@@ -916,7 +923,6 @@ fn frameLifecycleEvent(
     comptime method: []const u8,
     reached: PendingNavigate.Until,
     frame_id: u32,
-    timestamp: u64,
 ) !void {
     const bidi: *BiDi = @ptrCast(@alignCast(ptr));
     const ctx = rootContext(bidi, frame_id) orelse return;
@@ -925,7 +931,7 @@ fn frameLifecycleEvent(
     try bidi.sendEvent(method, .{
         .context = &ctx.id,
         .navigation = &ctx.navigation_id,
-        .timestamp = timestamp,
+        .timestamp = navigationTimestamp(),
         .url = url,
     });
 
@@ -1226,6 +1232,40 @@ test "bidi.browsing_context: setViewport" {
         .params = .{ .context = context_id, .viewport = .{ .width = 0, .height = 10 } },
     });
     try ctx.expectSentError("invalid argument", null, .{ .id = 7 });
+}
+
+test "bidi.browsing_context: navigation timestamps are epoch milliseconds" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{});
+
+    try ctx.processMessage(.{ .id = 1, .method = "session.subscribe", .params = .{ .events = .{"browsingContext"} } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    const before = lp.datetime.milliTimestamp(.real);
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "browsingContext.navigate",
+        .params = .{ .context = context_id, .url = testing.test_server ++ "bidi/locate.html", .wait = "complete" },
+    });
+    try ctx.wait();
+    try ctx.expectSentResult(.{ .url = testing.test_server ++ "bidi/locate.html" }, .{ .id = 2 });
+    const after = lp.datetime.milliTimestamp(.real);
+
+    // NavigationInfo.timestamp is the current date and time in UTC, as a
+    // time value: milliseconds since the epoch.
+    var seen: usize = 0;
+    for (ctx.received.items) |msg| {
+        const method = msg.object.get("method") orelse continue;
+        const is_navigation = std.mem.eql(u8, method.string, "browsingContext.navigationStarted") or
+            std.mem.eql(u8, method.string, "browsingContext.domContentLoaded") or
+            std.mem.eql(u8, method.string, "browsingContext.load");
+        if (is_navigation == false) continue;
+        const timestamp = msg.object.get("params").?.object.get("timestamp").?.integer;
+        try testing.expect(timestamp >= before and timestamp <= after);
+        seen += 1;
+    }
+    try testing.expectEqual(3, seen);
 }
 
 test "bidi.browsing_context: traverseHistory and reload" {

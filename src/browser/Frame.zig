@@ -885,7 +885,7 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
             .frame_id = self._frame_id,
             .loader_id = self._loader_id,
             .url = request_url,
-            .timestamp = lp.datetime.timestamp(.boot),
+            .timestamp_us = lp.datetime.microTimestamp(.boot),
         });
 
         self.recordNavigateTelemetry(false);
@@ -900,7 +900,7 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
                 .method = opts.method,
             },
             .url = request_url,
-            .timestamp = lp.datetime.timestamp(.boot),
+            .timestamp_us = lp.datetime.microTimestamp(.boot),
         });
 
         if (self.parent == null) {
@@ -999,7 +999,7 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
         .req_id = transfer.id,
         .frame_id = self._frame_id,
         .loader_id = self._loader_id,
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp_us = lp.datetime.microTimestamp(.boot),
         .is_pending_root = is_pending_root,
     });
 
@@ -1649,7 +1649,7 @@ fn _documentIsLoaded(self: *Frame) !void {
         .req_id = self._req_id,
         .frame_id = self._frame_id,
         .loader_id = self._loader_id,
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp_us = lp.datetime.microTimestamp(.boot),
     });
 }
 
@@ -1801,7 +1801,7 @@ fn _documentIsComplete(self: *Frame) !void {
         .req_id = self._req_id,
         .frame_id = self._frame_id,
         .loader_id = self._loader_id,
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp_us = lp.datetime.microTimestamp(.boot),
     });
 
     if (self._event_manager.hasDirectListeners(window_target, "pageshow")) {
@@ -1940,7 +1940,7 @@ fn frameHeaderDoneCallback(transfer: *HttpClient.Transfer) !HttpClient.Transfer.
             .req_id = self._req_id,
             .frame_id = self._frame_id,
             .loader_id = self._loader_id,
-            .timestamp = lp.datetime.timestamp(.boot),
+            .timestamp_us = lp.datetime.microTimestamp(.boot),
         });
     }
 
@@ -2298,7 +2298,7 @@ fn navigateFailed(self: *Frame, err: anyerror) void {
     self._session.notification.dispatch(.frame_navigate_failed, &.{
         .frame_id = self._frame_id,
         .loader_id = self._loader_id,
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp_us = lp.datetime.microTimestamp(.boot),
         .url = self.url,
         .err = err,
         .opts = self._navigated_options orelse .{},
@@ -2326,7 +2326,7 @@ fn errorPageNavigated(self: *Frame) !void {
         .req_id = self._req_id,
         .frame_id = self._frame_id,
         .loader_id = self._loader_id,
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp_us = lp.datetime.microTimestamp(.boot),
     });
 }
 
@@ -2446,7 +2446,7 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
         .parent_id = self._frame_id,
         .frame_id = new_frame._frame_id,
         .loader_id = new_frame._loader_id,
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp_us = lp.datetime.microTimestamp(.boot),
     });
 
     const url = blk: {
@@ -3014,7 +3014,7 @@ pub fn notifySettled(self: *Frame) void {
         .req_id = self._req_id,
         .frame_id = self._frame_id,
         .loader_id = self._loader_id,
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp_us = lp.datetime.microTimestamp(.boot),
     });
 }
 
@@ -3024,7 +3024,7 @@ pub fn notifyNetworkIdle(self: *Frame) void {
         .req_id = self._req_id,
         .frame_id = self._frame_id,
         .loader_id = self._loader_id,
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp_us = lp.datetime.microTimestamp(.boot),
     });
 }
 
@@ -3034,7 +3034,7 @@ pub fn notifyNetworkAlmostIdle(self: *Frame) void {
         .req_id = self._req_id,
         .frame_id = self._frame_id,
         .loader_id = self._loader_id,
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp_us = lp.datetime.microTimestamp(.boot),
     });
 }
 

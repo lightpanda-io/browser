@@ -512,7 +512,7 @@ pub fn httpRequestFail(target: *CDP.Target, msg: *const Notification.RequestFail
     // We're missing a bunch of fields, but, for now, this seems like enough
     target.emit(.network, "Network.loadingFailed", .{
         .requestId = &id.toRequestId(msg.transfer),
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp = lp.datetime.floatTimestamp(.boot),
         // Seems to be what chrome answers with. I assume it depends on the type of error?
         .type = "Ping",
         .errorText = errorText(msg.err),
@@ -549,8 +549,8 @@ pub fn httpRequestStart(arena: Allocator, target: *CDP.Target, msg: *const Notif
             null,
         .redirectHasExtraInfo = false, // TODO change after adding Network.requestWillBeSentExtraInfo
         .hasUserGesture = false,
-        .timestamp = lp.datetime.timestamp(.boot),
-        .wallTime = lp.datetime.timestamp(.real),
+        .timestamp = lp.datetime.floatTimestamp(.boot),
+        .wallTime = lp.datetime.floatTimestamp(.real),
     });
 }
 
@@ -563,7 +563,7 @@ pub fn httpResponseHeaderDone(arena: Allocator, target: *CDP.Target, msg: *const
         .frameId = &id.toFrameId(req.document_frame_id orelse req.frame_id),
         .requestId = &id.toRequestId(transfer),
         .loaderId = &id.toLoaderId(req.loader_id),
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp = lp.datetime.floatTimestamp(.boot),
         .type = req.resource_type.string(),
         .response = ResponseWriter.init(arena, msg.transfer),
         .hasExtraInfo = false, // TODO change after adding Network.responseReceivedExtraInfo
@@ -573,7 +573,7 @@ pub fn httpResponseHeaderDone(arena: Allocator, target: *CDP.Target, msg: *const
 pub fn httpRequestDone(target: *CDP.Target, msg: *const Notification.RequestDone) !void {
     target.emit(.network, "Network.loadingFinished", .{
         .requestId = &id.toRequestId(msg.transfer),
-        .timestamp = lp.datetime.timestamp(.boot),
+        .timestamp = lp.datetime.floatTimestamp(.boot),
         .encodedDataLength = msg.encoded_data_length,
     });
 }
@@ -1633,6 +1633,50 @@ test "cdp.Network: loadingFinished reports the bytes received, not the decoded b
     try ctx.expectSentEvent("Network.loadingFinished", .{
         .encodedDataLength = r.head.len + r.body.len,
     }, .{ .session_id = "SID-ED" });
+}
+
+test "cdp.Network: event times are fractional seconds, as in Chrome" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-TS", .session_id = "SID-TS" });
+    const page = try bc.session.createPage();
+    const client = &bc.cdp.browser.http_client;
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.enable" });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    const before = lp.datetime.floatTimestamp(.real);
+    try client.request(.{
+        .frame_id = page.frame_id,
+        .loader_id = 1,
+        .method = .GET,
+        .url = "http://127.0.0.1:9582/raw/gzip",
+        .origin = (try testing.firstTarget(bc)).security_origin,
+        .credentials_mode = .omit,
+        .request_mode = .no_cors,
+        .resource_type = .fetch,
+        .notification = bc.session.notification,
+        .shutdown_callback = HttpClient.noopShutdown,
+    }, null);
+    // Reads the events off the socket, so they're in ctx.received.
+    try ctx.expectSentEvent("Network.loadingFinished", null, .{ .session_id = "SID-TS" });
+    const after = lp.datetime.floatTimestamp(.real);
+
+    // wallTime is the wall clock. Whole seconds would put it up to a second
+    // before the request started, and clients that match requests to
+    // commands by time would get them wrong.
+    const sent = try testing.lastSentEvent(&ctx, "Network.requestWillBeSent");
+    const wall_time = try testing.jsonFloat(sent.get("wallTime").?);
+    try testing.expect(wall_time >= before and wall_time <= after);
+
+    // timestamp is monotonic and doesn't go back during one request.
+    const received = try testing.lastSentEvent(&ctx, "Network.responseReceived");
+    const finished = try testing.lastSentEvent(&ctx, "Network.loadingFinished");
+    const t0 = try testing.jsonFloat(sent.get("timestamp").?);
+    const t1 = try testing.jsonFloat(received.get("timestamp").?);
+    const t2 = try testing.jsonFloat(finished.get("timestamp").?);
+    try testing.expect(t0 <= t1 and t1 <= t2);
 }
 
 test "cdp.Network: url excludes the fragment, which goes in urlFragment" {

@@ -545,6 +545,17 @@ pub fn microTimestamp(comptime clock: std.Io.Clock) u64 {
     return @intCast(clock.now(lp.io).toMicroseconds());
 }
 
+// Seconds with a microsecond fraction.
+pub fn floatTimestamp(comptime clock: std.Io.Clock) f64 {
+    return fractionalSeconds(microTimestamp(clock));
+}
+
+// Microseconds as seconds with a fraction.
+pub fn fractionalSeconds(micros: u64) f64 {
+    const value: f64 = @floatFromInt(micros);
+    return value / std.time.us_per_s;
+}
+
 fn writeDate(into: []u8, date: Date) u8 {
     var buf: []u8 = undefined;
     // cast year to a u16 so it doesn't insert a sign

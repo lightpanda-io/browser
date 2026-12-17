@@ -164,11 +164,12 @@ pub const FrameRemove = struct {
     closing: bool = false,
 };
 
+// In the Frame* events, timestamp_us is in microseconds on the boot clock.
 pub const FrameNavigate = struct {
     req_id: u32,
     frame_id: u32,
     loader_id: u32,
-    timestamp: u64,
+    timestamp_us: u64,
     url: [:0]const u8,
     opts: Frame.NavigateOpts,
     // True when this navigation is being issued against a Page that is in
@@ -182,7 +183,7 @@ pub const FrameNavigated = struct {
     req_id: u32,
     frame_id: u32,
     loader_id: u32,
-    timestamp: u64,
+    timestamp_us: u64,
     url: [:0]const u8,
     opts: Frame.NavigatedOpts,
 };
@@ -211,7 +212,7 @@ pub const FrameNavigatedWithinDocument = struct {
 pub const FrameNavigateFailed = struct {
     frame_id: u32,
     loader_id: u32,
-    timestamp: u64,
+    timestamp_us: u64,
     url: [:0]const u8,
     err: anyerror,
     opts: Frame.NavigatedOpts,
@@ -221,28 +222,28 @@ pub const FrameNetworkIdle = struct {
     req_id: u32,
     frame_id: u32,
     loader_id: u32,
-    timestamp: u64,
+    timestamp_us: u64,
 };
 
 pub const FrameNetworkAlmostIdle = struct {
     req_id: u32,
     frame_id: u32,
     loader_id: u32,
-    timestamp: u64,
+    timestamp_us: u64,
 };
 
 pub const FrameSettled = struct {
     req_id: u32,
     frame_id: u32,
     loader_id: u32,
-    timestamp: u64,
+    timestamp_us: u64,
 };
 
 pub const FrameChildFrameCreated = struct {
     frame_id: u32,
     loader_id: u32,
     parent_id: u32,
-    timestamp: u64,
+    timestamp_us: u64,
 };
 
 pub const FrameChildFrameDetached = struct {
@@ -254,14 +255,14 @@ pub const FrameDOMContentLoaded = struct {
     req_id: u32,
     frame_id: u32,
     loader_id: u32,
-    timestamp: u64,
+    timestamp_us: u64,
 };
 
 pub const FrameLoaded = struct {
     req_id: u32,
     frame_id: u32,
     loader_id: u32,
-    timestamp: u64,
+    timestamp_us: u64,
 };
 
 pub const RequestStart = struct {
@@ -616,7 +617,7 @@ test "Notification" {
         .loader_id = 39,
         .frame_id = 0,
         .req_id = 1,
-        .timestamp = 4,
+        .timestamp_us = 4,
         .url = undefined,
         .opts = .{},
     });
@@ -628,7 +629,7 @@ test "Notification" {
         .loader_id = 39,
         .frame_id = 0,
         .req_id = 1,
-        .timestamp = 4,
+        .timestamp_us = 4,
         .url = undefined,
         .opts = .{},
     });
@@ -639,7 +640,7 @@ test "Notification" {
         .loader_id = 39,
         .frame_id = 0,
         .req_id = 1,
-        .timestamp = 10,
+        .timestamp_us = 10,
         .url = undefined,
         .opts = .{},
     });
@@ -651,11 +652,11 @@ test "Notification" {
         .loader_id = 39,
         .frame_id = 0,
         .req_id = 1,
-        .timestamp = 10,
+        .timestamp_us = 10,
         .url = undefined,
         .opts = .{},
     });
-    notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp = 6, .url = undefined, .opts = .{} });
+    notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp_us = 6, .url = undefined, .opts = .{} });
     try testing.expectEqual(14, tc.frame_navigate);
     try testing.expectEqual(6, tc.frame_navigated);
 
@@ -664,11 +665,11 @@ test "Notification" {
         .loader_id = 39,
         .frame_id = 0,
         .req_id = 1,
-        .timestamp = 100,
+        .timestamp_us = 100,
         .url = undefined,
         .opts = .{},
     });
-    notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp = 100, .url = undefined, .opts = .{} });
+    notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp_us = 100, .url = undefined, .opts = .{} });
     try testing.expectEqual(14, tc.frame_navigate);
     try testing.expectEqual(6, tc.frame_navigated);
 
@@ -676,27 +677,27 @@ test "Notification" {
         // unregister
         try notifier.register(.frame_navigate, &tc, TestClient.frameNavigate);
         try notifier.register(.frame_navigated, &tc, TestClient.frameNavigated);
-        notifier.dispatch(.frame_navigate, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp = 100, .url = undefined, .opts = .{} });
-        notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp = 1000, .url = undefined, .opts = .{} });
+        notifier.dispatch(.frame_navigate, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp_us = 100, .url = undefined, .opts = .{} });
+        notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp_us = 1000, .url = undefined, .opts = .{} });
         try testing.expectEqual(114, tc.frame_navigate);
         try testing.expectEqual(1006, tc.frame_navigated);
 
         notifier.unregister(.frame_navigate, &tc);
-        notifier.dispatch(.frame_navigate, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp = 100, .url = undefined, .opts = .{} });
-        notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp = 1000, .url = undefined, .opts = .{} });
+        notifier.dispatch(.frame_navigate, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp_us = 100, .url = undefined, .opts = .{} });
+        notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp_us = 1000, .url = undefined, .opts = .{} });
         try testing.expectEqual(114, tc.frame_navigate);
         try testing.expectEqual(2006, tc.frame_navigated);
 
         notifier.unregister(.frame_navigated, &tc);
-        notifier.dispatch(.frame_navigate, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp = 100, .url = undefined, .opts = .{} });
-        notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp = 1000, .url = undefined, .opts = .{} });
+        notifier.dispatch(.frame_navigate, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp_us = 100, .url = undefined, .opts = .{} });
+        notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp_us = 1000, .url = undefined, .opts = .{} });
         try testing.expectEqual(114, tc.frame_navigate);
         try testing.expectEqual(2006, tc.frame_navigated);
 
         // already unregistered, try anyways
         notifier.unregister(.frame_navigated, &tc);
-        notifier.dispatch(.frame_navigate, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp = 100, .url = undefined, .opts = .{} });
-        notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp = 1000, .url = undefined, .opts = .{} });
+        notifier.dispatch(.frame_navigate, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp_us = 100, .url = undefined, .opts = .{} });
+        notifier.dispatch(.frame_navigated, &.{ .loader_id = 39, .frame_id = 0, .req_id = 1, .timestamp_us = 1000, .url = undefined, .opts = .{} });
         try testing.expectEqual(114, tc.frame_navigate);
         try testing.expectEqual(2006, tc.frame_navigated);
     }
@@ -708,11 +709,11 @@ const TestClient = struct {
 
     fn frameNavigate(ptr: *anyopaque, data: *const Notification.FrameNavigate) !void {
         const self: *TestClient = @ptrCast(@alignCast(ptr));
-        self.frame_navigate += data.timestamp;
+        self.frame_navigate += data.timestamp_us;
     }
 
     fn frameNavigated(ptr: *anyopaque, data: *const Notification.FrameNavigated) !void {
         const self: *TestClient = @ptrCast(@alignCast(ptr));
-        self.frame_navigated += data.timestamp;
+        self.frame_navigated += data.timestamp_us;
     }
 };

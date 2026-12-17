@@ -155,7 +155,7 @@ fn setLifecycleEventsEnabled(cmd: *CDP.Command) !void {
             const frame_id = &id.toFrameId(frame._frame_id);
             const loader_id = &id.toLoaderId(frame._loader_id);
 
-            const now = lp.datetime.timestamp(.boot);
+            const now = lp.datetime.floatTimestamp(.boot);
             try sendPageLifecycle(target, "DOMContentLoaded", now, frame_id, loader_id);
             try sendPageLifecycle(target, "load", now, frame_id, loader_id);
 
@@ -755,7 +755,7 @@ pub fn frameChildFrameCreated(target: *CDP.Target, event: *const Notification.Fr
             .name = "init",
             .frameId = frame_id,
             .loaderId = &id.toLoaderId(event.loader_id),
-            .timestamp = event.timestamp,
+            .timestamp = lp.datetime.fractionalSeconds(event.timestamp_us),
         }, .{ .session_id = session_id });
     }
 }
@@ -801,7 +801,7 @@ pub fn frameNavigated(arena: Allocator, target: *CDP.Target, event: *const Notif
             .name = "init",
             .frameId = frame_id,
             .loaderId = loader_id,
-            .timestamp = event.timestamp,
+            .timestamp = lp.datetime.fractionalSeconds(event.timestamp_us),
         }, .{ .session_id = session_id });
     }
 
@@ -959,7 +959,7 @@ pub fn frameNavigatedWithinDocument(target: *CDP.Target, event: *const Notificat
 
 pub fn frameDOMContentLoaded(target: *CDP.Target, event: *const Notification.FrameDOMContentLoaded) !void {
     const session_id = target.session_id orelse return;
-    const timestamp = event.timestamp;
+    const timestamp = lp.datetime.fractionalSeconds(event.timestamp_us);
     var cdp = target.cdp;
 
     try sendPageEvent(target, "Page.domContentEventFired", .{ .timestamp = timestamp });
@@ -978,7 +978,7 @@ pub fn frameDOMContentLoaded(target: *CDP.Target, event: *const Notification.Fra
 
 pub fn frameLoaded(target: *CDP.Target, event: *const Notification.FrameLoaded) !void {
     const session_id = target.session_id orelse return;
-    const timestamp = event.timestamp;
+    const timestamp = lp.datetime.fractionalSeconds(event.timestamp_us);
     var cdp = target.cdp;
 
     const frame_id = &id.toFrameId(event.frame_id);
@@ -1003,20 +1003,20 @@ pub fn frameLoaded(target: *CDP.Target, event: *const Notification.FrameLoaded) 
 }
 
 pub fn frameNetworkIdle(target: *CDP.Target, event: *const Notification.FrameNetworkIdle) !void {
-    return sendPageLifecycle(target, "networkIdle", event.timestamp, &id.toFrameId(event.frame_id), &id.toLoaderId(event.loader_id));
+    return sendPageLifecycle(target, "networkIdle", lp.datetime.fractionalSeconds(event.timestamp_us), &id.toFrameId(event.frame_id), &id.toLoaderId(event.loader_id));
 }
 
 pub fn frameNetworkAlmostIdle(target: *CDP.Target, event: *const Notification.FrameNetworkAlmostIdle) !void {
-    return sendPageLifecycle(target, "networkAlmostIdle", event.timestamp, &id.toFrameId(event.frame_id), &id.toLoaderId(event.loader_id));
+    return sendPageLifecycle(target, "networkAlmostIdle", lp.datetime.fractionalSeconds(event.timestamp_us), &id.toFrameId(event.frame_id), &id.toLoaderId(event.loader_id));
 }
 
 // Puppeteer and Playwright ignore names they don't know, so it is harmless to
 // them and useful through a raw CDP session.
 pub fn frameSettled(target: *CDP.Target, event: *const Notification.FrameSettled) !void {
-    return sendPageLifecycle(target, "settled", event.timestamp, &id.toFrameId(event.frame_id), &id.toLoaderId(event.loader_id));
+    return sendPageLifecycle(target, "settled", lp.datetime.fractionalSeconds(event.timestamp_us), &id.toFrameId(event.frame_id), &id.toLoaderId(event.loader_id));
 }
 
-fn sendPageLifecycle(target: *CDP.Target, name: []const u8, timestamp: u64, frame_id: []const u8, loader_id: []const u8) !void {
+fn sendPageLifecycle(target: *CDP.Target, name: []const u8, timestamp: f64, frame_id: []const u8, loader_id: []const u8) !void {
     // detachTarget could be called, in which case, we still have a frame doing
     // things, but no session.
     const session_id = target.session_id orelse return;
@@ -1225,7 +1225,7 @@ const LifecycleEvent = struct {
     frameId: []const u8,
     loaderId: ?[]const u8,
     name: []const u8,
-    timestamp: u64,
+    timestamp: f64,
 };
 
 const Viewport = struct {
@@ -2298,7 +2298,7 @@ test "cdp.frame: frameAttached" {
         .frame_id = parent_id + 1000,
         .parent_id = parent_id,
         .loader_id = 7,
-        .timestamp = 0,
+        .timestamp_us = 0,
     });
 
     try ctx.expectSentEvent("Page.frameAttached", .{
@@ -2343,7 +2343,7 @@ test "cdp.frame: child navigation preserves node registry" {
         .req_id = 1,
         .frame_id = root_frame._frame_id + 1,
         .loader_id = 2,
-        .timestamp = 0,
+        .timestamp_us = 0,
         .url = "about:blank",
         .opts = .{},
     });
@@ -2353,7 +2353,7 @@ test "cdp.frame: child navigation preserves node registry" {
         .req_id = 2,
         .frame_id = root_frame._frame_id,
         .loader_id = 3,
-        .timestamp = 0,
+        .timestamp_us = 0,
         .url = "about:blank",
         .opts = .{},
     });
@@ -3834,6 +3834,7 @@ test "cdp.page: Page events reach the other sessions that enabled Page" {
     try ctx.processMessage(.{ .id = 3, .method = "Page.disable", .sessionId = "SID-OFF" });
     try ctx.expectSentResult(null, .{ .id = 3, .session_id = "SID-OFF" });
 
+    const before = lp.datetime.floatTimestamp(.boot);
     {
         const frame = target.mainFrame() orelse unreachable;
         var ls: js.Local.Scope = undefined;
@@ -3848,6 +3849,14 @@ test "cdp.page: Page events reach the other sessions that enabled Page" {
     try ctx.expectSentEvent("Page.frameNavigated", navigated, .{ .session_id = "SID-PE" });
     try ctx.expectSentEvent("Page.frameNavigated", navigated, .{ .session_id = "SID-ON" });
     try ctx.expectSentEvent("Page.loadEventFired", null, .{ .session_id = "SID-ON" });
+    const after = lp.datetime.floatTimestamp(.boot);
+
+    // Like Chrome, the timestamp is MonotonicTime: seconds with a fraction.
+    // Whole seconds could put it before the navigation started. The last
+    // load is this navigation's; earlier ones are hi.html's.
+    const load = try testing.lastSentEvent(&ctx, "Page.loadEventFired");
+    const last_load = try testing.jsonFloat(load.get("timestamp").?);
+    try testing.expect(last_load >= before and last_load <= after);
 
     // the primary gets them without enabling Page, a disabled session doesn't
     for (ctx.received.items) |msg| {
