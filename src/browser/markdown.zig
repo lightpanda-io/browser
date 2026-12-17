@@ -286,6 +286,12 @@ const Context = struct {
         }
     }
 
+    // Any space fills a gap left by a block that ended in a table cell.
+    fn writeSpace(self: *Context) !void {
+        self.state.cell_gap = false;
+        try self.writer.writeByte(' ');
+    }
+
     fn ensureNewline(self: *Context) !void {
         if (!self.state.last_char_was_newline) {
             try self.writer.writeByte('\n');
@@ -341,14 +347,14 @@ const Context = struct {
             .element => |display| {
                 const el = child.node.subtype(Node.Element);
                 if (!child.hidden and child.separated and !el.getTag().isBlock() and !self.state.last_char_was_newline) {
-                    try self.writer.writeByte(' ');
+                    try self.writeSpace();
                 }
                 try self.renderElement(el, display, child.hidden);
             },
             .text => |text| {
                 if (child.hidden) return;
                 if (child.separated and !self.state.last_char_was_newline) {
-                    try self.writer.writeByte(' ');
+                    try self.writeSpace();
                 }
                 try self.renderText(text);
             },
@@ -544,7 +550,7 @@ const Context = struct {
             .br => {
                 if (hidden and self.state.last_char_was_newline) return;
                 if (self.state.inTable()) {
-                    try self.writer.writeByte(' ');
+                    try self.writeSpace();
                 } else {
                     try self.writer.writeByte('\n');
                     self.state.last_char_was_newline = true;
@@ -1130,6 +1136,10 @@ test "browser.markdown: blocks in a table cell stay apart" {
     try testMarkdownHTML(
         \\<table><tr><td><div>a</div><b>b</b><div>c</div><a href="/d">d</a></td></tr></table>
     , "\n| a **b** c [d](http://localhost/d) |\n|---|\n");
+    // A space already written after a block fills the gap: no second one.
+    try testMarkdownHTML(
+        \\<table><tr><td><div>a</div><br>b</td><td><div style="display:flex"><div>c</div><a href="/d">d</a>g</div></td><td><div style="display:flex"><div>e</div>f</div></td></tr></table>
+    , "\n| a b | c [d](http://localhost/d) g | e f |\n|---|---|---|\n");
 }
 
 test "browser.markdown: flex and grid items are separated" {
