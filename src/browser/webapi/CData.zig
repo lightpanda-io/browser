@@ -262,7 +262,7 @@ pub fn render(self: *const CData, writer: *std.Io.Writer, opts: RenderOpts) !boo
     const s = self._data.str();
 
     for (s, 0..) |c, i| {
-        is_w = std.ascii.isWhitespace(c);
+        is_w = isCollapsibleSpace(c);
 
         // Detect the first char type.
         if (prev_w == null) {
@@ -303,6 +303,15 @@ pub fn render(self: *const CData, writer: *std.Io.Writer, opts: RenderOpts) !boo
     }
 
     return false;
+}
+
+// CSS document white space. Form feed and vertical tab, whitespace to
+// std.ascii, are ordinary characters to CSS and are never collapsed.
+pub fn isCollapsibleSpace(c: u8) bool {
+    return switch (c) {
+        ' ', '\t', '\n', '\r' => true,
+        else => false,
+    };
 }
 
 pub fn setData(self: *CData, value: ?[]const u8, frame: *Frame) !void {

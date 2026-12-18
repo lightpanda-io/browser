@@ -1018,6 +1018,15 @@ fn isAllAsciiWhitespace(s: []const u8) bool {
     return true;
 }
 
+fn isAllCollapsibleSpace(s: []const u8) bool {
+    for (s) |c| {
+        if (Node.CData.isCollapsibleSpace(c) == false) {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn writeText(c: *Node.CData, state: *InnerTextState) !void {
     switch (state.transform) {
         .none, .inherit, .math_auto => return writeRenderedText(c, state),
@@ -1068,7 +1077,9 @@ fn writeRenderedText(c: *Node.CData, state: *InnerTextState) !void {
         }
         state.wrote_any = true;
         state.pre_w = false;
-        state.trim_left = false;
+        // A collapsible space right after a preserved newline starts a line.
+        const last = s[s.len - 1];
+        state.trim_left = last == '\n' or last == '\r';
         state.in_word = endsInWord(s, state.in_word);
         return;
     }
@@ -1077,7 +1088,7 @@ fn writeRenderedText(c: *Node.CData, state: *InnerTextState) !void {
         return writePreLine(s, state);
     }
 
-    if (isAllAsciiWhitespace(s)) {
+    if (isAllCollapsibleSpace(s)) {
         state.pre_w = state.wrote_any and state.trim_left == false;
         state.in_word = false;
         return;
@@ -1112,14 +1123,14 @@ fn writePreLine(s: []const u8, state: *InnerTextState) !void {
             state.pre_w = false;
             state.trim_left = true;
             state.in_word = false;
-        } else if (std.ascii.isWhitespace(ch)) {
+        } else if (Node.CData.isCollapsibleSpace(ch)) {
             if (state.wrote_any and state.trim_left == false) {
                 state.pre_w = true;
             }
             state.in_word = false;
         } else {
             const start = i;
-            while (i + 1 < s.len and !std.ascii.isWhitespace(s[i + 1])) : (i += 1) {}
+            while (i + 1 < s.len and Node.CData.isCollapsibleSpace(s[i + 1]) == false) : (i += 1) {}
             const word = s[start .. i + 1];
             try state.flushBreaks();
             if (state.pre_w) {
