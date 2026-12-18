@@ -43,7 +43,7 @@ _bucket: *Store.Bucket,
 pub const QueryOptions = struct {
     ignoreMethod: bool = false,
     ignoreSearch: bool = false,
-    ignoreVary: bool = false, // TODO
+    ignoreVary: bool = false,
 };
 
 pub fn init(origin: *Store.Origin, bucket: *Store.Bucket, exec: *const Execution) !*Cache {
@@ -60,7 +60,7 @@ pub fn matchIn(buckets: []const *Store.Bucket, input: Request.Input, opts: Query
     const key = try Key.init(input, exec);
     if (key.method == .GET or opts.ignoreMethod) {
         for (buckets) |bucket| {
-            const entry = bucket.match(key.query(opts.ignoreSearch)) orelse continue;
+            const entry = bucket.match(key.query(opts)) orelse continue;
             const response = try toResponse(entry, exec);
             response.acquireRef();
             defer response.releaseRef(exec.page.group); // safely transfered to v8, release
@@ -96,7 +96,7 @@ fn delete(self: *Cache, input: Request.Input, opts_: ?QueryOptions, exec: *const
     const key = try Key.init(input, exec);
     var deleted = false;
     if (key.method == .GET or opts.ignoreMethod) {
-        deleted = self._bucket.delete(key.query(opts.ignoreSearch));
+        deleted = self._bucket.delete(key.query(opts));
     }
     return exec.js.local.?.resolvePromise(deleted);
 }
@@ -295,8 +295,13 @@ const Key = struct {
         };
     }
 
-    fn query(self: Key, ignore_search: bool) Store.Query {
-        return .{ .url = self.url, .headers = self.headers, .ignore_search = ignore_search };
+    fn query(self: Key, opts: QueryOptions) Store.Query {
+        return .{
+            .url = self.url,
+            .headers = self.headers,
+            .ignore_search = opts.ignoreSearch,
+            .ignore_vary = opts.ignoreVary,
+        };
     }
 
     fn storable(self: Key) bool {
