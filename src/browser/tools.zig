@@ -223,14 +223,15 @@ pub const Tool = enum {
         };
     }
 
-    /// A read tool that navigates when handed a `url`. The read isn't recorded,
-    /// but the navigation is, so the recorder captures it as a `goto`. Excludes
-    /// `evaluate` (carries its own `url`), `search` (derived engine URL), and
-    /// `getCookies` (`url` filters, not navigates).
+    /// A tool that navigates when handed a `url`. The recorder captures the
+    /// navigation as a `goto`, followed by the call without its `url` when the
+    /// tool is itself recorded. Excludes `evaluate` (its script form carries
+    /// `url`), `search` (derived engine URL), and `getCookies` (`url`
+    /// filters, not navigates).
     pub fn navigatesToUrl(self: Tool) bool {
         return switch (self) {
-            .markdown, .html, .screenshot, .links, .tree, .interactiveElements, .structuredData, .detectForms => true,
-            .goto, .search, .evaluate, .extract, .nodeDetails, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+            .markdown, .html, .screenshot, .links, .tree, .interactiveElements, .structuredData, .detectForms, .extract => true,
+            .goto, .search, .evaluate, .nodeDetails, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
         };
     }
 
@@ -419,7 +420,7 @@ pub fn errorCode(err: ToolError) ErrorCode {
 pub fn errorMessage(err: ToolError) []const u8 {
     return switch (err) {
         error.NodeNotFound => "NodeNotFound: the selector or backendNodeId matched nothing on the current page. Re-inspect the page (tree/interactiveElements) for fresh node ids, or omit backendNodeId to target the document root.",
-        error.FrameNotLoaded => "FrameNotLoaded: no page is loaded — call goto (or pass a url) first.",
+        error.FrameNotLoaded => "FrameNotLoaded: no page is loaded — call goto first, or pass `url` to a tool that takes one.",
         error.NavigationTimeout => "NavigationTimeout: no response arrived before the timeout, so the page is empty. Other sessions may be holding every connection (see --http-max-concurrent); retry goto or close idle sessions.",
         error.InvalidParams => "InvalidParams: the arguments don't fit this tool. Check names and types against the tool's input schema; `selector` parameters take plain CSS only.",
         error.InvalidSelector => "InvalidSelector: the selector argument is not a valid CSS selector. Only plain CSS is supported — playwright-style prefixes (text=, role=, xpath=) are not. Use findElement(role, name) for text/role lookup, or read tree/markdown to find a usable id/class.",
@@ -959,10 +960,16 @@ fn isEmptyValue(value: std.json.Value) bool {
 // string here would collide with the `{`/`}` throughout the walker body.
 const schema_walker_prefix =
     \\(function(schema){
-    \\  function valueOf(m, inner){
+    \\  // A bad selector otherwise surfaces as a bare SyntaxError naming neither
+    \\  // the selector nor the field.
+    \\  function query(el, sel, all, path){
+    \\    try { return all ? el.querySelectorAll(sel) : el.querySelector(sel); }
+    \\    catch (e) { throw new Error('extract: invalid CSS selector ' + JSON.stringify(sel) + ' at ' + path + ' (standard CSS only, matched inside the item)'); }
+    \\  }
+    \\  function valueOf(m, inner, path){
     \\    if (inner.fields) {
     \\      const r = {};
-    \\      for (const k in inner.fields) r[k] = ext(m, inner.fields[k]);
+    \\      for (const k in inner.fields) r[k] = ext(m, inner.fields[k], path + '.' + k);
     \\      return r;
     \\    }
     \\    if (inner.attr) {
@@ -976,26 +983,26 @@ const schema_walker_prefix =
     \\    }
     \\    return m.textContent.trim();
     \\  }
-    \\  function ext(el, v){
+    \\  function ext(el, v, path){
     \\    if (typeof v === 'string') {
     \\      if (v === '') return el.textContent.trim();
-    \\      const m = el.querySelector(v);
+    \\      const m = query(el, v, false, path);
     \\      return m ? m.textContent.trim() : null;
     \\    }
     \\    if (Array.isArray(v)) {
     \\      const inner = typeof v[0] === 'string' ? { selector: v[0] } : v[0];
-    \\      let matches = Array.from(el.querySelectorAll(inner.selector));
+    \\      let matches = Array.from(query(el, inner.selector, true, path));
     \\      if (typeof inner.limit === 'number') matches = matches.slice(0, inner.limit);
-    \\      return matches.map(function(m){ return valueOf(m, inner); });
+    \\      return matches.map(function(m){ return valueOf(m, inner, path + '[]'); });
     \\    }
-    \\    const t = v.selector ? el.querySelector(v.selector) : el;
+    \\    const t = v.selector ? query(el, v.selector, false, path) : el;
     \\    if (!t) return null;
-    \\    return valueOf(t, v);
+    \\    return valueOf(t, v, path);
     \\  }
     \\  const out = {};
     \\  let any = false;
     \\  for (const k in schema) {
-    \\    out[k] = ext(document, schema[k]);
+    \\    out[k] = ext(document, schema[k], k);
     \\    const v = out[k];
     \\    // A resolved array — even empty — is a real result (e.g. a page with
     \\    // zero comments); only an all-null schema means every selector missed.
@@ -1667,8 +1674,11 @@ fn execExtract(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRe
     const Params = struct {
         schema: std.json.Value,
         save: ?[]const u8 = null,
+        url: ?[:0]const u8 = null,
+        timeout: ?u32 = null,
     };
     const args = try parseArgs(Params, arena, arguments);
+    _ = try ensurePage(arena, session, registry, args.url, args.timeout);
     // The schema used to be declared as a JSON string; scripts and clients
     // written against that still send one.
     const schema = switch (args.schema) {
@@ -4427,6 +4437,38 @@ test "isEmptyJson: no data in the value" {
     for ([_][]const u8{ "", "0", "false", "Bridgestone", "[{\"price\":275}]", "{\"items\":[null,\"x\"]}" }) |data| {
         try std.testing.expect(!isEmptyJson(a, data));
     }
+}
+
+test "extract: an invalid selector is named with its field" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+
+    const aa = testing.arena_allocator;
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"schema":{"rows":[{"selector":"body","fields":{"points":"+ tr .score"}}],"btn":"#btn"}}
+    , .{});
+    const r = try call(aa, page.session, &registry, "extract", args, .{ .source = .user });
+    try std.testing.expect(r.is_error);
+    try std.testing.expect(std.mem.find(u8, r.text, "invalid CSS selector \"+ tr .score\" at rows[].points") != null);
+}
+
+test "extract: navigates to url first" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    const session = testing.test_session;
+    defer if (session.primaryPage()) |page| page.close();
+
+    const aa = testing.arena_allocator;
+    const r = try call(aa, session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"http://localhost:9582/src/browser/tests/mcp_actions.html","schema":{"btn":"#btn"}}
+    , .{}), .{ .source = .user });
+    try std.testing.expect(!r.is_error);
+    try std.testing.expect(r.navigated);
+    try std.testing.expectEqualStrings("{\"btn\":\"Click Me\"}", r.text);
 }
 
 test "extract: no_data when every match holds nothing" {
