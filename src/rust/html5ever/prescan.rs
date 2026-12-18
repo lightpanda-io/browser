@@ -53,6 +53,7 @@ struct PrescanSink {
 }
 
 // https://mimesniff.spec.whatwg.org/#javascript-mime-type
+// Keep in sync with Mime.isJavaScriptEssence in src/browser/Mime.zig.
 fn is_javascript_type(mime: &str) -> bool {
     matches!(
         mime.to_ascii_lowercase().as_str(),

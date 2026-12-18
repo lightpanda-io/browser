@@ -23,6 +23,7 @@ const HttpClient = @import("../network/HttpClient.zig");
 
 const js = @import("js/js.zig");
 const URL = @import("URL.zig");
+const Mime = @import("Mime.zig");
 const Frame = @import("Frame.zig");
 const ScriptManagerBase = @import("ScriptManagerBase.zig");
 
@@ -217,9 +218,9 @@ fn scriptKind(element: *const Element) ?Script.Extra.FrameExtra.Kind {
     const script_type = element.getAttributeInterned("type") orelse {
         const language = element.getAttributeSafe(comptime .wrap("language")) orelse return .javascript;
         // the type is "text/" + language
-        return if (language.len == 0 or javascript_text_types.has(language)) .javascript else null;
+        return if (language.len == 0 or Mime.isJavaScriptTextSubtype(language)) .javascript else null;
     };
-    if (script_type.len == 0 or isJavaScriptType(std.mem.trim(u8, script_type, "\t\n\x0c\r "))) {
+    if (script_type.len == 0 or Mime.isJavaScriptEssence(std.mem.trim(u8, script_type, "\t\n\x0c\r "))) {
         return .javascript;
     }
     // Like Chrome, whitespace around these isn't trimmed.
@@ -232,40 +233,6 @@ fn scriptKind(element: *const Element) ?Script.Extra.FrameExtra.Kind {
     // A data block: application/json, application/ld+json, text/template, ...
     return null;
 }
-
-// https://mimesniff.spec.whatwg.org/#javascript-mime-type-essence-match
-fn isJavaScriptType(mime: []const u8) bool {
-    const slash = std.mem.indexOfScalar(u8, mime, '/') orelse return false;
-    const subtype = mime[slash + 1 ..];
-    if (std.ascii.eqlIgnoreCase(mime[0..slash], "text")) {
-        return javascript_text_types.has(subtype);
-    }
-    return std.ascii.eqlIgnoreCase(mime[0..slash], "application") and javascript_application_types.has(subtype);
-}
-
-const eqlIgnoreCase = std.static_string_map.eqlAsciiIgnoreCase;
-
-const javascript_text_types = std.StaticStringMapWithEql(void, eqlIgnoreCase).initComptime(.{
-    .{"ecmascript"},
-    .{"javascript"},
-    .{"javascript1.0"},
-    .{"javascript1.1"},
-    .{"javascript1.2"},
-    .{"javascript1.3"},
-    .{"javascript1.4"},
-    .{"javascript1.5"},
-    .{"jscript"},
-    .{"livescript"},
-    .{"x-ecmascript"},
-    .{"x-javascript"},
-});
-
-const javascript_application_types = std.StaticStringMapWithEql(void, eqlIgnoreCase).initComptime(.{
-    .{"ecmascript"},
-    .{"javascript"},
-    .{"x-ecmascript"},
-    .{"x-javascript"},
-});
 
 pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_element: *Element.Html.Script, comptime ctx: []const u8) !void {
     if (script_element._executed) {

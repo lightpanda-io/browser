@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
 const Factory = @import("../Factory.zig");
+const Mime = @import("../Mime.zig");
 
 const Event = @import("Event.zig");
 const EventTarget = @import("EventTarget.zig");
@@ -453,7 +454,7 @@ fn minimizeMimeType(header: []const u8) []const u8 {
         return "";
     }
     const essence = std.ascii.lowerString(&buf, raw);
-    if (javascript_mime_types.has(essence)) {
+    if (Mime.isJavaScriptEssence(essence)) {
         return "text/javascript";
     }
     if (std.mem.eql(u8, essence, "application/json") or std.mem.eql(u8, essence, "text/json") or std.mem.endsWith(u8, essence, "+json")) {
@@ -470,26 +471,6 @@ fn minimizeMimeType(header: []const u8) []const u8 {
     }
     return "";
 }
-
-// https://mimesniff.spec.whatwg.org/#javascript-mime-type
-const javascript_mime_types = std.StaticStringMap(void).initComptime(.{
-    .{ "application/ecmascript", {} },
-    .{ "application/javascript", {} },
-    .{ "application/x-ecmascript", {} },
-    .{ "application/x-javascript", {} },
-    .{ "text/ecmascript", {} },
-    .{ "text/javascript", {} },
-    .{ "text/javascript1.0", {} },
-    .{ "text/javascript1.1", {} },
-    .{ "text/javascript1.2", {} },
-    .{ "text/javascript1.3", {} },
-    .{ "text/javascript1.4", {} },
-    .{ "text/javascript1.5", {} },
-    .{ "text/jscript", {} },
-    .{ "text/livescript", {} },
-    .{ "text/x-ecmascript", {} },
-    .{ "text/x-javascript", {} },
-});
 
 // What a browser renders or decodes, beyond the JS/JSON/XML families
 // handled above.
