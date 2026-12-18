@@ -84,9 +84,33 @@ pub fn reset(self: *Recorder) void {
     _ = self.arena.reset(.retain_capacity);
 }
 
+/// A call that navigated to its `url` is replayed as that `goto`, then the
+/// call without `url` and `timeout`: `page.extract` takes only its schema.
 pub fn record(self: *Recorder, cmd: Command) !void {
     if (!cmd.isRecorded()) return;
     // `isRecorded` guarantees `.tool_call`.
+    const tc = cmd.tool_call;
+    const args = tc.args orelse return self.append(cmd);
+    if (!tc.tool.navigatesToUrl() or args != .object) return self.append(cmd);
+    const url = args.object.get("url") orelse return self.append(cmd);
+
+    var arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    // Zero-filling models send `url: ""` for "no navigation".
+    if (url == .string and url.string.len > 0) {
+        var goto_args: std.json.ObjectMap = .empty;
+        try goto_args.put(aa, "url", url);
+        try self.append(Command.fromToolCall(.goto, .{ .object = goto_args }));
+    }
+
+    var rest = try args.object.clone(aa);
+    _ = rest.orderedRemove("url");
+    _ = rest.orderedRemove("timeout");
+    try self.append(Command.fromToolCall(tc.tool, .{ .object = rest }));
+}
+
+fn append(self: *Recorder, cmd: Command) !void {
     const tool = cmd.tool_call.tool;
     if (self.pending_goto) |pending| {
         if (tool.waitsForReadiness()) try self.downgradePendingGoto(pending);
@@ -233,6 +257,38 @@ test "recordRaw writes the JS line verbatim" {
     try recorder.recordRaw("window.scrollTo(0, 100)");
 
     try std.testing.expectEqualStrings("document.title\nwindow.scrollTo(0, 100)\n", recorder.bytes());
+}
+
+test "record replays a navigating call as goto, then the call without url" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    var recorder: Recorder = .init(std.testing.allocator);
+    defer recorder.deinit();
+
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"https://example.com/","timeout":5000,"schema":{"title":"h1"}}
+    , .{});
+    try recorder.record(Command.fromToolCall(.extract, args));
+    try std.testing.expectEqualStrings(
+        "const page = new Page();\nawait page.goto(\"https://example.com/\");\npage.extract({ title: \"h1\" });\n",
+        recorder.bytes(),
+    );
+}
+
+test "record drops an empty url without a goto" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+
+    var recorder: Recorder = .init(std.testing.allocator);
+    defer recorder.deinit();
+
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(),
+        \\{"url":"","schema":{"title":"h1"}}
+    , .{});
+    try recorder.record(Command.fromToolCall(.extract, args));
+    try std.testing.expectEqualStrings("const page = new Page();\npage.extract({ title: \"h1\" });\n", recorder.bytes());
 }
 
 test "record emits multi-line extract as JavaScript" {
