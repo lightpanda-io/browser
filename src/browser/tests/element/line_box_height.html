@@ -6,10 +6,30 @@
   :root { --stroke: 1px; }
   [data-theme="bold"] { --stroke: 3px; }
   .compact { line-height: 1; }
+  .edge { height: 10px; border: var(--edge) red; }
+  .small { font-size: 16px; }
+  .large { font-size: 24px; }
   .control { display: inline-flex; align-items: center; font-size: 16px; line-height: 1.5;
              border: var(--stroke) solid red; padding: 6px 12px; }
 </style>
 <label class="control" id="control"><span id="text">Start</span></label>
+<div id="edges" style="--edge: 2px solid">
+  <div class="edge small"></div><div class="edge large"></div>
+</div>
+<script id="sharedBorder">
+  const edges = $('#edges');
+  const small = edges.firstElementChild;
+  const large = edges.lastElementChild;
+  testing.expectEqual(14, small.offsetHeight);
+  testing.expectEqual(14, large.offsetHeight);
+  // The width alone doesn't identify the shorthand. A theme can hide it.
+  edges.style.setProperty('--edge', '2px hidden');
+  testing.expectEqual(10, large.offsetHeight);
+  // Identical expanded text can resolve differently on adjacent elements.
+  edges.style.setProperty('--edge', '.25em solid');
+  testing.expectEqual(18, small.offsetHeight);
+  testing.expectEqual(22, large.offsetHeight);
+</script>
 <script id="lineBoxHeight">
   const el = $('#control');
   const text = $('#text');
@@ -27,6 +47,8 @@
   text.className = '';
   text.style.fontSize = '20px';
   testing.expectEqual(44, el.offsetHeight);
+  el.style.lineHeight = '1.125';
+  testing.expectEqual(22.5, text.getBoundingClientRect().height);
   el.style.lineHeight = '26px';
   testing.expectEqual(40, el.offsetHeight);
   el.style.borderTopStyle = 'none';

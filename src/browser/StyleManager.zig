@@ -261,6 +261,13 @@ z_index_rules: bool = false,
 // Conservative until the next rebuild. A side override anywhere in the
 // sheets disables the shared shorthand path.
 border_rules: enum { none, uniform, mixed } = .none,
+// A run of siblings often expands the same border shorthand. Keep only
+// literal px results, keyed by the complete text after var() substitution.
+last_border: struct {
+    text: [64]u8 = undefined,
+    len: usize = 0,
+    px: f64 = 0,
+} = .{},
 line_height_rules: bool = false,
 
 focus_reach: ?ClassReach = null,
@@ -5257,10 +5264,7 @@ pub fn resolvedPixels(el: *Element, comptime id: properties.Id, frame: *Frame) ?
             } else return null;
         }
     } else if (manager.border_rules == .none and !el._flags.has_inline_style) return 0;
-    const style: @import("webapi/css/CSSStyleDeclaration.zig") = .{ ._owner = .{ .computed = el } };
-    const value = style.getKnownPropertyValue(id, frame);
-    if (!std.mem.endsWith(u8, value, "px")) return null;
-    return std.fmt.parseFloat(f64, value[0 .. value.len - 2]) catch null;
+    return @import("webapi/css/CSSStyleDeclaration.zig").layoutPixels(el, id, frame);
 }
 
 pub fn borderTop(el: *Element, frame: *Frame) f64 {
