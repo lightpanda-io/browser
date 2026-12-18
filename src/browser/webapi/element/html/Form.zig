@@ -401,4 +401,5 @@ const testing = @import("../../../../testing.zig");
 test "WebApi: HTML.Form" {
     try testing.htmlRunner("element/html/form.html", .{});
     try testing.htmlRunner("element/html/form-validity.html", .{});
+    try testing.htmlRunner("element/html/form_owner.html", .{});
 }

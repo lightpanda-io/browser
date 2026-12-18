@@ -26,6 +26,7 @@ const Element = @import("../../Element.zig");
 const DOMTokenList = @import("../../collections.zig").DOMTokenList;
 
 const HtmlElement = @import("../Html.zig");
+const Form = @import("Form.zig");
 
 const String = lp.String;
 const Output = @This();
@@ -40,6 +41,10 @@ pub fn asElement(self: *Output) *Element {
 }
 pub fn asNode(self: *Output) *Node {
     return self.asElement().asNode();
+}
+
+fn getForm(self: *Output) ?*Form {
+    return Form.ownerOf(self.asElement());
 }
 
 fn getValue(self: *Output, frame: *Frame) ![]const u8 {
@@ -97,6 +102,7 @@ pub const JsApi = struct {
     };
 
     const reflect = Element.Reflect(Output);
+    pub const form = bridge.accessor(Output.getForm, null, .{});
     pub const name = reflect.string("name");
     pub const @"type" = bridge.property("output", .{ .template = false, .readonly = true });
 

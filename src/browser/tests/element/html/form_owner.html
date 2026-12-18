@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<body>
+<script src="../../testing.js"></script>
+
+<form id=f>
+  <fieldset id=fieldset>
+    <legend id=legend></legend>
+    <div><legend id=legend_nested></legend></div>
+  </fieldset>
+  <legend id=legend_alone></legend>
+  <object id=object></object>
+  <output id=output></output>
+  <select>
+    <option id=option></option>
+    <optgroup><option id=option_grouped></option></optgroup>
+  </select>
+  <label id=label><input></label>
+  <label id=label_empty></label>
+  <label id=label_outside for=outside></label>
+  <label id=label_meter><meter></meter></label>
+</form>
+
+<fieldset id=fieldset_attribute form=f><legend id=legend_attribute></legend></fieldset>
+<object id=object_attribute form=f></object>
+<output id=output_attribute form=f></output>
+<input id=outside>
+<input id=inside form=f>
+<label id=label_for for=inside></label>
+<datalist><option id=option_datalist></option></datalist>
+
+<script id=form_owner>
+  const expected = {
+    fieldset: 'f',
+    legend: 'f',
+    legend_nested: null,
+    legend_alone: null,
+    object: 'f',
+    output: 'f',
+    option: 'f',
+    option_grouped: 'f',
+    label: 'f',
+    label_empty: null,
+    label_outside: null,
+    label_meter: null,
+    fieldset_attribute: 'f',
+    legend_attribute: 'f',
+    object_attribute: 'f',
+    output_attribute: 'f',
+    label_for: 'f',
+    option_datalist: null,
+  };
+  for (const [id, form] of Object.entries(expected)) {
+    testing.expectEqual([id, form], [id, document.getElementById(id).form && document.getElementById(id).form.id]);
+  }
+  testing.expectEqual(null, document.createElement('option').form);
+</script>
+
+<script id=form_owner_changes>
+  const fieldset = $('#fieldset');
+  fieldset.setAttribute('form', 'nothing');
+  testing.expectEqual(null, fieldset.form);
+  testing.expectEqual(null, $('#legend').form);
+  fieldset.removeAttribute('form');
+  testing.expectEqual($('#f'), fieldset.form);
+  fieldset.remove();
+  testing.expectEqual(null, fieldset.form);
+</script>
+</body>

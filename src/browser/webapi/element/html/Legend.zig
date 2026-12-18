@@ -23,6 +23,7 @@ const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 
 const HtmlElement = @import("../Html.zig");
+const Form = @import("Form.zig");
 
 const Legend = @This();
 
@@ -37,6 +38,15 @@ pub fn asNode(self: *Legend) *Node {
     return self.asElement().asNode();
 }
 
+// Its fieldset's, if that's its parent
+fn getForm(self: *Legend) ?*Form {
+    const parent = self.asNode()._parent orelse return null;
+    if (parent.is(Element.Html.FieldSet) == null) {
+        return null;
+    }
+    return Form.ownerOf(parent.as(Element));
+}
+
 pub const JsApi = struct {
     pub const bridge = js.Bridge(Legend);
 
@@ -46,5 +56,6 @@ pub const JsApi = struct {
     };
 
     const reflect = Element.Reflect(Legend);
+    pub const form = bridge.accessor(Legend.getForm, null, .{});
     pub const @"align" = reflect.string("align");
 };

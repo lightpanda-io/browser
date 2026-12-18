@@ -27,6 +27,7 @@ const Element = @import("../../Element.zig");
 const TreeWalker = @import("../../TreeWalker.zig");
 
 const HtmlElement = @import("../Html.zig");
+const Form = @import("Form.zig");
 
 const Label = @This();
 
@@ -63,6 +64,15 @@ pub fn getControl(self: *Label) ?*Element {
         }
     }
     return null;
+}
+
+// Its control's. A <meter> or <progress> is labelable, but has no form owner.
+fn getForm(self: *Label) ?*Form {
+    const control = self.getControl() orelse return null;
+    return switch (control.getTag()) {
+        .meter, .progress => null,
+        else => Form.ownerOf(control),
+    };
 }
 
 fn isLabelable(el: *Element) bool {
@@ -182,6 +192,7 @@ pub const JsApi = struct {
     const reflect = Element.Reflect(Label);
 
     pub const htmlFor = reflect.string("for");
+    pub const form = bridge.accessor(Label.getForm, null, .{});
     pub const control = bridge.accessor(Label.getControl, null, .{});
 };
 
