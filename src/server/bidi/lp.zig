@@ -23,6 +23,7 @@ const lp = @import("lightpanda");
 
 const Node = @import("../../browser/webapi/Node.zig");
 const Selector = @import("../../browser/webapi/selector/Selector.zig");
+const Robots = @import("../../network/Robots.zig");
 
 const BiDi = @import("BiDi.zig");
 const remote_value = @import("remote_value.zig");
@@ -34,6 +35,7 @@ pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
         getSemanticTree,
         getNodeDetails,
         getStructuredData,
+        getContentSignal,
         handleUserPrompt,
     }, action) orelse return error.UnknownCommand;
 
@@ -42,6 +44,7 @@ pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
         .getSemanticTree => return getSemanticTree(cmd),
         .getNodeDetails => return getNodeDetails(cmd),
         .getStructuredData => return getStructuredData(cmd),
+        .getContentSignal => return getContentSignal(cmd),
         .handleUserPrompt => return handleUserPrompt(cmd),
     }
 }
@@ -235,6 +238,36 @@ fn getStructuredData(cmd: *BiDi.Command) !void {
     };
     const data = try lp.structured_data.collectStructuredData(top.document.asNode(), cmd.arena, top);
     return cmd.sendResult(.{ .structuredData = data });
+}
+
+// The BiDi version of CDP's LP.getContentSignal: the advisory `Content-Signal`
+// robots.txt preferences for the top document's host
+// (https://contentsignals.org). `available` is false when no robots.txt was
+// fetched for the host. That is always the case unless robots are obeyed
+// (--obey-robots), because the robots layer is what fills the store.
+fn getContentSignal(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        context: []const u8,
+    });
+
+    _ = (try browsing_context.requireContext(cmd, p.context)) orelse return;
+
+    const top = cmd.bidi.user_context.session.currentFrame() orelse {
+        return cmd.sendError("no such frame", "no frame");
+    };
+
+    const empty: []const Robots.ContentSignal = &.{};
+    const robots_url = lp.URL.getRobotsUrl(cmd.arena, top.url) catch {
+        // about:blank and other URLs without an origin have no robots.txt
+        return cmd.sendResult(.{ .available = false, .contentSignals = empty });
+    };
+
+    const network = cmd.bidi.browser.http_client.network;
+    const signals = try network.robot_store.getContentSignals(cmd.arena, robots_url);
+    return cmd.sendResult(.{
+        .available = signals != null,
+        .contentSignals = signals orelse empty,
+    });
 }
 
 // The BiDi version of CDP's LP.handleJavaScriptDialog.
@@ -589,6 +622,19 @@ test "bidi.lp: getStructuredData" {
     } }, .{ .id = 1 });
 
     try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.getStructuredData", .params = .{ .context = "nope" } });
+    try ctx.expectSentError("no such frame", null, .{ .id = 2 });
+}
+
+test "bidi.lp: getContentSignal" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{ .url = "structured_data.html" });
+
+    // No robots.txt was fetched for the page: reported absent, not an error.
+    try ctx.processMessage(.{ .id = 1, .method = "lp:browsingContext.getContentSignal", .params = .{ .context = context_id } });
+    try ctx.expectSentResult(.{ .available = false, .contentSignals = &.{} }, .{ .id = 1 });
+
+    try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.getContentSignal", .params = .{ .context = "nope" } });
     try ctx.expectSentError("no such frame", null, .{ .id = 2 });
 }
 
