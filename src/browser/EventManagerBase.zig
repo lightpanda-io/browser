@@ -38,6 +38,13 @@ const Allocator = std.mem.Allocator;
 pub const EventManagerBase = @This();
 
 arena: Allocator,
+// `lookup` grows with the number of targets, and removeTarget drops a
+// target's list: an arena would keep every outgrown table and every dropped
+// list until the page goes away. The table, a few large blocks, goes to a
+// general-purpose allocator that gives an outgrown one back. The lists, one
+// small block per target, go to one that recycles freed blocks of a size.
+allocator: Allocator,
+list_allocator: Allocator,
 listener_pool: std.heap.MemoryPool(Listener),
 list_pool: std.heap.MemoryPool(std.DoublyLinkedList),
 // @intFromPtr(event_target) -> [{type, listener-linked-list}]
@@ -45,15 +52,27 @@ lookup: std.AutoHashMapUnmanaged(usize, std.ArrayList(TypeListeners)),
 dispatch_depth: usize,
 deferred_removals: std.ArrayList(struct { list: *std.DoublyLinkedList, listener: *Listener }),
 
-pub fn init(arena: Allocator) EventManagerBase {
+pub fn init(arena: Allocator, allocator: Allocator, list_allocator: Allocator) EventManagerBase {
     return .{
         .arena = arena,
+        .allocator = allocator,
+        .list_allocator = list_allocator,
         .lookup = .{},
         .list_pool = .empty,
         .listener_pool = .empty,
         .dispatch_depth = 0,
         .deferred_removals = .empty,
     };
+}
+
+// Frees `lookup` and its lists. Listeners, their linked lists and their
+// persisted functions belong to the arena and the owner's GlobalTracker.
+pub fn deinit(self: *EventManagerBase) void {
+    var it = self.lookup.valueIterator();
+    while (it.next()) |types| {
+        types.deinit(self.list_allocator);
+    }
+    self.lookup.deinit(self.allocator);
 }
 
 const TypeListeners = struct {
@@ -201,7 +220,7 @@ fn findHandler(list: *const std.DoublyLinkedList) ?*Listener {
 
 fn getOrCreateList(self: *EventManagerBase, target: *EventTarget, typ: []const u8) !struct { *std.DoublyLinkedList, String } {
     const arena = self.arena;
-    const gop = try self.lookup.getOrPut(arena, @intFromPtr(target));
+    const gop = try self.lookup.getOrPut(self.allocator, @intFromPtr(target));
     if (gop.found_existing == false) {
         gop.value_ptr.* = .empty;
     }
@@ -213,7 +232,7 @@ fn getOrCreateList(self: *EventManagerBase, target: *EventTarget, typ: []const u
     const type_string = try String.init(arena, typ, .{});
     const list = try self.list_pool.create(arena);
     list.* = .{};
-    try types.append(arena, .{ .typ = type_string, .list = list });
+    try types.append(self.list_allocator, .{ .typ = type_string, .list = list });
     return .{ list, type_string };
 }
 
@@ -279,7 +298,7 @@ pub fn removeTarget(self: *EventManagerBase, target: *EventTarget) void {
             // we leak this until the arena is cleared, no big deal
         }
     }
-    kv.value.deinit(self.arena);
+    kv.value.deinit(self.list_allocator);
 }
 
 /// Check if there are any listeners registered for a target/type combination.
