@@ -220,8 +220,7 @@ pub fn enqueueConnectedCallbackOnElement(comptime from_parser: bool, element: *E
 
             const name = custom._tag_name.str();
             if (frame.window._custom_elements._definitions.get(name)) |definition| {
-                const CustomElementRegistry = @import("../../CustomElementRegistry.zig");
-                CustomElementRegistry.upgradeCustomElement(custom, definition, frame) catch {};
+                try frame._ce_reactions.enqueueUpgrade(frame, custom, definition);
                 return;
             }
 
@@ -373,6 +372,11 @@ pub fn fireReaction(reaction: Reaction, frame: *Frame) void {
             // queue on the caller's frame, which might not be the element's
             // (e.g. iframe.contentDocument.body.innerHTML = '....')
             const owner = u.element.asNode().ownerFrame(frame) orelse frame;
+            // The reactions the upgrade queues (attributeChanged, connected)
+            // are this element's: they fire right after its constructor,
+            // before the next element's reactions.
+            const checkpoint = owner._ce_reactions.push();
+            defer owner._ce_reactions.popAndInvoke(checkpoint, owner);
             CustomElementRegistry.upgradeCustomElement(u.element, u.definition, owner) catch {};
         },
         .connected => |el| {

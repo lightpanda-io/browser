@@ -3619,6 +3619,9 @@ fn _insertNodeRelative(self: *Frame, comptime from_parser: bool, parent: *Node, 
         self.notifyChildInserted(parent, child);
     }
 
+    // Before any script runs: it can look up what it was inserted with.
+    try self.registerInserted(parent_root, parent_is_connected, child, opts);
+
     // Inserting into a not-yet-started script runs the script's
     // children-changed steps first, then the inserted nodes' own ready work
     // (whatwg/html#10188: the outer script executes before an inner one).
@@ -3635,7 +3638,11 @@ fn _insertNodeRelative(self: *Frame, comptime from_parser: bool, parent: *Node, 
         // types that have ready work), so pass the incumbent `self`.
         try self.nodeIsReadySubtree(child);
     }
+}
 
+// Adds the ids of an inserted node and its descendants to their new scope and,
+// if they became connected, enqueues their connectedCallbacks.
+fn registerInserted(self: *Frame, parent_root: *Node, parent_is_connected: bool, child: *Node, opts: InsertNodeOpts) !void {
     // nothing to register, and nothing can become connected.
     const new_id_map = idMapForRoot(parent_root) orelse {
         // The destination has no id scope, it's detached and outside of a
