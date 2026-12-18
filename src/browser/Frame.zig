@@ -4225,7 +4225,10 @@ pub fn resolveTargetFrame(self: *Frame, target_name: []const u8) TargetFrame {
 /// https://html.spec.whatwg.org/#get-an-element's-target
 pub fn elementTarget(self: *Frame, element: *Element) ?[]const u8 {
     if (element.getAttributeInterned("target")) |target| {
-        return target;
+        if (target.len != 0) {
+            // Chrome treats an empty target as absent (not per spec as far as I can tell)
+            return target;
+        }
     }
     const base_element = (self.document.querySelector(comptime .wrap("base[target]"), self) catch return null) orelse return null;
     return base_element.getAttributeInterned("target");
