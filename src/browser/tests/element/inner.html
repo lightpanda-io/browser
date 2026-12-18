@@ -298,7 +298,51 @@
   d.innerHTML = "<span style='white-space: normal'>x\ny</span>\nz";
   testing.expectEqual("x y\nz", d.innerText);
   d.remove();
+
+  // Collapsible spaces after a preserved newline start the line, so they go
+  const pre = document.createElement('div');
+  pre.style.whiteSpace = 'pre';
+  document.body.appendChild(pre);
+  pre.innerHTML = "a\n<span style='white-space: normal'>  b</span>";
+  testing.expectEqual("a\nb", pre.innerText);
+  pre.innerHTML = "a\n<span class=pl>  b</span>";
+  testing.expectEqual("a\nb", pre.innerText);
+  pre.innerHTML = "a\r\n<span style='white-space: normal'>  b</span>";
+  testing.expectEqual("a\nb", pre.innerText);
+  pre.innerHTML = "a <span style='white-space: normal'>  b</span>";
+  testing.expectEqual("a  b", pre.innerText);
+  pre.remove();
   style.remove();
+}
+</script>
+
+<script id=innerTextFormFeed>
+{
+  // Only space, tab and newlines collapse. Form feed and vertical tab are
+  // ordinary characters, whatever white-space says. Values from Chrome 159.
+  const cases = [
+    ['a \f b', 'a \f b'],
+    ['a\fb', 'a\fb'],
+    ['\fa\f', '\fa\f'],
+    ['a<span>\f</span>b', 'a\fb'],
+    ['a \v b', 'a \v b'],
+  ];
+  const d = document.createElement('div');
+  document.body.appendChild(d);
+  for (const ws of ['normal', 'pre-line']) {
+    d.style.whiteSpace = ws;
+    for (const [html, expected] of cases) {
+      d.innerHTML = html;
+      testing.expectEqual(expected, d.innerText);
+    }
+  }
+  d.style.whiteSpace = '';
+  d.innerHTML = '<span style="text-transform:uppercase">a \f b</span>';
+  testing.expectEqual('A \f B', d.innerText);
+  // The parser counts form feed as whitespace, so it is dropped between cells
+  d.innerHTML = '<table><tr><td>a</td>\f<td>b</td></tr></table>';
+  testing.expectEqual('a\tb', d.innerText);
+  d.remove();
 }
 </script>
 
