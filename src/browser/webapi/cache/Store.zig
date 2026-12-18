@@ -136,6 +136,10 @@ pub const Bucket = struct {
         return self.entries.items[idx];
     }
 
+    // Deviates from the spec to match Chrome: the spec (and Firefox) only
+    // replaces entries whose Vary'd request headers match, keeping one entry
+    // per variant. Chrome replaces whatever is stored at the url, so there is
+    // at most one entry per url. match and delete still honor Vary.
     pub fn put(self: *Bucket, allocator: Allocator, entry: *Entry) !void {
         try self.entries.ensureUnusedCapacity(allocator, 1);
         // remove and add, so that it gets placed at the end
