@@ -312,6 +312,8 @@ test "preload: prescan" {
         \\<script type="module" src="/serve-count/unit_m.js"></script>
         \\<script src="/serve-count/unit_skipped.js" nomodule></script>
         \\<script type="application/json" src="/serve-count/unit_data.js"></script>
+        \\<script type=" application/x-javascript" src="/serve-count/unit_legacy.js"></script>
+        \\<script language="vbscript" src="/serve-count/unit_vbscript.js"></script>
         \\<script src="data:text/javascript,window.unit_data_url = 1;"></script>
         \\<script type="module" src="data:text/javascript,window.unit_data_module = 1;"></script>
         \\<script src=" "></script>
@@ -329,8 +331,9 @@ test "preload: prescan" {
     );
 
     const sm = &frame._script_manager;
-    try testing.expectEqual(2, sm.preloaded_scripts.count());
+    try testing.expectEqual(3, sm.preloaded_scripts.count());
     try testing.expectEqual(true, sm.preloaded_scripts.contains("http://127.0.0.1:9582/serve-count/unit_a.js"));
+    try testing.expectEqual(true, sm.preloaded_scripts.contains("http://127.0.0.1:9582/serve-count/unit_legacy.js"));
     try testing.expectEqual(true, sm.preloaded_scripts.contains("http://127.0.0.1:9582/serve-count/sub/based.js"));
 
     try testing.expectEqual(1, sm.base.imported_modules.count());

@@ -655,6 +655,47 @@ pub fn isText(mime: *const Mime) bool {
     };
 }
 
+// https://mimesniff.spec.whatwg.org/#javascript-mime-type-essence-match
+// `essence` is a type/subtype with no parameters; matched case-insensitively.
+pub fn isJavaScriptEssence(essence: []const u8) bool {
+    const slash = std.mem.indexOfScalar(u8, essence, '/') orelse return false;
+    const subtype = essence[slash + 1 ..];
+    if (std.ascii.eqlIgnoreCase(essence[0..slash], "text")) {
+        return javascript_text_subtypes.has(subtype);
+    }
+    return std.ascii.eqlIgnoreCase(essence[0..slash], "application") and javascript_application_subtypes.has(subtype);
+}
+
+// Whether "text/" ++ `subtype` is a JavaScript MIME type, matched
+// case-insensitively. Used for a <script language> attribute.
+pub fn isJavaScriptTextSubtype(subtype: []const u8) bool {
+    return javascript_text_subtypes.has(subtype);
+}
+
+// https://mimesniff.spec.whatwg.org/#javascript-mime-type
+// Keep in sync with is_javascript_type in src/rust/html5ever/prescan.rs.
+const javascript_text_subtypes = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+    .{"ecmascript"},
+    .{"javascript"},
+    .{"javascript1.0"},
+    .{"javascript1.1"},
+    .{"javascript1.2"},
+    .{"javascript1.3"},
+    .{"javascript1.4"},
+    .{"javascript1.5"},
+    .{"jscript"},
+    .{"livescript"},
+    .{"x-ecmascript"},
+    .{"x-javascript"},
+});
+
+const javascript_application_subtypes = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+    .{"ecmascript"},
+    .{"javascript"},
+    .{"x-ecmascript"},
+    .{"x-javascript"},
+});
+
 // The text/* subtypes Chrome downloads when navigated to, rather than showing
 // them (kUnsupportedTextTypes in Chrome's net/base/mime_util.cc).
 const downloaded_text_subtypes = std.StaticStringMap(void).initComptime(.{

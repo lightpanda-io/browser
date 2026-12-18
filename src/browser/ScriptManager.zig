@@ -23,6 +23,7 @@ const HttpClient = @import("../network/HttpClient.zig");
 
 const js = @import("js/js.zig");
 const URL = @import("URL.zig");
+const Mime = @import("Mime.zig");
 const Frame = @import("Frame.zig");
 const ScriptManagerBase = @import("ScriptManagerBase.zig");
 
@@ -212,6 +213,27 @@ fn waitForPreload(self: *ScriptManager, url: [:0]const u8) ?*Script {
     }
 }
 
+// https://html.spec.whatwg.org/#prepare-the-script-element, the "type string"
+fn scriptKind(element: *const Element) ?Script.Extra.FrameExtra.Kind {
+    const script_type = element.getAttributeInterned("type") orelse {
+        const language = element.getAttributeSafe(comptime .wrap("language")) orelse return .javascript;
+        // the type is "text/" + language
+        return if (language.len == 0 or Mime.isJavaScriptTextSubtype(language)) .javascript else null;
+    };
+    if (script_type.len == 0 or Mime.isJavaScriptEssence(std.mem.trim(u8, script_type, "\t\n\x0c\r "))) {
+        return .javascript;
+    }
+    // Like Chrome, whitespace around these isn't trimmed.
+    if (std.ascii.eqlIgnoreCase(script_type, "module")) {
+        return .module;
+    }
+    if (std.ascii.eqlIgnoreCase(script_type, "importmap")) {
+        return .importmap;
+    }
+    // A data block: application/json, application/ld+json, text/template, ...
+    return null;
+}
+
 pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_element: *Element.Html.Script, comptime ctx: []const u8) !void {
     if (script_element._executed) {
         // If a script tag gets dynamically created and added to the dom:
@@ -231,29 +253,7 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
         return;
     }
 
-    const kind: Script.Extra.FrameExtra.Kind = blk: {
-        const script_type = element.getAttributeInterned("type") orelse break :blk .javascript;
-        if (script_type.len == 0) {
-            break :blk .javascript;
-        }
-        if (std.ascii.eqlIgnoreCase(script_type, "application/javascript")) {
-            break :blk .javascript;
-        }
-        if (std.ascii.eqlIgnoreCase(script_type, "text/javascript")) {
-            break :blk .javascript;
-        }
-        if (std.ascii.eqlIgnoreCase(script_type, "module")) {
-            break :blk .module;
-        }
-        if (std.ascii.eqlIgnoreCase(script_type, "importmap")) {
-            break :blk .importmap;
-        }
-
-        // "type" could be anything, but only the above are ones we need to process.
-        // Common other ones are application/json, application/ld+json, text/template
-
-        return;
-    };
+    const kind = scriptKind(element) orelse return;
 
     const frame = self.frame;
     const base_url = frame.base();
