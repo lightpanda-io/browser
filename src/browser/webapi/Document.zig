@@ -534,14 +534,19 @@ pub fn extent(self: *Document) Extent {
     if (html_body) |b| {
         const body = b.asElement();
         const html_declared = if (self.getDocumentElement()) |html| @max(style_manager.rootHeight(html) orelse 0, style_manager.rootMinHeight(html)) else 0;
-        // From html's top: a margin above body moves it down
-        size.height = @max(layout.bodyOffset(body, frame) + self.bodyHeight(body), html_declared);
-        size.width = style_manager.inlineSize(body, .width) orelse 0;
-        var children: TreeWalker.FlatChildren = .init(body.asNode(), .{ .frame = frame });
-        while (children.next()) |node| {
-            const el = node.is(Element) orelse continue;
-            if (!style_manager.hasDisplayNone(el)) {
-                size.width = @max(size.width, el.getElementAxis(frame, .width).value);
+        // A fixed body, like any fixed subtree, cannot extend the window's scroll range.
+        if (style_manager.position(body) == .fixed) {
+            size.height = html_declared;
+        } else {
+            // From html's top: a margin above body moves it down
+            size.height = @max(layout.bodyOffset(body, frame) + self.bodyHeight(body), html_declared);
+            size.width = style_manager.inlineSize(body, .width) orelse 0;
+            var children: TreeWalker.FlatChildren = .init(body.asNode(), .{ .frame = frame });
+            while (children.next()) |node| {
+                const el = node.is(Element) orelse continue;
+                if (!style_manager.hasDisplayNone(el)) {
+                    size.width = @max(size.width, el.getElementAxis(frame, .width).value);
+                }
             }
         }
     } else if (self.getDocumentElement()) |root| {
