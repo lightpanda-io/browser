@@ -230,9 +230,10 @@ pub fn init(session: *Session) !*PageGroup {
         ._recycling = .init(arena.allocator()),
         .globals = .init(session.browser.app.allocator),
         .identity = .{ .allocator = session.browser.app.allocator },
-        .event_listeners = .init(arena.allocator()),
+        .event_listeners = undefined,
     };
     self.recycling = self._recycling.allocator();
+    self.event_listeners = .init(self.arena, session.browser.app.allocator, self.recycling);
     return self;
 }
 
@@ -350,6 +351,7 @@ fn deinit(self: *PageGroup) void {
     }
 
     self.globals.deinit();
+    self.event_listeners.deinit();
 
     if (comptime lp.IS_DEBUG) {
         std.debug.assert(self.origins.count() == 0);
