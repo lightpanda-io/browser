@@ -2776,6 +2776,34 @@ test "cdp.page: setDocumentContent replaces the document" {
     try ctx.expectSentError(-32000, "No frame for given id found", .{ .id = 62 });
 }
 
+// A URL matches about:blank whatever its query and fragment:
+// https://html.spec.whatwg.org/multipage/urls-and-fetching.html#matches-about:blank
+test "cdp.page: navigate to about:blank with a query and a fragment" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-AB", .url = "hi.html", .target_id = "FID-000000000X".* });
+
+    try ctx.processMessage(.{ .id = 2, .method = "Page.navigate", .params = .{ .url = "about:blank?new-document#x" } });
+    try testing.waitForPage(bc);
+    _ = try testing.sentResult(&ctx, 2);
+
+    const frame = (try testing.firstTarget(bc)).mainFrame().?;
+    try testing.expectEqualSlices(u8, "about:blank?new-document#x", frame.url);
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    const v = try ls.local.exec(
+        \\location.href === 'about:blank?new-document#x' &&
+        \\location.search === '?new-document' &&
+        \\location.hash === '#x' &&
+        \\document.URL === 'about:blank?new-document#x' &&
+        \\document.readyState === 'complete'
+    , null);
+    try testing.expect(v.toBool());
+}
+
 test "cdp.page: setDocumentContent refuses while the document is still loading" {
     var ctx = try testing.context();
     defer ctx.deinit();
