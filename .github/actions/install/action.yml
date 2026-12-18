@@ -10,10 +10,14 @@ inputs:
     description: 'OS used to select the v8 lib'
     required: false
     default: 'linux'
+  libc:
+    description: 'LIBC used to select the v8 lib'
+    required: false
+    default: 'glibc'
   zig-v8:
     description: 'zig v8 version to install'
     required: false
-    default: 'v0.6.6'
+    default: 'v0.6.7'
   v8:
     description: 'v8 version to install'
     required: false
@@ -23,7 +27,7 @@ inputs:
     required: false
     default: '~/.cache'
   debug:
-    description: 'enable v8 pre-built debug version, only available for linux x86_64'
+    description: 'enable v8 pre-built debug version, only available for linux x86_64 glibc (ignored on musl)'
     required: false
     default: 'false'
 
@@ -32,7 +36,7 @@ runs:
 
   steps:
     - name: Install apt deps
-      if: ${{ inputs.os == 'linux' }}
+      if: inputs.os == 'linux'
       shell: bash
       run: |
         sudo apt-get update
@@ -60,7 +64,7 @@ runs:
       id: zig-cache-key
       shell: bash
       env:
-        PREFIX: zig-cache-${{ runner.os }}_${{ runner.arch }}-${{ inputs.os }}_${{ inputs.arch }}${{ inputs.debug == 'true' && '_debug' || '' }}-${{ github.job }}-
+        PREFIX: zig-cache-${{ runner.os }}_${{ runner.arch }}-${{ inputs.os }}_${{ inputs.arch }}${{ inputs.libc == 'musl' && '_musl' || '' }}${{ inputs.debug == 'true' && '_debug' || '' }}-${{ github.job }}-
         HASH: ${{ hashFiles('build.zig', 'build.zig.zon', 'src/rust/Cargo.lock') }}
       run: |
         echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
@@ -103,6 +107,9 @@ runs:
     - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c # master
       with:
         toolchain: stable
+        # -Dtarget=<arch>-linux-musl makes cargo build for the musl triple,
+        # which needs its std installed.
+        targets: ${{ inputs.libc == 'musl' && format('{0}-unknown-linux-musl', inputs.arch) || '' }}
     - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       with:
         workspaces: src/rust
@@ -114,20 +121,20 @@ runs:
         cache-name: cache-v8
       with:
         path: ${{ inputs.cache-dir }}/v8
-        key: libc_v8_${{ inputs.v8 }}_${{ inputs.os }}_${{ inputs.arch }}_${{ inputs.zig-v8 }}${{inputs.debug == 'true' && '_debug' || '' }}.a
+        key: libc_v8_${{ inputs.v8 }}_${{ inputs.os }}_${{ inputs.arch }}${{ inputs.libc == 'musl' && '_musl' || '' }}_${{ inputs.zig-v8 }}${{ inputs.debug == 'true' && inputs.libc == 'glibc' && '_debug' || '' }}.a
 
-    - if: ${{ steps.cache-v8.outputs.cache-hit != 'true' }}
+    - if:  steps.cache-v8.outputs.cache-hit != 'true'
       shell: bash
       run: |
         mkdir -p ${{ inputs.cache-dir }}/v8
 
-        wget -O ${{ inputs.cache-dir }}/v8/libc_v8.a https://github.com/lightpanda-io/zig-v8-fork/releases/download/${{ inputs.zig-v8 }}/libc_v8_${{ inputs.v8 }}_${{ inputs.os }}_${{ inputs.arch }}${{inputs.debug == 'true' && '_debug' || '' }}.a
+        wget -O ${{ inputs.cache-dir }}/v8/libc_v8.a https://github.com/lightpanda-io/zig-v8-fork/releases/download/${{ inputs.zig-v8 }}/libc_v8_${{ inputs.v8 }}_${{ inputs.os }}_${{ inputs.arch }}${{ inputs.libc == 'musl' && '_musl' || '' }}${{ inputs.debug == 'true' && inputs.libc == 'glibc' && '_debug' || '' }}.a
 
     - name: install v8
       shell: bash
       run: |
         mkdir -p v8
-        ln -s ${{ inputs.cache-dir }}/v8/libc_v8.a v8/libc_v8${{inputs.debug == 'true' && '_debug' || '' }}.a
+        ln -s ${{ inputs.cache-dir }}/v8/libc_v8.a v8/libc_v8${{ inputs.debug == 'true' && inputs.libc == 'glibc' && '_debug' || '' }}.a
 
     # The shared V8 lib, for -Ddev_fast builds (the v8 snapshot creator).
     # zig-v8-fork only publishes it for linux x86_64. Its own cache: the .a
@@ -136,19 +143,19 @@ runs:
     # directory (the symlink's target, under cache-dir).
     - name: Cache v8 shared lib
       id: cache-v8-so
-      if: ${{ inputs.os == 'linux' && inputs.arch == 'x86_64' }}
+      if: inputs.os == 'linux' && inputs.arch == 'x86_64' && inputs.libc == 'glibc'
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
       with:
         path: ${{ inputs.cache-dir }}/v8-so
         key: libc_v8_${{ inputs.v8 }}_${{ inputs.os }}_${{ inputs.arch }}_${{ inputs.zig-v8 }}.so
 
-    - if: ${{ inputs.os == 'linux' && inputs.arch == 'x86_64' && steps.cache-v8-so.outputs.cache-hit != 'true' }}
+    - if: inputs.os == 'linux' && inputs.arch == 'x86_64' && inputs.libc == 'glibc' && steps.cache-v8-so.outputs.cache-hit != 'true'
       shell: bash
       run: |
         mkdir -p ${{ inputs.cache-dir }}/v8-so
         wget -O ${{ inputs.cache-dir }}/v8-so/libc_v8.so https://github.com/lightpanda-io/zig-v8-fork/releases/download/${{ inputs.zig-v8 }}/libc_v8_${{ inputs.v8 }}_${{ inputs.os }}_${{ inputs.arch }}.so
 
     - name: install v8 shared lib
-      if: ${{ inputs.os == 'linux' && inputs.arch == 'x86_64' }}
+      if: inputs.os == 'linux' && inputs.arch == 'x86_64' && inputs.libc == 'glibc'
       shell: bash
       run: ln -s ${{ inputs.cache-dir }}/v8-so/libc_v8.so v8/libc_v8.so
