@@ -114,7 +114,7 @@ _positioned_scroll_extent: ?struct {
     extent: Extent,
 } = null,
 // Ordered stack of currently-showing popovers
-_open_popovers: std.ArrayList(*Element) = .empty,
+_open_popovers: std.ArrayList(struct { element: *Element, previous: ?*Element }) = .empty,
 // Ordered stack of dialogs opened with showModal(), topmost last. Stands in
 // for the top layer and the close watchers those dialogs establish.
 _modal_dialogs: std.ArrayList(*Element.Html.Dialog) = .empty,

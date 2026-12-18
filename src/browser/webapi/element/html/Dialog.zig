@@ -316,3 +316,29 @@ test "WebApi: HTML.Dialog focus routes the next key" {
         try testing.expectString(case[1], try recipient.toStringSliceWithAlloc(testing.arena_allocator));
     }
 }
+
+test "WebApi: Escape dismisses the active popover before its modal dialog" {
+    const page = try testing.pageTest("element/html/dialog_close_request.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\A.innerHTML = '<button id="trigger">Show</button><div popover id="menu"><input></div><div popover="manual" id="manual"></div>';
+        \\A.showModal();
+        \\trigger.focus();
+        \\menu.showPopover();
+        \\menu.firstChild.focus();
+        \\manual.showPopover();
+        \\preventKeydown = true;
+    , null);
+    try pressEscape(frame);
+    try testing.expect((try ls.local.compileAndRun("menu.matches(':popover-open')", null)).toBool());
+    _ = try ls.local.compileAndRun("preventKeydown = false", null);
+    try pressEscape(frame);
+    try testing.expect((try ls.local.compileAndRun("!menu.matches(':popover-open') && manual.matches(':popover-open') && A.open && document.activeElement === trigger", null)).toBool());
+    try pressEscape(frame);
+    try testing.expect((try ls.local.compileAndRun("!A.open", null)).toBool());
+}
