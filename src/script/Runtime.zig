@@ -1952,6 +1952,35 @@ test "agent script runtime: re-goto on the same page object replaces its page" {
     );
 }
 
+test "agent script runtime: a relative goto resolves only against its own page" {
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try runTestScript(runtime,
+        \\const a = new Page();
+        \\await a.goto("http://localhost:9582/src/browser/tests/mcp_nav.html");
+        \\await a.evaluate("window.marker = 'kept'");
+        \\await a.goto("#top");
+        \\const kept = await a.evaluate("window.marker + ' ' + location.hash");
+        \\if (kept !== "kept #top") throw new Error("a fragment goto reloaded the page: " + kept);
+        \\await a.goto("/src/browser/tests/mcp_actions.html");
+        \\const path = await a.evaluate("location.pathname");
+        \\if (path !== "/src/browser/tests/mcp_actions.html") throw new Error("re-goto resolved wrong: " + path);
+        \\let caught = "";
+        \\try {
+        \\  await new Page().goto("/src/browser/tests/mcp_nav.html");
+        \\} catch (e) {
+        \\  caught = String(e);
+        \\}
+        \\if (caught === "") throw new Error("a fresh page resolved a relative url against another page");
+    );
+}
+
 test "agent script runtime: a failed navigation rejects the goto promise" {
     testing.silenceLog(&.{.frame});
 
