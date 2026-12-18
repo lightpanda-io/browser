@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<body>
+<script src="../testing.js"></script>
+
+<!--
+  A script that runs in the child while only the parent's realm is mid-call:
+  the parent's own native (Node.prototype.appendChild, Document.prototype.write)
+  is called on a child node, so the child's context never enters a call. No
+  microtask checkpoint and no task may run until the parent's stack is empty.
+-->
+
+<iframe id=f1 src="support/win_a.html"></iframe>
+<iframe id=f2 src="support/win_a.html"></iframe>
+<iframe id=f3 src="support/win_a.html"></iframe>
+<iframe id=f4 src="support/win_a.html"></iframe>
+
+<script>
+  function insertScript(cw, text) {
+    const s = cw.document.createElement('script');
+    s.textContent = text;
+    Node.prototype.appendChild.call(cw.document.body, s);
+  }
+
+  // The body runs from a task (the load event), not from a microtask: no
+  // checkpoint is already in progress. The checks run from a later task.
+  function task(body) {
+    testing.async().then((state) => {
+      window.addEventListener('load', () => {
+        const check = body();
+        setTimeout(() => {
+          state.resolve();
+          state.done(check);
+        }, 0);
+      });
+    });
+  }
+</script>
+
+<script id=parent_microtask_not_run_around_child_script>
+  task(() => {
+    const cw = $('#f1').contentWindow;
+    const log = [];
+    window.log1 = log;
+
+    Promise.resolve().then(() => log.push('parent microtask'));
+    cw.Promise.resolve().then(() => log.push('child microtask'));
+    insertScript(cw, "parent.log1.push('script')");
+    log.push('after insert');
+
+    const sync = log.join(',');
+    return () => {
+      testing.expectEqual('script,after insert', sync);
+      testing.expectEqual('script,after insert,parent microtask,child microtask', log.join(','));
+    };
+  });
+</script>
+
+<script id=child_script_queued_microtask_waits>
+  task(() => {
+    const cw = $('#f2').contentWindow;
+    const log = [];
+    window.log2 = log;
+
+    // the microtask is queued by the child's script, in the child's realm
+    insertScript(cw, "Promise.resolve().then(() => parent.log2.push('child microtask')); parent.log2.push('script')");
+    log.push('after insert');
+
+    const sync = log.join(',');
+    return () => {
+      testing.expectEqual('script,after insert', sync);
+      testing.expectEqual('script,after insert,child microtask', log.join(','));
+    };
+  });
+</script>
+
+<script id=child_observer_record_survives>
+  task(() => {
+    const cw = $('#f3').contentWindow;
+    let delivered = 0;
+    const mo = new cw.MutationObserver(() => delivered += 1);
+    mo.observe(cw.document.body, { childList: true });
+
+    window.seen3 = null;
+    insertScript(cw, "parent.seen3 = 'ran'");
+    const seen = window.seen3;
+    const delivered_sync = delivered;
+    const records = mo.takeRecords().length;
+    mo.disconnect();
+    return () => {
+      testing.expectEqual('ran', seen);
+      testing.expectEqual(0, delivered_sync);
+      testing.diverges("a parent-realm insertion into a child node isn't recorded for the child's observer", () => {
+        testing.expectEqual(0, records);
+      });
+    };
+  });
+</script>
+
+<script id=parent_write_into_child>
+  task(() => {
+    const cw = $('#f4').contentWindow;
+    const log = [];
+    window.log4 = log;
+
+    Promise.resolve().then(() => log.push('parent microtask'));
+    cw.Promise.resolve().then(() => log.push('child microtask'));
+    // the parent's open/write/close on the child's document
+    Document.prototype.open.call(cw.document);
+    Document.prototype.write.call(cw.document, "<body><script>parent.log4.push('script 1')</" + "script><p>x</p><script>parent.log4.push('script 2')</" + "script>");
+    log.push('after write');
+    Document.prototype.close.call(cw.document);
+    log.push('after close');
+
+    const sync = log.join(',');
+    return () => {
+      testing.expectEqual('script 1,script 2,after write,after close', sync);
+      testing.expectEqual('script 1,script 2,after write,after close,parent microtask,child microtask', log.join(','));
+    };
+  });
+</script>

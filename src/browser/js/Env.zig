@@ -63,6 +63,8 @@ var class_id_once = lp.once(initClassIds);
 // The `types` parameter is a tuple of Zig structures we want to bind to V8.
 const Env = @This();
 
+const LOCAL_ARENA_RETAIN = 1024 * 16;
+
 app: *App,
 
 allocator: Allocator,
@@ -101,6 +103,13 @@ private_symbols: PrivateSymbols,
 disabled_api_names: DisabledApiNames,
 
 microtask_queues_are_running: bool,
+
+// An arena with a lifetime guaranteed to be for exactly 1 invoking of a Zig
+// function from JS: every return to JS resets it, whichever context made the
+// call. One for the isolate, since "no JS runs between the allocation and its
+// last use" is a promise about the isolate's stack, not about one context.
+_local_arena: *lp.Arena,
+local_arena: Allocator,
 
 // Task ids and the running task's tag (see Attribution.zig).
 attribution: Attribution,
@@ -222,6 +231,9 @@ pub fn init(app: *App, opts: InitOpts) !Env {
         disabled_api_names = DisabledApiNames.init(isolate_handle);
     }
 
+    const local_arena = try app.arena_pool.acquire(.medium, "Env.local_arena");
+    errdefer local_arena.release();
+
     var inspector: ?*js.Inspector = null;
     if (opts.with_inspector) {
         inspector = try Inspector.init(allocator, isolate_handle);
@@ -241,6 +253,8 @@ pub fn init(app: *App, opts: InitOpts) !Env {
         .private_symbols = private_symbols,
         .disabled_api_names = disabled_api_names,
         .microtask_queues_are_running = false,
+        ._local_arena = local_arena,
+        .local_arena = local_arena.allocator(),
         .gc_request_min = app.config.v8GCRequestMin(),
         .eternal_function_templates = eternal_function_templates,
     };
@@ -269,6 +283,7 @@ pub fn deinit(self: *Env) void {
     allocator.free(self.templates);
     allocator.free(self.eternal_function_templates);
     self.private_symbols.deinit();
+    self._local_arena.release();
 
     // This has to be before it's destroyed, since the handle has to exist to
     // be able to notify the platform about it. Documentation hits at this order:
@@ -280,11 +295,17 @@ pub fn deinit(self: *Env) void {
     allocator.destroy(self.isolate_params);
 }
 
+// In debug, free back to the backing allocator so a stale pointer trips the
+// SafeAllocator's use-after-free detection; in release, retain a buffer to
+// avoid realloc churn.
+pub fn resetLocalArena(self: *Env) void {
+    _ = self._local_arena._arena.reset(if (comptime lp.IS_DEBUG) .free_all else .{ .retain_with_limit = LOCAL_ARENA_RETAIN });
+}
+
 const ContextParams = struct {
     identity: *js.Identity,
     identity_arena: Allocator,
     call_arena: Allocator,
-    local_arena: Allocator,
     debug_name: []const u8 = "Context",
     // For an isolated world, this is the main world of its `Frame`.
     main_world: ?*Context = null,
@@ -387,7 +408,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
         .handle = context_global,
         .templates = self.templates,
         .call_arena = params.call_arena,
-        .local_arena = params.local_arena,
+        .local_arena = self.local_arena,
         .microtask_queue = microtask_queue,
         .script_manager = if (comptime is_frame) &global._script_manager.base else &global._script_manager,
         .scheduler = .init(context_arena.allocator(), &self.attribution, &page.settle),
@@ -405,7 +426,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
         .page = context.page,
         .session = page.session,
         .call_arena = params.call_arena,
-        .local_arena = params.local_arena,
+        .local_arena = self.local_arena,
         ._factory = global._factory,
         ._scheduler = &context.scheduler,
     };
