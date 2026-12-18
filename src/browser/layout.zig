@@ -1081,7 +1081,10 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     const fill = StyleManager.fill_check.enter(style_manager);
     defer StyleManager.fill_check.exit(fill);
 
-    const child_flow = style_manager.childFlow(self);
+    // A native select lays its options out as alternatives even when the
+    // control itself is inline-flex. Its intrinsic width is the widest option.
+    const select = self.is(Element.Html.Select);
+    const child_flow = if (select != null) .block else style_manager.childFlow(self);
     const in_row = child_flow != .block;
     // A wrapping grid's columns aren't counted: its items are summed as one
     // line, already more than it takes
@@ -1121,13 +1124,17 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
             line = 0;
             continue;
         }
-        const width = widthContribution(el, mode, owner);
+        // A collapsed select shows the label, not the padded popup row.
+        const width = if (select != null and select.?.isMenuList() and el.getTag() == .option)
+            contentWidth(el, mode, owner)
+        else
+            widthContribution(el, mode, owner);
         if (child_flow == .row) {
             // The text before an item is an item of its own, gaps included,
             // as rowFit counts it
             line = addRowText(line, &text, gap);
         }
-        if (in_row or role != .block) {
+        if (select == null and (in_row or role != .block)) {
             if (line > 0) {
                 line += gap;
             }
@@ -1243,7 +1250,10 @@ pub fn LineText(comptime mode: ContentMode) type {
             const white_space = style_manager.whiteSpace(self.parent);
             self.wrap = .{
                 .line_width = textLineWidth(self.parent, mode, white_space, owner),
-                .font_size = style_manager.computedFontSize(self.parent),
+                .font_size = if (self.parent.getTag() == .option)
+                    style_manager.cascadedFontSize(owner.local_arena, self.parent)
+                else
+                    style_manager.computedFontSize(self.parent),
                 .white_space = white_space,
             };
             self.wrap.?.add(data);

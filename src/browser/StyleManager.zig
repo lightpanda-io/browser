@@ -1172,9 +1172,9 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
 /// img/iframe sizes (Element.getElementAxis), SVG's font-size presentation
 /// attribute (computedFontSizeAt) and a <br>'s clear (Geometry.finish).
 const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
-    .{"class"}, .{"id"},      .{"style"}, .{"hidden"}, .{"type"},
-    .{"open"},  .{"popover"}, .{"width"}, .{"height"}, .{"font-size"},
-    .{"clear"},
+    .{"class"}, .{"id"},       .{"style"}, .{"hidden"}, .{"type"},
+    .{"open"},  .{"popover"},  .{"width"}, .{"height"}, .{"font-size"},
+    .{"clear"}, .{"multiple"},
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
 });
 
@@ -12216,6 +12216,22 @@ fn parseFontSize(self: *StyleManager, source: anytype, raw: []const u8, parent: 
     if (std.ascii.eqlIgnoreCase(value, "larger")) {
         return self.computedFontSizeAt(source, parent, hops) * 1.2;
     }
+    if (value.len > 5 and value[value.len - 1] == ')') {
+        const maximum = std.ascii.eqlIgnoreCase(value[0..4], "max(");
+        if (maximum or std.ascii.eqlIgnoreCase(value[0..4], "min(")) {
+            var args = std.mem.splitScalar(u8, value[4 .. value.len - 1], ',');
+            var result: ?f64 = null;
+            while (args.next()) |arg| {
+                const size = self.fontLength(source, std.mem.trim(u8, arg, &std.ascii.whitespace), parent, hops) orelse return null;
+                if (result == null or (if (maximum) size > result.? else size < result.?)) result = size;
+            }
+            return result;
+        }
+    }
+    return self.fontLength(source, value, parent, hops);
+}
+
+fn fontLength(self: *StyleManager, source: anytype, value: []const u8, parent: ?*Element, hops: u8) ?f64 {
     if (Calc.isCalc(value)) {
         var parser: Calc.Parser = .{ .tokenizer = .{ .input = value } };
         const calc = parser.calc() orelse return null;
