@@ -78,3 +78,22 @@
     testing.expectEqual('number', typeof now);
   }
 </script>
+
+<script id=document_animations>
+  {
+    const target = document.documentElement.appendChild(document.createElement('div'));
+    const a = target.animate(null, { duration: 100 });
+    const b = target.animate(null, { duration: 100 });
+    b.pause();
+    const snapshot = document.getAnimations();
+    testing.expectEqual(2, snapshot.length);
+    testing.expectTrue(snapshot[0] === a && snapshot[1] === b);
+    testing.expectTrue(snapshot[0].finished instanceof Promise);
+    a.finish();
+    testing.expectEqual(1, document.getAnimations().length);
+    b.cancel();
+    testing.expectEqual(0, document.getAnimations().length);
+    testing.expectEqual(2, snapshot.length);
+    target.remove();
+  }
+</script>
