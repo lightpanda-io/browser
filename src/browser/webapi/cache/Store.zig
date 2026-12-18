@@ -112,6 +112,7 @@ pub const Query = struct {
     url: []const u8,
     headers: []const [2][]const u8 = &.{},
     ignore_search: bool = false,
+    ignore_vary: bool = false,
 };
 
 pub const Bucket = struct {
@@ -169,7 +170,7 @@ pub const Bucket = struct {
         const url = if (query.ignore_search) withoutSearch(query.url) else URL.stripFragment(query.url);
         for (self.entries.items[start..], start..) |entry, i| {
             const entry_url = if (query.ignore_search) entry.url_no_search else entry.url;
-            if (std.mem.eql(u8, entry_url, url) and entry.varyMatches(query.headers)) {
+            if (std.mem.eql(u8, entry_url, url) and (query.ignore_vary or entry.varyMatches(query.headers))) {
                 return i;
             }
         }
@@ -347,6 +348,13 @@ test "Cache - Store: vary" {
 
     try testing.expectEqual(false, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "application/json" }} }));
     try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }));
+    try testing.expectEqual(0, bucket.entries.items.len);
+
+    try bucket.put(origin.allocator, try testVaryEntry("json", &.{.{ "accept", "application/json" }}));
+    try testing.expectEqual("json", bucket.match(.{ .url = "https://a.com/x", .ignore_vary = true }).?.body);
+    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/y", .ignore_vary = true }));
+    try testing.expectEqual("json", bucket.match(.{ .url = "https://a.com/x?q=1", .headers = &.{.{ "accept", "text/html" }}, .ignore_search = true, .ignore_vary = true }).?.body);
+    try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }}, .ignore_vary = true }));
     try testing.expectEqual(0, bucket.entries.items.len);
 
     const opaque_entry = try testVaryEntry("opaque", &.{.{ "accept", "application/json" }});
