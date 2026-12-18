@@ -5568,6 +5568,7 @@ pub fn containingBlock(self: *StyleManager, el: *Element) ?*Element {
     switch (self.visibilityProps(el).position) {
         .fixed => return null,
         .absolute => {
+            if (el.hasAttributeInterned("popover") and popover.isOpen(el, self.frame)) return null;
             var current = self.boxParent(el);
             while (current) |c| : (current = self.boxParent(c)) {
                 if (self.visibilityProps(c).position != .static) {
@@ -9621,6 +9622,14 @@ const Visibility = struct {
         // [hidden=until-found i]:not(embed) { content-visibility: hidden }
         if (priorities.get(.content_hidden) == 0 and el.isHiddenUntilFound()) {
             p.content_hidden = true;
+        }
+        if (el.hasAttributeInterned("popover")) {
+            if (priorities.get(.position) == 0) {
+                p.position = .fixed;
+            } else if (!p.position.outOfFlow() and popover.isOpen(el, frame)) {
+                // In the top layer, static and relative boxes compute to absolute.
+                p.position = .absolute;
+            }
         }
         p.caption = p.keyword == .table_caption or (p.keyword == .ua and el.getTag() == .caption);
         p.line_break = el.getTag() == .br;

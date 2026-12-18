@@ -1864,3 +1864,18 @@
     sheet.remove();
   }
 </script>
+
+<script id="popoverPosition">
+{
+  const panel = document.createElement('div');
+  panel.popover = 'auto';
+  panel.style.cssText = 'inset: auto; margin: 0; left: 8px; top: 16px';
+  document.body.appendChild(panel);
+  panel.showPopover();
+  testing.expectEqual(8, panel.getBoundingClientRect().left);
+  testing.expectEqual(16, panel.getBoundingClientRect().top);
+  panel.style.position = 'relative';
+  testing.expectEqual('absolute', getComputedStyle(panel).position);
+  panel.remove();
+}
+</script>
