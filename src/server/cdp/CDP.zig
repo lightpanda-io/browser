@@ -1136,7 +1136,6 @@ pub const IsolatedWorld = struct {
         // call depth returns to 0, which would free the data of another frame's
         // in-flight call if they shared one.
         call_arena: *lp.Arena,
-        local_arena: *lp.Arena,
     };
 
     pub fn deinit(self: *IsolatedWorld) void {
@@ -1175,14 +1174,10 @@ pub const IsolatedWorld = struct {
         const call_arena = try browser.arena_pool.acquire(.tiny, "IsolatedWorld.call_arena");
         errdefer call_arena.release();
 
-        const local_arena = try browser.arena_pool.acquire(.tiny, "IsolatedWorld.local_arena");
-        errdefer local_arena.release();
-
         const ctx = try browser.env.createContext(frame, .{
             .identity = &self.identity,
             .identity_arena = self.arena.allocator(),
             .call_arena = call_arena.allocator(),
-            .local_arena = local_arena.allocator(),
             .debug_name = "IsolatedContext",
             .main_world = frame.main_js,
         });
@@ -1193,7 +1188,6 @@ pub const IsolatedWorld = struct {
             .frame = frame,
             .context = ctx,
             .call_arena = call_arena,
-            .local_arena = local_arena,
         });
         return ctx;
     }
@@ -1222,7 +1216,6 @@ pub const IsolatedWorld = struct {
     fn destroyFrameContext(self: *IsolatedWorld, fc: FrameContext) void {
         self.browser.env.destroyContext(fc.context);
         fc.call_arena.release();
-        fc.local_arena.release();
     }
 };
 

@@ -76,7 +76,6 @@ _http_owner: HttpClient.Owner,
 
 arena: Allocator,
 _call_arena: *lp.Arena,
-_local_arena: *lp.Arena,
 call_arena: Allocator,
 local_arena: Allocator,
 url: [:0]const u8,
@@ -149,9 +148,6 @@ pub fn init(
     const call_arena = try session.getArena(.small, "WorkerGlobalScope.call_arena");
     errdefer call_arena.release();
 
-    const local_arena = try session.getArena(.small, "WorkerGlobalScope.local_arena");
-    errdefer local_arena.release();
-
     const factory = frame._factory;
     const leaf = try Factory.chainedWithAllocator(arena, .{
         EventTarget{ ._type = .worker_global_scope },
@@ -162,9 +158,8 @@ pub fn init(
             ._secure_context = tag == .service or frame.isSecureContext(),
             .js = undefined,
             ._call_arena = call_arena,
-            ._local_arena = local_arena,
             .call_arena = call_arena.allocator(),
-            .local_arena = local_arena.allocator(),
+            .local_arena = session.browser.env.local_arena,
             ._frame = frame.handle(),
             .page = frame.page,
             ._session = session,
@@ -198,7 +193,6 @@ pub fn init(
 
     self.js = try session.browser.env.createWorkerContext(self, .{
         .call_arena = call_arena.allocator(),
-        .local_arena = local_arena.allocator(),
         .identity_arena = arena,
         .identity = &self._identity,
     });
@@ -236,7 +230,6 @@ pub fn deinit(self: *WorkerGlobalScope) void {
     page.revokeBlobUrlsFor(self._frame_id);
     browser.env.destroyContext(self.js);
     self._call_arena.release();
-    self._local_arena.release();
 }
 
 pub fn base(self: *const WorkerGlobalScope) [:0]const u8 {

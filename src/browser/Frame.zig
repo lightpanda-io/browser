@@ -298,7 +298,6 @@ call_arena: Allocator,
 
 // An arena with a lifetime guaranteed to be for exactly 1 invoking of a Zig
 // function from JS. Best arena to use, when possible.
-_local_arena: *lp.Arena,
 local_arena: Allocator,
 
 parent: ?*Frame,
@@ -366,9 +365,6 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     const call_arena = try session.getArena(.medium, "call_arena");
     errdefer call_arena.release();
 
-    const local_arena = try session.getArena(.medium, "local_arena");
-    errdefer local_arena.release();
-
     const factory = page.factory;
     const document = (try factory.document(Node.Document.HTMLDocument{
         ._proto = undefined,
@@ -387,9 +383,8 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
         .document = document,
         .window = undefined,
         ._call_arena = call_arena,
-        ._local_arena = local_arena,
         .call_arena = call_arena.allocator(),
-        .local_arena = local_arena.allocator(),
+        .local_arena = session.browser.env.local_arena,
         ._frame_id = frame_id,
         ._session = session,
         .documents = &session.browser.documents,
@@ -456,7 +451,6 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
         .identity = &page.group.identity,
         .identity_arena = page_arena,
         .call_arena = self.call_arena,
-        .local_arena = self.local_arena,
     });
     errdefer browser.env.destroyContext(self.js);
     self.main_js = self.js;
@@ -583,7 +577,6 @@ pub fn deinit(self: *Frame) void {
     self._style_manager.deinit();
 
     self._call_arena.release();
-    self._local_arena.release();
 }
 
 pub fn handle(self: *const Frame) JS.FrameHandle {
@@ -599,7 +592,7 @@ fn openerFrame(window: *const Window) ?*Frame {
 // Frees what local_arena holds. For Zig code that runs outside a JS call
 // (CDP, fetch), where no Caller resets it.
 pub fn resetLocalArena(self: *Frame) void {
-    self._local_arena.reset(if (comptime lp.IS_DEBUG) 0 else JS.Caller.LOCAL_ARENA_RETAIN);
+    self.main_js.env.resetLocalArena();
 }
 
 pub fn viewportChanged(self: *Frame) void {
