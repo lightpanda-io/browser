@@ -258,6 +258,17 @@ has: HasKeys = .{},
 // A rule declares a z-index other than auto. Without one, zIndex skips the
 // geometry memo for boxes without an inline style.
 z_index_rules: bool = false,
+// Conservative until the next rebuild. A side override anywhere in the
+// sheets disables the shared shorthand path.
+border_rules: enum { none, uniform, mixed } = .none,
+// A run of siblings often expands the same border shorthand. Keep only
+// literal px results, keyed by the complete text after var() substitution.
+last_border: struct {
+    text: [64]u8 = undefined,
+    len: usize = 0,
+    px: f64 = 0,
+} = .{},
+line_height_rules: bool = false,
 
 focus_reach: ?ClassReach = null,
 focus_sizing: Compounds = .{},
@@ -3739,6 +3750,18 @@ fn itemsResized(self: *StyleManager, column: *Element) void {
     }
 }
 
+const layout_lengths = [_][]const u8{
+    "font",       "font-size",     "line-height",      "border",              "border-style",     "border-width",
+    "border-top", "border-bottom", "border-top-style", "border-bottom-style", "border-top-width", "border-bottom-width",
+};
+
+fn layoutLength(id: properties.Id) bool {
+    inline for (layout_lengths) |name| {
+        if (id == @field(properties.Id, name)) return true;
+    }
+    return false;
+}
+
 /// Each known property's memos: the ones that read it. A property not listed
 /// reaches nothing: no memo reads a transform. A custom property reaches what
 /// the properties reading it through var() do, see varReach.
@@ -3749,8 +3772,7 @@ const property_reach = blk: {
     // never cached. z-index only orders a hit.
     const layout_ignores = [_]properties.Id{ .@"z-index", .visibility, .opacity, .@"pointer-events", .@"touch-action", .@"overscroll-behavior-x", .@"overscroll-behavior-y", .top, .bottom, .@"inset-block", .@"inset-block-start", .@"inset-block-end" };
 
-    // font-size isn't cascaded by any group, but text wraps at it
-    const names = Declarations.names ++ [_][]const u8{ "font", "font-size" };
+    const names = Declarations.names ++ layout_lengths;
     @setEvalBranchQuota(names.len * names.len * 100);
 
     var result: [properties.known_count]Memos = @splat(.empty);
@@ -4155,6 +4177,8 @@ fn rebuild(self: *StyleManager) !void {
     self.hover = .{};
     self.class_reach = .empty;
     self.z_index_rules = false;
+    self.border_rules = .none;
+    self.line_height_rules = false;
     self.class_subjects = .empty;
     self.class_attribute = null;
     self.class_attribute_selectors = .empty;
@@ -5226,8 +5250,57 @@ fn inlineSum(self: *StyleManager, el: *Element, left: Length, right: Length, con
     return total;
 }
 
+// Use the same numeric values as CSSOM, including inherited multipliers,
+// percentages and custom properties. A normal line height needs the text fallback.
+pub fn resolvedPixels(el: *Element, comptime id: properties.Id, frame: *Frame) ?f64 {
+    const manager = &frame._style_manager;
+    manager.rebuildIfDirty() catch return null;
+    if (id == .@"line-height") {
+        if (!manager.line_height_rules) {
+            // An inline multiplier can be inherited through any number of boxes.
+            var current: ?*Element = el;
+            while (current) |node| : (current = node.asNode().flatTreeParentElement(frame)) {
+                if (node._flags.has_inline_style) break;
+            } else return null;
+        }
+    } else if (manager.border_rules == .none and !el._flags.has_inline_style) return 0;
+    return @import("webapi/css/CSSStyleDeclaration.zig").layoutPixels(el, id, frame);
+}
+
+pub fn borderTop(el: *Element, frame: *Frame) f64 {
+    return resolvedPixels(el, .@"border-top-width", frame) orelse 0;
+}
+
+pub fn verticalBorders(el: *Element, frame: *Frame) f64 {
+    const manager = &frame._style_manager;
+    manager.rebuildIfDirty() catch return 0;
+    if (!el._flags.has_inline_style) switch (manager.border_rules) {
+        .none => return 0,
+        .uniform => if (manager.uniformBorder(el)) |width| return 2 * width,
+        .mixed => {},
+    };
+    return borderTop(el, frame) + (resolvedPixels(el, .@"border-bottom-width", frame) orelse 0);
+}
+
+// Only 'border' can win here. Resolve its variables once for both widths
+// and styles. An explicit inherit may pull different sides from the parent.
+fn uniformBorder(self: *StyleManager, el: *Element) ?f64 {
+    const decl = self.cascade.declared(el, .@"border-top-style", self) orelse return 0;
+    if (decl.shorthand == null) {
+        if (grammar.isCssWideKeyword(decl.value)) return null;
+        return borderTop(el, self.frame);
+    }
+    if (decl.shorthand != .border) return null;
+    var buf: Var.Buffer = undefined;
+    var out: Var.Out = .{ .buf = &buf };
+    if (!self.expandVars(el, propertyReach(.border), decl.value, &out, 0)) return 0;
+    const value = std.mem.trim(u8, buf[0..out.len], &std.ascii.whitespace);
+    if (grammar.isCssWideKeyword(value)) return null;
+    return @import("webapi/css/CSSStyleDeclaration.zig").uniformBorderWidth(el, value, self.frame);
+}
+
 /// What separates el's content box from its border box on an axis: the
-/// padding on its two sides together (borders aren't modelled), and which of
+/// padding and vertical borders on its two sides together, and which of
 /// the two boxes a declared size is. A percentage is of the containing
 /// block's width, on both axes.
 pub const BoxEdges = struct {
@@ -5243,11 +5316,11 @@ pub fn boxEdges(self: *StyleManager, el: *Element, comptime axis: Element.Axis) 
         .width => .{ geometry.padding_left, geometry.padding_right },
         .height => .{ geometry.padding_top, geometry.padding_bottom },
     };
-    if (start.isNone() and end.isNone()) {
-        // box-sizing only matters to a box with padding
-        return .{};
-    }
     var edges: BoxEdges = .{ .border_box = geometry.border_box };
+    if (axis == .height) {
+        edges.padding.px = verticalBorders(el, self.frame);
+    }
+    if (start.isNone() and end.isNone()) return edges;
     for ([_]Length{ start, end }) |length| {
         if (length.percentage()) |percent| {
             // A negative padding is invalid, a calc() below 0 is 0: the
@@ -7634,22 +7707,43 @@ fn addStoredRule(self: *StyleManager, entry: *const RuleStore.Entry, selector_te
     try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container, self.current_base, self.current_tree, self.current_sheet);
     const folded = extractDeclared(Declarations, &entry._block, self.frame);
     const lazy = try self.extractLazyDeclarations(&entry._block);
+    // Layout reads these from the general cascade. Track their selectors
+    // even when the rule sets no property in a memoized group.
+    var it = entry._block.iterator(&self.frame.page_group.css_custom_names);
+    var sizes = false;
+    while (it.next()) |decl| {
+        if (!layoutLength(decl.id)) continue;
+        switch (decl.id) {
+            .font, .@"line-height" => self.line_height_rules = true,
+            .@"font-size" => {},
+            .border => if (self.border_rules == .none) {
+                self.border_rules = .uniform;
+            },
+            else => self.border_rules = .mixed,
+        }
+        if (!sizes) {
+            for (SelectorParser.parseList(self.arena.allocator(), selector_text) catch &.{}) |selector| {
+                try self.trackVarSelector(selector, propertyReach(decl.id));
+            }
+            sizes = true;
+        }
+    }
 
     // A custom rule holds selector_text until the property is looked up, but it
     // doesn't need a copy: the sheet frees a rule's selector only along with
     // sheetModified(), and every lookup rebuilds first.
     if (folded.isEmpty()) {
-        return self.addSelectorRules(selector_text, &no_declarations, &no_declarations, null, lazy, layer);
+        return try self.addSelectorRules(selector_text, &no_declarations, &no_declarations, null, lazy, layer) or sizes;
     }
     var blocks: Var.Blocks = undefined;
     const unresolved = folded.uses_var and try self.unresolvedBlocks(&folded, &blocks);
     const blocks_ptr: ?*const Var.Blocks = if (unresolved) &blocks else null;
     const normal = folded.props(.normal);
     if (folded.anyImportant() == false) {
-        return self.addSelectorRules(selector_text, &normal, &no_declarations, blocks_ptr, lazy, layer);
+        return try self.addSelectorRules(selector_text, &normal, &no_declarations, blocks_ptr, lazy, layer) or sizes;
     }
     const important = folded.props(.important);
-    return self.addSelectorRules(selector_text, &normal, &important, blocks_ptr, lazy, layer);
+    return try self.addSelectorRules(selector_text, &normal, &important, blocks_ptr, lazy, layer) or sizes;
 }
 
 // Fills `blocks` with the rule's declarations of each group that reads a
@@ -11524,8 +11618,8 @@ fn substituted(self: *StyleManager, allocator: Allocator, el: *Element, id: prop
     var expanded = declared.value;
     if (Var.in(declared.value)) {
         var out: Var.Out = .{ .buf = &buf };
-        // No memo keeps the result: the variables it reads reach nothing
-        if (self.expandVars(el, .empty, declared.value, &out, 0) == false) {
+        const reach = if (layoutLength(id)) propertyReach(id) else Memos.empty;
+        if (self.expandVars(el, reach, declared.value, &out, 0) == false) {
             return Var.invalid;
         }
         expanded = std.mem.trim(u8, buf[0..out.len], &std.ascii.whitespace);

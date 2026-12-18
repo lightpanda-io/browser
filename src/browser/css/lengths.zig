@@ -115,11 +115,15 @@ pub fn computed(allocator: Allocator, id: properties.Id, value: []const u8, mode
             return walk(allocator, trimmed, em, false, ctx);
         },
         .line_width => {
-            const px = keywordWidth(trimmed) orelse single(trimmed, null, quirks, ctx) orelse return trimmed;
-            // Whole px, a thin line no thinner than one
-            return pxString(allocator, if (px > 0 and px < 1) 1 else @floor(px));
+            return pxString(allocator, lineWidth(trimmed, mode, ctx) orelse return trimmed);
         },
     }
+}
+
+/// Whole px, a thin line no thinner than one. Layout can use the number directly.
+pub fn lineWidth(trimmed: []const u8, mode: grammar.Mode, ctx: anytype) ?f64 {
+    const px = keywordWidth(trimmed) orelse single(trimmed, null, mode == .quirks, ctx) orelse return null;
+    return if (px > 0 and px < 1) 1 else @floor(px);
 }
 
 /// The px of `value` when it's one length or a calc() of lengths, a

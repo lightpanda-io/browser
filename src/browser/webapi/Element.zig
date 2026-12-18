@@ -1815,7 +1815,11 @@ fn clientAxis(self: *Element, frame: *Frame, comptime axis: Axis) f64 {
     if (!self.isVisible(frame)) {
         return 0.0;
     }
-    return self.viewportAxis(frame, axis) orelse self.boxAxis(frame, axis);
+    if (self.viewportAxis(frame, axis)) |size| return size;
+    const size = self.boxAxis(frame, axis);
+    if (axis == .width) return size;
+    const owner = self.ownerFrame(frame) orelse return size;
+    return @max(0, size - StyleManager.verticalBorders(self, owner));
 }
 
 /// Document.scrollSize, when self is the root scroller (see viewportAxis).
@@ -2082,9 +2086,9 @@ pub fn getOffsetParent(self: *Element, frame: *Frame) ?*Element {
     return null;
 }
 
-pub fn getClientTop(_: *Element) f64 {
-    // Border width - in our dummy layout, we don't apply borders to layout
-    return 0.0;
+pub fn getClientTop(self: *Element, frame: *Frame) f64 {
+    if (!self.isVisible(frame)) return 0;
+    return StyleManager.borderTop(self, self.ownerFrame(frame) orelse return 0);
 }
 
 pub fn getClientLeft(_: *Element) f64 {

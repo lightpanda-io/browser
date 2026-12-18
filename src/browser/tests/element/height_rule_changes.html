@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style id="rules"></style>
+<div id="parent" style="line-height: 2; border-top: 1px solid; border-bottom: 4px solid">
+  <div id="child"><span>Text</span></div>
+</div>
+<script id="heightRuleChanges">
+  const child = $('#child');
+  const sheet = $('#rules').sheet;
+  // Even without any sheet rules the text inherits an inline multiplier.
+  testing.expectEqual(32, child.offsetHeight);
+  sheet.insertRule('#child { --edge: .125em solid red; border: var(--edge) }', 0);
+  testing.expectEqual(36, child.offsetHeight);
+  // A shorthand can inherit two different widths from the parent.
+  sheet.insertRule('#child { border: inherit }', 1);
+  testing.expectEqual(37, child.offsetHeight);
+  sheet.deleteRule(1);
+  testing.expectEqual(36, child.offsetHeight);
+  // The side override comes after the first sizing declaration in the rule.
+  sheet.insertRule('#child { line-height: 24px; border-bottom-width: 5px }', 1);
+  testing.expectEqual(31, child.offsetHeight);
+  testing.expectEqual(24, child.clientHeight);
+  child.style.borderTopStyle = 'hidden';
+  testing.expectEqual(29, child.offsetHeight);
+</script>

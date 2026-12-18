@@ -315,6 +315,44 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
     return inherited.value;
 }
 
+/// Layout already knows the owning frame. Read the cascade directly and
+/// avoid serializing and reparsing whole-pixel unitless line heights.
+pub fn layoutPixels(element: *Element, comptime id: properties.Id, owner: *Frame) ?f64 {
+    const manager = &owner._style_manager;
+    const inherited = declaredOrInherited(owner.local_arena, manager, element, id, owner);
+    const value = if (id == .@"line-height") blk: {
+        const raw = std.mem.trim(u8, inherited.value, &std.ascii.whitespace);
+        if (std.ascii.eqlIgnoreCase(raw, "normal")) return null;
+        if (std.fmt.parseFloat(f64, raw)) |factor| {
+            const px = factor * manager.cascadedFontSize(owner.local_arena, element);
+            // CSSOM rounds to six significant digits. Keep that rounding
+            // for fractional and large values.
+            if (px >= 0 and px < 1e6 and @floor(px) == px) return px;
+            break :blk lengths.pxString(owner.local_arena, px) catch return null;
+        } else |_| {}
+        break :blk computedLength(id, inherited, element, manager, owner, owner);
+    } else computedLength(id, inherited, element, manager, owner, owner);
+    if (!std.mem.endsWith(u8, value, "px")) return null;
+    return std.fmt.parseFloat(f64, value[0 .. value.len - 2]) catch null;
+}
+
+/// A border shorthand that sets both sides, already expanded by layout.
+pub fn uniformBorderWidth(element: *Element, value: []const u8, owner: *Frame) ?f64 {
+    const last = &owner._style_manager.last_border;
+    if (last.len != 0 and std.mem.eql(u8, value, last.text[0..last.len])) return last.px;
+    const style = shorthands.longhand(.border, .@"border-top-style", value) orelse return 0;
+    if (lengths.isNoLine(style)) return 0;
+    const width = shorthands.longhand(.border, .@"border-top-width", value) orelse return 0;
+    const ctx: LengthContext = .{ .style_manager = &owner._style_manager, .element = element, .box = element, .arena = owner.local_arena, .owner = owner };
+    const px = lengths.lineWidth(width, Cascade.grammarMode(.@"border-top-width", owner), ctx) orelse return null;
+    if (value.len <= last.text.len and std.ascii.endsWithIgnoreCase(width, "px")) {
+        @memcpy(last.text[0..value.len], value);
+        last.len = value.len;
+        last.px = px;
+    }
+    return px;
+}
+
 /// A length property's value in px
 fn computedLength(id: properties.Id, inherited: Inherited, element: *Element, style_manager: *StyleManager, owner: *Frame, frame: *Frame) []const u8 {
     const arena = frame.local_arena;
