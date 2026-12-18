@@ -283,3 +283,40 @@
     testing.expectEqual(undefined, html_after);
   });
 </script>
+
+<script id=ignore_vary type=module>
+  const state = await testing.async();
+
+  await caches.delete('ignore-vary');
+  const cache = await caches.open('ignore-vary');
+
+  const json_req = new Request('/iv?x=1', { headers: { Accept: 'application/json' } });
+  const html_req = new Request('/iv?x=1', { headers: { Accept: 'text/html' } });
+  await cache.put(json_req, new Response('json', { headers: { Vary: 'Accept' } }));
+
+  const miss = await cache.match(html_req);
+  const bare_miss = await cache.match('/iv?x=1');
+  const hit = await (await cache.match(html_req, { ignoreVary: true })).text();
+  const bare_hit = await (await cache.match('/iv?x=1', { ignoreVary: true })).text();
+  const with_search = await (await cache.match('/iv', { ignoreVary: true, ignoreSearch: true })).text();
+  const storage_miss = await caches.match(html_req, { cacheName: 'ignore-vary' });
+  const storage_hit = await (await caches.match(html_req, { cacheName: 'ignore-vary', ignoreVary: true })).text();
+
+  const delete_miss = await cache.delete(html_req);
+  const deleted = await cache.delete(html_req, { ignoreVary: true });
+  const keys = await cache.keys();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(undefined, miss);
+    testing.expectEqual(undefined, bare_miss);
+    testing.expectEqual('json', hit);
+    testing.expectEqual('json', bare_hit);
+    testing.expectEqual('json', with_search);
+    testing.expectEqual(undefined, storage_miss);
+    testing.expectEqual('json', storage_hit);
+    testing.expectEqual(false, delete_miss);
+    testing.expectEqual(true, deleted);
+    testing.expectEqual(0, keys.length);
+  });
+</script>
