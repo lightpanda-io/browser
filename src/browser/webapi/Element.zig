@@ -90,8 +90,7 @@ pub const NamespaceUriLookup = std.AutoHashMapUnmanaged(*Element, []const u8);
 pub const ScrollPosition = struct {
     x: u32 = 0,
     y: u32 = 0,
-    // Throttle state for the async scroll/scrollend dispatch (mirrors
-    // Window._scroll_pos.state).
+    // Throttle state for the async scroll/scrollend dispatch
     state: enum { scroll, end, done } = .done,
 };
 pub const ScrollPositionLookup = std.AutoHashMapUnmanaged(*Element, ScrollPosition);
@@ -2703,23 +2702,29 @@ const ScrollEventTask = struct {
             f._factory.destroy(self);
             return null;
         };
-        switch (pos.state) {
-            .scroll => {
-                pos.state = .end;
-                self.dispatchEvent(comptime .wrap("scroll"));
-                return 10;
-            },
-            .end => {
-                pos.state = .done;
-                defer f._factory.destroy(self);
-                self.dispatchEvent(comptime .wrap("scrollend"));
-                return null;
-            },
-            .done => {
-                f._factory.destroy(self);
-                return null;
-            },
+        if (pos.state != .scroll) {
+            f._factory.destroy(self);
+            pos.state = .done;
+            return null;
         }
+
+        // Like Chrome, scroll and scrollend fire in the same rendering update.
+        // A scroll from either handler is reported by one pair in the next update.
+        pos.state = .end;
+        self.dispatchEvent(comptime .wrap("scroll"));
+        self.dispatchEvent(comptime .wrap("scrollend"));
+
+        // A handler can scroll other elements: the map may have grown.
+        const pos_after = f.page_group.element_scroll_positions.getPtr(self.element) orelse {
+            f._factory.destroy(self);
+            return null;
+        };
+        if (pos_after.state == .scroll) {
+            return 10;
+        }
+        pos_after.state = .done;
+        f._factory.destroy(self);
+        return null;
     }
 
     fn dispatchEvent(self: *ScrollEventTask, comptime event_type: String) void {
