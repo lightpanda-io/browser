@@ -221,11 +221,9 @@ pub const Tool = enum {
         };
     }
 
-    /// A tool that navigates when handed a `url`. The recorder captures the
-    /// navigation as a `goto`, followed by the call without its `url` when the
-    /// tool is itself recorded. Excludes `evaluate` (its script form carries
-    /// `url`), `search` (derived engine URL), and `getCookies` (`url`
-    /// filters, not navigates).
+    /// A tool that navigates when handed a `url`, which a recording replays as
+    /// a `goto`. Excludes `evaluate` (its script form carries `url`), `search`
+    /// (derived engine URL), and `getCookies` (`url` filters, not navigates).
     pub fn navigatesToUrl(self: Tool) bool {
         return switch (self) {
             .markdown, .html, .screenshot, .links, .tree, .interactiveElements, .structuredData, .detectForms, .extract => true,
@@ -916,6 +914,8 @@ pub fn extract(
     session: *lp.Session,
     registry: *NodeRegistry,
     schema_json: []const u8,
+    url: ?[:0]const u8,
+    timeout: ?u32,
 ) ToolError!ToolResult {
     const trimmed = std.mem.trim(u8, schema_json, &std.ascii.whitespace);
     if (trimmed.len == 0 or trimmed[0] != '{') return error.InvalidParams;
@@ -923,7 +923,7 @@ pub fn extract(
     if (!valid) return error.InvalidParams;
 
     const script = try std.mem.concatWithSentinel(arena, u8, &.{ schema_walker_prefix, schema_json, schema_walker_suffix }, 0);
-    const page = try ensurePage(arena, session, registry, null, null);
+    const page = try ensurePage(arena, session, registry, url, timeout);
     var result = try runEval(arena, page, script, null, .default, .text);
     // Checked here, on the full text: callers cap what they pass on.
     if (!result.is_error) result.no_data = isEmptyJson(arena, result.text);
@@ -991,7 +991,8 @@ const schema_walker_prefix =
     \\      const inner = typeof v[0] === 'string' ? { selector: v[0] } : v[0];
     \\      let matches = Array.from(query(el, inner.selector, true, path));
     \\      if (typeof inner.limit === 'number') matches = matches.slice(0, inner.limit);
-    \\      return matches.map(function(m){ return valueOf(m, inner, path + '[]'); });
+    \\      const item = path + '[]';
+    \\      return matches.map(function(m){ return valueOf(m, inner, item); });
     \\    }
     \\    const t = v.selector ? query(el, v.selector, false, path) : el;
     \\    if (!t) return null;
@@ -1676,7 +1677,6 @@ fn execExtract(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRe
         timeout: ?u32 = null,
     };
     const args = try parseArgs(Params, arena, arguments);
-    _ = try ensurePage(arena, session, registry, args.url, args.timeout);
     // The schema used to be declared as a JSON string; scripts and clients
     // written against that still send one.
     const schema = switch (args.schema) {
@@ -1684,7 +1684,7 @@ fn execExtract(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRe
         .object => std.json.Stringify.valueAlloc(arena, args.schema, .{}) catch return ToolError.OutOfMemory,
         else => return ToolError.InvalidParams,
     };
-    const result = try extract(arena, session, registry, schema);
+    const result = try extract(arena, session, registry, schema, args.url, args.timeout);
 
     if (!result.is_error) if (args.save) |name| {
         bridgeStoreSet(session.browser.app.allocator, &session.bridge_store, name, result.text) catch |err| switch (err) {

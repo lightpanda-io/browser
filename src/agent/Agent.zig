@@ -840,9 +840,7 @@ fn runRepl(self: *Agent) void {
                         .selector = result.selector,
                         .replay_args = result.replay_args,
                     });
-                    const goto = navigationGoto(aa, tc.tool, replayable, result.navigated);
-                    if (goto) |g| self.recordSaveCommand(g);
-                    self.recordSaveCommand(Command.fromToolCall(tc.tool, if (goto != null) withoutUrl(aa, replayable) else replayable));
+                    if (saveCommand(aa, tc.tool, replayable, result.navigated)) |to_record| self.recordSaveCommand(to_record);
                 }
                 const seen = tc.forModel(aa, command_text) catch continue :repl;
                 self.recordSlashToolCall(seen.line, tc.name(), seen.args, result) catch |err| {
@@ -1801,15 +1799,12 @@ fn navigationGoto(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.V
     return Command.fromToolCall(.goto, .{ .object = obj });
 }
 
-/// `args` without the `url` a recorded `navigationGoto` already replays:
-/// `page.extract` takes only its schema, so a `url` would be read as a field.
-fn withoutUrl(arena: std.mem.Allocator, args: ?std.json.Value) ?std.json.Value {
-    const a = args orelse return null;
-    if (a != .object or !a.object.contains("url")) return a;
-    var copy = a.object.clone(arena) catch return a;
-    _ = copy.orderedRemove("url");
-    _ = copy.orderedRemove("timeout");
-    return .{ .object = copy };
+/// What `/save` records for a call: the call itself when it is recorded, else
+/// the `goto` a navigating read performed. Null when there is nothing to replay.
+fn saveCommand(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, navigated: bool) ?Command {
+    const cmd = Command.fromToolCall(tool, args);
+    if (cmd.isRecorded()) return cmd;
+    return navigationGoto(arena, tool, args, navigated);
 }
 
 fn recordSaveComment(self: *Agent, comment: []const u8) void {
@@ -2220,18 +2215,11 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
             const saved: SavedCall = if (i < self.save_calls.items.len) self.save_calls.items[i] else .{};
             const call_args = saved.args orelse (zenai.provider.ToolCall.parseArguments(ca, tc.arguments) catch null);
             const args = browser_tools.normalizeArgs(ca, tool, call_args) catch call_args;
-            // Fall back to the navigation a read tool performed, so a
-            // markdown/tree-driven turn isn't lost from `/save`.
-            const replayable = replayArgs(ca, args, saved);
-            const goto = navigationGoto(ca, tool, replayable, saved.navigated);
-            const cmd = Command.fromToolCall(tool, if (goto != null) withoutUrl(ca, replayable) else replayable);
-            if (goto == null and !cmd.isRecorded()) continue;
+            const cmd = saveCommand(ca, tool, replayArgs(ca, args, saved), saved.navigated) orelse continue;
             if (!recorded_any) {
                 if (input.record_comment) |c| self.recordSaveComment(c);
                 recorded_any = true;
             }
-            if (goto) |g| self.recordSaveCommand(g);
-            if (!cmd.isRecorded()) continue;
             if (tool == .extract and saved.no_data) {
                 self.recordSaveComment("This extract returned no data: its selectors match nothing on the page.");
             }
@@ -2605,24 +2593,6 @@ test {
     _ = Conversation;
     _ = Terminal;
     _ = Trace;
-}
-
-test "a navigating extract records as goto then the extract without its url" {
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const aa = arena.allocator();
-    var recorder: Recorder = .init(std.testing.allocator);
-    defer recorder.deinit();
-
-    const args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
-        \\{"url":"https://example.com/","timeout":5000,"schema":{"title":"h1"}}
-    , .{});
-    try recorder.record(navigationGoto(aa, .extract, args, true).?);
-    try recorder.record(Command.fromToolCall(.extract, withoutUrl(aa, args)));
-    try std.testing.expectEqualStrings(
-        "const page = new Page();\nawait page.goto(\"https://example.com/\");\npage.extract({ title: \"h1\" });\n",
-        recorder.bytes(),
-    );
 }
 
 test "savePrompt: save instructions followed by the rendered script skill" {
