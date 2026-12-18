@@ -1924,6 +1924,9 @@ pub fn classChanged(self: *StyleManager, el: *Element, old: ?[]const u8, new: ?[
         // the rebuild resets every memo
         return true;
     }
+    // A class may only move the box with a transform, which no memo reads
+    // (see translation), but the origins do
+    self.origin_memo = null;
     var reach: ?ClassReach = null;
     var moves: BoxReach = .none;
     var subjects: ClassSubjects = .{};
@@ -6187,6 +6190,145 @@ pub fn insets(self: *StyleManager, el: *Element, comptime start: Side, comptime 
     const first, const second = self.geometry.ownPair(self.arena.allocator(), el, @tagName(start), @tagName(end), self.frame);
     return .{ self.widthLimit(el, first), self.widthLimit(el, second) };
 }
+
+/// How far el's transform translations and its translate property move it
+/// on each axis, a percentage being of its own border box. Null when they
+/// don't move it. Read from the cascade on each call, as no memo keeps a
+/// transform: writing one (an animation's every frame) lays nothing out again.
+pub fn translation(self: *StyleManager, el: *Element) ?[2]Percent {
+    self.assertOwns(el);
+    const allocator = self.arena.allocator();
+    var x: Percent = .{ .fraction = 0 };
+    var y: Percent = .{ .fraction = 0 };
+    var moved = false;
+    if (self.cascadedValue(allocator, el, .transform)) |value| {
+        const tx, const ty = transformTranslation(value);
+        moved = self.addTranslation(el, &x, tx) or moved;
+        moved = self.addTranslation(el, &y, ty) or moved;
+    }
+    if (self.cascadedValue(allocator, el, .translate)) |value| {
+        // x, then y and z, which default to 0
+        var parts = Arguments{ .value = value };
+        moved = self.addTranslation(el, &x, translationLength(parts.next() orelse "0")) or moved;
+        moved = self.addTranslation(el, &y, translationLength(parts.next() orelse "0")) or moved;
+    }
+    return if (moved) .{ x, y } else null;
+}
+
+fn addTranslation(self: *StyleManager, el: *Element, sum: *Percent, length: Length) bool {
+    if (length.isNone()) {
+        return false;
+    }
+    if (length.percentage()) |percent| {
+        sum.fraction += percent.fraction;
+        sum.px += percent.px;
+    } else {
+        sum.px += length.resolve(self, el) orelse return false;
+    }
+    return true;
+}
+
+/// What a transform's translate functions, and a matrix's, move
+/// the box by: x and y, each in one unit (a later term in another
+/// is dropped). The other functions (scale, rotate, ...) are
+/// ignored: a box stays where its translation puts it.
+fn transformTranslation(value: []const u8) [2]Length {
+    var x: Length = .{ .unit = .px };
+    var y: Length = .{ .unit = .px };
+    var rest = value;
+    while (std.mem.findScalar(u8, rest, '(')) |open| {
+        var name = std.mem.trim(u8, rest[0..open], &std.ascii.whitespace);
+        if (std.mem.findLastAny(u8, name, &std.ascii.whitespace)) |space| {
+            name = name[space + 1 ..];
+        }
+        // Its closing parenthesis, past any nested calc()
+        var depth: usize = 0;
+        var close: ?usize = null;
+        for (rest[open..], open..) |c, i| {
+            if (c == '(') depth += 1;
+            if (c == ')') {
+                depth -= 1;
+                if (depth == 0) {
+                    close = i;
+                    break;
+                }
+            }
+        }
+        const end = close orelse break;
+        var parts = Arguments{ .value = rest[open + 1 .. end] };
+        rest = rest[end + 1 ..];
+        const eql = std.ascii.eqlIgnoreCase;
+        if (eql(name, "translate") or eql(name, "translate3d")) {
+            x = addLength(x, translationLength(parts.next() orelse "0"));
+            y = addLength(y, translationLength(parts.next() orelse "0"));
+        } else if (eql(name, "translatex")) {
+            x = addLength(x, translationLength(parts.next() orelse "0"));
+        } else if (eql(name, "translatey")) {
+            y = addLength(y, translationLength(parts.next() orelse "0"));
+        } else if (eql(name, "matrix")) {
+            var args: [6][]const u8 = undefined;
+            var n: usize = 0;
+            while (parts.next()) |part| : (n += 1) {
+                if (n == 6) break;
+                args[n] = part;
+            }
+            if (n == 6) {
+                x = addLength(x, translationLength(args[4]));
+                y = addLength(y, translationLength(args[5]));
+            }
+        }
+    }
+    return .{ x, y };
+}
+
+// A translation's length: a unitless number is px (a matrix's)
+fn translationLength(text: []const u8) Length {
+    const length = Length.parseEdge(text);
+    if (length.unit != .auto) {
+        return length;
+    }
+    const number = std.fmt.parseFloat(f32, std.mem.trim(u8, text, &std.ascii.whitespace)) catch 0;
+    return .{ .value = number, .unit = .px };
+}
+
+fn addLength(a: Length, b: Length) Length {
+    if (b.unit == .px and b.value == 0) return a;
+    if (a.unit == .px and a.value == 0) return b;
+    if (a.unit != b.unit) return a;
+    return .{ .value = a.value + b.value, .unit = a.unit };
+}
+
+// A function's arguments, or translate's components: split at
+// commas and whitespace outside parentheses
+const Arguments = struct {
+    value: []const u8,
+    pos: usize = 0,
+
+    fn next(self: *Arguments) ?[]const u8 {
+        const v = self.value;
+        const separator = struct {
+            fn is(c: u8) bool {
+                return c == ',' or std.ascii.isWhitespace(c);
+            }
+        }.is;
+        while (self.pos < v.len and separator(v[self.pos])) {
+            self.pos += 1;
+        }
+        if (self.pos == v.len) {
+            return null;
+        }
+        const start = self.pos;
+        var depth: usize = 0;
+        while (self.pos < v.len) : (self.pos += 1) {
+            switch (v[self.pos]) {
+                '(' => depth += 1,
+                ')' => depth -|= 1,
+                else => |c| if (depth == 0 and separator(c)) break,
+            }
+        }
+        return v[start..self.pos];
+    }
+};
 
 /// min-width and max-width. Null where they don't limit: auto, none, the
 /// intrinsic keywords, and values that need layout.

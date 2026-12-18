@@ -27,7 +27,6 @@ const Factory = @import("../Factory.zig");
 const StyleManager = @import("../StyleManager.zig");
 const user_input = @import("../frame/user_input.zig");
 
-const CSS = @import("CSS.zig");
 const Node = @import("Node.zig");
 const ShadowRoot = @import("ShadowRoot.zig");
 const EventTarget = @import("EventTarget.zig");
@@ -2097,8 +2096,8 @@ pub fn getClientLeft(_: *Element) f64 {
 // edge, as it fills the parent's width (layout.boxWidth); only a flex row's
 // items, sized by their content, share a line whatever their display.
 
-// translateX is commonly used to shift elements around, e.g. in a carousel to
-// shift things around. So we honor any transform: translateX inline styles.
+// A transform's translation shifts the box and its subtree (a carousel's
+// slides, a modal centered with translate(-50%, -50%)): see translateX.
 pub fn horizontalPosition(self: *Element, frame: *Frame) f64 {
     return self.horizontalPositionIn(null, frame);
 }
@@ -2151,10 +2150,11 @@ pub fn horizontalPositionIn(self: *Element, ancestor: ?*Element, frame: *Frame) 
     return x;
 }
 
-/// An inline style's transform: translateX
+/// How far its transform's translations and its translate property move
+/// the box across (see layout.translateShift)
 pub fn translateX(self: *Element, frame: *Frame) f64 {
-    const style = self.inlineStyle(frame) orelse return 0;
-    return CSS.parseTranslateX(style.asCSSStyleDeclaration().getKnownPropertyValue(.transform, frame));
+    const owner = self.ownerFrame(frame) orelse return 0;
+    return layout.translateShift(self, .horizontal, owner);
 }
 
 /// How far a parent's children sit from its left edge, one after the other:

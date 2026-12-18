@@ -450,9 +450,9 @@
   testing.expectEqual(base - 7.5, card.getBoundingClientRect().x);
   testing.expectEqual(base - 7.5, card.offsetLeft);
 
-  // Percentages and other units are not resolved.
+  // A percentage is of the box's own width
   track.style.transform = 'translateX(-100%)';
-  testing.expectEqual(base + 5, card.getBoundingClientRect().x);
+  testing.expectEqual(base - track.offsetWidth + 5, card.getBoundingClientRect().x);
 }
 </script>
 
