@@ -33,6 +33,7 @@ const builtin = @import("builtin");
 
 const App = @import("../App.zig");
 const sys_net = @import("../sys/net.zig");
+const json_input = @import("../server/json_input.zig");
 
 const Server = @import("Server.zig");
 const Transport = @import("Transport.zig");
@@ -577,7 +578,8 @@ fn runWorker(worker: *Worker, start: ?*Start) void {
 /// Answer a call the session can't run with a JSON-RPC error.
 fn reject(arena: std.mem.Allocator, job: *Job, message: []const u8) void {
     const Peek = struct { id: ?std.json.Value = null };
-    const peek = std.json.parseFromSliceLeaky(Peek, arena, job.body, .{ .ignore_unknown_fields = true }) catch Peek{};
+    var json = job.body;
+    const peek = json_input.parseLeaky(Peek, arena, &json, .{ .ignore_unknown_fields = true }) catch Peek{};
     // A notification (no id) gets no reply.
     const id = peek.id orelse return;
     var transport: Transport = .init(arena, job.sink());
@@ -598,7 +600,8 @@ fn target(arena: std.mem.Allocator, session_id: ?[]const u8, body: []const u8) ?
 
 fn isInitialize(arena: std.mem.Allocator, body: []const u8) bool {
     const Peek = struct { method: ?[]const u8 = null };
-    const peek = std.json.parseFromSliceLeaky(Peek, arena, body, .{ .ignore_unknown_fields = true }) catch return false;
+    var json = body;
+    const peek = json_input.parseLeaky(Peek, arena, &json, .{ .ignore_unknown_fields = true }) catch return false;
     const method = peek.method orelse return false;
     return std.mem.eql(u8, method, "initialize");
 }
@@ -840,6 +843,10 @@ test "HttpServer - initialize is detected for session minting" {
     try std.testing.expect(isInitialize(aa, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}"));
     try std.testing.expect(!isInitialize(aa, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}"));
     try std.testing.expect(!isInitialize(aa, "not json"));
+    // a lone surrogate escape
+    try std.testing.expect(isInitialize(aa,
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"a\ud83d"}}}
+    ));
 }
 
 const testing = @import("../testing.zig");

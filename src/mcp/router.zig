@@ -106,7 +106,8 @@ pub fn cancelledRequestId(arena: std.mem.Allocator, line: []const u8) ?std.json.
         method: ?[]const u8 = null,
         params: ?struct { requestId: ?std.json.Value = null } = null,
     };
-    const peek = std.json.parseFromSliceLeaky(Peek, arena, line, .{ .ignore_unknown_fields = true }) catch return null;
+    var json = line;
+    const peek = json_input.parseLeaky(Peek, arena, &json, .{ .ignore_unknown_fields = true }) catch return null;
     const method = peek.method orelse return null;
     if (!std.mem.eql(u8, method, "notifications/cancelled")) return null;
     const params = peek.params orelse return null;
@@ -242,4 +243,9 @@ test "MCP.router - a lone surrogate escape is not a parse error" {
         \\{"jsonrpc":"2.0","id":7,"method":"ping","params":{"note":"a\ud83d"}}
     );
     try testing.expectJson(.{ .jsonrpc = "2.0", .id = 7, .result = struct {}{} }, out_alloc.writer.buffered());
+
+    const request_id = cancelledRequestId(testing.arena_allocator,
+        \\{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"a\ud83d"}}
+    ) orelse return error.CancelNotDetected;
+    try testing.expectEqual(7, request_id.integer);
 }
