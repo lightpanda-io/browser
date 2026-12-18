@@ -1205,7 +1205,7 @@ fn constructForToken(frame: *Frame, definition: *CustomElementDefinition, tag_na
             log.debug(.js, "custom element constructor", .{ .name = name, .err = err, .type = frame._type, .url = frame.url });
             if (try_catch.thrown()) |thrown| {
                 // Spec: report the exception
-                frame.window.reportException(thrown, frame) catch {};
+                frame.window.reportException(thrown) catch {};
             }
         }
         return err;
@@ -1238,7 +1238,7 @@ fn constructForToken(frame: *Frame, definition: *CustomElementDefinition, tag_na
     };
 
     log.debug(.js, "custom element not usable", .{ .name = name, .reason = reason, .type = frame._type, .url = frame.url });
-    frame.window.reportError(exc, frame) catch {};
+    frame.window.reportError(exc) catch {};
     return error.CustomElementConstructionFailed;
 }
 

@@ -545,47 +545,45 @@ fn cancelIdleCallback(self: *Window, id: u32) void {
 
 // JS's reportError(e), and any exception without a throw site to read: the
 // location comes from the value (see js.Thrown.errorLocation).
-pub fn reportError(self: *Window, err: js.Value, frame: *Frame) !void {
-    return self.reportException(.{ .value = err }, frame);
+pub fn reportError(self: *Window, err: js.Value) !void {
+    return self.reportException(.{ .value = err });
 }
 
-// HTML's "report an exception".
+// HTML's "report an exception", on this window whoever calls (a borrowed
+// reportError included); a no-op once the window's frame is gone.
 // https://html.spec.whatwg.org/multipage/webappapis.html#muted-errors
 // When muted, the page only sees "Script error.", with no location or error
 // object. Our log and the CDP notification still get the real details.
-pub fn reportException(self: *Window, thrown: js.Thrown, frame: *Frame) !void {
+pub fn reportException(self: *Window, thrown: js.Thrown) !void {
+    const frame = self._frame.get() orelse return;
     const err = thrown.value;
 
-    // Per spec's "in error reporting mode": an exception thrown while an
-    // error is being reported (e.g. by an "error" listener) is not reported
-    // again, which would otherwise recurse without bound.
-    if (self._reporting_error) {
-        return;
-    }
-
-    // Reporting calls back into Zig (e.g. a DOMException's message accessor).
-    // At call_depth 0 that call resets the call_arena, which the code reporting
-    // the error may still be using (e.g. a dispatch's snapshot of its targets).
+    // Reporting calls back into Zig (e.g. a DOMException's message accessor,
+    // or an "error" listener). At call_depth 0 that call resets the
+    // call_arena, which holds the location below and may hold the reporting
+    // code's own data (e.g. a dispatch's snapshot of its targets).
     const call_depth = frame.js.call_depth;
     frame.js.call_depth = call_depth + 1;
     defer frame.js.call_depth = call_depth;
 
     const message = err.toStringSlice() catch "Unknown error";
+    const location = thrown.errorLocation(frame.call_arena) catch js.Value.ErrorLocation{};
 
     frame.page.recordJsError(error.JsException);
     frame.page.status.noteException(message);
 
-    const location = thrown.errorLocation(frame.call_arena) catch js.Value.ErrorLocation{};
+    // Per spec's "in error reporting mode": an exception thrown while an
+    // error is being reported (e.g. by an "error" listener) fires no second
+    // "error" event, which would otherwise recurse without bound. It is still
+    // uncaught: Chrome logs it and sends Runtime.exceptionThrown.
+    if (self._reporting_error) {
+        uncaught(err, message, location, frame);
+        return;
+    }
 
     const target = self.asEventTarget();
     if (!frame._event_manager.hasDirectListeners(target, "error")) {
-        log.warn(.page_error, "uncaught exception", .{
-            .message = message,
-            .url = location.url,
-            .line = location.line,
-            .column = location.column,
-        });
-        notifyExceptionThrown(err, location, .exception, frame);
+        uncaught(err, message, location, frame);
         return;
     }
 
@@ -622,14 +620,18 @@ pub fn reportException(self: *Window, thrown: js.Thrown, frame: *Frame) !void {
 
     if (!event._prevent_default) {
         // From err and location, not error_event, which may be muted.
-        log.warn(.page_error, "uncaught exception", .{
-            .message = message,
-            .url = location.url,
-            .line = location.line,
-            .column = location.column,
-        });
-        notifyExceptionThrown(err, location, .exception, frame);
+        uncaught(err, message, location, frame);
     }
+}
+
+fn uncaught(err: js.Value, message: []const u8, location: js.Value.ErrorLocation, frame: *Frame) void {
+    log.warn(.page_error, "uncaught exception", .{
+        .message = message,
+        .url = location.url,
+        .line = location.line,
+        .column = location.column,
+    });
+    notifyExceptionThrown(err, location, .exception, frame);
 }
 
 // An error event (or unhandledrejection event) left uncancelled leaves the

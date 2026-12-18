@@ -1152,7 +1152,7 @@ pub const Script = struct {
         lp.metrics.script_errors.incr();
 
         if (try_catch.thrown()) |thrown| {
-            frame.window.reportException(thrown, frame) catch |err| {
+            frame.window.reportException(thrown) catch |err| {
                 log.debug(.js, "eval script report error", .{ .url = url, .err = err });
             };
         }

@@ -575,6 +575,37 @@ test "cdp.runtime: an exception whose error event is cancelled is not reported" 
     try testing.expectEqual(1, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-X"));
 }
 
+test "cdp.runtime: an exception reported while reporting is still uncaught" {
+    testing.expectLog(&.{ .page_error, .page_error });
+
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-EXC4", .url = "hi.html", .target_id = "FID-000000EXC4".* });
+    try ctx.processMessage(.{ .id = 63, .method = "Runtime.enable" });
+
+    const frame = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    // The error listener's own exception fires no second error event, as in
+    // Chrome, but is still sent; then the outer one, left uncancelled.
+    _ = try ls.local.exec(
+        \\window.events = 0;
+        \\window.addEventListener('error', () => { window.events += 1; throw 'inner'; });
+        \\reportError('outer');
+    , null);
+
+    try ctx.expectSentEvent("Runtime.exceptionThrown", .{
+        .exceptionDetails = .{ .exception = .{ .type = "string", .value = "inner" } },
+    }, .{});
+    try ctx.expectSentEvent("Runtime.exceptionThrown", .{
+        .exceptionDetails = .{ .exception = .{ .type = "string", .value = "outer" } },
+    }, .{});
+    try testing.expectEqual(2, try countSentEvents(&ctx, "Runtime.exceptionThrown", "SID-X"));
+    try testing.expectEqual(1, try (try ls.local.exec("window.events", null)).toI32());
+}
+
 test "cdp.runtime: an unhandled rejection emits Runtime.exceptionThrown once" {
     testing.expectLog(&.{.page_error});
 
