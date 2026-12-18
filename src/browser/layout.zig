@@ -1775,9 +1775,100 @@ fn boxOffset(self: *Element, parent: *Element, owner: *Frame) f64 {
         if (placement.column & ~@as(u16, 1) == cross_shifted) {
             return placement.offset + crossShift(self, owner);
         }
+        if (placement.column == main_shifted) {
+            return placement.offset + mainShift(self, parent, owner);
+        }
         return placement.offset;
     }
     return placeOffset(self, parent, owner);
+}
+
+// The column of a flex column's item that its free space moves from its
+// cached offset, by mainShift: that follows the heights of the items after
+// it too, which an offset doesn't (see StyleManager.heightWritten).
+const main_shifted: u16 = 1 << 13;
+
+// Whether a flex column's free space moves el, an item placed in its flow:
+// justify-content moves them all, an auto margin the items below it.
+// `auto_above` is whether one is above el, then above the item after it.
+fn columnShifts(el: *Element, role: StyleManager.FlowRole, justify: StyleManager.Justify, auto_above: *bool, style_manager: *StyleManager) bool {
+    switch (role) {
+        .none => return false,
+        // Placed as if it were the column's only item (see mainShift)
+        .out_of_flow => return justify != .start,
+        else => {},
+    }
+    const autos = style_manager.autoBlockMargins(el);
+    const shifts = justify != .start or auto_above.* or autos.top;
+    auto_above.* = auto_above.* or autos.top or autos.bottom;
+    return shifts;
+}
+
+// How far down a flex column's free space moves an item from where its flow
+// stacks it: its items' auto margins take it in equal shares, else
+// justify-content places it (CSS Flexbox 1 §8.1, §8.2). An out-of-flow
+// child is placed as if it were the column's only item (§4.1).
+noinline fn mainShift(self: *Element, column: *Element, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const justify = style_manager.flexColumnJustify(column) orelse return 0;
+    const inner = innerHeight(column, owner);
+    if (style_manager.isOutOfFlow(self)) {
+        const above, const below = blockMargins(self, owner);
+        const free = inner - above - boxHeight(self, owner) - below;
+        return switch (justify) {
+            .start, .space_between => 0,
+            .center, .space_around, .space_evenly => free / 2,
+            .end => free,
+        };
+    }
+    const free = inner - contentHeight(column, owner);
+    if (free <= 0) {
+        // Auto margins take none of an overflow, and the space-* values fall
+        // back to the start
+        return switch (justify) {
+            .center => free / 2,
+            .end => free,
+            else => 0,
+        };
+    }
+    // The items in flow order, through a display: contents child (see
+    // placeChild)
+    var items: f64 = 0;
+    var before: f64 = 0;
+    var autos: f64 = 0;
+    var autos_above: f64 = 0;
+    var next = column.asNode().flatFirstChild(owner);
+    var through = false;
+    while (next) |node| : (next = flowNext(node, column, through, owner)) {
+        through = false;
+        const el = node.is(Element) orelse continue;
+        switch (style_manager.flowRole(el)) {
+            .none, .out_of_flow => continue,
+            .line => if (style_manager.flowsThrough(el)) {
+                through = true;
+                continue;
+            },
+            else => {},
+        }
+        const margins = style_manager.autoBlockMargins(el);
+        if (el == self) {
+            before = items;
+            autos_above = autos + @as(f64, @floatFromInt(@intFromBool(margins.top)));
+        }
+        items += 1;
+        autos += @floatFromInt(@as(u2, @intFromBool(margins.top)) + @intFromBool(margins.bottom));
+    }
+    if (autos > 0) {
+        return free * autos_above / autos;
+    }
+    return switch (justify) {
+        .start => 0,
+        .center => free / 2,
+        .end => free,
+        .space_between => if (items > 1) free * before / (items - 1) else 0,
+        .space_around => free * (before + 0.5) / items,
+        .space_evenly => free * (before + 1) / (items + 1),
+    };
 }
 
 // The column of a wrapping row's item (see walkWrapped) that its line's
@@ -1898,6 +1989,11 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
     // cache ends it, so a cached prefix never has a hole.
     var position: u32 = 0;
     var placed: u32 = 0;
+    // A flex column's justify-content (a block flow whose margins don't
+    // collapse), and whether an item's auto margin is above the next one
+    // (see columnShifts)
+    const justify = if (flow.mode == .block and flow.collapses == false) style_manager.flexColumnJustify(parent) else null;
+    var auto_above = false;
     const resume_point = switch (flow.mode) {
         .grid => gridResumePoint(self, parent, owner),
         else => resumePoint(self, parent, flow.gap, owner),
@@ -1910,6 +2006,12 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
         position = point.position;
         // The siblings replayed up to there keep the offsets they have
         placed = style_manager.getCachedPlaced(parent);
+        if (justify != null) {
+            if (point.below) |below| {
+                const marked = if (style_manager.getCachedPlacement(below, parent)) |p| p.column == main_shifted else false;
+                auto_above = marked or style_manager.autoBlockMargins(below).bottom;
+            }
+        }
     }
     if (style_manager.flowResume(parent)) |saved| {
         if (saved.position > position and saved.reaches(self, parent, owner)) {
@@ -1966,15 +2068,22 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
             // offset is cached (see StyleManager.flowResume)
             style_manager.setFlowResume(.{ .parent = parent, .el = el, .position = position, .flow = flow });
         }
-        const offset = start + flow.at(el, role, owner);
+        const at = flow.at(el, role, owner);
+        // A flex column's out-of-flow child is placed as if it were the only
+        // item (CSS Flexbox 1 §4.1): from the top, not below the items before
+        const offset = start + if (justify != null and role == .out_of_flow) blockMargins(el, owner)[0] else at;
+        const shifts = if (justify) |j| columnShifts(el, role, j, &auto_above, style_manager) else false;
         if (placed == position) {
-            const cached = style_manager.setCacheOffset(el, position, offset, flow.columnOf(el));
+            const cached = style_manager.setCacheOffset(el, position, offset, if (shifts) main_shifted else flow.columnOf(el));
             if (cached) {
                 placed += 1;
             }
         }
         position += 1;
         if (el == self) {
+            if (shifts) {
+                return .{ .offset = offset + mainShift(el, parent, owner) };
+            }
             const float = flow.float orelse return .{ .offset = offset };
             if (float.el != el) {
                 return .{ .offset = offset };
@@ -2010,6 +2119,7 @@ const ResumePoint = struct {
     position: u32, // its index among the parent's element children
     offset: f64, // Flow.offset there, the line empty
     margin: f64 = 0, // the bottom margin of the block it's below (see Flow.pend)
+    below: ?*Element = null, // that block
 };
 
 // The nearest sibling before self whose cached offset gives the flow's state
@@ -2143,7 +2253,7 @@ fn resumeWalk(comptime through: bool, self: *Element, parent: *Element, gap: f64
         if (placement.column == Flow.beside_floats) {
             continue;
         }
-        return .{ .next = if (through) flowNext(node, parent, false, owner) else node.nextSibling(), .position = placement.position + 1, .offset = placement.offset + boxHeight(el, owner) + gap, .margin = blockMargins(el, owner)[1] };
+        return .{ .next = if (through) flowNext(node, parent, false, owner) else node.nextSibling(), .position = placement.position + 1, .offset = placement.offset + boxHeight(el, owner) + gap, .margin = blockMargins(el, owner)[1], .below = el };
     }
     return null;
 }

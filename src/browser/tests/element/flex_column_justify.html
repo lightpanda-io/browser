@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .column { display: flex; flex-direction: column; width: 400px }
+  .column > div { flex-shrink: 0 }
+</style>
+<body><div id="root"></div></body>
+
+<script>
+  const root = document.getElementById('root');
+  // The tops of the elements with an id in a flex column, from the column's
+  const tops = () => {
+    const column = root.firstElementChild;
+    return [...column.querySelectorAll('[id]')].map((el) => el.getBoundingClientRect().top - column.getBoundingClientRect().top);
+  };
+  const column = (style, items) => {
+    root.innerHTML = `<div class="column" style="${style}">${items}</div>`;
+    return tops();
+  };
+  const item = (height, style = '') => `<div id="i${height}" style="height: ${height}px; ${style}"></div>`;
+</script>
+
+<script id="justify_content">
+{
+  const items = item(10) + item(20) + item(30);
+  const expected = {
+    '': { '': [0, 10, 30], 'height: 120px': [0, 10, 30] },
+    'flex-start': { 'height: 120px': [0, 10, 30] },
+    'center': { '': [0, 10, 30], 'height: 120px': [30, 40, 60], 'min-height: 120px': [30, 40, 60], 'height: 40px': [-10, 0, 20] },
+    'flex-end': { 'height: 120px': [60, 70, 90], 'min-height: 120px': [60, 70, 90], 'height: 40px': [-20, -10, 10] },
+    'end': { 'height: 120px': [60, 70, 90] },
+    'space-between': { 'height: 120px': [0, 40, 90], 'height: 40px': [0, 10, 30] },
+    'space-around': { 'height: 120px': [10, 40, 80] },
+    'space-evenly': { 'height: 120px': [15, 40, 75] },
+  };
+  for (const [justify, heights] of Object.entries(expected)) {
+    for (const [height, at] of Object.entries(heights)) {
+      testing.expectEqual([justify, height, at], [justify, height, column(`justify-content: ${justify}; ${height}`, items)]);
+    }
+  }
+
+  // With a gap, and padding
+  testing.expectEqual([20, 40, 70], column('height: 120px; gap: 10px; justify-content: center', items));
+  testing.expectEqual([40, 50, 70], column('height: 120px; padding-top: 20px; justify-content: center; box-sizing: border-box', items));
+
+  // One item: space-between falls back to the start, the others centre it
+  testing.expectEqual([0], column('height: 100px; justify-content: space-between', item(20)));
+  testing.expectEqual([40], column('height: 100px; justify-content: space-around', item(20)));
+  testing.expectEqual([40], column('height: 100px; justify-content: space-evenly', item(20)));
+}
+</script>
+
+<script id="auto_margins">
+{
+  const items = (style) => item(10) + item(20, style) + item(30);
+  // An auto margin takes all the free space, before justify-content
+  testing.expectEqual([0, 70, 90], column('height: 120px', items('margin-top: auto')));
+  testing.expectEqual([0, 10, 90], column('height: 120px', items('margin-bottom: auto')));
+  testing.expectEqual([0, 40, 90], column('height: 120px', items('margin: auto 0')));
+  testing.expectEqual([0, 70, 90], column('height: 120px; justify-content: center', items('margin-top: auto')));
+  testing.expectEqual([0, 70, 90], column('min-height: 120px', items('margin-top: auto')));
+  // None of an overflow
+  testing.expectEqual([0, 10, 30], column('height: 40px', items('margin-top: auto')));
+  // Two share it
+  testing.expectEqual([30, 40, 90], column('height: 120px', `<div id="i10" style="height: 10px; margin-top: auto"></div>` + item(20) + item(30, 'margin-top: auto')));
+}
+</script>
+
+<script id="contents_and_out_of_flow">
+{
+  // A display: contents child's children are the column's items
+  testing.expectEqual([30, 40, 60], column('height: 120px; justify-content: center', item(10) + `<div style="display: contents">${item(20) + item(30)}</div>`));
+  // An out-of-flow child is placed as if it were the only item
+  testing.expectEqual([40, 40, 50], column('position: relative; height: 120px; justify-content: center', item(10) + item(40, 'position: absolute') + item(30)));
+}
+</script>
+
+<script id="inline_flex_button">
+{
+  // A label in a fixed-height inline-flex column, centred
+  root.innerHTML = `<button id="b" style="display: inline-flex; flex-direction: column; justify-content: center; height: 45px; padding: 0; border: 0">
+    <span id="label" style="height: 15px">Label</span></button>`;
+  const b = document.getElementById('b').getBoundingClientRect();
+  const label = document.getElementById('label').getBoundingClientRect();
+  testing.expectEqual(15, label.top - b.top);
+  testing.expectEqual(document.getElementById('label'), document.elementFromPoint(label.left + 2, label.top + 7));
+}
+</script>
+
+<script id="dynamic">
+{
+  // A later item's height moves the items before it
+  column('height: 120px; justify-content: flex-end', item(10) + item(20) + item(30));
+  document.getElementById('i30').style.height = '50px';
+  testing.expectEqual([40, 50, 70], tops());
+  // So does the column's
+  root.firstElementChild.style.height = '200px';
+  testing.expectEqual([120, 130, 150], tops());
+  // And an appended item
+  root.firstElementChild.insertAdjacentHTML('beforeend', item(40));
+  testing.expectEqual([80, 90, 110, 160], tops());
+}
+</script>
