@@ -76,6 +76,7 @@
   .redeclared-2 { font: 12px serif; font-style: italic; font: 14px x; }
   .redeclared-3 { border-top-color: rgb(1, 1, 1); border: 1px solid rgb(2, 2, 2); border-top-color: rgb(3, 3, 3); }
   .border-zero { border: 0; }
+  .ring { --ink: red; outline-offset: 2px; outline: 5px solid var(--ink); }
   .font-calc { font: calc(700) 12px serif; }
   .flex-calc { flex: calc(2) calc(3); }
 
@@ -139,6 +140,7 @@
 <div id=redeclared-3 class=redeclared-3></div>
 <div id=redeclared-js></div>
 <div id=border-zero class=border-zero></div>
+<div id=ring class=ring></div>
 <div id=font-calc class=font-calc></div>
 <div id=flex-calc class=flex-calc></div>
 <div id=bg-sheet class=bg-sheet></div>
@@ -375,6 +377,14 @@
 
 <script id=shorthands>
 {
+  const ring = getComputedStyle($('#ring'));
+  testing.expectEqual('solid', ring.outlineStyle);
+  testing.expectEqual('5px', ring.outlineWidth);
+  testing.expectEqual('rgb(255, 0, 0)', ring.outlineColor);
+  testing.expectEqual('2px', ring.outlineOffset);
+  $('#ring').style.outlineColor = 'blue';
+  testing.expectEqual('rgb(0, 0, 255)', ring.outlineColor);
+
   const font = getComputedStyle($('#font'));
   testing.expectEqual('italic', font.fontStyle);
   testing.expectEqual('small-caps', font.fontVariantCaps);
