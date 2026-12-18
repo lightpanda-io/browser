@@ -528,3 +528,17 @@
   testing.expectEqual(el, document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
 }
 </script>
+
+<script id="logicalSizeLimits">
+{
+  const box = document.createElement('div');
+  document.body.appendChild(box);
+  box.style.cssText = 'width: 500px; height: 10px; max-inline-size: calc(320px - 16px); min-block-size: 40px';
+  testing.expectEqual(304, box.getBoundingClientRect().width);
+  testing.expectEqual(40, box.getBoundingClientRect().height);
+  box.style.cssText = 'width: 20px; height: 400px; min-inline-size: 60px; max-block-size: 100px';
+  testing.expectEqual(60, box.getBoundingClientRect().width);
+  testing.expectEqual(100, box.getBoundingClientRect().height);
+  box.remove();
+}
+</script>
