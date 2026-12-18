@@ -3620,7 +3620,7 @@ fn _insertNodeRelative(self: *Frame, comptime from_parser: bool, parent: *Node, 
     }
 
     // Before any script runs: it can look up what it was inserted with.
-    try self.registerInserted(parent_root, child, opts);
+    try self.registerInserted(parent_root, parent_is_connected, child, opts);
 
     // Inserting into a not-yet-started script runs the script's
     // children-changed steps first, then the inserted nodes' own ready work
@@ -3642,7 +3642,7 @@ fn _insertNodeRelative(self: *Frame, comptime from_parser: bool, parent: *Node, 
 
 // Adds the ids of an inserted node and its descendants to their new scope and,
 // if they became connected, enqueues their connectedCallbacks.
-fn registerInserted(self: *Frame, parent_root: *Node, child: *Node, opts: InsertNodeOpts) !void {
+fn registerInserted(self: *Frame, parent_root: *Node, parent_is_connected: bool, child: *Node, opts: InsertNodeOpts) !void {
     // nothing to register, and nothing can become connected.
     const new_id_map = idMapForRoot(parent_root) orelse {
         // The destination has no id scope, it's detached and outside of a
@@ -3678,7 +3678,7 @@ fn registerInserted(self: *Frame, parent_root: *Node, child: *Node, opts: Insert
     // The child was not connected or is being adopted. We need to move the id
     // (of it and its chidlren) and if it is newly becoming connected, invoke
     // connectedCallback.
-    const should_invoke_connected = rootIsConnected(parent_root);
+    const should_invoke_connected = parent_is_connected;
 
     var tw = TreeWalker.Full.Elements.init(child, .{});
     while (tw.next()) |el| {

@@ -59,4 +59,25 @@
   testing.expectEqual(1, connected);
 }
 </script>
+
+<script id=upgrade_after_script>
+{
+  // an element created before its definition upgrades after the script it
+  // was inserted with, and its connectedCallback comes before a sibling's
+  const log = [];
+  window.upgradeLog = log;
+  const late = document.createElement('upgrade-late');
+  customElements.define('upgrade-late', class extends HTMLElement {
+    constructor() { super(); log.push('constructor'); }
+    connectedCallback() { log.push('late connected'); }
+  });
+  customElements.define('upgrade-early', class extends HTMLElement {
+    connectedCallback() { log.push('early connected'); }
+  });
+  const host = document.createElement('div');
+  host.append(script(`upgradeLog.push('script')`), late, document.createElement('upgrade-early'));
+  document.body.append(host);
+  testing.expectEqual('script,constructor,late connected,early connected', log.join(','));
+}
+</script>
 </body>
