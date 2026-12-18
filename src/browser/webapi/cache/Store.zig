@@ -139,7 +139,13 @@ pub const Bucket = struct {
     pub fn put(self: *Bucket, allocator: Allocator, entry: *Entry) !void {
         try self.entries.ensureUnusedCapacity(allocator, 1);
         // remove and add, so that it gets placed at the end
-        _ = self.delete(.{ .url = entry.url, .headers = entry.request_headers });
+        for (self.entries.items, 0..) |existing, i| {
+            if (std.mem.eql(u8, existing.url, entry.url)) {
+                _ = self.entries.orderedRemove(i);
+                existing.deinit();
+                break;
+            }
+        }
         self.entries.appendAssumeCapacity(entry);
     }
 
@@ -212,6 +218,9 @@ pub const Entry = struct {
     }
 
     fn varyMatches(self: *const Entry, headers: []const [2][]const u8) bool {
+        if (self.response_type == .@"opaque") {
+            return true;
+        }
         for (self.headers) |header| {
             if (std.ascii.eqlIgnoreCase(header[0], "vary") == false) {
                 continue;
@@ -322,24 +331,24 @@ test "Cache - Store: vary" {
     const origin = try store.forOrigin("https://a.com");
     const bucket = try origin.open("v1");
 
-    const json = try testVaryEntry("json", &.{.{ "accept", "application/json" }});
-    try bucket.put(origin.allocator, json);
-    try bucket.put(origin.allocator, try testVaryEntry("html", &.{.{ "accept", "text/html" }}));
-    try bucket.put(origin.allocator, try testVaryEntry("none", &.{}));
-    try testing.expectEqual(3, bucket.entries.items.len);
-
+    try bucket.put(origin.allocator, try testVaryEntry("json", &.{.{ "accept", "application/json" }}));
     try testing.expectEqual("json", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "Accept", "application/json" }} }).?.body);
-    try testing.expectEqual("html", bucket.match(.{ .url = "https://a.com/x", .headers = &.{ .{ "x-other", "1" }, .{ "accept", "text/html" } } }).?.body);
-    try testing.expectEqual("none", bucket.match(.{ .url = "https://a.com/x" }).?.body);
-    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "image/png" }} }));
-
-    try bucket.put(origin.allocator, try testVaryEntry("json2", &.{.{ "accept", "application/json" }}));
-    try testing.expectEqual(3, bucket.entries.items.len);
-    try testing.expectEqual("json2", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "application/json" }} }).?.body);
-
-    try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }));
-    try testing.expectEqual(2, bucket.entries.items.len);
     try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }));
+    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x" }));
+
+    try bucket.put(origin.allocator, try testVaryEntry("html", &.{ .{ "x-other", "1" }, .{ "accept", "text/html" } }));
+    try testing.expectEqual(1, bucket.entries.items.len);
+    try testing.expectEqual("html", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }).?.body);
+    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "application/json" }} }));
+
+    try testing.expectEqual(false, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "application/json" }} }));
+    try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }));
+    try testing.expectEqual(0, bucket.entries.items.len);
+
+    const opaque_entry = try testVaryEntry("opaque", &.{.{ "accept", "application/json" }});
+    opaque_entry.response_type = .@"opaque";
+    try bucket.put(origin.allocator, opaque_entry);
+    try testing.expectEqual("opaque", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }).?.body);
 }
 
 fn testVaryEntry(body: []const u8, request_headers: []const [2][]const u8) !*Entry {

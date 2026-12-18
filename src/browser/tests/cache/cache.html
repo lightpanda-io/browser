@@ -249,40 +249,37 @@
   const json_req = new Request('/v', { headers: { Accept: 'application/json' } });
   const html_req = new Request('/v', { headers: { Accept: 'text/html' } });
   await cache.put(json_req, new Response('json', { headers: { Vary: 'Accept' } }));
-  await cache.put(html_req, new Response('html', { headers: { Vary: 'accept' } }));
   await cache.put('/plain', new Response('plain'));
 
   const json = await (await cache.match(new Request('/v', { headers: { accept: 'application/json' } }))).text();
-  const html = await (await cache.match(html_req)).text();
   const no_accept = await cache.match('/v');
-  const other = await cache.match(new Request('/v', { headers: { Accept: 'image/png' } }));
+  const other = await cache.match(html_req);
   const plain = await (await cache.match(new Request('/plain', { headers: { Accept: 'image/png' } }))).text();
   const from_storage = await (await caches.match(json_req)).text();
 
-  await cache.put(json_req, new Response('json2', { headers: { Vary: 'Accept' } }));
-  const replaced = await (await cache.match(json_req)).text();
+  await cache.put(html_req, new Response('html', { headers: { Vary: 'accept' } }));
+  const html = await (await cache.match(html_req)).text();
+  const json_gone = await cache.match(json_req);
   const keys = await cache.keys();
   const key_accepts = keys.map((k) => k.headers.get('accept')).join(',');
 
-  const miss_delete = await cache.delete('/v');
+  const miss_delete = await cache.delete(json_req);
   const deleted = await cache.delete(html_req);
   const html_after = await cache.match(html_req);
-  const json_after = await (await cache.match(json_req)).text();
 
   state.resolve();
   await state.done(() => {
     testing.expectEqual('json', json);
-    testing.expectEqual('html', html);
     testing.expectEqual(undefined, no_accept);
     testing.expectEqual(undefined, other);
     testing.expectEqual('plain', plain);
     testing.expectEqual('json', from_storage);
-    testing.expectEqual('json2', replaced);
-    testing.expectEqual(3, keys.length);
-    testing.expectEqual('text/html,,application/json', key_accepts);
+    testing.expectEqual('html', html);
+    testing.expectEqual(undefined, json_gone);
+    testing.expectEqual(2, keys.length);
+    testing.expectEqual(',text/html', key_accepts);
     testing.expectEqual(false, miss_delete);
     testing.expectEqual(true, deleted);
     testing.expectEqual(undefined, html_after);
-    testing.expectEqual('json2', json_after);
   });
 </script>
