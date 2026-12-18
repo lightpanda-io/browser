@@ -24,6 +24,7 @@ const URL = @import("../../URL.zig");
 const http = @import("../../../network/http.zig");
 
 const Fetch = @import("../net/Fetch.zig");
+const Headers = @import("../net/Headers.zig");
 const Request = @import("../net/Request.zig");
 const Response = @import("../net/Response.zig");
 
@@ -33,7 +34,7 @@ const log = lp.log;
 const Execution = js.Execution;
 const Allocator = std.mem.Allocator;
 
-// Entries are matched on their url alone: no Vary, and only GET is ever stored.
+// Only GET is ever stored.
 const Cache = @This();
 
 _origin: *Store.Origin,
@@ -59,7 +60,7 @@ pub fn matchIn(buckets: []const *Store.Bucket, input: Request.Input, opts: Query
     const key = try Key.init(input, exec);
     if (key.method == .GET or opts.ignoreMethod) {
         for (buckets) |bucket| {
-            const entry = bucket.match(key.url, opts.ignoreSearch) orelse continue;
+            const entry = bucket.match(key.query(opts.ignoreSearch)) orelse continue;
             const response = try toResponse(entry, exec);
             response.acquireRef();
             defer response.releaseRef(exec.page.group); // safely transfered to v8, release
@@ -83,7 +84,7 @@ fn put(self: *Cache, input: Request.Input, response: *Response, exec: *const Exe
     const body = try response.consumeBytes(exec);
 
     const allocator = self._origin.allocator;
-    const entry = try toEntry(allocator, key.url, response, body);
+    const entry = try toEntry(allocator, key.url, key.headers, response, body);
     errdefer entry.deinit();
 
     try self._bucket.put(allocator, entry);
@@ -95,13 +96,13 @@ fn delete(self: *Cache, input: Request.Input, opts_: ?QueryOptions, exec: *const
     const key = try Key.init(input, exec);
     var deleted = false;
     if (key.method == .GET or opts.ignoreMethod) {
-        deleted = self._bucket.delete(key.url, opts.ignoreSearch);
+        deleted = self._bucket.delete(key.query(opts.ignoreSearch));
     }
     return exec.js.local.?.resolvePromise(deleted);
 }
 
 fn keys(self: *Cache, exec: *const Execution) !js.Promise {
-    const entries = self._bucket.entries.values();
+    const entries = self._bucket.entries.items;
 
     // call_arena: resolving runs microtasks, and a nested native call resets
     // local_arena before the defer below gets to run.
@@ -113,7 +114,7 @@ fn keys(self: *Cache, exec: *const Execution) !js.Promise {
 
     for (entries) |entry| {
         const url = try exec.call_arena.dupeSentinel(u8, entry.url, 0);
-        const request = try Request.init(.{ .url = url }, null, exec);
+        const request = try Request.init(.{ .url = url }, .{ .headers = .{ .strings = entry.request_headers } }, exec);
         request.acquireRef();
         requests.appendAssumeCapacity(request);
     }
@@ -140,7 +141,7 @@ fn addAll(self: *Cache, inputs: []const Request.Input, exec: *const Execution) !
         request.*.acquireRef();
         added_count += 1;
 
-        const key: Key = .{ .url = request.*._url, .method = request.*._method };
+        const key: Key = .{ .url = request.*._url, .method = request.*._method, .headers = &.{} };
         if (key.storable() == false) {
             return local.typeError("Request must be an http(s) GET");
         }
@@ -176,6 +177,7 @@ const Batch = struct {
     const Slot = struct {
         batch: *Batch,
         url: []const u8,
+        headers: []const [2][]const u8,
     };
 
     fn init(cache: *const Cache, resolver: js.PromiseResolver.Global, requests: []const *Request, exec: *const Execution) !*Batch {
@@ -193,7 +195,11 @@ const Batch = struct {
             .staged = try .initCapacity(arena.allocator(), requests.len),
         };
         for (requests, self.slots) |request, *slot| {
-            slot.* = .{ .batch = self, .url = try arena.dupe(u8, request._url) };
+            slot.* = .{
+                .batch = self,
+                .url = try arena.dupe(u8, request._url),
+                .headers = try dupeHeaders(arena.allocator(), try combinedHeaders(arena.allocator(), request._headers)),
+            };
         }
         return self;
     }
@@ -206,7 +212,7 @@ const Batch = struct {
 
         switch (result) {
             .done => |response| if (self.outcome == .ok) {
-                self.stage(slot.url, response) catch {
+                self.stage(slot, response) catch {
                     self.outcome = .failed;
                 };
             },
@@ -217,11 +223,11 @@ const Batch = struct {
         }
     }
 
-    fn stage(self: *Batch, url: []const u8, response: *const Response) !void {
+    fn stage(self: *Batch, slot: *const Slot, response: *const Response) !void {
         if (response._status < 200 or response._status > 299 or unstorable(response) != null) {
             return error.Unstorable;
         }
-        const entry = try toEntry(self.origin.allocator, url, response, response._body.bytes);
+        const entry = try toEntry(self.origin.allocator, slot.url, slot.headers, response, response._body.bytes);
         self.staged.appendAssumeCapacity(entry);
     }
 
@@ -272,15 +278,25 @@ const Batch = struct {
 const Key = struct {
     url: [:0]const u8,
     method: http.Method,
+    headers: []const [2][]const u8,
 
     fn init(input: Request.Input, exec: *const Execution) !Key {
         return switch (input) {
-            .request => |r| .{ .url = r._url, .method = r._method },
+            .request => |r| .{
+                .url = r._url,
+                .method = r._method,
+                .headers = try combinedHeaders(exec.call_arena, r._headers),
+            },
             .url => |u| .{
                 .url = try URL.resolve(exec.call_arena, exec.base(), u, .{ .encoding = exec.charset.* }),
                 .method = .GET,
+                .headers = &.{},
             },
         };
+    }
+
+    fn query(self: Key, ignore_search: bool) Store.Query {
+        return .{ .url = self.url, .headers = self.headers, .ignore_search = ignore_search };
     }
 
     fn storable(self: Key) bool {
@@ -316,7 +332,33 @@ fn unstorable(response: *const Response) ?[]const u8 {
     return null;
 }
 
-fn toEntry(allocator: Allocator, url: []const u8, response: *const Response, body: []const u8) !*Store.Entry {
+fn combinedHeaders(allocator: Allocator, headers_: ?*const Headers) ![]const [2][]const u8 {
+    const headers = headers_ orelse return &.{};
+    const source = headers._list._entries.items;
+    var combined: std.ArrayList([2][]const u8) = try .initCapacity(allocator, source.len);
+    outer: for (source) |*header| {
+        const name = header.name.str();
+        const value = header.value.str();
+        for (combined.items) |*kv| {
+            if (std.mem.eql(u8, kv[0], name)) {
+                kv[1] = try std.mem.join(allocator, ", ", &.{ kv[1], value });
+                continue :outer;
+            }
+        }
+        combined.appendAssumeCapacity(.{ name, value });
+    }
+    return combined.items;
+}
+
+fn dupeHeaders(allocator: Allocator, source: []const [2][]const u8) ![]const [2][]const u8 {
+    const headers = try allocator.alloc([2][]const u8, source.len);
+    for (source, headers) |kv, *copy| {
+        copy.* = .{ try allocator.dupe(u8, kv[0]), try allocator.dupe(u8, kv[1]) };
+    }
+    return headers;
+}
+
+fn toEntry(allocator: Allocator, url: []const u8, request_headers: []const [2][]const u8, response: *const Response, body: []const u8) !*Store.Entry {
     const entry = try Store.Entry.create(allocator, url);
     errdefer entry.deinit();
 
@@ -333,6 +375,7 @@ fn toEntry(allocator: Allocator, url: []const u8, response: *const Response, bod
     entry.response_type = response._type;
     entry.is_redirected = response._is_redirected;
     entry.headers = headers;
+    entry.request_headers = try dupeHeaders(arena, request_headers);
     entry.body = try arena.dupe(u8, body);
     return entry;
 }

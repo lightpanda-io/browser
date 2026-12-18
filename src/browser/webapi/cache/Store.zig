@@ -29,7 +29,7 @@ const Allocator = std.mem.Allocator;
 const Store = @This();
 
 allocator: Allocator,
-// origin -> buckets -> url -> Entry
+// origin -> buckets -> entries
 origins: std.StringHashMapUnmanaged(*Origin) = .empty,
 
 pub fn init(allocator: Allocator) Store {
@@ -108,9 +108,15 @@ pub const Origin = struct {
     }
 };
 
+pub const Query = struct {
+    url: []const u8,
+    headers: []const [2][]const u8 = &.{},
+    ignore_search: bool = false,
+};
+
 pub const Bucket = struct {
     name: []const u8,
-    entries: std.StringArrayHashMapUnmanaged(*Entry) = .empty,
+    entries: std.ArrayList(*Entry) = .empty,
 
     fn deinit(self: *Bucket, allocator: Allocator) void {
         self.clear(allocator);
@@ -119,57 +125,41 @@ pub const Bucket = struct {
     }
 
     fn clear(self: *Bucket, allocator: Allocator) void {
-        for (self.entries.values()) |entry| {
+        for (self.entries.items) |entry| {
             entry.deinit();
         }
         self.entries.clearAndFree(allocator);
     }
 
-    pub fn match(self: *const Bucket, url: []const u8, ignore_search: bool) ?*const Entry {
-        const idx = self.indexOf(url, ignore_search, 0) orelse return null;
-        return self.entries.values()[idx];
+    pub fn match(self: *const Bucket, query: Query) ?*const Entry {
+        const idx = self.indexOf(query, 0) orelse return null;
+        return self.entries.items[idx];
     }
 
     pub fn put(self: *Bucket, allocator: Allocator, entry: *Entry) !void {
         try self.entries.ensureUnusedCapacity(allocator, 1);
         // remove and add, so that it gets placed at the end
-        _ = self.delete(entry.url, false);
-        self.entries.putAssumeCapacity(entry.url, entry);
+        _ = self.delete(.{ .url = entry.url, .headers = entry.request_headers });
+        self.entries.appendAssumeCapacity(entry);
     }
 
-    pub fn delete(self: *Bucket, url: []const u8, ignore_search: bool) bool {
-        if (ignore_search == false) {
-            const idx = self.indexOf(url, ignore_search, 0) orelse return false;
-            self.deleteAtIndex(idx);
-            return true;
-        }
-
-        // when we ignore_search, we can find multiple entries, e.g.:
-        // www.example.com/page.js?id=1
-        // www.example.com/page.js?id=2
+    pub fn delete(self: *Bucket, query: Query) bool {
         var deleted = false;
-        var last_index: usize = 0;
-        while (self.indexOf(url, ignore_search, last_index)) |idx| {
-            self.deleteAtIndex(idx);
+        var start: usize = 0;
+        while (self.indexOf(query, start)) |idx| {
+            const entry = self.entries.orderedRemove(idx);
+            entry.deinit();
             deleted = true;
-            last_index = idx;
+            start = idx;
         }
         return deleted;
     }
 
-    fn deleteAtIndex(self: *Bucket, idx: usize) void {
-        const entry = self.entries.values()[idx];
-        self.entries.orderedRemoveAt(idx);
-        entry.deinit();
-    }
-
-    fn indexOf(self: *const Bucket, url: []const u8, ignore_search: bool, start: usize) ?usize {
-        if (ignore_search == false) {
-            return self.entries.getIndex(URL.stripFragment(url));
-        }
-        const needle = withoutSearch(url);
-        for (self.entries.values()[start..], start..) |entry, i| {
-            if (std.mem.eql(u8, entry.url_no_search, needle)) {
+    fn indexOf(self: *const Bucket, query: Query, start: usize) ?usize {
+        const url = if (query.ignore_search) withoutSearch(query.url) else URL.stripFragment(query.url);
+        for (self.entries.items[start..], start..) |entry, i| {
+            const entry_url = if (query.ignore_search) entry.url_no_search else entry.url;
+            if (std.mem.eql(u8, entry_url, url) and entry.varyMatches(query.headers)) {
                 return i;
             }
         }
@@ -181,8 +171,7 @@ fn withoutSearch(url: []const u8) []const u8 {
     return url[0 .. std.mem.findAny(u8, url, "?#") orelse url.len];
 }
 
-// A stored request/response pair. Only the request's url is kept: entries are
-// always GET and Vary isn't considered.
+// A stored request/response pair. Entries are always GET.
 pub const Entry = struct {
     arena: std.heap.ArenaAllocator,
     status: u16,
@@ -190,6 +179,7 @@ pub const Entry = struct {
     is_redirected: bool,
     url: []const u8, // without its fragment.
     url_no_search: []const u8, // slices into url, for ignoreSearch.
+    request_headers: []const [2][]const u8,
     response_url: [:0]const u8,
     response_type: Response.Type,
     headers: []const [2][]const u8,
@@ -205,6 +195,7 @@ pub const Entry = struct {
             .arena = arena,
             .url = owned_url,
             .url_no_search = withoutSearch(owned_url),
+            .request_headers = &.{},
             .response_url = "",
             .status = 200,
             .status_text = "",
@@ -219,7 +210,44 @@ pub const Entry = struct {
     pub fn deinit(self: *Entry) void {
         self.arena.deinit();
     }
+
+    fn varyMatches(self: *const Entry, headers: []const [2][]const u8) bool {
+        for (self.headers) |header| {
+            if (std.ascii.eqlIgnoreCase(header[0], "vary") == false) {
+                continue;
+            }
+            var it = std.mem.splitScalar(u8, header[1], ',');
+            while (it.next()) |raw| {
+                const name = std.mem.trim(u8, raw, " \t");
+                if (name.len == 0) {
+                    continue;
+                }
+                if (std.mem.eql(u8, name, "*")) {
+                    return false;
+                }
+                const wanted = headerValue(headers, name);
+                const stored = headerValue(self.request_headers, name);
+                if (wanted == null or stored == null) {
+                    if (wanted != null or stored != null) {
+                        return false;
+                    }
+                } else if (std.mem.eql(u8, wanted.?, stored.?) == false) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 };
+
+fn headerValue(headers: []const [2][]const u8, name: []const u8) ?[]const u8 {
+    for (headers) |header| {
+        if (std.ascii.eqlIgnoreCase(header[0], name)) {
+            return header[1];
+        }
+    }
+    return null;
+}
 
 const testing = @import("../../../testing.zig");
 test "Cache - Store: origins and buckets" {
@@ -241,7 +269,7 @@ test "Cache - Store: origins and buckets" {
     try testing.expectEqual(null, a.find("v1"));
 
     // a deleted bucket stays usable
-    try testing.expectEqual(0, v1.entries.count());
+    try testing.expectEqual(0, v1.entries.items.len);
     try v1.put(a.allocator, try testEntry("https://a.com/x", "x"));
 }
 
@@ -255,15 +283,15 @@ test "Cache - Store: put, match, delete" {
     try bucket.put(origin.allocator, try testEntry("https://a.com/x?a=1", "one"));
     try bucket.put(origin.allocator, try testEntry("https://a.com/x?a=2", "two"));
     try bucket.put(origin.allocator, try testEntry("https://a.com/x?a=1", "three"));
-    try testing.expectEqual(2, bucket.entries.count());
+    try testing.expectEqual(2, bucket.entries.items.len);
 
-    try testing.expectEqual("three", bucket.match("https://a.com/x?a=1#frag", false).?.body);
-    try testing.expectEqual(null, bucket.match("https://a.com/x", false));
-    try testing.expectEqual("two", bucket.match("https://a.com/x", true).?.body);
+    try testing.expectEqual("three", bucket.match(.{ .url = "https://a.com/x?a=1#frag" }).?.body);
+    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x" }));
+    try testing.expectEqual("two", bucket.match(.{ .url = "https://a.com/x", .ignore_search = true }).?.body);
 
-    try testing.expectEqual(false, bucket.delete("https://a.com/x", false));
-    try testing.expectEqual(true, bucket.delete("https://a.com/x?b=3", true));
-    try testing.expectEqual(0, bucket.entries.count());
+    try testing.expectEqual(false, bucket.delete(.{ .url = "https://a.com/x" }));
+    try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x?b=3", .ignore_search = true }));
+    try testing.expectEqual(0, bucket.entries.items.len);
 }
 
 test "Cache - Store: ignoreSearch delete removes every match" {
@@ -280,11 +308,45 @@ test "Cache - Store: ignoreSearch delete removes every match" {
     try bucket.put(origin.allocator, try testEntry("https://a.com/xy?a=1", "5"));
     try bucket.put(origin.allocator, try testEntry("https://a.com/x?a=3#frag", "6"));
 
-    try testing.expectEqual(true, bucket.delete("https://a.com/x?b=1#f", true));
-    try testing.expectEqual(2, bucket.entries.count());
-    try testing.expectEqual("3", bucket.match("https://a.com/other", false).?.body);
-    try testing.expectEqual("5", bucket.match("https://a.com/xy", true).?.body);
-    try testing.expectEqual(false, bucket.delete("https://a.com/x", true));
+    try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x?b=1#f", .ignore_search = true }));
+    try testing.expectEqual(2, bucket.entries.items.len);
+    try testing.expectEqual("3", bucket.match(.{ .url = "https://a.com/other" }).?.body);
+    try testing.expectEqual("5", bucket.match(.{ .url = "https://a.com/xy", .ignore_search = true }).?.body);
+    try testing.expectEqual(false, bucket.delete(.{ .url = "https://a.com/x", .ignore_search = true }));
+}
+
+test "Cache - Store: vary" {
+    var store = Store.init(testing.allocator);
+    defer store.deinit();
+
+    const origin = try store.forOrigin("https://a.com");
+    const bucket = try origin.open("v1");
+
+    const json = try testVaryEntry("json", &.{.{ "accept", "application/json" }});
+    try bucket.put(origin.allocator, json);
+    try bucket.put(origin.allocator, try testVaryEntry("html", &.{.{ "accept", "text/html" }}));
+    try bucket.put(origin.allocator, try testVaryEntry("none", &.{}));
+    try testing.expectEqual(3, bucket.entries.items.len);
+
+    try testing.expectEqual("json", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "Accept", "application/json" }} }).?.body);
+    try testing.expectEqual("html", bucket.match(.{ .url = "https://a.com/x", .headers = &.{ .{ "x-other", "1" }, .{ "accept", "text/html" } } }).?.body);
+    try testing.expectEqual("none", bucket.match(.{ .url = "https://a.com/x" }).?.body);
+    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "image/png" }} }));
+
+    try bucket.put(origin.allocator, try testVaryEntry("json2", &.{.{ "accept", "application/json" }}));
+    try testing.expectEqual(3, bucket.entries.items.len);
+    try testing.expectEqual("json2", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "application/json" }} }).?.body);
+
+    try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }));
+    try testing.expectEqual(2, bucket.entries.items.len);
+    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }));
+}
+
+fn testVaryEntry(body: []const u8, request_headers: []const [2][]const u8) !*Entry {
+    const entry = try testEntry("https://a.com/x", body);
+    entry.headers = &.{.{ "Vary", "Accept" }};
+    entry.request_headers = request_headers;
+    return entry;
 }
 
 fn testEntry(url: []const u8, body: []const u8) !*Entry {
