@@ -786,10 +786,11 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
             }
         }
 
-        self.url = if (is_about_blank)
-            "about:blank"
-        else if (is_srcdoc)
+        // about:blank keeps its query and fragment, as in about:blank?foo#bar
+        self.url = if (is_srcdoc)
             "about:srcdoc"
+        else if (std.mem.eql(u8, request_url, "about:blank"))
+            "about:blank"
         else
             try self.page_arena.dupeSentinel(u8, request_url, 0);
         self._requested_url = self.url;
@@ -1055,7 +1056,7 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
 
         if (URL.isAboutBlank(request_url)) {
             // navigate will handle this special case
-            break :blk .{ "about:blank", true };
+            break :blk .{ try arena.dupeSentinel(u8, request_url, 0), true };
         }
 
         if (std.mem.eql(u8, request_url, "about:srcdoc")) {
@@ -2451,7 +2452,8 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
 
     const url = blk: {
         if (URL.isAboutBlank(src)) {
-            break :blk "about:blank"; // navigate will handle this special case
+            // navigate will handle this special case
+            break :blk try self.call_arena.dupeSentinel(u8, src, 0);
         }
         if (std.mem.eql(u8, src, "about:srcdoc")) {
             break :blk "about:srcdoc"; // navigate will handle this special case
@@ -2549,7 +2551,7 @@ pub fn openPopup(self: *Frame, opts: OpenPopupOpts) !*Frame {
             break :blk "about:blank";
         }
         if (URL.isAboutBlank(opts.url)) {
-            break :blk "about:blank";
+            break :blk try self.call_arena.dupeSentinel(u8, opts.url, 0);
         }
         const frame_base = base_blk: {
             var frame = self;

@@ -159,8 +159,17 @@ fn isUnreserved(c: u8) bool {
     };
 }
 
+// https://html.spec.whatwg.org/multipage/urls-and-fetching.html#matches-about:blank
+// The scheme is "about" and the path "blank"; the query and fragment can be
+// anything, as in about:blank?foo#bar. The URL parser lowercases the scheme,
+// but not the path.
 pub fn isAboutBlank(url: []const u8) bool {
-    return std.mem.eql(u8, url, "about:blank");
+    const prefix = "about:blank";
+    if (url.len < prefix.len) return false;
+    if (!std.ascii.eqlIgnoreCase(url[0.."about:".len], "about:")) return false;
+    if (!std.mem.eql(u8, url["about:".len..prefix.len], "blank")) return false;
+    if (url.len == prefix.len) return true;
+    return url[prefix.len] == '?' or url[prefix.len] == '#';
 }
 
 // For an unresolved URL, e.g. an attribute: the URL parser strips leading C0
@@ -676,6 +685,14 @@ test "URL: isCompleteHTTPUrl" {
 
 test "URL: isAboutBlank" {
     try testing.expectEqual(true, isAboutBlank("about:blank"));
+    try testing.expectEqual(true, isAboutBlank("about:blank?foo#bar"));
+    try testing.expectEqual(true, isAboutBlank("about:blank?new-document"));
+    try testing.expectEqual(true, isAboutBlank("about:blank#x"));
+    try testing.expectEqual(true, isAboutBlank("ABOUT:blank"));
+    try testing.expectEqual(false, isAboutBlank("about:BLANK"));
+    try testing.expectEqual(false, isAboutBlank("about:blank/"));
+    try testing.expectEqual(false, isAboutBlank("about:blankx"));
+    try testing.expectEqual(false, isAboutBlank("about://blank"));
     try testing.expectEqual(false, isAboutBlank("about:srcdoc"));
     try testing.expectEqual(false, isAboutBlank("about:"));
     try testing.expectEqual(false, isAboutBlank(""));
