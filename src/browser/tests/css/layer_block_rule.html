@@ -78,3 +78,68 @@
   testing.expectEqual('defaults', to.cssRules[0].name);
 }
 </script>
+
+<script id=invalid_prelude>
+{
+  // A prelude that isn't a list of layer names drops the rule, and insertRule
+  // throws. A block names at most one layer, a statement at least one. Values
+  // from Chrome 159.
+  const dropped = [
+    '@layer a b { }', '@layer a, b { }', '@layer a b;', '@layer a, 1b;', '@layer;',
+    '@layer a . b { }', '@layer a .b { }', '@layer a. b { }', '@layer "a" { }',
+    '@layer a, { }', '@layer a,;', '@layer ,a;', '@layer a.;',
+  ];
+  for (const text of dropped) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(text + ' .kept { color: red }');
+    testing.expectEqual(1, sheet.cssRules.length);
+    testing.expectEqual('.kept { color: red; }', sheet.cssRules[0].cssText);
+    testing.expectError('SyntaxError', () => sheet.insertRule(text));
+    testing.expectError('SyntaxError', () => sheet.cssRules[0].insertRule(text));
+  }
+
+  const nested = new CSSStyleSheet();
+  nested.replaceSync('@media screen { @layer a b { .x { color: red } } @layer c { } }');
+  testing.expectEqual(1, nested.cssRules[0].cssRules.length);
+  testing.expectEqual('c', nested.cssRules[0].cssRules[0].name);
+}
+</script>
+
+<script id=normalized_names>
+{
+  // Comments go, escapes resolve, a statement's names are joined by ", "
+  const cases = [
+    ['@layer a.b { }', 'a.b', '@layer a.b {\n}'],
+    ['@layer /* c */ foo { }', 'foo', '@layer foo {\n}'],
+    ['@layer foo /* c */ { }', 'foo', '@layer foo {\n}'],
+    ['@layer \\61 { }', 'a', '@layer a {\n}'],
+    ['@layer initial { }', 'initial', '@layer initial {\n}'],
+    ['@layer -a { }', '-a', '@layer -a {\n}'],
+    ['@layer --a { }', '--a', '@layer --a {\n}'],
+    ['@layer a.b.c, d;', undefined, '@layer a.b.c, d;'],
+    ['@layer a,b;', undefined, '@layer a, b;'],
+    ['@layer  a ,  b ;', undefined, '@layer a, b;'],
+  ];
+  for (const [text, name, cssText] of cases) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(text);
+    testing.expectEqual(1, sheet.cssRules.length);
+    testing.expectEqual(name, sheet.cssRules[0].name);
+    testing.expectEqual(cssText, sheet.cssRules[0].cssText);
+  }
+}
+</script>
+
+<div id=layered></div>
+<script id=commented_name_cascade>
+{
+  // `b` is ordered before `a`, so `a` wins even with a comment in its prelude
+  const style = document.createElement('style');
+  style.textContent = `@layer b, a;
+    @layer /* c */ a { #layered { color: rgb(0, 128, 0) } }
+    @layer b { #layered { color: rgb(255, 0, 0) } }`;
+  document.head.appendChild(style);
+  testing.expectEqual('rgb(0, 128, 0)', getComputedStyle($('#layered')).color);
+  style.remove();
+}
+</script>

@@ -216,7 +216,7 @@ pub fn insertRule(self: *CSSStyleSheet, rule: []const u8, maybe_index: ?u32, fra
 
     try self.ensureParsed(frame);
 
-    var entry = try self.parseRule(parsed_rule, frame);
+    var entry = try self.parseRule(parsed_rule, frame) orelse return error.SyntaxError;
     errdefer self.freeEntry(&entry, frame);
 
     // Per spec, an index > rules.length should throw IndexSizeError. But because
@@ -259,7 +259,7 @@ pub fn insertChildRule(self: *CSSStyleSheet, store: *RuleStore, rule: []const u8
         .style => |s| try self.parseStyleRule(s.selector, s.block, depth, frame),
         .at_rule => |a| blk: {
             try checkNestable(.ofAtRule(a.keyword), in_style);
-            break :blk try self.parseAtRule(a, depth, in_style, frame);
+            break :blk try self.parseAtRule(a, depth, in_style, frame) orelse return error.SyntaxError;
         },
     };
     errdefer self.freeEntry(&entry, frame);
@@ -355,7 +355,7 @@ fn parseInto(self: *CSSStyleSheet, text: []const u8, mode: enum { append, replac
 
     var it = Parser.parseStylesheet(text);
     while (it.next()) |parsed_rule| {
-        var entry = try self.parseRule(parsed_rule, frame);
+        var entry = try self.parseRule(parsed_rule, frame) orelse continue;
         errdefer self.freeEntry(&entry, frame);
         try parsed.append(arena, entry);
     }
@@ -367,10 +367,11 @@ fn parseInto(self: *CSSStyleSheet, text: []const u8, mode: enum { append, replac
     try self._store.appendSlice(frame.page_group.recycling, parsed.items);
 }
 
-fn parseRule(self: *CSSStyleSheet, parsed_rule: Parser.Rule, frame: *Frame) CSSError!Entry {
+/// Null for a rule that is dropped when parsed.
+fn parseRule(self: *CSSStyleSheet, parsed_rule: Parser.Rule, frame: *Frame) CSSError!?Entry {
     return switch (parsed_rule) {
-        .style => |s| self.parseStyleRule(s.selector, s.block, 0, frame),
-        .at_rule => |a| self.parseAtRule(a, 0, false, frame),
+        .style => |s| try self.parseStyleRule(s.selector, s.block, 0, frame),
+        .at_rule => |a| try self.parseAtRule(a, 0, false, frame),
     };
 }
 
@@ -391,16 +392,38 @@ fn parseStyleRule(self: *CSSStyleSheet, selector: []const u8, block: []const u8,
 
 /// An at-rule. For grouping ones (@media, @supports, @layer, @container) we keep the prelude
 /// as text, and the block as children rules. For all others, we keep the source
-/// as written.
-fn parseAtRule(self: *CSSStyleSheet, rule: Parser.AtRule, depth: u8, in_style: bool, frame: *Frame) CSSError!Entry {
+/// as written. Null for an @layer whose prelude isn't a list of layer names.
+fn parseAtRule(self: *CSSStyleSheet, rule: Parser.AtRule, depth: u8, in_style: bool, frame: *Frame) CSSError!?Entry {
     const allocator = frame.page_group.recycling;
     const kind: RuleStore.Kind = .ofAtRule(rule.keyword);
+
+    var prelude = rule.prelude;
+    var names: std.Io.Writer.Allocating = .init(allocator);
+    defer names.deinit();
+    if (kind == .layer) {
+        const count = try Parser.writeLayerNames(rule.prelude, &names.writer) orelse return null;
+        if (rule.block == null and count == 0) {
+            return null;
+        }
+        if (rule.block != null and count > 1) {
+            return null;
+        }
+        prelude = names.written();
+    }
+
     const body = switch (kind) {
         .media, .supports, .layer, .container => rule.block,
         else => null,
-    } orelse return Entry.init(allocator, kind, rule.text, try self.nextRuleId());
+    } orelse {
+        if (kind == .layer) {
+            const text = try std.fmt.allocPrint(allocator, "@layer {s};", .{prelude});
+            defer allocator.free(text);
+            return try Entry.init(allocator, kind, text, try self.nextRuleId());
+        }
+        return try Entry.init(allocator, kind, rule.text, try self.nextRuleId());
+    };
 
-    var entry = try Entry.initPrelude(allocator, kind, rule.prelude, try self.nextRuleId());
+    var entry = try Entry.initPrelude(allocator, kind, prelude, try self.nextRuleId());
     errdefer self.freeEntry(&entry, frame);
     entry._children = try RuleStore.init(allocator, self, depth + 1);
 
@@ -416,7 +439,7 @@ fn parseAtRule(self: *CSSStyleSheet, rule: Parser.AtRule, depth: u8, in_style: b
     while (it.next()) |parsed_rule| {
         try self.appendChild(&entry, depth, switch (parsed_rule) {
             .style => |r| try self.parseStyleRule(r.selector, r.block, depth + 1, frame),
-            .at_rule => |a| try self.parseAtRule(a, depth + 1, false, frame),
+            .at_rule => |a| try self.parseAtRule(a, depth + 1, false, frame) orelse continue,
         }, frame);
     }
     try entry._children.?.trim(allocator);
@@ -431,7 +454,7 @@ fn parseNestedRules(self: *CSSStyleSheet, entry: *Entry, block: []const u8, dept
         try self.appendChild(entry, depth, switch (item) {
             .declaration => continue,
             .rule => |r| try self.parseStyleRule(r.selector, r.block, depth + 1, frame),
-            .at_rule => |a| try self.parseAtRule(a, depth + 1, true, frame),
+            .at_rule => |a| try self.parseAtRule(a, depth + 1, true, frame) orelse continue,
         }, frame);
     }
     if (entry._children) |children| {

@@ -711,7 +711,7 @@ fn registerLayerPath(self: *StyleManager, build_arena: Allocator, parent: u16, d
     while (it.next()) |component| {
         // should have been verified by the caller, via isValidLayerName
         if (comptime lp.IS_DEBUG) {
-            std.debug.assert(isValidLayerComponent(component));
+            std.debug.assert(CssParser.isValidLayerComponent(component));
         }
 
         // Components past the depth cap collapse into their ancestor;
@@ -764,24 +764,8 @@ fn internLayer(self: *StyleManager, build_arena: Allocator, parent: u16, name: [
 fn isValidLayerName(dotted: []const u8) bool {
     var it = std.mem.splitScalar(u8, dotted, '.');
     while (it.next()) |component| {
-        if (isValidLayerComponent(component) == false) {
+        if (CssParser.isValidLayerComponent(component) == false) {
             return false;
-        }
-    }
-    return true;
-}
-
-fn isValidLayerComponent(component: []const u8) bool {
-    if (component.len == 0) {
-        return false;
-    }
-    if (std.ascii.isDigit(component[0])) {
-        return false;
-    }
-    for (component) |c| {
-        switch (c) {
-            'a'...'z', 'A'...'Z', '0'...'9', '-', '_' => {},
-            else => if (c < 0x80) return false,
         }
     }
     return true;
