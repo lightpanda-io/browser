@@ -1083,7 +1083,9 @@ fn navErrorNote(arena: std.mem.Allocator, frame: *const lp.Frame) !?[]const u8 {
 
 fn execGoto(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError![]const u8 {
     const args = try parseArgs(GotoParams, arena, arguments);
-    const url = try resolveNavigationUrl(arena, session.currentFrame(), args.url);
+    const current = session.currentFrame();
+    const url = try resolveNavigationUrl(arena, current, args.url);
+    if (current) |frame| if (try navigateFragment(frame, url)) return "Navigated within the page.";
     const result = try performGoto(session, registry, url, .{ .timeout = args.timeout, .wait_until = args.waitUntil });
     const status = if (session.currentFrame()) |frame| navStatus(arena, frame) else "unknown";
     return switch (result) {
@@ -2861,6 +2863,7 @@ fn ensurePage(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeReg
             if (is_loaded and is_here) {
                 return frame;
             }
+            if (try navigateFragment(frame, u)) return frame;
         }
         _ = try performGoto(session, registry, u, .{ .timeout = timeout });
     }
@@ -2893,6 +2896,16 @@ fn resolveNavigationUrl(arena: std.mem.Allocator, frame: ?*lp.Frame, url: [:0]co
     if (!isRelativeReference(url)) return url;
     const f = frame orelse return ToolError.FrameNotLoaded;
     return lp.URL.resolve(arena, f.base(), url, .{ .encoding = f.charset }) catch ToolError.NavigationFailed;
+}
+
+/// A url that only changes the loaded document's fragment moves within the
+/// page, as following the link would, so it keeps the page's state instead of
+/// reloading. False when `url` needs a real navigation.
+fn navigateFragment(frame: *lp.Frame, url: [:0]const u8) ToolError!bool {
+    if (frame._parse_state == .pre or frame._last_navigate_error != null) return false;
+    if (std.mem.findScalar(u8, url, '#') == null or !lp.URL.eqlDocument(frame.url, url)) return false;
+    frame.scheduleNavigation(url, .{ .kind = .{ .push = null } }, .{ .script = null }) catch return ToolError.NavigationFailed;
+    return true;
 }
 
 fn isRelativeReference(url: []const u8) bool {
@@ -2968,11 +2981,18 @@ pub fn startGoto(
         .invalid => |result| return .{ .invalid = result.text },
         .ok => |args| args,
     };
+    // Only the page this `Page` object already shows: a fresh one has no url
+    // of its own, even when another page is loaded.
     const base: ?*lp.Frame = if (receiver_frame_id) |fid|
         if (session.livePage(fid)) |p| &p.frame else null
     else
-        session.currentFrame();
+        null;
     const url = try resolveNavigationUrl(arena, base, args.url);
+    if (base) |frame| if (try navigateFragment(frame, url)) return .{ .started = .{
+        .frame_id = frame._frame_id,
+        .timeout_ms = args.timeout orelse default_nav_timeout_ms,
+        .until = args.waitUntil,
+    } };
     if (receiver_frame_id) |fid| closePage(session, registry, fid);
     const page = try openPage(session, url);
     return .{ .started = .{
@@ -3555,7 +3575,6 @@ test "tools: goto resolves a relative url against the current page" {
         .{ .url = "../tests/mcp_nav.html?a=1", .expected = "http://localhost:9582/src/browser/tests/mcp_nav.html?a=1" },
         .{ .url = "/src/browser/tests/mcp_nav.html", .expected = "http://localhost:9582/src/browser/tests/mcp_nav.html" },
         .{ .url = "?b=2", .expected = "http://localhost:9582/src/browser/tests/mcp_nav.html?b=2" },
-        .{ .url = "#top", .expected = "http://localhost:9582/src/browser/tests/mcp_nav.html?b=2#top" },
     };
     for (steps) |step| {
         const args = try std.json.parseFromSliceLeaky(std.json.Value, aa, try aa.print("{{\"url\":\"{s}\"}}", .{step.url}), .{});
@@ -3563,6 +3582,42 @@ test "tools: goto resolves a relative url against the current page" {
         try std.testing.expectEqualStrings("Navigated. HTTP 200 OK.", r.text);
         try std.testing.expectEqualStrings(step.expected, session.currentFrame().?.url);
     }
+}
+
+test "tools: a fragment goto stays on the page instead of reloading it" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    const session = testing.test_session;
+    defer if (session.primaryPage()) |page| page.close();
+
+    const aa = testing.arena_allocator;
+    _ = try call(aa, session, &registry, "goto", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"http://localhost:9582/src/browser/tests/mcp_nav.html"}
+    , .{}), .{ .source = .user });
+    const frame = session.currentFrame().?;
+    _ = try call(aa, session, &registry, "evaluate", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"script":"window.marker = 'kept'; 1"}
+    , .{}), .{ .source = .user });
+
+    const r = try call(aa, session, &registry, "goto", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"#top"}
+    , .{}), .{ .source = .user });
+    try std.testing.expectEqualStrings("Navigated within the page.", r.text);
+    try std.testing.expectEqual(frame, session.currentFrame().?);
+    try std.testing.expectEqualStrings("http://localhost:9582/src/browser/tests/mcp_nav.html#top", frame.url);
+
+    // A reading tool's url takes the same path.
+    _ = try call(aa, session, &registry, "tree", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"#bottom"}
+    , .{}), .{ .source = .user });
+    try std.testing.expectEqual(frame, session.currentFrame().?);
+    try std.testing.expectEqualStrings("http://localhost:9582/src/browser/tests/mcp_nav.html#bottom", frame.url);
+
+    const marker = try call(aa, session, &registry, "evaluate", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"script":"window.marker + ' ' + location.hash"}
+    , .{}), .{ .source = .user });
+    try std.testing.expect(std.mem.find(u8, marker.text, "kept #bottom") != null);
 }
 
 test "tools: goto refuses a relative url when no page is loaded" {
