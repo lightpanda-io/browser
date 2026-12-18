@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="testing.js"></script>
 
 <!-- Room to scroll -->
@@ -49,14 +50,14 @@
 </script>
 
 <script id=scrollTo_clamps_to_document>
-  const max = document.documentElement.scrollHeight - window.innerHeight;
+  const max = document.documentElement.scrollHeight - document.documentElement.clientHeight;
   testing.expectTrue(max > 0);
   window.scrollTo(0, 99999999);
   testing.expectEqual(max, window.scrollY);
   window.scrollBy(0, 100);
   testing.expectEqual(max, window.scrollY);
 
-  const maxX = document.documentElement.scrollWidth - window.innerWidth;
+  const maxX = document.documentElement.scrollWidth - document.documentElement.clientWidth;
   testing.expectTrue(maxX > 0);
   window.scrollTo(99999999, 0);
   testing.expectEqual(maxX, window.scrollX);
@@ -80,7 +81,7 @@
   document.body.appendChild(outer);
   window.scrollTo(0, 99999999);
   testing.expectTrue(window.scrollY + window.innerHeight >= 20000);
-  testing.expectEqual(document.documentElement.scrollHeight - window.innerHeight, window.scrollY);
+  testing.expectEqual(document.documentElement.scrollHeight - document.documentElement.clientHeight, window.scrollY);
   outer.remove();
   window.scrollTo(0, 0);
 </script>
@@ -115,7 +116,9 @@
 
   state.resolve();
   await state.done(() => {
-    testing.expectEqual(3, scrolls);
+    // scroll and scrollend fire together: 101 (set in the scroll handler)
+    // and 102 (set in the scrollend handler) fold into the second pair.
+    testing.expectEqual(2, scrolls);
     testing.expectEqual(2, scrollends);
   });
 </script>
@@ -139,12 +142,14 @@
 </script>
 
 <script id=nested_root_tags_are_not_roots>
-  // A <body> or <html> placed inside body is sized like any other element
-  // (5px each), not as the document root, which recursed forever.
+  // A <body> or <html> placed inside body is sized like any other element,
+  // not as the document root, which recursed forever.
   const before = document.documentElement.scrollHeight;
   const nested_body = document.body.appendChild(document.createElement('body'));
   const nested_html = document.body.appendChild(document.createElement('html'));
-  testing.expectEqual(before + 10, document.documentElement.scrollHeight);
+  testing.diverges('an empty block is 5px tall (Chrome: 0)', () => {
+    testing.expectEqual(before + 10, document.documentElement.scrollHeight);
+  });
   testing.expectTrue(document.documentElement.scrollWidth > 0);
   nested_body.remove();
   nested_html.remove();
@@ -183,8 +188,8 @@
   testing.expectEqual(20100, root.scrollWidth);
   testing.expectEqual(21100, root.scrollHeight);
   window.scrollTo(50000, 50000);
-  testing.expectEqual(20100 - window.innerWidth, window.scrollX);
-  testing.expectEqual(21100 - window.innerHeight, window.scrollY);
+  testing.expectEqual(20100 - root.clientWidth, window.scrollX);
+  testing.expectEqual(21100 - root.clientHeight, window.scrollY);
   window.scrollTo(0, 0);
 
   // The positioned overflow must be refreshed even when only an inset moved.

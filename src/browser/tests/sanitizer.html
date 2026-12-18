@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="testing.js"></script>
 <body></body>
 
@@ -97,7 +98,9 @@
   testing.expectEqual(true, s.get().dataAttributes);
 
   // Without an attribute allow-list there is no dataAttributes to set.
-  testing.expectEqual(false, new Sanitizer({removeAttributes: []}).setDataAttributes(true));
+  testing.diverges('Chrome 159 sets dataAttributes without an attribute allow-list', () => {
+    testing.expectEqual(false, new Sanitizer({removeAttributes: []}).setDataAttributes(true));
+  });
 }
 </script>
 
@@ -114,7 +117,9 @@
   testing.expectEqual(false, s.setJavascriptURLs(true));
   testing.expectEqual(true, s.get().javascriptURLs);
   // removeUnsafe turns them back off, and reports that it changed something.
-  testing.expectEqual(true, s.removeUnsafe());
+  testing.diverges('Chrome 159 removeUnsafe does not count javascriptURLs as a change', () => {
+    testing.expectEqual(true, s.removeUnsafe());
+  });
   testing.expectEqual(false, s.get().javascriptURLs);
 }
 
@@ -123,8 +128,10 @@
   // config has to stay valid.
   const s = new Sanitizer({attributes: ['data-x', 'id'], elements: [{name: 'div', attributes: ['data-y']}], dataAttributes: false});
   testing.expectEqual(true, s.setDataAttributes(true));
-  testing.expectEqual([{name: 'id', namespace: null}], s.get().attributes);
-  testing.expectEqual([], s.get().elements[0].attributes);
+  testing.diverges('Chrome 159 setDataAttributes(true) keeps data-* attributes named individually', () => {
+    testing.expectEqual([{name: 'id', namespace: null}], s.get().attributes);
+    testing.expectEqual([], s.get().elements[0].attributes);
+  });
 }
 </script>
 
@@ -229,10 +236,15 @@
   // An element with neither attribute list is the same as one with an empty
   // removeAttributes, so re-allowing it either way is not a change.
   const s = new Sanitizer({elements: ['div', {name: 'p', removeAttributes: []}]});
-  testing.expectEqual(false, s.allowElement({name: 'div', removeAttributes: []}));
-  testing.expectEqual(false, s.allowElement('p'));
+  const reason = 'Chrome 159 allowElement reports re-allowing an identical element as a change';
+  testing.diverges(reason, () => {
+    testing.expectEqual(false, s.allowElement({name: 'div', removeAttributes: []}));
+    testing.expectEqual(false, s.allowElement('p'));
+  });
   testing.expectEqual(true, s.allowElement('span'));
-  testing.expectEqual(false, s.allowElement({name: 'span', removeAttributes: []}));
+  testing.diverges(reason, () => {
+    testing.expectEqual(false, s.allowElement({name: 'span', removeAttributes: []}));
+  });
   testing.expectEqual(true, s.allowElement({name: 'span', attributes: []}));
 }
 </script>
@@ -331,15 +343,19 @@
 }
 
 {
-  // lightpanda-specific: our event handler list is HTML's merged with the
-  // handlers we compile ourselves, so neither side can go missing. Another
-  // engine ships only its own set and is expected to fail this.
+  // Our event handler list is HTML's merged with the handlers we compile
+  // ourselves, so neither side can go missing.
   const s = new Sanitizer({});
   s.removeUnsafe();
   const names = s.get().removeAttributes.map((a) => a.name);
-  for (const name of ['onunload', 'onmouseenter', 'onbeforematch', 'onfullscreenchange']) {
+  for (const name of ['onunload', 'onmouseenter']) {
     testing.expectEqual(true, names.includes(name), {script_id: 'removeUnsafe'});
   }
+  testing.diverges("Chrome 159's event handler list lacks these", () => {
+    for (const name of ['onbeforematch', 'onfullscreenchange']) {
+      testing.expectEqual(true, names.includes(name), {script_id: 'removeUnsafe'});
+    }
+  });
 }
 </script>
 

@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
+<meta name=lp-mode content=test>
 <script src="./testing.js"></script>
 
 <div id="test-content">
@@ -542,10 +543,10 @@
   }
 </script>
 
-<script id=selectionChangeEvent>
+<script id=selectionChangeEvent type=module>
   {
+    const state = await testing.async();
     const sel = window.getSelection();
-    sel.removeAllRanges();
     let eventCount = 0;
     let lastEvent = null;
 
@@ -559,6 +560,7 @@
     const textNode = p1.firstChild;
     const nested = document.getElementById("nested");
 
+    sel.removeAllRanges();
     sel.collapse(textNode, 5);
     sel.extend(textNode, 10);
     sel.collapseToStart();
@@ -578,14 +580,18 @@
     sel.collapse(textNode, 5);
     sel.extend(textNode, 10);
     sel.deleteFromDocument();
-
-    document.removeEventListener('selectionchange', listener);
     textNode.textContent = "The quick brown fox";
 
-    testing.onload(() => {
-      testing.expectEqual(14, eventCount);
+    // Fires asynchronously, and changes before it fires fold into one event.
+    testing.expectEqual(0, eventCount);
+    setTimeout(() => state.resolve(), 0);
+
+    await state.done(() => {
+      document.removeEventListener('selectionchange', listener);
+      testing.expectEqual(1, eventCount);
       testing.expectEqual('selectionchange', lastEvent.type);
       testing.expectEqual(document, lastEvent.target);
+      testing.expectEqual(true, lastEvent.isTrusted);
       testing.expectEqual(false, lastEvent.bubbles);
       testing.expectEqual(false, lastEvent.cancelable);
     });
@@ -705,9 +711,31 @@
 
     sel.modify("move", "forward", "character");
 
-    // Must land on a text node strictly after #nested
-    testing.expectEqual(3, sel.anchorNode.nodeType);
-    testing.expectEqual(false, nested.contains(sel.anchorNode));
+    // Nothing rendered follows #nested: Chrome doesn't move.
+    testing.diverges('modify walks DOM text nodes, not rendered positions (lands on whitespace after #nested)', () => {
+      testing.expectEqual(3, sel.anchorNode.nodeType);
+      testing.expectEqual(false, nested.contains(sel.anchorNode));
+    });
+  }
+</script>
+
+<script id=modifyCharacterForwardFromElementNodeEndToNextBlock>
+  {
+    const sel = window.getSelection();
+    const nested = document.getElementById("nested");
+    const after = document.createElement("p");
+    after.textContent = "After";
+    nested.after(after);
+
+    sel.collapse(nested, nested.childNodes.length);
+    sel.modify("move", "forward", "character");
+
+    testing.expectEqual(after.firstChild, sel.anchorNode);
+    testing.diverges('modify ignores the line break between blocks (Chrome: offset 0)', () => {
+      testing.expectEqual(1, sel.anchorOffset);
+    });
+
+    after.remove();
   }
 </script>
 

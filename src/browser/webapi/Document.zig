@@ -87,6 +87,7 @@ _navigated_away: bool = false,
 // load event fires for this document mutes its later ones.
 _iframe_load_in_progress: bool = false,
 _mute_iframe_load: bool = false,
+_selectionchange_pending: bool = false,
 _current_script: ?*Element.Html.Script = null,
 _current_script_is_module: bool = false,
 _ids: IdMap,
