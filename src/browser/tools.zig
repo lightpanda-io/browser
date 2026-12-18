@@ -121,6 +121,7 @@ pub const Tool = enum {
     consoleLogs,
     getUrl,
     getCookies,
+    setCookies,
     getEnv,
     popups,
     download,
@@ -169,6 +170,7 @@ pub const Tool = enum {
             .acceptCookies => 33,
             .login => 34,
             .popups => 35,
+            .setCookies => 36,
         };
     }
 
@@ -178,14 +180,14 @@ pub const Tool = enum {
     pub fn isRecorded(self: Tool) bool {
         return switch (self) {
             .goto, .screenshot, .evaluate, .extract, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .download, .callPageTool, .classify, .acceptCookies, .login => true,
-            .search, .markdown, .html, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .getEnv, .popups, .pageTools => false,
+            .search, .markdown, .html, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .pageTools => false,
         };
     }
 
     /// Callable as `page.<tool>()` in a script: the recorded tools, plus the
     /// reads a script needs that a recording would only carry as noise.
     pub fn isScriptable(self: Tool) bool {
-        return self.isRecorded() or self == .getCookies;
+        return self.isRecorded() or self == .getCookies or self == .setCookies;
     }
 
     /// Whether the tool's script form returns a Promise and so is recorded with
@@ -196,7 +198,7 @@ pub const Tool = enum {
     pub fn isAsync(self: Tool) bool {
         return switch (self) {
             .goto, .evaluate => true,
-            .extract, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+            .extract, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
         };
     }
 
@@ -206,7 +208,7 @@ pub const Tool = enum {
     pub fn waitsForReadiness(self: Tool) bool {
         return switch (self) {
             .waitForSelector, .waitForScript, .waitForState => true,
-            .goto, .evaluate, .extract, .click, .fill, .scroll, .hover, .press, .selectOption, .setChecked, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+            .goto, .evaluate, .extract, .click, .fill, .scroll, .hover, .press, .selectOption, .setChecked, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
         };
     }
 
@@ -216,7 +218,7 @@ pub const Tool = enum {
     /// Exhaustive so a new tool must choose.
     pub fn replaySafe(self: Tool) bool {
         return switch (self) {
-            .goto, .search, .markdown, .html, .links, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .getEnv, .popups, .pageTools, .classify => true,
+            .goto, .search, .markdown, .html, .links, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .pageTools, .classify => true,
             .evaluate, .click, .press, .screenshot, .download, .callPageTool, .acceptCookies, .login => false,
         };
     }
@@ -228,7 +230,7 @@ pub const Tool = enum {
     pub fn navigatesToUrl(self: Tool) bool {
         return switch (self) {
             .markdown, .html, .screenshot, .links, .tree, .interactiveElements, .structuredData, .detectForms => true,
-            .goto, .search, .evaluate, .extract, .nodeDetails, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+            .goto, .search, .evaluate, .extract, .nodeDetails, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
         };
     }
 
@@ -238,7 +240,7 @@ pub const Tool = enum {
         return switch (self) {
             .click, .fill, .hover, .selectOption, .setChecked => &.{"selector"},
             .screenshot => &.{"path"},
-            .goto, .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .scroll, .waitForSelector, .waitForScript, .waitForState, .press, .findElement, .consoleLogs, .getUrl, .getCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => &.{},
+            .goto, .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .scroll, .waitForSelector, .waitForScript, .waitForState, .press, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => &.{},
         };
     }
 
@@ -247,16 +249,15 @@ pub const Tool = enum {
     pub fn producesData(self: Tool) bool {
         return switch (self) {
             .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .getEnv, .popups, .pageTools, .callPageTool, .classify, .acceptCookies, .login => true,
-            .goto, .screenshot, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .download => false,
+            .goto, .screenshot, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .download, .setCookies => false,
         };
     }
 
     /// Result text is JSON, so a script gets the parsed value, not the string.
-    /// `getCookies` is JSON only under `CallOpts.structured`.
     pub fn returnsJson(self: Tool) bool {
         return switch (self) {
             .extract, .classify, .acceptCookies, .login, .getCookies => true,
-            .goto, .search, .markdown, .html, .links, .evaluate, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getEnv, .popups, .screenshot, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .pageTools, .callPageTool, .download => false,
+            .goto, .search, .markdown, .html, .links, .evaluate, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getEnv, .popups, .screenshot, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .pageTools, .callPageTool, .download, .setCookies => false,
         };
     }
 
@@ -268,7 +269,7 @@ pub const Tool = enum {
     pub fn reportsPageState(self: Tool) bool {
         return switch (self) {
             .goto, .click, .fill, .scroll, .hover, .press, .selectOption, .setChecked => true,
-            .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .getEnv, .popups, .screenshot, .waitForSelector, .waitForScript, .waitForState, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+            .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .screenshot, .waitForSelector, .waitForScript, .waitForState, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
         };
     }
 
@@ -281,7 +282,7 @@ pub const Tool = enum {
             .extract, .classify, .evaluate => .extraction,
             .click, .fill, .scroll, .hover, .press, .selectOption, .setChecked, .acceptCookies, .login => .interaction,
             .waitForSelector, .waitForScript, .waitForState => .waiting,
-            .getUrl, .getCookies, .getEnv, .consoleLogs, .popups => .state,
+            .getUrl, .getCookies, .setCookies, .getEnv, .consoleLogs, .popups => .state,
             .pageTools, .callPageTool => .page_tools,
         };
     }
@@ -532,8 +533,8 @@ pub const CallOpts = struct {
     page_tools_seen: ?*PageToolsSeen = null,
     /// Set by model-facing callers so `tree` can answer `delta`.
     tree_seen: ?*TreeSeen = null,
-    /// The caller parses the result, so `getCookies` answers in JSON rather
-    /// than the text lines a model reads, and `evaluate` its value as JSON.
+    /// The caller parses the result, so `evaluate` answers its value as JSON
+    /// and `getCookies` fails rather than explain that no page is loaded.
     structured: bool = false,
     source: TelemetryTool.Source,
 };
@@ -881,7 +882,8 @@ fn dispatch(
         .consoleLogs => .{ .text = try execConsoleLogs(arena, session) },
         .popups => execPopups(arena, session, registry, substituted),
         .getUrl => .{ .text = try execGetUrl(session) },
-        .getCookies => .{ .text = try execGetCookies(arena, session, substituted, if (opts.structured) .json else .text) },
+        .getCookies => .{ .text = try execGetCookies(arena, session, substituted, opts.structured) },
+        .setCookies => .{ .text = try execSetCookies(arena, session, substituted) },
         .download => try execDownload(arena, session, substituted),
         .pageTools => .{ .text = try execPageTools(arena, session) },
         .callPageTool => execCallPageTool(arena, session, registry, substituted),
@@ -2711,58 +2713,58 @@ fn execPopups(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeReg
     return .{ .text = try renderJson(arena, entries.items, .{}) };
 }
 
-fn execGetCookies(arena: std.mem.Allocator, session: *lp.Session, arguments: ?std.json.Value, format: enum { text, json }) ToolError![]const u8 {
+/// JSON in the form `setCookies` and `--cookie` take, so a model can hand
+/// the result back as it is.
+fn execGetCookies(arena: std.mem.Allocator, session: *lp.Session, arguments: ?std.json.Value, structured: bool) ToolError![]const u8 {
     const Params = struct { url: ?[]const u8 = null, all: bool = false };
     const args = try parseArgsOrDefault(Params, arena, arguments);
 
     const jar = &session.cookie_jar;
     jar.removeExpired(null);
-    if (jar.len == 0) return switch (format) {
-        .text => "No cookies.",
-        .json => "[]",
-    };
+    if (jar.len == 0) return "[]";
 
     const filter_url: ?[:0]const u8 = blk: {
         if (args.all) break :blk null;
         if (args.url) |u| break :blk arena.dupeSentinel(u8, u, 0) catch return ToolError.InternalError;
         if (session.currentFrame()) |f| break :blk f.url;
-        return switch (format) {
-            .text => "No current page. Pass `url` to filter by host or `all=true` to list every cookie.",
-            .json => ToolError.FrameNotLoaded,
-        };
+        if (structured) return ToolError.FrameNotLoaded;
+        return "No current page. Pass `url` to filter by host or `all=true` to list every cookie.";
     };
     const host: ?[]const u8 = if (filter_url) |u| lp.URL.getHostname(u) else null;
 
     var aw: std.Io.Writer.Allocating = .init(arena);
     const writer = &aw.writer;
     var count: usize = 0;
-    if (format == .json) writer.writeByte('[') catch return ToolError.InternalError;
+    writer.writeByte('[') catch return ToolError.InternalError;
     var it = jar.iterator();
     while (it.next()) |cookie| {
         if (host) |h| if (!cookie.matchesHost(h)) continue;
-        switch (format) {
-            .text => {
-                writer.print("{s}={s}", .{ cookie.name, cookie.value }) catch return ToolError.InternalError;
-                writer.print("; domain={s}; path={s}", .{ cookie.domain, cookie.path }) catch return ToolError.InternalError;
-                if (cookie.secure) writer.writeAll("; Secure") catch return ToolError.InternalError;
-                if (cookie.http_only) writer.writeAll("; HttpOnly") catch return ToolError.InternalError;
-                writer.writeAll("\n") catch return ToolError.InternalError;
-            },
-            .json => {
-                if (count > 0) writer.writeByte(',') catch return ToolError.InternalError;
-                lp.cookies.writeCookieJson(cookie, writer) catch return ToolError.InternalError;
-            },
-        }
+        writer.writeAll(if (count == 0) "\n" else ",\n") catch return ToolError.InternalError;
+        lp.cookies.writeCookieJson(cookie, writer) catch return ToolError.InternalError;
         count += 1;
     }
-    switch (format) {
-        .text => if (count == 0) {
-            const label = filter_url orelse "(unfiltered)";
-            return arena.print("No cookies for {s}.", .{label}) catch ToolError.InternalError;
-        },
-        .json => writer.writeByte(']') catch return ToolError.InternalError,
-    }
+    writer.writeAll(if (count == 0) "]" else "\n]") catch return ToolError.InternalError;
     return aw.written();
+}
+
+fn execSetCookies(arena: std.mem.Allocator, session: *lp.Session, arguments: ?std.json.Value) ToolError![]const u8 {
+    const Params = struct { cookies: []lp.cookies.JsonCookie };
+    const args = try parseArgs(Params, arena, arguments);
+
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    const writer = &aw.writer;
+    const now = lp.datetime.timestamp(.real);
+    var stored: usize = 0;
+    for (args.cookies) |*jc| {
+        // Nested, so the top-level `$LP_*` pass never reached it.
+        jc.value = try substituteEnvVars(arena, jc.value);
+        lp.cookies.addJson(&session.cookie_jar, jc.*, now) catch |err| {
+            writer.print("\nRefused {s} for {s}: {s}", .{ jc.name, jc.domain, @errorName(err) }) catch return ToolError.InternalError;
+            continue;
+        };
+        stored += 1;
+    }
+    return arena.print("Set {d} of {d} cookies.{s}", .{ stored, args.cookies.len, aw.written() }) catch ToolError.InternalError;
 }
 
 /// Generous: the body is the payload, and a slow multi-megabyte PDF is a

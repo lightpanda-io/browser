@@ -70,8 +70,7 @@ fn _loadFromFile(session: *Session, path: []const u8) !void {
 
     var loaded: usize = 0;
     for (json_cookies) |jc| {
-        const cookie = try jc.toCookie(jar.allocator);
-        jar.add(cookie, now, true) catch |err| {
+        addJson(jar, jc, now) catch |err| {
             log.warn(.app, "invalid cookie", .{ .name = jc.name, .err = err });
             continue;
         };
@@ -140,7 +139,14 @@ pub fn writeCookieJson(c: *const Cookie, w: *std.Io.Writer) !void {
     }, .{ .emit_null_optional_fields = false }, w);
 }
 
-const JsonCookie = struct {
+/// Adds one cookie in the form `--cookie` files and `writeCookieJson` use,
+/// HttpOnly included.
+pub fn addJson(jar: *Cookie.Jar, jc: JsonCookie, now: u64) !void {
+    if (jc.domain.len == 0) return error.InvalidDomain;
+    try jar.add(try jc.toCookie(jar.allocator), now, true);
+}
+
+pub const JsonCookie = struct {
     name: []const u8,
     value: []const u8,
     domain: []const u8,
