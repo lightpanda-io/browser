@@ -1553,7 +1553,7 @@ pub fn handle(req: *std.http.Server.Request) !void {
 fn systemOne(req: *std.http.Server.Request, arena: std.mem.Allocator) !void {
     const classify_answers =
         \\{
-        \\  "model": "jev-latest",
+        \\  "model": "jev-1.16.0",
         \\  "answers": {
         \\    "isBlocked": {"type": "noul", "noul": 0.95},
         \\    "isCaptcha": {"type": "noul", "noul": 0.05},
@@ -1628,7 +1628,7 @@ fn answerAsked(arena: std.mem.Allocator, asked: std.json.ObjectMap, deciding: bo
 
     try jw.beginObject();
     try jw.objectField("model");
-    try jw.write("jev-latest");
+    try jw.write("jev-1.16.0");
     try jw.objectField("answers");
     try jw.beginObject();
 
