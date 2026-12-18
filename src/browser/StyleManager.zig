@@ -258,6 +258,10 @@ has: HasKeys = .{},
 // A rule declares a z-index other than auto. Without one, zIndex skips the
 // geometry memo for boxes without an inline style.
 z_index_rules: bool = false,
+// Conservative until the next rebuild. A side override anywhere in the
+// sheets disables the shared shorthand path.
+border_rules: enum { none, uniform, mixed } = .none,
+line_height_rules: bool = false,
 
 focus_reach: ?ClassReach = null,
 focus_sizing: Compounds = .{},
@@ -4166,6 +4170,8 @@ fn rebuild(self: *StyleManager) !void {
     self.hover = .{};
     self.class_reach = .empty;
     self.z_index_rules = false;
+    self.border_rules = .none;
+    self.line_height_rules = false;
     self.class_subjects = .empty;
     self.class_attribute = null;
     self.class_attribute_selectors = .empty;
@@ -5240,6 +5246,17 @@ fn inlineSum(self: *StyleManager, el: *Element, left: Length, right: Length, con
 // Use the same numeric values as CSSOM, including inherited multipliers,
 // percentages and custom properties. A normal line height needs the text fallback.
 pub fn resolvedPixels(el: *Element, comptime id: properties.Id, frame: *Frame) ?f64 {
+    const manager = &frame._style_manager;
+    manager.rebuildIfDirty() catch return null;
+    if (id == .@"line-height") {
+        if (!manager.line_height_rules) {
+            // An inline multiplier can be inherited through any number of boxes.
+            var current: ?*Element = el;
+            while (current) |node| : (current = node.asNode().flatTreeParentElement(frame)) {
+                if (node._flags.has_inline_style) break;
+            } else return null;
+        }
+    } else if (manager.border_rules == .none and !el._flags.has_inline_style) return 0;
     const style: @import("webapi/css/CSSStyleDeclaration.zig") = .{ ._owner = .{ .computed = el } };
     const value = style.getKnownPropertyValue(id, frame);
     if (!std.mem.endsWith(u8, value, "px")) return null;
@@ -5251,7 +5268,31 @@ pub fn borderTop(el: *Element, frame: *Frame) f64 {
 }
 
 pub fn verticalBorders(el: *Element, frame: *Frame) f64 {
+    const manager = &frame._style_manager;
+    manager.rebuildIfDirty() catch return 0;
+    if (!el._flags.has_inline_style) switch (manager.border_rules) {
+        .none => return 0,
+        .uniform => if (manager.uniformBorder(el)) |width| return 2 * width,
+        .mixed => {},
+    };
     return borderTop(el, frame) + (resolvedPixels(el, .@"border-bottom-width", frame) orelse 0);
+}
+
+// Only 'border' can win here. Resolve its variables once for both widths
+// and styles. An explicit inherit may pull different sides from the parent.
+fn uniformBorder(self: *StyleManager, el: *Element) ?f64 {
+    const decl = self.cascade.declared(el, .@"border-top-style", self) orelse return 0;
+    if (decl.shorthand == null) {
+        if (grammar.isCssWideKeyword(decl.value)) return null;
+        return borderTop(el, self.frame);
+    }
+    if (decl.shorthand != .border) return null;
+    var buf: Var.Buffer = undefined;
+    var out: Var.Out = .{ .buf = &buf };
+    if (!self.expandVars(el, propertyReach(.border), decl.value, &out, 0)) return 0;
+    const value = std.mem.trim(u8, buf[0..out.len], &std.ascii.whitespace);
+    if (grammar.isCssWideKeyword(value)) return null;
+    return @import("webapi/css/CSSStyleDeclaration.zig").uniformBorderWidth(el, value, self.frame);
 }
 
 /// What separates el's content box from its border box on an axis: the
@@ -7665,14 +7706,24 @@ fn addStoredRule(self: *StyleManager, entry: *const RuleStore.Entry, selector_te
     // Layout reads these from the general cascade. Track their selectors
     // even when the rule sets no property in a memoized group.
     var it = entry._block.iterator(&self.frame.page_group.css_custom_names);
-    const sizes = while (it.next()) |decl| {
-        if (layoutLength(decl.id)) {
+    var sizes = false;
+    while (it.next()) |decl| {
+        if (!layoutLength(decl.id)) continue;
+        switch (decl.id) {
+            .font, .@"line-height" => self.line_height_rules = true,
+            .@"font-size" => {},
+            .border => if (self.border_rules == .none) {
+                self.border_rules = .uniform;
+            },
+            else => self.border_rules = .mixed,
+        }
+        if (!sizes) {
             for (SelectorParser.parseList(self.arena.allocator(), selector_text) catch &.{}) |selector| {
                 try self.trackVarSelector(selector, propertyReach(decl.id));
             }
-            break true;
+            sizes = true;
         }
-    } else false;
+    }
 
     // A custom rule holds selector_text until the property is looked up, but it
     // doesn't need a copy: the sheet frees a rule's selector only along with

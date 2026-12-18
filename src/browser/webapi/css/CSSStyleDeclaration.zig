@@ -315,6 +315,15 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
     return inherited.value;
 }
 
+/// A border shorthand that sets both sides, already expanded by layout.
+pub fn uniformBorderWidth(element: *Element, value: []const u8, owner: *Frame) ?f64 {
+    const style = shorthands.longhand(.border, .@"border-top-style", value) orelse return 0;
+    if (lengths.isNoLine(style)) return 0;
+    const width = shorthands.longhand(.border, .@"border-top-width", value) orelse return 0;
+    const ctx: LengthContext = .{ .style_manager = &owner._style_manager, .element = element, .box = element, .arena = owner.local_arena, .owner = owner };
+    return lengths.lineWidth(width, Cascade.grammarMode(.@"border-top-width", owner), ctx);
+}
+
 /// A length property's value in px
 fn computedLength(id: properties.Id, inherited: Inherited, element: *Element, style_manager: *StyleManager, owner: *Frame, frame: *Frame) []const u8 {
     const arena = frame.local_arena;
