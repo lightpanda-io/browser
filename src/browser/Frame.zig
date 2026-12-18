@@ -4233,6 +4233,20 @@ pub fn resolveTargetFrame(self: *Frame, target_name: []const u8) TargetFrame {
     return .{ .frame = self };
 }
 
+/// The target of a link or form in this frame's document: its own, else the
+/// first <base target>'s.
+/// https://html.spec.whatwg.org/#get-an-element's-target
+pub fn elementTarget(self: *Frame, element: *Element) ?[]const u8 {
+    if (element.getAttributeInterned("target")) |target| {
+        if (target.len != 0) {
+            // Chrome treats an empty target as absent (not per spec as far as I can tell)
+            return target;
+        }
+    }
+    const base_element = (self.document.querySelector(comptime .wrap("base[target]"), self) catch return null) orelse return null;
+    return base_element.getAttributeInterned("target");
+}
+
 /// Per spec the opener is withheld unless the element has rel=opener.
 pub fn openBlankTarget(self: *Frame, element: *Element, url: []const u8) !*Frame {
     return self.openPopup(.{
@@ -4303,7 +4317,8 @@ pub fn submitForm(self: *Frame, submitter_: ?*Element, form_: ?*Element.Html.For
                 break :blk ft;
             }
         }
-        break :blk form_element.getAttributeInterned("target");
+        const owner = form_element.ownerFrame(self) orelse return;
+        break :blk owner.elementTarget(form_element);
     };
 
     const target: TargetFrame = blk: {

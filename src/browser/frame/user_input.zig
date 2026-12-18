@@ -1805,6 +1805,7 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
 
     if (element.is(Element.Svg.Graphics.A) != null) {
         const href = element.svgAnchorHref() orelse return;
+        // Like Chrome, <base target> isn't for SVG links.
         const target_name = element.getAttributeInterned("target") orelse "";
         return followLink(frame, target, element, href, target_name, user_initiated);
     }
@@ -1813,9 +1814,9 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
 
     switch (html_element._type) {
         .anchor => {
-            const anchor = html_element.subtype(Element.Html.Anchor);
             const href = element.getAttributeInterned("href") orelse return;
-            return followLink(frame, target, element, href, anchor.getTarget(), user_initiated);
+            const owner = target.ownerFrame(frame) orelse return;
+            return followLink(frame, target, element, href, owner.elementTarget(element) orelse "", user_initiated);
         },
         .input => {
             const input = html_element.subtype(Element.Html.Input);

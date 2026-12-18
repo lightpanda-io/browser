@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <base id=no_target>
+  <base id=first target=one>
+  <base target=two>
+  <script src="../testing.js"></script>
+</head>
+<body>
+<iframe name=one id=one></iframe>
+<iframe name=two id=two></iframe>
+
+<a id=link href="support/page.html?link"></a>
+<a id=link_own target=two href="support/page.html?link_own"></a>
+<a id=link_empty target="" href="support/page.html?link_empty"></a>
+<form id=form action="support/page.html"><input name=from value=form></form>
+<form id=form_own target=two action="support/page.html"><input name=from value=form_own></form>
+<form id=form_empty target="" action="support/page.html"><input name=from value=form_empty></form>
+<form action="support/page.html"><input name=from value=formtarget><button id=formtarget formtarget=two></button></form>
+
+<script>
+  // The search of the page that `activate` loads in `frame`.
+  function loads(frame, activate) {
+    return new Promise((resolve) => {
+      frame.addEventListener('load', () => resolve(frame.contentWindow.location.search), { once: true });
+      activate();
+    });
+  }
+</script>
+
+<script id=base_target type=module>
+  const state = await testing.async();
+  const click = (id) => () => $(id).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  const results = [
+    await loads($('#one'), click('#link')),
+    await loads($('#two'), click('#link_own')),
+    // like Chrome, an empty target counts as none
+    await loads($('#one'), click('#link_empty')),
+    await loads($('#one'), () => $('#form').submit()),
+    await loads($('#two'), () => $('#form_own').submit()),
+    await loads($('#one'), () => $('#form_empty').submit()),
+    await loads($('#two'), click('#formtarget')),
+  ];
+  // the first <base target> is gone, so the next one counts
+  $('#first').remove();
+  results.push(await loads($('#two'), click('#link')));
+  state.resolve();
+
+  await state.done(() => {
+    testing.expectEqual([
+      '?link', '?link_own', '?link_empty', '?from=form', '?from=form_own',
+      '?from=form_empty', '?from=formtarget', '?link',
+    ], results);
+  });
+</script>
+</body>

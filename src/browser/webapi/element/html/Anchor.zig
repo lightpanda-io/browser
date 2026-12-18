@@ -207,10 +207,6 @@ fn getResolvedHref(self: *Anchor, frame: *Frame) !?[:0]const u8 {
     };
 }
 
-pub fn getTarget(self: *Anchor) []const u8 {
-    return self.asElement().getAttributeInterned("target") orelse "";
-}
-
 pub const JsApi = struct {
     pub const bridge = js.Bridge(Anchor);
 
