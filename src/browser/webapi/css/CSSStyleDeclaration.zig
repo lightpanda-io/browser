@@ -132,6 +132,10 @@ pub fn getKnownPropertyValue(self: *const CSSStyleDeclaration, id: properties.Id
         return resolvedTransform(value, frame);
     }
 
+    if (id == .@"-webkit-text-fill-color" and std.ascii.eqlIgnoreCase(value, "currentcolor")) {
+        return self.getKnownPropertyValue(.color, frame);
+    }
+
     if (isColorProperty(id)) {
         return computedColor(value, frame);
     }
@@ -1125,7 +1129,7 @@ fn normalizePropertyName(allocator: Allocator, name: []const u8) []const u8 {
 
 fn isColorProperty(id: properties.Id) bool {
     return switch (id) {
-        .@"background-color", .@"border-block-end-color", .@"border-block-start-color", .@"border-bottom-color", .@"border-inline-end-color", .@"border-inline-start-color", .@"border-left-color", .@"border-right-color", .@"border-top-color", .color, .@"column-rule-color", .@"flood-color", .@"lighting-color", .@"outline-color", .@"stop-color", .@"text-decoration-color", .@"text-emphasis-color" => true,
+        .@"background-color", .@"border-block-end-color", .@"border-block-start-color", .@"border-bottom-color", .@"border-inline-end-color", .@"border-inline-start-color", .@"border-left-color", .@"border-right-color", .@"border-top-color", .color, .@"column-rule-color", .@"flood-color", .@"lighting-color", .@"outline-color", .@"stop-color", .@"text-decoration-color", .@"text-emphasis-color", .@"-webkit-text-fill-color" => true,
         else => false,
     };
 }
