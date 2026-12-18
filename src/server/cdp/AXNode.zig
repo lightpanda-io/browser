@@ -1391,6 +1391,12 @@ fn writeName(
 fn writeAccessibleNameFallback(node: *DOMNode, writer: *std.Io.Writer, frame: *const Frame) !void {
     var tw: TreeWalker.FlatExcludeSelf = .init(node, .{ .frame = frame });
     while (tw.next()) |child| {
+        if (child.is(DOMNode.Element)) |el| {
+            if (isAriaHidden(el)) {
+                tw.skipChildren();
+                continue;
+            }
+        }
         const parent = child.flatParent(frame).?;
         const in_svg = if (parent.is(DOMNode.Element)) |p| p.getTag() == .svg else false;
         if (in_svg and parent != node) {
