@@ -176,7 +176,7 @@ pub fn of(tool: Tool) Definition {
         },
         .extract => .{
             .description =
-            \\Extract structured data from the current page (navigate first). `schema` is a JSON object mapping output field names to CSS-selector specs. It is NOT a JSON Schema — no "type"/"properties" wrappers; the keys ARE your output fields. Value shapes:
+            \\Extract structured data from the current page, or from `url` after navigating to it. `schema` is a JSON object mapping output field names to CSS-selector specs. It is NOT a JSON Schema — no "type"/"properties" wrappers; the keys ARE your output fields. Value shapes:
             \\```text
             \\"<sel>"                                → first match's text (trimmed; null if no match)
             \\["<sel>"]                              → every match's text (string[])
@@ -203,7 +203,9 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "schema": { "type": "object", "description": "Extraction schema: an object mapping output field names to CSS-selector specs (see tool description). Not a JSON Schema." },
-                \\    "save": { "type": "string", "description": "Optional bridge-store key. The extracted JSON is stored under this name and exposed as `lp.<name>` in subsequent /evaluate calls." }
+                \\    "save": { "type": "string", "description": "Optional bridge-store key. The extracted JSON is stored under this name and exposed as `lp.<name>` in subsequent /evaluate calls." },
+                \\    "url": { "type": "string", "description": "Optional URL to navigate to before extracting. An empty string is treated as omitted." },
+                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." }
                 \\  },
                 \\  "required": ["schema"]
                 \\}

@@ -49,11 +49,10 @@ pub const driver_guidance =
     \\  scope, returns the full document (doctype + document element) —
     \\  the canonical way to capture a fixture. Verbose; use only when
     \\  you need attributes markdown discards.
-    \\- `markdown`, `tree` and `html` also accept a `url`: they navigate to it
-    \\  AND read it in a single call. Prefer `markdown {url}` over a separate
-    \\  `goto` then `markdown` — a standalone `goto` is an extra page load and
-    \\  an extra round-trip for no added information. (`extract` reads the
-    \\  current page only, so navigate with one of the above first.)
+    \\- `markdown`, `tree`, `html` and `extract` also accept a `url`: they
+    \\  navigate to it AND read it in a single call. Prefer `markdown {url}`
+    \\  over a separate `goto` then `markdown` — a standalone `goto` is an
+    \\  extra page load and an extra round-trip for no added information.
     \\
     \\Workflow:
     \\- Inspect before interacting (tree / interactiveElements /
