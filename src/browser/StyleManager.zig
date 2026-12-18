@@ -5502,6 +5502,35 @@ pub fn flexRow(self: *StyleManager, el: *Element) ?FlexRow {
     return .{ .wraps = visibility.flex_wrap, .justify = visibility.justify };
 }
 
+/// What places a flex column's free space, when its items' auto margins
+/// don't take it (see layout.mainShift). Null for a box that isn't one.
+pub fn flexColumnJustify(self: *StyleManager, el: *Element) ?Justify {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return null;
+    const visibility = self.visibilityProps(el);
+    if (visibility.display != .flex or visibility.flex_column == false) {
+        return null;
+    }
+    return visibility.justify;
+}
+
+pub const AutoBlockMargins = struct {
+    top: bool = false,
+    bottom: bool = false,
+};
+
+/// Which of el's top and bottom margins are auto: in a flex column, they
+/// take its free space (see layout.mainShift).
+pub fn autoBlockMargins(self: *StyleManager, el: *Element) AutoBlockMargins {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .{};
+    if (self.takesMargins(el) == false) {
+        return .{};
+    }
+    const top, const bottom = self.geometry.ownPair(self.arena.allocator(), el, "margin_top", "margin_bottom", self.frame);
+    return .{ .top = top.unit == .auto, .bottom = bottom.unit == .auto };
+}
+
 /// el's left and right margins together: what it takes on its line beyond
 /// its width, an auto one 0. Like margin, from one read: a line walk asks for
 /// every sibling.
@@ -8610,7 +8639,7 @@ pub const DisplayKeyword = enum(u5) {
     }
 };
 
-/// Where justify-content puts a flex row's free space.
+/// Where justify-content puts a flex row's or column's free space.
 pub const Justify = enum(u3) {
     // normal, flex-start, stretch: none before the first item
     start,
