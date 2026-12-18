@@ -2088,6 +2088,7 @@ pub fn handleKeydown(frame: *Frame, target: *Node, event: *Event) !void {
     }
 
     if (key == .Escape) {
+        if (try popover.requestClose(frame)) return;
         return Element.Html.Dialog.requestCloseTopModal(frame);
     }
 

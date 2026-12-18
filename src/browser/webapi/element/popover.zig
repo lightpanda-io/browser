@@ -42,7 +42,7 @@ pub fn getInvokerAction(el: *Element) Action {
 
 pub fn isOpen(el: *Element, frame: *Frame) bool {
     for (frame.document._open_popovers.items) |p| {
-        if (p == el) {
+        if (p.element == el) {
             return true;
         }
     }
@@ -78,9 +78,38 @@ pub fn show(el: *Element, frame: *Frame) !void {
         }
     }
 
-    try frame.document._open_popovers.append(frame.page_arena, el);
+    try frame.document._open_popovers.append(frame.page_arena, .{ .element = el, .previous = frame.document._active_element });
     Frame.change.stateChanged(el, .popover_open, frame);
     _ = try fireToggle(el, comptime .wrap("toggle"), "closed", "open", false, frame);
+}
+
+/// A trusted Escape closes one auto or hint popover. Manual popovers do
+/// not participate, even when they were shown more recently.
+pub fn requestClose(frame: *Frame) !bool {
+    const stack = frame.document._open_popovers.items;
+    const modals = frame.document._modal_dialogs.items;
+    var i = stack.len;
+    while (i > 0) {
+        i -= 1;
+        const entry = stack[i];
+        const el = entry.element;
+        const state = getState(el) orelse continue;
+        if (state == .manual or !el.asNode().isConnected()) continue;
+        if (modals.len > 0 and !modals[modals.len - 1].asNode().isHostIncludingInclusiveAncestorOf(el.asNode())) continue;
+
+        const active = frame.document._active_element;
+        try hideOne(el, frame);
+        // A toggle handler may have already moved focus or reopened the popover.
+        if (active != null and active == frame.document._active_element and !isOpen(el, frame) and
+            el.asNode().isHostIncludingInclusiveAncestorOf(active.?.asNode()))
+        {
+            if (entry.previous) |previous| {
+                if (previous.ownerFrame(frame) == frame) try previous.focus(frame);
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 pub fn hide(el: *Element, frame: *Frame) !void {
@@ -116,7 +145,7 @@ pub fn toggle(el: *Element, force: ?bool, frame: *Frame) !bool {
 fn hideThroughStack(el: *Element, frame: *Frame) !void {
     const open = &frame.document._open_popovers;
     while (isOpen(el, frame)) {
-        const top = open.items[open.items.len - 1];
+        const top = open.items[open.items.len - 1].element;
         try hideOne(top, frame);
 
         if (top == el) {
@@ -135,7 +164,7 @@ fn hideUnrelatedAutos(el: *Element, frame: *Frame) !void {
         var i: usize = items.len;
         while (i > 0) {
             i -= 1;
-            const p = items[i];
+            const p = items[i].element;
             if (p == el) {
                 continue;
             }
@@ -182,7 +211,7 @@ pub fn removeFromOpen(el: *Element, frame: *Frame) void {
     const list = &frame.document._open_popovers;
     var i: usize = 0;
     while (i < list.items.len) : (i += 1) {
-        if (list.items[i] == el) {
+        if (list.items[i].element == el) {
             _ = list.orderedRemove(i);
             return;
         }
