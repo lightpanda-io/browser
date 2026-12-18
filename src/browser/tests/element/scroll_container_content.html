@@ -238,3 +238,20 @@
   testing.expectEqual(100, $('abs-escapes').scrollHeight);
 }
 </script>
+
+<script id="fixed_body_scroll_range">
+{
+  const previous = document.body.style.cssText;
+  const tall = document.createElement('div');
+  tall.style.height = '300vh';
+  document.body.appendChild(tall);
+  document.body.style.cssText = 'position:fixed;inset:0;overflow:hidden';
+  window.scrollTo(0, 100);
+  testing.expectEqual(0, window.scrollY);
+  document.body.style.cssText = previous;
+  window.scrollTo(0, 100);
+  testing.expectEqual(100, window.scrollY);
+  window.scrollTo(0, 0);
+  tall.remove();
+}
+</script>
