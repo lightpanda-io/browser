@@ -541,10 +541,10 @@ pub const Listener = struct {
                 var ls: js.Local.Scope = undefined;
                 ctx.localScope(&ls);
                 defer ls.deinit();
-                return self.invoke(&ls.local, event, context);
+                return self.invoke(&ls.local, event, ctx, context);
             }
         }
-        return self.invoke(local, event, context);
+        return self.invoke(local, event, callback_ctx orelse local.ctx, context);
     }
 
     // The context the callback was created in.
@@ -568,6 +568,7 @@ pub const Listener = struct {
         self: *Listener,
         local: *const js.Local,
         event: *Event,
+        report_ctx: *js.Context,
         comptime context: []const u8,
     ) error{ExecutionTerminated}!void {
         switch (self.function) {
@@ -580,13 +581,13 @@ pub const Listener = struct {
                     // TryCatchRethrow so our enclosing TryCatch holds it.
                     error.JsException, error.TryCatchRethrow => {
                         event._listeners_did_throw = true;
-                        reportException(&try_catch, local);
+                        reportException(&try_catch, report_ctx);
                     },
                     error.ExecutionTerminated => return error.ExecutionTerminated,
                     else => log.debug(.event, context, .{ .err = err }),
                 };
             },
-            .handler => |h| try runHandler(local.toLocal(h orelse return), local, event, context),
+            .handler => |h| try runHandler(local.toLocal(h orelse return), local, event, report_ctx, context),
             // compiled by run() before this is called
             .handler_source => unreachable,
             .object => |obj_global| {
@@ -601,7 +602,7 @@ pub const Listener = struct {
                 const handle_event_value = obj.get("handleEvent") catch |err| {
                     if (err == error.JsException) {
                         event._listeners_did_throw = true;
-                        reportException(&try_catch, local);
+                        reportException(&try_catch, report_ctx);
                     } else {
                         log.debug(.event, context, .{ .err = err });
                     }
@@ -612,7 +613,7 @@ pub const Listener = struct {
                     // Per the callback interface invocation steps, a
                     // non-callable handleEvent is a reported TypeError.
                     event._listeners_did_throw = true;
-                    reportExceptionValue(local, .{
+                    reportExceptionValue(report_ctx, .{
                         .local = local,
                         .handle = local.isolate.createTypeError("handleEvent is not a function"),
                     });
@@ -626,7 +627,7 @@ pub const Listener = struct {
                 handle_event.callWithThisRethrow(void, obj, .{event}) catch |err| switch (err) {
                     error.JsException, error.TryCatchRethrow => {
                         event._listeners_did_throw = true;
-                        reportException(&try_catch, local);
+                        reportException(&try_catch, report_ctx);
                     },
                     error.ExecutionTerminated => return error.ExecutionTerminated,
                     else => log.debug(.event, context, .{ .err = err }),
@@ -665,7 +666,7 @@ pub const Listener = struct {
                 const handler: ?js.Function.Global = blk: {
                     const func = compiled catch |err| {
                         log.debug(.js, "event handler source", .{ .source = source, .err = err });
-                        reportException(&try_catch, &ls.local);
+                        reportException(&try_catch, ls.local.ctx);
                         break :blk null;
                     };
                     break :blk func.persist() catch null;
@@ -679,7 +680,7 @@ pub const Listener = struct {
 
     // Runs an on* handler. Returning true cancels the event. Special handling
     // for the window.onerror's ErrorEvent callback which is decomposed into parameters :/
-    fn runHandler(handler: js.Function, local: *const js.Local, event: *Event, comptime context: []const u8) error{ExecutionTerminated}!void {
+    fn runHandler(handler: js.Function, local: *const js.Local, event: *Event, report_ctx: *js.Context, comptime context: []const u8) error{ExecutionTerminated}!void {
         var try_catch: js.TryCatch = undefined;
         try_catch.init(local);
         defer try_catch.deinit();
@@ -705,7 +706,7 @@ pub const Listener = struct {
         } catch |err| switch (err) {
             error.JsException, error.TryCatchRethrow => {
                 event._listeners_did_throw = true;
-                reportException(&try_catch, local);
+                reportException(&try_catch, report_ctx);
                 return;
             },
             error.ExecutionTerminated => return error.ExecutionTerminated,
@@ -745,15 +746,15 @@ pub const Listener = struct {
 
     // Reports a listener exception to the relevant global (firing
     // window.onerror / an "error" event) without stopping the dispatch.
-    fn reportException(try_catch: *js.TryCatch, local: *const js.Local) void {
+    fn reportException(try_catch: *js.TryCatch, ctx: *js.Context) void {
         const thrown = try_catch.thrown() orelse return;
-        local.ctx.global.reportException(thrown) catch |err| {
+        ctx.global.reportException(thrown) catch |err| {
             log.debug(.event, "listener report error", .{ .err = err });
         };
     }
 
-    fn reportExceptionValue(local: *const js.Local, exc: js.Value) void {
-        local.ctx.global.reportError(exc) catch |err| {
+    fn reportExceptionValue(ctx: *js.Context, exc: js.Value) void {
+        ctx.global.reportError(exc) catch |err| {
             log.debug(.event, "listener report error", .{ .err = err });
         };
     }

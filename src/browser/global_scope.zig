@@ -113,7 +113,7 @@ pub const GlobalScope = union(enum) {
     // site, the location comes from the value (see Window.reportError).
     pub fn reportError(self: GlobalScope, err: JS.Value) !void {
         return switch (self) {
-            .frame => |frame| frame.window.reportError(err, frame),
+            .frame => |frame| frame.window.reportError(err),
             .worker => |worker| worker.reportError(err),
         };
     }
@@ -122,7 +122,7 @@ pub const GlobalScope = union(enum) {
     // thrown (see JS.TryCatch.thrown).
     pub fn reportException(self: GlobalScope, thrown: JS.Thrown) !void {
         return switch (self) {
-            .frame => |frame| frame.window.reportException(thrown, frame),
+            .frame => |frame| frame.window.reportException(thrown),
             .worker => |worker| worker.reportException(thrown),
         };
     }

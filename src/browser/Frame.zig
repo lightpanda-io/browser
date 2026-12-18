@@ -4483,6 +4483,7 @@ test "WebApi: Frame" {
 }
 
 test "WebApi: Frames" {
+    testing.expectLog(&.{ .page_error, .page_error, .page_error, .page_error });
     try testing.htmlRunner("frames", .{});
 }
 

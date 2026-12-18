@@ -159,3 +159,102 @@
     });
   }
 </script>
+
+<script id=borrowed_report_error type=module>
+  {
+    const state = await testing.async();
+    const frame = await loadFrame();
+    const w = frame.contentWindow;
+
+    const seen = [];
+    // Other modules of this file report on the parent at the same time.
+    const ours = ['this=', 'child error', 'outer', 'inner', 'after lender', 'thrown by', 'child again'];
+    const listen = (win, who) => win.addEventListener('error', (e) => {
+      if (!ours.some((m) => e.error?.message.startsWith(m))) return;
+      e.preventDefault();
+      seen.push([who, e.error.message, e instanceof win.ErrorEvent]);
+    });
+    listen(window, 'parent');
+    listen(w, 'child');
+
+    // The event fires on `this` window, in its realm.
+    w.reportError.call(window, new Error('this=parent'));
+    window.reportError.call(w, new Error('this=child'));
+    window.reportError(new w.Error('child error on parent'));
+
+    // "Reporting mode" is `this` window's: inside the parent's error
+    // listener, reports on the parent fire no event, reports on the child do.
+    const nested = (e) => {
+      if (e.error?.message !== 'outer') return;
+      w.reportError.call(window, new Error('inner this=parent'));
+      window.reportError(new Error('inner parent'));
+      w.reportError(new Error('inner child'));
+      window.reportError.call(w, new Error('inner this=child'));
+    };
+    window.addEventListener('error', nested);
+    window.reportError(new Error('outer'));
+    window.removeEventListener('error', nested);
+
+    // A listener's exception is reported on its own realm's window, not on
+    // the window it listens to.
+    const thrower = () => { throw new Error('thrown by parent listener'); };
+    w.addEventListener('error', thrower);
+    w.reportError(new Error('child again'));
+    w.removeEventListener('error', thrower);
+
+    // The lending realm goes away: its method still reports on `this`.
+    const report = w.reportError;
+    await navigate(frame);
+    report.call(window, new Error('after lender navigated'));
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual([
+        ['parent', 'this=parent', true],
+        ['child', 'this=child', true],
+        ['parent', 'child error on parent', true],
+        ['parent', 'outer', true],
+        ['child', 'inner child', true],
+        ['child', 'inner this=child', true],
+        ['child', 'child again', true],
+        ['parent', 'thrown by parent listener', true],
+        ['parent', 'after lender navigated', true],
+      ], seen);
+    });
+  }
+</script>
+
+<script id=removed_report_error type=module>
+  {
+    const state = await testing.async();
+    const frame = await loadFrame();
+    const w = frame.contentWindow;
+    const report = w.reportError;
+    const seen = [];
+    window.addEventListener('error', (e) => {
+      if (!e.error?.message.startsWith('removed')) return;
+      e.preventDefault();
+      seen.push('parent ' + e.error.message);
+    });
+    frame.remove();
+
+    // A removed window's method still reports on a live `this`. (Chrome fires
+    // nothing on the removed window itself; we do until its realm is torn
+    // down on removal, #5103.)
+    const results = [w.reportError(new Error('removed')), window.reportError.call(w, new Error('removed borrowed'))];
+    report.call(window, new Error('removed method'));
+    let no_arg = 'ok';
+    try {
+      w.reportError();
+    } catch (e) {
+      no_arg = e.name;
+    }
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual([undefined, undefined], results);
+      testing.expectEqual(['parent removed method'], seen);
+      testing.expectEqual('TypeError', no_arg);
+    });
+  }
+</script>

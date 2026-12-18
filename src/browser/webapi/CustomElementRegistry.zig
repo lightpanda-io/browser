@@ -247,7 +247,7 @@ pub fn upgradeCustomElement(custom: *Custom, definition: *CustomElementDefinitio
         log.debug(.js, "custom element upgrade", .{ .name = definition.name, .err = err });
         upgradeFailed(custom);
         if (try_catch.thrown()) |thrown| {
-            frame.window.reportException(thrown, frame) catch {};
+            frame.window.reportException(thrown) catch {};
         }
         return error.CustomElementUpgradeFailed;
     };
@@ -261,7 +261,7 @@ pub fn upgradeCustomElement(custom: *Custom, definition: *CustomElementDefinitio
             .local = local,
             .handle = local.isolate.createTypeError("custom element constructor must return the upgraded element"),
         };
-        frame.window.reportError(exc, frame) catch {};
+        frame.window.reportError(exc) catch {};
         return error.CustomElementUpgradeFailed;
     }
 
