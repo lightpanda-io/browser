@@ -13,3 +13,25 @@
   testing.expectTrue(document.getElementById('cell').getBoundingClientRect().width > 24);
   testing.expectTrue(document.getElementById('block_field').getBoundingClientRect().width > 0);
 </script>
+<div style="display:flex">
+  <select id="single" style="display:inline-flex"><option>Longest choice</option></select>
+  <select id="many" style="display:inline-flex"><option>Short</option><option>Longest choice</option><option>More</option></select>
+</div>
+<script id=inline_flex_options>
+  const one = document.getElementById('single').getBoundingClientRect().width;
+  const many = document.getElementById('many').getBoundingClientRect().width;
+  testing.expectTrue(one > 0);
+  testing.expectEqual(one, many);
+  const control = document.getElementById('single');
+  control.firstElementChild.style.paddingInline = '50px';
+  testing.expectEqual(one, control.getBoundingClientRect().width);
+</script>
+<style>
+  #small-label { font-size: 12px; }
+  #large-label { font-size: 24px; }
+</style>
+<select id="small-label"><option>Long label for a language choice</option></select>
+<select id="large-label"><option>Long label for a language choice</option></select>
+<script id=option_font_size>
+  testing.expectTrue($('#small-label').getBoundingClientRect().width < $('#large-label').getBoundingClientRect().width);
+</script>

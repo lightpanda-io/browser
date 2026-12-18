@@ -999,3 +999,17 @@
   third.remove();
 }
 </script>
+
+<script id="font_size_comparisons">
+{
+  const parent = document.createElement('div');
+  parent.style.fontSize = '32px';
+  parent.innerHTML = '<span style="--limit:22px;font-size:max(var(--missing,0rem),var(--limit))">Label</span>';
+  document.body.appendChild(parent);
+  const label = parent.firstChild;
+  testing.expectEqual('22px', getComputedStyle(label).fontSize);
+  label.style.fontSize = 'min(50%, 30px)';
+  testing.expectEqual('16px', getComputedStyle(label).fontSize);
+  parent.remove();
+}
+</script>
