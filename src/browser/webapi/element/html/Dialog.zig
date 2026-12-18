@@ -80,6 +80,9 @@ fn showModal(self: *Dialog, frame: *Frame) !void {
     }
     try self.asElement().setAttributeSafe(comptime .wrap("open"), .wrap(""), frame);
     try modal_dialogs.append(frame.page_arena, self);
+    // Same close-watcher stack as an auto popover, so whichever was shown
+    // last answers Escape.
+    try popover.watchClose(self.asElement(), frame);
     try self.focusOnOpen(frame);
 }
 
@@ -116,21 +119,29 @@ fn focusOnOpen(self: *Dialog, frame: *Frame) !void {
 }
 
 /// https://html.spec.whatwg.org/multipage/interactive-elements.html#close-requests
-/// Escape's close request, handled by the topmost modal dialog's close
-/// watcher: fire `cancel` and, unless a listener cancels it, close the dialog
-/// without changing returnValue. Chrome makes `cancel` cancelable only with
-/// history-action user activation; that isn't tracked, so it always is.
+/// Escape's close request. The topmost close watcher answers: a modal dialog
+/// fires `cancel` and, unless a listener cancels it, closes without changing
+/// returnValue. An auto or hint popover hides instead. Chrome makes a dialog's
+/// `cancel` cancelable only with history-action user activation; that isn't
+/// tracked, so it always is.
 pub fn requestCloseTopModal(frame: *Frame) !void {
-    const stack = frame.document._modal_dialogs.items;
-    if (stack.len == 0) return;
-    const dialog = stack[stack.len - 1];
-
-    const event = try Event.init("cancel", .{ .bubbles = false, .cancelable = true }, frame.page);
-    if (try frame._event_manager.dispatchCancelable(dialog.asElement().asEventTarget(), event)) {
-        return;
+    const list = &frame.document._close_watchers;
+    while (list.items.len > 0) {
+        const top = list.items[list.items.len - 1];
+        if (top.is(Dialog)) |dialog| {
+            if (dialog.isModal(frame)) {
+                const event = try Event.init("cancel", .{ .bubbles = false, .cancelable = true }, frame.page);
+                if (try frame._event_manager.dispatchCancelable(dialog.asElement().asEventTarget(), event)) {
+                    return;
+                }
+                // A cancel listener may already have closed it; close() is then a no-op.
+                try dialog.close(null, frame);
+                return;
+            }
+        }
+        if (try popover.closeForRequest(top, frame)) return;
+        _ = list.orderedRemove(list.items.len - 1);
     }
-    // A cancel listener may already have closed it; close() is then a no-op.
-    try dialog.close(null, frame);
 }
 
 /// Whether the dialog is in its document's modal stack, i.e. matches `:modal`.
@@ -145,9 +156,10 @@ fn removeModal(element: *Element, frame: *Frame) void {
     for (list.items, 0..) |item, i| {
         if (item == dialog) {
             _ = list.orderedRemove(i);
-            return;
+            break;
         }
     }
+    popover.unwatchClose(frame, element);
 }
 
 /// https://html.spec.whatwg.org/multipage/interactive-elements.html#dom-dialog-close
