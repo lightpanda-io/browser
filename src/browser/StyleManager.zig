@@ -1172,9 +1172,9 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
 /// img/iframe sizes (Element.getElementAxis), SVG's font-size presentation
 /// attribute (computedFontSizeAt) and a <br>'s clear (Geometry.finish).
 const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
-    .{"class"}, .{"id"},      .{"style"}, .{"hidden"}, .{"type"},
-    .{"open"},  .{"popover"}, .{"width"}, .{"height"}, .{"font-size"},
-    .{"clear"},
+    .{"class"}, .{"id"},       .{"style"}, .{"hidden"}, .{"type"},
+    .{"open"},  .{"popover"},  .{"width"}, .{"height"}, .{"font-size"},
+    .{"clear"}, .{"multiple"},
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
 });
 
