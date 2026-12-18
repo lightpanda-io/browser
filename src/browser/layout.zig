@@ -86,9 +86,8 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
     return width;
 }
 
-// The padding on an axis's two sides together, and the box a declared size
-// is. Borders aren't modelled, so the padding is all there is between a
-// content box and its border box. Every size here is a border box's: the
+// The padding and vertical borders together, and the box a declared size
+// describes. Every size here is a border box's: the
 // content sits inside it at contentStart.
 const Edges = struct {
     padding: f64,
@@ -153,7 +152,8 @@ pub fn queryHeight(self: *Element, owner: *Frame) f64 {
 /// no padding to put them in.
 pub fn contentStart(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
-    const padding = style_manager.paddingStart(self, axis);
+    var padding = style_manager.paddingStart(self, axis);
+    if (axis == .height) padding.px += StyleManager.borderTop(self, owner);
     if (padding.fraction == 0 and padding.px == 0) {
         return 0;
     }
@@ -1377,7 +1377,7 @@ pub fn scrollSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f6
     const reach = positionedReach(self, owner);
     return switch (axis) {
         .width => @max(boxWidth(self, owner), contentWidth(self, .scrollable, owner) + padding, reach.x),
-        .height => @max(boxHeight(self, owner), contentHeight(self, owner) + padding, reach.y),
+        .height => @max(boxHeight(self, owner), contentHeight(self, owner) + padding, reach.y) - StyleManager.verticalBorders(self, owner),
     };
 }
 
@@ -2781,6 +2781,7 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
 
 // A line of el's own text: whole pixels, like the wrapped height
 pub fn textLineHeight(el: *Element, owner: *Frame) f64 {
+    if (StyleManager.resolvedPixels(el, .@"line-height", owner)) |px| return px;
     return @ceil(owner._style_manager.computedFontSize(el) * text_measure.LINE_HEIGHT);
 }
 

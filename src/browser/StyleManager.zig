@@ -3739,6 +3739,18 @@ fn itemsResized(self: *StyleManager, column: *Element) void {
     }
 }
 
+const layout_lengths = [_][]const u8{
+    "font",       "font-size",     "line-height",      "border",              "border-style",     "border-width",
+    "border-top", "border-bottom", "border-top-style", "border-bottom-style", "border-top-width", "border-bottom-width",
+};
+
+fn layoutLength(id: properties.Id) bool {
+    inline for (layout_lengths) |name| {
+        if (id == @field(properties.Id, name)) return true;
+    }
+    return false;
+}
+
 /// Each known property's memos: the ones that read it. A property not listed
 /// reaches nothing: no memo reads a transform. A custom property reaches what
 /// the properties reading it through var() do, see varReach.
@@ -3749,8 +3761,7 @@ const property_reach = blk: {
     // never cached. z-index only orders a hit.
     const layout_ignores = [_]properties.Id{ .@"z-index", .visibility, .opacity, .@"pointer-events", .@"touch-action", .@"overscroll-behavior-x", .@"overscroll-behavior-y", .top, .bottom, .@"inset-block", .@"inset-block-start", .@"inset-block-end" };
 
-    // font-size isn't cascaded by any group, but text wraps at it
-    const names = Declarations.names ++ [_][]const u8{ "font", "font-size" };
+    const names = Declarations.names ++ layout_lengths;
     @setEvalBranchQuota(names.len * names.len * 100);
 
     var result: [properties.known_count]Memos = @splat(.empty);
@@ -5226,8 +5237,25 @@ fn inlineSum(self: *StyleManager, el: *Element, left: Length, right: Length, con
     return total;
 }
 
+// Use the same numeric values as CSSOM, including inherited multipliers,
+// percentages and custom properties. A normal line height needs the text fallback.
+pub fn resolvedPixels(el: *Element, comptime id: properties.Id, frame: *Frame) ?f64 {
+    const style: @import("webapi/css/CSSStyleDeclaration.zig") = .{ ._owner = .{ .computed = el } };
+    const value = style.getKnownPropertyValue(id, frame);
+    if (!std.mem.endsWith(u8, value, "px")) return null;
+    return std.fmt.parseFloat(f64, value[0 .. value.len - 2]) catch null;
+}
+
+pub fn borderTop(el: *Element, frame: *Frame) f64 {
+    return resolvedPixels(el, .@"border-top-width", frame) orelse 0;
+}
+
+pub fn verticalBorders(el: *Element, frame: *Frame) f64 {
+    return borderTop(el, frame) + (resolvedPixels(el, .@"border-bottom-width", frame) orelse 0);
+}
+
 /// What separates el's content box from its border box on an axis: the
-/// padding on its two sides together (borders aren't modelled), and which of
+/// padding and vertical borders on its two sides together, and which of
 /// the two boxes a declared size is. A percentage is of the containing
 /// block's width, on both axes.
 pub const BoxEdges = struct {
@@ -5243,11 +5271,11 @@ pub fn boxEdges(self: *StyleManager, el: *Element, comptime axis: Element.Axis) 
         .width => .{ geometry.padding_left, geometry.padding_right },
         .height => .{ geometry.padding_top, geometry.padding_bottom },
     };
-    if (start.isNone() and end.isNone()) {
-        // box-sizing only matters to a box with padding
-        return .{};
-    }
     var edges: BoxEdges = .{ .border_box = geometry.border_box };
+    if (axis == .height) {
+        edges.padding.px = verticalBorders(el, self.frame);
+    }
+    if (start.isNone() and end.isNone()) return edges;
     for ([_]Length{ start, end }) |length| {
         if (length.percentage()) |percent| {
             // A negative padding is invalid, a calc() below 0 is 0: the
@@ -7634,22 +7662,33 @@ fn addStoredRule(self: *StyleManager, entry: *const RuleStore.Entry, selector_te
     try self.cascade.addRule(self, selector_text, &entry._block, if (layer == NO_LAYER) null else layer, self.current_container, self.current_base, self.current_tree, self.current_sheet);
     const folded = extractDeclared(Declarations, &entry._block, self.frame);
     const lazy = try self.extractLazyDeclarations(&entry._block);
+    // Layout reads these from the general cascade. Track their selectors
+    // even when the rule sets no property in a memoized group.
+    var it = entry._block.iterator(&self.frame.page_group.css_custom_names);
+    const sizes = while (it.next()) |decl| {
+        if (layoutLength(decl.id)) {
+            for (SelectorParser.parseList(self.arena.allocator(), selector_text) catch &.{}) |selector| {
+                try self.trackVarSelector(selector, propertyReach(decl.id));
+            }
+            break true;
+        }
+    } else false;
 
     // A custom rule holds selector_text until the property is looked up, but it
     // doesn't need a copy: the sheet frees a rule's selector only along with
     // sheetModified(), and every lookup rebuilds first.
     if (folded.isEmpty()) {
-        return self.addSelectorRules(selector_text, &no_declarations, &no_declarations, null, lazy, layer);
+        return try self.addSelectorRules(selector_text, &no_declarations, &no_declarations, null, lazy, layer) or sizes;
     }
     var blocks: Var.Blocks = undefined;
     const unresolved = folded.uses_var and try self.unresolvedBlocks(&folded, &blocks);
     const blocks_ptr: ?*const Var.Blocks = if (unresolved) &blocks else null;
     const normal = folded.props(.normal);
     if (folded.anyImportant() == false) {
-        return self.addSelectorRules(selector_text, &normal, &no_declarations, blocks_ptr, lazy, layer);
+        return try self.addSelectorRules(selector_text, &normal, &no_declarations, blocks_ptr, lazy, layer) or sizes;
     }
     const important = folded.props(.important);
-    return self.addSelectorRules(selector_text, &normal, &important, blocks_ptr, lazy, layer);
+    return try self.addSelectorRules(selector_text, &normal, &important, blocks_ptr, lazy, layer) or sizes;
 }
 
 // Fills `blocks` with the rule's declarations of each group that reads a
@@ -11524,8 +11563,8 @@ fn substituted(self: *StyleManager, allocator: Allocator, el: *Element, id: prop
     var expanded = declared.value;
     if (Var.in(declared.value)) {
         var out: Var.Out = .{ .buf = &buf };
-        // No memo keeps the result: the variables it reads reach nothing
-        if (self.expandVars(el, .empty, declared.value, &out, 0) == false) {
+        const reach = if (layoutLength(id)) propertyReach(id) else Memos.empty;
+        if (self.expandVars(el, reach, declared.value, &out, 0) == false) {
             return Var.invalid;
         }
         expanded = std.mem.trim(u8, buf[0..out.len], &std.ascii.whitespace);

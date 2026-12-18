@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  :root { --stroke: 1px; }
+  [data-theme="bold"] { --stroke: 3px; }
+  .compact { line-height: 1; }
+  .control { display: inline-flex; align-items: center; font-size: 16px; line-height: 1.5;
+             border: var(--stroke) solid red; padding: 6px 12px; }
+</style>
+<label class="control" id="control"><span id="text">Start</span></label>
+<script id="lineBoxHeight">
+  const el = $('#control');
+  const text = $('#text');
+  // The text inherits the multiplier. Only the outer rect includes both borders.
+  testing.expectEqual(24, text.getBoundingClientRect().height);
+  testing.expectEqual(38, el.getBoundingClientRect().height);
+  testing.expectEqual(36, el.clientHeight);
+  testing.expectEqual(36, el.scrollHeight);
+  testing.expectEqual(1, el.clientTop);
+  document.documentElement.dataset.theme = 'bold';
+  testing.expectEqual(42, el.offsetHeight);
+  document.documentElement.removeAttribute('data-theme');
+  text.className = 'compact';
+  testing.expectEqual(30, el.offsetHeight);
+  text.className = '';
+  text.style.fontSize = '20px';
+  testing.expectEqual(44, el.offsetHeight);
+  el.style.lineHeight = '26px';
+  testing.expectEqual(40, el.offsetHeight);
+  el.style.borderTopStyle = 'none';
+  testing.expectEqual(39, el.offsetHeight);
+  el.style.boxSizing = 'border-box';
+  el.style.height = '50px';
+  testing.expectEqual(50, el.offsetHeight);
+  testing.expectEqual(49, el.clientHeight);
+</script>
