@@ -17,6 +17,8 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+
+const escape = @import("escape.zig");
 const Tokenizer = @import("Tokenizer.zig");
 
 pub const Declaration = struct {
@@ -396,6 +398,87 @@ pub fn atRulePrelude(text: []const u8) []const u8 {
         }
     }
     return std.mem.trim(u8, text[@min(i, text.len)..], &std.ascii.whitespace);
+}
+
+/// Writes a @layer prelyde as a comma-separated list of <layer-names>. Returns
+/// how many names it holds or null when it isn't such a list.
+pub fn writeLayerNames(prelude: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!?usize {
+    var tokenizer: Tokenizer = .{ .input = prelude };
+    var count: usize = 0;
+    var state: enum { start, in_name, after_dot, after_name } = .start;
+    while (tokenizer.next()) |token| {
+        switch (token) {
+            .comment => {},
+            .white_space => switch (state) {
+                .start, .after_name => {},
+                .in_name => state = .after_name,
+                .after_dot => return null,
+            },
+            .ident => |raw| {
+                switch (state) {
+                    .start => {
+                        if (count > 0) {
+                            try writer.writeAll(", ");
+                        }
+                        count += 1;
+                    },
+                    .after_dot => {},
+                    .in_name, .after_name => return null,
+                }
+                try writeLayerComponent(raw, writer);
+                state = .in_name;
+            },
+            .delim => |c| {
+                if (c != '.' or state != .in_name) {
+                    return null;
+                }
+                try writer.writeByte('.');
+                state = .after_dot;
+            },
+            .comma => switch (state) {
+                .in_name, .after_name => state = .start,
+                .start, .after_dot => return null,
+            },
+            else => return null,
+        }
+    }
+    return switch (state) {
+        .in_name, .after_name => count,
+        // empty, or a trailing comma
+        .start => if (count == 0) 0 else null,
+        .after_dot => null,
+    };
+}
+
+fn writeLayerComponent(raw: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    if (std.mem.findScalar(u8, raw, '\\') == null) {
+        return writer.writeAll(raw);
+    }
+    var buf: [256]u8 = undefined;
+    var decoded: std.Io.Writer = .fixed(&buf);
+    escape.writeUnescaped(raw, &decoded) catch return writer.writeAll(raw);
+    // One that needs its escapes to stay an ident (`\31 a`, `a\.b`) keeps them
+    if (isValidLayerComponent(decoded.buffered()) == false) {
+        return writer.writeAll(raw);
+    }
+    return writer.writeAll(decoded.buffered());
+}
+
+/// One part of a dotted layer name, as the cascade splits it.
+pub fn isValidLayerComponent(component: []const u8) bool {
+    if (component.len == 0) {
+        return false;
+    }
+    if (std.ascii.isDigit(component[0])) {
+        return false;
+    }
+    for (component) |c| {
+        switch (c) {
+            'a'...'z', 'A'...'Z', '0'...'9', '-', '_' => {},
+            else => if (c < 0x80) return false,
+        }
+    }
+    return true;
 }
 
 /// An item of a style rule's block. With CSS Nesting, a block holds style
