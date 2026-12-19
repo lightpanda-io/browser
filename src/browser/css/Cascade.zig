@@ -724,6 +724,10 @@ test "Cascade: a quirks mode document's unitless lengths" {
     try testing.htmlRunner("css/computed_quirks.html", .{});
 }
 
+test "Cascade: a sheet's transform translations move the box" {
+    try testing.htmlRunner("css/transform_translate.html", .{});
+}
+
 test "Cascade: shadow tree scoping" {
     try testing.htmlRunner("shadowroot/style_scoping.html", .{});
 }

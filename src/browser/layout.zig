@@ -1274,6 +1274,7 @@ pub fn boxTop(self: *Element, owner: *Frame) f64 {
     var top: f64 = 0;
     var el = self;
     while (true) {
+        top += translateShift(el, .vertical, owner);
         if (Anchor.vertical(el, owner)) |anchor| {
             top += anchor.offset;
             el = anchor.base orelse return top;
@@ -1288,12 +1289,13 @@ pub fn boxTop(self: *Element, owner: *Frame) f64 {
 /// The box's top, given its flat-tree parent and the parent's top (for walks
 /// that already have them).
 pub fn boxTopFrom(self: *Element, parent: ?*Element, parent_top: f64, owner: *Frame) f64 {
+    const shift = translateShift(self, .vertical, owner);
     if (Anchor.vertical(self, owner)) |anchor| {
-        const base = anchor.base orelse return anchor.offset;
-        return boxTop(base, owner) + anchor.offset;
+        const base = anchor.base orelse return anchor.offset + shift;
+        return boxTop(base, owner) + anchor.offset + shift;
     }
-    const p = parent orelse return 0;
-    return parent_top + boxOffset(self, p, owner) + relativeShift(self, .vertical, owner);
+    const p = parent orelse return shift;
+    return parent_top + boxOffset(self, p, owner) + relativeShift(self, .vertical, owner) + shift;
 }
 
 /// boxTopFrom, for a walk that already read the box's position: one in the
@@ -1302,7 +1304,7 @@ pub fn boxTopAt(self: *Element, position: StyleManager.Position, parent: ?*Eleme
     switch (position) {
         .static, .sticky => {
             const p = parent orelse return 0;
-            return parent_top + boxOffset(self, p, owner);
+            return parent_top + boxOffset(self, p, owner) + translateShift(self, .vertical, owner);
         },
         .relative, .absolute, .fixed => return boxTopFrom(self, parent, parent_top, owner),
     }
@@ -1569,7 +1571,7 @@ fn originStep(el: *Element, self: *Element, owner: *Frame, frame: *Frame) Origin
             if (vertical != null and horizontal != null) {
                 // Both against its containing block
                 return .{
-                    .delta = .{ .x = el.translateX(frame) + horizontal.?.offset, .y = vertical.?.offset },
+                    .delta = .{ .x = el.translateX(frame) + horizontal.?.offset, .y = vertical.?.offset + translateShift(el, .vertical, owner) },
                     .up = vertical.?.base,
                 };
             }
@@ -1579,6 +1581,7 @@ fn originStep(el: *Element, self: *Element, owner: *Frame, frame: *Frame) Origin
         },
     }
     delta.x += el.translateX(frame) + marginOn(el, .left, owner);
+    delta.y += translateShift(el, .vertical, owner);
 
     const parent = el.asNode().flatTreeParentElement(owner) orelse return .{ .delta = delta, .up = null };
     delta.y += boxOffset(el, parent, owner);
@@ -1667,6 +1670,21 @@ pub const Anchor = struct {
         return .{ .offset = offset, .base = base };
     }
 };
+
+/// How far a transform's translations or the translate property move el on
+/// the axis: a percentage is of its own border box. Like a relative shift,
+/// it moves the box and its subtree, never the boxes around it.
+pub fn translateShift(el: *Element, comptime axis: Axis, owner: *Frame) f64 {
+    const shift = owner._style_manager.translation(el) orelse return 0;
+    const percent = switch (axis) {
+        .horizontal => shift[0],
+        .vertical => shift[1],
+    };
+    if (percent.fraction == 0) {
+        return percent.px;
+    }
+    return percent.of(boxSize(el, axis, owner));
+}
 
 /// How far a relatively positioned box moves from where the flow put it
 pub fn relativeShift(el: *Element, comptime axis: Axis, owner: *Frame) f64 {
