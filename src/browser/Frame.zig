@@ -2371,7 +2371,7 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
     if (iframe._executed) {
         return;
     }
-    const src = blk: {
+    var src: []const u8 = blk: {
         if (iframe.hasSrcdoc()) {
             // srcdoc takes precedence over src, even when empty
             break :blk "about:srcdoc";
@@ -2389,13 +2389,18 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
         break :blk src;
     };
 
-    // With iframe loading off, an iframe that needs no request still gets its
-    // about:blank window, as scripts expect one right after insertion.
+    // With iframe loading off, the src or srcdoc isn't loaded, but the iframe
+    // still gets its about:blank window: scripts expect one right after
+    // insertion, as in Chrome, where it holds about:blank until src loads.
     const loading = self._session.load_resources.iframe;
     if (loading == false and !URL.isAboutBlank(src)) {
         self.page.status.noteSkipped(.iframe);
-        iframe._executed = true;
-        return;
+        if (iframe._window != null) {
+            // src or srcdoc changed on an existing frame: it keeps its document.
+            iframe._executed = true;
+            return;
+        }
+        src = "about:blank";
     }
 
     if (iframe._window != null) {
