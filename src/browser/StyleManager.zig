@@ -10421,14 +10421,20 @@ const TextWrap = struct {
 /// entries hold the resolved size in px, and the root's for rem.
 const FontSize = struct {
     const Declared = struct {
-        const names = [_][]const u8{"font-size"};
+        const names = [_][]const u8{ "font-size", "line-height" };
 
         font_size: ?Spec = null,
+        line_height: ?LineHeight = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
-            if (id != .@"font-size") return;
-            if (Spec.parse(value)) |spec| {
-                self.font_size = spec;
+            switch (id) {
+                .@"font-size" => if (Spec.parse(value)) |spec| {
+                    self.font_size = spec;
+                },
+                .@"line-height" => if (LineHeight.parse(value)) |line_height| {
+                    self.line_height = line_height;
+                },
+                else => {},
             }
         }
     };
@@ -10514,16 +10520,48 @@ const FontSize = struct {
         }
     };
 
+    // line-height: normal, a number (times the font size, inherited as
+    // the number) or a length (of the element's own font size, inherited
+    // as px)
+    const LineHeight = struct {
+        kind: enum { inherit, normal, number, length } = .inherit,
+        number: f32 = 0,
+        length: Spec = .{},
+
+        fn parse(raw: []const u8) ?LineHeight {
+            const value = std.mem.trim(u8, raw, " \t\r\n\x0c");
+            if (inheritsKeyword(value)) return .{};
+            if (std.ascii.eqlIgnoreCase(value, "normal") or std.ascii.eqlIgnoreCase(value, "initial")) {
+                return .{ .kind = .normal };
+            }
+            if (std.fmt.parseFloat(f32, value)) |number| {
+                if (number < 0 or !std.math.isFinite(number)) return null;
+                return .{ .kind = .number, .number = number };
+            } else |_| {}
+            // Font size keywords aren't line heights
+            if (font_size_keywords.get(value) != null or std.ascii.eqlIgnoreCase(value, "larger") or std.ascii.eqlIgnoreCase(value, "smaller")) {
+                return null;
+            }
+            const length = Spec.parse(value) orelse return null;
+            if (length.kind != .length) return null;
+            return .{ .kind = .length, .length = length };
+        }
+    };
+
     pub const Cascaded = struct {
         font_size: Spec = .{},
+        line_height: LineHeight = .{},
         is_root: bool = false,
     };
 
     // Never unresolved: the root's parent has the initial size
-    const Computed = packed struct(u64) {
+    const Computed = packed struct(u98) {
         size: f32 = DEFAULT_FONT_SIZE,
         // The root element's size, for rem
         root: f32 = DEFAULT_FONT_SIZE,
+        // line-height: normal, times the font size, or px
+        line_kind: enum(u2) { normal, number, px } = .normal,
+        line: f32 = 0,
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const spec = own.font_size;
@@ -10536,7 +10574,26 @@ const FontSize = struct {
                 .length => spec.px + spec.em * parent.size + spec.rem * rem,
             };
             const clamped = if (std.math.isFinite(size)) @max(size, 0) else parent.size;
-            return .{ .size = clamped, .root = if (own.is_root) clamped else parent.root };
+            return .{
+                .size = clamped,
+                .root = if (own.is_root) clamped else parent.root,
+                .line_kind = switch (own.line_height.kind) {
+                    .inherit => parent.line_kind,
+                    .normal => .normal,
+                    .number => .number,
+                    .length => .px,
+                },
+                .line = switch (own.line_height.kind) {
+                    .inherit => parent.line,
+                    .normal => 0,
+                    .number => own.line_height.number,
+                    .length => blk: {
+                        const l = own.line_height.length;
+                        const px = l.px + l.em * clamped + l.rem * rem;
+                        break :blk if (std.math.isFinite(px)) @max(px, 0) else 0;
+                    },
+                },
+            };
         }
     };
 
@@ -10554,6 +10611,13 @@ const FontSize = struct {
             p.font_size.px += p.font_size.vw * @as(f32, @floatFromInt(viewport.width)) / 100 + p.font_size.vh * @as(f32, @floatFromInt(viewport.height)) / 100;
             p.font_size.vw = 0;
             p.font_size.vh = 0;
+        }
+        const line = &p.line_height.length;
+        if (line.vw != 0 or line.vh != 0) {
+            const viewport = frame.page.getViewport();
+            line.px += line.vw * @as(f32, @floatFromInt(viewport.width)) / 100 + line.vh * @as(f32, @floatFromInt(viewport.height)) / 100;
+            line.vw = 0;
+            line.vh = 0;
         }
         p.is_root = el.asNode().flatTreeParentElement(frame) == null;
     }
@@ -12283,6 +12347,24 @@ pub fn computedFontSize(self: *StyleManager, element: ?*Element) f64 {
     const el = element orelse return DEFAULT_FONT_SIZE;
     self.rebuildIfDirty() catch return self.computedFontSizeAt(InlineFontSize{}, el, 0);
     return self.fontSizeProps(el).size;
+}
+
+/// line-height in CSS pixels, null for normal (layout's font size × 1.2)
+pub fn lineHeight(self: *StyleManager, element: *Element) ?f64 {
+    self.assertOwns(element);
+    self.rebuildIfDirty() catch return null;
+    const props = self.fontSizeProps(element);
+    return switch (props.line_kind) {
+        .normal => null,
+        .number => @as(f64, props.size) * props.line,
+        .px => props.line,
+    };
+}
+
+/// A line of `element`'s text: its line-height, or font size × 1.2 in whole
+/// pixels for normal
+pub fn textLineHeight(self: *StyleManager, element: *Element) f64 {
+    return self.lineHeight(element) orelse @ceil(self.computedFontSize(element) * text_measure.LINE_HEIGHT);
 }
 
 /// The font-size getComputedStyle reports. Layout still measures text at
