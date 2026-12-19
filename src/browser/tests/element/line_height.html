@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<style>
+  .lhTight { font-size: 20px; line-height: 1.25; }
+  div { margin: 0; }
+</style>
+<body>
+
+<script id="lineHeight">
+{
+  const wrap = document.createElement('div');
+  wrap.style.width = '300px';
+  document.body.appendChild(wrap);
+  const height = (id) => document.getElementById(id).getBoundingClientRect().height;
+  const line = (id, style) => `<div id="${id}" style="${style}">x</div>`;
+
+  wrap.innerHTML = line('lh-normal', 'font-size: 20px') +
+    line('lh-px', 'font-size: 20px; line-height: 30px') +
+    line('lh-number', 'font-size: 20px; line-height: 1.5') +
+    line('lh-percent', 'font-size: 20px; line-height: 150%') +
+    line('lh-em', 'font-size: 10px; line-height: 2em') +
+    line('lh-var', '--lh: 1.25; font-size: 20px; line-height: var(--lh)') +
+    '<div id="lh-sheet" class="lhTight">x</div>' +
+    // A number is inherited as the number, a length as px
+    `<div style="font-size: 20px; line-height: 1.5">${line('lh-inherit-number', 'font-size: 10px')}</div>` +
+    `<div style="font-size: 10px; line-height: 2em">${line('lh-inherit-em', 'font-size: 40px')}</div>` +
+    '<div id="lh-wrapped" class="lhTight" style="width: 60px">aaa bbb ccc ddd</div>';
+  testing.expectEqual(24, height('lh-normal'));
+  testing.expectEqual(30, height('lh-px'));
+  testing.expectEqual(30, height('lh-number'));
+  testing.expectEqual(30, height('lh-percent'));
+  testing.expectEqual(20, height('lh-em'));
+  testing.expectEqual(25, height('lh-var'));
+  testing.expectEqual(25, height('lh-sheet'));
+  testing.expectEqual(15, height('lh-inherit-number'));
+  testing.expectEqual(20, height('lh-inherit-em'));
+  // Each wrapped line is as tall as the line height
+  const wrapped = height('lh-wrapped');
+  testing.expectEqual(true, wrapped > 25);
+  testing.expectEqual(0, wrapped % 25);
+
+  wrap.remove();
+}
+</script>

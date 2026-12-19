@@ -1715,6 +1715,7 @@ pub fn LineText(comptime mode: ContentMode) type {
                 .line_width = textLineWidth(self.parent, mode, white_space, owner),
                 .font_size = style_manager.computedFontSize(self.parent),
                 .white_space = white_space,
+                .line_height = style_manager.lineHeight(self.parent) orelse 0,
             };
             self.wrap.?.add(data);
         }
@@ -1722,7 +1723,7 @@ pub fn LineText(comptime mode: ContentMode) type {
         /// The text's width; the next line's text starts afresh.
         pub fn end(self: *Self) f64 {
             const w = self.wrap orelse return 0;
-            self.wrap = .{ .line_width = w.line_width, .font_size = w.font_size, .white_space = w.white_space };
+            self.wrap = w.fresh();
             return w.lines().width;
         }
 
@@ -3520,7 +3521,7 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
                 // lines a <br> ends
                 if (flow.mode == .block and (role == .block or role == .line_break)) {
                     flow.line = @max(flow.line, w.wrappedHeight());
-                    w.* = .{ .line_width = w.line_width, .font_size = w.font_size, .white_space = w.white_space };
+                    w.* = w.fresh();
                 }
             }
             flow.advance(el, role, owner);
@@ -3538,6 +3539,7 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
                     .line_width = if (edges.border_box) edges.inner(width.value) else width.value,
                     .font_size = style_manager.computedFontSize(self),
                     .white_space = style_manager.whiteSpace(self),
+                    .line_height = style_manager.lineHeight(self) orelse 0,
                 };
             }
         }
@@ -3547,7 +3549,7 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
             if (first == false) {
                 if (wrap) |*w| {
                     flow.line = @max(flow.line, w.wrappedHeight());
-                    w.* = .{ .line_width = w.line_width, .font_size = w.font_size, .white_space = w.white_space };
+                    w.* = w.fresh();
                 }
                 const h = line_height orelse textLineHeight(self, owner);
                 line_height = h;
@@ -3585,6 +3587,7 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
                             .line_width = line_width,
                             .font_size = style_manager.computedFontSize(self),
                             .white_space = style_manager.whiteSpace(self),
+                            .line_height = style_manager.lineHeight(self) orelse 0,
                         };
                         wrap.?.add(data);
                         continue;
@@ -3604,9 +3607,10 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
     return flow.height(owner);
 }
 
-// A line of el's own text: whole pixels, like the wrapped height
+// A line of el's own text: its line-height, or whole pixels like the
+// wrapped height
 pub fn textLineHeight(el: *Element, owner: *Frame) f64 {
-    return @ceil(owner._style_manager.computedFontSize(el) * text_measure.LINE_HEIGHT);
+    return owner._style_manager.textLineHeight(el);
 }
 
 // The floats a block flow placed, from its parent's content box: each one

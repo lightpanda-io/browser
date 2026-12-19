@@ -101,6 +101,8 @@ pub const LineWrap = struct {
     line_width: f64,
     font_size: f64,
     white_space: WhiteSpace = .{},
+    // A line's height in px; 0 for line-height: normal
+    line_height: f64 = 0,
     done: Lines = .{},
     x: f64 = 0, // Width used on the current line
     space: f64 = 0, // Spaces due before the next word
@@ -130,6 +132,11 @@ pub const LineWrap = struct {
         }
     }
 
+    /// An empty wrap with the same settings, for the lines below
+    pub fn fresh(self: LineWrap) LineWrap {
+        return .{ .line_width = self.line_width, .font_size = self.font_size, .white_space = self.white_space, .line_height = self.line_height };
+    }
+
     pub fn lines(self: LineWrap) Lines {
         var copy = self;
         if (copy.open) {
@@ -139,12 +146,16 @@ pub const LineWrap = struct {
     }
 
     pub fn height(self: LineWrap) f64 {
+        if (self.line_height > 0) {
+            return @as(f64, @floatFromInt(self.lines().count)) * self.line_height;
+        }
         return self.lines().height(self.font_size);
     }
 
-    /// height, in whole pixels like scroll offsets
+    /// height, in whole pixels like scroll offsets for line-height: normal;
+    /// a set line-height's lines are as tall as it
     pub fn wrappedHeight(self: LineWrap) f64 {
-        return @ceil(self.height());
+        return if (self.line_height > 0) self.height() else @ceil(self.height());
     }
 
     fn addSpace(self: *LineWrap, run: []const u8) void {
