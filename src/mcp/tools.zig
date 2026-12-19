@@ -2955,12 +2955,15 @@ test "MCP - setCookies takes what getCookies returns, with no page loaded" {
         \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"setCookies","arguments":{"cookies":[
         \\{"name":"session","value":"$LP_SET_COOKIES_TEST","domain":"example.com","path":"/","secure":true,"httpOnly":true},
         \\{"name":"pref","value":"dark","domain":".example.com","sameSite":"Strict","size":9},
-        \\{"name":"nowhere","value":"x","domain":""}]}}}
+        \\{"name":"nowhere","value":"x","domain":""},
+        \\{"name":"bad;name","value":"nope","domain":"example.com"}]}}}
     ;
     try router.handleMessage(server, testing.arena_allocator, set_msg);
-    try testing.expect(std.mem.find(u8, out.written(), "Set 2 of 3 cookies.") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "Set 2 of 4 cookies.") != null);
     try testing.expect(std.mem.find(u8, out.written(), "Refused nowhere for : InvalidDomain") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "Refused bad;name for example.com: InvalidCookie") != null);
     try testing.expect(std.mem.find(u8, out.written(), "s3cret") == null);
+    try testing.expect(std.mem.find(u8, out.written(), "nope") == null);
 
     const jar = &server.active_session.session.cookie_jar;
     try testing.expectEqual(2, jar.len);

@@ -142,7 +142,6 @@ pub fn writeCookieJson(c: *const Cookie, w: *std.Io.Writer) !void {
 /// Adds one cookie in the form `--cookie` files and `writeCookieJson` use,
 /// HttpOnly included.
 pub fn addJson(jar: *Cookie.Jar, jc: JsonCookie, now: u64) !void {
-    if (jc.domain.len == 0) return error.InvalidDomain;
     try jar.add(try jc.toCookie(jar.allocator), now, true);
 }
 
@@ -157,35 +156,64 @@ pub const JsonCookie = struct {
     sameSite: ?[]const u8 = null,
 
     fn toCookie(self: JsonCookie, allocator: Allocator) !Cookie {
-        var arena = std.heap.ArenaAllocator.init(allocator);
-        errdefer arena.deinit();
-        const a = arena.allocator();
+        const dotted = std.mem.startsWith(u8, self.domain, ".");
+        const host = self.domain[@intFromBool(dotted)..];
+        if (!isValidDomainHost(host) or (dotted and host[0] == '[')) {
+            return error.InvalidDomain;
+        }
 
-        // Allocate before the struct literal copies `arena` into the result.
-        const name = try a.dupe(u8, self.name);
-        const value = try a.dupe(u8, self.value);
-        // Cookie domains are case-insensitive; the jar keys them lower case.
-        const domain = std.ascii.lowerString(try a.alloc(u8, self.domain.len), self.domain);
-        const path = if (self.path) |p| try a.dupe(u8, p) else "/";
-
-        // A missing or unrecognised sameSite leaves the cookie unspecified.
+        const secure = self.secure orelse false;
         const same_site = Cookie.SameSite.parse(self.sameSite);
+        if (same_site == .none and !secure) {
+            return error.InvalidCookie;
+        }
 
-        return .{
-            .arena = arena,
-            .name = name,
-            .value = value,
-            .domain = domain,
-            .path = path,
+        const expires: ?f64 = if (self.expires) |e| blk: {
+            if (!std.math.isFinite(e)) return error.InvalidCookie;
             // A session cookie is written with expires: -1.
-            .expires = if (self.expires) |e| (if (e < 0) null else e) else null,
-            .secure = self.secure orelse false,
+            break :blk if (e < 0) null else e;
+        } else null;
+
+        // Synthesize a matching origin so `Cookie.fromFields` enforces
+        // character, size, domain, and prefix rules while keeping host-only
+        // vs. subdomain semantics (a leading dot is a Domain attribute).
+        const cookie_url = try std.fmt.allocPrintSentinel(
+            allocator,
+            "{s}://{s}/",
+            .{ if (secure) "https" else "http", host },
+            0,
+        );
+        defer allocator.free(cookie_url);
+
+        return Cookie.fromFields(allocator, cookie_url, .{
+            .name = self.name,
+            .value = self.value,
+            .domain = if (dotted) self.domain else null,
+            .path = self.path,
+            .expires = expires,
+            .secure = secure,
             .http_only = self.httpOnly orelse false,
-            .same_site = same_site orelse .lax,
-            .same_site_default = same_site == null,
-        };
+            .same_site = same_site,
+        });
     }
 };
+
+fn isValidDomainHost(host: []const u8) bool {
+    if (host.len == 0 or host[0] == '.') return false;
+    if (host[0] == '[') {
+        if (host.len < 3 or host[host.len - 1] != ']') return false;
+        _ = std.Io.net.IpAddress.parseIp6(host[1 .. host.len - 1], 0) catch return false;
+        return true;
+    }
+    var prev: u8 = 0;
+    for (host) |c| {
+        if (c <= 0x20 or c == 0x7f) return false;
+        if (std.mem.findScalar(u8, "#/:<>?@[\\]^|", c) != null) return false;
+        if (c == '.' and prev == '.') return false;
+        prev = c;
+    }
+    return true;
+}
 
 /// Netscape cookie file format parser with `#HttpOnly_` addition from curl.
 /// https://docs.cyotek.com/cyowcopy/1.10/netscapecookieformat.html
@@ -476,4 +504,84 @@ test "cookies: load JSON keeps a session cookie with expires -1" {
     try jar.add(try parsed[0].toCookie(jar.allocator), lp.datetime.timestamp(.real), true);
     try std.testing.expectEqual(1, jar.len);
     try std.testing.expectEqual(null, nthCookie(&jar, 0).expires);
+}
+
+test "cookies: addJson validates fields, domains, prefixes and SameSite" {
+    var jar = Cookie.Jar.init(std.testing.allocator, null);
+    defer jar.deinit();
+    const now = lp.datetime.timestamp(.real);
+
+    const too_long: [4096]u8 = @splat('v');
+    const bad_cookies = [_]JsonCookie{
+        .{ .name = "a;b", .value = "1", .domain = "example.com" },
+        .{ .name = "a=b", .value = "1", .domain = "example.com" },
+        .{ .name = " a", .value = "1", .domain = "example.com" },
+        .{ .name = "a", .value = "x;y", .domain = "example.com" },
+        .{ .name = "a", .value = "x\r\ny", .domain = "example.com" },
+        .{ .name = "a", .value = "v", .domain = "example.com", .path = "/a\nb" },
+        .{ .name = "", .value = "", .domain = "example.com" },
+        .{ .name = "a", .value = &too_long, .domain = "example.com" },
+        .{ .name = "a", .value = "1", .domain = "example.com", .expires = std.math.nan(f64) },
+        .{ .name = "a", .value = "1", .domain = "example.com", .expires = std.math.inf(f64) },
+        .{ .name = "a", .value = "1", .domain = "example.com", .sameSite = "None" },
+        .{ .name = "__Secure-a", .value = "1", .domain = "example.com" },
+        .{ .name = "__Host-a", .value = "1", .domain = ".example.com", .secure = true },
+        .{ .name = "__Host-a", .value = "1", .domain = "example.com", .path = "/app", .secure = true },
+        .{ .name = "__Host-Http-a", .value = "1", .domain = "example.com", .secure = true },
+    };
+    for (bad_cookies) |jc| {
+        try std.testing.expectError(error.InvalidCookie, addJson(&jar, jc, now));
+    }
+
+    const bad_domains = [_][]const u8{
+        "",
+        ".",
+        "..example.com",
+        "a..b.com",
+        ".com",
+        "example.com:8080",
+        "evil.com@example.com",
+        "example.com/path",
+        "ex ample.com",
+        "example.com\r\n",
+        ".[::1]",
+        "[not-ipv6]",
+    };
+    for (bad_domains) |domain| {
+        try std.testing.expectError(error.InvalidDomain, addJson(&jar, .{
+            .name = "a",
+            .value = "1",
+            .domain = domain,
+        }, now));
+    }
+    try std.testing.expectEqual(@as(usize, 0), jar.len);
+
+    // Valid cookies preserve host-only vs. subdomain semantics, lowercasing,
+    // prefixes, SameSite=None with Secure, and IP literals.
+    const valid = [_]struct { jc: JsonCookie, domain: []const u8 }{
+        .{ .jc = .{ .name = "host", .value = "1", .domain = "EXAMPLE.COM" }, .domain = "example.com" },
+        .{ .jc = .{ .name = "sub", .value = "2", .domain = ".Example.Com" }, .domain = ".example.com" },
+        .{ .jc = .{ .name = "__Host-sid", .value = "3", .domain = "example.com", .path = "/", .secure = true }, .domain = "example.com" },
+        .{ .jc = .{ .name = "__Host-Http-sid", .value = "4", .domain = "example.com", .path = "/", .secure = true, .httpOnly = true }, .domain = "example.com" },
+        .{ .jc = .{ .name = "cross", .value = "5", .domain = "example.com", .secure = true, .sameSite = "None" }, .domain = "example.com" },
+        .{ .jc = .{ .name = "local", .value = "6", .domain = "localhost" }, .domain = "localhost" },
+        .{ .jc = .{ .name = "v4", .value = "7", .domain = "127.0.0.1" }, .domain = "127.0.0.1" },
+        .{ .jc = .{ .name = "v6", .value = "8", .domain = "[::1]" }, .domain = "[::1]" },
+    };
+    for (valid) |v| {
+        try addJson(&jar, v.jc, now);
+    }
+    try std.testing.expectEqual(valid.len, jar.len);
+    for (valid) |v| {
+        var found = false;
+        var it = jar.iterator();
+        while (it.next()) |c| {
+            if (std.mem.eql(u8, c.name, v.jc.name)) {
+                try std.testing.expectEqualStrings(v.domain, c.domain);
+                found = true;
+                break;
+            }
+        }
+        try std.testing.expect(found);
+    }
 }
