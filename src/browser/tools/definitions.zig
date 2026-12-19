@@ -40,8 +40,8 @@ const url_params_schema = minify(
     \\{
     \\  "type": "object",
     \\  "properties": {
-    \\    "url": { "type": "string", "description": "Optional URL to navigate to before processing. An empty string is treated as omitted." },
-    \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." }
+    \\    "url": { "type": "string", "description": "URL to navigate to first." },
+    \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." }
     \\  }
     \\}
 );
@@ -67,7 +67,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "url": { "type": "string", "description": "The URL to navigate to: absolute, or relative to the current page (/path, ../page.html, ?q=1, #section)." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." },
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." },
                 \\    "waitUntil": { "type": "string", "enum":
             ++ lp.Config.tagJsonArray(lp.Config.WaitUntil) ++
                 \\, "description": "Event that completes the navigation. Defaults to 'load'. Prefer 'domcontentloaded' followed by waitForSelector on pages whose late scripts (ads) hold 'load' back. Avoid 'done' (full quiescence): on pages with constant background activity it is the slowest choice and can run to the timeout." }
@@ -84,7 +84,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "query": { "type": "string", "description": "The search query." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." }
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." }
                 \\  },
                 \\  "required": ["query"]
                 \\}
@@ -97,13 +97,13 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "selector": { "type": "string", "description": "Optional CSS selector. Render markdown for just that element's subtree." },
-                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID. Render markdown for just that node's subtree. 0 is treated as omitted." },
-                \\    "maxBytes": { "type": "integer", "description": "Optional soft cap on output size in bytes. Content is truncated at a UTF-8 boundary and a short '[truncated]' marker is appended past the cap." },
-                \\    "strip": { "type": "object", "description": "Optional. Omit element groups from the output; same groups as the html tool's strip. `shell` (page chrome by markup) and `clutter` (keep only the main content, in the manner of reader modes) are the ones that matter for reading; `ui` also drops images.", "properties": { "js": { "type": "boolean" }, "css": { "type": "boolean" }, "ui": { "type": "boolean" }, "invisible": { "type": "boolean" }, "shell": { "type": "boolean" }, "clutter": { "type": "boolean" } } },
-                \\    "url": { "type": "string", "description": "Optional URL to navigate to before rendering. An empty string is treated as omitted." },
-                \\    "alternate": { "type": "boolean", "description": "Optional. When the page links a markdown version of itself (<link rel=\"alternate\" type=\"text/markdown\">), return that file instead of converting the page. It is the author's file and can differ from the rendered page; the output then starts with a comment naming its URL, which maxBytes does not count. Falls back to the page when there is no such link, the page itself failed to load (HTTP error status or bot challenge), or the alternate does not load as markdown within what is left of the timeout. Cannot be combined with selector or backendNodeId. Defaults to false." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." }
+                \\    "selector": { "type": "string", "description": "CSS selector. Render markdown for just that element's subtree." },
+                \\    "backendNodeId": { "type": "integer", "description": "Backend node ID. Render markdown for just that node's subtree." },
+                \\    "maxBytes": { "type": "integer", "description": "Soft cap on output bytes; longer output is cut and marked '[truncated]'." },
+                \\    "strip": { "type": "object", "description": "Omit element groups from the output; same groups as the html tool's strip. `shell` (page chrome by markup) and `clutter` (keep only the main content, in the manner of reader modes) are the ones that matter for reading; `ui` also drops images.", "properties": { "js": { "type": "boolean" }, "css": { "type": "boolean" }, "ui": { "type": "boolean" }, "invisible": { "type": "boolean" }, "shell": { "type": "boolean" }, "clutter": { "type": "boolean" } } },
+                \\    "url": { "type": "string", "description": "URL to navigate to first." },
+                \\    "alternate": { "type": "boolean", "description": "When the page links a markdown version of itself (<link rel=\"alternate\" type=\"text/markdown\">), return that file instead. It is the author's file and can differ from the rendered page; the output starts with a comment naming its URL, which maxBytes does not count. Falls back to the page when there is no such link or it does not load. Not with selector or backendNodeId. Defaults to false." },
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." }
                 \\  }
                 \\}
             ),
@@ -115,12 +115,12 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "selector": { "type": "string", "description": "Optional CSS selector. When set, dump only that element's outerHTML." },
-                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID. When set, dump only that node's outerHTML. 0 is treated as omitted." },
-                \\    "maxBytes": { "type": "integer", "description": "Optional soft cap on output size in bytes. Content is truncated at a UTF-8 boundary and a short '[truncated]' marker is appended past the cap." },
-                \\    "strip": { "type": "object", "description": "Optional. Omit element groups from the output: `js` (script, noscript, script preloads), `css` (style, stylesheet links), `ui` (css plus img, picture, video, audio, svg, canvas, iframe), `invisible` (elements an author rule or inline style sets to display:none), `shell` (nav, aside, dialog, page-level header/footer and the matching landmark roles; skipped when that would drop most of the text), `clutter` (keep only the main content, in the manner of reader modes; includes `shell` and `invisible`, and falls back to `shell` when it finds too little). {\"js\":true,\"css\":true} keeps a page dump small.", "properties": { "js": { "type": "boolean" }, "css": { "type": "boolean" }, "ui": { "type": "boolean" }, "invisible": { "type": "boolean" }, "shell": { "type": "boolean" }, "clutter": { "type": "boolean" } } },
-                \\    "url": { "type": "string", "description": "Optional URL to navigate to before dumping. An empty string is treated as omitted." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." }
+                \\    "selector": { "type": "string", "description": "CSS selector. When set, dump only that element's outerHTML." },
+                \\    "backendNodeId": { "type": "integer", "description": "Backend node ID. When set, dump only that node's outerHTML." },
+                \\    "maxBytes": { "type": "integer", "description": "Soft cap on output bytes; longer output is cut and marked '[truncated]'." },
+                \\    "strip": { "type": "object", "description": "Omit element groups from the output: `js` (script, noscript, script preloads), `css` (style, stylesheet links), `ui` (css plus img, picture, video, audio, svg, canvas, iframe), `invisible` (elements an author rule or inline style sets to display:none), `shell` (nav, aside, dialog, page-level header/footer and the matching landmark roles; skipped when that would drop most of the text), `clutter` (keep only the main content, in the manner of reader modes; includes `shell` and `invisible`, and falls back to `shell` when it finds too little). {\"js\":true,\"css\":true} keeps a page dump small.", "properties": { "js": { "type": "boolean" }, "css": { "type": "boolean" }, "ui": { "type": "boolean" }, "invisible": { "type": "boolean" }, "shell": { "type": "boolean" }, "clutter": { "type": "boolean" } } },
+                \\    "url": { "type": "string", "description": "URL to navigate to first." },
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." }
                 \\  }
                 \\}
             ),
@@ -132,14 +132,14 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "path": { "type": "string", "description": "Optional relative path (no '..' segments) to write the PNG to. Created or overwritten. Without it the image is returned inline, which needs a client that can display images." },
-                \\    "selector": { "type": "string", "description": "Optional CSS selector. When set, render only that element." },
-                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID. When set, render only that node. 0 is treated as omitted." },
+                \\    "path": { "type": "string", "description": "Relative path (no '..' segments) to write the PNG to. Created or overwritten. Without it the image is returned inline, which needs a client that can display images." },
+                \\    "selector": { "type": "string", "description": "CSS selector. When set, render only that element." },
+                \\    "backendNodeId": { "type": "integer", "description": "Backend node ID. When set, render only that node." },
                 \\    "fullPage": { "type": "boolean", "description": "Render the whole content height instead of one viewport. Defaults to false." },
-                \\    "mode": { "type": "string", "enum": ["reader", "layout"], "description": "Optional. `reader` (default): the text in one readable column. `layout`: boxes where the page's layout places them." },
-                \\    "strip": { "type": "object", "description": "Optional. Omit element groups from the render; same groups as the html tool's strip (`js`, `css`, `ui`, `invisible`, `shell`, `clutter`).", "properties": { "js": { "type": "boolean" }, "css": { "type": "boolean" }, "ui": { "type": "boolean" }, "invisible": { "type": "boolean" }, "shell": { "type": "boolean" }, "clutter": { "type": "boolean" } } },
-                \\    "url": { "type": "string", "description": "Optional URL to navigate to before rendering. An empty string is treated as omitted." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." }
+                \\    "mode": { "type": "string", "enum": ["reader", "layout"], "description": "`reader` (default): the text in one readable column. `layout`: boxes where the page's layout places them." },
+                \\    "strip": { "type": "object", "description": "Omit element groups from the render; same groups as the html tool's strip (`js`, `css`, `ui`, `invisible`, `shell`, `clutter`).", "properties": { "js": { "type": "boolean" }, "css": { "type": "boolean" }, "ui": { "type": "boolean" }, "invisible": { "type": "boolean" }, "shell": { "type": "boolean" }, "clutter": { "type": "boolean" } } },
+                \\    "url": { "type": "string", "description": "URL to navigate to first." },
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." }
                 \\  }
                 \\}
             ),
@@ -151,9 +151,9 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "limit": { "type": "integer", "description": "Optional. Return at most this many links, in document order." },
-                \\    "url": { "type": "string", "description": "Optional URL to navigate to before processing. An empty string is treated as omitted." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." }
+                \\    "limit": { "type": "integer", "description": "Return at most this many links, in document order." },
+                \\    "url": { "type": "string", "description": "URL to navigate to first." },
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." }
                 \\  }
                 \\}
             ),
@@ -166,9 +166,9 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "script": { "type": "string", "description": "JavaScript run in the page context. A bare trailing expression, or `return` with top-level `await`, is the result." },
-                \\    "url": { "type": "string", "description": "Optional URL to navigate to before evaluating. An empty string is treated as omitted." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds, for the navigation to `url` and, separately, for a promise the script returns to settle. Defaults to 10000 for the navigation and 30000 for the promise." },
-                \\    "save": { "type": "string", "description": "Optional bridge-store key. The evaluate's return value is stored under this name and re-exposed as `lp.<name>` to subsequent evaluates. Objects, arrays, and strings are serialized automatically — no JSON.stringify needed." }
+                \\    "url": { "type": "string", "description": "URL to navigate to first." },
+                \\    "timeout": { "type": "integer", "description": "Timeout in milliseconds, for the navigation to `url` and, separately, for a promise the script returns to settle. Defaults to 10000 for the navigation and 30000 for the promise." },
+                \\    "save": { "type": "string", "description": "Bridge-store key. The evaluate's return value is stored under this name and re-exposed as `lp.<name>` to subsequent evaluates. Objects, arrays, and strings are serialized automatically — no JSON.stringify needed." }
                 \\  },
                 \\  "required": ["script"]
                 \\}
@@ -203,7 +203,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "schema": { "type": "object", "description": "Extraction schema: an object mapping output field names to CSS-selector specs (see tool description). Not a JSON Schema." },
-                \\    "save": { "type": "string", "description": "Optional bridge-store key. The extracted JSON is stored under this name and exposed as `lp.<name>` in subsequent /evaluate calls." }
+                \\    "save": { "type": "string", "description": "Bridge-store key. The extracted JSON is stored under this name and exposed as `lp.<name>` in subsequent /evaluate calls." }
                 \\  },
                 \\  "required": ["schema"]
                 \\}
@@ -217,7 +217,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "questions": { "description": "JSON object or array of questions, or a JSON-encoded string of the same (`{}` for every preset)" },
-                \\    "selector": { "type": "string", "description": "Optional CSS selector to classify a specific element subtree instead of the full page" },
+                \\    "selector": { "type": "string", "description": "CSS selector to classify a specific element subtree instead of the full page" },
                 \\    "presets": { "type": "boolean", "description": "Also ask every preset in the same call, each answered under its own name beside the questions. Needs the object form." }
                 \\  },
                 \\  "required": ["questions"]
@@ -234,7 +234,7 @@ pub fn of(tool: Tool) Definition {
                 \\    "prefer": { "type": "string", "enum":
             ++ lp.Config.tagJsonArray(tools.consent.Prefer) ++
                 \\, "description": "Whether to accept the cookies or refuse all non-essential ones. Defaults to 'accept'." },
-                \\    "selectors": { "type": "array", "items": { "type": "string" }, "description": "Optional CSS selectors of the controls to click in order, from an earlier call's result. Clicked without asking the model; one that is not on the page stops the clicking there." }
+                \\    "selectors": { "type": "array", "items": { "type": "string" }, "description": "CSS selectors of the controls to click in order, from an earlier call's result. Clicked without asking the model; one that is not on the page stops the clicking there." }
                 \\  }
                 \\}
             ),
@@ -248,10 +248,10 @@ pub fn of(tool: Tool) Definition {
                 \\  "properties": {
                 \\    "password": { "type": "string", "description": "The password, as a $LP_* placeholder." },
                 \\    "username": { "type": "string", "description": "The username, email or other identifier, as a $LP_* placeholder. Omit on a page that asks only for the password." },
-                \\    "usernameSelector": { "type": "string", "description": "Optional CSS selector of the identifier field, from an earlier call's result. Given with passwordSelector, the fields are filled with no model call." },
-                \\    "passwordSelector": { "type": "string", "description": "Optional CSS selector of the password field, from an earlier call's result. Must name an input[type=password]." },
-                \\    "submitSelector": { "type": "string", "description": "Optional CSS selector of the control that submits the form. Without it, Enter is pressed in the filled field." },
-                \\    "nextSelector": { "type": "string", "description": "Optional CSS selector of the control that submits the username on a page that asks for the password on a later step. Without it, Enter is pressed in the username field." },
+                \\    "usernameSelector": { "type": "string", "description": "CSS selector of the identifier field, from an earlier call's result. Given with passwordSelector, the fields are filled with no model call." },
+                \\    "passwordSelector": { "type": "string", "description": "CSS selector of the password field, from an earlier call's result. Must name an input[type=password]." },
+                \\    "submitSelector": { "type": "string", "description": "CSS selector of the control that submits the form. Without it, Enter is pressed in the filled field." },
+                \\    "nextSelector": { "type": "string", "description": "CSS selector of the control that submits the username on a page that asks for the password on a later step. Without it, Enter is pressed in the username field." },
                 \\    "decideOnly": { "type": "boolean", "description": "Report which fields would be used and type nothing. For checking the picks on a page without sending credentials." }
                 \\  },
                 \\  "required": ["password"]
@@ -265,12 +265,12 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "url": { "type": "string", "description": "Optional URL to navigate to before fetching the semantic tree. An empty string is treated as omitted." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." },
-                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID to get the tree for a specific element instead of the document root. 0 is treated as omitted." },
-                \\    "maxDepth": { "type": "integer", "description": "Optional maximum depth of the tree to return. Useful for exploring high-level structure first." },
-                \\    "maxBytes": { "type": "integer", "description": "Optional cap on output size in bytes. Past it, lines are kept by priority (alerts, dialogs, invalid fields and the focused element, then controls and named nodes, then text; list entries breadth-first), and dropped lines are counted in a '[+N more @id]' marker. id is the backendNodeId of the node holding them, often a list item or list that isn't printed itself: call tree with backendNodeId=id to read them." },
-                \\    "delta": { "type": "boolean", "description": "Optional. Return only what changed since the last tree returned in full, by backendNodeId: '- id' removed with its subtree, '~ line' changed, '+ line' added; a new or moved line ends with its place, (after id) or (first in id), and the added lines under it follow indented. One line says when nothing changed. The first call, a navigation, another backendNodeId, maxDepth or maxBytes, or a change to most of the tree return the full tree under a '[full tree]' line." }
+                \\    "url": { "type": "string", "description": "URL to navigate to first." },
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." },
+                \\    "backendNodeId": { "type": "integer", "description": "Backend node ID to get the tree for a specific element instead of the document root." },
+                \\    "maxDepth": { "type": "integer", "description": "Maximum depth of the tree to return. Useful for exploring high-level structure first." },
+                \\    "maxBytes": { "type": "integer", "description": "Cap on output size in bytes. Past it, lines are kept by priority (alerts, dialogs, invalid fields and the focused element, then controls and named nodes, then text; list entries breadth-first), and dropped lines are counted in a '[+N more @id]' marker. id is the backendNodeId of the node holding them, often a list item or list that isn't printed itself: call tree with backendNodeId=id to read them." },
+                \\    "delta": { "type": "boolean", "description": "Return only what changed since the last tree returned in full, by backendNodeId: '- id' removed with its subtree, '~ line' changed, '+ line' added; a new or moved line ends with its place, (after id) or (first in id), and the added lines under it follow indented. One line says when nothing changed. The first call, a navigation, another backendNodeId, maxDepth or maxBytes, or a change to most of the tree return the full tree under a '[full tree]' line." }
                 \\  }
                 \\}
             ),
@@ -305,8 +305,8 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "url": { "type": "string", "description": "Optional URL to navigate to before processing. An empty string is treated as omitted." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 10000." },
+                \\    "url": { "type": "string", "description": "URL to navigate to first." },
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." },
                 \\    "includeValidation": { "type": "boolean", "description": "Include non-empty validationMessage. Custom password messages use a generic error. Defaults to false." }
                 \\  }
                 \\}
@@ -348,10 +348,10 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "selector": { "type": "string", "description": "Optional: CSS selector of the element to scroll. Preferred over backendNodeId. If the element is not itself a scroll container, its nearest scrollable ancestor is scrolled instead." },
-                \\    "backendNodeId": { "type": "integer", "description": "Optional: The backend node ID of the element to scroll. If the element is not itself a scroll container, its nearest scrollable ancestor is scrolled instead. If neither this nor selector is given (or it is 0), scrolls the window." },
-                \\    "x": { "type": "integer", "description": "Optional: The horizontal scroll offset." },
-                \\    "y": { "type": "integer", "description": "Optional: The vertical scroll offset." }
+                \\    "selector": { "type": "string", "description": "CSS selector of the element to scroll. Preferred over backendNodeId. If the element is not itself a scroll container, its nearest scrollable ancestor is scrolled instead." },
+                \\    "backendNodeId": { "type": "integer", "description": "Backend node ID of the element to scroll, as for selector. Without either, scrolls the window." },
+                \\    "x": { "type": "integer", "description": "The horizontal scroll offset." },
+                \\    "y": { "type": "integer", "description": "The vertical scroll offset." }
                 \\  }
                 \\}
             ),
@@ -364,7 +364,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "selector": { "type": "string", "description": "The CSS selector to wait for." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 5000, or 15000 when the page has not reached 'load' yet." }
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 5000, or 15000 before 'load'." }
                 \\  },
                 \\  "required": ["selector"]
                 \\}
@@ -378,7 +378,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "script": { "type": "string", "description": "JS expression evaluated each tick until truthy. Must be an expression (not a statement)." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 5000, or 15000 when the page has not reached 'load' yet." }
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 5000, or 15000 before 'load'." }
                 \\  },
                 \\  "required": ["script"]
                 \\}
@@ -394,7 +394,7 @@ pub fn of(tool: Tool) Definition {
                 \\    "state": { "type": "string", "enum": 
             ++ lp.Config.tagJsonArray(lp.Config.WaitUntil) ++
                 \\, "description": "Load state to wait for. 'networkidle' = network settled (the usual choice to finish a dynamic page)." },
-                \\    "timeout": { "type": "integer", "description": "Optional timeout in milliseconds. Defaults to 5000." }
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 5000." }
                 \\  },
                 \\  "required": ["state"]
                 \\}
@@ -421,8 +421,8 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "key": { "type": "string", "description": "The key to press (e.g. 'Enter', 'Tab', 'a')." },
-                \\    "selector": { "type": "string", "description": "Optional CSS selector of the element to target. Preferred over backendNodeId." },
-                \\    "backendNodeId": { "type": "integer", "description": "Optional backend node ID of the element to target. Defaults to the focused element (document.activeElement) when neither selector nor backendNodeId is provided; 0 is treated as omitted." },
+                \\    "selector": { "type": "string", "description": "CSS selector of the element to target. Preferred over backendNodeId." },
+                \\    "backendNodeId": { "type": "integer", "description": "Backend node ID of the element to target. Defaults to the focused element (document.activeElement) when neither selector nor backendNodeId is provided." },
             ++ popup_wait_property ++
                 \\  },
                 \\  "required": ["key"]
@@ -466,8 +466,8 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "role": { "type": "string", "description": "Optional ARIA role to match (e.g. 'button', 'link', 'textbox', 'checkbox')." },
-                \\    "name": { "type": "string", "description": "Optional accessible name to match, case-insensitive: a substring, or a JavaScript regex literal such as /sign (in|up)/ (unanchored; flags i, m, s, u accepted; case-insensitive even without i, prefix (?-i) to make it case-sensitive)." }
+                \\    "role": { "type": "string", "description": "ARIA role to match (e.g. 'button', 'link', 'textbox', 'checkbox')." },
+                \\    "name": { "type": "string", "description": "Accessible name to match, case-insensitive: a substring, or a JavaScript regex literal such as /sign (in|up)/ (unanchored; flags i, m, s, u accepted; case-insensitive even without i, prefix (?-i) to make it case-sensitive)." }
                 \\  }
                 \\}
             ),
@@ -493,7 +493,7 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "url": { "type": "string", "description": "Restrict output to cookies matching this URL's host. Defaults to the current page. An empty string is treated as omitted." },
+                \\    "url": { "type": "string", "description": "Restrict output to cookies matching this URL's host. Defaults to the current page." },
                 \\    "all": { "type": "boolean", "default": false, "description": "If true, dump every cookie regardless of host. Overrides `url`." }
                 \\  }
                 \\}
@@ -506,7 +506,7 @@ pub fn of(tool: Tool) Definition {
                 \\{
                 \\  "type": "object",
                 \\  "properties": {
-                \\    "name": { "type": "string", "description": "Optional. An LP_* name to check. If omitted, returns the list of LP_* names that are set." }
+                \\    "name": { "type": "string", "description": "An LP_* name to check. If omitted, returns the list of LP_* names that are set." }
                 \\  }
                 \\}
             ),
@@ -552,7 +552,7 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "name": { "type": "string", "description": "Tool name, as `pageTools` lists it." },
-                \\    "arguments": { "type": "object", "description": "Optional. The tool's input, matching its `inputSchema`. Defaults to {}." }
+                \\    "arguments": { "type": "object", "description": "The tool's input, matching its `inputSchema`. Defaults to {}." }
                 \\  },
                 \\  "required": ["name"]
                 \\}

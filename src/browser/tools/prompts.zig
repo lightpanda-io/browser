@@ -141,7 +141,8 @@ pub const driver_guidance =
 /// Save-specific guidance: how to distill a finished session into a clean,
 /// replayable agent script. Deliberately free of script-language rules —
 /// the agent's `/save` pairs it with the full script-writing skill in its
-/// system prompt, and the MCP `save` tool appends `save_script_rules`.
+/// system prompt, and the MCP `save` tool answers it to a call without a
+/// script.
 pub const save_synthesis_prompt =
     \\Distill this session into ONE Lightpanda agent script (.js) that, run
     \\later on its own, redoes what the user set out to accomplish. You are
