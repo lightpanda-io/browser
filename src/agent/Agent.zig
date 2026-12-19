@@ -836,11 +836,11 @@ fn runRepl(self: *Agent) void {
 
                 self.printCommandResult(tc, result);
                 if (!result.is_error) {
-                    const replayable = Command.fromToolCall(tc.tool, replayArgs(aa, tc.args, .{
+                    const replayable = replayArgs(aa, tc.args, .{
                         .selector = result.selector,
                         .replay_args = result.replay_args,
-                    }));
-                    self.recordSaveCommand(navigationGoto(aa, tc.tool, tc.args, result.navigated) orelse replayable);
+                    });
+                    if (saveCommand(aa, tc.tool, replayable, result.navigated)) |to_record| self.recordSaveCommand(to_record);
                 }
                 const seen = tc.forModel(aa, command_text) catch continue :repl;
                 self.recordSlashToolCall(seen.line, tc.name(), seen.args, result) catch |err| {
@@ -1799,6 +1799,14 @@ fn navigationGoto(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.V
     return Command.fromToolCall(.goto, .{ .object = obj });
 }
 
+/// What `/save` records for a call: the call itself when it is recorded, else
+/// the `goto` a navigating read performed. Null when there is nothing to replay.
+fn saveCommand(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, navigated: bool) ?Command {
+    const cmd = Command.fromToolCall(tool, args);
+    if (cmd.isRecorded()) return cmd;
+    return navigationGoto(arena, tool, args, navigated);
+}
+
 fn recordSaveComment(self: *Agent, comment: []const u8) void {
     self.save_buffer.recordComment(comment) catch |err| self.logSaveBufferError(err);
 }
@@ -2207,14 +2215,7 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
             const saved: SavedCall = if (i < self.save_calls.items.len) self.save_calls.items[i] else .{};
             const call_args = saved.args orelse (zenai.provider.ToolCall.parseArguments(ca, tc.arguments) catch null);
             const args = browser_tools.normalizeArgs(ca, tool, call_args) catch call_args;
-            // Fall back to the navigation a read tool performed, so a
-            // markdown/tree-driven turn isn't lost from `/save`.
-            const replayable = replayArgs(ca, args, saved);
-            const cmd = Command.fromToolCall(tool, replayable);
-            const to_record = if (cmd.isRecorded())
-                cmd
-            else
-                navigationGoto(ca, tool, replayable, saved.navigated) orelse continue;
+            const cmd = saveCommand(ca, tool, replayArgs(ca, args, saved), saved.navigated) orelse continue;
             if (!recorded_any) {
                 if (input.record_comment) |c| self.recordSaveComment(c);
                 recorded_any = true;
@@ -2222,7 +2223,7 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
             if (tool == .extract and saved.no_data) {
                 self.recordSaveComment("This extract returned no data: its selectors match nothing on the page.");
             }
-            self.recordSaveCommand(to_record);
+            self.recordSaveCommand(cmd);
         }
     }
 
