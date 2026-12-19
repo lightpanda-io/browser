@@ -57,7 +57,13 @@ arena: *lp.Arena,
 // frame id. Outlives the Page: a root navigation's replacement Page reuses the
 // frame id, and so the history. Removed by closePage.
 navigations: std.AutoHashMapUnmanaged(u32, *Navigation) = .empty,
+// localStorage, per origin. Its buckets' `session` is unused: sessionStorage
+// belongs to a top-level browsing context, in `session_storage`.
 storage_shed: storage.Shed,
+// sessionStorage, per top-level browsing context (keyed by its root frame id),
+// then per origin. Like `navigations`, it outlives the Page: a root
+// navigation's replacement reuses the frame id, and so the storage.
+session_storage: std.AutoHashMapUnmanaged(u32, *storage.Shed) = .empty,
 idb: IdbManager, // Per-origin IndexedDB engines
 cache_store: CacheStore, // Per-origin CacheStorage
 // Backs `globalThis.lp.*`; values pre-stringified so the prelude splices
@@ -232,6 +238,8 @@ pub fn deinit(self: *Session) void {
     }
 
     self.storage_shed.deinit(self.browser.app.allocator);
+    self.clearSessionStorage();
+    self.session_storage.deinit(self.browser.app.allocator);
     self.idb.deinit();
     self.cache_store.deinit();
     {
@@ -457,6 +465,13 @@ pub fn openPopup(self: *Session, opener: *Frame, opts: OpenPopupOpts) !*Frame {
 
     // A popup is a top-level browsing context: it has its own session history.
     try self.createNavigation(popup);
+    // and its own sessionStorage, which starts as a copy of its opener's
+    if (opts.opener != null) {
+        if (self.session_storage.get(opener_page.frame._frame_id)) |opener_shed| {
+            const shed = try self.sessionStorageFor(popup);
+            try shed.copySessionFrom(self.browser.app.allocator, opener_shed);
+        }
+    }
 
     popup.window._opener = opts.opener;
     if (opts.name.len > 0 and
@@ -588,6 +603,51 @@ pub fn removeNavigation(self: *Session, frame_id: u32) void {
     _ = self.navigations.remove(frame_id);
 }
 
+// The sessionStorage of `frame`'s top-level browsing context, per origin.
+pub fn sessionStorageFor(self: *Session, frame: *const Frame) !*storage.Shed {
+    const allocator = self.browser.app.allocator;
+    const gop = try self.session_storage.getOrPut(allocator, topFrame(frame)._frame_id);
+    if (gop.found_existing) {
+        return gop.value_ptr.*;
+    }
+    errdefer _ = self.session_storage.remove(topFrame(frame)._frame_id);
+    const shed = try allocator.create(storage.Shed);
+    shed.* = .{};
+    gop.value_ptr.* = shed;
+    return shed;
+}
+
+// As sessionStorageFor, but null when the browsing context never used it.
+pub fn sessionStorageIfAny(self: *const Session, frame: *const Frame) ?*storage.Shed {
+    return self.session_storage.get(topFrame(frame)._frame_id);
+}
+
+// Drops the sessionStorage of the top-level browsing context `frame_id`.
+pub fn removeSessionStorage(self: *Session, frame_id: u32) void {
+    const kv = self.session_storage.fetchRemove(frame_id) orelse return;
+    const allocator = self.browser.app.allocator;
+    kv.value.deinit(allocator);
+    allocator.destroy(kv.value);
+}
+
+fn clearSessionStorage(self: *Session) void {
+    const allocator = self.browser.app.allocator;
+    var it = self.session_storage.valueIterator();
+    while (it.next()) |shed| {
+        shed.*.deinit(allocator);
+        allocator.destroy(shed.*);
+    }
+    self.session_storage.clearRetainingCapacity();
+}
+
+fn topFrame(frame: *const Frame) *const Frame {
+    var top = frame;
+    while (top.parent) |parent| {
+        top = parent;
+    }
+    return top;
+}
+
 fn getOrCreateNavigation(self: *Session, frame_id: u32) !*Navigation {
     const gop = try self.navigations.getOrPut(self.arena.allocator(), frame_id);
     if (gop.found_existing) {
@@ -624,6 +684,7 @@ pub fn closeAllPages(self: *Session) void {
     }
     self.pages.clearRetainingCapacity();
     self.navigations.clearRetainingCapacity();
+    self.clearSessionStorage();
     self.processDestroyQueues();
 }
 

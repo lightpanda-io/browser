@@ -235,6 +235,7 @@ pub fn deinitFrames(self: *Page) void {
     // frame id and keeps the history.
     if (self.session.livePage(frame_id) == null) {
         self.session.removeNavigation(frame_id);
+        self.session.removeSessionStorage(frame_id);
     }
 
     for (self.shared_workers.items) |scope| {
