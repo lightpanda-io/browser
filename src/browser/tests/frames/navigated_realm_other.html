@@ -128,10 +128,21 @@ document.
   attempt(() => kept.db.close());
   await new Promise((r) => setTimeout(r, 30));
 
+  let versionchange = false;
+  attempt(() => { kept.db.onversionchange = () => { versionchange = true; }; });
+  const upgrade = await new Promise((resolve) => {
+    const request = indexedDB.open('navigated_realm', 2);
+    request.onblocked = () => resolve('blocked');
+    request.onsuccess = () => resolve(request.result.version);
+    request.onerror = () => resolve('error');
+  });
+
   state.resolve();
   await state.done(() => {
     testing.expectEqual(1, kept.range.lower);
     testing.expectEqual(calls_before, kept.calls.length);
+    testing.expectEqual(2, upgrade);
+    testing.expectEqual(false, versionchange);
   });
 </script>
 </body>

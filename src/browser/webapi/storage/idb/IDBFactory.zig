@@ -26,6 +26,7 @@ const Engine = @import("Engine.zig");
 const IDBRequest = @import("IDBRequest.zig");
 const IDBDatabase = @import("IDBDatabase.zig");
 const IDBTransaction = @import("IDBTransaction.zig");
+const IDBVersionChangeEvent = @import("IDBVersionChangeEvent.zig");
 
 const log = lp.log;
 const Execution = js.Execution;
@@ -46,13 +47,15 @@ pub fn open(_: *IDBFactory, name: []const u8, version: ?u64, exec: *Execution) !
     }
 
     const request = try IDBRequest.initOpen(exec);
+    const owned_name = try exec.dupeString(name);
 
     const ctx = try exec._factory.create(OpenContext{
         .request = request,
-        .name = try exec.dupeString(name),
+        .name = owned_name,
         .version = version,
         .exec = exec,
         ._gate_waiter = .{ .ctx = exec.js, .wake = OpenContext.wakeUp, .cancel = OpenContext.cancelParked },
+        ._blocked_waiter = .{ .ctx = exec.js, .name = owned_name, .wake = OpenContext.wakeBlocked, .cancel = OpenContext.cancelBlocked },
     });
 
     // Take the strong ref before scheduling: once scheduled, the event fires whatever we return.
@@ -69,8 +72,85 @@ pub fn open(_: *IDBFactory, name: []const u8, version: ?u64, exec: *Execution) !
 const State = enum {
     scheduled, // The scheduler's finalizer
     parked, // cancelParked
+    blocked,
     running, // on the stack, will finalize when done
 };
+
+const VersionChange = struct {
+    old_version: u64,
+    new_version: ?u64,
+};
+
+fn takeTurn(
+    engine: *Engine,
+    gate: *Engine.GateWaiter,
+    waiter: *Engine.BlockedWaiter,
+    notified: *bool,
+    request: *IDBRequest,
+    exec: *Execution,
+    change: ?VersionChange,
+) !bool {
+    const name = waiter.name;
+    if (waiter.linked) {
+        if (engine.firstBlocked(name) != waiter) {
+            return park(engine, gate, waiter);
+        }
+    } else if (engine.firstBlocked(name) != null) {
+        engine.addBlocked(waiter);
+        return park(engine, gate, waiter);
+    }
+
+    if (change) |vc| {
+        if (!notified.* and engine.hasConnections(name)) {
+            notified.* = true;
+            try fireVersionChange(engine, exec, name, vc.new_version);
+            if (engine.hasConnections(name)) {
+                const event = try IDBVersionChangeEvent.initTrusted(.wrap("blocked"), vc.old_version, vc.new_version, exec);
+                try exec.dispatch(request.asEventTarget(), event.asEvent(), .{ .context = "IDBOpenDBRequest.blocked" });
+            }
+        }
+        if (engine.hasConnections(name)) {
+            if (!waiter.linked) {
+                engine.addBlocked(waiter);
+            }
+            return park(engine, gate, waiter);
+        }
+    }
+
+    engine.removeBlocked(waiter);
+    return true;
+}
+
+fn park(engine: *Engine, gate: *Engine.GateWaiter, waiter: *Engine.BlockedWaiter) bool {
+    waiter.woken = false;
+    _ = engine.releaseGate(gate);
+    return false;
+}
+
+fn fireVersionChange(engine: *Engine, exec: *Execution, name: []const u8, new_version: ?u64) !void {
+    const arena = try exec.getArena(.tiny, "IDBFactory.versionchange");
+    defer arena.release();
+
+    for (try engine.connections(arena.allocator(), name)) |conn| {
+        if (!conn.linked) {
+            continue;
+        }
+        const db = IDBDatabase.fromConnection(conn);
+        const target_exec = db._exec.get() orelse continue;
+
+        var ls: js.Local.Scope = undefined;
+        target_exec.js.localScope(&ls);
+        defer ls.deinit();
+
+        const event = IDBVersionChangeEvent.initTrusted(.wrap("versionchange"), @intCast(db._version), new_version, target_exec) catch |err| {
+            log.debug(.storage, "idb versionchange", .{ .err = err });
+            continue;
+        };
+        target_exec.dispatch(db.asEventTarget(), event.asEvent(), .{ .context = "IDBDatabase.versionchange" }) catch |err| {
+            log.debug(.storage, "idb versionchange", .{ .err = err });
+        };
+    }
+}
 
 const OpenContext = struct {
     request: *IDBRequest,
@@ -79,6 +159,8 @@ const OpenContext = struct {
     exec: *Execution,
     // Our node in the engine's connection gate wait-list. See Engine.acquireGate.
     _gate_waiter: Engine.GateWaiter,
+    _blocked_waiter: Engine.BlockedWaiter,
+    _notified: bool = false,
     _state: State = .scheduled,
 
     // If an callback queued more requests, we need to process those requests
@@ -138,6 +220,21 @@ const OpenContext = struct {
             return null; // not destroyed
         }
 
+        const proceed = self.awaitTurn(engine) catch |err| {
+            const request = self.request;
+            const exec = self.exec;
+            engine.removeBlocked(&self._blocked_waiter);
+            _ = engine.releaseGate(&self._gate_waiter);
+            exec._factory.destroy(self);
+            request.setError(err);
+            request.deliver(exec) catch {};
+            return null;
+        };
+        if (!proceed) {
+            self._state = .blocked;
+            return null;
+        }
+
         const upgrading = self.runOpen(engine) catch |err| blk: {
             log.warn(.storage, "idb open", .{ .err = err, .name = self.name, .sqlite = engine.lastError() });
             self.request.setError(err);
@@ -189,11 +286,45 @@ const OpenContext = struct {
         txn.releaseRef(exec.page.group);
 
         if (failed) {
+            db.close();
             self.request._result = .{ .none = js.Undefined{} };
             self.request.setError(error.AbortError);
             return self.request.deliver(exec);
         }
         return self.request.fireSuccess(exec);
+    }
+
+    fn awaitTurn(self: *OpenContext, engine: *Engine) !bool {
+        const change: ?VersionChange = blk: {
+            const requested = self.version orelse break :blk null;
+            const existing = try engine.databaseVersion(self.name) orelse break :blk null;
+            const current: u64 = @intCast(existing);
+            if (requested <= current) {
+                break :blk null;
+            }
+            break :blk .{ .old_version = current, .new_version = requested };
+        };
+        return takeTurn(engine, &self._gate_waiter, &self._blocked_waiter, &self._notified, self.request, self.exec, change);
+    }
+
+    fn cancelBlocked(waiter: *Engine.BlockedWaiter) void {
+        const self: *OpenContext = @fieldParentPtr("_blocked_waiter", waiter);
+        if (self._state == .blocked) {
+            self.exec._factory.destroy(self);
+        }
+    }
+
+    fn wakeBlocked(waiter: *Engine.BlockedWaiter) void {
+        const self: *OpenContext = @fieldParentPtr("_blocked_waiter", waiter);
+        self._state = .scheduled;
+        self.exec.js.scheduler.add(self, run, 0, .{
+            .name = "IDBFactory.open",
+            .finalizer = cancelled,
+        }) catch |err| {
+            log.debug(.storage, "idb resume blocked open", .{ .err = err });
+            self._state = .blocked;
+            waiter.woken = false;
+        };
     }
 
     // Scheduler wake-up: the connection gate was handed to us, so re-run.
@@ -240,6 +371,7 @@ const OpenContext = struct {
             if (requested == current) {
                 const database_id = (try engine.databaseId(self.name)).?;
                 const db = try IDBDatabase.init(exec, engine, database_id, self.name, current);
+                errdefer db.close();
                 self.request.setDatabaseResult(db);
                 try self.request.fireSuccess(exec);
                 return false;
@@ -259,6 +391,7 @@ const OpenContext = struct {
 
         const database_id = try engine.upsertDatabase(self.name, requested);
         const db = try IDBDatabase.init(exec, engine, database_id, self.name, requested);
+        errdefer db.close();
         self.request.setDatabaseResult(db);
 
         const txn = try IDBTransaction.initVersionChange(db, exec);
@@ -308,11 +441,13 @@ pub fn deleteDatabase(_: *IDBFactory, name: []const u8, exec: *Execution) !*IDBR
 
     const request = try IDBRequest.initOpen(exec);
 
+    const owned_name = try exec.dupeString(name);
     const ctx = try exec._factory.create(DeleteContext{
         .request = request,
-        .name = try exec.dupeString(name),
+        .name = owned_name,
         .exec = exec,
         ._gate_waiter = .{ .ctx = exec.js, .wake = DeleteContext.wakeUp, .cancel = DeleteContext.cancelParked },
+        ._blocked_waiter = .{ .ctx = exec.js, .name = owned_name, .wake = DeleteContext.wakeBlocked, .cancel = DeleteContext.cancelBlocked },
     });
 
     // See open.
@@ -331,7 +466,8 @@ const DeleteContext = struct {
     name: []const u8,
     exec: *Execution,
     _gate_waiter: Engine.GateWaiter,
-    // See OpenContext._state.
+    _blocked_waiter: Engine.BlockedWaiter,
+    _notified: bool = false,
     _state: State = .scheduled,
 
     fn cancelled(ctx: *anyopaque) void {
@@ -364,6 +500,22 @@ const DeleteContext = struct {
             self._state = .parked;
             return null; // not destroyed
         }
+
+        const proceed = self.awaitTurn(engine) catch |err| {
+            const request = self.request;
+            const exec = self.exec;
+            engine.removeBlocked(&self._blocked_waiter);
+            _ = engine.releaseGate(&self._gate_waiter);
+            exec._factory.destroy(self);
+            request.setError(err);
+            request.deliver(exec) catch {};
+            return null;
+        };
+        if (!proceed) {
+            self._state = .blocked;
+            return null;
+        }
+
         defer self.exec._factory.destroy(self);
         defer _ = engine.releaseGate(&self._gate_waiter);
 
@@ -373,6 +525,34 @@ const DeleteContext = struct {
             self.request.deliver(self.exec) catch {};
         };
         return null;
+    }
+
+    fn awaitTurn(self: *DeleteContext, engine: *Engine) !bool {
+        const change: ?VersionChange = if (try engine.databaseVersion(self.name)) |existing|
+            .{ .old_version = @intCast(existing), .new_version = null }
+        else
+            null;
+        return takeTurn(engine, &self._gate_waiter, &self._blocked_waiter, &self._notified, self.request, self.exec, change);
+    }
+
+    fn cancelBlocked(waiter: *Engine.BlockedWaiter) void {
+        const self: *DeleteContext = @fieldParentPtr("_blocked_waiter", waiter);
+        if (self._state == .blocked) {
+            self.exec._factory.destroy(self);
+        }
+    }
+
+    fn wakeBlocked(waiter: *Engine.BlockedWaiter) void {
+        const self: *DeleteContext = @fieldParentPtr("_blocked_waiter", waiter);
+        self._state = .scheduled;
+        self.exec.js.scheduler.add(self, run, 0, .{
+            .name = "IDBFactory.deleteDatabase",
+            .finalizer = cancelled,
+        }) catch |err| {
+            log.debug(.storage, "idb resume blocked delete", .{ .err = err });
+            self._state = .blocked;
+            waiter.woken = false;
+        };
     }
 
     // Scheduler wake-up: the connection gate was handed to us, so re-run.
