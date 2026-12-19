@@ -1548,6 +1548,33 @@ test "agent script runtime: page.getCookies returns cookie objects, also in a re
     );
 }
 
+test "agent script runtime: page.setCookies restores what page.getCookies saved" {
+    defer testing.test_session.closeAllPages();
+    defer testing.test_session.cookie_jar.clearRetainingCapacity();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try testing.test_session.cookie_jar.populateFromResponse("http://localhost:9582", "session=abc; Path=/; HttpOnly; SameSite=Strict");
+    try testing.test_session.cookie_jar.populateFromResponse("http://other.test/", "tracking=xyz; Domain=other.test; Path=/; Max-Age=3600");
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\const saved = page.getCookies({ all: true });
+        \\if (saved.length !== 2) throw new Error("saved: " + JSON.stringify(saved));
+        \\page.setCookies({ cookies: saved.map((c) => ({ ...c, expires: 1 })) });
+        \\const gone = page.getCookies({ all: true });
+        \\if (gone.length !== 0) throw new Error("gone: " + JSON.stringify(gone));
+        \\page.setCookies({ cookies: saved });
+        \\const back = page.getCookies({ all: true });
+        \\if (JSON.stringify(back) !== JSON.stringify(saved)) throw new Error("back: " + JSON.stringify(back));
+    );
+}
+
 test "agent script runtime: page.classify executes presets, categories and structured questions" {
     defer testing.test_session.closeAllPages();
 

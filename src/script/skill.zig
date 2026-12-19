@@ -218,6 +218,7 @@ fn note(tool: browser_tools.Tool) []const u8 {
         .findElement => "`name` is a case-insensitive substring, or a JS regex literal like `/sign (in|up)/` (also case-insensitive).",
         .callPageTool => "Runs a tool the page registered through WebMCP; returns its text result.",
         .getCookies => "Returns an array of cookie objects for the page's host, HttpOnly ones included; `[]` when none match.",
+        .setCookies => "Takes the array `getCookies` returns, so `page.setCookies({ cookies: saved })` restores a login, HttpOnly cookies included. Not recorded: cookie values stay out of saved scripts.",
         .search, .markdown, .html, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .consoleLogs, .getUrl, .getEnv, .popups, .pageTools => "",
     };
 }

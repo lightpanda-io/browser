@@ -54,6 +54,8 @@ fn annotations(tool: BrowserTool) protocol.ToolAnnotations {
         .acceptCookies, .login => .{},
         .fill, .selectOption, .setChecked, .hover => .{ .destructiveHint = false, .idempotentHint = true, .openWorldHint = false },
         .scroll => .{ .destructiveHint = false, .openWorldHint = false },
+        // A cookie it replaces, a login among them, is gone.
+        .setCookies => .{ .idempotentHint = true, .openWorldHint = false },
         .pageTools => read_only,
         // Runs the site's own code, which can do anything.
         .callPageTool => .{},
@@ -2913,31 +2915,74 @@ test "MCP - getCookies: defaults to current page, url filter, all flag" {
         \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getCookies"}}
     ;
     try router.handleMessage(server, testing.arena_allocator, default_msg);
-    try testing.expect(std.mem.find(u8, out.written(), "session=abc") != null);
-    try testing.expect(std.mem.find(u8, out.written(), "tracking=xyz") == null);
+    try testing.expect(std.mem.find(u8, out.written(), "abc") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "xyz") == null);
 
     out.clearRetainingCapacity();
     const url_msg =
         \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"getCookies","arguments":{"url":"http://other.test/"}}}
     ;
     try router.handleMessage(server, testing.arena_allocator, url_msg);
-    try testing.expect(std.mem.find(u8, out.written(), "tracking=xyz") != null);
-    try testing.expect(std.mem.find(u8, out.written(), "session=abc") == null);
+    try testing.expect(std.mem.find(u8, out.written(), "xyz") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "abc") == null);
 
     out.clearRetainingCapacity();
     const all_msg =
         \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"getCookies","arguments":{"all":true}}}
     ;
     try router.handleMessage(server, testing.arena_allocator, all_msg);
-    try testing.expect(std.mem.find(u8, out.written(), "session=abc") != null);
-    try testing.expect(std.mem.find(u8, out.written(), "tracking=xyz") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "abc") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "xyz") != null);
 
     out.clearRetainingCapacity();
     const empty_msg =
         \\{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"getCookies","arguments":{"url":"http://nope.test/"}}}
     ;
     try router.handleMessage(server, testing.arena_allocator, empty_msg);
-    try testing.expect(std.mem.find(u8, out.written(), "No cookies for http://nope.test/") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "\"text\":\"[]\"") != null);
+}
+
+test "MCP - setCookies takes what getCookies returns, with no page loaded" {
+    var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    var server = try Server.init(testing.allocator, testing.test_app, &out.writer);
+    defer server.deinit();
+
+    const var_name = "LP_SET_COOKIES_TEST";
+    _ = testing.setenv(@constCast(var_name), @constCast("s3cret"), 1);
+    defer _ = testing.unsetenv(@constCast(var_name));
+
+    const set_msg =
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"setCookies","arguments":{"cookies":[
+        \\{"name":"session","value":"$LP_SET_COOKIES_TEST","domain":"example.com","path":"/","secure":true,"httpOnly":true},
+        \\{"name":"pref","value":"dark","domain":".example.com","sameSite":"Strict","size":9},
+        \\{"name":"nowhere","value":"x","domain":""}]}}}
+    ;
+    try router.handleMessage(server, testing.arena_allocator, set_msg);
+    try testing.expect(std.mem.find(u8, out.written(), "Set 2 of 3 cookies.") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "Refused nowhere for : InvalidDomain") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "s3cret") == null);
+
+    const jar = &server.active_session.session.cookie_jar;
+    try testing.expectEqual(2, jar.len);
+    var it = jar.iterator();
+    while (it.next()) |c| {
+        if (std.mem.eql(u8, c.name, "session")) {
+            try testing.expectString("s3cret", c.value);
+            try testing.expectString("example.com", c.domain);
+            try testing.expect(c.http_only and c.secure);
+        } else {
+            try testing.expectString(".example.com", c.domain);
+            try testing.expectEqual(.strict, c.same_site);
+        }
+    }
+
+    out.clearRetainingCapacity();
+    const expire_msg =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"setCookies","arguments":{"cookies":[
+        \\{"name":"pref","value":"","domain":".example.com","expires":1}]}}}
+    ;
+    try router.handleMessage(server, testing.arena_allocator, expire_msg);
+    try testing.expectEqual(1, jar.len);
 }
 
 test "MCP - getCookies without a loaded page refuses instead of dumping the jar" {
