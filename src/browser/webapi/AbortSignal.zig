@@ -190,7 +190,7 @@ fn createAborted(reason_: ?js.Value, exec: *const Execution) !*AbortSignal {
     return signal;
 }
 
-fn createAny(signals: []const *AbortSignal, exec: *const Execution) !*AbortSignal {
+pub fn createAny(signals: []const *AbortSignal, exec: *const Execution) !*AbortSignal {
     const result = try init(exec);
     for (signals) |source| {
         if (source._aborted) {
