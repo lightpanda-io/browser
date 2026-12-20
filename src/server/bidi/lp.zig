@@ -23,6 +23,7 @@ const lp = @import("lightpanda");
 
 const Node = @import("../../browser/webapi/Node.zig");
 const Selector = @import("../../browser/webapi/selector/Selector.zig");
+const Robots = @import("../../network/Robots.zig");
 
 const BiDi = @import("BiDi.zig");
 const remote_value = @import("remote_value.zig");
@@ -43,6 +44,17 @@ pub fn processMessage(cmd: *BiDi.Command, action: []const u8) !void {
         .getNodeDetails => return getNodeDetails(cmd),
         .getStructuredData => return getStructuredData(cmd),
         .handleUserPrompt => return handleUserPrompt(cmd),
+    }
+}
+
+// The "lp:network" module.
+pub fn processNetworkMessage(cmd: *BiDi.Command, action: []const u8) !void {
+    const command = std.meta.stringToEnum(enum {
+        getContentSignal,
+    }, action) orelse return error.UnknownCommand;
+
+    switch (command) {
+        .getContentSignal => return getContentSignal(cmd),
     }
 }
 
@@ -235,6 +247,36 @@ fn getStructuredData(cmd: *BiDi.Command) !void {
     };
     const data = try lp.structured_data.collectStructuredData(top.document.asNode(), cmd.arena, top);
     return cmd.sendResult(.{ .structuredData = data });
+}
+
+// The BiDi version of CDP's LP.getContentSignal: the advisory `Content-Signal`
+// robots.txt preferences for `url`'s host (https://contentsignals.org).
+//
+// It reads the robots store, which is shared by every context, so it takes a
+// URL rather than a context. `available` is false when no robots.txt was
+// fetched for the host. That is always the case unless robots are obeyed
+// (--obey-robots), because the robots layer is what fills the store.
+fn getContentSignal(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        url: [:0]const u8,
+    });
+
+    const url = lp.URL.resolve(cmd.arena, "", p.url, .{}) catch {
+        return cmd.sendError("invalid argument", "invalid url");
+    };
+
+    const robots_url = lp.URL.getRobotsUrl(cmd.arena, url) catch {
+        // only http and https URLs have an origin, so a robots.txt
+        return cmd.sendError("invalid argument", "url has no http or https origin");
+    };
+
+    const network = cmd.bidi.browser.http_client.network;
+    const signals = try network.robot_store.getContentSignals(cmd.arena, robots_url);
+    const empty: []const Robots.ContentSignal = &.{};
+    return cmd.sendResult(.{
+        .available = signals != null,
+        .contentSignals = signals orelse empty,
+    });
 }
 
 // The BiDi version of CDP's LP.handleJavaScriptDialog.
@@ -590,6 +632,25 @@ test "bidi.lp: getStructuredData" {
 
     try ctx.processMessage(.{ .id = 2, .method = "lp:browsingContext.getStructuredData", .params = .{ .context = "nope" } });
     try ctx.expectSentError("no such frame", null, .{ .id = 2 });
+}
+
+test "bidi.lp: getContentSignal" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    try ctx.startSession();
+
+    // No robots.txt was fetched for the host: reported absent, not an error.
+    try ctx.processMessage(.{ .id = 1, .method = "lp:network.getContentSignal", .params = .{ .url = "http://127.0.0.1:9582/src/browser/tests/structured_data.html" } });
+    try ctx.expectSentResult(.{ .available = false, .contentSignals = &.{} }, .{ .id = 1 });
+
+    // No http or https origin, so no robots.txt.
+    try ctx.processMessage(.{ .id = 2, .method = "lp:network.getContentSignal", .params = .{ .url = "about:blank" } });
+    try ctx.expectSentError("invalid argument", "url has no http or https origin", .{ .id = 2 });
+
+    try ctx.processMessage(.{ .id = 3, .method = "lp:network.getContentSignal", .params = .{} });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 3 });
+    try ctx.processMessage(.{ .id = 4, .method = "lp:network.nope", .params = .{} });
+    try ctx.expectSentError("unknown command", null, .{ .id = 4 });
 }
 
 fn nodeDetails(ctx: *testing.TestContext, id: i64) !std.json.ObjectMap {
