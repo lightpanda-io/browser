@@ -218,6 +218,275 @@ pub fn blockMargins(self: *Element, owner: *Frame) [2]f64 {
     return .{ resolveMargin(self, top, owner), resolveMargin(self, bottom, owner) };
 }
 
+/// Margins that meet collapse into one: the largest positive one less the
+/// largest negative one's size (CSS 2 §8.3.1).
+const Collapsed = struct {
+    positive: f64 = 0,
+    negative: f64 = 0,
+
+    fn of(margin: f64) Collapsed {
+        return .{ .positive = @max(0, margin), .negative = @min(0, margin) };
+    }
+
+    fn with(self: Collapsed, other: Collapsed) Collapsed {
+        return .{ .positive = @max(self.positive, other.positive), .negative = @min(self.negative, other.negative) };
+    }
+
+    fn size(self: Collapsed) f64 {
+        return self.positive + self.negative;
+    }
+
+    fn isNone(self: Collapsed) bool {
+        return self.positive == 0 and self.negative == 0;
+    }
+};
+
+// The margin outside a block in a block flow: its own, collapsed with its
+// first (.top) or last (.bottom) child's when nothing keeps that one in.
+fn outerMargin(self: *Element, comptime edge: StyleManager.Edge, owner: *Frame) Collapsed {
+    return withEscaping(self, edge, blockMargins(self, owner)[if (edge == .top) 0 else 1], owner);
+}
+
+// outerMargin, for a caller that has its own. Most boxes let nothing out,
+// and that's known.
+inline fn withEscaping(self: *Element, comptime edge: StyleManager.Edge, own: f64, owner: *Frame) Collapsed {
+    return switch (owner._style_manager.marginEscape(self, edge)) {
+        .none, .never => .of(own),
+        .some, .unknown => withEscapingChild(self, edge, own, owner),
+    };
+}
+
+// Down the chain of first (last) children, in a loop: scripts nest boxes
+// deeper than the stack
+noinline fn withEscapingChild(self: *Element, comptime edge: StyleManager.Edge, own: f64, owner: *Frame) Collapsed {
+    const style_manager = &owner._style_manager;
+    var margin: Collapsed = .of(own);
+    var el = self;
+    while (escapingChild(el, edge, owner)) |child| {
+        if (edge == .bottom) {
+            if (endsAtContent(el, owner) == false) {
+                break;
+            }
+            // Heights are measured from the innermost box out, so the child's
+            // is usually the last one found
+            if (style_manager.bottomMargin(child)) |known| {
+                margin = margin.with(.{ .positive = known[0], .negative = known[1] });
+                break;
+            }
+        }
+        margin = margin.with(.of(blockMargins(child, owner)[if (edge == .top) 0 else 1]));
+        el = child;
+    }
+    if (edge == .bottom) {
+        style_manager.setBottomMargin(self, .{ margin.positive, margin.negative });
+    }
+    return margin;
+}
+
+// The child whose margin on `edge` goes out of `self`, null when none does or
+// it has none: the first (last) box in its flow, a block.
+fn escapingChild(self: *Element, comptime edge: StyleManager.Edge, owner: *Frame) ?*Element {
+    return switch (owner._style_manager.marginEscape(self, edge)) {
+        .none, .never => null,
+        .some => edgeChild(self, edge, owner),
+        .unknown => findEscapingChild(self, edge, owner),
+    };
+}
+
+// escapingChild, for the boxes down self's chain of first (last) children
+// too, as what goes out of self follows from them. Keeps what it finds.
+noinline fn findEscapingChild(self: *Element, comptime edge: StyleManager.Edge, owner: *Frame) ?*Element {
+    const style_manager = &owner._style_manager;
+    const fill = StyleManager.fill_check.enter(style_manager);
+    defer StyleManager.fill_check.exit(fill);
+
+    // Down to one that's known, or that lets nothing out: `inner`
+    var buf: [16]*Element = undefined;
+    var chain: std.ArrayList(*Element) = .initBuffer(&buf);
+    var inner = self;
+    while (true) {
+        if (style_manager.makesMarginFlow(inner) == false) {
+            // One with no box doesn't keep them in: its children are in the
+            // flow around it
+            style_manager.setMarginEscape(inner, edge, if (style_manager.hasDisplayContents(inner)) .none else .never);
+            break;
+        }
+        // body's height is the document's: it holds its last margin
+        const child = if (edge == .bottom and inner.isRootContainer()) null else edgeChild(inner, edge, owner);
+        if (child == null) {
+            style_manager.setMarginEscape(inner, edge, .none);
+            break;
+        }
+        if (chain.items.len == buf.len and chain.items.ptr == &buf) {
+            // Few chains are this long: on the heap from here
+            var longer: std.ArrayList(*Element) = .empty;
+            longer.appendSlice(owner.local_arena, chain.items) catch {
+                style_manager.setMarginEscape(inner, edge, .none);
+                break;
+            };
+            chain = longer;
+        }
+        chain.append(owner.local_arena, inner) catch {
+            style_manager.setMarginEscape(inner, edge, .none);
+            break;
+        };
+        inner = child.?;
+        if (style_manager.marginEscape(inner, edge) != .unknown) {
+            break;
+        }
+    }
+    if (chain.items.len == 0) {
+        return null;
+    }
+
+    // And back up, each one's margin out of the next
+    const side = if (edge == .top) 0 else 1;
+    var child = inner;
+    var outer: Collapsed = if (style_manager.marginEscape(inner, edge) == .some)
+        outerMargin(inner, edge, owner)
+    else
+        .of(blockMargins(inner, owner)[side]);
+    while (chain.pop()) |box| {
+        var escape: StyleManager.Escape = .none;
+        if (outer.isNone() == false) {
+            // Read last: few boxes have a margin to let out
+            if (style_manager.enclosesMargin(box, edge)) {
+                escape = .never;
+            } else if (blankLineAt(box, edge, child, owner) == false) {
+                escape = .some;
+            }
+        }
+        style_manager.setMarginEscape(box, edge, escape);
+        if (box == self) {
+            return if (escape == .some) child else null;
+        }
+        const own: Collapsed = .of(blockMargins(box, owner)[side]);
+        outer = if (escape == .some and (edge == .top or endsAtContent(box, owner))) own.with(outer) else own;
+        child = box;
+    }
+    return null;
+}
+
+// Whether a preserved newline makes a line between `child` and self's edge,
+// in text that edgeChild skipped as white space
+fn blankLineAt(self: *Element, comptime edge: StyleManager.Edge, child: *Element, owner: *Frame) bool {
+    // white-space last: with no rule declaring it, it's found up the
+    // ancestors, every one of them in a chain of boxes
+    if (newlineAt(self, edge, child, owner) == false) {
+        return false;
+    }
+    return owner._style_manager.whiteSpace(self).newlines;
+}
+
+fn newlineAt(self: *Element, comptime edge: StyleManager.Edge, child: *Element, owner: *Frame) bool {
+    var through = false;
+    var next = if (edge == .top) self.asNode().flatFirstChild(owner) else flowNext(child.asNode(), self, false, owner);
+    while (next) |node| : (next = flowNext(node, self, through, owner)) {
+        through = false;
+        if (node == child.asNode()) {
+            return false;
+        }
+        if (node.is(Element)) |el| {
+            through = owner._style_manager.flowsThrough(el);
+        } else if (node.is(Node.CData.Text)) |text| {
+            if (std.mem.findScalar(u8, text.ownData(), '\n') != null) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// The first or last box of self's block flow, when it's a block: not a line,
+// and not one that clears a float before it, which stays below that.
+fn edgeChild(self: *Element, comptime edge: StyleManager.Edge, owner: *Frame) ?*Element {
+    const style_manager = &owner._style_manager;
+    const first = self.asNode().flatFirstChild(owner);
+    if (edge == .bottom) {
+        // From the last, where the DOM is the flat tree and no child is
+        // display: contents
+        const backwards = self._flags.shadow_host == false and self.is(Element.Html.Slot) == null;
+        if (backwards) {
+            var node = self.asNode().lastChild();
+            while (node) |n| : (node = n.previousSibling()) {
+                switch (EdgeBox.of(n, style_manager)) {
+                    .skipped => {},
+                    // Its parent holds it (see Flow.height)
+                    .line, .float => return null,
+                    .block => |el| return el,
+                    .through => break,
+                }
+            } else return null;
+        }
+    }
+    var last: ?*Element = null;
+    var floats = false;
+    var through = false;
+    var next = first;
+    while (next) |node| : (next = flowNext(node, self, through, owner)) {
+        through = false;
+        switch (EdgeBox.of(node, style_manager)) {
+            .skipped => {},
+            .float => {
+                floats = true;
+                last = null;
+            },
+            .through => through = true,
+            .line => {
+                if (edge == .top) return null;
+                last = null;
+            },
+            .block => |el| {
+                if (edge == .top) {
+                    return if (floats and style_manager.floatPlacement(el).clear != .none) null else el;
+                }
+                last = el;
+            },
+        }
+    }
+    return last;
+}
+
+// What a node is to the edge of its parent's flow
+const EdgeBox = union(enum) {
+    skipped, // not in the flow
+    float,
+    line,
+    through, // display: contents
+    block: *Element,
+
+    fn of(node: *Node, style_manager: *StyleManager) EdgeBox {
+        const el = node.is(Element) orelse {
+            const text = node.is(Node.CData.Text) orelse return .skipped;
+            return if (isAllWhitespace(text.ownData())) .skipped else .line;
+        };
+        return switch (style_manager.flowRole(el)) {
+            .none, .out_of_flow => .skipped,
+            .float => .float,
+            .line => if (style_manager.flowsThrough(el)) .through else .line,
+            .line_break => .line,
+            .block => .{ .block = el },
+        };
+    }
+};
+
+// Whether a block ends where its content does: its last margin is inside it
+// otherwise, when its height comes from elsewhere, or min-height or
+// max-height changes it
+fn endsAtContent(self: *Element, owner: *Frame) bool {
+    const style_manager = &owner._style_manager;
+    // Finds where it comes from
+    const height = boxHeight(self, owner);
+    if (style_manager.heightIsFixed(self) or style_manager.aspectRatio(self) != null) {
+        return false;
+    }
+    const limits = style_manager.heightLimits(self);
+    if (limits.min orelse 0 == 0 and limits.max == null) {
+        return true;
+    }
+    return height == contentHeight(self, owner) + Edges.of(self, .height, true, owner).padding;
+}
+
 // A block narrower than its containing block: an auto left margin takes the
 // room left over, or half of it when the right one is auto too (centred). A
 // flex row shares its free space among its items' auto margins instead (see
@@ -1286,6 +1555,13 @@ pub fn boxTop(self: *Element, owner: *Frame) f64 {
     }
 }
 
+/// Where the flow puts body in html: below the margins above it, its first
+/// child's included when that one goes out of it
+pub fn bodyOffset(body: *Element, owner: *Frame) f64 {
+    const html = body.asNode().flatTreeParentElement(owner) orelse return 0;
+    return boxOffset(body, html, owner);
+}
+
 /// The box's top, given its flat-tree parent and the parent's top (for walks
 /// that already have them).
 pub fn boxTopFrom(self: *Element, parent: ?*Element, parent_top: f64, owner: *Frame) f64 {
@@ -2066,6 +2342,8 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
     // (see columnShifts)
     const justify = if (flow.mode == .block and flow.collapses == false) style_manager.flexColumnJustify(parent) else null;
     var auto_above = false;
+    // Whether the walk started within a line: it doesn't know its height
+    var within_line = false;
     const resume_point = switch (flow.mode) {
         .grid => gridResumePoint(self, parent, owner),
         else => resumePoint(self, parent, flow.gap, owner),
@@ -2076,6 +2354,7 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
         flow.pend(point.margin);
         next = point.next;
         position = point.position;
+        within_line = point.within_line;
         // The siblings replayed up to there keep the offsets they have
         placed = style_manager.getCachedPlaced(parent);
         if (justify != null) {
@@ -2087,6 +2366,7 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
     }
     if (style_manager.flowResume(parent)) |saved| {
         if (saved.position > position and saved.reaches(self, parent, owner)) {
+            within_line = false;
             flow = saved.flow;
             next = saved.el.asNode();
             position = saved.position;
@@ -2135,7 +2415,7 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
             }
             continue;
         }
-        if (el == self and position <= placed and flow.floats.bottom() > flow.offset) {
+        if (el == self and position <= placed and within_line == false and flow.floats.len != 0 and flow.floats.bottom() > flow.offset) {
             // Reading the siblings after it goes on from here, once its
             // offset is cached (see StyleManager.flowResume)
             style_manager.setFlowResume(.{ .parent = parent, .el = el, .position = position, .flow = flow });
@@ -2190,8 +2470,9 @@ const ResumePoint = struct {
     next: ?*Node, // the first sibling to place
     position: u32, // its index among the parent's element children
     offset: f64, // Flow.offset there, the line empty
-    margin: f64 = 0, // the bottom margin of the block it's below (see Flow.pend)
+    margin: Collapsed = .{}, // the bottom margin of the block it's below (see Flow.pend)
     below: ?*Element = null, // that block
+    within_line: bool = false, // after a box of the line `next` is on
 };
 
 // The nearest sibling before self whose cached offset gives the flow's state
@@ -2309,7 +2590,7 @@ fn resumeWalk(comptime through: bool, self: *Element, parent: *Element, gap: f64
                 if (adjacent) {
                     if (style_manager.getCachedPlacement(el, parent)) |placement| {
                         if (placement.column != Flow.beside_floats) {
-                            return .{ .next = if (through) flowNext(node, parent, false, owner) else node.nextSibling(), .position = placement.position + 1, .offset = placement.offset - blockMargins(el, owner)[0] };
+                            return .{ .next = if (through) flowNext(node, parent, false, owner) else node.nextSibling(), .position = placement.position + 1, .offset = placement.offset - blockMargins(el, owner)[0], .within_line = true };
                         }
                     }
                     adjacent = false;
@@ -2325,7 +2606,7 @@ fn resumeWalk(comptime through: bool, self: *Element, parent: *Element, gap: f64
         if (placement.column == Flow.beside_floats) {
             continue;
         }
-        return .{ .next = if (through) flowNext(node, parent, false, owner) else node.nextSibling(), .position = placement.position + 1, .offset = placement.offset + boxHeight(el, owner) + gap, .margin = blockMargins(el, owner)[1], .below = el };
+        return .{ .next = if (through) flowNext(node, parent, false, owner) else node.nextSibling(), .position = placement.position + 1, .offset = placement.offset + boxHeight(el, owner) + gap, .margin = if (style_manager.collapsesMargins(parent)) outerMargin(el, .bottom, owner) else .of(blockMargins(el, owner)[1]), .below = el };
     }
     return null;
 }
@@ -2664,7 +2945,11 @@ fn definiteInnerHeight(reader: *Element, container: *Element, comptime how: Read
         const height = owner._style_manager.rootHeight(container) orelse return null;
         return Edges.of(container, .height, true, owner).inner(height);
     }
-    return innerHeight(container, owner);
+    const height = innerHeight(container, owner);
+    // Finding it can size a flex column's items, which drops the marks of
+    // what read them before (see StyleManager.setCacheItemHeight)
+    owner._style_manager.setHeightFrom(reader, container);
+    return height;
 }
 
 // Sizes a flex column's items from its definite content height (CSS
@@ -2958,7 +3243,7 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
         // Its lines share the last line's height with the inline boxes there
         flow.line = @max(flow.line, w.wrappedHeight());
     }
-    return flow.height();
+    return flow.height(owner);
 }
 
 // A line of el's own text: whole pixels, like the wrapped height
@@ -3093,6 +3378,9 @@ const Flow = struct {
     cell: ?struct { el: *Element, cell: GridCell } = null,
     // The margins at() read, for advance() past the same box
     margins: ?struct { el: *Element, top: f64, bottom: f64 } = null,
+    // The first box, when its top margin is outside the parent: it sits at
+    // the content's top
+    top_child: ?*Element = null,
     // The parent, whose block container's width is where right floats go
     // and floats wrap
     parent: ?*Element = null,
@@ -3113,22 +3401,6 @@ const Flow = struct {
     // walk can't resume after it (see resumePoint), it would lose the float
     const beside_floats = std.math.maxInt(u16);
 
-    // Margins that meet collapse into one: the largest positive one less the
-    // largest negative one's size (CSS 2 §8.3.1). Parent and child margins
-    // don't: a child's stay inside its parent, as if it had padding.
-    const Collapsed = struct {
-        positive: f64 = 0,
-        negative: f64 = 0,
-
-        fn with(self: Collapsed, margin: f64) Collapsed {
-            return .{ .positive = @max(self.positive, margin), .negative = @min(self.negative, margin) };
-        }
-
-        fn size(self: Collapsed) f64 {
-            return self.positive + self.negative;
-        }
-    };
-
     // StyleManager.ChildFlow, with a wrapping grid's column count
     const Mode = union(enum) {
         block,
@@ -3139,29 +3411,49 @@ const Flow = struct {
     fn of(parent: *Element, owner: *Frame) Flow {
         const style_manager = &owner._style_manager;
         return switch (style_manager.childFlow(parent)) {
-            .block => .{ .mode = .block, .gap = style_manager.gap(parent, .height), .collapses = style_manager.collapsesMargins(parent), .parent = parent },
+            .block => blk: {
+                const collapses = style_manager.collapsesMargins(parent);
+                break :blk .{
+                    .mode = .block,
+                    .gap = style_manager.gap(parent, .height),
+                    .collapses = collapses,
+                    .parent = parent,
+                    .top_child = if (collapses) escapingChild(parent, .top, owner) else null,
+                };
+            },
             .row => .{ .mode = .row },
             .grid => .{ .mode = .{ .grid = gridTrackCount(parent, owner) }, .gap = style_manager.gap(parent, .height) },
         };
     }
 
     // The content's height so far: the last box's gap has nothing below it,
-    // its margin does. It holds its floats, as a parent that clears them
-    // (a clearfix) or makes a block formatting context does: without one
-    // they'd hang out of it into what follows, which isn't modelled.
-    fn height(self: *const Flow) f64 {
-        const total = self.offset + self.line + self.margin.size();
+    // its margin does, unless it's outside the parent. It holds its floats,
+    // as a parent that clears them (a clearfix) or makes a block formatting
+    // context does: without one they'd hang out of it into what follows,
+    // which isn't modelled.
+    fn height(self: *const Flow, owner: *Frame) f64 {
+        var total = self.offset + self.line;
+        if (self.margin.isNone() == false and self.lastMarginEscapes(owner) == false) {
+            total += self.margin.size();
+        }
         const content = if (self.trailing_gap and self.line == 0) total - self.gap else total;
         return @max(0, content, self.floats.bottom());
     }
 
+    fn lastMarginEscapes(self: *const Flow, owner: *Frame) bool {
+        if (self.collapses == false) {
+            return false;
+        }
+        return escapingChild(self.parent orelse return false, .bottom, owner) != null;
+    }
+
     // A bottom margin left below a box the walk resumes after (see
     // ResumePoint)
-    fn pend(self: *Flow, margin: f64) void {
+    fn pend(self: *Flow, margin: Collapsed) void {
         if (self.collapses) {
             self.margin = self.margin.with(margin);
         } else {
-            self.offset += margin;
+            self.offset += margin.size();
         }
     }
 
@@ -3192,8 +3484,14 @@ const Flow = struct {
     }
 
     // A block's top: below the line and the margin left above it,
-    // collapsed with its own `top`, and below the floats it clears
-    fn blockTop(self: *Flow, el: *Element, top: f64, owner: *Frame) f64 {
+    // collapsed with its own, and below the floats it clears
+    fn blockTop(self: *Flow, el: *Element, owner: *Frame) f64 {
+        const top: Collapsed = if (self.top_child == el)
+            .{}
+        else if (self.collapses)
+            withEscaping(el, .top, self.marginsOf(el, owner)[0], owner)
+        else
+            .of(self.marginsOf(el, owner)[0]);
         const y = self.offset + self.line + self.margin.with(top).size();
         // Read for every block: kept to the arithmetic until a float is in
         if (self.floats.len == 0) {
@@ -3263,14 +3561,14 @@ const Flow = struct {
             .block => switch (role) {
                 .none => unreachable,
                 // Where it would be, without moving anything
-                .out_of_flow => return self.offset + self.margin.with(self.marginsOf(el, owner)[0]).size(),
+                .out_of_flow => return self.offset + self.margin.with(.of(self.marginsOf(el, owner)[0])).size(),
                 .line, .line_break => {
                     self.settle();
                     return self.offset + self.marginsOf(el, owner)[0];
                 },
                 // A block ends the line and starts below it, its top margin
                 // collapsed with the one left above it
-                .block => return self.blockTop(el, self.marginsOf(el, owner)[0], owner),
+                .block => return self.blockTop(el, owner),
                 .float => {
                     const rect = self.placeFloat(el, owner);
                     self.float = .{ .el = el, .rect = rect };
@@ -3314,20 +3612,21 @@ const Flow = struct {
                 return;
             },
             .block => {
+                if (role == .block) {
+                    self.offset = self.blockTop(el, owner) + box_height + self.gap;
+                    self.margin = .{};
+                    const bottom = self.marginsOf(el, owner)[1];
+                    self.pend(if (self.collapses) withEscaping(el, .bottom, bottom, owner) else .of(bottom));
+                    self.line = 0;
+                    self.trailing_gap = true;
+                    return;
+                }
                 const top, const bottom = self.marginsOf(el, owner);
                 if (role == .float) {
                     // A height's walk only advances
                     var rect = if (self.float) |f| (if (f.el == el) f.rect else self.placeFloat(el, owner)) else self.placeFloat(el, owner);
                     rect.bottom = rect.top + top + box_height + bottom;
                     self.floats.add(rect);
-                    return;
-                }
-                if (role == .block) {
-                    self.offset = self.blockTop(el, top, owner) + box_height + self.gap;
-                    self.margin = .{};
-                    self.pend(bottom);
-                    self.line = 0;
-                    self.trailing_gap = true;
                     return;
                 }
                 self.settle();

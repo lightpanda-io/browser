@@ -507,7 +507,8 @@ pub fn getDocumentElement(self: *Document) ?*Element {
 
 pub const Extent = struct { width: f64, height: f64 };
 
-/// The document's size. Height is body's content (see layout.contentHeight).
+/// The document's size. Height is where body's content ends (see
+/// layout.contentHeight).
 /// Width is the body's widest child. An inline size on body stretches both.
 /// A document without a frame has no size.
 pub fn extent(self: *Document) Extent {
@@ -526,7 +527,8 @@ pub fn extent(self: *Document) Extent {
     if (html_body) |b| {
         const body = b.asElement();
         const html_declared = if (self.getDocumentElement()) |html| @max(style_manager.rootHeight(html) orelse 0, style_manager.rootMinHeight(html)) else 0;
-        size.height = @max(self.bodyHeight(body), html_declared);
+        // From html's top: a margin above body moves it down
+        size.height = @max(layout.bodyOffset(body, frame) + self.bodyHeight(body), html_declared);
         size.width = style_manager.inlineSize(body, .width) orelse 0;
         var children: TreeWalker.FlatChildren = .init(body.asNode(), .{ .frame = frame });
         while (children.next()) |node| {

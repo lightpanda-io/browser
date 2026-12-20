@@ -139,6 +139,23 @@
   testing.expectEqual(240, document.getElementById('col-grow').getBoundingClientRect().height);
 </script>
 
+<script id="percent_read_before_its_column_is_sized">
+{
+  const column = document.createElement('div');
+  column.style.cssText = 'height:300px; display:flex; flex-direction:column';
+  column.innerHTML = '<div><div style="height:50%"><div style="height:20px"></div></div><div style="height:40px"></div></div><div style="flex:1; min-height:0"></div>';
+  document.body.appendChild(column);
+  const [item, grow] = column.children;
+  const half = item.firstElementChild;
+  // Read first: it's measured from the size the column gives its item
+  testing.expectEqual(30, half.getBoundingClientRect().height);
+  item.lastElementChild.style.height = '100px';
+  testing.expectEqual(180, grow.getBoundingClientRect().height);
+  testing.expectEqual(60, half.getBoundingClientRect().height);
+  column.remove();
+}
+</script>
+
 <script id="content_growing_in_a_flexed_item">
   const grow = document.getElementById('col-grow');
   document.getElementById('col-grow-content').style.height = '800px';
