@@ -3730,7 +3730,7 @@ pub fn attributeChange(self: *Frame, element: *Element, name: String, value: Str
         const old = if (old_value) |o| o.str() else null;
         popover.attributeChanged(element, old, value.str(), self);
     } else if (name.eql(comptime .wrap("style"))) {
-        element._flags.has_inline_style = true;
+        element.noteInlineStyle(value.str());
         self.styleAttributeChanged(element, value.str());
     } else if (name.eql(comptime .wrap("inert"))) {
         self.scheduleFocusFixup() catch |err| {

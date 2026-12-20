@@ -65,3 +65,98 @@
   testing.expectEqual(top, moved.getBoundingClientRect().top);
 }
 </script>
+
+<style>
+  .drawer { position: fixed; left: 0; bottom: 0; width: 200px; height: 100px; transform: translateY(100%) }
+  .drawer.open, .drawer[data-state=open], .drawer:focus { transform: translateY(0) }
+  .by-var { transform: translateY(var(--drawer, 100%)) }
+  .box { position: absolute; left: 600px; top: 0; width: 50px; height: 50px }
+  .lower { transform: translateY(200px) }
+  [data-lower] { transform: translateY(200px) }
+</style>
+<div class=drawer id=drawer tabindex=-1></div>
+<script id=hits_follow>
+{
+  // A hit test before the move: what it kept of where boxes are must go
+  const drawer = document.getElementById('drawer');
+  const hit = () => document.elementFromPoint(150, innerHeight - 50) === drawer;
+  const opens = (open, close) => {
+    testing.expectEqual(false, hit());
+    open();
+    testing.expectEqual(innerHeight - 100, drawer.getBoundingClientRect().top);
+    testing.expectEqual(true, hit());
+    close();
+    testing.expectEqual(false, hit());
+  };
+  opens(() => drawer.classList.add('open'), () => drawer.classList.remove('open'));
+  opens(() => drawer.dataset.state = 'open', () => delete drawer.dataset.state);
+  opens(() => drawer.focus(), () => drawer.blur());
+  opens(() => drawer.style.transform = 'none', () => drawer.style.transform = '');
+  opens(() => drawer.style.translate = '0 -100%', () => drawer.style.translate = '');
+  opens(() => drawer.style.cssText = 'transform: none', () => drawer.style.cssText = '');
+  opens(() => drawer.setAttribute('style', 'transform: none'), () => drawer.removeAttribute('style'));
+  drawer.classList.add('by-var');
+  opens(() => drawer.style.setProperty('--drawer', '0px'), () => drawer.style.removeProperty('--drawer'));
+  drawer.remove();
+}
+</script>
+<div class=box id=outer><div><div id=inner style="width: 50px; height: 50px"></div></div></div>
+<script id=inner_follows>
+{
+  const outer = document.getElementById('outer');
+  const inner = document.getElementById('inner');
+  const top = () => inner.getBoundingClientRect().top;
+  testing.expectEqual(0, top());
+  outer.dataset.lower = '';
+  testing.expectEqual(200, top());
+  delete outer.dataset.lower;
+  testing.expectEqual(0, top());
+  outer.style.transform = 'translateY(var(--y, 0px))';
+  testing.expectEqual(0, top());
+  outer.style.setProperty('--y', '30px');
+  testing.expectEqual(30, top());
+  outer.removeAttribute('style');
+}
+</script>
+<script id=across>
+{
+  // Moving across only, then down too
+  const outer = document.getElementById('outer');
+  const hit = (x, y) => document.elementFromPoint(x, y)?.id;
+  testing.expectEqual('inner', hit(610, 10));
+  for (const x of [100, 200, 300]) {
+    outer.style.transform = `translate3d(${x}px, 0, 0)`;
+    testing.expectEqual('inner', hit(610 + x, 10));
+    testing.expectEqual(600 + x, inner.getBoundingClientRect().left);
+  }
+  outer.style.transform = 'translate3d(300px, 300px, 0)';
+  testing.expectEqual('inner', hit(910, 310));
+  outer.removeAttribute('style');
+  testing.expectEqual('inner', hit(610, 10));
+}
+</script>
+<script id=offsets>
+{
+  // offsetTop and offsetLeft are the layout's, before any transform
+  const outer = document.getElementById('outer');
+  outer.className = 'box lower';
+  testing.expectEqual(200, outer.getBoundingClientRect().top);
+  testing.expectEqual(0, outer.offsetTop);
+  testing.expectEqual(600, outer.offsetLeft);
+  testing.expectEqual(0, document.getElementById('inner').offsetTop);
+  outer.remove();
+}
+</script>
+<div class=box id=holder><span id=inline class=lower>text</span><div id=contents class=lower style="display: contents"><p id=under style="margin: 0">text</p></div></div>
+<script id=not_transformable>
+{
+  // A plain inline box and one that display: contents removes don't move
+  const before = id => document.getElementById(id).getBoundingClientRect().top;
+  testing.expectEqual(true, before('inline') < 50);
+  testing.expectEqual(true, before('under') < 100);
+  const inline = document.getElementById('inline');
+  inline.style.display = 'inline-block';
+  testing.expectEqual(true, inline.getBoundingClientRect().top >= 200);
+  document.getElementById('holder').remove();
+}
+</script>
