@@ -81,9 +81,9 @@ const save_schema = browser_tools.minify(
     \\  "type": "object",
     \\  "properties": {
     \\    "path": { "type": "string", "description": "Relative path (no '..' segments) to write the script to. Created or overwritten. The response reports the absolute location." },
-    \\    "script": { "type": "string", "description": "The JavaScript agent script to write. Synthesize it per this tool's description." }
+    \\    "script": { "type": "string", "description": "The agent script to write. Omit it to get how to distill the session into one." }
     \\  },
-    \\  "required": ["path", "script"]
+    \\  "required": ["path"]
     \\}
 );
 
@@ -123,7 +123,7 @@ pub const extra_tools = [_]McpTool{
         .name = "save",
         .title = "Save the session as an agent script",
         .annotations = .{ .idempotentHint = true, .openWorldHint = false },
-        .description = "Save the session as a reusable Lightpanda agent script. You hold the conversation, so synthesize the `script` yourself — `const page = new Page(); await page.goto(url);` then call the builtins you used as tools (extract, click, fill, …) as methods on `page` with the same object arguments. Keep `$LP_*` placeholders; never inline a resolved secret.\n\n" ++ browser_tools.save_synthesis_prompt ++ "\n\n" ++ browser_tools.save_script_rules,
+        .description = "Save the session as a reusable Lightpanda agent script. You hold the conversation, so you write the `script`: `const page = new Page(); await page.goto(url);` then the builtins you used as tools (extract, click, fill, …) as methods on `page` with the same object arguments. Keep `$LP_*` placeholders; never inline a resolved secret. Call it first with `path` alone: it answers with how to distill the session into the script and writes nothing. Then call it again with the same `path` and the `script`.\n\n" ++ browser_tools.save_script_rules,
         .inputSchema = save_schema,
     },
     .{
@@ -322,18 +322,25 @@ const ExtraResult = union(enum) {
     invalid_params: []const u8,
 };
 
+/// Answers a `save` without a script. Kept out of the tool's description,
+/// which every client loads whether it saves or not; the script rules stay
+/// there, since a script written without them fails when it is run.
+const save_guidance = browser_tools.save_synthesis_prompt ++
+    "\n\nNow call save again with the same `path` and the `script`.";
+
 fn handleSave(arena: std.mem.Allocator, arguments: ?std.json.Value) ExtraResult {
-    const Args = struct { path: []const u8, script: []const u8 };
+    const Args = struct { path: []const u8, script: ?[]const u8 = null };
     const args = browser_tools.parseArgs(Args, arena, arguments) catch
-        return .{ .invalid_params = "expected { path: string, script: string }" };
+        return .{ .invalid_params = "expected { path: string, script?: string }" };
 
     if (!browser_tools.isPathSafe(args.path)) {
         return .{ .fail = browser_tools.unsafe_path_message };
     }
+    const source = args.script orelse return .{ .ok = save_guidance };
 
     // The client never sees resolved secrets, but scrub any literal LP_* value
     // back to its `$LP_*` placeholder as a safety net before persisting.
-    const script = browser_tools.reverseSubstituteEnvVars(arena, args.script) catch
+    const script = browser_tools.reverseSubstituteEnvVars(arena, source) catch
         return .{ .fail = "out of memory" };
 
     lp.script_file.write(args.path, script, false) catch |err| {
@@ -1725,6 +1732,24 @@ test "MCP - save rejects unsafe path" {
     ;
     try router.handleMessage(server, testing.arena_allocator, msg);
     try testing.expect(std.mem.find(u8, out.written(), "must be relative") != null);
+}
+
+test "MCP - save without a script answers the guidance and writes nothing" {
+    var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    const server = try testLoadPage("about:blank", &out.writer);
+    defer server.deinit();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try testing.tmpPath(&tmp, "script.js");
+
+    const msg = try testing.arena_allocator.print(
+        \\{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"save","arguments":{{"path":"{s}"}}}}}}
+    , .{path});
+    try router.handleMessage(server, testing.arena_allocator, msg);
+    try testing.expect(std.mem.find(u8, out.written(), "Distill this session") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "\"isError\":true") == null);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(lp.io, path, .{}));
 }
 
 test "MCP - save writes the script to disk" {
