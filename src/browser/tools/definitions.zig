@@ -487,7 +487,7 @@ pub fn of(tool: Tool) Definition {
             ),
         },
         .getCookies => .{
-            .description = "Cookies stored in the browser. Defaults to cookies whose domain matches the current page's host. Pass `url=<URL>` to filter for another host, or `all=true` to dump every cookie regardless of host. Useful for debugging authentication and session state.",
+            .description = "Cookies stored in the browser, HttpOnly ones included, as a JSON array that `setCookies` takes back as it is. Defaults to cookies whose domain matches the current page's host. Pass `url=<URL>` to filter for another host, or `all=true` to dump every cookie regardless of host. Useful for debugging authentication and session state, or to save a login and restore it in another session.",
             .summary = "Show stored cookies",
             .input_schema = minify(
                 \\{
@@ -496,6 +496,36 @@ pub fn of(tool: Tool) Definition {
                 \\    "url": { "type": "string", "description": "Restrict output to cookies matching this URL's host. Defaults to the current page. An empty string is treated as omitted." },
                 \\    "all": { "type": "boolean", "default": false, "description": "If true, dump every cookie regardless of host. Overrides `url`." }
                 \\  }
+                \\}
+            ),
+        },
+        .setCookies => .{
+            .description = "Add cookies to the session's jar, HttpOnly ones included. No page needs to be loaded. Takes the array `getCookies` returns, which is also the format of a `--cookie` file, so a login saved in one session can be restored in another. A cookie with the same name, domain and path replaces the stored one; an `expires` in the past deletes it. A `domain` with a leading dot also matches subdomains; without one the cookie is host-only. `value` can be a `$LP_*` placeholder. Returns how many were set and why any was refused.",
+            .summary = "Add cookies to the session",
+            .input_schema = minify(
+                \\{
+                \\  "type": "object",
+                \\  "properties": {
+                \\    "cookies": {
+                \\      "type": "array",
+                \\      "description": "Cookies to add, as `getCookies` returns them.",
+                \\      "items": {
+                \\        "type": "object",
+                \\        "properties": {
+                \\          "name": { "type": "string" },
+                \\          "value": { "type": "string" },
+                \\          "domain": { "type": "string", "description": "Host the cookie belongs to, e.g. `example.com`, or `.example.com` to include subdomains." },
+                \\          "path": { "type": "string", "default": "/" },
+                \\          "expires": { "type": "number", "description": "Unix time in seconds. Omit, or pass -1, for a session cookie." },
+                \\          "secure": { "type": "boolean", "default": false },
+                \\          "httpOnly": { "type": "boolean", "default": false },
+                \\          "sameSite": { "type": "string", "enum": ["Strict", "Lax", "None"] }
+                \\        },
+                \\        "required": ["name", "value", "domain"]
+                \\      }
+                \\    }
+                \\  },
+                \\  "required": ["cookies"]
                 \\}
             ),
         },
