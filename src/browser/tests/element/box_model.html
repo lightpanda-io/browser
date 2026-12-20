@@ -625,3 +625,27 @@
   testing.expectEqual(el, document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
 }
 </script>
+
+<script id="tableWidth">
+{
+  const wrap = document.createElement('div');
+  wrap.style.width = '700px';
+  document.body.appendChild(wrap);
+  wrap.innerHTML =
+    // A table is a border box unless it says otherwise
+    '<table id="tw-sized" style="width:200px;padding:10px"><tr><td>x</td></tr></table>' +
+    '<table id="tw-content" style="width:200px;padding:10px;box-sizing:content-box"><tr><td>x</td></tr></table>' +
+    // Never narrower than what's in it
+    '<table id="tw-wide" style="width:100px"><tr><td><div style="width:300px;height:10px"></div></td></tr></table>' +
+    '<table id="tw-float" style="float:right;width:200px"><tr><td><img width="250" height="10"></td></tr></table>';
+  const width = (id) => $('#' + id).getBoundingClientRect().width;
+  testing.expectEqual(200, width('tw-sized'));
+  testing.expectEqual(220, width('tw-content'));
+  testing.expectEqual(true, width('tw-wide') >= 300);
+  testing.expectEqual(true, width('tw-float') >= 250);
+  // The float's place follows its width
+  const float = $('#tw-float').getBoundingClientRect();
+  testing.expectEqual(700, Math.round(float.right - wrap.getBoundingClientRect().left));
+  wrap.remove();
+}
+</script>

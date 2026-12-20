@@ -73,9 +73,9 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
             }
             break :blk clampWidth(self, @max(item.floor, snapWidth(item.base * (1 - ratio))), .box, edges, owner);
         }
-        const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
-            .fixed => |width| edges.outer(width),
-            .percent => |percent| edges.outer(@max(0, percent.of(containingBlockWidth(self, owner)))),
+        const width = if (own.explicit) tableFloor(self, edges.outer(own.value), edges, owner) else switch (sizing) {
+            .fixed => |width| tableFloor(self, edges.outer(width), edges, owner),
+            .percent => |percent| tableFloor(self, edges.outer(@max(0, percent.of(containingBlockWidth(self, owner)))), edges, owner),
             .fill => if (style_manager.gridItemFits(self)) fitContent(self, fillWidth(self, owner), edges, owner) else fillWidth(self, owner),
             // Shrink-to-fit (CSS 2 §10.3.5): its content's width, its text
             // wrapping at the space it has. A control other than a button
@@ -551,8 +551,8 @@ fn widthContribution(self: *Element, comptime mode: ContentMode, owner: *Frame) 
         return contentWidth(self, mode, owner);
     }
     const edges: Edges = .of(self, .width, false, owner);
-    const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
-        .fixed => |width| edges.outer(width),
+    const width = if (own.explicit) tableFloor(self, edges.outer(own.value), edges, owner) else switch (sizing) {
+        .fixed => |width| tableFloor(self, edges.outer(width), edges, owner),
         .shrink, .grow, .intrinsic => @max(own.value, contentWidth(self, mode, owner) + edges.padding),
         // A control's own size counts, not its children's, except for
         // min-content, where a percentage lets it compress to nothing (CSS
@@ -569,6 +569,15 @@ fn widthContribution(self: *Element, comptime mode: ContentMode, owner: *Frame) 
         .contents => unreachable,
     };
     return clampWidth(self, width, .contribution, edges, owner) + style_manager.inlineMargins(self, null);
+}
+
+// A table is never narrower than its content's least width, whatever width
+// it declares (CSS 2 §17.5.2.2): its cells don't overflow it
+fn tableFloor(self: *Element, width: f64, edges: Edges, owner: *Frame) f64 {
+    if (self.getTag() != .table) {
+        return width;
+    }
+    return @max(width, contentWidth(self, .min, owner) + edges.padding);
 }
 
 // widthContribution for a child of a row. A flex item's px basis limits it on

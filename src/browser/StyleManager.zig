@@ -9752,7 +9752,14 @@ const Geometry = struct {
         switch (el.getTag()) {
             // HTML Rendering §15.3.10 "Tables": td and th ignore a zero
             // height, table and tr don't
-            .table => dimensionHints(p, el, priorities, .{ .width = true, .zero_height = true }),
+            .table => {
+                dimensionHints(p, el, priorities, .{ .width = true, .zero_height = true });
+                // The UA's `table { box-sizing: border-box }` (HTML
+                // Rendering §15.3.10), under any declared box-sizing
+                if (priorities.get(.box_sizing) == 0) {
+                    p.box_sizing = .border_box;
+                }
+            },
             .tr => dimensionHints(p, el, priorities, .{ .width = false, .zero_height = true }),
             .td, .th => dimensionHints(p, el, priorities, .{ .width = true, .zero_height = false }),
             // §15.4.3 "Attributes for embedded content and images"
