@@ -1641,7 +1641,7 @@ fn focusForMouseDown(frame: *Frame, target: *Element, g: Gesture) !void {
         // mouse-focusable, so any focusable area qualifies.
         if (el.focusTabIndex() != null) {
             try el.focus(frame);
-            if (g.click_count == 3 and g.button == mouse_button.main and g.pointer_id == mouse_pointer_id and !g.modifiers.shift) {
+            if (g.click_count == 3 and g.button == mouse_button.main and g.pointer_id == mouse_pointer_id) {
                 if (el.is(Element.Html.Input)) |input| {
                     // Focus listeners can move focus or detach the input.
                     const owner = el.ownerFrame(frame) orelse return;
@@ -6487,19 +6487,32 @@ test "user_input: triple-click selects the whole input value" {
     defer ls.deinit();
 
     const target = frame.document.getElementById("fillPre").?;
-    const point = gesturePoint(frame, target);
-    try triggerMouseMove(frame, point.x, point.y, .{});
-    for (1..4) |count| {
-        try triggerMousePress(frame, point.x, point.y, mouse_button.main, @intCast(count), .{});
-        try triggerMouseRelease(frame, point.x, point.y, mouse_button.main, @intCast(count), .{});
-    }
+    _ = try ls.local.compileAndRun("const input = document.getElementById('fillPre');", null);
+    for ([_]struct { []const u8, Modifiers }{
+        .{ "text", .{} },
+        .{ "text", .{ .shift = true } },
+        .{ "search", .{ .shift = true } },
+    }) |case| {
+        const input_type, const modifiers = case;
+        _ = try ls.local.compileAndRun(try std.fmt.allocPrint(
+            frame.local_arena,
+            "input.type = '{s}'; input.value = 'old'; input.setSelectionRange(3, 3);",
+            .{input_type},
+        ), null);
+        const point = gesturePoint(frame, target);
+        try triggerMouseMove(frame, point.x, point.y, modifiers);
+        for (1..4) |count| {
+            try triggerMousePress(frame, point.x, point.y, mouse_button.main, @intCast(count), modifiers);
+            try triggerMouseRelease(frame, point.x, point.y, mouse_button.main, @intCast(count), modifiers);
+        }
 
-    try testing.expect((try ls.local.compileAndRun(
-        \\const input = document.getElementById('fillPre');
-        \\input.selectionStart === 0 && input.selectionEnd === 3
-    , null)).isTrue());
-    try insertText(frame, "panda");
-    try testing.expectString("panda", target.is(Element.Html.Input).?.getValue());
+        try testing.expect((try ls.local.compileAndRun(
+            "input.selectionStart === 0 && input.selectionEnd === 3",
+            null,
+        )).isTrue());
+        try insertText(frame, "panda");
+        try testing.expectString("panda", target.is(Element.Html.Input).?.getValue());
+    }
 }
 
 test "user_input: trusted mouse events stop at a disabled form control" {
