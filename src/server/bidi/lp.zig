@@ -261,7 +261,11 @@ fn getContentSignal(cmd: *BiDi.Command) !void {
         url: [:0]const u8,
     });
 
-    const robots_url = lp.URL.getRobotsUrl(cmd.arena, p.url) catch {
+    const url = lp.URL.resolve(cmd.arena, "", p.url, .{}) catch {
+        return cmd.sendError("invalid argument", "invalid url");
+    };
+
+    const robots_url = lp.URL.getRobotsUrl(cmd.arena, url) catch {
         // only http and https URLs have an origin, so a robots.txt
         return cmd.sendError("invalid argument", "url has no http or https origin");
     };
