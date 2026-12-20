@@ -649,3 +649,30 @@
   wrap.remove();
 }
 </script>
+
+<script id="tableColumns">
+{
+  // A table's cells line up in columns, a spanning one as wide as its columns
+  const wrap = document.createElement('div');
+  wrap.style.width = '700px';
+  document.body.appendChild(wrap);
+  wrap.innerHTML = '<table id="tc" style="width:300px">' +
+    '<tr><th id="tc-head" colspan="2">A title much longer than the table is wide, so it wraps</th></tr>' +
+    '<tr><td id="tc-a"><div style="width:50px;height:10px"></div></td><td id="tc-b">x</td></tr>' +
+    '<tbody><tr><td id="tc-c">y</td><td id="tc-d"><div style="width:150px;height:10px"></div></td></tr></tbody>' +
+    '</table>';
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+  testing.expectEqual(300, Math.round(rect('tc-head').width));
+  // A column is as wide in every row
+  testing.expectEqual(Math.round(rect('tc-a').width), Math.round(rect('tc-c').width));
+  testing.expectEqual(Math.round(rect('tc-b').width), Math.round(rect('tc-d').width));
+  testing.expectEqual(Math.round(rect('tc-b').left), Math.round(rect('tc-d').left));
+  testing.expectEqual(300, Math.round(rect('tc-a').width + rect('tc-b').width));
+  testing.expectEqual(true, rect('tc-d').width >= 150);
+  // A floated table's cells line up too
+  $('#tc').style.float = 'right';
+  testing.expectEqual(300, Math.round(rect('tc-head').width));
+  testing.expectEqual(Math.round(rect('tc-b').left), Math.round(rect('tc-d').left));
+  wrap.remove();
+}
+</script>
