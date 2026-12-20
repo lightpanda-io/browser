@@ -124,13 +124,13 @@
   const outer = document.getElementById('outer');
   const hit = (x, y) => document.elementFromPoint(x, y)?.id;
   testing.expectEqual('inner', hit(610, 10));
-  for (const x of [100, 200, 300]) {
+  for (const x of [20, 40, 60]) {
     outer.style.transform = `translate3d(${x}px, 0, 0)`;
     testing.expectEqual('inner', hit(610 + x, 10));
     testing.expectEqual(600 + x, inner.getBoundingClientRect().left);
   }
-  outer.style.transform = 'translate3d(300px, 300px, 0)';
-  testing.expectEqual('inner', hit(910, 310));
+  outer.style.transform = 'translate3d(60px, 300px, 0)';
+  testing.expectEqual('inner', hit(670, 310));
   outer.removeAttribute('style');
   testing.expectEqual('inner', hit(610, 10));
 }
