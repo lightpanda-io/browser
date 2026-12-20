@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .modal { position: fixed; top: 50%; left: 50%; width: 400px; height: 200px; transform: translate(-50%, -50%) }
+  .modal button { display: block; width: 100px; height: 40px; margin: 20px }
+  .moved { width: 50px; height: 50px; translate: 10px 20px }
+  .matrix { width: 50px; height: 50px; transform: rotate(0deg) matrix(1, 0, 0, 1, 5, 6) }
+  .up { position: absolute; top: 300px; left: 0; width: 80px; height: 60px; transform: translateY(-50%) translateX(25%) }
+</style>
+<div class=modal id=modal><button id=ok>OK</button></div>
+<div class=moved id=moved></div>
+<div class=matrix id=matrix></div>
+<div class=up id=up></div>
+<script id=centered>
+{
+  // Centered by its own size: half of it back from the viewport's center
+  const rect = document.getElementById('modal').getBoundingClientRect();
+  testing.expectEqual((innerWidth - 400) / 2, rect.left);
+  testing.expectEqual((innerHeight - 200) / 2, rect.top);
+  // Its subtree moves with it
+  const ok = document.getElementById('ok').getBoundingClientRect();
+  testing.expectEqual(rect.left + 20, ok.left);
+  testing.expectEqual(rect.top + 20, ok.top);
+  // and is where a click at its place lands
+  testing.expectEqual('ok', document.elementFromPoint(ok.left + 50, ok.top + 20).id);
+}
+</script>
+<script id=functions>
+{
+  // translate moves a box in the flow, not the boxes after it
+  const moved = document.getElementById('moved').getBoundingClientRect();
+  testing.expectEqual(10, moved.left);
+  testing.expectEqual(20, moved.top);
+  const matrix = document.getElementById('matrix').getBoundingClientRect();
+  testing.expectEqual(5, matrix.left);
+  testing.expectEqual(50 + 6, matrix.top);
+  const up = document.getElementById('up').getBoundingClientRect();
+  testing.expectEqual(20, up.left);
+  testing.expectEqual(270, up.top);
+}
+</script>
+<script id=changes>
+{
+  // A class or style change that moves it moves the rect
+  const moved = document.getElementById('moved');
+  moved.style.translate = '0px 0px';
+  testing.expectEqual(0, moved.getBoundingClientRect().left);
+  moved.style.transform = 'translateX(-50%)';
+  testing.expectEqual(-25, moved.getBoundingClientRect().left);
+  moved.removeAttribute('style');
+  testing.expectEqual(10, moved.getBoundingClientRect().left);
+}
+</script>
+<style>.shift { transform: translateY(15px) }</style>
+<script id=class_change>
+{
+  // A class that only adds a transform moves the box
+  const moved = document.getElementById('moved');
+  const top = moved.getBoundingClientRect().top;
+  moved.classList.add('shift');
+  testing.expectEqual(top + 15, moved.getBoundingClientRect().top);
+  moved.classList.remove('shift');
+  testing.expectEqual(top, moved.getBoundingClientRect().top);
+}
+</script>
+
+<style>
+  .drawer { position: fixed; left: 0; bottom: 0; width: 200px; height: 100px; transform: translateY(100%) }
+  .drawer.open, .drawer[data-state=open], .drawer:focus { transform: translateY(0) }
+  .by-var { transform: translateY(var(--drawer, 100%)) }
+  .box { position: absolute; left: 600px; top: 0; width: 50px; height: 50px }
+  .lower { transform: translateY(200px) }
+  [data-lower] { transform: translateY(200px) }
+</style>
+<div class=drawer id=drawer tabindex=-1></div>
+<script id=hits_follow>
+{
+  // A hit test before the move: what it kept of where boxes are must go
+  const drawer = document.getElementById('drawer');
+  const hit = () => document.elementFromPoint(150, innerHeight - 50) === drawer;
+  const opens = (open, close) => {
+    testing.expectEqual(false, hit());
+    open();
+    testing.expectEqual(innerHeight - 100, drawer.getBoundingClientRect().top);
+    testing.expectEqual(true, hit());
+    close();
+    testing.expectEqual(false, hit());
+  };
+  opens(() => drawer.classList.add('open'), () => drawer.classList.remove('open'));
+  opens(() => drawer.dataset.state = 'open', () => delete drawer.dataset.state);
+  opens(() => drawer.focus(), () => drawer.blur());
+  opens(() => drawer.style.transform = 'none', () => drawer.style.transform = '');
+  opens(() => drawer.style.translate = '0 -100%', () => drawer.style.translate = '');
+  opens(() => drawer.style.cssText = 'transform: none', () => drawer.style.cssText = '');
+  opens(() => drawer.setAttribute('style', 'transform: none'), () => drawer.removeAttribute('style'));
+  drawer.classList.add('by-var');
+  opens(() => drawer.style.setProperty('--drawer', '0px'), () => drawer.style.removeProperty('--drawer'));
+  drawer.remove();
+}
+</script>
+<div class=box id=outer><div><div id=inner style="width: 50px; height: 50px"></div></div></div>
+<script id=inner_follows>
+{
+  const outer = document.getElementById('outer');
+  const inner = document.getElementById('inner');
+  const top = () => inner.getBoundingClientRect().top;
+  testing.expectEqual(0, top());
+  outer.dataset.lower = '';
+  testing.expectEqual(200, top());
+  delete outer.dataset.lower;
+  testing.expectEqual(0, top());
+  outer.style.transform = 'translateY(var(--y, 0px))';
+  testing.expectEqual(0, top());
+  outer.style.setProperty('--y', '30px');
+  testing.expectEqual(30, top());
+  outer.removeAttribute('style');
+}
+</script>
+<script id=across>
+{
+  // Moving across only, then down too
+  const outer = document.getElementById('outer');
+  const hit = (x, y) => document.elementFromPoint(x, y)?.id;
+  testing.expectEqual('inner', hit(610, 10));
+  for (const x of [20, 40, 60]) {
+    outer.style.transform = `translate3d(${x}px, 0, 0)`;
+    testing.expectEqual('inner', hit(610 + x, 10));
+    testing.expectEqual(600 + x, inner.getBoundingClientRect().left);
+  }
+  outer.style.transform = 'translate3d(60px, 300px, 0)';
+  testing.expectEqual('inner', hit(670, 310));
+  outer.removeAttribute('style');
+  testing.expectEqual('inner', hit(610, 10));
+}
+</script>
+<script id=offsets>
+{
+  // offsetTop and offsetLeft are the layout's, before any transform
+  const outer = document.getElementById('outer');
+  outer.className = 'box lower';
+  testing.expectEqual(200, outer.getBoundingClientRect().top);
+  testing.expectEqual(0, outer.offsetTop);
+  testing.expectEqual(600, outer.offsetLeft);
+  testing.expectEqual(0, document.getElementById('inner').offsetTop);
+  outer.remove();
+}
+</script>
+<div class=box id=holder><span id=inline class=lower>text</span><div id=contents class=lower style="display: contents"><p id=under style="margin: 0">text</p></div></div>
+<script id=not_transformable>
+{
+  // A plain inline box and one that display: contents removes don't move
+  const before = id => document.getElementById(id).getBoundingClientRect().top;
+  testing.expectEqual(true, before('inline') < 50);
+  testing.expectEqual(true, before('under') < 100);
+  const inline = document.getElementById('inline');
+  inline.style.display = 'inline-block';
+  testing.expectEqual(true, inline.getBoundingClientRect().top >= 200);
+  document.getElementById('holder').remove();
+}
+</script>

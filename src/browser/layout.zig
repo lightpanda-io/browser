@@ -1274,6 +1274,7 @@ pub fn boxTop(self: *Element, owner: *Frame) f64 {
     var top: f64 = 0;
     var el = self;
     while (true) {
+        top += translateShift(el, .vertical, owner);
         if (Anchor.vertical(el, owner)) |anchor| {
             top += anchor.offset;
             el = anchor.base orelse return top;
@@ -1288,12 +1289,13 @@ pub fn boxTop(self: *Element, owner: *Frame) f64 {
 /// The box's top, given its flat-tree parent and the parent's top (for walks
 /// that already have them).
 pub fn boxTopFrom(self: *Element, parent: ?*Element, parent_top: f64, owner: *Frame) f64 {
+    const shift = translateShift(self, .vertical, owner);
     if (Anchor.vertical(self, owner)) |anchor| {
-        const base = anchor.base orelse return anchor.offset;
-        return boxTop(base, owner) + anchor.offset;
+        const base = anchor.base orelse return anchor.offset + shift;
+        return boxTop(base, owner) + anchor.offset + shift;
     }
-    const p = parent orelse return 0;
-    return parent_top + boxOffset(self, p, owner) + relativeShift(self, .vertical, owner);
+    const p = parent orelse return shift;
+    return parent_top + boxOffset(self, p, owner) + relativeShift(self, .vertical, owner) + shift;
 }
 
 /// boxTopFrom, for a walk that already read the box's position: one in the
@@ -1301,8 +1303,9 @@ pub fn boxTopFrom(self: *Element, parent: ?*Element, parent_top: f64, owner: *Fr
 pub fn boxTopAt(self: *Element, position: StyleManager.Position, parent: ?*Element, parent_top: f64, owner: *Frame) f64 {
     switch (position) {
         .static, .sticky => {
-            const p = parent orelse return 0;
-            return parent_top + boxOffset(self, p, owner);
+            const shift = translateShift(self, .vertical, owner);
+            const p = parent orelse return shift;
+            return parent_top + boxOffset(self, p, owner) + shift;
         },
         .relative, .absolute, .fixed => return boxTopFrom(self, parent, parent_top, owner),
     }
@@ -1417,7 +1420,7 @@ fn positionedReach(self: *Element, owner: *Frame) Origin {
         if (vertical != null and horizontal != null and vertical.?.base != null and vertical.?.base == horizontal.?.base) {
             const block = vertical.?.base.?;
             const left = el.translateX(owner) + horizontal.?.offset;
-            const top = vertical.?.offset;
+            const top = translateShift(el, .vertical, owner) + vertical.?.offset;
             const far_x = left + boxWidth(el, owner);
             const far_y = top + boxHeight(el, owner);
             if (block == self) {
@@ -1527,25 +1530,46 @@ pub fn placingBox(el: *Element, position: StyleManager.Position, owner: *Frame) 
 /// Its parent's origin is kept (StyleManager.originMemo), so reading every
 /// child of one parent walks the ancestors once.
 pub fn boxOrigin(self: *Element, owner: *Frame, frame: *Frame) Origin {
+    return placedOrigin(self, owner, frame).origin;
+}
+
+/// boxOrigin without what transforms moved it by, its ancestors' included:
+/// offsetTop and offsetLeft ignore them (CSSOM View §7).
+pub fn untransformedOrigin(self: *Element, owner: *Frame, frame: *Frame) Origin {
+    const placed = placedOrigin(self, owner, frame);
+    return placed.origin.minus(placed.moved);
+}
+
+const PlacedOrigin = struct {
+    origin: Origin = .{},
+    // How much of it transforms put in
+    moved: Origin = .{},
+
+    fn plus(self: PlacedOrigin, other: PlacedOrigin) PlacedOrigin {
+        return .{ .origin = self.origin.plus(other.origin), .moved = self.moved.plus(other.moved) };
+    }
+};
+
+fn placedOrigin(self: *Element, owner: *Frame, frame: *Frame) PlacedOrigin {
     const style_manager = &owner._style_manager;
     const own = originStep(self, self, owner, frame);
     var next = own.up orelse return own.delta;
     if (style_manager.originMemo(next)) |memo| {
-        return own.delta.plus(.{ .x = memo.x, .y = memo.y });
+        return own.delta.plus(.{ .origin = memo.origin, .moved = memo.moved });
     }
     const memo_el = next;
-    var rest: Origin = .{};
+    var rest: PlacedOrigin = .{};
     while (true) {
         const step = originStep(next, self, owner, frame);
         rest = rest.plus(step.delta);
         next = step.up orelse break;
     }
-    style_manager.setOriginMemo(memo_el, rest.x, rest.y);
+    style_manager.setOriginMemo(memo_el, rest.origin, rest.moved);
     return own.delta.plus(rest);
 }
 
 const OriginStep = struct {
-    delta: Origin,
+    delta: PlacedOrigin,
     // where the walk goes on, both axes; null when delta is the rest of it
     up: ?*Element,
 };
@@ -1568,19 +1592,28 @@ fn originStep(el: *Element, self: *Element, owner: *Frame, frame: *Frame) Origin
             const horizontal = Anchor.horizontal(el, owner);
             if (vertical != null and horizontal != null) {
                 // Both against its containing block
+                const moved: Origin = if (style_manager.mayTranslate(el)) translateShifts(el, owner) else .{};
                 return .{
-                    .delta = .{ .x = el.translateX(frame) + horizontal.?.offset, .y = vertical.?.offset },
+                    .delta = .{ .origin = moved.plus(.{ .x = horizontal.?.offset, .y = vertical.?.offset }), .moved = moved },
                     .up = vertical.?.base,
                 };
             }
             if (vertical != null or horizontal != null) {
-                return .{ .delta = .{ .x = el.horizontalPosition(frame), .y = boxTop(el, owner) }, .up = null };
+                return .{
+                    .delta = .{
+                        .origin = .{ .x = el.horizontalPosition(frame), .y = boxTop(el, owner) },
+                        .moved = .{ .x = movedBy(el, .horizontal, owner), .y = movedBy(el, .vertical, owner) },
+                    },
+                    .up = null,
+                };
             }
         },
     }
-    delta.x += el.translateX(frame) + marginOn(el, .left, owner);
+    const moved: Origin = if (style_manager.mayTranslate(el)) translateShifts(el, owner) else .{};
+    delta = delta.plus(moved);
+    delta.x += marginOn(el, .left, owner);
 
-    const parent = el.asNode().flatTreeParentElement(owner) orelse return .{ .delta = delta, .up = null };
+    const parent = el.asNode().flatTreeParentElement(owner) orelse return .{ .delta = .{ .origin = delta, .moved = moved }, .up = null };
     delta.y += boxOffset(el, parent, owner);
     delta.x += contentStart(parent, .width, owner);
     const alongside = style_manager.alongside(el);
@@ -1598,7 +1631,23 @@ fn originStep(el: *Element, self: *Element, owner: *Frame, frame: *Frame) Origin
             delta.x += cursor.offsetOf(el.asNode(), owner);
         }
     }
-    return .{ .delta = delta, .up = parent };
+    return .{ .delta = .{ .origin = delta, .moved = moved }, .up = parent };
+}
+
+// How far the transforms of el and of the boxes that place it on the axis
+// (see boxTop) move it
+fn movedBy(self: *Element, comptime axis: Axis, owner: *Frame) f64 {
+    var moved: f64 = 0;
+    var current: ?*Element = self;
+    while (current) |el| {
+        moved += translateShift(el, axis, owner);
+        const anchor = switch (axis) {
+            .vertical => Anchor.vertical(el, owner),
+            .horizontal => Anchor.horizontal(el, owner),
+        };
+        current = if (anchor) |a| a.base else el.asNode().flatTreeParentElement(owner);
+    }
+    return moved;
 }
 
 pub const Axis = enum { vertical, horizontal };
@@ -1668,6 +1717,29 @@ pub const Anchor = struct {
     }
 };
 
+/// How far a transform's translations or the translate property move el on
+/// the axis: a percentage is of its own border box. Like a relative shift,
+/// it moves the box and its subtree, never the boxes around it.
+pub inline fn translateShift(el: *Element, comptime axis: Axis, owner: *Frame) f64 {
+    if (owner._style_manager.mayTranslate(el) == false) {
+        return 0;
+    }
+    const shift = translateShifts(el, owner);
+    return switch (axis) {
+        .horizontal => shift.x,
+        .vertical => shift.y,
+    };
+}
+
+// translateShift on both axes, from one read
+noinline fn translateShifts(el: *Element, owner: *Frame) Origin {
+    const shift = owner._style_manager.translation(el) orelse return .{};
+    return .{
+        .x = if (shift[0].fraction == 0) shift[0].px else shift[0].of(boxSize(el, .horizontal, owner)),
+        .y = if (shift[1].fraction == 0) shift[1].px else shift[1].of(boxSize(el, .vertical, owner)),
+    };
+}
+
 /// How far a relatively positioned box moves from where the flow put it
 pub fn relativeShift(el: *Element, comptime axis: Axis, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
@@ -1719,8 +1791,8 @@ pub fn placedInsets(el: *Element, comptime axis: Axis, owner: *Frame) [2]f64 {
     const style_manager = &owner._style_manager;
     const base = style_manager.containingBlock(el);
     var start = switch (axis) {
-        .vertical => boxTop(el, owner) - if (base) |b| boxTop(b, owner) else 0,
-        .horizontal => el.horizontalPositionIn(base, owner) - el.translateX(owner),
+        .vertical => boxTop(el, owner) - translateShift(el, .vertical, owner) - if (base) |b| boxTop(b, owner) else 0,
+        .horizontal => el.horizontalPositionIn(base, owner) - translateShift(el, .horizontal, owner),
     };
     if (style_manager.position(el) == .fixed) {
         // the viewport, wherever it's scrolled to

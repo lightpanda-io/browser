@@ -20,53 +20,12 @@ const std = @import("std");
 
 const js = @import("../js/js.zig");
 const Frame = @import("../Frame.zig");
-const Tokenizer = @import("../css/Tokenizer.zig");
 const css_supports = @import("../css/supports.zig");
 
 const CSS = @This();
 _pad: bool = false,
 
 pub const init: CSS = .{};
-
-// Extract the X value from a transfrom. This could come from a translate,
-// translatex, translate3d or matrix function.
-pub fn parseTranslateX(value: []const u8) f64 {
-    var total: f64 = 0.0;
-    var tokenizer: Tokenizer = .{ .input = value };
-    while (tokenizer.next()) |token| {
-        const name = switch (token) {
-            .function => |name| name,
-            else => continue,
-        };
-        const x_arg: usize = blk: {
-            if (std.ascii.eqlIgnoreCase(name, "translatex") or std.ascii.eqlIgnoreCase(name, "translate") or std.ascii.eqlIgnoreCase(name, "translate3d")) {
-                // x is the first arg in all these cases
-                break :blk 0;
-            }
-            if (std.ascii.eqlIgnoreCase(name, "matrix")) {
-                // x is the 4th arg in the matrix
-                break :blk 4;
-            }
-            continue;
-        };
-
-        var arg: usize = 0;
-        while (tokenizer.next()) |t| {
-            switch (t) {
-                .close_parenthesis => break,
-                .comma => arg += 1,
-                .number => |n| if (arg == x_arg) {
-                    total += n.value;
-                },
-                .dimension => |d| if (arg == x_arg and std.ascii.eqlIgnoreCase(d.unit, "px")) {
-                    total += d.value;
-                },
-                else => {},
-            }
-        }
-    }
-    return total;
-}
 
 /// Escapes a CSS identifier string
 /// https://drafts.csswg.org/cssom/#the-css.escape()-method

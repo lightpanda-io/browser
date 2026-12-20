@@ -27,7 +27,6 @@ const Factory = @import("../Factory.zig");
 const StyleManager = @import("../StyleManager.zig");
 const user_input = @import("../frame/user_input.zig");
 
-const CSS = @import("CSS.zig");
 const Node = @import("Node.zig");
 const ShadowRoot = @import("ShadowRoot.zig");
 const EventTarget = @import("EventTarget.zig");
@@ -159,7 +158,11 @@ pub const Flags = packed struct(u8) {
     // Created with an "is" value and not upgraded (yet, or ever): not :defined.
     builtin_undefined: bool = false,
 
-    _unused: u3 = 0,
+    // Its inline style may declare a transform or a translate. Like
+    // has_inline_style, set once: few styles do, and every position read asks.
+    has_inline_transform: bool = false,
+
+    _unused: u2 = 0,
 };
 
 _type: Type,
@@ -1148,8 +1151,15 @@ pub fn inlineStyle(self: *Element, frame: *Frame) ?*CSSStyleProperties {
 // lands on it. Attribute population paths that bypass attributeChange (the
 // parser, cloneNode) call this after filling the list.
 pub fn noteStyleAttribute(self: *Element) void {
-    if (self._attributes.hasSafe(comptime .wrap("style"))) {
-        self._flags.has_inline_style = true;
+    if (self._attributes.getSafe(comptime .wrap("style"))) |value| {
+        self.noteInlineStyle(value);
+    }
+}
+
+pub fn noteInlineStyle(self: *Element, value: []const u8) void {
+    self._flags.has_inline_style = true;
+    if (self._flags.has_inline_transform == false and std.ascii.findIgnoreCase(value, "trans") != null) {
+        self._flags.has_inline_transform = true;
     }
 }
 
@@ -1861,11 +1871,12 @@ pub fn computedAxis(self: *Element, frame: *Frame, comptime axis: Axis) f64 {
 /// reads it (one sum, so they agree to the bit).
 fn documentOrigin(self: *Element, frame: *Frame) layout.Origin {
     const owner = self.ownerFrame(frame) orelse return .{};
-    return layout.boxOrigin(self, owner, frame);
+    return layout.untransformedOrigin(self, owner, frame);
 }
 
 /// Where the box is shown, in document coordinates: documentOrigin moved by
-/// the scroll containers it's in. offsetTop and offsetLeft don't move.
+/// transforms and by the scroll containers it's in. offsetTop and offsetLeft
+/// don't move.
 fn shownOrigin(self: *Element, frame: *Frame) layout.Origin {
     const owner = self.ownerFrame(frame) orelse return .{};
     return layout.boxOrigin(self, owner, frame).minus(layout.scrollShift(self, owner));
@@ -2096,8 +2107,8 @@ pub fn getClientLeft(_: *Element) f64 {
 // edge, as it fills the parent's width (layout.boxWidth); only a flex row's
 // items, sized by their content, share a line whatever their display.
 
-// translateX is commonly used to shift elements around, e.g. in a carousel to
-// shift things around. So we honor any transform: translateX inline styles.
+// A transform's translation shifts the box and its subtree (a carousel's
+// slides, a modal centered with translate(-50%, -50%)): see translateX.
 pub fn horizontalPosition(self: *Element, frame: *Frame) f64 {
     return self.horizontalPositionIn(null, frame);
 }
@@ -2150,10 +2161,11 @@ pub fn horizontalPositionIn(self: *Element, ancestor: ?*Element, frame: *Frame) 
     return x;
 }
 
-/// An inline style's transform: translateX
+/// How far its transform's translations and its translate property move
+/// the box across (see layout.translateShift)
 pub fn translateX(self: *Element, frame: *Frame) f64 {
-    const style = self.inlineStyle(frame) orelse return 0;
-    return CSS.parseTranslateX(style.asCSSStyleDeclaration().getKnownPropertyValue(.transform, frame));
+    const owner = self.ownerFrame(frame) orelse return 0;
+    return layout.translateShift(self, .horizontal, owner);
 }
 
 /// How far a parent's children sit from its left edge, one after the other:
