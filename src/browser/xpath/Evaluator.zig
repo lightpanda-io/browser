@@ -64,6 +64,7 @@ frame: *Frame,
 /// document order before return per XPath spec §3.3.
 pub fn evaluate(arena: Allocator, expr: *const ast.Expr, context_node: *Node, frame: *Frame) Error!result.Result {
     var ev = Evaluator{ .arena = arena, .frame = frame };
+    if (expr.* == .path) return ev.evalPath(expr.path, context_node, .document);
     const res = try ev.evalExpr(expr, context_node, 1, 1);
     if (res == .node_set) {
         sortDocOrder(@constCast(res.node_set));
@@ -98,14 +99,16 @@ fn evalExpr(self: *Evaluator, expr: *const ast.Expr, ctx: *Node, pos: usize, siz
             break :blk .{ .number = -n };
         },
         .binop => |bo| try self.evalBinop(bo, ctx, pos, size),
-        .path => |p| try self.evalPath(p, ctx),
+        .path => |p| try self.evalPath(p, ctx, .axis),
         .filter_path => |fp| try self.evalFilterPath(fp, ctx, pos, size),
         .filter => |f| try self.evalFilter(f, ctx, pos, size),
         .fn_call => |fc| try self.evalFnCall(fc, ctx, pos, size),
     };
 }
 
-fn evalPath(self: *Evaluator, path: ast.Path, ctx: *Node) Error!result.Result {
+fn evalPath(self: *Evaluator, path: ast.Path, ctx: *Node, comptime order: enum { axis, document }) Error!result.Result {
+    // ID lookup returns at most one node and the fused walk already visits
+    // descendants in document order.
     if (try self.tryIdLookupFastPath(path, ctx)) |res| return res;
     if (try self.tryFusedDescendantFastPath(path, ctx)) |res| return res;
 
@@ -123,6 +126,7 @@ fn evalPath(self: *Evaluator, path: ast.Path, ctx: *Node) Error!result.Result {
         const r = try self.evalStep(current_set, step);
         current_set = r.node_set;
     }
+    if (order == .document) sortDocOrder(@constCast(current_set));
     return .{ .node_set = current_set };
 }
 
