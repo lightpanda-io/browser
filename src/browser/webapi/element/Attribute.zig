@@ -263,7 +263,9 @@ pub const List = struct {
             if (is_id) {
                 owner.removeElementId(element, e.value());
             }
-            e.setValue(try owner.dupeString(value.str()));
+            if (!value.eql(old_value.?)) {
+                e.setValue(try owner.dupeString(value.str()));
+            }
             entry = e;
 
             // An Attr is the attribute itself, so one handed out earlier must
