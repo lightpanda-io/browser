@@ -98,7 +98,7 @@ fn getAXNodeAndAncestors(cmd: *CDP.Command) !void {
     const params: Params = (try cmd.params(Params)) orelse .{};
 
     const target = try cmd.target();
-    const node = try dom.getNode(cmd.arena, target, cmd.input.session_id, params.nodeId, params.backendNodeId, params.objectId);
+    const node = try dom.getNode(cmd.arena, target, cmd.routing_session_id, params.nodeId, params.backendNodeId, params.objectId);
 
     return sendAXNodes(cmd, target, target.mainFrame() orelse return error.FrameNotLoaded, node, .{
         .scope = .ancestors,
@@ -750,6 +750,57 @@ test "cdp.accessibility: an iframe's tree is its own" {
             try testing.expect(ids.contains(cid.string));
         }
     }
+}
+
+test "cdp.accessibility: getAXNodeAndAncestors uses routing_session_id" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    _ = try ctx.loadBrowserContext(.{
+        .id = "BID-A",
+        .session_id = "SID-PRIMARY",
+        .target_id = "TID-000000000B".*,
+        .url = "cdp/ax_relatives.html",
+    });
+
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "Target.attachToTarget",
+        .params = .{ .targetId = "TID-000000000B", .flatten = true },
+    });
+    const second_sid = (try testing.sentResult(&ctx, 1)).get("sessionId").?.string;
+
+    // Mint an objectId on the second session's inspector, not the primary one.
+    try ctx.processMessage(.{
+        .id = 2,
+        .sessionId = second_sid,
+        .method = "Runtime.evaluate",
+        .params = .{ .expression = "document.getElementById('pic')" },
+    });
+    const object_id = try evaluatedObjectId(&ctx, 2);
+
+    // Wrap the call via Target.sendMessageToTarget so input.session_id is null
+    // while routing_session_id is second_sid.
+    const inner = try std.json.Stringify.valueAlloc(testing.arena_allocator, .{
+        .id = 99,
+        .method = "Accessibility.getAXNodeAndAncestors",
+        .params = .{ .objectId = object_id },
+    }, .{});
+    try ctx.processMessage(.{
+        .id = 3,
+        .method = "Target.sendMessageToTarget",
+        .params = .{ .sessionId = second_sid, .message = inner },
+    });
+
+    try ctx.expectSentEvent("Target.receivedMessageFromTarget", null, .{});
+    const ev = try testing.lastSentEvent(&ctx, "Target.receivedMessageFromTarget");
+    try testing.expectEqual(second_sid, ev.get("sessionId").?.string);
+    const reply = try std.json.parseFromSliceLeaky(std.json.Value, testing.arena_allocator, ev.get("message").?.string, .{});
+    try testing.expectEqual(@as(i64, 99), (reply.object.get("id") orelse return error.NoId).integer);
+    const result = reply.object.get("result") orelse return error.NoResult;
+    const nodes = result.object.get("nodes").?.array.items;
+    try testing.expect(nodes.len >= 2);
+    try expectChain(nodes);
 }
 
 fn expectOutOfTree(node: std.json.ObjectMap, reason: []const u8) !void {
