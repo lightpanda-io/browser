@@ -1444,6 +1444,16 @@ pub fn parseArgs(allocator: Allocator, proc_args: std.process.Args) !Config {
         return error.MissingArgument;
     }
 
+    // The iframe contents are only dumped as html, so a fetch refuses
+    // --with-frames with any other format, as LP.dump does over CDP and BiDi.
+    if (command == .fetch) {
+        const opts = command.fetch;
+        if (opts.with_frames and opts.dump != null and opts.dump.? != .html) {
+            log.fatal(.app, "invalid argument", .{ .arg = "--with-frames", .dump = opts.dump, .hint = "html only" });
+            return error.InvalidArgument;
+        }
+    }
+
     // Agent mode quiets page-driven `console.error` noise unless
     // verbosity=high. Depends on --verbosity/--task, so it can only be
     // resolved after the options are parsed; an explicit --log-level wins.
@@ -1700,6 +1710,25 @@ test "Config: parseArgs --dump tells a url from a misspelt format" {
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--dump", "markdwon", "https://example.com" };
         const proc_args: std.process.Args = .{ .vector = &argv };
         try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), proc_args));
+    }
+}
+
+test "Config: parseArgs --with-frames is html only" {
+    {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--dump", "html", "--with-frames", "https://example.com" };
+        const config = try parseArgs(arena.allocator(), .{ .vector = &argv });
+        try std.testing.expectEqual(.html, config.mode.fetch.dump);
+        try std.testing.expect(config.mode.fetch.with_frames);
+    }
+    const formats = [_][*:0]const u8{ "markdown", "png", "pdf", "wpt", "semantic_tree", "semantic_tree_text", "structured_data" };
+    for (formats) |format| {
+        log.expectLog(&.{.app});
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--dump", format, "--with-frames", "https://example.com" };
+        try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), .{ .vector = &argv }));
     }
 }
 

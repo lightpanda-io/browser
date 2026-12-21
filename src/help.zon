@@ -213,6 +213,7 @@
     \\          Defaults to false.
     \\  --with-frames
     \\          Includes the contents of iframes.
+    \\          Only with --dump html.
     \\          Defaults to false.
     ,
     .mcp =
