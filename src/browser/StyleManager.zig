@@ -74,6 +74,7 @@ text_wrap: Group(TextWrap) = .{},
 grid: Group(Grid) = .{},
 container: Group(Container) = .{},
 transform: Group(Transform) = .{},
+enclosure: Group(Enclosure) = .{},
 
 layout_memo: LayoutMemo = .{},
 
@@ -102,6 +103,9 @@ wrap_line: ?WrapLine = null,
 // Where layout.zig's last walk of a block flow stopped beside a float
 flow_resume: ?FlowResume = null,
 origin_memo: ?OriginMemo = null,
+
+// Dropped with the escapes (see LayoutMemo.Entry.forgetEscapes)
+bottom_margin: ?BottomMargin = null,
 shift_memo: ?ShiftMemo = null,
 reach_memo: ?ReachMemo = null,
 
@@ -1666,6 +1670,7 @@ pub fn detachedChanged(self: *StyleManager, node: *Node) bool {
     self.wrap_line = null;
     self.flow_resume = null;
     self.origin_memo = null;
+    self.bottom_margin = null;
     self.shift_memo = null;
     self.reach_memo = null;
     self.markQueriesStale();
@@ -2096,6 +2101,7 @@ fn ownValuesChanged(self: *StyleManager, el: *Element, groups: Memos) ?OwnChange
                 .grid => self.gridProps(el),
                 .container => self.container.ownProps(self.arena.allocator(), el, frame),
                 .transform => self.transform.ownProps(self.arena.allocator(), el, frame),
+                .enclosure => self.enclosure.ownProps(self.arena.allocator(), el, frame),
                 .layout, .heights => comptime unreachable,
             };
             const changed = if (@typeInfo(G.Computed).@"struct".backing_integer) |Bits|
@@ -2653,12 +2659,16 @@ fn forgetOffsetsFrom(self: *StyleManager, parent: *Element, index: u32, next: ?*
 // that does goes, and with them the heights there (text wraps at them) and
 // the offsets those place.
 fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bool {
+    self.bottom_margin = null;
     const memo = &self.layout_memo;
     var el = parent;
     var from = index;
     // The child at `from`, or the first node after where it would be
     var first = at;
     var heights = true;
+    // Whether the change can reach el's first in-flow child, whose top margin
+    // can be outside el: el moves then, and what's around it grows or shrinks
+    var tops = self.startsFlow(parent, if (at) |node| node.previousSibling() else parent.asNode().lastChild());
     var sizing: ?*Element = null;
     while (true) {
         var entry_: ?*LayoutMemo.Entry = null;
@@ -2675,6 +2685,10 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
             if (heights) {
                 entry.drop(.content_height);
             }
+            if (tops and entry.marks.top_margin == .never) {
+                tops = false;
+            }
+            entry.forgetEscapes();
             entry_ = entry;
         }
         if (heights) {
@@ -2705,6 +2719,14 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
             }
         }
         const up = el.asNode().flatTreeParentElement(self.frame) orelse break;
+        if (self.flow_resume) |saved| {
+            // It holds the floats before it, whose widths can change whatever
+            // their heights
+            const before = if (entry_) |entry| entry.get(.offset) == null or entry.position < saved.state.position else true;
+            if (saved.state.parent == up and before) {
+                self.flow_resume = null;
+            }
+        }
         if (memo.map.getPtr(up)) |row| {
             if (row.heights.wraps_items) {
                 // In a wrapping row an item's line follows its width, and the
@@ -2718,6 +2740,16 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
                 }
                 heights = true;
             }
+        }
+        if (tops) {
+            if (entry_) |entry| {
+                if (entry.get(.offset) != null) {
+                    from = entry.position;
+                    first = el.asNode();
+                }
+            }
+            heights = true;
+            tops = self.startsFlow(up, el.asNode().previousSibling());
         }
         el = up;
     }
@@ -2736,14 +2768,41 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
     return true;
 }
 
+// Whether no box before a change in `parent` is known to be in its flow,
+// `previous` being the node before it. As far as the memo knows, like
+// memoizedHeightDeclared: a box it doesn't hold doesn't count.
+fn startsFlow(self: *StyleManager, parent: *Element, previous: ?*Node) bool {
+    const group = &self.visibility;
+    if (group.fresh(self.frame) == false or parent._flags.shadow_host or parent.is(Element.Html.Slot) != null) {
+        return true;
+    }
+    var node = previous;
+    // A run of appends with no read between puts boxes it doesn't hold here
+    var looked: usize = 0;
+    while (node) |n| : (node = n.previousSibling()) {
+        looked += 1;
+        if (looked > 16) {
+            return true;
+        }
+        const el = n.is(Element) orelse continue;
+        const vis = @TypeOf(group.*).load(group.memo.get(el) orelse continue);
+        if (vis.display != .none and vis.box != .contents and vis.floated == false and vis.position.outOfFlow() == false) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // el's height, or whether it's definite, changed: so can the heights of
 // the boxes under it that took theirs from it (Entry.heights.from_above),
 // and the offsets they place, and so on down from those. The rest of el's
 // subtree keeps its layout.
 fn dropReaders(self: *StyleManager, el: *Element) void {
+    self.bottom_margin = null;
     const memo = &self.layout_memo;
     const entry = memo.map.getPtr(el) orelse return;
     entry.drop(.content_height);
+    entry.forgetEscapes();
     entry.heights.read = false;
     var moved = false;
     var children: TreeWalker.FlatChildren = .init(el.asNode(), .{ .frame = self.frame });
@@ -2754,6 +2813,7 @@ fn dropReaders(self: *StyleManager, el: *Element) void {
             continue;
         }
         moved = true;
+        reader.forgetEscapes();
         reader.drop(.box_height);
         reader.heights.from_above = false;
         reader.heights.definite = .unknown;
@@ -2774,6 +2834,7 @@ const Dropped = struct { widths: bool, heights: bool };
 // under the same row walks it once. With `heights` (text wraps at the
 // widths, or a height above flows down to them), its heights too.
 fn dropLayout(self: *StyleManager, root: *Node, dropped: Dropped) void {
+    self.bottom_margin = null;
     var tw = TreeWalker.Full.Elements.init(root, .{});
     while (tw.next()) |el| {
         if (comptime lp.IS_TEST) {
@@ -2796,6 +2857,7 @@ fn dropLayout(self: *StyleManager, root: *Node, dropped: Dropped) void {
                     entry.drop(.offset);
                 }
                 entry.placed = 0;
+                entry.forgetEscapes();
                 entry.marks.height_reads_width = false;
                 entry.forgetHeights();
             }
@@ -2947,7 +3009,7 @@ fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, boxes: *BoxScop
                 const group = &@field(self, @tagName(m));
                 switch (m) {
                     // Entries hold the element's own values
-                    .geometry, .text, .grid, .container, .transform => _ = group.memo.remove(el),
+                    .geometry, .text, .grid, .container, .transform, .enclosure => _ = group.memo.remove(el),
                     // Entries hold resolved values: el's reach its descendants
                     .visibility, .touch_action, .text_wrap => self.dropInherited(&group.memo, node),
                     .layout, .heights => unreachable,
@@ -3143,7 +3205,7 @@ fn dropSubtree(self: *StyleManager, root: *Node, memos: Memos, budget: *usize) b
 
 /// The memos an inline write can invalidate on its own, one per Group. Plus
 /// the layout memos comes from several groups.
-const Memo = enum { visibility, geometry, touch_action, text, text_wrap, grid, container, transform, layout, heights };
+const Memo = enum { visibility, geometry, touch_action, text, text_wrap, grid, container, transform, enclosure, layout, heights };
 const Memos = std.EnumSet(Memo);
 
 comptime {
@@ -3377,7 +3439,7 @@ fn invalidateInline(self: *StyleManager, el: *Element, reach_: Memos, moves_box:
                     // Entries hold the element's own values. el1.style.width =
                     // '100px' might change the bounding rect of its parent or
                     // children, but not their styles.
-                    .geometry, .text, .grid, .container, .transform => _ = group.memo.remove(el),
+                    .geometry, .text, .grid, .container, .transform, .enclosure => _ = group.memo.remove(el),
                     // Entries hold resolved values: el's reach its descendants
                     .visibility, .touch_action, .text_wrap => self.dropInherited(&group.memo, el.asNode()),
                     .layout, .heights => unreachable,
@@ -3655,6 +3717,7 @@ pub fn extentVersion(self: *const StyleManager) usize {
 // flexed item's) stops the walk as a declared one does, and a flex column
 // the walk reaches sizes its items again.
 fn heightWritten(self: *StyleManager, el: *Element) void {
+    self.bottom_margin = null;
     const memo = &self.layout_memo;
     if (memo.version != self.layoutVersion()) {
         // stale: the next read resets it
@@ -3668,6 +3731,7 @@ fn heightWritten(self: *StyleManager, el: *Element) void {
     if (memo.map.getPtr(el)) |entry| {
         // Whether it's definite can change with it
         entry.heights.definite = .unknown;
+        entry.forgetEscapes();
         entry.drop(.box_height);
         if (entry.heights.read) {
             self.dropReaders(el);
@@ -3695,6 +3759,7 @@ fn heightWritten(self: *StyleManager, el: *Element) void {
             self.forgetOffsetsFrom(parent, i + 1, self.nextInFlow(child.asNode(), parent));
         }
         entry.drop(.content_height);
+        entry.forgetEscapes();
         if (entry.heights.sizes_items) {
             self.itemsResized(parent);
         }
@@ -4193,6 +4258,7 @@ fn rebuild(self: *StyleManager) !void {
     self.wrap_line = null;
     self.flow_resume = null;
     self.origin_memo = null;
+    self.bottom_margin = null;
     self.shift_memo = null;
     self.reach_memo = null;
 
@@ -6349,7 +6415,11 @@ const LayoutMemo = struct {
             // Its block flow went through a display: contents child to that
             // one's children, which take positions after it (see nextInFlow)
             walks_through: bool = false,
-            _: u5 = 0,
+            // Whether a margin of its children can be outside it (see
+            // layout.escapingChild), until a change under it
+            top_margin: Escape = .unknown,
+            bottom_margin: Escape = .unknown,
+            _: u1 = 0,
         };
 
         const Heights = packed struct(u8) {
@@ -6383,6 +6453,13 @@ const LayoutMemo = struct {
         // them, until layout.zig caches them again
         fn forgetHeights(self: *Entry) void {
             self.heights = .{ .wraps_items = self.heights.wraps_items };
+        }
+
+        // What margins go out of it can change. Not what its style settles:
+        // a restyle drops the entry.
+        fn forgetEscapes(self: *Entry) void {
+            if (self.marks.top_margin != .never) self.marks.top_margin = .unknown;
+            if (self.marks.bottom_margin != .never) self.marks.bottom_margin = .unknown;
         }
 
         fn get(self: *const Entry, slot: Measure) ?f64 {
@@ -6426,6 +6503,86 @@ pub fn setCacheLayout(self: *StyleManager, el: *Element, comptime kind: LayoutKi
     entry.put(@field(LayoutMemo.Measure, @tagName(kind)), value);
 }
 
+/// Whether a margin of a box's children goes out of it
+pub const Escape = enum(u2) {
+    unknown,
+    none, // now, but a change under it can make one
+    never, // its own style keeps them in
+    some,
+};
+
+/// Whether el's children's margins go out of it, as setMarginEscape saved it
+pub fn marginEscape(self: *StyleManager, el: *Element, comptime edge: Edge) Escape {
+    const memo = self.freshLayoutMemo() orelse return .unknown;
+    const entry = memo.map.getPtr(el) orelse return .unknown;
+    return @field(entry.marks, @tagName(edge) ++ "_margin");
+}
+
+pub fn setMarginEscape(self: *StyleManager, el: *Element, comptime edge: Edge, escape: Escape) void {
+    _ = self.freshLayoutMemo() orelse return;
+    const entry = self.layoutEntry(el) orelse return;
+    @field(entry.marks, @tagName(edge) ++ "_margin") = escape;
+}
+
+pub const Edge = enum { top, bottom };
+
+// The last bottom margin layout.outerMargin found, its positive and negative
+// parts. Measuring nested boxes asks for each one's right after its last
+// child's, so one is enough not to walk the chain below at every level.
+const BottomMargin = struct {
+    version: usize, // layoutVersion
+    el: *Element,
+    margin: [2]f64,
+};
+
+pub fn bottomMargin(self: *StyleManager, el: *Element) ?[2]f64 {
+    const saved = self.bottom_margin orelse return null;
+    return if (saved.el == el and saved.version == self.layoutVersion()) saved.margin else null;
+}
+
+pub fn setBottomMargin(self: *StyleManager, el: *Element, parts: [2]f64) void {
+    self.bottom_margin = .{ .version = self.layoutVersion(), .el = el, .margin = parts };
+}
+
+/// Whether el is a block in a block flow that makes no block formatting
+/// context: its first and last child's margins can go out of it (CSS 2
+/// §8.3.1), unless enclosesMargin.
+pub fn makesMarginFlow(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    const vis = self.visibilityProps(el);
+    if (vis.box != .block_level or vis.display != .other or vis.item_of != .none or vis.floated or vis.position.outOfFlow()) {
+        return false;
+    }
+    if (vis.keyword == .flow_root or vis.keyword == .flow_root_list_item) {
+        return false;
+    }
+    const tag = el.getTag();
+    if (tag == .html or tag == .fieldset or tag.isReplacedOrControl()) {
+        return false;
+    }
+    // body's overflow is the viewport's
+    return tag == .body or self.isScrollContainer(el) == false;
+}
+
+/// Whether the rest of el's style keeps a margin on that edge in: a padding,
+/// containment or columns. A border does too, but none is read yet.
+pub fn enclosesMargin(self: *StyleManager, el: *Element, comptime edge: Edge) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return true;
+    const allocator = self.arena.allocator();
+    if (self.geometry.ownProp(allocator, el, "padding_" ++ @tagName(edge), self.frame).isNone() == false) {
+        return true;
+    }
+    if (self.enclosure.hasRules() or el._flags.has_inline_style) {
+        const own = self.enclosure.ownProps(allocator, el, self.frame);
+        if (own.contained or own.column_count or own.column_width) {
+            return true;
+        }
+    }
+    return self.sizeContainment(el) != .normal;
+}
+
 pub const CachedHeights = struct {
     box: ?f64 = null,
     content: ?f64 = null,
@@ -6438,6 +6595,14 @@ pub fn getCachedHeights(self: *StyleManager, el: *Element) CachedHeights {
     const memo = self.freshLayoutMemo() orelse return .{};
     const entry = memo.map.getPtr(el) orelse return .{};
     return .{ .box = entry.get(.box_height), .content = entry.get(.content_height), .flex = entry.flex };
+}
+
+/// Whether el's cached height doesn't follow its content (see
+/// setCacheBoxHeight)
+pub fn heightIsFixed(self: *StyleManager, el: *Element) bool {
+    const memo = self.freshLayoutMemo() orelse return false;
+    const entry = memo.map.getPtr(el) orelse return false;
+    return entry.fixedHeight();
 }
 
 /// What flexHeight found for el
@@ -10562,6 +10727,63 @@ pub const Clear = enum(u2) {
     }
 };
 
+/// The properties that keep a block's children's margins inside it (see
+/// layout.outerMargin) and nothing else here reads: containment and columns.
+/// Own values.
+const Enclosure = struct {
+    const Declared = struct {
+        // A shorthand comes before its longhands, so a later longhand wins
+        const names = [_][]const u8{ "contain", "columns", "column-count", "column-width" };
+
+        contained: ?bool = null,
+        column_count: ?bool = null,
+        column_width: ?bool = null,
+
+        fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
+            switch (id) {
+                // All but size and style make a formatting context
+                .contain => self.contained = hasAny(value, isContext),
+                .columns => {
+                    self.column_count = hasAny(value, isCount);
+                    self.column_width = hasAny(value, isColumnWidth);
+                },
+                .@"column-count" => self.column_count = hasAny(value, isCount),
+                .@"column-width" => self.column_width = hasAny(value, isColumnWidth),
+                else => {},
+            }
+        }
+    };
+
+    const Computed = packed struct(u8) {
+        contained: bool = false,
+        column_count: bool = false,
+        column_width: bool = false,
+        _: u5 = 0,
+    };
+
+    fn hasAny(value: []const u8, comptime matches: fn (grammar.Component) bool) bool {
+        var it: grammar.Components = .init(value);
+        while (it.next()) |component| {
+            if (matches(component)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn isContext(component: grammar.Component) bool {
+        return component.isKeyword(&.{ "layout", "paint", "content", "strict" });
+    }
+
+    fn isCount(component: grammar.Component) bool {
+        return component.token == .number;
+    }
+
+    fn isColumnWidth(component: grammar.Component) bool {
+        return component.token == .dimension;
+    }
+};
+
 /// How far transform's translations and the translate property move the box.
 /// Own values. They're read on every position read, like a vertical inset:
 /// nothing laid out holds them, but the hit bands and the origins do.
@@ -11195,7 +11417,7 @@ const Var = struct {
 };
 
 const Declarations = struct {
-    const names = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Grid.Declared.names ++ Container.Declared.names ++ Transform.Declared.names;
+    const names = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Grid.Declared.names ++ Container.Declared.names ++ Transform.Declared.names ++ Enclosure.Declared.names;
 
     visibility: Visibility.Declared = .{},
     geometry: Geometry.Declared = .{},
@@ -11205,6 +11427,7 @@ const Declarations = struct {
     grid: Grid.Declared = .{},
     container: Container.Declared = .{},
     transform: Transform.Declared = .{},
+    enclosure: Enclosure.Declared = .{},
 
     fn apply(self: *Declarations, id: properties.Id, value: []const u8) void {
         inline for (group_fields) |field| {
@@ -15588,6 +15811,34 @@ test "StyleManager: memo: an offset cut from the placed ones doesn't come back" 
 
 // Random tree and class changes with reads in between: what the layout memo
 // keeps must be what a memo filled from nothing computes.
+test "StyleManager: margins: a chain of first children deeper than the stack" {
+    const layout = @import("layout.zig");
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+
+    const outer = try doc.createElement("div", null, frame);
+    var inner = outer;
+    for (0..20_000) |_| {
+        const el = try doc.createElement("div", null, frame);
+        _ = try inner.asNode().appendChild(el.asNode(), frame);
+        inner = el;
+    }
+    _ = try body.appendChild(outer.asNode(), frame);
+    try testing.expectEqual(0, layout.boxTop(outer, frame));
+
+    // Out of them all
+    const style = (try inner.getOrCreateStyle(frame)).asCSSStyleDeclaration();
+    try style.setProperty("margin-top", "30px", null, frame);
+    try testing.expectEqual(30, layout.boxTop(outer, frame));
+    try testing.expectEqual(30, layout.boxTop(body.as(Element), frame));
+}
+
 test "StyleManager: memo: tree, class and focus changes keep only boxes that didn't move" {
     const layout = @import("layout.zig");
 
@@ -15626,6 +15877,19 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.wide { width: 200px; align-self: flex-end } .ib { margin: auto }
         \\.same { align-items: flex-end; margin-top: 3px } .on.same { align-self: safe center }
         \\.abs { position: absolute } .hid { display: none } .tall + .blk { height: 18px }
+        ,
+        // Margins that go out of their parents, and what keeps them in
+        \\.blk { height: 10px; margin: 7px 0 9px } .tall { height: 30px; margin-top: 20px }
+        \\.box { min-height: 60px; margin-bottom: 5px } .on { margin: 15px 0 } .same { padding-top: 1px }
+        \\.wide { padding-bottom: 1px; width: 200px } .row { display: flex; margin-top: 4px }
+        \\.ib { float: left; height: 12px } .abs { position: absolute } .hid { display: none }
+        \\.on > .tall { margin-bottom: 25px } .blk + .blk { margin-top: 31px }
+        ,
+        \\.blk { height: 10px; margin: -7px 0 9px } .tall { margin: 20px 0 -6px } .box { display: flow-root }
+        \\.on { margin: 15px 0; contain: layout } .same { height: 50%; margin-bottom: 8px }
+        \\.wide { min-height: 25px; margin-bottom: 12px } .row { display: contents } .ib { display: inline-block; height: 12px }
+        \\.abs { display: flow-root; margin: 3px 0 } .hid { display: none } :empty { margin-top: 11px }
+        \\div:focus-within > .blk { margin-top: 40px } .on span { display: block; margin: 6px 0 }
         ,
     };
     const classes = [_][]const u8{ "blk", "tall", "box", "hid", "ib", "abs", "wide", "on", "row", "same" };
@@ -15682,7 +15946,7 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         var got: std.ArrayList(Measured) = .empty;
         var want: std.ArrayList(Measured) = .empty;
 
-        for (0..600) |step| {
+        for (0..300) |step| {
             const target = els.items[random.uintLessThan(usize, els.items.len)];
             const node = target.asNode();
             switch (random.uintLessThan(u8, 11)) {

@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  html, body { margin: 0; padding: 0 }
+  #root { position: absolute; top: 0; left: 0; width: 300px }
+  .s { height: 10px }
+  .c { height: 20px; margin: 30px 0 40px }
+</style>
+<body>
+<div id=root></div>
+<script>
+  // A box 10px tall, the parent under test, and one after it. The parent's
+  // top and height, and the next one's top.
+  const root = document.getElementById('root');
+  const build = (style, inner = '<div class=c></div>') => {
+    root.innerHTML = `<div class=s></div><div style="${style}">${inner}</div><div class=s></div>`;
+    return root.children[1];
+  };
+  const measure = () => {
+    const [, parent, next] = root.children;
+    const rect = parent.getBoundingClientRect();
+    return [rect.top, rect.height, next.getBoundingClientRect().top];
+  };
+  const check = (expected, style, inner) => {
+    build(style, inner);
+    testing.expectEqual(expected, measure());
+  };
+</script>
+
+<script id=out_of_the_parent>
+{
+  check([40, 20, 100], '');
+  // Collapsed with the parent's own
+  check([40, 20, 100], 'margin: 10px 0');
+  check([80, 20, 180], 'margin: 70px 0 80px');
+  check([30, 20, 80], 'margin: -10px 0');
+  check([5, 20, 19], '', '<div style="height: 20px; margin: -5px 0 -6px"></div>');
+  // Through any number of boxes
+  check([40, 20, 100], '', '<div><div>\n <div class=c></div> </div></div>');
+  check([60, 20, 140], '', '<div style="margin: 30px 0 40px"><div style="height: 20px; margin: 50px 0 60px"></div></div>');
+  // Only the first and the last one's
+  check([40, 90, 190], '', '<div class=c></div><div style="height: 20px; margin: 50px 0 60px"></div>');
+  // What isn't in the flow isn't first or last
+  check([40, 20, 100], '', '<div style="display: none">x</div><div style="position: absolute">x</div><div class=c></div><!-- x -->');
+  check([40, 20, 100], '', '<div style="display: contents"><div class=c></div></div>');
+  check([45, 20, 100], 'position: relative; top: 5px');
+  // Siblings' meet outside their parents
+  root.innerHTML = '<div><div class=c></div></div><div><div class=c></div></div>';
+  testing.expectEqual(30, root.children[0].getBoundingClientRect().top);
+  testing.expectEqual(90, root.children[1].getBoundingClientRect().top);
+}
+</script>
+
+<script id=kept_in>
+{
+  check([10, 92, 102], 'padding: 1px 0');
+  check([10, 51, 101], 'padding-top: 1px');
+  check([40, 61, 101], 'padding-bottom: 1px');
+  check([10, 90, 100], 'overflow: hidden');
+  check([10, 90, 100], 'display: flow-root');
+  check([10, 90, 100], 'display: flex; flex-direction: column');
+  check([10, 90, 100], 'display: grid');
+  check([10, 90, 100], 'contain: layout');
+  testing.expectEqual(10, build('column-count: 2').getBoundingClientRect().top);
+  // overflow: clip makes no formatting context
+  check([40, 20, 100], 'overflow: clip');
+  // Text, a line before or after
+  testing.expectEqual(10, build('line-height: 20px', 'x<div class=c></div>').getBoundingClientRect().top);
+  testing.expectEqual(40, build('line-height: 20px', '<div class=c></div>x').getBoundingClientRect().top);
+  // A newline that's kept is a line, whitespace that collapses isn't
+  check([10, 70, 120], 'line-height: 20px; white-space: pre-wrap', '\n<div class=c></div>');
+  check([40, 20, 100], 'line-height: 20px', '\n<div class=c></div>');
+}
+</script>
+
+<script id=heights>
+{
+  // A height keeps the last margin in, not the first
+  check([40, 100, 140], 'height: 100px');
+  check([40, 20, 60], 'height: 20px');
+  // Not a percentage of an auto one
+  check([40, 20, 100], 'height: 50%');
+  // A min-height does when it's taller than the content
+  check([40, 200, 240], 'min-height: 200px');
+  check([40, 20, 100], 'min-height: 5px');
+  // Nor does a max-height, but when it cuts the content
+  check([40, 20, 100], 'max-height: 50px');
+  check([40, 10, 50], 'max-height: 10px');
+}
+</script>
+
+<script id=document_extent>
+{
+  // body's first child moves body down: the document ends that much lower
+  root.style.display = 'none';
+  const first = document.createElement('div');
+  first.style.cssText = 'margin-top: 300px; height: 3000px';
+  const last = document.createElement('div');
+  last.style.height = '10px';
+  document.body.prepend(first, last);
+  testing.expectEqual(300, document.body.getBoundingClientRect().top);
+  testing.expectEqual(3310, last.getBoundingClientRect().bottom);
+  testing.expectEqual(3310, document.documentElement.getBoundingClientRect().height);
+  testing.expectEqual(3310, document.documentElement.scrollHeight);
+  window.scrollTo(0, 10000);
+  testing.expectEqual(3310 - document.documentElement.clientHeight, window.scrollY);
+  window.scrollTo(0, 0);
+  first.style.marginTop = '0';
+  testing.expectEqual(3010, document.documentElement.scrollHeight);
+  first.remove();
+  last.remove();
+  root.style.display = '';
+}
+</script>
+
+<script id=changes>
+{
+  // Each after a read of where everything was
+  let parent = build('', '<div><div class=c></div></div>');
+  const child = parent.firstChild;
+  const inner = child.firstChild;
+  testing.expectEqual([40, 20, 100], measure());
+  const then = (expected, change, undo) => {
+    change();
+    testing.expectEqual(expected, measure());
+    undo();
+    testing.expectEqual([40, 20, 100], measure());
+  };
+  then([100, 20, 160], () => inner.style.marginTop = '90px', () => inner.style.marginTop = '');
+  then([40, 55, 135], () => inner.style.height = '55px', () => inner.style.height = '');
+  then([10, 51, 101], () => parent.style.paddingTop = '1px', () => parent.style.paddingTop = '');
+  then([10, 90, 100], () => parent.style.overflow = 'hidden', () => parent.style.overflow = '');
+  then([40, 300, 340], () => parent.style.height = '300px', () => parent.style.height = '');
+  then([40, 70, 115], () => parent.insertAdjacentHTML('beforeend', '<div class=s style="margin-bottom: 5px"></div>'), () => parent.lastChild.remove());
+  then([10, 60, 110], () => parent.insertAdjacentHTML('afterbegin', '<div class=s></div>'), () => parent.firstChild.remove());
+  then([60, 20, 120], () => child.insertAdjacentHTML('afterbegin', '<div style="margin-top: 50px; display: none"></div>') || (inner.style.marginTop = '50px'), () => child.firstChild.remove() || (inner.style.marginTop = ''));
+  // The first one in, and out
+  inner.remove();
+  child.appendChild(inner);
+  testing.expectEqual([40, 20, 100], measure());
+
+  const sheet = document.createElement('style');
+  sheet.textContent = '.pad { padding: 1px 0 } .far { margin: 99px 0 } .own { contain: content }';
+  document.head.appendChild(sheet);
+  then([10, 92, 102], () => parent.className = 'pad', () => parent.className = '');
+  then([109, 20, 228], () => child.className = 'far', () => child.className = '');
+  then([10, 90, 100], () => parent.className = 'own', () => parent.className = '');
+  sheet.remove();
+  root.remove();
+}
+</script>
