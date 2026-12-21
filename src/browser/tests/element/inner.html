@@ -418,6 +418,70 @@
   }
 </script>
 
+<script id=innerTextAtomicInline>
+  {
+    // A replaced element or an inline-block sits on the line like a word: the
+    // collapsible spaces on either side of it aren't collapsed together.
+    const cases = [
+      ['Phone <input> <b>France</b>', 'Phone  France'],
+      ['Phone <input> France', 'Phone  France'],
+      ['Phone <select></select> <button>France</button>', 'Phone  France'],
+      ['Phone <img alt=""> <button>France</button>', 'Phone  France'],
+      ['<input> <button>France</button>', ' France'],
+      ['<input> <input>', ' '],
+      ['Phone <button>France</button>', 'Phone France'],
+      ['<button>A</button> <button>B</button>', 'A B'],
+      ['a<input>b', 'ab'],
+      ['a <input>  <input> b', 'a   b'],
+      // At the end of a line, only the space after it is dropped
+      ['Phone <input>', 'Phone '],
+      ['Phone <input> <b> </b>', 'Phone '],
+      [' <input> ', ''],
+      ['a <input><div>x</div>', 'a \nx'],
+      ['<p>a <input></p><p> b</p>', 'a \n\nb'],
+      // It doesn't force a line break of its own
+      ['<input><div>x</div>', 'x'],
+      ['<div>a</div> <input>', 'a'],
+      ['<div>a</div><input> b', 'a\n b'],
+      ['<div>a</div><input> <input>', 'a\n '],
+      ['a <br> <input> b', 'a\n b'],
+      // Hidden still takes its place on the line, display:none doesn't
+      ['a <input style="visibility:hidden"> <b>b</b>', 'a  b'],
+      ['a <input type=hidden> <b>b</b>', 'a b'],
+      ['a <span style="display:none">x</span> <b>b</b>', 'a b'],
+      ['a <span></span> <b>b</b>', 'a b'],
+      ['a <!--c--> <b>b</b>', 'a b'],
+      ['a <i> </i> <b>b</b>', 'a b'],
+      ['a <img style="display:block"> <b>b</b>', 'a\nb'],
+      // An inline-block's own text starts and ends a line of its own
+      ['a <button></button> <b>b</b>', 'a  b'],
+      ['a<button> X </button>b', 'aXb'],
+      ['a <span style="display:inline-block"></span> <b>b</b>', 'a  b'],
+      ['a<span style="display:inline-block"> X </span>b', 'aXb'],
+      ['a <span style="display:inline-block"> X </span> b', 'a X b'],
+      ['a <span style="display:inline-flex"></span> <b>b</b>', 'a  b'],
+      ['a <span style="display:inline-block"><div>x</div></span> b', 'a \nx\n b'],
+      ['a<span style="display:inline-block">x<div>y</div></span>b', 'ax\ny\nb'],
+      ['a <select><option>x</option></select> <b>b</b>', 'a \nx\n b'],
+      ['<pre>a <input> b</pre>', 'a  b'],
+      ['<span style="text-transform:capitalize">foo <input> <b>bar</b></span>', 'Foo  Bar'],
+    ];
+    const d = document.createElement('div');
+    document.body.appendChild(d);
+    const wrong = [];
+    for (const [html, expected] of cases) {
+      d.innerHTML = html;
+      if (d.innerText !== expected) {
+        wrong.push(`${html} => ${JSON.stringify(d.innerText)}, expected ${JSON.stringify(expected)}`);
+      }
+    }
+    d.innerHTML = '<input id=i>';
+    testing.expectEqual('', document.getElementById('i').innerText);
+    d.remove();
+    testing.expectEqual('', wrong.join('\n'));
+  }
+</script>
+
 <script id=rawTextContext>
   // Setting innerHTML on a raw-text element (script/style/textarea/title) must
   // parse the content in the matching raw-text tokenizer state. In particular a
