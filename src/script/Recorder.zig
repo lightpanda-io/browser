@@ -84,9 +84,11 @@ pub fn reset(self: *Recorder) void {
     _ = self.arena.reset(.retain_capacity);
 }
 
-/// A call that navigated to its `url` is replayed as that `goto`, then the
-/// call without `url` and `timeout`: `page.extract` takes only its schema.
-pub fn record(self: *Recorder, cmd: Command) !void {
+/// When `navigated` is true, a call with a `url` is replayed as that `goto`,
+/// then the call without `url` and `timeout`. `extract` always drops them
+/// because `page.extract` takes only its schema; other tools keep a non-empty
+/// `url` when they didn't reload (e.g. a fragment jump).
+pub fn record(self: *Recorder, cmd: Command, navigated: bool) !void {
     if (!cmd.isRecorded()) return;
     // `isRecorded` guarantees `.tool_call`.
     const tc = cmd.tool_call;
@@ -94,11 +96,14 @@ pub fn record(self: *Recorder, cmd: Command) !void {
     if (!tc.tool.navigatesToUrl() or args != .object) return self.append(cmd);
     const url = args.object.get("url") orelse return self.append(cmd);
 
+    // Zero-filling models send `url: ""` for "no navigation".
+    const has_url = url == .string and url.string.len > 0;
+    if (has_url and !navigated and tc.tool != .extract) return self.append(cmd);
+
     var arena: std.heap.ArenaAllocator = .init(self.allocator);
     defer arena.deinit();
     const aa = arena.allocator();
-    // Zero-filling models send `url: ""` for "no navigation".
-    if (url == .string and url.string.len > 0) {
+    if (has_url and navigated) {
         var goto_args: std.json.ObjectMap = .empty;
         try goto_args.put(aa, "url", url);
         try self.append(Command.fromToolCall(.goto, .{ .object = goto_args }));
@@ -229,9 +234,9 @@ test "record filters state-mutating commands and comments" {
     var recorder: Recorder = .init(std.testing.allocator);
     defer recorder.deinit();
 
-    try recorder.record(parseLine(aa, "/goto https://example.com"));
-    try recorder.record(parseLine(aa, "/tree"));
-    try recorder.record(parseLine(aa, "/click selector='Login'"));
+    try recorder.record(parseLine(aa, "/goto https://example.com"), true);
+    try recorder.record(parseLine(aa, "/tree"), false);
+    try recorder.record(parseLine(aa, "/click selector='Login'"), false);
     try recorder.recordComment("search for login");
 
     try std.testing.expectEqualStrings(
@@ -244,7 +249,7 @@ test "record filters state-mutating commands and comments" {
     try std.testing.expectEqualStrings("", recorder.bytes());
     try std.testing.expectEqual(@as(u32, 0), recorder.lines);
 
-    try recorder.record(parseLine(aa, "/scroll y=200"));
+    try recorder.record(parseLine(aa, "/scroll y=200"), false);
     try std.testing.expectEqualStrings("const page = new Page();\npage.scroll({ y: 200 });\n", recorder.bytes());
     try std.testing.expectEqual(@as(u32, 2), recorder.lines);
 }
@@ -270,7 +275,34 @@ test "record replays a navigating call as goto, then the call without url" {
     const args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
         \\{"url":"https://example.com/","timeout":5000,"schema":{"title":"h1"}}
     , .{});
-    try recorder.record(Command.fromToolCall(.extract, args));
+    try recorder.record(Command.fromToolCall(.extract, args), true);
+    try std.testing.expectEqualStrings(
+        "const page = new Page();\nawait page.goto(\"https://example.com/\");\npage.extract({ title: \"h1\" });\n",
+        recorder.bytes(),
+    );
+}
+
+test "record does not emit a second goto when the call did not navigate" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    var recorder: Recorder = .init(std.testing.allocator);
+    defer recorder.deinit();
+
+    try recorder.record(parseLine(aa, "/goto https://example.com/"), true);
+    try recorder.record(parseLine(aa, "/screenshot url=https://example.com/ path=test.png"), false);
+    try std.testing.expectEqualStrings(
+        "const page = new Page();\nawait page.goto(\"https://example.com/\");\npage.screenshot({ path: \"test.png\", url: \"https://example.com/\" });\n",
+        recorder.bytes(),
+    );
+
+    recorder.reset();
+    try recorder.record(parseLine(aa, "/goto https://example.com/"), true);
+    const extract_args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"https://example.com/","timeout":5000,"schema":{"title":"h1"}}
+    , .{});
+    try recorder.record(Command.fromToolCall(.extract, extract_args), false);
     try std.testing.expectEqualStrings(
         "const page = new Page();\nawait page.goto(\"https://example.com/\");\npage.extract({ title: \"h1\" });\n",
         recorder.bytes(),
@@ -287,7 +319,7 @@ test "record drops an empty url without a goto" {
     const args = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(),
         \\{"url":"","schema":{"title":"h1"}}
     , .{});
-    try recorder.record(Command.fromToolCall(.extract, args));
+    try recorder.record(Command.fromToolCall(.extract, args), false);
     try std.testing.expectEqualStrings("const page = new Page();\npage.extract({ title: \"h1\" });\n", recorder.bytes());
 }
 
@@ -300,7 +332,7 @@ test "record emits multi-line extract as JavaScript" {
     defer recorder.deinit();
 
     const cmd_str = "/extract schema='{\n  \"title\": \"span.title\",\n  \"desc\": \"p.description\"\n}'";
-    try recorder.record(parseLine(aa, cmd_str));
+    try recorder.record(parseLine(aa, cmd_str), false);
 
     try std.testing.expectEqualStrings(
         "const page = new Page();\npage.extract({ title: \"span.title\", desc: \"p.description\" });\n",
@@ -347,8 +379,8 @@ test "record downgrades goto before waitForSelector to domcontentloaded" {
     var recorder: Recorder = .init(std.testing.allocator);
     defer recorder.deinit();
 
-    try recorder.record(parseLine(aa, "/goto https://example.com"));
-    try recorder.record(parseLine(aa, "/waitForSelector .story"));
+    try recorder.record(parseLine(aa, "/goto https://example.com"), true);
+    try recorder.record(parseLine(aa, "/waitForSelector .story"), false);
 
     try std.testing.expectEqualStrings(
         "const page = new Page();\nawait page.goto({ url: \"https://example.com\", waitUntil: \"domcontentloaded\" });\npage.waitForSelector(\".story\");\n",
@@ -364,8 +396,8 @@ test "record keeps the load wait when goto is followed by extract" {
     var recorder: Recorder = .init(std.testing.allocator);
     defer recorder.deinit();
 
-    try recorder.record(parseLine(aa, "/goto https://example.com"));
-    try recorder.record(parseLine(aa, "/extract schema='{\"title\": \"h1\"}'"));
+    try recorder.record(parseLine(aa, "/goto https://example.com"), true);
+    try recorder.record(parseLine(aa, "/extract schema='{\"title\": \"h1\"}'"), false);
 
     try std.testing.expectEqualStrings(
         "const page = new Page();\nawait page.goto(\"https://example.com\");\npage.extract({ title: \"h1\" });\n",
@@ -381,8 +413,8 @@ test "record awaits evaluate" {
     var recorder: Recorder = .init(std.testing.allocator);
     defer recorder.deinit();
 
-    try recorder.record(parseLine(aa, "/goto https://example.com"));
-    try recorder.record(parseLine(aa, "/evaluate script='document.title'"));
+    try recorder.record(parseLine(aa, "/goto https://example.com"), true);
+    try recorder.record(parseLine(aa, "/evaluate script='document.title'"), false);
 
     try std.testing.expectEqualStrings(
         "const page = new Page();\nawait page.goto(\"https://example.com\");\nawait page.evaluate(\"document.title\");\n",
@@ -398,8 +430,8 @@ test "record preserves an explicit waitUntil on goto" {
     var recorder: Recorder = .init(std.testing.allocator);
     defer recorder.deinit();
 
-    try recorder.record(parseLine(aa, "/goto https://example.com waitUntil=networkidle"));
-    try recorder.record(parseLine(aa, "/waitForSelector .story"));
+    try recorder.record(parseLine(aa, "/goto https://example.com waitUntil=networkidle"), true);
+    try recorder.record(parseLine(aa, "/waitForSelector .story"), false);
 
     try std.testing.expectEqualStrings(
         "const page = new Page();\nawait page.goto({ url: \"https://example.com\", waitUntil: \"networkidle\" });\npage.waitForSelector(\".story\");\n",
@@ -415,7 +447,7 @@ test "trailing goto is flushed unmodified by bytes" {
     var recorder: Recorder = .init(std.testing.allocator);
     defer recorder.deinit();
 
-    try recorder.record(parseLine(aa, "/goto https://example.com"));
+    try recorder.record(parseLine(aa, "/goto https://example.com"), true);
     try std.testing.expectEqualStrings(
         "const page = new Page();\nawait page.goto(\"https://example.com\");\n",
         recorder.bytes(),
@@ -435,7 +467,7 @@ test "record scrubs literal LP_* values in JavaScript calls" {
     var recorder: Recorder = .init(std.testing.allocator);
     defer recorder.deinit();
 
-    try recorder.record(parseLine(aa, "/fill selector='#user' value='secret-user'"));
+    try recorder.record(parseLine(aa, "/fill selector='#user' value='secret-user'"), false);
     try std.testing.expectEqualStrings(
         "const page = new Page();\npage.fill({ selector: \"#user\", value: \"$LP_RECORDER_COMMAND_TEST\" });\n",
         recorder.bytes(),

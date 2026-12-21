@@ -645,7 +645,7 @@ fn gotoStart(self: *Agent, url: [:0]const u8) bool {
         self.terminal.printError("could not open {s}: {s}", .{ url, result.text });
         return false;
     }
-    self.recordSaveCommand(Command.fromToolCall(.goto, args));
+    self.recordSaveCommand(Command.fromToolCall(.goto, args), true);
     return true;
 }
 
@@ -840,7 +840,7 @@ fn runRepl(self: *Agent) void {
                         .selector = result.selector,
                         .replay_args = result.replay_args,
                     });
-                    if (saveCommand(aa, tc.tool, replayable, result.navigated)) |to_record| self.recordSaveCommand(to_record);
+                    if (saveCommand(aa, tc.tool, replayable, result.navigated)) |to_record| self.recordSaveCommand(to_record, result.navigated);
                 }
                 const seen = tc.forModel(aa, command_text) catch continue :repl;
                 self.recordSlashToolCall(seen.line, tc.name(), seen.args, result) catch |err| {
@@ -1784,8 +1784,8 @@ fn withSelector(arena: std.mem.Allocator, args: ?std.json.Value, selector: ?[]co
     return .{ .object = rewritten };
 }
 
-fn recordSaveCommand(self: *Agent, cmd: Command) void {
-    self.save_buffer.record(cmd) catch |err| self.logSaveBufferError(err);
+fn recordSaveCommand(self: *Agent, cmd: Command, navigated: bool) void {
+    self.save_buffer.record(cmd, navigated) catch |err| self.logSaveBufferError(err);
 }
 
 /// Synthesize the `goto` a navigating read tool performed (`markdown {url}`, …)
@@ -2223,7 +2223,7 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
             if (tool == .extract and saved.no_data) {
                 self.recordSaveComment("This extract returned no data: its selectors match nothing on the page.");
             }
-            self.recordSaveCommand(cmd);
+            self.recordSaveCommand(cmd, saved.navigated);
         }
     }
 
