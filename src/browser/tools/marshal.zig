@@ -26,6 +26,7 @@ const lp = @import("../../lightpanda.zig");
 const NodeRegistry = @import("../../NodeRegistry.zig");
 const tools = @import("../tools.zig");
 const Tool = tools.Tool;
+const libc = @import("../../sys/libc.zig");
 const string = @import("../../string.zig");
 const testing = @import("../../testing.zig");
 const log = lp.log;
@@ -237,12 +238,12 @@ pub fn normalizeArgs(arena: std.mem.Allocator, tool: Tool, args: ?std.json.Value
     return .{ .object = new_obj };
 }
 
-/// Walks `std.c.environ` (live) and dupes names into `arena` — `setenv`
+/// Walks the C runtime's environ (live) and dupes names into `arena` — `setenv`
 /// can free both the environ array and its entry strings, so a captured
 /// `std.os.environ` slice or name pointers into entries would dangle.
 pub fn lpEnvNames(arena: std.mem.Allocator) error{OutOfMemory}![]const []const u8 {
     var env_names: std.ArrayList([]const u8) = .empty;
-    var ptr = std.c.environ;
+    var ptr = libc.environ();
     while (ptr[0]) |entry| : (ptr += 1) {
         const line = std.mem.span(entry);
         const eq_idx = std.mem.findScalar(u8, line, '=') orelse continue;
