@@ -1785,10 +1785,13 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
             break :blk input.naturalSize(axis, style_manager.computedFontSize(self));
         } else if (self.is(Html.TextArea)) |textarea|
             textarea.naturalSize(axis, style_manager.computedFontSize(self))
+        else if (self.is(Html.Select)) |select|
+            select.naturalSize(axis, style_manager.computedFontSize(self), frame)
         else
             null;
         if (natural) |size| {
-            return .{ .value = size + style_manager.boxEdges(self, axis).padding.px };
+            // A select's options are its list, not its content: they don't size it
+            return .{ .value = size + style_manager.boxEdges(self, axis).padding.px, .explicit = self.is(Html.Select) != null };
         }
     }
     return .{ .value = 5.0 };

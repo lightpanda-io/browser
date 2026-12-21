@@ -1161,6 +1161,7 @@ const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAs
     .{"open"},  .{"popover"}, .{"width"}, .{"height"}, .{"font-size"},
     .{"clear"},
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
+    .{"multiple"}, // a select's: a menu list or a list box (inMenuList)
 });
 
 /// When an attribute changes, we only want to invalidate the caches if we care
@@ -7158,6 +7159,22 @@ fn Group(comptime Spec: type) type {
 }
 
 /// Not rendered whatever its display: see Cascaded.never_rendered.
+/// An option or optgroup of a drop-down select (a menu list), or an option in such an optgroup:
+/// the select shows its chosen option itself, so their text is laid out nowhere (see
+/// Range.measureText; they're still in innerText, the accessibility tree, and can be chosen).
+pub fn inMenuList(el: *Element) bool {
+    switch (el.getTag()) {
+        .option, .optgroup, .hr => {},
+        else => return false,
+    }
+    var parent = el.parentElement() orelse return false;
+    if (parent.getTag() == .optgroup) {
+        parent = parent.parentElement() orelse return false;
+    }
+    const select = parent.is(Element.Html.Select) orelse return false;
+    return select.isMenuList();
+}
+
 pub fn neverRendered(el: *Element) bool {
     return el.getTag() == .noscript or inClosedDetails(el);
 }
