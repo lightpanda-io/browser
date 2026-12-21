@@ -582,6 +582,7 @@ pub const page_methods = [_]PageMethod{
 /// Property carrying a page handle's claim on a live frame. Numeric while the
 /// page is navigated; absent/undefined once never-navigated or closed.
 const frame_id_key = "__lpFrameId";
+const status_key = "status";
 
 /// `page.close()`: stale the wrapper so later method calls error. A single
 /// synchronous page has no popups to free; the active page is reclaimed on the
@@ -590,6 +591,7 @@ fn invokeClose(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
     const context = v8.v8__Isolate__GetCurrentContext(self.env.isolate.handle) orelse return;
     const this = v8.v8__FunctionCallbackInfo__This(info) orelse return;
     self.setObjectProperty(context, this, frame_id_key, self.env.isolate.initUndefined()) catch {};
+    self.setObjectProperty(context, this, status_key, self.env.isolate.initUndefined()) catch {};
 }
 
 fn invoke(self: *Runtime, tool: BrowserTool, info: *const v8.FunctionCallbackInfo) void {
@@ -985,6 +987,11 @@ fn settlePending(self: *Runtime, context: *const v8.Context, pending: *PendingGo
                 result = .internal;
                 break :done;
             };
+            self.bindStatus(context, this, frame.?._http_status) catch {
+                self.rejectResolver(context, resolver, "internal: page bind failed");
+                result = .internal;
+                break :done;
+            };
             self.resolveResolver(context, resolver, @ptrCast(this));
         },
         .failed => self.rejectResolver(context, resolver, "navigation failed"),
@@ -1041,6 +1048,14 @@ fn bindFrameId(self: *Runtime, context: *const v8.Context, this: *const v8.Objec
     const value = v8.v8__Integer__NewFromUnsigned(self.env.isolate.handle, frame_id) orelse
         return error.RuntimeInitFailed;
     return self.setObjectProperty(context, this, frame_id_key, @ptrCast(value));
+}
+
+fn bindStatus(self: *Runtime, context: *const v8.Context, this: *const v8.Object, status: ?u16) InitError!void {
+    const value: *const v8.Value = if (status) |code|
+        @ptrCast(v8.v8__Integer__NewFromUnsigned(self.env.isolate.handle, code) orelse return error.RuntimeInitFailed)
+    else
+        self.env.isolate.initNull();
+    return self.setObjectProperty(context, this, status_key, value);
 }
 
 /// The receiver's own frame, or a thrown error when it has none: sibling pages
@@ -2576,4 +2591,25 @@ test "agent script runtime: top-level await runs in an async wrapper" {
         \\return x + 2;
     );
     try testing.expectString("42\n", sink.written());
+}
+
+test "agent script runtime: page.goto exposes the HTTP status" {
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\const ok = await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\if (ok !== page) throw new Error("expected goto to resolve the page handle");
+        \\if (ok.status !== 200) throw new Error("expected status 200, got " + ok.status);
+        \\
+        \\const { status } = await page.goto("http://localhost:9582/download_tool/missing");
+        \\if (status !== 404) throw new Error("expected status 404, got " + status);
+        \\
+        \\const { status: blankStatus } = await page.goto("about:blank");
+        \\if (blankStatus !== null) throw new Error("expected null status for about:blank, got " + blankStatus);
+    );
 }
