@@ -1919,34 +1919,118 @@ const BoxReach = enum(u8) {
         return if (memos.contains(.geometry) or memos.contains(.transform)) .hit else .none;
     }
 
-    // Field by field what property_reach says of the properties they parse:
-    // a field not listed here moves a box.
+    fn ofReach(reach: Reach) BoxReach {
+        return switch (reach) {
+            .none => .none,
+            .hit => .hit,
+            .heights, .layout => .layout,
+        };
+    }
+
+    // Field by field (see Reach)
     fn of(declared: *const Declarations) BoxReach {
         var reach: BoxReach = .none;
         inline for (group_fields) |group| {
             const fields = @field(declared, group);
             inline for (@typeInfo(@TypeOf(fields)).@"struct".field_names) |field| {
-                const moves: BoxReach = comptime moves: {
-                    @setEvalBranchQuota(10_000);
-                    if (std.mem.eql(u8, group, "touch_action")) {
-                        break :moves .none;
-                    }
-                    for ([_][]const u8{ "visibility_hidden", "opacity_zero", "pointer_events_none", "overscroll_x_contains", "overscroll_y_contains", "z_index" }) |neutral| {
-                        if (std.mem.eql(u8, field, neutral)) {
-                            break :moves .none;
-                        }
-                    }
-                    if (std.mem.eql(u8, group, "transform") or (std.mem.eql(u8, group, "geometry") and (std.mem.eql(u8, field, "top") or std.mem.eql(u8, field, "bottom")))) {
-                        break :moves .hit;
-                    }
-                    break :moves .layout;
-                };
+                const moves: BoxReach = comptime .ofReach(Reach.ofDeclared(group, field));
                 if (moves != .none and @field(fields, field) != null) {
                     reach = reach.widest(moves);
                 }
             }
         }
         return reach;
+    }
+};
+
+/// What a change to one value reaches past its group's memo. Each group lists
+/// its fields that don't reach the layout (Declared.reaches), with the
+/// properties setting them: the reach of a declared field, of a computed
+/// field and of a property all come from that one list. Not listed: .layout.
+const Reach = enum(u8) {
+    // Order matters: narrowest to widest.
+    none, // nothing layout or a hit band keeps: visibility, opacity, z-index...
+    // Applied on every read, never cached (a vertical inset: layout.boxTop,
+    // layout.insetHeight; a transform's translations: layout.translateShift),
+    // but a hit band holds the top
+    hit,
+    heights, // the vertical layout, not the widths
+    layout,
+
+    const Field = struct {
+        // In the group's Declared
+        field: []const u8,
+        // In its Computed, when the name differs
+        computed: ?[]const u8 = null,
+        reach: Reach,
+        // The properties setting it, which set nothing wider: a shorthand
+        // that also sets a field not listed here is left out
+        properties: []const []const u8,
+    };
+
+    fn ofDeclared(comptime group: []const u8, comptime field: []const u8) Reach {
+        @setEvalBranchQuota(100_000);
+        for (@FieldType(Declarations, group).reaches) |listed| {
+            if (std.mem.eql(u8, listed.field, field)) {
+                return listed.reach;
+            }
+        }
+        return .layout;
+    }
+
+    fn ofComputed(comptime group: []const u8, comptime field: []const u8) Reach {
+        @setEvalBranchQuota(100_000);
+        for (@FieldType(Declarations, group).reaches) |listed| {
+            if (std.mem.eql(u8, listed.computed orelse listed.field, field)) {
+                return listed.reach;
+            }
+        }
+        return .layout;
+    }
+
+    // The widest of the fields listing it
+    fn ofProperty(comptime group: []const u8, comptime name: []const u8) Reach {
+        @setEvalBranchQuota(100_000);
+        var reach: ?Reach = null;
+        for (@FieldType(Declarations, group).reaches) |listed| {
+            for (listed.properties) |property| {
+                if (std.mem.eql(u8, property, name)) {
+                    reach = if (reach) |r| @fromBackingInt(@max(@backingInt(r), @backingInt(listed.reach))) else listed.reach;
+                }
+            }
+        }
+        return reach orelse .layout;
+    }
+
+    // The memos reading a value of `group`'s with this reach
+    fn memos(comptime self: Reach, comptime group: []const u8) Memos {
+        var result: Memos = .initOne(@field(Memo, group));
+        switch (self) {
+            .none, .hit => {},
+            .heights => result.insert(.heights),
+            .layout => result.insert(.layout),
+        }
+        return result;
+    }
+
+    // A name that doesn't exist would read as not listed: .layout
+    comptime {
+        @setEvalBranchQuota(100_000);
+        for (group_fields) |group| {
+            const Spec = @FieldType(Declarations, group);
+            const Computed = @FieldType(StyleManager, group).Computed;
+            for (Spec.reaches) |listed| {
+                std.debug.assert(@hasField(Spec, listed.field));
+                std.debug.assert(@hasField(Computed, listed.computed orelse listed.field));
+                for (listed.properties) |property| {
+                    var declared = false;
+                    for (Spec.names) |name| {
+                        declared = declared or std.mem.eql(u8, name, property);
+                    }
+                    std.debug.assert(declared);
+                }
+            }
+        }
     }
 };
 
@@ -2267,7 +2351,7 @@ fn ownValuesChanged(self: *StyleManager, el: *Element, groups: Memos) ?OwnChange
             if (group.memo.contains(el) == false) {
                 return null;
             }
-            if (G.Cascaded != G.Computed and parent != null and group.memo.contains(parent.?) == false) {
+            if (G.inherits and parent != null and group.memo.contains(parent.?) == false) {
                 return null;
             }
         }
@@ -2327,7 +2411,7 @@ fn dropInheritors(self: *StyleManager, el: *Element, change: *const OwnChange) b
     inline for (group_fields) |field| {
         const group = &@field(self, field);
         const G = @TypeOf(group.*);
-        if (G.Cascaded != G.Computed and change.reach.contains(@field(Memo, field))) {
+        if (G.inherits and change.reach.contains(@field(Memo, field))) {
             const new = group.memo.get(el).?;
             self.dropInherited(&group.memo, el.asNode());
             group.memo.restore(el, new);
@@ -2336,45 +2420,15 @@ fn dropInheritors(self: *StyleManager, el: *Element, change: *const OwnChange) b
     return true;
 }
 
-// The memos reading a group's computed field: property_reach, for the
-// properties it's computed from.
+// The memos reading a group's computed field
 fn fieldReach(comptime group: []const u8, comptime field: []const u8) Memos {
-    @setEvalBranchQuota(10_000);
-    var memos: Memos = .initOne(@field(Memo, group));
-    if (fieldMovesBox(group, field) == false) {
-        return memos;
-    }
-    // A transform and a vertical inset are applied on every read (see
-    // property_reach)
-    if (std.mem.eql(u8, group, "transform")) {
-        return memos;
-    }
-    for ([_][]const u8{ "top", "bottom" }) |name| {
-        if (std.mem.eql(u8, field, name)) {
-            return memos;
-        }
-    }
-    for ([_][]const u8{ "height", "min_height", "max_height" }) |name| {
-        if (std.mem.eql(u8, group, "geometry") and std.mem.eql(u8, field, name)) {
-            memos.insert(.heights);
-            return memos;
-        }
-    }
-    memos.insert(.layout);
-    return memos;
+    return Reach.ofComputed(group, field).memos(group);
 }
 
-// BoxReach.of, for a computed field
+// Whether a computed field places a box (see BoxReach.of): a hit reads the
+// others as it goes
 fn fieldMovesBox(comptime group: []const u8, comptime field: []const u8) bool {
-    if (std.mem.eql(u8, group, "touch_action")) {
-        return false;
-    }
-    for ([_][]const u8{ "visibility_hidden", "pointer_events_none", "in_opacity_zero", "overscroll_x_contains", "overscroll_y_contains", "z_index" }) |name| {
-        if (std.mem.eql(u8, field, name)) {
-            return false;
-        }
-    }
-    return true;
+    return Reach.ofComputed(group, field) != .none;
 }
 
 // The subjects the changed classes of one classChanged can reach
@@ -3197,12 +3251,10 @@ fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, boxes: *BoxScop
             .layout, .heights => layout.insert(memo),
             inline else => |m| {
                 const group = &@field(self, @tagName(m));
-                switch (m) {
-                    // Entries hold the element's own values
-                    .geometry, .text, .grid, .container, .transform, .enclosure => _ = group.memo.remove(el),
-                    // Entries hold resolved values: el's reach its descendants
-                    .visibility, .touch_action, .text_wrap => self.dropInherited(&group.memo, node),
-                    .layout, .heights => unreachable,
+                if (comptime @TypeOf(group.*).inherits) {
+                    self.dropInherited(&group.memo, node);
+                } else {
+                    _ = group.memo.remove(el);
                 }
             },
         }
@@ -3449,7 +3501,7 @@ pub fn inlineStyleWritten(self: *StyleManager, el: *Element, id: properties.Id) 
 }
 
 // A left or right only places the box, applied on every read like a top
-// (see property_reach), unless the box is pinned on both sides: it then
+// (see Reach), unless the box is pinned on both sides: it then
 // stretches between them, and that width is cached (see widthSizing).
 fn insetOnlyMoves(self: *StyleManager, el: *Element, id: properties.Id) bool {
     return switch (id) {
@@ -3625,15 +3677,15 @@ fn invalidateInline(self: *StyleManager, el: *Element, reach_: Memos, moves_box:
             inline else => |m| {
                 const group = &@field(self, @tagName(m));
                 // A stale memo: the next read clears it
-                if (group.fresh(self.frame)) switch (m) {
-                    // Entries hold the element's own values. el1.style.width =
-                    // '100px' might change the bounding rect of its parent or
-                    // children, but not their styles.
-                    .geometry, .text, .grid, .container, .transform, .enclosure => _ = group.memo.remove(el),
-                    // Entries hold resolved values: el's reach its descendants
-                    .visibility, .touch_action, .text_wrap => self.dropInherited(&group.memo, el.asNode()),
-                    .layout, .heights => unreachable,
-                };
+                if (group.fresh(self.frame)) {
+                    if (comptime @TypeOf(group.*).inherits) {
+                        self.dropInherited(&group.memo, el.asNode());
+                    } else {
+                        // el1.style.width = '100px' might change the bounding
+                        // rect of its parent or children, but not their styles.
+                        _ = group.memo.remove(el);
+                    }
+                }
             },
         }
     }
@@ -4013,16 +4065,9 @@ fn itemsResized(self: *StyleManager, column: *Element) void {
 /// reaches nothing. A custom property reaches what
 /// the properties reading it through var() do, see varReach.
 const property_reach = blk: {
-    // layout reads everything, except what we explicitly ignore (safer option)
-    // A vertical inset moves a positioned box, or sizes one with both, and
-    // both are applied on every read (layout.boxTop, layout.insetHeight),
-    // never cached. So are a transform's translations (layout.translateShift).
-    // z-index only orders a hit.
-    const layout_ignores = [_]properties.Id{ .@"z-index", .visibility, .opacity, .@"pointer-events", .@"touch-action", .@"overscroll-behavior-x", .@"overscroll-behavior-y", .top, .bottom, .@"inset-block", .@"inset-block-start", .@"inset-block-end", .transform, .translate };
-
     // font-size isn't cascaded by any group, but text wraps at it
     const names = Declarations.names ++ [_][]const u8{ "font", "font-size" };
-    @setEvalBranchQuota(names.len * names.len * 100);
+    @setEvalBranchQuota(names.len * names.len * 200);
 
     var result: [properties.known_count]Memos = @splat(.empty);
     for (names) |name| {
@@ -4031,17 +4076,16 @@ const property_reach = blk: {
             const Spec = @FieldType(Declarations, field);
             for (Spec.names) |declared| {
                 if (std.mem.eql(u8, name, declared)) {
-                    memos.insert(@field(Memo, field));
+                    // layout reads everything, except what the group lists
+                    // (the safer option)
+                    memos = memos.unionWith(Reach.ofProperty(field, name).memos(field));
                 }
             }
         }
-        const id = @field(properties.Id, name);
-        if (std.mem.findScalar(properties.Id, &layout_ignores, id) == null) {
-            // a height reaches only the vertical layout, not the widths
-            const height = id == .height or id == .@"min-height" or id == .@"max-height";
-            memos.insert(if (height) .heights else .layout);
+        if (memos.count() == 0) {
+            memos.insert(.layout);
         }
-        result[@backingInt(id)] = memos;
+        result[@backingInt(@field(properties.Id, name))] = memos;
     }
     // An axis shorthand reaches what its longhands do
     for (properties.axis_shorthands) |shorthand| {
@@ -7394,6 +7438,10 @@ fn Group(comptime Spec: type) type {
         const Stored = if (@hasDecl(Spec, "Stored")) Spec.Stored else Computed;
         // The element's own value, only used while resolving, never stored
         const Cascaded = if (@hasDecl(Spec, "Cascaded")) Spec.Cascaded else Computed;
+        // Whether entries hold resolved values, an ancestor's included: then
+        // an element's reach its descendants' entries. Otherwise they hold
+        // the element's own.
+        const inherits = Cascaded != Computed;
         const Field = std.meta.FieldEnum(Declared);
         const fields = @typeInfo(Declared).@"struct".field_names;
 
@@ -9825,6 +9873,12 @@ const Visibility = struct {
         // A shorthand comes before its longhands, so a later longhand wins
         const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "position", "float", "content-visibility" };
 
+        const reaches = [_]Reach.Field{
+            .{ .field = "visibility_hidden", .reach = .none, .properties = &.{"visibility"} },
+            .{ .field = "opacity_zero", .computed = "in_opacity_zero", .reach = .none, .properties = &.{"opacity"} },
+            .{ .field = "pointer_events_none", .reach = .none, .properties = &.{"pointer-events"} },
+        };
+
         // Null for an invalid value: the declaration is dropped
         keyword: ?DisplayKeyword = null,
         flex_column: ?bool = null,
@@ -10088,6 +10142,19 @@ const Visibility = struct {
 const Geometry = struct {
     const Declared = struct {
         const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing", "aspect-ratio", "clear" };
+
+        // z-index only orders a hit. A left or a right is cached when the
+        // other side pins the box too (see insetOnlyMoves).
+        const reaches = [_]Reach.Field{
+            .{ .field = "overscroll_x_contains", .reach = .none, .properties = &.{"overscroll-behavior-x"} },
+            .{ .field = "overscroll_y_contains", .reach = .none, .properties = &.{"overscroll-behavior-y"} },
+            .{ .field = "z_index", .reach = .none, .properties = &.{"z-index"} },
+            .{ .field = "top", .reach = .hit, .properties = &.{ "top", "inset-block", "inset-block-start" } },
+            .{ .field = "bottom", .reach = .hit, .properties = &.{ "bottom", "inset-block", "inset-block-end" } },
+            .{ .field = "height", .reach = .heights, .properties = &.{"height"} },
+            .{ .field = "min_height", .reach = .heights, .properties = &.{"min-height"} },
+            .{ .field = "max_height", .reach = .heights, .properties = &.{"max-height"} },
+        };
 
         overflow_x_scrolls: ?bool = null,
         overflow_x_clips: ?bool = null,
@@ -10690,6 +10757,11 @@ const TouchAction = struct {
     const Declared = struct {
         const names = [_][]const u8{"touch-action"};
 
+        const reaches = [_]Reach.Field{
+            .{ .field = "pan_x_blocked", .reach = .none, .properties = &.{"touch-action"} },
+            .{ .field = "pan_y_blocked", .reach = .none, .properties = &.{"touch-action"} },
+        };
+
         pan_x_blocked: ?bool = null,
         pan_y_blocked: ?bool = null,
 
@@ -10747,6 +10819,7 @@ const TouchAction = struct {
 const Text = struct {
     const Declared = struct {
         const names = [_][]const u8{"text-transform"};
+        const reaches = [_]Reach.Field{};
 
         text_transform: ?TextTransform = null,
 
@@ -10774,6 +10847,7 @@ const Text = struct {
 const TextWrap = struct {
     const Declared = struct {
         const names = [_][]const u8{ "white-space", "white-space-collapse", "text-wrap-mode", "text-wrap" };
+        const reaches = [_]Reach.Field{};
 
         text_wrap_mode: ?WrapMode = null,
         white_space_collapse: ?SpaceCollapse = null,
@@ -10933,6 +11007,7 @@ const Enclosure = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
         const names = [_][]const u8{ "contain", "columns", "column-count", "column-width" };
+        const reaches = [_]Reach.Field{};
 
         contained: ?bool = null,
         column_count: ?bool = null,
@@ -10989,6 +11064,13 @@ const Enclosure = struct {
 const Transform = struct {
     const Declared = struct {
         const names = [_][]const u8{ "transform", "translate" };
+
+        const reaches = [_]Reach.Field{
+            .{ .field = "transform_x", .reach = .hit, .properties = &.{"transform"} },
+            .{ .field = "transform_y", .reach = .hit, .properties = &.{"transform"} },
+            .{ .field = "translate_x", .reach = .hit, .properties = &.{"translate"} },
+            .{ .field = "translate_y", .reach = .hit, .properties = &.{"translate"} },
+        };
 
         transform_x: ?Length = null,
         transform_y: ?Length = null,
@@ -11130,6 +11212,7 @@ pub const Container = struct {
     pub const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
         const names = [_][]const u8{ "container", "container-type", "container-name" };
+        const reaches = [_]Reach.Field{};
 
         kind: ?Kind = null,
         named: ?Names = null,
@@ -11261,6 +11344,7 @@ const Grid = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
         const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self" };
+        const reaches = [_]Reach.Field{};
 
         tracks: ?u8 = null,
         fill_px: ?u16 = null,
