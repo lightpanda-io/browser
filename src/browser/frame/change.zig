@@ -77,7 +77,7 @@ pub const Tallies = std.EnumArray(Cause, Tally);
 
 // Counted only for a page whose line gets written (see report)
 inline fn counting() bool {
-    return log.enabled(.frame, .debug);
+    return (comptime lp.IS_DEBUG) and log.enabled(.frame, .debug);
 }
 
 fn scoped(frame: *Frame, cause: Cause) void {
