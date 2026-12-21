@@ -256,6 +256,7 @@ pub const List = struct {
         const is_id = shouldAddToIdMap(result.normalized, element);
 
         var entry: *Entry = undefined;
+        var changed = true;
         var old_value: ?String = null;
         if (result.entry) |e| {
             // the old bytes are arena-owned or static; they outlive this update
@@ -263,14 +264,9 @@ pub const List = struct {
             if (is_id) {
                 owner.removeElementId(element, e.value());
             }
-            const bytes = value.str();
-            const old = e.value();
-            // Reject a changed suffix before scanning a long common prefix.
-            if (bytes.len != old.len or
-                (bytes.len > 0 and bytes[bytes.len - 1] != old[old.len - 1]) or
-                !value.eql(old_value.?))
-            {
-                e.setValue(try owner.dupeString(bytes));
+            changed = !value.eql(old_value.?);
+            if (changed) {
+                e.setValue(try owner.dupeString(value.str()));
             }
             entry = e;
 
@@ -300,11 +296,14 @@ pub const List = struct {
             };
             try owner.addElementId(parent, element, entry.value());
         }
+        const attr_name = String.wrap(name);
+        const stored = String.wrap(entry.value());
         switch (change) {
-            .dom => Frame.change.attributeSet(element, .wrap(name), old_value, .wrap(entry.value()), owner),
+            .dom => if (changed) Frame.change.attributeSet(element, attr_name, old_value, stored, owner),
             .layout => Frame.change.inertStyleSet(element, owner),
         }
-        owner.attributeChange(element, .wrap(name), .wrap(entry.value()), old_value);
+        // Observers and custom elements still see same-value writes.
+        owner.attributeChange(element, attr_name, stored, old_value);
         return name;
     }
 

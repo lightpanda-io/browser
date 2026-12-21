@@ -108,12 +108,6 @@ pub fn report(tallies: *const Tallies) void {
 }
 
 pub fn attributeSet(element: *Element, name: String, old: ?String, new: String, frame: *Frame) void {
-    if (old) |o| {
-        if (o.eql(new)) {
-            // Nothing that reads attributes can tell.
-            return;
-        }
-    }
     // By pointer: a short String's str() points into it
     attributeChanged(element, name, if (old) |*o| o.str() else null, new.str(), frame);
 }
