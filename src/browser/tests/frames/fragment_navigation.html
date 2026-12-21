@@ -134,3 +134,52 @@
     });
   }
 </script>
+
+<script>
+  // Clicks an <a href=""> inside `frame`: the empty href resolves against
+  // the frame's own document URL, without its fragment.
+  function clickEmptyHref(frame) {
+    const link = frame.contentDocument.createElement('a');
+    link.setAttribute('href', '');
+    frame.contentDocument.body.appendChild(link);
+    link.click();
+  }
+</script>
+
+<script id=empty_href_reloads type=module>
+  {
+    const state = await testing.async();
+    const frame = await loadFrame('empty_href_frame', '/echo_method');
+    const initial_document = frame.contentDocument;
+    frame.contentWindow.marker = 'before click';
+
+    frame.onload = () => state.resolve();
+    clickEmptyHref(frame);
+
+    await state.done(() => {
+      testing.expectEqual(false, frame.contentDocument === initial_document);
+      testing.expectEqual(undefined, frame.contentWindow.marker);
+      testing.expectEqual('/echo_method', frame.contentWindow.location.pathname);
+      testing.expectEqual('', frame.contentWindow.location.hash);
+    });
+  }
+</script>
+
+<script id=empty_href_drops_fragment type=module>
+  {
+    // The empty href has no fragment, so from /echo_method#a it is a real
+    // navigation, not a fragment one.
+    const state = await testing.async();
+    const frame = await loadFrame('empty_href_fragment_frame', '/echo_method#a');
+    testing.expectEqual('#a', frame.contentWindow.location.hash);
+    const initial_document = frame.contentDocument;
+
+    frame.onload = () => state.resolve();
+    clickEmptyHref(frame);
+
+    await state.done(() => {
+      testing.expectEqual(false, frame.contentDocument === initial_document);
+      testing.expectEqual('', frame.contentWindow.location.hash);
+    });
+  }
+</script>
