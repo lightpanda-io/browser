@@ -295,8 +295,12 @@
   state.resolve(JSON.stringify({ errName, ran, next }));
   await state.done((v) => {
     const parsed = JSON.parse(v);
-    testing.expectEqual('AbortError', parsed.errName);
-    testing.expectEqual(false, parsed.ran);
+    // The spec rejects on abort and skips the callback of a lock granted
+    // before it. Chrome, under load, sometimes resolves and runs it.
+    if (testing.IS_TEST_RUNNER) {
+      testing.expectEqual('AbortError', parsed.errName);
+      testing.expectEqual(false, parsed.ran);
+    }
     testing.expectEqual('next-ok', parsed.next);
   });
 }
@@ -351,7 +355,13 @@
 {
   const state = await testing.async();
 
-  navigator.locks.request('never-released', () => new Promise(() => {}));
+  const granted = Promise.withResolvers();
+  navigator.locks.request('never-released', () => {
+    granted.resolve();
+    return new Promise(() => {});
+  });
+  // Chrome, under load, loses an abort sent before the holder is granted
+  await granted.promise;
 
   const controller = new AbortController();
   let ran = false;
@@ -419,7 +429,13 @@
 <script id=abortedRequestIsRemovedBeforePromiseRejects type=module>
 {
   const state = await testing.async();
-  navigator.locks.request('timeout-abort', () => new Promise(() => {}));
+  const granted = Promise.withResolvers();
+  navigator.locks.request('timeout-abort', () => {
+    granted.resolve();
+    return new Promise(() => {});
+  });
+  // Chrome, under load, loses an abort sent before the holder is granted
+  await granted.promise;
   navigator.locks.request('timeout-abort', { signal: AbortSignal.timeout(5) }, () => {})
     .catch(async (e) => {
       const snapshot = await navigator.locks.query();
