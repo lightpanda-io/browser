@@ -30,9 +30,12 @@
 const std = @import("std");
 const lp = @import("lightpanda");
 const builtin = @import("builtin");
+const is_windows = builtin.os.tag == .windows;
 
 const App = @import("../App.zig");
 const sys_net = @import("../sys/net.zig");
+const win = @import("../sys/win.zig");
+const ws2_32 = win.ws2_32;
 
 const Server = @import("Server.zig");
 const Transport = @import("Transport.zig");
@@ -41,6 +44,7 @@ const Queue = @import("Queue.zig").Queue;
 
 const log = lp.log;
 const posix = std.posix;
+const windows = std.os.windows;
 
 const HttpServer = @This();
 
@@ -164,7 +168,7 @@ app: *App,
 
 // Blocking listener owned by run(); -1 until bound. stop() unblocks the
 // accept from another thread.
-listener: std.atomic.Value(posix.socket_t) = .init(-1),
+listener: std.atomic.Value(posix.socket_t) = .init(if (is_windows) win.ws2_32.INVALID_SOCKET else -1),
 shutting_down: std.atomic.Value(bool) = .init(false),
 
 // Registration happens in onAccept — the same (accept) thread deinit runs
@@ -418,17 +422,53 @@ fn cancel(self: *HttpServer, id: []const u8, request_id: std.json.Value) void {
 /// handler). Blocks the calling thread; each accepted connection is served
 /// by its own thread doing blocking IO.
 pub fn run(self: *HttpServer, address: sys_net.IpAddress) !void {
-    const listener = try sys_net.socket(sys_net.family(&address), posix.SOCK.STREAM | posix.SOCK.CLOEXEC, posix.IPPROTO.TCP);
-    errdefer _ = std.c.close(listener);
+    const backlog = self.app.config.maxPendingConnections();
+    const listener: posix.socket_t = switch (builtin.os.tag) {
+        .windows => blk: {
+            const flags = ws2_32.WSA_FLAG_NO_HANDLE_INHERIT;
+            const l = ws2_32.WSASocketW(
+                @intCast(sys_net.family(&address)),
+                windows.ws2_32.SOCK.STREAM,
+                windows.ws2_32.IPPROTO.TCP,
+                null,
+                0,
+                flags,
+            );
+            if (l == ws2_32.INVALID_SOCKET) {
+                return error.InvalidSocket;
+            }
+            errdefer _ = ws2_32.closesocket(l);
 
-    try posix.setsockopt(listener, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
-    if (@hasDecl(posix.TCP, "NODELAY")) {
-        try posix.setsockopt(listener, posix.IPPROTO.TCP, posix.TCP.NODELAY, &std.mem.toBytes(@as(c_int, 1)));
-    }
+            // Left blocking, unlike the CDP listener: see `listener`.
+            const sa = sys_net.sockaddrFromAddress(&address);
+            if (ws2_32.bind(l, sa.ptr(), sa.len) == ws2_32.SOCKET_ERROR) {
+                return error.SocketBind;
+            }
+            if (ws2_32.listen(l, backlog) == ws2_32.SOCKET_ERROR) {
+                return error.SocketListen;
+            }
+            break :blk l;
+        },
+        else => blk: {
+            const l = try sys_net.socket(sys_net.family(&address), posix.SOCK.STREAM | posix.SOCK.CLOEXEC, posix.IPPROTO.TCP);
+            errdefer _ = std.c.close(l);
 
-    const sa = sys_net.sockaddrFromAddress(&address);
-    try sys_net.bind(listener, sa.ptr(), sa.len);
-    try sys_net.listen(listener, self.app.config.maxPendingConnections());
+            try posix.setsockopt(l, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
+            if (@hasDecl(posix.TCP, "NODELAY")) {
+                try posix.setsockopt(l, posix.IPPROTO.TCP, posix.TCP.NODELAY, &std.mem.toBytes(@as(c_int, 1)));
+            }
+
+            const sa = sys_net.sockaddrFromAddress(&address);
+            try sys_net.bind(l, sa.ptr(), sa.len);
+            try sys_net.listen(l, backlog);
+            break :blk l;
+        },
+    };
+    errdefer if (is_windows) {
+        _ = ws2_32.closesocket(listener);
+    } else {
+        _ = std.c.close(listener);
+    };
 
     // --port 0 asks the OS for an ephemeral port; log the one we actually got.
     log.note(.mcp, "mcp http server running", .{ .address = try sys_net.boundAddress(listener) });
