@@ -19,7 +19,11 @@ const std = @import("std");
 const lp = @import("lightpanda");
 const builtin = @import("builtin");
 
+const win = @import("sys/win.zig");
+
+const windows = std.os.windows;
 const abort = std.process.abort;
+const is_windows = builtin.os.tag == .windows;
 
 // tracks how deep within a panic we're panicling
 var panic_level: usize = 0;
@@ -96,9 +100,6 @@ fn report(reason: []const u8, begin_addr: usize, args: anytype) !void {
         return;
     }
 
-    var curl_path: [2048]u8 = undefined;
-    const curl_path_len = curlPath(&curl_path) orelse return;
-
     var url_buffer: [4096]u8 = undefined;
     const url = blk: {
         var writer: std.Io.Writer = .fixed(&url_buffer);
@@ -132,13 +133,20 @@ fn report(reason: []const u8, begin_addr: usize, args: anytype) !void {
         std.debug.writeCurrentStackTrace(.{ .first_address = begin_addr }, .{ .writer = &writer, .mode = .no_color }) catch {};
         const written = writer.buffered();
         if (written.len == 0) {
-            break :blk "???";
+            break :blk "???\x00";
         }
         // Overwrite the last character with our null terminator
         // body_buffer always has to be > written
         body_buffer[written.len] = 0;
         break :blk body_buffer[0 .. written.len + 1];
     };
+
+    if (comptime is_windows) {
+        return spawnCurlWindows(url[0 .. url.len - 1], body[0 .. body.len - 1]);
+    }
+
+    var curl_path: [2048]u8 = undefined;
+    const curl_path_len = curlPath(&curl_path) orelse return;
 
     var argv = [_:null]?[*:0]const u8{
         curl_path[0..curl_path_len :0],
@@ -163,6 +171,75 @@ fn report(reason: []const u8, begin_addr: usize, args: anytype) !void {
         },
         else => return,
     }
+}
+
+/// Starts the curl that ships with Windows, without waiting for it. `body`
+/// goes through its stdin, so only `url`, which has nothing to quote, is on the
+/// command line.
+fn spawnCurlWindows(url: []const u8, body: []const u8) !void {
+    const kernel32 = win.kernel32;
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+
+    // Not looked up in PATH: a crashing process shouldn't run whichever
+    // curl.exe comes first.
+    const exe_name = L("\\curl.exe");
+    var exe_path: [windows.MAX_PATH + exe_name.len + 1]u16 = undefined;
+    const dir_len = kernel32.GetSystemDirectoryW(&exe_path, windows.MAX_PATH);
+    if (dir_len == 0 or dir_len >= windows.MAX_PATH) return error.NoSystemDirectory;
+    // With the terminator.
+    @memcpy(exe_path[dir_len..][0 .. exe_name.len + 1], exe_name[0 .. exe_name.len + 1]);
+
+    const args = L("curl -fsSL -o NUL -H \"Content-Type: application/octet-stream\" --data-binary @- ");
+    var command_line: [args.len + 4096 + 1]u16 = undefined;
+    if (url.len > command_line.len - args.len - 1) return error.UrlTooLong;
+    @memcpy(command_line[0..args.len], args);
+    // `url` is ASCII.
+    for (command_line[args.len..][0..url.len], url) |*unit, byte| unit.* = byte;
+    command_line[args.len + url.len] = 0;
+
+    var stdin_read: windows.HANDLE = undefined;
+    var stdin_write: windows.HANDLE = undefined;
+    // The buffer holds all of `body`, so the write below doesn't wait for curl.
+    if (!kernel32.CreatePipe(&stdin_read, &stdin_write, null, 16 * 1024).toBool()) return error.CreatePipe;
+    defer windows.CloseHandle(stdin_read);
+    {
+        // Closed before curl starts: it reads what is buffered, then the end.
+        defer windows.CloseHandle(stdin_write);
+        var written: windows.DWORD = 0;
+        if (!kernel32.WriteFile(stdin_write, body.ptr, @intCast(body.len), &written, null).toBool()) return error.WritePipe;
+    }
+    if (!kernel32.SetHandleInformation(stdin_read, kernel32.HANDLE_FLAG_INHERIT, kernel32.HANDLE_FLAG_INHERIT).toBool()) return error.InheritPipe;
+
+    // Otherwise curl inherits every inheritable handle, and can keep a socket
+    // open after we are gone.
+    const inherited = [_]windows.HANDLE{stdin_read};
+    var attributes: [128]u8 align(16) = undefined;
+    var attributes_size: usize = attributes.len;
+    if (!kernel32.InitializeProcThreadAttributeList(&attributes, 1, 0, &attributes_size).toBool()) return error.AttributeList;
+    defer kernel32.DeleteProcThreadAttributeList(&attributes);
+    if (!kernel32.UpdateProcThreadAttribute(&attributes, 0, kernel32.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited, @sizeOf(@TypeOf(inherited)), null, null).toBool()) return error.AttributeList;
+
+    var startup_info = std.mem.zeroes(kernel32.STARTUPINFOEXW);
+    startup_info.StartupInfo.cb = @sizeOf(kernel32.STARTUPINFOEXW);
+    startup_info.StartupInfo.dwFlags = windows.STARTF_USESTDHANDLES;
+    startup_info.StartupInfo.hStdInput = stdin_read;
+    startup_info.lpAttributeList = &attributes;
+
+    var process: windows.PROCESS.INFORMATION = undefined;
+    if (!windows.kernel32.CreateProcessW(
+        exe_path[0 .. dir_len + exe_name.len :0],
+        command_line[0 .. args.len + url.len :0],
+        null,
+        null,
+        .TRUE,
+        .{ .create_no_window = true, .extended_startupinfo_present = true },
+        null,
+        null,
+        &startup_info.StartupInfo,
+        &process,
+    ).toBool()) return error.CreateProcess;
+    windows.CloseHandle(process.hThread);
+    windows.CloseHandle(process.hProcess);
 }
 
 fn curlPath(buf: []u8) ?usize {
