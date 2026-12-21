@@ -93,7 +93,7 @@ pub fn waitForFrameCDP(self: *Runner, frame_id: u32, timeout_ms: u32, until: lp.
 // Helper to wait for all currently loaded frames
 pub fn waitForAll(self: *Runner, timeout_ms: u32, opts: WaitForFrameOpts) !void {
     const session = self.session;
-    const arena = try session.getArena(.tiny, "Runner.waitForAll");
+    const arena = try session.getArena("Runner.waitForAll");
     defer arena.release();
 
     var pages_to_wait: usize = 0;
@@ -426,7 +426,7 @@ pub fn waitForSelector(self: *Runner, frame_id: u32, input: [:0]const u8, timeou
         return error.SyntaxError;
     }
 
-    const arena = try self.session.getArena(.small, "Runner.waitForSelector");
+    const arena = try self.session.getArena("Runner.waitForSelector");
     defer arena.release();
 
     const selector = try SelectorParser.parseAll(arena.allocator(), input);

@@ -257,7 +257,7 @@ fn insertText(frame: *Frame, text: []const u8) !bool {
     switch (target) {
         .input => |input| {
             // a single-line control turns line breaks into spaces
-            const scratch = try frame.getArena(text.len, "execCommand.insertText");
+            const scratch = try frame.getArena("execCommand.insertText");
             defer scratch.release();
             const line = try scratch.allocator().dupe(u8, text);
             std.mem.replaceScalar(u8, line, '\n', ' ');

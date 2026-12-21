@@ -112,7 +112,7 @@ pub fn schedule(
         return error.TooManyTimeout;
     }
 
-    const arena = try exec.getArena(.tiny, "Timers.schedule");
+    const arena = try exec.getArena("Timers.schedule");
     errdefer arena.release();
 
     const timer_id = self._timer_id +% 1;

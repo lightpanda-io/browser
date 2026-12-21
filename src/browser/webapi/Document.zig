@@ -1834,7 +1834,7 @@ fn writeInternal(self: *Document, text: []const []const u8, append_newline: bool
     frame._parse_mode = .document_write;
     defer frame._parse_mode = previous_parse_mode;
 
-    const arena = try frame.getArena(.medium, "Document.write");
+    const arena = try frame.getArena("Document.write");
     defer arena.release();
 
     var parser = Parser.init(arena.allocator(), fragment_node, frame, .{ .allow_declarative_shadow = true });

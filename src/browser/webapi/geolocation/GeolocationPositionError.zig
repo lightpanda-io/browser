@@ -43,7 +43,7 @@ _code: Code,
 _arena: *lp.Arena,
 
 pub fn init(exec: *js.Execution, code: Code) !*GeolocationPositionError {
-    const arena = try exec.getArena(.tiny, "GeolocationPositionError");
+    const arena = try exec.getArena("GeolocationPositionError");
     errdefer arena.release();
 
     const self = try arena.create(GeolocationPositionError);

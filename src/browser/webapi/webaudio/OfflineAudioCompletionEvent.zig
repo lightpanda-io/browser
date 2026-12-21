@@ -42,14 +42,14 @@ const Options = Event.inheritOptions(OfflineAudioCompletionEvent, struct {
 });
 
 fn constructor(typ: []const u8, options: Options, page: *Page) !*OfflineAudioCompletionEvent {
-    const arena = try page.getArena(.tiny, "OfflineAudioCompletionEvent");
+    const arena = try page.getArena("OfflineAudioCompletionEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, options, false, page);
 }
 
 pub fn initTrusted(rendered_buffer: *AudioBuffer, page: *Page) !*OfflineAudioCompletionEvent {
-    const arena = try page.getArena(.tiny, "OfflineAudioCompletionEvent.trusted");
+    const arena = try page.getArena("OfflineAudioCompletionEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, comptime .wrap("complete"), .{ .renderedBuffer = rendered_buffer }, true, page);
 }

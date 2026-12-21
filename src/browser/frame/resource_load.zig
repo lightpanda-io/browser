@@ -49,7 +49,7 @@ pub fn image(frame: *Frame, img: *Element.Html.Image, src: []const u8) !void {
         return frame.queueImageEvent(img, .load);
     }
 
-    const arena = try session.getArena(.small, "resource_load.image");
+    const arena = try session.getArena("resource_load.image");
     defer arena.release();
 
     const load = try frame._factory.create(ImageLoad{

@@ -58,7 +58,7 @@ pub fn init(label_: ?[]const u8, opts_: ?InitOpts, page: *Page) !*TextDecoder {
 
     // Only ever holds the decoder itself and the lazily-lowercased encoding
     // name; decode output comes from the caller's call_arena.
-    const arena = try page.getArena(.tiny, "TextDecoder");
+    const arena = try page.getArena("TextDecoder");
     errdefer arena.release();
 
     const opts = opts_ orelse InitOpts{};

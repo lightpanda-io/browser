@@ -145,7 +145,7 @@ pub fn init(
 ) !*@TypeOf(leaf_value) {
     const session = frame._session;
 
-    const call_arena = try session.getArena(.small, "WorkerGlobalScope.call_arena");
+    const call_arena = try session.getArena("WorkerGlobalScope.call_arena");
     errdefer call_arena.release();
 
     const factory = frame._factory;
@@ -366,7 +366,7 @@ fn importScripts(self: *WorkerGlobalScope, urls: JS.Variadic([:0]const u8)) !voi
 
     const session = self._session;
     // HttpClient will take out a larger arena for the body, if necessary
-    const arena = try session.getArena(.small, "importScript");
+    const arena = try session.getArena("importScript");
     defer arena.release();
 
     for (urls.values) |url| {

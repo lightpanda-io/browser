@@ -50,7 +50,7 @@ pub fn initTrusted(typ: []const u8, opts_: ?Options, frame: *Frame) !*ClipboardE
 }
 
 fn initWithTrusted(typ: []const u8, opts_: ?Options, trusted: bool, frame: *Frame) !*ClipboardEvent {
-    const arena = try frame.getArena(.tiny, "ClipboardEvent");
+    const arena = try frame.getArena("ClipboardEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

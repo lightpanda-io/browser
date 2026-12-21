@@ -73,7 +73,7 @@ fn EncodedChunk(comptime interface_name: [:0]const u8) type {
         }
 
         fn create(chunk_type: Type, timestamp: i64, duration: ?u64, data: []const u8, page: *Page) !*Self {
-            const arena = try page.getPinnedArena(data.len + 256, interface_name);
+            const arena = try page.getPinnedArena(interface_name);
             errdefer arena.release();
 
             const self = try arena.create(Self);

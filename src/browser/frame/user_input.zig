@@ -1766,7 +1766,7 @@ pub fn findClickActivationTarget(target: *Node, event: *Event) ?*Node {
 // Runs a javascript: URL's script, `source` being the URL without its scheme.
 // It is percent-decoded first, as the "evaluate a javascript: URL" steps do.
 pub fn runJavascriptUrl(frame: *Frame, source: []const u8) !void {
-    const arena = try frame.getArena(.tiny, "javascript-url");
+    const arena = try frame.getArena("javascript-url");
     errdefer arena.release();
 
     const task = try arena.create(JavascriptUrlTask);

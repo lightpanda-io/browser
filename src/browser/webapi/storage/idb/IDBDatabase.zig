@@ -238,7 +238,7 @@ pub fn getName(self: *const IDBDatabase) []const u8 {
 }
 
 pub fn getObjectStoreNames(self: *IDBDatabase, exec: *Execution) !*DOMStringList {
-    const arena = try exec.getArena(.small, "IDB.getObjectStoreNames");
+    const arena = try exec.getArena("IDB.getObjectStoreNames");
     errdefer arena.release();
 
     const names = try self._engine.objectStoreNames(arena.allocator(), self._database_id);

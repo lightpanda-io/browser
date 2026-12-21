@@ -572,10 +572,10 @@ fn fetchThenResume(self: *CorsGate, transfer: *Transfer, authored_headers: []con
     }
 
     const client = transfer.client;
-    const arena_pool = client.arena_pool;
+    const arena_factory = client.arena_factory;
 
-    const arena = try arena_pool.acquire(.tiny, "CorsGate.CorsPreflightContext");
-    errdefer arena_pool.release(arena);
+    const arena = try arena_factory.acquire("CorsGate.CorsPreflightContext");
+    errdefer arena_factory.release(arena);
 
     const owned_url = try arena.dupeSentinel(u8, transfer.req.url, 0);
     const owned_key = try arena.dupe(u8, key);

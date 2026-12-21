@@ -43,14 +43,14 @@ const Options = Event.inheritOptions(TaskPriorityChangeEvent, TaskPriorityChange
 pub fn init(typ: []const u8, opts_: ?Options, page: *Page) !*TaskPriorityChangeEvent {
     // previousPriority is a required member
     const opts = opts_ orelse return error.TypeError;
-    const arena = try page.getArena(.tiny, "TaskPriorityChangeEvent");
+    const arena = try page.getArena("TaskPriorityChangeEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, opts, false, page);
 }
 
 pub fn initTrusted(opts: Options, page: *Page) !*TaskPriorityChangeEvent {
-    const arena = try page.getArena(.tiny, "TaskPriorityChangeEvent.trusted");
+    const arena = try page.getArena("TaskPriorityChangeEvent.trusted");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), "prioritychange", .{});
     return initWithTrusted(arena, type_string, opts, true, page);

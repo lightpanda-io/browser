@@ -20,7 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 const crypto = @import("../sys/libcrypto.zig");
 
-const ArenaPool = @import("../ArenaPool.zig");
+const ArenaFactory = @import("../ArenaFactory.zig");
 const Transfer = @import("HttpClient.zig").Transfer;
 
 const WebBotAuth = @This();
@@ -238,9 +238,9 @@ test "signRequest: origin, fresh nonces and verifiable signatures" {
     defer auth.deinit(allocator);
     try std.testing.expectEqualStrings("\"https://example.com\"", auth.signature_agent);
 
-    var pool = ArenaPool.init(allocator, .{});
-    defer pool.deinit();
-    const arena = try pool.acquire(.small, "test");
+    var factory = ArenaFactory.init(allocator);
+    defer factory.deinit();
+    const arena = try factory.acquire("test");
     defer arena.release();
 
     var transfer = Transfer{

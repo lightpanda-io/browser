@@ -1075,7 +1075,7 @@
     // terminal callback releases one. The second send() starts while the
     // first request's release is still pending (it runs after this load
     // dispatch), so both refs are briefly live. A regression here is caught
-    // by the test runner's ArenaPool leak check at teardown.
+    // by the test runner's ArenaFactory leak check at teardown.
     const state = await testing.async();
 
     const req = new XMLHttpRequest();

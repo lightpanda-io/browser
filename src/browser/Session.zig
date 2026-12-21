@@ -41,7 +41,7 @@ const PageGroup = @import("PageGroup.zig");
 pub const Runner = @import("Runner.zig");
 
 const log = lp.log;
-const ArenaPool = App.ArenaPool;
+const ArenaFactory = App.ArenaFactory;
 const QueuedNavigation = Frame.QueuedNavigation;
 
 // A Session represents a browsing context group (cookie jar, session storage,
@@ -69,7 +69,7 @@ cookie_jar: storage.Cookie.Jar,
 inject_scripts: []const []const u8 = &.{},
 
 // Shared allocator. Used by Session itself and borrowed by Pages.
-arena_pool: *ArenaPool,
+arena_factory: *ArenaFactory,
 
 // All live top-level Pages, popups included, oldest first: a replacement
 // takes its page's slot, so pages[0] stays the first page opened. During a
@@ -179,14 +179,14 @@ const max_console_bytes = 64 * 1024;
 
 pub fn init(self: *Session, browser: *Browser, notification: *Notification) !void {
     const allocator = browser.app.allocator;
-    const arena_pool = browser.arena_pool;
+    const arena_factory = browser.arena_factory;
 
-    const arena = try arena_pool.acquire(.small, "Session");
+    const arena = try arena_factory.acquire("Session");
     errdefer arena.release();
 
     self.* = .{
         .arena = arena,
-        .arena_pool = arena_pool,
+        .arena_factory = arena_factory,
         .storage_shed = .{},
         .idb = IdbManager.init(allocator),
         .cache_store = CacheStore.init(allocator),
@@ -627,13 +627,13 @@ pub fn closeAllPages(self: *Session) void {
     self.processDestroyQueues();
 }
 
-pub fn getArena(self: *Session, size_or_bucket: anytype, debug: []const u8) !*lp.Arena {
-    return self.arena_pool.acquire(size_or_bucket, debug);
+pub fn getArena(self: *Session, debug: []const u8) !*lp.Arena {
+    return self.arena_factory.acquire(debug);
 }
 
 // For an arena owned by a JS-exposed object, freed by its finalizer.
-pub fn getPinnedArena(self: *Session, size_or_bucket: anytype, debug: []const u8) !*lp.Arena {
-    return self.arena_pool.acquirePinned(&self.browser.arena_account, size_or_bucket, debug);
+pub fn getPinnedArena(self: *Session, debug: []const u8) !*lp.Arena {
+    return self.arena_factory.acquirePinned(&self.browser.arena_account, debug);
 }
 
 pub fn stopLoading(self: *Session, frame_id: u32) void {
@@ -856,7 +856,7 @@ pub fn setOffline(self: *Session, offline: bool) !void {
     }
     client.offline = offline;
 
-    const arena = try self.getArena(.tiny, "Session.setOffline");
+    const arena = try self.getArena("Session.setOffline");
     defer arena.release();
 
     var frames: std.ArrayList(*Frame) = .empty;
@@ -1104,7 +1104,7 @@ fn navigateRootInPlace(self: *Session, page: *Page, url_: [:0]const u8, opts_: F
 
     // The caller's url and opts can live in the frame's call_arena (CDP's
     // Page.navigate, BiDi's navigate), which frame.deinit releases.
-    const arena = try self.getArena(.small, "navigateRootInPlace");
+    const arena = try self.getArena("navigateRootInPlace");
     defer arena.release();
     const url, const opts = try dupeNavigation(arena.allocator(), url_, opts_);
 

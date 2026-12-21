@@ -218,7 +218,7 @@ globals: js.GlobalTracker,
 // Allocated in its own arena, which deinit releases last.
 pub fn init(session: *Session) !*PageGroup {
     const gpa = session.browser.app.allocator;
-    const arena = try session.arena_pool.acquire(.large, "Page.arena");
+    const arena = try session.arena_factory.acquire("Page.arena");
     errdefer arena.release();
 
     const self = try arena.allocator().create(PageGroup);

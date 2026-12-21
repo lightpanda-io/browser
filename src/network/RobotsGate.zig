@@ -97,7 +97,7 @@ fn fetchThenResume(self: *RobotsGate, robots_url: [:0]const u8, transfer: *Trans
         transfer.unpark();
     }
 
-    const arena = try client.arena_pool.acquire(.small, "RobotsGate.RobotsContext");
+    const arena = try client.arena_factory.acquire("RobotsGate.RobotsContext");
     errdefer arena.release();
 
     const owned_url = try arena.dupeSentinel(u8, robots_url, 0);
@@ -345,22 +345,22 @@ const RobotsContext = struct {
 };
 
 const testing = @import("../testing.zig");
-const ArenaPool = @import("../ArenaPool.zig");
+const ArenaFactory = @import("../ArenaFactory.zig");
 
 const robots_test_url = "http://example.com/robots.txt";
 
 // Drives the RobotsContext callbacks by hand. There's no connection available,
 // so an allowed transfer ends up .queued.
 const TestGate = struct {
-    pool: ArenaPool,
+    factory: ArenaFactory,
     arena: *lp.Arena,
     network: Network,
     client: HttpClient,
 
     fn init(self: *TestGate) !void {
-        self.pool = .init(testing.allocator, .{});
-        errdefer self.pool.deinit();
-        self.arena = try self.pool.acquire(.small, "test");
+        self.factory = .init(testing.allocator);
+        errdefer self.factory.deinit();
+        self.arena = try self.factory.acquire("test");
 
         self.network = undefined;
         self.network.config = &testing.test_config;
@@ -383,7 +383,7 @@ const TestGate = struct {
         self.client.robots.deinit();
         self.network.robot_store.deinit();
         self.arena.release();
-        self.pool.deinit();
+        self.factory.deinit();
     }
 
     fn newTransfer(self: *TestGate, url: [:0]const u8) !*Transfer {
@@ -415,7 +415,7 @@ const TestGate = struct {
 
     // Released by whichever callback settles it.
     fn newContext(self: *TestGate) !*RobotsContext {
-        const arena = try self.pool.acquire(.small, "test.RobotsContext");
+        const arena = try self.factory.acquire("test.RobotsContext");
         errdefer arena.release();
 
         const ctx = try arena.create(RobotsContext);

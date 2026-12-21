@@ -48,7 +48,7 @@ fn close(cmd: *BiDi.Command) !void {
     try cmd.sendResult(struct {}{});
 
     const bidi = cmd.bidi;
-    const arena = try bidi.browser.arena_pool.acquire(.tiny, "bidi browser close");
+    const arena = try bidi.browser.arena_factory.acquire("bidi browser close");
     bidi.inbox.push(arena, .quit);
 }
 

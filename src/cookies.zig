@@ -34,7 +34,7 @@ pub fn loadFromFile(session: *Session, path: []const u8) void {
 }
 
 fn _loadFromFile(session: *Session, path: []const u8) !void {
-    const arena = try session.getArena(.medium, "Cookies.loadFromFile");
+    const arena = try session.getArena("Cookies.loadFromFile");
     defer arena.release();
 
     const content = std.Io.Dir.cwd().readFileAlloc(lp.io, path, arena.allocator(), .limited(1024 * 1024)) catch |err| {

@@ -1171,7 +1171,7 @@ pub const IsolatedWorld = struct {
         lp.assert(self.contextFor(frame) == null, "IsolatedWorld.createContext duplicate", .{ .frame_id = frame._frame_id });
 
         const browser = self.browser;
-        const call_arena = try browser.arena_pool.acquire(.tiny, "IsolatedWorld.call_arena");
+        const call_arena = try browser.arena_factory.acquire("IsolatedWorld.call_arena");
         errdefer call_arena.release();
 
         const ctx = try browser.env.createContext(frame, .{
@@ -1519,7 +1519,7 @@ test "cdp: disconnect latches so the worker keeps exiting" {
     // worker's inbox — the dropLink(notify=true) path used on peer EOF and,
     // since #2510, on shutdown via shutdownLinks.
     {
-        const arena = try client.arena_pool.acquire(.tiny, "test disconnect");
+        const arena = try client.arena_factory.acquire("test disconnect");
         ctx.inbox.push(arena, .{ .disconnect = null });
     }
 
@@ -1563,7 +1563,7 @@ test "cdp: syncRequest short-circuits after disconnect" {
 
     // Latch disconnected via a drained disconnect (as above).
     {
-        const arena = try client.arena_pool.acquire(.tiny, "test disconnect");
+        const arena = try client.arena_factory.acquire("test disconnect");
         ctx.inbox.push(arena, .{ .disconnect = null });
     }
     try testing.expectError(error.ClientDisconnected, client.tick(0));

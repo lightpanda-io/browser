@@ -920,7 +920,7 @@ fn serveSessionCommand(server: *Server, conn: *Connection, req: *Connection.Requ
         return serveCommandInProgress(server, conn, req);
     }
 
-    const arena = try server.app.arena_pool.acquire(req.body.len, "http command");
+    const arena = try server.app.arena_factory.acquire("http command");
     const command = http_command.parse(arena.allocator(), req.method, path, req.body) catch |err| {
         arena.release();
         switch (err) {

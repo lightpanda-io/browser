@@ -411,7 +411,7 @@ pub fn init(
     const options = options_ orelse PaymentOptions{};
     const selected_shipping = try validateDetailsBase(details.displayItems, details.shippingOptions, details.modifiers, options.requestShipping, exec);
 
-    const arena = try exec.getArena(.small, "PaymentRequest");
+    const arena = try exec.getArena("PaymentRequest");
     errdefer arena.release();
 
     const id = if (details.id) |id| try arena.dupe(u8, id) else blk: {

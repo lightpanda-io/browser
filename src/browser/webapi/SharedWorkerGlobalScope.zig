@@ -58,7 +58,7 @@ _pending_connects: std.ArrayList(*MessagePort) = .empty,
 pub fn init(frame: *Frame, url: [:0]const u8, name: []const u8, worker_type: Worker.WorkerType) !*SharedWorkerGlobalScope {
     const session = frame._session;
 
-    const arena = try session.getArena(.small, "SharedWorker");
+    const arena = try session.getArena("SharedWorker");
     errdefer arena.release();
 
     const owned_url = try arena.dupeSentinel(u8, url, 0);
@@ -88,7 +88,7 @@ pub fn init(frame: *Frame, url: [:0]const u8, name: []const u8, worker_type: Wor
         return self;
     }
 
-    self._script_arena = try session.getArena(.small, "SharedWorker.script");
+    self._script_arena = try session.getArena("SharedWorker.script");
     errdefer self.releaseScriptArena();
 
     const transfer = proto.newRequest(.{
@@ -311,7 +311,7 @@ fn scheduleConnect(self: *SharedWorkerGlobalScope, port: *MessagePort) !void {
     const wgs = self._proto;
     const session = wgs._session;
 
-    const connect_arena = try session.getArena(.tiny, "SharedWorkerGlobalScope.connect");
+    const connect_arena = try session.getArena("SharedWorkerGlobalScope.connect");
     errdefer connect_arena.release();
 
     const callback = try connect_arena.create(ConnectCallback);

@@ -90,7 +90,7 @@ const Opts = struct {
 };
 
 pub fn init(url: []const u8, opts_: ?Opts, exec: *const Execution) !*EventSource {
-    const arena = try exec.getArena(.medium, "EventSource");
+    const arena = try exec.getArena("EventSource");
     errdefer arena.release();
 
     const resolved = URL.resolve(arena.allocator(), exec.base(), url, .{ .encoding = exec.charset.* }) catch {

@@ -32,7 +32,7 @@ _arena: *lp.Arena,
 _coords: *GeolocationCoordinates,
 
 pub fn init(exec: *js.Execution, override: Geolocation.Override) !*GeolocationPosition {
-    const arena = try exec.getArena(.tiny, "GeolocationPosition");
+    const arena = try exec.getArena("GeolocationPosition");
     errdefer arena.release();
 
     // coords needs it own distinct address from position, else it will collide

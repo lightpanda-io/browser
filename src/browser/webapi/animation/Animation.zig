@@ -57,7 +57,7 @@ _playState: PlayState = .idle,
 //
 // TODO add support for effect; the timeline is stored but drives nothing
 pub fn init(timeline: ?*DocumentTimeline, frame: *Frame) !*Animation {
-    const arena = try frame.getArena(.tiny, "Animation");
+    const arena = try frame.getArena("Animation");
     errdefer arena.release();
 
     return frame._factory.eventTargetWithAllocator(arena.allocator(), Animation{

@@ -161,7 +161,7 @@ const PostMessageCallback = struct {
         // live frame-tree walk across it. Per-global channel lists are intrusive
         // (never realloc) and teardown is deferred to the next tick, so walking
         // each channel list live during dispatch is safe.
-        const arena = try page.getArena(.tiny, "BroadcastChannel.postMessage");
+        const arena = try page.getArena("BroadcastChannel.postMessage");
         defer arena.release();
 
         // Opaque origins have no string form and are unique per execution, so

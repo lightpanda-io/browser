@@ -68,7 +68,7 @@ pub const Mode = enum {
 };
 
 pub fn init(frame: *Frame) !*DataTransfer {
-    const arena = try frame.getArena(.medium, "DataTransfer");
+    const arena = try frame.getArena("DataTransfer");
     errdefer arena.release();
 
     const fl = try frame._factory.create(FileList{});

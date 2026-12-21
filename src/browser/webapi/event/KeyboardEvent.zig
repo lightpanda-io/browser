@@ -357,13 +357,13 @@ pub const Options = Event.inheritOptions(
 );
 
 pub fn initTrusted(typ: String, _opts: ?Options, frame: *Frame) !*KeyboardEvent {
-    const arena = try frame.getArena(.tiny, "KeyboardEvent.trusted");
+    const arena = try frame.getArena("KeyboardEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, _opts, true, frame);
 }
 
 pub fn init(typ: []const u8, _opts: ?Options, frame: *Frame) !*KeyboardEvent {
-    const arena = try frame.getArena(.tiny, "KeyboardEvent");
+    const arena = try frame.getArena("KeyboardEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, _opts, false, frame);

@@ -385,7 +385,7 @@ fn loadResource(self: *Media, frame: *Frame, should_delay_load: bool) !void {
         return self.selectCandidate(frame, &holds_load);
     }
 
-    const arena = try frame._session.getArena(.medium, "Media.loadResource");
+    const arena = try frame._session.getArena("Media.loadResource");
     defer arena.release();
 
     const duration = self.readDuration(arena.allocator(), frame) orelse return;
@@ -467,7 +467,7 @@ fn tryCandidate(self: *Media, c: Candidate, frame: *Frame, holds_load: *bool) !b
     if (c.src.len == 0) {
         return false;
     }
-    const arena = try frame._session.getArena(.medium, "Media.tryCandidate");
+    const arena = try frame._session.getArena("Media.tryCandidate");
     defer arena.release();
 
     const url = URL.resolve(arena.allocator(), frame.base(), c.src, .{ .encoding = frame.charset }) catch return false;
@@ -549,7 +549,7 @@ fn fetchSettled(self: *Media, result: Fetched, frame: *Frame, should_delay_load:
                 return self.resourceLoaded(fallback_seconds, frame);
             }
             const c = self.candidate() orelse return self.resourceLoaded(fallback_seconds, frame);
-            const arena = try frame._session.getArena(.small, "Media.fetchSettled");
+            const arena = try frame._session.getArena("Media.fetchSettled");
             defer arena.release();
             const url = URL.resolve(arena.allocator(), frame.base(), c.src, .{ .encoding = frame.charset }) catch {
                 return self.resourceLoaded(fallback_seconds, frame);

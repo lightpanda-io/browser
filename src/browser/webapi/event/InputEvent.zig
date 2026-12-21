@@ -58,13 +58,13 @@ const Options = Event.inheritOptions(
 );
 
 pub fn initTrusted(typ: String, _opts: ?Options, frame: *Frame) !*InputEvent {
-    const arena = try frame.getArena(.tiny, "InputEvent.trusted");
+    const arena = try frame.getArena("InputEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, _opts, true, frame);
 }
 
 pub fn init(typ: []const u8, _opts: ?Options, frame: *Frame) !*InputEvent {
-    const arena = try frame.getArena(.tiny, "InputEvent");
+    const arena = try frame.getArena("InputEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, _opts, false, frame);

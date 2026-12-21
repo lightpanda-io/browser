@@ -80,7 +80,7 @@ fn constructor(first: OptionsOrChannels, length_: ?u32, sample_rate_: ?f32, fram
     };
     try AudioBuffer.validate(options.numberOfChannels, options.length, options.sampleRate);
 
-    const arena = try frame.getArena(.medium, "OfflineAudioContext");
+    const arena = try frame.getArena("OfflineAudioContext");
     errdefer arena.release();
 
     const self = try Factory.chainedWithAllocator(arena.allocator(), .{

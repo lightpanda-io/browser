@@ -62,7 +62,7 @@ fn performActions(cmd: *BiDi.Command) !void {
 // The core of performActions, shared with the HTTP session's Perform Actions.
 pub fn perform(cmd: *BiDi.Command, actions: []const std.json.Value) !void {
     const bidi = cmd.bidi;
-    const arena = try bidi.app.arena_pool.acquire(.small, "bidi input.Pending");
+    const arena = try bidi.app.arena_factory.acquire("bidi input.Pending");
     // run takes onwership of arena, so errdefer can lead to a double-free.
     // explicit release on error instead, then transfer to run.
 

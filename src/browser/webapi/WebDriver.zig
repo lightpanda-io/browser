@@ -119,7 +119,7 @@ pub fn actionSequence(_: *const WebDriver, sources: js.Value, frame: *Frame) !js
         return error.InvalidArgument;
     }
 
-    const arena = try frame.getArena(.tiny, "WebDriver.actionSequence");
+    const arena = try frame.getArena("WebDriver.actionSequence");
     errdefer arena.release();
 
     const persisted = try sources.persist();

@@ -125,10 +125,10 @@ const Attributes = struct {
 };
 
 fn create(attributes: Attributes, data: []const u8, page: *Page) !*AudioData {
-    const arena = try page.getPinnedArena(.tiny, "AudioData");
+    const arena = try page.getPinnedArena("AudioData");
     errdefer arena.release();
 
-    const data_arena = try page.getPinnedArena(data.len, "AudioData.data");
+    const data_arena = try page.getPinnedArena("AudioData.data");
     errdefer data_arena.release();
 
     const self = try arena.create(AudioData);

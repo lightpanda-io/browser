@@ -57,7 +57,7 @@ pub const Options = Event.inheritOptions(
 );
 
 pub fn init(typ: []const u8, _opts: ?Options, frame: *Frame) !*UIEvent {
-    const arena = try frame.getArena(.tiny, "UIEvent");
+    const arena = try frame.getArena("UIEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

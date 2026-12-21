@@ -31,7 +31,7 @@ _family: []const u8,
 pub fn init(family: []const u8, source: []const u8, frame: *Frame) !*FontFace {
     _ = source;
 
-    const arena = try frame.getArena(.tiny, "FontFace");
+    const arena = try frame.getArena("FontFace");
     errdefer arena.release();
 
     const self = try arena.create(FontFace);

@@ -22,7 +22,7 @@ const lp = @import("lightpanda");
 const App = @import("../App.zig");
 const Inbox = @import("../Inbox.zig");
 const sys_net = @import("../sys/net.zig");
-const ArenaPool = @import("../ArenaPool.zig");
+const ArenaFactory = @import("../ArenaFactory.zig");
 const repeat = @import("../string.zig").repeat;
 
 const WS = @import("WS.zig");
@@ -54,7 +54,7 @@ const INBOX_BACKLOG_MESSAGES = 32;
 
 inbox: *Inbox,
 allocator: Allocator,
-arena_pool: *ArenaPool,
+arena_factory: *ArenaFactory,
 socket: posix.socket_t,
 protocol: Driver.Protocol,
 reader: WS.Reader,
@@ -92,7 +92,7 @@ pub fn init(
         .socket = socket,
         .protocol = protocol,
         .allocator = allocator,
-        .arena_pool = &app.arena_pool,
+        .arena_factory = &app.arena_factory,
         .reader = try .init(allocator, config.cdpMaxMessageSize()),
         .send_arena = ArenaAllocator.init(allocator),
         .send_depth = 0,
@@ -307,7 +307,7 @@ fn handleMessage(self: *Link, msg: WS.Message, pushed: *bool) !bool {
             .bidi => self.pushBiDi(msg.data, pushed),
         },
         .ping => {
-            const arena = try self.arena_pool.acquire(.tiny, "ws ping");
+            const arena = try self.arena_factory.acquire("ws ping");
             errdefer arena.release();
             self.inbox.push(arena, .{ .ping = .{ .link = self, .body = try arena.dupe(u8, msg.data) } });
             pushed.* = true;
@@ -318,7 +318,7 @@ fn handleMessage(self: *Link, msg: WS.Message, pushed: *bool) !bool {
                 // answered once the loop drops it (CDP.removeGuest)
                 return true;
             }
-            const arena = try self.arena_pool.acquire(.tiny, "ws close");
+            const arena = try self.arena_factory.acquire("ws close");
             self.inbox.push(arena, .close);
             pushed.* = true;
             return true;
@@ -332,7 +332,7 @@ fn handleMessage(self: *Link, msg: WS.Message, pushed: *bool) !bool {
 // doesn't re-parse. On parse failure push .disconnect(InvalidJSON) so the
 // worker tears down, same as a fatal framing error.
 fn pushCdp(self: *Link, bytes: []const u8, pushed: *bool) !bool {
-    const arena = try self.arena_pool.acquire(bytes.len, "cdp data");
+    const arena = try self.arena_factory.acquire("cdp data");
     errdefer arena.release();
 
     var raw: []const u8 = try arena.dupe(u8, bytes);
@@ -357,7 +357,7 @@ fn pushCdp(self: *Link, bytes: []const u8, pushed: *bool) !bool {
 // that isn't valid JSON doesn't disconnect: it's pushed with a null input,
 // and the worker answers it with an error, as the spec says.
 fn pushBiDi(self: *Link, bytes: []const u8, pushed: *bool) !bool {
-    const arena = try self.arena_pool.acquire(bytes.len, "bidi data");
+    const arena = try self.arena_factory.acquire("bidi data");
     errdefer arena.release();
 
     var raw: []const u8 = try arena.dupe(u8, bytes);
@@ -483,7 +483,7 @@ test "link: stops reading once the worker's inbox backs up" {
 
     // a worker that has fallen this far behind isn't going to catch up
     {
-        const arena = try testing.test_app.arena_pool.acquire(link.max_inbox_backlog, "backlog test");
+        const arena = try testing.test_app.arena_factory.acquire("backlog test");
         const payload = try arena.allocator().alloc(u8, link.max_inbox_backlog);
         inbox.push(arena, .{ .bidi = .{ .raw = payload, .input = null } });
     }

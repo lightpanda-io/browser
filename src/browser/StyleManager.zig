@@ -333,7 +333,7 @@ reindexes: u8 = 0,
 retired: std.ArrayList(RuleStore.Entry) = .empty,
 
 pub fn init(frame: *Frame) !StyleManager {
-    const arena = try frame.getArena(.medium, "StyleManager");
+    const arena = try frame.getArena("StyleManager");
     var self: StyleManager = .{
         .frame = frame,
         .arena = arena,
@@ -4374,7 +4374,7 @@ fn addPendingSheets(self: *StyleManager) !void {
         self.cascade.dropSheet(sheet);
     }
 
-    const build_arena = try self.frame.getArena(.medium, "StyleManager.addPendingSheets");
+    const build_arena = try self.frame.getArena("StyleManager.addPendingSheets");
     defer build_arena.release();
     for (pending) |sheet| {
         const source = self.cascade.sourceCount();
@@ -4496,7 +4496,7 @@ fn rebuild(self: *StyleManager) !void {
     // There are some allocations that only need to live for the duration of
     // this rebuild. Having two arena (build_arena and self.arena) isn't ideal
     // as it's easy to use the wrong one.
-    const build_arena = try self.frame.getArena(.medium, "StyleManager.rebuild");
+    const build_arena = try self.frame.getArena("StyleManager.rebuild");
     defer {
         self.layers = .empty;
         self.layer_ids = .empty;

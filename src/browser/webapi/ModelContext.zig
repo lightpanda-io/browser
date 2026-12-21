@@ -339,7 +339,7 @@ pub fn executeTool(
         return promise;
     }
 
-    const input_arena = try exec.getArena(.tiny, "ModelContext.executeTool");
+    const input_arena = try exec.getArena("ModelContext.executeTool");
     errdefer input_arena.release();
 
     const call = try arena.create(ToolCall);

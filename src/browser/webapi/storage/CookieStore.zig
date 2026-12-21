@@ -99,7 +99,7 @@ fn onCookieChanged(ctx: *anyopaque, data: *const Notification.CookieChanged) !vo
     // Per spec, `change` is dispatched as a queued task — never synchronously
     // from the mutation site. We snapshot the notification fields onto a
     // small page arena that the scheduled callback releases after dispatch.
-    const arena = try exec.getArena(.tiny, "CookieStore.change");
+    const arena = try exec.getArena("CookieStore.change");
     errdefer arena.release();
 
     const cb = try arena.create(ChangeCallback);

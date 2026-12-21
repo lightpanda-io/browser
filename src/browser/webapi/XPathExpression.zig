@@ -44,7 +44,7 @@ _arena: *lp.Arena,
 _expr: *const xpath.Ast.Expr,
 
 pub fn init(expression: []const u8, frame: *Frame) !*XPathExpression {
-    const arena = try frame.getArena(.tiny, "XPathExpression");
+    const arena = try frame.getArena("XPathExpression");
     errdefer arena.release();
 
     // The AST borrows string slices from its input (literals, names,
@@ -70,7 +70,7 @@ pub fn evaluate(
     // which matches every modern browser's effective behavior.
     _ = result;
 
-    const arena = try frame.getArena(.medium, "XPathResult");
+    const arena = try frame.getArena("XPathResult");
     errdefer arena.release();
 
     const eval_result = try xpath.Evaluator.evaluate(arena.allocator(), self._expr, context_node, frame);

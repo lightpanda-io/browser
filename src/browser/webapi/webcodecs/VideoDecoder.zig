@@ -78,7 +78,7 @@ pub const Config = struct {
 };
 
 fn init(callbacks: codec.Init, exec: *Execution) !*VideoDecoder {
-    const arena = try exec.getArena(.tiny, "VideoDecoder");
+    const arena = try exec.getArena("VideoDecoder");
     errdefer arena.release();
     return exec._factory.eventTargetWithAllocator(arena.allocator(), VideoDecoder{
         ._proto = undefined,

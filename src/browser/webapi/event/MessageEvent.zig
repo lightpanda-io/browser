@@ -63,14 +63,14 @@ pub const Data = union(enum) {
 const Options = Event.inheritOptions(MessageEvent, MessageEventOptions);
 
 pub fn init(typ: []const u8, opts_: ?Options, page: *Page) !*MessageEvent {
-    const arena = try page.getArena(.small, "MessageEvent");
+    const arena = try page.getArena("MessageEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, opts_, false, page);
 }
 
 pub fn initTrusted(typ: String, opts_: ?Options, page: *Page) !*MessageEvent {
-    const arena = try page.getArena(.small, "MessageEvent.trusted");
+    const arena = try page.getArena("MessageEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, opts_, true, page);
 }

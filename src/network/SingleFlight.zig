@@ -93,7 +93,7 @@ pub fn count(self: *SingleFlight) u32 {
 }
 
 const testing = @import("../testing.zig");
-const ArenaPool = @import("../ArenaPool.zig");
+const ArenaFactory = @import("../ArenaFactory.zig");
 const HttpClient = @import("HttpClient.zig");
 const lp = @import("lightpanda");
 
@@ -120,16 +120,16 @@ fn makeTestTransfer(arena: *lp.Arena, client: *HttpClient, id: u32) !*Transfer {
 }
 
 test "SingleFlight: enter returns initial for the first waiter" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     const client = &testing.test_browser.http_client;
 
     var sf = SingleFlight{ .allocator = testing.allocator };
     defer sf.deinit();
 
-    const arena = try pool.acquire(.small, "test");
-    defer pool.release(arena);
+    const arena = try factory.acquire("test");
+    defer factory.release(arena);
 
     const t1 = try makeTestTransfer(arena, client, 1);
     const t2 = try makeTestTransfer(arena, client, 2);
@@ -146,16 +146,16 @@ test "SingleFlight: enter returns initial for the first waiter" {
 }
 
 test "SingleFlight: different keys get independent entries" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     const client = &testing.test_browser.http_client;
 
     var sf = SingleFlight{ .allocator = testing.allocator };
     defer sf.deinit();
 
-    const arena = try pool.acquire(.small, "test");
-    defer pool.release(arena);
+    const arena = try factory.acquire("test");
+    defer factory.release(arena);
 
     const t1 = try makeTestTransfer(arena, client, 1);
     const t2 = try makeTestTransfer(arena, client, 2);
@@ -167,16 +167,16 @@ test "SingleFlight: different keys get independent entries" {
 }
 
 test "SingleFlight: take removes and returns the waiter list" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     const client = &testing.test_browser.http_client;
 
     var sf = SingleFlight{ .allocator = testing.allocator };
     defer sf.deinit();
 
-    const arena = try pool.acquire(.small, "test");
-    defer pool.release(arena);
+    const arena = try factory.acquire("test");
+    defer factory.release(arena);
 
     const t1 = try makeTestTransfer(arena, client, 1);
     const t2 = try makeTestTransfer(arena, client, 2);
@@ -204,16 +204,16 @@ test "SingleFlight: take on an unknown key returns null" {
 }
 
 test "SingleFlight: discard for the shutdown path" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     const client = &testing.test_browser.http_client;
 
     var sf = SingleFlight{ .allocator = testing.allocator };
     defer sf.deinit();
 
-    const arena = try pool.acquire(.small, "test");
-    defer pool.release(arena);
+    const arena = try factory.acquire("test");
+    defer factory.release(arena);
 
     const t1 = try makeTestTransfer(arena, client, 1);
     const t2 = try makeTestTransfer(arena, client, 2);
@@ -229,16 +229,16 @@ test "SingleFlight: remove unlinks a single waiter from its key's list" {
     // Regression-style, mirrors "aborting a robots-parked transfer unlinks
     // it from the gate" but exercised directly against SingleFlight rather
     // than through RobotsGate.
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     const client = &testing.test_browser.http_client;
 
     var sf = SingleFlight{ .allocator = testing.allocator };
     defer sf.deinit();
 
-    const arena = try pool.acquire(.small, "test");
-    defer pool.release(arena);
+    const arena = try factory.acquire("test");
+    defer factory.release(arena);
 
     const t1 = try makeTestTransfer(arena, client, 1);
     const t2 = try makeTestTransfer(arena, client, 2);
@@ -259,16 +259,16 @@ test "SingleFlight: remove unlinks a single waiter from its key's list" {
 }
 
 test "SingleFlight: remove on a transfer not in any list is a no-op" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     const client = &testing.test_browser.http_client;
 
     var sf = SingleFlight{ .allocator = testing.allocator };
     defer sf.deinit();
 
-    const arena = try pool.acquire(.small, "test");
-    defer pool.release(arena);
+    const arena = try factory.acquire("test");
+    defer factory.release(arena);
 
     const t1 = try makeTestTransfer(arena, client, 1);
     const stray = try makeTestTransfer(arena, client, 2);
@@ -290,16 +290,16 @@ test "SingleFlight: removing every waiter for a key leaves an empty (but present
     // the only ways the entry itself disappears. This documents that
     // asymmetry so a future change doesn't accidentally break RobotsGate's
     // "entry stays, in-flight fetch still owns it" invariant.
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     const client = &testing.test_browser.http_client;
 
     var sf = SingleFlight{ .allocator = testing.allocator };
     defer sf.deinit();
 
-    const arena = try pool.acquire(.small, "test");
-    defer pool.release(arena);
+    const arena = try factory.acquire("test");
+    defer factory.release(arena);
 
     const t1 = try makeTestTransfer(arena, client, 1);
     _ = try sf.enter("key", t1, .robots);

@@ -413,7 +413,7 @@ pub fn createIsolatedWorld(self: *Target, world_name: []const u8, grant_universa
     }
 
     const browser = &self.cdp.browser;
-    const arena = try browser.arena_pool.acquire(.small, "IsolatedWorld");
+    const arena = try browser.arena_factory.acquire("IsolatedWorld");
     errdefer arena.release();
 
     const world = try arena.create(IsolatedWorld);

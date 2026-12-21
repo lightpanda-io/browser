@@ -142,7 +142,7 @@ pub fn preloadScript(self: *ScriptManager, element: ?*Element.Html, url: []const
     }
 
     const frame = self.frame;
-    const arena = try frame.getArena(.small, "SM.preloadScript");
+    const arena = try frame.getArena("SM.preloadScript");
     errdefer arena.release();
 
     const owned_url = try arena.dupeSentinel(u8, url, 0);
@@ -275,7 +275,7 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
     // released early on the adoption path — so the errdefer can't double-free.
     var handover = false;
 
-    const arena = try frame.getArena(.small, "SM.addFromElement");
+    const arena = try frame.getArena("SM.addFromElement");
     errdefer if (handover == false) {
         arena.release();
     };
@@ -520,7 +520,7 @@ fn addInlineScript(self: *ScriptManager, script_element: *Element.Html.Script, f
         return;
     }
 
-    const arena = try frame.getArena(@sizeOf(Script) + if (borrowed == null) source_len else 0, "SM.addInlineScript");
+    const arena = try frame.getArena("SM.addInlineScript");
     errdefer arena.release();
 
     const source = borrowed orelse blk: {
@@ -719,7 +719,7 @@ test "ScriptManager: PreloadedScript.shutdownCallback drops a .loading preload" 
 
     // Build a `.loading` preload entry directly (mirroring preloadScript) so the
     // test doesn't depend on the network. shutdownCallback frees the Script.
-    const arena = try frame.getArena(.large, "test.shutdown");
+    const arena = try frame.getArena("test.shutdown");
     const script = try arena.create(Script);
     script.* = .{
         .arena = arena,
@@ -749,7 +749,7 @@ test "ScriptManager: waitForPreload stops when teardown is pending" {
     const client = sm.base.client;
     const url: [:0]const u8 = "http://127.0.0.1:9582/pending-preload.js";
 
-    const arena = try frame.getArena(.large, "test.pending_teardown");
+    const arena = try frame.getArena("test.pending_teardown");
     const script = try arena.create(Script);
     script.* = .{
         .arena = arena,
@@ -769,7 +769,7 @@ test "ScriptManager: waitForPreload stops when teardown is pending" {
     client.test_inbox = &inbox;
     defer client.test_inbox = null;
 
-    const message_arena = try client.arena_pool.acquire(.tiny, "test teardown message");
+    const message_arena = try client.arena_factory.acquire("test teardown message");
     // the teardown check reads only whether it's a guest's
     var link: std.meta.Child(@FieldType(Inbox.Message.Cdp, "link")) = undefined;
     link.guest = false;
@@ -801,7 +801,7 @@ test "ScriptManager: async script whose submit fails synchronously releases its 
 
     // A dynamically inserted external script is async, the mode whose
     // errorCallback tears the script down itself. On the unfixed code the
-    // second release trips ArenaPool.release's double-release assert from
+    // second release trips ArenaFactory.release's double-release assert from
     // inside this eval — that assert is the test's real check.
     try ls.local.eval(
         \\const s = document.createElement('script');

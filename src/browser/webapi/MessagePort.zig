@@ -169,7 +169,7 @@ pub fn cloneMessage(message: js.Value, transfer: []const *MessagePort, target: *
     var ports_arena: ?*lp.Arena = null;
     errdefer if (ports_arena) |arena| arena.release();
     if (transfer.len > 0) {
-        const arena = try target.getArena(.tiny, "MessagePort.Message");
+        const arena = try target.getArena("MessagePort.Message");
         ports_arena = arena;
         ports = try arena.allocator().alloc(*MessagePort, transfer.len);
     }

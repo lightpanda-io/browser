@@ -45,7 +45,7 @@ fn constructor(context: *BaseAudioContext, options_: ?Options) !*PeriodicWave {
 
 pub fn create(context: *BaseAudioContext, options: Options) !*PeriodicWave {
     const group = context._page_group;
-    const arena = try group.session.getArena(.medium, "PeriodicWave");
+    const arena = try group.session.getArena("PeriodicWave");
     errdefer arena.release();
     const allocator = arena.allocator();
 

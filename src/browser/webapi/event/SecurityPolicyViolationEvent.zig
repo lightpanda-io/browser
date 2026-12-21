@@ -76,7 +76,7 @@ const Options = Event.inheritOptions(SecurityPolicyViolationEvent, SecurityPolic
 
 fn init(typ: []const u8, opts_: ?Options, page: *Page) !*SecurityPolicyViolationEvent {
     const opts = opts_ orelse Options{};
-    const arena = try page.getArena(.tiny, "SecurityPolicyViolationEvent");
+    const arena = try page.getArena("SecurityPolicyViolationEvent");
     errdefer arena.release();
     const allocator = arena.allocator();
 

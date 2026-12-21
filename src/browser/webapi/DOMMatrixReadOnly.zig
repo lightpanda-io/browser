@@ -80,7 +80,7 @@ pub fn releaseRef(self: *DOMMatrixReadOnly, group: *PageGroup) void {
 }
 
 fn createBare(m: [16]f64, is_2d: bool, page: *Page) !*DOMMatrixReadOnly {
-    const arena = try page.getArena(.tiny, "DOMMatrix");
+    const arena = try page.getArena("DOMMatrix");
     errdefer arena.release();
 
     const self = try arena.create(DOMMatrixReadOnly);

@@ -258,12 +258,12 @@ pub fn recordJsError(self: *Page, err: anyerror) void {
     lp.metrics.js_errors.incr(if (err == error.JsException) .js_exception else .other);
 }
 
-pub fn getArena(self: *Page, size_or_bucket: anytype, debug: []const u8) !*lp.Arena {
-    return self.session.getArena(size_or_bucket, debug);
+pub fn getArena(self: *Page, debug: []const u8) !*lp.Arena {
+    return self.session.getArena(debug);
 }
 
-pub fn getPinnedArena(self: *Page, size_or_bucket: anytype, debug: []const u8) !*lp.Arena {
-    return self.session.getPinnedArena(size_or_bucket, debug);
+pub fn getPinnedArena(self: *Page, debug: []const u8) !*lp.Arena {
+    return self.session.getPinnedArena(debug);
 }
 
 pub fn getOrCreateOrigin(self: *Page, key_: ?[]const u8) !*js.Origin {

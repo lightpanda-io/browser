@@ -47,14 +47,14 @@ const Options = Event.inheritOptions(
 );
 
 pub fn init(typ: []const u8, opts: Options, frame: *Frame) !*NavigationCurrentEntryChangeEvent {
-    const arena = try frame.getArena(.tiny, "NavigationCurrentEntryChangeEvent");
+    const arena = try frame.getArena("NavigationCurrentEntryChangeEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, opts, false, frame);
 }
 
 pub fn initTrusted(typ: String, opts: Options, frame: *Frame) !*NavigationCurrentEntryChangeEvent {
-    const arena = try frame.getArena(.tiny, "NavigationCurrentEntryChangeEvent.trusted");
+    const arena = try frame.getArena("NavigationCurrentEntryChangeEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, opts, true, frame);
 }

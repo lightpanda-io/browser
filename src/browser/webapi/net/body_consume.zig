@@ -83,7 +83,7 @@ pub const StreamConsumer = struct {
 
     pub fn start(stream: *ReadableStream, kind: Package, content_type: ?[]const u8, exec: *const Execution) !js.Promise {
         const local = exec.js.local.?;
-        const arena = try exec.getArena(.small, "body stream");
+        const arena = try exec.getArena("body stream");
         errdefer arena.release();
         const allocator = arena.allocator();
 

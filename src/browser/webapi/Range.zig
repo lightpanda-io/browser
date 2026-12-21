@@ -42,7 +42,7 @@ pub fn init(frame: *Frame) !*Range {
 // passes the document it was called on, which is not necessarily the
 // frame's main document.
 pub fn initIn(container: *Node, frame: *Frame) !*Range {
-    const arena = try frame.getArena(.medium, "Range");
+    const arena = try frame.getArena("Range");
     errdefer arena.release();
     const range = try frame._factory.abstractRange(arena, Range{ ._proto = undefined }, frame);
     range._proto._start_container = container;
@@ -332,7 +332,7 @@ pub fn intersectsNode(self: *const Range, node: *Node) bool {
 }
 
 fn cloneRange(self: *const Range, frame: *Frame) !*Range {
-    const arena = try frame.getArena(.medium, "Range.clone");
+    const arena = try frame.getArena("Range.clone");
     errdefer arena.release();
 
     const clone = try frame._factory.abstractRange(arena, Range{ ._proto = undefined }, frame);

@@ -98,7 +98,7 @@ pub fn initTrustedWithTouch(typ: []const u8, _opts: ?Options, target: *Element, 
 }
 
 fn initWithTrusted(typ: []const u8, _opts: ?Options, trusted: bool, frame: *Frame) !*TouchEvent {
-    const arena = try frame.getArena(.tiny, "TouchEvent");
+    const arena = try frame.getArena("TouchEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

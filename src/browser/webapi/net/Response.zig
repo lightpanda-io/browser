@@ -82,19 +82,7 @@ pub const BodyInit = body_init.BodyInit;
 
 pub fn init(body_: ?BodyInit, opts_: ?InitOpts, exec: *const Execution) !*Response {
     try validateInit(opts_ orelse .{}, body_ != null);
-    const session = exec.session;
-
-    const bucket: lp.ArenaPool.BucketSize = blk: {
-        const body = body_ orelse break :blk .small;
-        if (body == .stream) {
-            // A stream body is referenced below, never copied into the arena.
-            break :blk .small;
-        }
-        const hint = body.sizeHint() orelse break :blk .large;
-        break :blk session.arena_pool.bucketFor(hint + 512);
-    };
-
-    const arena = try session.getPinnedArena(bucket, "Response");
+    const arena = try exec.session.getPinnedArena("Response");
     errdefer arena.release();
     return initWithArena(arena, body_, opts_, exec);
 }
@@ -129,7 +117,7 @@ pub fn isNullBodyStatus(status: u16) bool {
 // fetch()'s response shell.
 pub fn initPending(exec: *const Execution) !*Response {
     // The body doesn't go in here; see takeTransferBody.
-    const arena = try exec.session.getPinnedArena(.small, "Response.pending");
+    const arena = try exec.session.getPinnedArena("Response.pending");
     errdefer arena.release();
     return initWithArena(arena, null, .{ .status = 0 }, exec);
 }
@@ -175,7 +163,7 @@ fn initWithArena(arena: *lp.Arena, body_: ?BodyInit, opts_: ?InitOpts, exec: *co
 
 pub fn createError(exec: *const Execution) !*Response {
     const session = exec.session;
-    const arena = try session.getPinnedArena(.tiny, "Response.error");
+    const arena = try session.getPinnedArena("Response.error");
     errdefer arena.release();
 
     const self = try arena.create(Response);
@@ -201,7 +189,7 @@ fn createRedirect(url_: []const u8, status_: ?u16, exec: *const Execution) !*Res
     }
 
     const session = exec.session;
-    const arena = try session.getPinnedArena(.small, "Response.redirect");
+    const arena = try session.getPinnedArena("Response.redirect");
     errdefer arena.release();
 
     const location = try URL.resolve(arena.allocator(), exec.base(), url_, .{ .encoding = exec.charset.* });
@@ -229,7 +217,7 @@ fn createRedirect(url_: []const u8, status_: ?u16, exec: *const Execution) !*Res
 fn createJson(data: js.Value, opts_: ?InitOpts, exec: *const Execution) !*Response {
     try validateInit(opts_ orelse .{}, true);
     const session = exec.session;
-    const arena = try session.getPinnedArena(.medium, "Response.json");
+    const arena = try session.getPinnedArena("Response.json");
     errdefer arena.release();
 
     const json = data.toJson(arena.allocator()) catch |err| switch (err) {
@@ -517,13 +505,7 @@ pub fn clone(self: *Response, exec: *const Execution) !*Response {
         .empty, .bytes, .errored => {},
     }
 
-    const session = exec.session;
-    const body_len = switch (self._body) {
-        .bytes => |b| b.len,
-        .empty, .errored => 0,
-        .stream => unreachable,
-    };
-    const arena = try session.getPinnedArena(body_len + self._url.len + 256, "Response.clone");
+    const arena = try exec.session.getPinnedArena("Response.clone");
     errdefer arena.release();
 
     const body: Body = switch (self._body) {

@@ -45,14 +45,14 @@ const ToggleEventOptions = struct {
 const Options = Event.inheritOptions(ToggleEvent, ToggleEventOptions);
 
 pub fn init(typ: []const u8, opts_: ?Options, frame: *Frame) !*ToggleEvent {
-    const arena = try frame.getArena(.tiny, "ToggleEvent");
+    const arena = try frame.getArena("ToggleEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, opts_, false, frame);
 }
 
 pub fn initTrusted(typ: String, _opts: ?Options, frame: *Frame) !*ToggleEvent {
-    const arena = try frame.getArena(.tiny, "ToggleEvent.trusted");
+    const arena = try frame.getArena("ToggleEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, _opts, true, frame);
 }

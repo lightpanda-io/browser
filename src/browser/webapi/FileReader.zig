@@ -61,7 +61,7 @@ const Result = union(enum) {
 };
 
 pub fn init(exec: *Execution) !*FileReader {
-    const arena = try exec.getArena(.tiny, "FileReader");
+    const arena = try exec.getArena("FileReader");
     errdefer arena.release();
 
     return exec._factory.eventTargetWithAllocator(arena.allocator(), FileReader{

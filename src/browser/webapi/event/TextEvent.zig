@@ -51,7 +51,7 @@ pub fn initTrusted(typ: []const u8, _opts: ?Options, frame: *Frame) !*TextEvent 
 }
 
 fn initWithTrusted(typ: []const u8, _opts: ?Options, trusted: bool, frame: *Frame) !*TextEvent {
-    const arena = try frame.getArena(.tiny, "TextEvent");
+    const arena = try frame.getArena("TextEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

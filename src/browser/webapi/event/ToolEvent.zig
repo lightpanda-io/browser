@@ -52,14 +52,14 @@ fn ToolEvent(comptime class_name: []const u8, comptime event_type_: []const u8) 
         const Options = Event.inheritOptions(Self, ToolEventOptions);
 
         pub fn init(typ: []const u8, opts_: ?Options, page: *Page) !*Self {
-            const arena = try page.getArena(.tiny, class_name);
+            const arena = try page.getArena(class_name);
             errdefer arena.release();
             const type_string = try String.init(arena.allocator(), typ, .{});
             return initWithTrusted(arena, type_string, opts_ orelse .{}, false, page);
         }
 
         pub fn initTrusted(tool_name: []const u8, page: *Page) !*Self {
-            const arena = try page.getArena(.tiny, class_name ++ ".trusted");
+            const arena = try page.getArena(class_name ++ ".trusted");
             errdefer arena.release();
             return initWithTrusted(arena, .wrap(event_type_), .{ .toolName = tool_name }, true, page);
         }

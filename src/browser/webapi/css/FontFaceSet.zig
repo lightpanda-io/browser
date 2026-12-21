@@ -38,7 +38,7 @@ _arena: *lp.Arena,
 _faces: std.ArrayList(*FontFace) = .empty,
 
 pub fn init(frame: *Frame) !*FontFaceSet {
-    const arena = try frame.getArena(.tiny, "FontFaceSet");
+    const arena = try frame.getArena("FontFaceSet");
     errdefer arena.release();
 
     return frame._factory.eventTargetWithAllocator(arena.allocator(), FontFaceSet{

@@ -86,7 +86,7 @@ fn init(
 ) !*ServiceWorkerGlobalScope {
     const session = frame._session;
 
-    const arena = try session.getArena(.small, "ServiceWorker");
+    const arena = try session.getArena("ServiceWorker");
     errdefer arena.release();
 
     const owned_url = try arena.dupeSentinel(u8, script_url, 0);
@@ -110,7 +110,7 @@ fn init(
     const proto = self._proto;
     errdefer proto.deinit();
 
-    self._script_load = .{ .arena = try session.getArena(.small, "ServiceWorker.script") };
+    self._script_load = .{ .arena = try session.getArena("ServiceWorker.script") };
     errdefer self.releaseScriptLoad();
 
     const transfer = proto.newRequest(.{
@@ -447,7 +447,7 @@ fn scheduleMessage(self: *ServiceWorkerGlobalScope, cloned_data: ?js.Value.Globa
     const wgs = self._proto;
     const session = wgs._session;
 
-    const message_arena = try session.getArena(.tiny, "ServiceWorkerGlobalScope.receiveMessage");
+    const message_arena = try session.getArena("ServiceWorkerGlobalScope.receiveMessage");
     errdefer message_arena.release();
 
     const callback = try message_arena.create(ReceiveMessageCallback);

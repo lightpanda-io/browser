@@ -152,7 +152,7 @@ pub fn init(input: ?Input, arg2: ?OptionsOrBaseUrl, arg3: ?OptionsOrBaseUrl.Opti
 
     // Everything above was scratch; only the compiled components survive,
     // in an arena the pattern owns for its lifetime.
-    const owned = try exec.getArena(.small, "URLPattern");
+    const owned = try exec.getArena("URLPattern");
     errdefer owned.release();
     const arena = owned.allocator();
     const self = try arena.create(URLPattern);

@@ -160,7 +160,7 @@ fn performSearch(cmd: *CDP.Command) !void {
     const root = frame.window._document.asNode();
 
     if (isXPathQuery(params.query)) {
-        const arena = try frame.getArena(.medium, "DOM.performSearch");
+        const arena = try frame.getArena("DOM.performSearch");
         defer arena.release();
         const nodes = try xpath.searchAll(arena.allocator(), root, params.query, frame);
         return finishSearch(cmd, target, nodes);

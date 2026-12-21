@@ -143,7 +143,7 @@ pub fn initWithCharset(form_: ?*Form, submitter: ?*Element, charset: []const u8,
 }
 
 fn create(exec: *const Execution) !*FormData {
-    const arena = try exec.getArena(.small, "FormData");
+    const arena = try exec.getArena("FormData");
     errdefer arena.release();
 
     const form_data = try arena.create(FormData);
@@ -179,7 +179,7 @@ fn clone(self: *FormData, exec: *const Execution) !*FormData {
 // Fetch §6.4 "package data" with type FormData: parse an
 // application/x-www-form-urlencoded body back into a FormData.
 pub fn initFromUrlEncoded(bytes: []const u8, exec: *const Execution) !*FormData {
-    const arena = try exec.getArena(.small, "FormData");
+    const arena = try exec.getArena("FormData");
     errdefer arena.release();
 
     const form_data = try arena.create(FormData);
@@ -195,7 +195,7 @@ pub fn initFromUrlEncoded(bytes: []const u8, exec: *const Execution) !*FormData 
 // Fetch §6.4 "package data" with type FormData: parse a multipart/form-data
 // body back into a FormData. `boundary` is the Content-Type boundary param.
 pub fn initFromMultipart(bytes: []const u8, boundary: []const u8, exec: *const Execution) !*FormData {
-    const arena = try exec.getArena(.small, "FormData");
+    const arena = try exec.getArena("FormData");
     errdefer arena.release();
 
     const form_data = try arena.create(FormData);
@@ -324,7 +324,7 @@ fn fileFrom(source: *Blob, name: []const u8, exec: *const Execution) !*File {
 }
 
 fn fileFromBytes(bytes: []const u8, mime: []const u8, name: []const u8, exec: *const Execution) !*File {
-    const arena = try exec.getArena(bytes.len + mime.len + 256, "Blob");
+    const arena = try exec.getArena("Blob");
     errdefer arena.release();
 
     const file = try Factory.chainedWithAllocator(arena.allocator(), .{
@@ -1033,7 +1033,7 @@ test "WebApi: FormData" {
 
 test "FormData: multipart write" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
 
     var fd = FormData{
@@ -1061,7 +1061,7 @@ test "FormData: multipart write" {
 
 test "FormData: multipart escapes name CR/LF/quote" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
 
     var fd = FormData{
@@ -1085,7 +1085,7 @@ test "FormData: multipart escapes name CR/LF/quote" {
 
 test "FormData: multipart empty body" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
 
     var fd = FormData{
@@ -1110,7 +1110,7 @@ fn testGetString(fd: *const FormData, name: []const u8) ?[]const u8 {
 }
 
 fn buildTestFile(arena: Allocator, page: *@import("../../Page.zig"), name: []const u8, mime: []const u8, body: []const u8) !*File {
-    const blob_arena = try page.getArena(body.len + mime.len + 256, "Blob");
+    const blob_arena = try page.getArena("Blob");
     const file = try Factory.chainedWithAllocator(blob_arena.allocator(), .{
         try Blob.buildValueFromBytes(blob_arena, body, mime),
         File{
@@ -1126,7 +1126,7 @@ fn buildTestFile(arena: Allocator, page: *@import("../../Page.zig"), name: []con
 
 test "FormData: multipart with file" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();
@@ -1163,7 +1163,7 @@ test "FormData: multipart with file" {
 
 test "FormData: multipart with empty file defaults to octet-stream" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();
@@ -1196,7 +1196,7 @@ test "FormData: multipart with empty file defaults to octet-stream" {
 
 test "FormData: multipart escapes file name and filename" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();
@@ -1229,7 +1229,7 @@ test "FormData: multipart escapes file name and filename" {
 
 test "FormData: file entry collapses to filename in urlencode" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();
@@ -1254,7 +1254,7 @@ test "FormData: file entry collapses to filename in urlencode" {
 
 test "FormData: multipart no_file (unselected file input)" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
 
     var fd = FormData{
@@ -1282,7 +1282,7 @@ test "FormData: multipart no_file (unselected file input)" {
 
 test "FormData: no_file entry collapses to empty in urlencode" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
 
     var fd = FormData{
@@ -1302,7 +1302,7 @@ test "FormData: no_file entry collapses to empty in urlencode" {
 
 test "FormData: plaintext write" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
 
     var fd = FormData{
@@ -1330,7 +1330,7 @@ test "FormData: plaintext write" {
 
 test "FormData: plaintext empty body" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
 
     var fd = FormData{
@@ -1346,7 +1346,7 @@ test "FormData: plaintext empty body" {
 }
 
 test "FormData: urlencoded parse" {
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
 
     var fd = FormData{
@@ -1366,7 +1366,7 @@ test "FormData: urlencoded parse" {
 }
 
 test "FormData: urlencoded parse exercises the vectorized guard" {
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
 
     var fd = FormData{
@@ -1387,7 +1387,7 @@ test "FormData: urlencoded parse exercises the vectorized guard" {
 }
 
 test "FormData: multipart parse" {
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();
@@ -1418,7 +1418,7 @@ test "FormData: multipart parse" {
 }
 
 test "FormData: multipart parse with file" {
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();
@@ -1457,7 +1457,7 @@ test "FormData: multipart parse with file" {
 }
 
 test "FormData: multipart parse rejects malformed bodies" {
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();
@@ -1482,7 +1482,7 @@ test "FormData: multipart parse rejects malformed bodies" {
 
 test "FormData: multipart round-trip" {
     const allocator = testing.arena_allocator;
-    const arena = try testing.test_app.arena_pool.acquire(.small, "FormData test");
+    const arena = try testing.test_app.arena_factory.acquire("FormData test");
     defer arena.release();
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();

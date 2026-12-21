@@ -293,7 +293,7 @@ pub const Pending = struct {
     }
 
     fn scratch(self: *Pending) ?*lp.Arena {
-        return self.bidi.app.arena_pool.acquire(.small, "webdriver execute") catch |err| {
+        return self.bidi.app.arena_factory.acquire("webdriver execute") catch |err| {
             self.fail("unknown error", @errorName(err));
             return null;
         };

@@ -35,7 +35,7 @@ const Geolocation = @import("webapi/geolocation/Geolocation.zig");
 const PermissionState = @import("webapi/Permissions.zig").State;
 
 const log = lp.log;
-const ArenaPool = App.ArenaPool;
+const ArenaFactory = App.ArenaFactory;
 const Allocator = std.mem.Allocator;
 
 // Browser is an instance of the browser.
@@ -47,7 +47,7 @@ env: js.Env,
 app: *App,
 session: ?Session,
 allocator: Allocator,
-arena_pool: *ArenaPool,
+arena_factory: *ArenaFactory,
 http_client: HttpClient,
 
 // Shared across pages, survives navigation. See Selector.Cache.
@@ -144,7 +144,7 @@ pub fn init(self: *Browser, app: *App, opts: InitOpts) !void {
         .page_pool = .empty,
         .documents = .init(allocator),
         .allocator = allocator,
-        .arena_pool = &app.arena_pool,
+        .arena_factory = &app.arena_factory,
         .http_client = undefined,
         .fc_identity_pool = .empty,
         .selector_cache = .init(allocator),

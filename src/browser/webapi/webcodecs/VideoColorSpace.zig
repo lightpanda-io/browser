@@ -73,7 +73,7 @@ fn constructor(init_: ?Init, exec: *const Execution) !*VideoColorSpace {
 }
 
 pub fn create(value: Value, page: *Page) !*VideoColorSpace {
-    const arena = try page.getPinnedArena(.tiny, "VideoColorSpace");
+    const arena = try page.getPinnedArena("VideoColorSpace");
     errdefer arena.release();
     const self = try arena.create(VideoColorSpace);
     self.* = .{ ._arena = arena, ._value = value };

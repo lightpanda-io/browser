@@ -41,7 +41,7 @@ const PromiseRejectionEventOptions = struct {
 const Options = Event.inheritOptions(PromiseRejectionEvent, PromiseRejectionEventOptions);
 
 pub fn init(typ: []const u8, opts: Options, page: *Page) !*PromiseRejectionEvent {
-    const arena = try page.getArena(.tiny, "PromiseRejectionEvent");
+    const arena = try page.getArena("PromiseRejectionEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

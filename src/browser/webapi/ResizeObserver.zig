@@ -118,7 +118,7 @@ const Boxes = struct {
 };
 
 pub fn init(callback: js.Function.Global, frame: *Frame) !*ResizeObserver {
-    const arena = try frame.getArena(.small, "ResizeObserver");
+    const arena = try frame.getArena("ResizeObserver");
     errdefer arena.release();
 
     const self = try arena.create(ResizeObserver);

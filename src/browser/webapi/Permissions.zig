@@ -47,7 +47,7 @@ const QueryDescriptor = struct {
 // Report the state set via CDP Browser.grantPermissions / setPermission, or
 // 'prompt' (the default safe value — neither granted nor denied) when unset.
 pub fn query(_: *const Permissions, qd: QueryDescriptor, exec: *const Execution) !js.Promise {
-    const arena = try exec.getArena(.tiny, "PermissionStatus");
+    const arena = try exec.getArena("PermissionStatus");
     errdefer arena.release();
 
     const state = exec.session.browser.permissions.get(qd.name) orelse .prompt;

@@ -43,7 +43,7 @@ const CustomEventOptions = struct {
 const Options = Event.inheritOptions(CustomEvent, CustomEventOptions);
 
 pub fn init(typ: []const u8, opts_: ?Options, page: *Page) !*CustomEvent {
-    const arena = try page.getArena(.tiny, "CustomEvent");
+    const arena = try page.getArena("CustomEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

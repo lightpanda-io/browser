@@ -45,7 +45,7 @@ pub fn create(
     details_json: []const u8,
 ) !*PaymentResponse {
     // Details carry the payment token, often past 1KB.
-    const arena = try exec.getArena(.small, "PaymentResponse");
+    const arena = try exec.getArena("PaymentResponse");
     errdefer arena.release();
 
     const details = try local.parseJSON(details_json);

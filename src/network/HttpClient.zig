@@ -21,7 +21,7 @@ const lp = @import("lightpanda");
 
 const Inbox = @import("../Inbox.zig");
 const Watchdog = @import("../Watchdog.zig");
-const ArenaPool = @import("../ArenaPool.zig");
+const ArenaFactory = @import("../ArenaFactory.zig");
 const Notification = @import("../Notification.zig");
 const Driver = @import("../server/Driver.zig");
 
@@ -141,7 +141,7 @@ allocator: Allocator,
 
 network: *Network,
 
-arena_pool: *ArenaPool,
+arena_factory: *ArenaFactory,
 
 // The current proxy. Callers can change it, changeProxy(null) restores
 // from config. May point either at `http_proxy_owned` (a caller-supplied
@@ -255,7 +255,7 @@ pub fn init(self: *Client, app: *lp.App) !void {
             .single_flight = .init(allocator),
         },
         .url_blocklist = url_blocklist,
-        .arena_pool = &app.arena_pool,
+        .arena_factory = &app.arena_factory,
     };
 }
 
@@ -716,7 +716,7 @@ pub fn request(self: *Client, req: Request, owner: ?*Owner) anyerror!void {
 //
 // The errdefer must cover the mutation only, never submit itself.
 pub fn newRequest(self: *Client, req: Request, owner: ?*Owner) anyerror!*Transfer {
-    const arena = try self.arena_pool.acquire(.small, "Request.arena");
+    const arena = try self.arena_factory.acquire("Request.arena");
 
     const transfer = blk: {
         var owned = req;
@@ -1579,7 +1579,7 @@ const SyncContext = struct {
         }
 
         const script_cache = if (transfer.req.resource_type == .script) transfer.script_cache else null;
-        const allocator = try self.arenaAllocator(if (script_cache) |sc| sc.key.len + (if (sc.bytes) |b| b.len else 0) else 0);
+        const allocator = try self.arenaAllocator();
 
         if (transfer.contentType()) |content_type| {
             self.content_type = try allocator.dupe(u8, content_type);
@@ -1604,11 +1604,11 @@ const SyncContext = struct {
         return .proceed;
     }
 
-    fn arenaAllocator(self: *SyncContext, size_hint: usize) !Allocator {
+    fn arenaAllocator(self: *SyncContext) !Allocator {
         if (self.arena) |arena| {
             return arena.allocator();
         }
-        const arena = try self.client.arena_pool.acquire(size_hint, "syncRequest");
+        const arena = try self.client.arena_factory.acquire("syncRequest");
         self.arena = arena;
         return arena.allocator();
     }
@@ -5328,7 +5328,7 @@ test "HttpClient: isFetchInterceptionMethod rejects unrelated methods" {
 }
 
 test "HttpClient: allowDuringSyncWait allows ping/close/disconnect" {
-    const test_arena = try testing.test_app.arena_pool.acquire(.tiny, "HttpClient test");
+    const test_arena = try testing.test_app.arena_factory.acquire("HttpClient test");
     defer test_arena.release();
 
     var ping_msg = Inbox.Message{
@@ -5357,7 +5357,7 @@ test "HttpClient: allowDuringSyncWait allows ping/close/disconnect" {
 }
 
 test "HttpClient: allowDuringSyncWait allows only Fetch interception CDP methods" {
-    const test_arena = try testing.test_app.arena_pool.acquire(.tiny, "HttpClient test");
+    const test_arena = try testing.test_app.arena_factory.acquire("HttpClient test");
     defer test_arena.release();
 
     var raw_buf: [16]u8 = undefined;
@@ -5381,7 +5381,7 @@ test "HttpClient: allowDuringSyncWait allows only Fetch interception CDP methods
 }
 
 test "HttpClient: allowDuringSyncWait denies non-Fetch CDP methods" {
-    const test_arena = try testing.test_app.arena_pool.acquire(.tiny, "HttpClient test");
+    const test_arena = try testing.test_app.arena_factory.acquire("HttpClient test");
     defer test_arena.release();
 
     var raw_buf: [16]u8 = undefined;
@@ -5407,7 +5407,7 @@ test "HttpClient: allowDuringSyncWait denies non-Fetch CDP methods" {
 }
 
 test "HttpClient: allowDuringSyncWait allows only the BiDi interception methods" {
-    const test_arena = try testing.test_app.arena_pool.acquire(.tiny, "HttpClient test");
+    const test_arena = try testing.test_app.arena_factory.acquire("HttpClient test");
     defer test_arena.release();
 
     var raw_buf: [16]u8 = undefined;
@@ -5439,7 +5439,7 @@ test "HttpClient: allowDuringSyncWait allows only the BiDi interception methods"
 }
 
 test "HttpClient: isSyncWaitInterrupt matches teardown methods, close and disconnect" {
-    const test_arena = try testing.test_app.arena_pool.acquire(.tiny, "HttpClient test");
+    const test_arena = try testing.test_app.arena_factory.acquire("HttpClient test");
     defer test_arena.release();
 
     var raw_buf: [16]u8 = undefined;
@@ -5474,7 +5474,7 @@ test "HttpClient: isSyncWaitInterrupt matches teardown methods, close and discon
 }
 
 test "HttpClient: isSyncWaitInterrupt matches BiDi teardown commands" {
-    const test_arena = try testing.test_app.arena_pool.acquire(.tiny, "HttpClient test");
+    const test_arena = try testing.test_app.arena_factory.acquire("HttpClient test");
     defer test_arena.release();
 
     var raw_buf: [16]u8 = undefined;
@@ -5512,7 +5512,7 @@ test "HttpClient: isSyncWaitInterrupt matches BiDi teardown commands" {
 }
 
 test "HttpClient: isSyncWaitInterrupt ignores ping and non-teardown CDP methods" {
-    const test_arena = try testing.test_app.arena_pool.acquire(.tiny, "HttpClient test");
+    const test_arena = try testing.test_app.arena_factory.acquire("HttpClient test");
     defer test_arena.release();
 
     var ping_msg = Inbox.Message{ .arena = test_arena, .payload = .{ .ping = .{ .link = undefined, .body = "" } } };
@@ -5538,10 +5538,10 @@ test "HttpClient: isSyncWaitInterrupt ignores ping and non-teardown CDP methods"
     }
 }
 
-fn initTestClient(client: *Client, pool: *ArenaPool) void {
+fn initTestClient(client: *Client, factory: *ArenaFactory) void {
     client.* = undefined;
     client.allocator = testing.allocator;
-    client.arena_pool = pool;
+    client.arena_factory = factory;
     client.transfers = .empty;
     client.blocking_requests = .empty;
     client.pending_queue = .{};
@@ -5574,11 +5574,11 @@ fn initTestClient(client: *Client, pool: *ArenaPool) void {
 }
 
 test "HttpClient: setBlockedUrls owns, replaces, and clears patterns" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
+    initTestClient(&client, &factory);
     defer client.clearUrlBlocklist();
 
     var first = [_]u8{ '*', 'f', 'i', 'r', 's', 't', '*' };
@@ -5595,11 +5595,11 @@ test "HttpClient: setBlockedUrls owns, replaces, and clears patterns" {
 }
 
 test "HttpClient: setAcceptLanguageOverride owns, replaces, and clears" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
+    initTestClient(&client, &factory);
     defer client.clearAcceptLanguageOverride();
 
     var first = "de-DE,de;q=0.9".*;
@@ -5664,11 +5664,11 @@ fn testIsUrlBlocked(client: *const Client, opts: TestRequest) bool {
 }
 
 test "HttpClient: adblock verdicts apply per request" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
+    initTestClient(&client, &factory);
 
     var blocker: AdBlocker = try .init(testing.allocator, testing.test_app.regex_context);
     defer blocker.deinit();
@@ -5779,11 +5779,11 @@ test "HttpClient: adblock verdicts apply per request" {
 }
 
 test "HttpClient: URL blocking exempts internal transfers" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
+    initTestClient(&client, &factory);
     defer client.clearUrlBlocklist();
 
     try client.setBlockedUrls(&.{"*example.test*"});
@@ -5814,10 +5814,10 @@ fn testTransfer(arena: *lp.Arena) Transfer {
 }
 
 test "HttpClient: Transfer.setHeader replaces by case-insensitive name" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     defer arena.release();
 
     var transfer = testTransfer(arena);
@@ -5850,10 +5850,10 @@ test "HttpClient: Transfer.setHeader replaces by case-insensitive name" {
 }
 
 test "HttpClient: Transfer.botChallenge" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     defer arena.release();
 
     var transfer = testTransfer(arena);
@@ -5885,10 +5885,10 @@ test "HttpClient: Transfer.botChallenge" {
 }
 
 test "HttpClient: Transfer.appendHeader combines same-source values" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     defer arena.release();
 
     var transfer = testTransfer(arena);
@@ -5914,10 +5914,10 @@ test "HttpClient: Transfer.appendHeader combines same-source values" {
 }
 
 test "HttpClient: Transfer header layering" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     defer arena.release();
 
     var transfer = testTransfer(arena);
@@ -5972,8 +5972,8 @@ test "HttpClient: Fetch header overrides restore after one hop" {
 }
 
 test "HttpClient: only a same-site request or a top-level navigation sets SameSite cookies" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     const set_cookies = [_]http.Header{
         .{ .name = "set-cookie", .value = "strict=1; SameSite=Strict" },
@@ -6002,7 +6002,7 @@ test "HttpClient: only a same-site request or a top-level navigation sets SameSi
 
     for (cases) |case| {
         top_url = case.top;
-        const arena = try pool.acquire(.small, "test");
+        const arena = try factory.acquire("test");
         defer arena.release();
         var jar = CookieJar.init(testing.allocator, null);
         defer jar.deinit();
@@ -6087,12 +6087,12 @@ test "HttpClient: fulfillIntercepted survives a done_callback that tears down th
     // navigates / closes the page, re-entrantly killing the transfer
     // (abortOwner -> kill). deliver() holds the transfer in `.delivering`,
     // so the teardown defers and there is exactly one free.
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
-    // Runs before pool.deinit (LIFO): retired arenas must go back first.
+    initTestClient(&client, &factory);
+    // Runs before factory.deinit (LIFO): retired arenas must go back first.
     defer client.processGraveyard();
     defer client.transfers.deinit(testing.allocator);
 
@@ -6113,7 +6113,7 @@ test "HttpClient: fulfillIntercepted survives a done_callback that tears down th
     };
     var ctx = Ctx{ .client = &client, .owner = &owner };
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     const transfer = try arena.create(Transfer);
     transfer.* = .{
         .arena = arena,
@@ -6160,12 +6160,12 @@ test "HttpClient: fulfillIntercepted survives a done_callback that tears down th
 }
 
 test "HttpClient: kill during done_callback does not also fire shutdown_callback" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
-    // Runs before pool.deinit (LIFO): retired arenas must go back first.
+    initTestClient(&client, &factory);
+    // Runs before factory.deinit (LIFO): retired arenas must go back first.
     defer client.processGraveyard();
     defer client.transfers.deinit(testing.allocator);
 
@@ -6196,7 +6196,7 @@ test "HttpClient: kill during done_callback does not also fire shutdown_callback
     };
     var ctx = Ctx{ .client = &client, .owner = &owner };
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     const transfer = try arena.create(Transfer);
     transfer.* = .{
         .arena = arena,
@@ -6237,12 +6237,12 @@ test "HttpClient: kill during done_callback does not also fire shutdown_callback
 }
 
 test "HttpClient: abort during done_callback does not also fire error_callback" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
-    // Runs before pool.deinit (LIFO): retired arenas must go back first.
+    initTestClient(&client, &factory);
+    // Runs before factory.deinit (LIFO): retired arenas must go back first.
     defer client.processGraveyard();
     defer client.transfers.deinit(testing.allocator);
 
@@ -6274,7 +6274,7 @@ test "HttpClient: abort during done_callback does not also fire error_callback" 
     };
     var ctx = Ctx{};
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     const transfer = try arena.create(Transfer);
     transfer.* = .{
         .arena = arena,
@@ -6320,12 +6320,12 @@ test "HttpClient: kill during a non-terminal callback defers shutdown_callback" 
     // Same re-entrant kill, but from header_callback: the consumer has had no
     // outcome yet, so it must still get shutdown — once, and only after its
     // callback has returned. done_callback must not run on top of it.
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
-    // Runs before pool.deinit (LIFO): retired arenas must go back first.
+    initTestClient(&client, &factory);
+    // Runs before factory.deinit (LIFO): retired arenas must go back first.
     defer client.processGraveyard();
     defer client.transfers.deinit(testing.allocator);
 
@@ -6360,7 +6360,7 @@ test "HttpClient: kill during a non-terminal callback defers shutdown_callback" 
     };
     var ctx = Ctx{ .client = &client, .owner = &owner };
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     const transfer = try arena.create(Transfer);
     transfer.* = .{
         .arena = arena,
@@ -6401,12 +6401,12 @@ test "HttpClient: kill during a non-terminal callback defers shutdown_callback" 
 }
 
 test "HttpClient: bodyLen is the buffered body, not Content-Length" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
-    // Runs before pool.deinit (LIFO): retired arenas must go back first.
+    initTestClient(&client, &factory);
+    // Runs before factory.deinit (LIFO): retired arenas must go back first.
     defer client.processGraveyard();
     defer client.transfers.deinit(testing.allocator);
 
@@ -6425,7 +6425,7 @@ test "HttpClient: bodyLen is the buffered body, not Content-Length" {
     };
     var ctx = Ctx{};
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     const transfer = try arena.create(Transfer);
     transfer.* = .{
         .arena = arena,
@@ -6469,12 +6469,12 @@ test "HttpClient: aborting a robots-parked transfer unlinks it from the gate" {
     // nothing removing it when a parked transfer was aborted out-of-band
     // (xhr.abort(), owner teardown). The robots.txt resolution would then
     // unpark freed memory.
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
-    // Runs before pool.deinit (LIFO): retired arenas must go back first.
+    initTestClient(&client, &factory);
+    // Runs before factory.deinit (LIFO): retired arenas must go back first.
     defer client.processGraveyard();
     defer client.transfers.deinit(testing.allocator);
     defer client.robots.deinit();
@@ -6483,7 +6483,7 @@ test "HttpClient: aborting a robots-parked transfer unlinks it from the gate" {
 
     var transfers: [2]*Transfer = undefined;
     for (0..2) |i| {
-        const arena = try pool.acquire(.small, "test");
+        const arena = try factory.acquire("test");
         const transfer = try arena.create(Transfer);
         transfer.* = .{
             .arena = arena,
@@ -6522,10 +6522,10 @@ test "HttpClient: aborting a robots-parked transfer unlinks it from the gate" {
 }
 
 test "HttpClient: redirects drop body headers only when rewriting the method" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
     var client: Client = undefined;
-    initTestClient(&client, &pool);
+    initTestClient(&client, &factory);
 
     const cases = [_]struct { status: u16, method: Method, expected: Method }{
         .{ .status = 301, .method = .POST, .expected = .GET },
@@ -6546,7 +6546,7 @@ test "HttpClient: redirects drop body headers only when rewriting the method" {
         .{ .status = 303, .method = .GET, .expected = .GET },
     };
     for (cases) |case| {
-        const arena = try pool.acquire(.small, "redirect test");
+        const arena = try factory.acquire("redirect test");
         defer arena.release();
         const body: ?[]const u8 = if (case.method == .GET or case.method == .HEAD) null else "payload";
         var transfer: Transfer = .{
@@ -6594,10 +6594,10 @@ test "HttpClient: redirects drop body headers only when rewriting the method" {
 }
 
 test "HttpClient: cors redirect to a URL with credentials" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
     var client: Client = undefined;
-    initTestClient(&client, &pool);
+    initTestClient(&client, &factory);
 
     const cases = [_]struct { mode: Request.RequestMode, url: [:0]const u8, location: []const u8, allowed: bool }{
         .{ .mode = .cors, .url = "http://a.test/r", .location = "http://b.test/", .allowed = true },
@@ -6611,7 +6611,7 @@ test "HttpClient: cors redirect to a URL with credentials" {
         .{ .mode = .no_cors, .url = "http://b.test/r", .location = "http://user:pw@c.test/", .allowed = true },
     };
     for (cases) |case| {
-        const arena = try pool.acquire(.small, "redirect test");
+        const arena = try factory.acquire("redirect test");
         defer arena.release();
         var transfer: Transfer = .{
             .arena = arena,
@@ -6640,14 +6640,14 @@ test "HttpClient: cors redirect to a URL with credentials" {
 }
 
 test "HttpClient: fetch metadata headers" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
     var client: Client = undefined;
-    initTestClient(&client, &pool);
+    initTestClient(&client, &factory);
 
     {
         // A navigation the user started.
-        const arena = try pool.acquire(.small, "fetch metadata test");
+        const arena = try factory.acquire("fetch metadata test");
         defer arena.release();
         var transfer: Transfer = .{
             .arena = arena,
@@ -6679,7 +6679,7 @@ test "HttpClient: fetch metadata headers" {
     }
 
     {
-        const arena = try pool.acquire(.small, "fetch metadata test");
+        const arena = try factory.acquire("fetch metadata test");
         defer arena.release();
         var transfer: Transfer = .{
             .arena = arena,
@@ -6723,8 +6723,8 @@ test "HttpClient: fulfillIntercepted follows a 3xx redirect" {
     // Location header must be followed like a real network redirect (re-issued
     // through the pipeline to the resolved target), not delivered as a final
     // response.
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     // Only network.config (httpMaxRedirects, which ignores its config),
     // network.cache, network.web_bot_auth and the (empty) connection pool are
@@ -6739,15 +6739,15 @@ test "HttpClient: fulfillIntercepted follows a 3xx redirect" {
     net.conn_mutex = .init;
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
-    // Runs before pool.deinit (LIFO): retired arenas must go back first.
+    initTestClient(&client, &factory);
+    // Runs before factory.deinit (LIFO): retired arenas must go back first.
     defer client.processGraveyard();
     client.network = &net;
     defer client.transfers.deinit(testing.allocator);
 
     // 302 with a relative Location: rewrite to GET, drop body, resolve target.
     {
-        const arena = try pool.acquire(.small, "test");
+        const arena = try factory.acquire("test");
         const transfer = try arena.create(Transfer);
         transfer.* = .{
             .arena = arena,
@@ -6791,7 +6791,7 @@ test "HttpClient: fulfillIntercepted follows a 3xx redirect" {
 
     // 307 with an absolute Location: keep method and body.
     {
-        const arena = try pool.acquire(.small, "test");
+        const arena = try factory.acquire("test");
         const transfer = try arena.create(Transfer);
         transfer.* = .{
             .arena = arena,
@@ -6834,12 +6834,12 @@ test "HttpClient: fulfillIntercepted follows a 3xx redirect" {
 test "HttpClient: fulfillIntercepted delivers a 3xx without a Location as the response" {
     // A redirect status with no Location header is not a redirect: the body is
     // delivered as the final response (matching the real-network path).
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
-    // Runs before pool.deinit (LIFO): retired arenas must go back first.
+    initTestClient(&client, &factory);
+    // Runs before factory.deinit (LIFO): retired arenas must go back first.
     defer client.processGraveyard();
     defer client.transfers.deinit(testing.allocator);
 
@@ -6860,7 +6860,7 @@ test "HttpClient: fulfillIntercepted delivers a 3xx without a Location as the re
     };
     var ctx = Ctx{};
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     const transfer = try arena.create(Transfer);
     transfer.* = .{
         .arena = arena,
@@ -6902,12 +6902,12 @@ test "HttpClient: abortParked survives an error_callback that tears down the own
     // buffers the failure; deliver() fires it while .delivering, so a
     // re-entrant owner teardown defers to the single deinit instead of
     // double-freeing.
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
-    // Runs before pool.deinit (LIFO): retired arenas must go back first.
+    initTestClient(&client, &factory);
+    // Runs before factory.deinit (LIFO): retired arenas must go back first.
     defer client.processGraveyard();
     defer client.transfers.deinit(testing.allocator);
 
@@ -6926,7 +6926,7 @@ test "HttpClient: abortParked survives an error_callback that tears down the own
     };
     var ctx = Ctx{ .client = &client, .owner = &owner };
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     const transfer = try arena.create(Transfer);
     transfer.* = .{
         .arena = arena,
@@ -6976,12 +6976,12 @@ test "HttpClient: abort survives an error_callback that tears down the owner" {
     // abortRequests -> kill) freed it inline and abort() then ran
     // detachOrDeinit on freed memory. abort holds .delivering across
     // requestFailed so the re-entrant kill defers to the single teardown.
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
-    // Runs before pool.deinit (LIFO): retired arenas must go back first.
+    initTestClient(&client, &factory);
+    // Runs before factory.deinit (LIFO): retired arenas must go back first.
     defer client.processGraveyard();
     defer client.transfers.deinit(testing.allocator);
 
@@ -7002,7 +7002,7 @@ test "HttpClient: abort survives an error_callback that tears down the owner" {
 
     // .created — abort before the transfer was committed anywhere.
     {
-        const arena = try pool.acquire(.small, "test");
+        const arena = try factory.acquire("test");
         const transfer = try arena.create(Transfer);
         transfer.* = .{
             .arena = arena,
@@ -7037,7 +7037,7 @@ test "HttpClient: abort survives an error_callback that tears down the owner" {
     // empty and the transfer freed exactly once.
     {
         ctx.err_called = false;
-        const arena = try pool.acquire(.small, "test");
+        const arena = try factory.acquire("test");
         const transfer = try arena.create(Transfer);
         transfer.* = .{
             .arena = arena,
@@ -7077,8 +7077,8 @@ test "HttpClient: abort survives an error_callback that tears down the owner" {
 }
 
 test "HttpClient: throttled navigations wait for their per-host slot" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
 
     var net: Network = undefined;
     net.cache = Cache.noop;
@@ -7092,14 +7092,14 @@ test "HttpClient: throttled navigations wait for their per-host slot" {
     defer net.rate_limiter.?.deinit();
 
     var client: Client = undefined;
-    initTestClient(&client, &pool);
+    initTestClient(&client, &factory);
     defer client.processGraveyard();
     client.network = &net;
     defer client.transfers.deinit(testing.allocator);
 
     const Helper = struct {
-        fn newTransfer(c: *Client, p: *ArenaPool, id: u32, url: [:0]const u8, throttle: bool) !*Transfer {
-            const arena = try p.acquire(.small, "test");
+        fn newTransfer(c: *Client, p: *ArenaFactory, id: u32, url: [:0]const u8, throttle: bool) !*Transfer {
+            const arena = try p.acquire("test");
             const transfer = try arena.create(Transfer);
             transfer.* = .{
                 .arena = arena,
@@ -7125,28 +7125,28 @@ test "HttpClient: throttled navigations wait for their per-host slot" {
     };
 
     // First navigation to a host goes straight through.
-    const a1 = try Helper.newTransfer(&client, &pool, 1, "http://a.example.com/1", true);
+    const a1 = try Helper.newTransfer(&client, &factory, 1, "http://a.example.com/1", true);
     try a1.submit();
     try testing.expectEqual(true, a1.state == .queued);
     try testing.expectEqual(0, client.delayed_count);
 
     // Later ones to the same host wait, in reservation order.
-    const a2 = try Helper.newTransfer(&client, &pool, 2, "http://a.example.com/2", true);
+    const a2 = try Helper.newTransfer(&client, &factory, 2, "http://a.example.com/2", true);
     try a2.submit();
     try testing.expectEqual(true, a2.state == .delayed);
-    const a3 = try Helper.newTransfer(&client, &pool, 3, "http://A.EXAMPLE.COM/3", true);
+    const a3 = try Helper.newTransfer(&client, &factory, 3, "http://A.EXAMPLE.COM/3", true);
     try a3.submit();
     try testing.expectEqual(true, a3.state == .delayed);
     try testing.expectEqual(true, a2._run_at < a3._run_at);
 
     // Other hosts are independent, and non-throttled requests never wait.
-    const b1 = try Helper.newTransfer(&client, &pool, 4, "http://b.example.com/1", true);
+    const b1 = try Helper.newTransfer(&client, &factory, 4, "http://b.example.com/1", true);
     try b1.submit();
     try testing.expectEqual(true, b1.state == .queued);
-    const b2 = try Helper.newTransfer(&client, &pool, 5, "http://b.example.com/2", true);
+    const b2 = try Helper.newTransfer(&client, &factory, 5, "http://b.example.com/2", true);
     try b2.submit();
     try testing.expectEqual(true, b2.state == .delayed);
-    const a4 = try Helper.newTransfer(&client, &pool, 6, "http://a.example.com/sub", false);
+    const a4 = try Helper.newTransfer(&client, &factory, 6, "http://a.example.com/sub", false);
     try a4.submit();
     try testing.expectEqual(true, a4.state == .queued);
 
@@ -7299,10 +7299,10 @@ test "HttpClient: a cors-mode fetch is blocked even when the response is a cache
 }
 
 test "HttpClient: a Range request and a URL with userinfo skip the cache" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
     var client: Client = undefined;
-    initTestClient(&client, &pool);
+    initTestClient(&client, &factory);
     var cache: Cache = .{ .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0, false) } };
     defer cache.deinit();
     client.cache = &cache;
@@ -7315,7 +7315,7 @@ test "HttpClient: a Range request and a URL with userinfo skip the cache" {
         .{ .url = "http://u@example.com/", .range = false, .intent = .none },
     };
     for (cases) |case| {
-        const arena = try pool.acquire(.small, "test");
+        const arena = try factory.acquire("test");
         defer arena.release();
         var transfer = testTransfer(arena);
         transfer.req.url = case.url;
@@ -7326,15 +7326,15 @@ test "HttpClient: a Range request and a URL with userinfo skip the cache" {
 }
 
 test "HttpClient: Vary sees the jar's cookies" {
-    var pool = ArenaPool.init(testing.allocator, .{});
-    defer pool.deinit();
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
     var client: Client = undefined;
-    initTestClient(&client, &pool);
+    initTestClient(&client, &factory);
     var cache: Cache = .{ .kind = .{ .sqlite = try @import("cache/SqliteCache.zig").init(testing.allocator, .memory, 0, false) } };
     defer cache.deinit();
     client.cache = &cache;
 
-    const arena = try pool.acquire(.small, "test");
+    const arena = try factory.acquire("test");
     defer arena.release();
     var transfer = testTransfer(arena);
     transfer.req.credentials_mode = .include;
