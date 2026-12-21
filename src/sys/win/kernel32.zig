@@ -93,3 +93,57 @@ pub const CONSOLE_SCREEN_BUFFER_INFO = extern struct {
 ///
 /// https://learn.microsoft.com/en-us/windows/console/getconsolescreenbufferinfo
 pub extern "kernel32" fn GetConsoleScreenBufferInfo(console_output: windows.HANDLE, info: *CONSOLE_SCREEN_BUFFER_INFO) callconv(.winapi) windows.BOOL;
+
+/// Creates an anonymous pipe. `size` is the suggested size of its buffer, in
+/// bytes. Without `attributes` the handles are not inheritable.
+///
+/// Returns `.FALSE` on failure; see `GetLastError`.
+///
+/// https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createpipe
+pub extern "kernel32" fn CreatePipe(read: *windows.HANDLE, write: *windows.HANDLE, attributes: ?*windows.SECURITY_ATTRIBUTES, size: windows.DWORD) callconv(.winapi) windows.BOOL;
+
+/// Writes to a file or pipe. `written` can only be null with `overlapped`.
+///
+/// Returns `.FALSE` on failure; see `GetLastError`.
+///
+/// https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-writefile
+pub extern "kernel32" fn WriteFile(file: windows.HANDLE, buffer: [*]const u8, len: windows.DWORD, written: ?*windows.DWORD, overlapped: ?*anyopaque) callconv(.winapi) windows.BOOL;
+
+/// Retrieves the path of the system directory, without a trailing backslash.
+///
+/// Returns its length without the terminator, 0 on failure, or the length
+/// needed with the terminator if `buffer` is too small.
+///
+/// https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getsystemdirectoryw
+pub extern "kernel32" fn GetSystemDirectoryW(buffer: [*]u16, len: windows.DWORD) callconv(.winapi) windows.DWORD;
+
+/// `STARTUPINFOW` with attributes, for a process created with the
+/// `extended_startupinfo_present` flag. `StartupInfo.cb` is the size of the
+/// whole struct.
+pub const STARTUPINFOEXW = extern struct {
+    StartupInfo: windows.STARTUPINFOW,
+    lpAttributeList: ?*anyopaque,
+};
+
+/// The value is an array of the only handles the child inherits. They still
+/// have to be inheritable.
+pub const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x00020002;
+
+/// Initializes a list with room for `count` attributes. Without `list`, fails
+/// and sets `size` to the bytes one needs.
+///
+/// Returns `.FALSE` on failure; see `GetLastError`.
+///
+/// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-initializeprocthreadattributelist
+pub extern "kernel32" fn InitializeProcThreadAttributeList(list: ?*anyopaque, count: windows.DWORD, flags: windows.DWORD, size: *usize) callconv(.winapi) windows.BOOL;
+
+/// Adds an attribute to a list. `value` is not copied: it has to outlive the
+/// list.
+///
+/// Returns `.FALSE` on failure; see `GetLastError`.
+///
+/// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute
+pub extern "kernel32" fn UpdateProcThreadAttribute(list: *anyopaque, flags: windows.DWORD, attribute: usize, value: *const anyopaque, size: usize, previous_value: ?*anyopaque, return_size: ?*usize) callconv(.winapi) windows.BOOL;
+
+/// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-deleteprocthreadattributelist
+pub extern "kernel32" fn DeleteProcThreadAttributeList(list: *anyopaque) callconv(.winapi) void;
