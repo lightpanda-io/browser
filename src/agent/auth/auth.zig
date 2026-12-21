@@ -91,6 +91,10 @@ pub fn descriptorFor(provider: zenai.provider.Tag) ?*const Descriptor {
 // The `*At` variants take a scratch arena and an explicit dir (unit-testable);
 // the public wrappers build the arena and resolve the app data dir themselves.
 
+/// Owner-only. Windows has no mode bits: there the file gets the ACL of the
+/// directory it's in, which under the user's profile is the user's own.
+const store_permissions: std.Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+
 const StoredToken = struct {
     access: []const u8,
     refresh: []const u8,
@@ -126,14 +130,14 @@ fn storeSaveAt(arena: std.mem.Allocator, dir: []const u8, id: []const u8, tokens
         .account_id = tokens.account_id,
     });
     // Secrets file: owner-only perms.
-    try zenai.json.writeFileAtomic(lp.io, path, map, .fromMode(0o600));
+    try zenai.json.writeFileAtomic(lp.io, path, map, store_permissions);
 }
 
 fn storeDeleteAt(arena: std.mem.Allocator, dir: []const u8, id: []const u8) !void {
     const path = try storePath(arena, dir);
     var map = readStoreFile(arena, path);
     if (!map.map.swapRemove(id)) return;
-    try zenai.json.writeFileAtomic(lp.io, path, map, .fromMode(0o600));
+    try zenai.json.writeFileAtomic(lp.io, path, map, store_permissions);
 }
 
 /// Remove the stored token for `id`. No-op when absent.
