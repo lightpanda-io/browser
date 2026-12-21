@@ -22,6 +22,19 @@
 const std = @import("std");
 const windows = std.os.windows;
 
+/// A child process created with handle inheritance gets the handle.
+pub const HANDLE_FLAG_INHERIT: windows.DWORD = 0x1;
+/// `CloseHandle` doesn't close the handle.
+pub const HANDLE_FLAG_PROTECT_FROM_CLOSE: windows.DWORD = 0x2;
+
+/// Sets the `HANDLE_FLAG_*` flags of `mask` to what they are in `flags`,
+/// leaving the others of the handle as they are.
+///
+/// Returns `.FALSE` on failure; see `GetLastError`.
+///
+/// https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-sethandleinformation
+pub extern "kernel32" fn SetHandleInformation(handle: windows.HANDLE, mask: windows.DWORD, flags: windows.DWORD) callconv(.winapi) windows.BOOL;
+
 /// CTRL+C, from the keyboard or `GenerateConsoleCtrlEvent`.
 pub const CTRL_C_EVENT: windows.DWORD = 0;
 /// CTRL+BREAK, from the keyboard or `GenerateConsoleCtrlEvent`.
@@ -54,3 +67,29 @@ pub const HandlerRoutine = *const fn (ctrl_type: windows.DWORD) callconv(.winapi
 ///
 /// https://learn.microsoft.com/en-us/windows/console/setconsolectrlhandler
 pub extern "kernel32" fn SetConsoleCtrlHandler(handler_routine: ?HandlerRoutine, add: windows.BOOL) callconv(.winapi) windows.BOOL;
+
+/// Corners of a rectangle of console cells, both inclusive.
+pub const SMALL_RECT = extern struct {
+    Left: windows.SHORT,
+    Top: windows.SHORT,
+    Right: windows.SHORT,
+    Bottom: windows.SHORT,
+};
+
+/// State of a console screen buffer. `dwSize` is the whole buffer, scrollback
+/// included; `srWindow` is the part of it on screen.
+pub const CONSOLE_SCREEN_BUFFER_INFO = extern struct {
+    dwSize: windows.COORD,
+    dwCursorPosition: windows.COORD,
+    wAttributes: windows.WORD,
+    srWindow: SMALL_RECT,
+    dwMaximumWindowSize: windows.COORD,
+};
+
+/// Retrieves the state of the screen buffer behind a console output handle.
+///
+/// Returns `.FALSE` on failure, as for a handle that isn't a console; see
+/// `GetLastError`.
+///
+/// https://learn.microsoft.com/en-us/windows/console/getconsolescreenbufferinfo
+pub extern "kernel32" fn GetConsoleScreenBufferInfo(console_output: windows.HANDLE, info: *CONSOLE_SCREEN_BUFFER_INFO) callconv(.winapi) windows.BOOL;
