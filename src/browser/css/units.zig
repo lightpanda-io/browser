@@ -71,8 +71,13 @@ const suffixes = [_]struct { []const u8, Unit }{
     .{ "in", .in },
     .{ "pt", .pt },
     .{ "pc", .pc },
-    // With no retractable browser chrome, the dynamic and default viewports coincide.
+    // With no retractable browser chrome, the small, large and dynamic
+    // viewports are all the default one.
+    .{ "svh", .vh },
+    .{ "lvh", .vh },
     .{ "dvh", .vh },
+    .{ "svw", .vw },
+    .{ "lvw", .vw },
     .{ "dvw", .vw },
     .{ "vh", .vh },
     .{ "vw", .vw },
@@ -153,6 +158,10 @@ test "css units: parse" {
     try testing.expectEqual(Parsed{ .value = 50, .unit = .vh }, try parse("50vh"));
     try testing.expectEqual(Parsed{ .value = 100, .unit = .vh }, try parse("100dvh"));
     try testing.expectEqual(Parsed{ .value = 75, .unit = .vw }, try parse("75DVW"));
+    try testing.expectEqual(Parsed{ .value = 50, .unit = .vh }, try parse("50svh"));
+    try testing.expectEqual(Parsed{ .value = 50, .unit = .vh }, try parse("50lvh"));
+    try testing.expectEqual(Parsed{ .value = 25, .unit = .vw }, try parse("25svw"));
+    try testing.expectEqual(Parsed{ .value = 25, .unit = .vw }, try parse("25lvw"));
 
     // surrounding whitespace, and the historical leniency between number
     // and suffix, are both accepted

@@ -534,8 +534,10 @@ pub fn extent(self: *Document) Extent {
     if (html_body) |b| {
         const body = b.asElement();
         const html_declared = if (self.getDocumentElement()) |html| @max(style_manager.rootHeight(html) orelse 0, style_manager.rootMinHeight(html)) else 0;
-        // A fixed body, like any fixed subtree, cannot extend the window's scroll range.
-        if (style_manager.position(body) == .fixed) {
+        // A fixed body, like any fixed subtree, cannot extend the window's
+        // scroll range. positionedScrollExtent skips its subtree the same way.
+        const facts = style_manager.hitFacts(body);
+        if (facts.position == .fixed and !facts.contents) {
             size.height = html_declared;
         } else {
             // From html's top: a margin above body moves it down
