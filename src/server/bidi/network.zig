@@ -1529,14 +1529,14 @@ test "bidi.network: fetchError on a request the page aborts" {
 
     try ctx.expectSentEvent("network.fetchError", .{
         .context = context_id,
-        .request = .{ .url = "http://127.0.0.1:9582/xhr/slow", .initiatorType = "fetch" },
+        .request = .{ .url = "http://127.0.0.1:9582/xhr/hang", .initiatorType = "fetch" },
         .errorText = "net::ERR_ABORTED",
     });
-    const event = (try findEvent(&ctx, "network.fetchError", "/xhr/slow")).object;
+    const event = (try findEvent(&ctx, "network.fetchError", "/xhr/hang")).object;
     try testing.expect(event.get("navigation").? == .null);
 
     // Only fetchError is subscribed: the document's other events aren't sent.
-    try testing.expectError(error.EventNotFound, findEvent(&ctx, "network.beforeRequestSent", "/xhr/slow"));
+    try testing.expectError(error.EventNotFound, findEvent(&ctx, "network.beforeRequestSent", "/xhr/hang"));
 }
 
 test "bidi.network: no event without a subscription" {

@@ -4,7 +4,7 @@
      for the response. -->
 <script>
   const controller = new AbortController();
-  fetch('/xhr/slow', { signal: controller.signal }).catch(() => {});
+  fetch('/xhr/hang', { signal: controller.signal }).catch(() => {});
   setTimeout(() => controller.abort(), 10);
 </script>
 </body>
