@@ -23,6 +23,17 @@
 }
 </script>
 
+<script id=reverse_axis_order>
+{
+  // The predicate walks descendants in order, but the outer path visits p2 before p1.
+  const r = document.evaluate("//p[3]/preceding-sibling::p[.//text()]", document, null,
+    XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+  testing.expectEqual(2, r.snapshotLength);
+  testing.expectEqual('p1', r.snapshotItem(0).id);
+  testing.expectEqual('p2', r.snapshotItem(1).id);
+}
+</script>
+
 <script id=invalid_node>
 {
   testing.expectError('TypeError', () => {document.evaluate("//p") });
