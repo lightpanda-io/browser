@@ -669,7 +669,7 @@ fn pressSequence(frame: *Frame, target: *Element, g: Gesture, chord_suppressed: 
 /// no mouse events, click or focus, as in Chrome.
 fn mouseDown(frame: *Frame, target: *Element, g: Gesture) !void {
     if (!target.isDisabledFormControl() and !try emitMouse(frame, target, "mousedown", g, g.click_count)) {
-        focusForMouseDown(frame, target, g.modifiers.shift) catch |err| log.debug(.app, "mousedown focus", .{ .err = err });
+        focusForMouseDown(frame, target, g) catch |err| log.debug(.app, "mousedown focus", .{ .err = err });
     }
 }
 
@@ -1627,10 +1627,10 @@ pub fn outermostEditingHost(target: *Element) ?*Element {
 
 /// Mousedown default action. A mousedown outside any focusable element moves
 /// focus to the body.
-fn focusForMouseDown(frame: *Frame, target: *Element, shift: bool) !void {
+fn focusForMouseDown(frame: *Frame, target: *Element, g: Gesture) !void {
     if (outermostEditingHost(target)) |host| {
         try host.focusWith(.none, frame);
-        try caretForMouseDown(frame, host, target, shift);
+        try caretForMouseDown(frame, host, target, g.modifiers.shift);
         return;
     }
 
@@ -1641,6 +1641,15 @@ fn focusForMouseDown(frame: *Frame, target: *Element, shift: bool) !void {
         // mouse-focusable, so any focusable area qualifies.
         if (el.focusTabIndex() != null) {
             try el.focus(frame);
+            if (g.click_count == 3 and g.button == mouse_button.main and g.pointer_id == mouse_pointer_id) {
+                if (el.is(Element.Html.Input)) |input| {
+                    // Focus listeners can move focus or detach the input.
+                    const owner = el.ownerFrame(frame) orelse return;
+                    if (owner.document._active_element == el and el.asNode().isConnected() and !el.isDisabledFormControl()) {
+                        try input.select(owner);
+                    }
+                }
+            }
             return;
         }
     }
@@ -6468,6 +6477,43 @@ test "user_input: element click inside an iframe reports the point in each docum
         "events.length === 2 && events.every(e => e.trusted && e.tag === 'IFRAME' && e.x === {d} && e.y === {d})",
         .{ child_rect.x + iframe.getClientLeft() + rect.x + rect.width / 2, child_rect.y + iframe.getClientTop() + rect.y + rect.height / 2 },
     ), null)).isTrue());
+}
+
+test "user_input: triple-click selects the whole input value" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    const target = frame.document.getElementById("fillPre").?;
+    _ = try ls.local.compileAndRun("const input = document.getElementById('fillPre');", null);
+    for ([_]struct { []const u8, Modifiers }{
+        .{ "text", .{} },
+        .{ "text", .{ .shift = true } },
+        .{ "search", .{ .shift = true } },
+    }) |case| {
+        const input_type, const modifiers = case;
+        _ = try ls.local.compileAndRun(try std.fmt.allocPrint(
+            frame.local_arena,
+            "input.type = '{s}'; input.value = 'old'; input.setSelectionRange(3, 3);",
+            .{input_type},
+        ), null);
+        const point = gesturePoint(frame, target);
+        try triggerMouseMove(frame, point.x, point.y, modifiers);
+        for (1..4) |count| {
+            try triggerMousePress(frame, point.x, point.y, mouse_button.main, @intCast(count), modifiers);
+            try triggerMouseRelease(frame, point.x, point.y, mouse_button.main, @intCast(count), modifiers);
+        }
+
+        try testing.expect((try ls.local.compileAndRun(
+            "input.selectionStart === 0 && input.selectionEnd === 3",
+            null,
+        )).isTrue());
+        try insertText(frame, "panda");
+        try testing.expectString("panda", target.is(Element.Html.Input).?.getValue());
+    }
 }
 
 test "user_input: trusted mouse events stop at a disabled form control" {
