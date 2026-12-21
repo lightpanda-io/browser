@@ -119,29 +119,18 @@ fn focusOnOpen(self: *Dialog, frame: *Frame) !void {
 }
 
 /// https://html.spec.whatwg.org/multipage/interactive-elements.html#close-requests
-/// Escape's close request. The topmost close watcher answers: a modal dialog
-/// fires `cancel` and, unless a listener cancels it, closes without changing
-/// returnValue. An auto or hint popover hides instead. Chrome makes a dialog's
-/// `cancel` cancelable only with history-action user activation; that isn't
-/// tracked, so it always is.
-pub fn requestCloseTopModal(frame: *Frame) !void {
-    const list = &frame.document._close_watchers;
-    while (list.items.len > 0) {
-        const top = list.items[list.items.len - 1];
-        if (top.is(Dialog)) |dialog| {
-            if (dialog.isModal(frame)) {
-                const event = try Event.init("cancel", .{ .bubbles = false, .cancelable = true }, frame.page);
-                if (try frame._event_manager.dispatchCancelable(dialog.asElement().asEventTarget(), event)) {
-                    return;
-                }
-                // A cancel listener may already have closed it; close() is then a no-op.
-                try dialog.close(null, frame);
-                return;
-            }
-        }
-        if (try popover.closeForRequest(top, frame)) return;
-        _ = list.orderedRemove(list.items.len - 1);
+/// A modal dialog's answer to Escape's close request (see popover.requestClose,
+/// which picks the topmost close watcher): fire `cancel` and, unless a listener
+/// cancels it, close without changing returnValue. Chrome makes `cancel`
+/// cancelable only with history-action user activation; that isn't tracked,
+/// so it always is.
+pub fn requestClose(self: *Dialog, frame: *Frame) !void {
+    const event = try Event.init("cancel", .{ .bubbles = false, .cancelable = true }, frame.page);
+    if (try frame._event_manager.dispatchCancelable(self.asElement().asEventTarget(), event)) {
+        return;
     }
+    // A cancel listener may already have closed it; close() is then a no-op.
+    try self.close(null, frame);
 }
 
 /// Whether the dialog is in its document's modal stack, i.e. matches `:modal`.

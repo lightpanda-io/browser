@@ -17,7 +17,9 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 // We don't have a layout/rendering engine, so this only models the DOM state:
-// a popover is "showing" iff it's a member of its document's `_open_popovers` list
+// a popover is "showing" iff it's a member of its document's `_open_popovers` list.
+// That is always the popover's own document, never the caller's: a parent
+// script can show a popover inside an iframe.
 
 const std = @import("std");
 const lp = @import("lightpanda");
@@ -27,6 +29,7 @@ const Frame = @import("../../Frame.zig");
 
 const Node = @import("../Node.zig");
 const Element = @import("../Element.zig");
+const Document = @import("../Document.zig");
 const ToggleEvent = @import("../event/ToggleEvent.zig");
 
 const HtmlElement = @import("Html.zig");
@@ -41,8 +44,12 @@ pub fn getInvokerAction(el: *Element) Action {
     return Action.parse(el.getAttributeSafe(.wrap("popovertargetaction")));
 }
 
+fn docOf(el: *Element, frame: *Frame) *Document {
+    return el.asNode().getDocument(frame);
+}
+
 pub fn isOpen(el: *Element, frame: *Frame) bool {
-    for (frame.document._open_popovers.items) |p| {
+    for (docOf(el, frame)._open_popovers.items) |p| {
         if (p == el) {
             return true;
         }
@@ -79,7 +86,7 @@ pub fn show(el: *Element, frame: *Frame) !void {
         }
     }
 
-    try frame.document._open_popovers.append(frame.page_arena, el);
+    try docOf(el, frame)._open_popovers.append(frame.page_arena, el);
     if (original != .manual) {
         // Auto and hint popovers answer close requests. Manual ones do not.
         try watchClose(el, frame);
@@ -119,7 +126,7 @@ pub fn toggle(el: *Element, force: ?bool, frame: *Frame) !bool {
 // Hide every popover shown above `el` in the stack, then `el` itself, firing
 // events top-down so nested popovers close before their ancestors.
 fn hideThroughStack(el: *Element, frame: *Frame) !void {
-    const open = &frame.document._open_popovers;
+    const open = &docOf(el, frame)._open_popovers;
     while (isOpen(el, frame)) {
         const top = open.items[open.items.len - 1];
         try hideOne(top, frame);
@@ -134,8 +141,9 @@ fn hideUnrelatedAutos(el: *Element, frame: *Frame) !void {
     // This is a rescan on each round because the event we fire can result in the
     // list being mutated
     const node = el.asNode();
+    const doc = docOf(el, frame);
     while (true) {
-        const items = frame.document._open_popovers.items;
+        const items = doc._open_popovers.items;
         var target: ?*Element = null;
         var i: usize = items.len;
         while (i > 0) {
@@ -162,7 +170,6 @@ fn hideUnrelatedAutos(el: *Element, frame: *Frame) !void {
 
 fn hideOne(el: *Element, frame: *Frame) !void {
     removeFromOpen(el, frame);
-    unwatchClose(frame, el);
     Frame.change.stateChanged(el, .popover_open, frame);
     _ = try fireToggle(el, comptime .wrap("beforetoggle"), "open", "closed", false, frame);
     _ = try fireToggle(el, comptime .wrap("toggle"), "open", "closed", false, frame);
@@ -188,12 +195,27 @@ pub fn lightDismiss(node: *Node, pointer_down: bool, frame: *Frame) !void {
     try hideUntil(owner, clicked);
 }
 
-// Escape's close request for one auto or hint popover. Manual popovers have
-// no close watcher, and a single request closes only this one.
-pub fn closeForRequest(el: *Element, frame: *Frame) !bool {
-    if (!isDismissable(el) or !isOpen(el, frame)) return false;
-    try hideOne(el, frame);
-    return true;
+/// https://html.spec.whatwg.org/multipage/interaction.html#close-requests
+/// Escape's close request, answered by the topmost close watcher of the
+/// frame's document: an auto or hint popover, or a modal dialog, whichever was
+/// shown last. A popover hides; a dialog fires `cancel` and may stay open.
+/// Manual popovers and non-modal dialogs have no close watcher. Entries that
+/// are no longer open are dropped on the way.
+pub fn requestClose(frame: *Frame) !void {
+    const list = &frame.document._close_watchers;
+    while (list.items.len > 0) {
+        const top = list.items[list.items.len - 1];
+        if (top.is(HtmlElement.Dialog)) |dialog| {
+            if (dialog.isModal(frame)) {
+                return dialog.requestClose(frame);
+            }
+        }
+        if (isDismissable(top) and isOpen(top, frame)) {
+            // hideOne also takes it off the close-watcher stack.
+            return hideOne(top, frame);
+        }
+        _ = list.orderedRemove(list.items.len - 1);
+    }
 }
 
 pub fn watchClose(el: *Element, frame: *Frame) !void {
@@ -218,6 +240,11 @@ pub fn unwatchClose(frame: *Frame, el: *Element) void {
 // Hide open auto and hint popovers above `endpoint`, leaving `endpoint` and
 // everything under it. A null endpoint hides every one of them. Manual
 // popovers stay up.
+//
+// Simplification: the spec's "hide popovers until" keeps separate auto and
+// hint stacks (clicking a hint closes autos only down to its hint stack
+// parent, clicking an auto closes every hint). Like the rest of this file, we
+// keep one ordered list and treat hint popovers as auto ones.
 fn hideUntil(frame: *Frame, endpoint: ?*Element) !void {
     const doc = frame.document;
     while (true) {
@@ -323,12 +350,15 @@ pub fn attributeChanged(el: *Element, old_value: ?[]const u8, new_value: ?[]cons
     };
 }
 
+// Also called for every element leaving the document, so a popover removed
+// while open stops answering close requests too.
 pub fn removeFromOpen(el: *Element, frame: *Frame) void {
-    const list = &frame.document._open_popovers;
+    const list = &docOf(el, frame)._open_popovers;
     var i: usize = 0;
     while (i < list.items.len) : (i += 1) {
         if (list.items[i] == el) {
             _ = list.orderedRemove(i);
+            unwatchClose(frame, el);
             return;
         }
     }
@@ -545,6 +575,21 @@ test "WebApi: popover light dismiss" {
     try pressEscape(frame, escape);
     try testing.expectEqual(false, try jsBool(&ls, "panel.matches(':popover-open')"));
     try testing.expectEqual(true, try jsBool(&ls, "dialog.open"));
+
+    // A popover removed while open leaves no close watcher behind.
+    try jsEval(&ls, "reset(); panel.showPopover(); panel.remove(); document.body.append(panel)");
+    try testing.expectEqual(false, try jsBool(&ls, "panel.matches(':popover-open')"));
+    try testing.expectEqual(@as(usize, 0), frame.document._close_watchers.items.len);
+
+    // A popover shown by the parent's script is open in the iframe's document,
+    // so only an Escape pressed in the iframe closes it.
+    const child = frame.child_frames.items[0];
+    try jsEval(&ls, "reset(); C().showPopover()");
+    try testing.expectEqual(true, try jsBool(&ls, "C().matches(':popover-open')"));
+    try pressEscape(frame, escape);
+    try testing.expectEqual(true, try jsBool(&ls, "C().matches(':popover-open')"));
+    try pressEscape(child, escape);
+    try testing.expectEqual(false, try jsBool(&ls, "C().matches(':popover-open')"));
 }
 
 fn jsEval(ls: *js.Local.Scope, source: []const u8) !void {

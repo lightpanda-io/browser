@@ -10,6 +10,7 @@
   <div id="inner" popover="auto"><span id="innerText">Inner</span></div>
 </div>
 <dialog id="dialog">Dialog</dialog>
+<iframe id="f" srcdoc="<!DOCTYPE html><div id=c popover>c</div>"></iframe>
 <script>
   // Driven by the "popover light dismiss" test in popover.zig, which sends
   // trusted keyboard and pointer input between steps.
@@ -20,6 +21,7 @@
   window.inner = document.getElementById('inner');
   window.dialog = document.getElementById('dialog');
   window.outside = document.getElementById('outside');
+  window.C = () => document.getElementById('f').contentDocument.getElementById('c');
   window.preventKeydown = false;
   window.lastTrusted = false;
 
