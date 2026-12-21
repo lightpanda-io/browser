@@ -20,3 +20,4 @@
 
 pub const nt = @import("win/nt.zig");
 pub const kernel32 = @import("win/kernel32.zig");
+pub const ws2_32 = @import("win/ws2_32.zig");
