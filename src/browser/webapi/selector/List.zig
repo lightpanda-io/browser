@@ -55,17 +55,21 @@ pub fn collect(
     nth: *NthCache,
     frame: *Frame,
 ) !void {
-    if (optimizeSelector(root, &selector, nth, frame)) |result| {
-        var tw = TreeWalker.init(result.root, .{});
-        if (result.exclude_root) {
-            _ = tw.next();
-        }
-
-        while (tw.next()) |node| {
-            if (matches(node, result.selector, root, nth, frame)) {
-                try nodes.append(allocator, node);
+    switch (optimizeSelector(root, &selector, nth, frame)) {
+        .none => {},
+        .one => |node| try nodes.append(allocator, node),
+        .walk => |walk| {
+            var tw = TreeWalker.init(walk.root, .{});
+            if (walk.exclude_root) {
+                _ = tw.next();
             }
-        }
+
+            while (tw.next()) |node| {
+                if (matches(node, walk.selector, root, nth, frame)) {
+                    try nodes.append(allocator, node);
+                }
+            }
+        },
     }
 }
 
@@ -101,32 +105,44 @@ pub fn initOneAny(root: *Node, selectors: []const Selector.Selector, nth: *NthCa
 
 // used internally to find the first match
 pub fn initOne(root: *Node, selector: Selector.Selector, nth: *NthCache, frame: *Frame) ?*Node {
-    const result = optimizeSelector(root, &selector, nth, frame) orelse return null;
+    const walk = switch (optimizeSelector(root, &selector, nth, frame)) {
+        .none => return null,
+        .one => |node| return node,
+        .walk => |walk| walk,
+    };
 
-    var tw = TreeWalker.init(result.root, .{});
-    if (result.exclude_root) {
+    var tw = TreeWalker.init(walk.root, .{});
+    if (walk.exclude_root) {
         _ = tw.next();
     }
     while (tw.next()) |node| {
-        if (matches(node, result.selector, root, nth, frame)) {
+        if (matches(node, walk.selector, root, nth, frame)) {
             return node;
         }
     }
     return null;
 }
 
-const OptimizeResult = struct {
-    root: *Node,
-    exclude_root: bool,
-    selector: Selector.Selector,
+const OptimizeResult = union(enum) {
+    // nothing can match
+    none,
+    // the only candidate, already matched against the full selector
+    one: *Node,
+    walk: struct {
+        root: *Node,
+        exclude_root: bool,
+        selector: Selector.Selector,
+    },
 };
 
-fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCache, frame: *Frame) ?OptimizeResult {
+fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCache, frame: *Frame) OptimizeResult {
     const anchor = findIdSelector(selector) orelse return .{
-        .root = root,
-        .selector = selector.*,
-        // Always exclude root - querySelector only returns descendants
-        .exclude_root = true,
+        .walk = .{
+            .root = root,
+            .selector = selector.*,
+            // Always exclude root - querySelector only returns descendants
+            .exclude_root = true,
+        },
     };
 
     // If we have a selector with an #id, we can make a pretty easy and
@@ -140,65 +156,57 @@ fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCa
     // if the id actually isn't unique (it happens) or isn't under the root,
     // we need to walk
     const id_element = switch (Frame.getUniqueElementByIdFromNode(root, id)) {
-        .none => return null,
+        .none => return .none,
         .one => |el| el,
         .many => {
             // multiple elements with the same id, can't be optimized
-            return .{
+            return .{ .walk = .{
                 .root = root,
                 .selector = selector.*,
                 .exclude_root = true,
-            };
+            } };
         },
     };
     const id_node = id_element.asNode();
 
+    const id_is_subject = if (segment_index) |i| i + 1 == selector.segments().len else selector.segments().len == 0;
     if (id_node == root or !root.contains(id_node)) {
-        // When the id is in the rightmost compound, the only possible match
-        // is id_node itself, and it isn't a descendant of root.
-        const id_is_subject = if (segment_index) |i| i + 1 == selector.segments().len else selector.segments().len == 0;
-        if (id_is_subject) {
-            return null;
-        }
+        if (id_is_subject) return .none;
         // Otherwise matches can still be below root (`#outer p` with #outer
         // an ancestor of root), so walk it.
-        return .{
+        return .{ .walk = .{
             .root = root,
             .selector = selector.*,
             .exclude_root = true,
-        };
+        } };
     }
 
-    // If the ID is in the first compound
-    if (segment_index == null) {
-        // Check if there are any segments after the ID
-        if (selector.segments().len == 0) {
-            // Just '#id', return the node itself
-            return .{
-                .root = id_node,
-                .selector = selector.*,
-                .exclude_root = false,
-            };
-        }
+    // A unique ID on the subject leaves one candidate. Check the full
+    // selector with the original query root as :scope.
+    if (id_is_subject) {
+        if (!matches(id_node, selector.*, root, nth, frame)) return .none;
+        return .{ .one = id_node };
+    }
 
+    if (segment_index == null) {
         // Check the combinator of the first segment
         const first_combinator = selector.segments()[0].combinator;
         if (first_combinator == .next_sibling or first_combinator == .subsequent_sibling) {
             // Cannot optimize: matches are siblings, not descendants of the ID node
             // Fall back to searching the entire tree
-            return .{
+            return .{ .walk = .{
                 .root = root,
                 .selector = selector.*,
                 .exclude_root = true,
-            };
+            } };
         }
 
         // Safe to optimize for descendant/child combinators
-        return .{
+        return .{ .walk = .{
             .root = id_node,
             .selector = selector.*,
             .exclude_root = true,
-        };
+        } };
     }
 
     // ID is in one of the segments
@@ -210,11 +218,11 @@ fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCa
         const next_combinator = selector.segments()[seg_idx + 1].combinator;
         if (next_combinator == .next_sibling or next_combinator == .subsequent_sibling) {
             // Cannot optimize: matches are siblings, not descendants
-            return .{
+            return .{ .walk = .{
                 .root = root,
                 .selector = selector.*,
                 .exclude_root = true,
-            };
+            } };
         }
     }
 
@@ -223,15 +231,15 @@ fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCa
     const prefix_selector: Selector.Selector = .init(selector.first(), selector.segments()[0 .. seg_idx + 1]);
 
     if (!matches(id_node, prefix_selector, id_node, nth, frame)) {
-        return null;
+        return .none;
     }
 
     // Return a selector starting from the segments after the ID
-    return .{
+    return .{ .walk = .{
         .root = id_node,
         .selector = .init(selector.segments()[seg_idx].compound(), selector.segments()[seg_idx + 1 ..]),
         .exclude_root = false,
-    };
+    } };
 }
 
 pub fn getLength(self: *const List) usize {
@@ -287,11 +295,10 @@ fn findIdSelector(selector: *const Selector.Selector) ?IdAnchor {
         }
     }
 
-    // Check the first compound
-    if (selector.first().parts.len == 1) {
-        const part = selector.first().parts[0];
-        if (part == .id) {
-            return .{ .id = part.id, .segment_index = null };
+    // A single compound can include other tests alongside the ID.
+    if (selector.segments().len == 0 or selector.first().parts.len == 1) {
+        for (selector.first().parts) |part| {
+            if (part == .id) return .{ .id = part.id, .segment_index = null };
         }
     }
 

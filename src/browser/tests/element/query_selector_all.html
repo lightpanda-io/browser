@@ -41,6 +41,12 @@
   testing.expectEqual(1, nested.length);
   testing.expectEqual('nested', nested[0].getAttribute('id'));
 
+  // Finding a unique ID must keep :scope bound to the query root.
+  testing.expectEqual(nested[0], root.querySelector(':scope > #nested'));
+  testing.expectEqual(nested[0], root.querySelectorAll(':scope > #nested')[0]);
+  testing.expectEqual(null, root.querySelector('#nested.item'));
+  assertList([], root.querySelectorAll('#nested.item'));
+
   assertList([], root.querySelectorAll('#outside'));
   assertList([], root.querySelectorAll('#nope'));
 }
