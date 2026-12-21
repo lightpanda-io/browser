@@ -26,9 +26,47 @@ const builtin = @import("builtin");
 const c = std.c;
 const posix = std.posix;
 const native_os = builtin.target.os.tag;
+const is_windows = native_os == .windows;
+
+const win = @import("win.zig");
+const ws2_32 = win.ws2_32;
+const kernel32 = win.kernel32;
+const windows = std.os.windows;
 
 pub const socket_t = posix.socket_t;
+
+/// Flags for the type of `socket` and for `accept`, in place of
+/// `posix.SOCK.NONBLOCK` and `posix.SOCK.CLOEXEC`: Windows has neither, so
+/// the values there are made up and only these two functions know them.
+pub const NONBLOCK: u32 = if (is_windows) 0x2_0000 else posix.SOCK.NONBLOCK;
+pub const CLOEXEC: u32 = if (is_windows) 0x1_0000 else posix.SOCK.CLOEXEC;
 pub const IpAddress = std.Io.net.IpAddress;
+
+/// To call before anything else here, once per process: Windows hands out no
+/// socket until Winsock is started. Nothing to do elsewhere.
+pub fn startup() !void {
+    if (is_windows) {
+        var data: ws2_32.WSADATA = undefined;
+        // 2.2, the one every Windows we run on has.
+        const rc = ws2_32.WSAStartup(0x0202, &data);
+        if (rc != 0) {
+            // The error itself; WSAGetLastError can't be used yet.
+            return switch (@as(ws2_32.WinsockError, @fromBackingInt(rc))) {
+                .WSASYSNOTREADY => error.SystemNotAvailable,
+                .WSAVERNOTSUPPORTED => error.VersionNotSupported,
+                .WSAEPROCLIM => error.ProcessFdQuotaExceeded,
+                else => error.Unexpected,
+            };
+        }
+    }
+}
+
+/// Pairs with a `startup` that succeeded.
+pub fn cleanup() void {
+    if (is_windows) {
+        _ = ws2_32.WSACleanup();
+    }
+}
 
 pub fn family(a: *const IpAddress) u32 {
     return switch (a.*) {
@@ -94,10 +132,28 @@ pub fn addressFromSockaddr(addr: *align(4) const posix.sockaddr) IpAddress {
 }
 
 pub fn socket(domain: u32, socket_type: u32, protocol: u32) !socket_t {
+    const flag_bits = NONBLOCK | CLOEXEC;
+
+    if (is_windows) {
+        // What socket() always sets.
+        var flags: windows.DWORD = ws2_32.WSA_FLAG_OVERLAPPED;
+        if (socket_type & CLOEXEC != 0) {
+            flags |= ws2_32.WSA_FLAG_NO_HANDLE_INHERIT;
+        }
+        const sock = ws2_32.WSASocketW(@intCast(domain), @intCast(socket_type & ~flag_bits), @intCast(protocol), null, 0, flags);
+        if (sock == ws2_32.INVALID_SOCKET) {
+            return wsaError(ws2_32.WSAGetLastError());
+        }
+        errdefer _ = ws2_32.closesocket(sock);
+        if (socket_type & NONBLOCK != 0) {
+            try setNonBlocking(sock);
+        }
+        return sock;
+    }
+
     // Darwin's socket() rejects flag bits in the type argument (its
     // SOCK.NONBLOCK/CLOEXEC are Zig-invented shim values); strip them and
     // apply via fcntl instead. Linux/FreeBSD accept them natively.
-    const flag_bits = posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC;
     const extra: u32 = if (comptime builtin.target.os.tag.isDarwin()) socket_type & flag_bits else 0;
     const rc = c.socket(domain, socket_type & ~extra, protocol);
     if (rc < 0) {
@@ -115,6 +171,13 @@ pub fn socket(domain: u32, socket_type: u32, protocol: u32) !socket_t {
 }
 
 pub fn bind(sock: socket_t, addr: *const posix.sockaddr, len: posix.socklen_t) !void {
+    if (is_windows) {
+        if (ws2_32.bind(sock, addr, len) == ws2_32.SOCKET_ERROR) {
+            return wsaError(ws2_32.WSAGetLastError());
+        }
+        return;
+    }
+
     const rc = c.bind(sock, addr, len);
     if (rc != 0) {
         return errnoError(c.errno(rc));
@@ -122,13 +185,53 @@ pub fn bind(sock: socket_t, addr: *const posix.sockaddr, len: posix.socklen_t) !
 }
 
 pub fn listen(sock: socket_t, backlog: u31) !void {
+    if (is_windows) {
+        if (ws2_32.listen(sock, backlog) == ws2_32.SOCKET_ERROR) {
+            return wsaError(ws2_32.WSAGetLastError());
+        }
+        return;
+    }
+
     const rc = c.listen(sock, backlog);
     if (rc != 0) {
         return errnoError(c.errno(rc));
     }
 }
 
+/// Windows only. There's no way to read the mode back.
+fn setNonBlocking(sock: socket_t) !void {
+    var nonblocking: windows.ULONG = 1;
+    if (ws2_32.ioctlsocket(sock, ws2_32.FIONBIO, &nonblocking) == ws2_32.SOCKET_ERROR) {
+        return wsaError(ws2_32.WSAGetLastError());
+    }
+}
+
+/// `flags` holds `NONBLOCK` and `CLOEXEC`.
 pub fn accept(sock: socket_t, addr: ?*posix.sockaddr, addr_size: ?*posix.socklen_t, flags: u32) !socket_t {
+    if (is_windows) {
+        const accepted = ws2_32.WSAAccept(sock, addr, addr_size, null, 0);
+        if (accepted == ws2_32.INVALID_SOCKET) {
+            return switch (ws2_32.WSAGetLastError()) {
+                // The peer gave up while waiting in the queue.
+                .WSAECONNRESET => error.ConnectionAborted,
+                else => |e| wsaError(e),
+            };
+        }
+        errdefer _ = ws2_32.closesocket(accepted);
+
+        // It starts in the listener's mode and inheritable, whatever the
+        // listener is.
+        if (flags & NONBLOCK != 0) {
+            try setNonBlocking(accepted);
+        }
+        if (flags & CLOEXEC != 0) {
+            if (kernel32.SetHandleInformation(accepted, kernel32.HANDLE_FLAG_INHERIT, 0) == .FALSE) {
+                return error.Unexpected;
+            }
+        }
+        return accepted;
+    }
+
     const have_accept4 = !(builtin.target.os.tag.isDarwin() or native_os == .windows or native_os == .haiku);
 
     const accepted_sock: socket_t = while (true) {
@@ -162,6 +265,18 @@ pub fn accept(sock: socket_t, addr: ?*posix.sockaddr, addr_size: ?*posix.socklen
 const ShutdownHow = enum { recv, send, both };
 
 pub fn shutdown(sock: socket_t, how: ShutdownHow) !void {
+    if (is_windows) {
+        const sd_how = switch (how) {
+            .recv => ws2_32.SD_RECEIVE,
+            .send => ws2_32.SD_SEND,
+            .both => ws2_32.SD_BOTH,
+        };
+        if (ws2_32.shutdown(sock, sd_how) == ws2_32.SOCKET_ERROR) {
+            return wsaError(ws2_32.WSAGetLastError());
+        }
+        return;
+    }
+
     const c_how: c_int = switch (how) {
         .recv => c.SHUT.RD,
         .send => c.SHUT.WR,
@@ -174,6 +289,13 @@ pub fn shutdown(sock: socket_t, how: ShutdownHow) !void {
 }
 
 fn getsockname(sock: socket_t, addr: *posix.sockaddr, len: *posix.socklen_t) !void {
+    if (is_windows) {
+        if (ws2_32.getsockname(sock, addr, len) == ws2_32.SOCKET_ERROR) {
+            return wsaError(ws2_32.WSAGetLastError());
+        }
+        return;
+    }
+
     const rc = c.getsockname(sock, addr, len);
     if (rc != 0) {
         return errnoError(c.errno(rc));
@@ -189,13 +311,51 @@ pub fn boundAddress(sock: socket_t) !IpAddress {
 
 pub fn connect(addr: *const IpAddress) !socket_t {
     const sock = try socket(family(addr), posix.SOCK.STREAM, posix.IPPROTO.TCP);
-    errdefer _ = c.close(sock);
+    errdefer close(sock);
     const sa = sockaddrFromAddress(addr);
+    if (is_windows) {
+        if (ws2_32.connect(sock, sa.ptr(), sa.len) == ws2_32.SOCKET_ERROR) {
+            return switch (ws2_32.WSAGetLastError()) {
+                .WSAECONNREFUSED => error.ConnectionRefused,
+                else => |e| wsaError(e),
+            };
+        }
+        return sock;
+    }
+
     const rc = c.connect(sock, sa.ptr(), sa.len);
     if (rc != 0) {
         return errnoError(c.errno(rc));
     }
     return sock;
+}
+
+/// Reads what the socket has, up to `buf.len` bytes. 0 is the end of the
+/// stream.
+pub fn read(sock: socket_t, buf: []u8) !usize {
+    if (is_windows) {
+        if (buf.len == 0) return 0;
+
+        var bufs = [_]ws2_32.WSABUF{.{
+            .len = @intCast(@min(buf.len, std.math.maxInt(windows.ULONG))),
+            .buf = buf.ptr,
+        }};
+        var received: windows.DWORD = 0;
+        var flags: windows.DWORD = 0;
+        if (ws2_32.WSARecv(sock, &bufs, bufs.len, &received, &flags, null, null) == ws2_32.SOCKET_ERROR) {
+            return switch (ws2_32.WSAGetLastError()) {
+                .WSAEWOULDBLOCK => error.WouldBlock,
+                .WSAECONNRESET, .WSAECONNABORTED => error.ConnectionResetByPeer,
+                // Our own shutdown of the receiving side, which read() takes
+                // for the end of the stream.
+                .WSAESHUTDOWN => 0,
+                else => |e| wsaError(e),
+            };
+        }
+        return received;
+    }
+
+    return posix.read(sock, buf);
 }
 
 pub fn writeAll(sock: socket_t, bytes: []const u8) !void {
@@ -205,7 +365,29 @@ pub fn writeAll(sock: socket_t, bytes: []const u8) !void {
     }
 }
 
-pub fn write(sock: socket_t, bytes: []const u8) !usize {
+/// The same on every OS, so a caller's `switch` is too. Windows never gives
+/// `Interrupted`.
+pub const WriteError = error{ WouldBlock, Interrupted, BrokenPipe, ConnectionResetByPeer, Unexpected };
+
+pub fn write(sock: socket_t, bytes: []const u8) WriteError!usize {
+    if (is_windows) {
+        // Not written to; WSABUF is shared with WSARecv.
+        var bufs = [_]ws2_32.WSABUF{.{
+            .len = @intCast(@min(bytes.len, std.math.maxInt(windows.ULONG))),
+            .buf = @constCast(bytes.ptr),
+        }};
+        var sent: windows.DWORD = 0;
+        if (ws2_32.WSASend(sock, &bufs, bufs.len, &sent, 0, null, null) == ws2_32.SOCKET_ERROR) {
+            return switch (ws2_32.WSAGetLastError()) {
+                .WSAEWOULDBLOCK => error.WouldBlock,
+                .WSAESHUTDOWN => error.BrokenPipe,
+                .WSAECONNRESET, .WSAECONNABORTED => error.ConnectionResetByPeer,
+                else => error.Unexpected,
+            };
+        }
+        return sent;
+    }
+
     const rc = c.write(sock, bytes.ptr, bytes.len);
     if (rc < 0) {
         return switch (c.errno(rc)) {
@@ -227,7 +409,28 @@ pub fn fcntl(fd: posix.fd_t, cmd: i32, arg: usize) !usize {
     return @intCast(rc);
 }
 
+/// Sets a socket option; `value` holds it as the bytes the option takes.
+pub fn setsockopt(sock: socket_t, level: i32, option: u32, value: []const u8) !void {
+    if (is_windows) {
+        if (ws2_32.setsockopt(sock, level, @intCast(option), value.ptr, @intCast(value.len)) == ws2_32.SOCKET_ERROR) {
+            return switch (ws2_32.WSAGetLastError()) {
+                .WSAENOPROTOOPT => error.InvalidProtocolOption,
+                else => |e| wsaError(e),
+            };
+        }
+        return;
+    }
+
+    return posix.setsockopt(sock, level, option, value);
+}
+
+/// On Windows, only for sockets.
 pub fn close(fd: posix.fd_t) void {
+    if (is_windows) {
+        _ = ws2_32.closesocket(fd);
+        return;
+    }
+
     switch (c.errno(c.close(fd))) {
         .BADF => unreachable, // Always a race condition.
         .INTR => {}, // This is still a success. See https://github.com/ziglang/zig/issues/2425
@@ -317,6 +520,23 @@ pub fn kevent(kq: i32, changes: []const c.Kevent, events: []c.Kevent, timeout: ?
             else => return error.Unexpected,
         }
     }
+}
+
+/// `errnoError` for Windows, giving the same errors for the same causes.
+fn wsaError(e: ws2_32.WinsockError) anyerror {
+    return switch (e) {
+        .WSAEWOULDBLOCK => error.WouldBlock,
+        .WSAEACCES => error.AccessDenied,
+        .WSAEADDRINUSE => error.AddressInUse,
+        .WSAEADDRNOTAVAIL => error.AddressNotAvailable,
+        .WSAEINVAL => error.InvalidArgument,
+        .WSAEMFILE => error.ProcessFdQuotaExceeded,
+        .WSAENOBUFS => error.SystemResources,
+        .WSAENOTSOCK => error.NotASocket,
+        .WSAENOTCONN => error.SocketNotConnected,
+        .WSAECONNABORTED => error.ConnectionAborted,
+        else => error.Unexpected,
+    };
 }
 
 fn errnoError(e: posix.E) anyerror {
