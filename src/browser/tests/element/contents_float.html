@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  html, body { margin: 0; padding: 0 }
+  #root { position: absolute; top: 0; left: 0; width: 300px }
+  .c { display: contents }
+  .l { float: left; width: 50px; height: 12px }
+  .r { float: right; width: 300px; height: 20px }
+</style>
+<body>
+<div id=root></div>
+<script id=beside_floats_outside>
+  // A float in a display: contents box is placed in the flow of the box
+  // around it, below a float there that leaves it no room. Its left read
+  // first, then its top.
+  const root = document.getElementById('root');
+  root.innerHTML = '<div class=r></div><span class=c><span id=f class=l></span></span>';
+  const f = document.getElementById('f');
+  testing.expectEqual(0, f.getBoundingClientRect().left);
+  testing.expectEqual(20, f.getBoundingClientRect().top);
+</script>
+
+<script id=after_text>
+  // At the left edge, not after the text before its contents parent
+  root.innerHTML = 'text<span class=c><span id=g class=l></span></span>';
+  const g = document.getElementById('g');
+  testing.expectEqual(0, g.getBoundingClientRect().left);
+  testing.expectEqual(0, g.getBoundingClientRect().top);
+</script>

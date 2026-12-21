@@ -2333,6 +2333,12 @@ fn flowPrevious(node: *Node, parent: *Element) ?FlowStep {
 /// A float's left edge, its margin's, from its parent's content left (see
 /// Floats). Not cached: the walk to it places the floats before it.
 pub fn floatLeft(self: *Element, parent: *Element, owner: *Frame) f64 {
+    if (throughBox(parent, owner)) |box| {
+        // The box's flow places it, beside the floats there (see
+        // placeOffset): from where the display: contents parent sits in it
+        const parent_left = parent.horizontalPositionIn(box, owner) - contentStart(box, .width, owner);
+        return placeChild(self, box, owner).left - parent_left;
+    }
     return placeChild(self, parent, owner).left;
 }
 

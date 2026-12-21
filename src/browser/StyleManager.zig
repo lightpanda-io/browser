@@ -2822,11 +2822,12 @@ const BoxScope = struct {
         // but can make its parent taller.
         var index: ?u32 = 0;
         if (previousElement(previous)) |before| {
-            const entry = sm.layout_memo.map.getPtr(before.as(Element));
+            const last = sm.lastInFlow(el, before.as(Element)) orelse return self.giveUp();
+            const entry = sm.layout_memo.map.getPtr(last);
             // Not placed: nothing after it is either
             index = if (entry) |e| (if (e.get(.offset) != null) e.position + 1 else null) else null;
         }
-        if (sm.boxesMoved(el, index, next) == false) {
+        if (sm.boxesMoved(el, index, next, null) == false) {
             self.giveUp();
         }
     }
@@ -2842,11 +2843,31 @@ const BoxScope = struct {
         const parent = node.flatTreeParentElement(sm.frame) orelse return self.giveUp();
         const entry = sm.layout_memo.map.getPtr(el);
         const index: ?u32 = if (entry) |e| (if (e.get(.offset) != null) e.position else null) else null;
-        if (sm.boxesMoved(parent, index, node) == false) {
+        if (sm.boxesMoved(parent, index, node, node) == false) {
             self.giveUp();
         }
     }
 };
+
+// The element placed last in `parent`'s flow of `before` and what's under
+// it: past a display: contents one that layout walked through, whose
+// children took the positions after it (see nextInFlow), the last of those.
+// Null where the flat tree isn't the DOM's.
+fn lastInFlow(self: *StyleManager, parent: *Element, before: *Element) ?*Element {
+    const entry = self.layout_memo.map.getPtr(parent) orelse return before;
+    if (entry.marks.walks_through == false) {
+        return before;
+    }
+    var last = before;
+    while (self.flowsThrough(last)) {
+        if (last._flags.shadow_host or last.is(Element.Html.Slot) != null) {
+            return null;
+        }
+        const child = previousElement(last.asNode().lastChild()) orelse break;
+        last = child.as(Element);
+    }
+    return last;
+}
 
 // The node placed after `node` among `parent`'s children.
 fn nextInFlow(self: *StyleManager, node: *Node, parent: *Element) ?*Node {
@@ -2854,13 +2875,14 @@ fn nextInFlow(self: *StyleManager, node: *Node, parent: *Element) ?*Node {
     if (entry.marks.walks_through == false) {
         return node.flatNextSibling(self.frame);
     }
-    return self.nextThrough(node, parent);
+    return self.nextThrough(node, parent, null);
 }
 
-fn nextThrough(self: *StyleManager, node: *Node, parent: *Element) ?*Node {
+// Never through `restyled` (see forgetOffsetsFrom)
+fn nextThrough(self: *StyleManager, node: *Node, parent: *Element, restyled: ?*Node) ?*Node {
     // A none (a hidden slot can have a contents box) has no children placed:
     // going through it only drops what isn't there
-    const through = if (node.is(Element)) |el| self.generatesBox(el) == false else false;
+    const through = if (node.is(Element)) |el| node != restyled and self.generatesBox(el) == false else false;
     return @import("layout.zig").flowNext(node, parent, through, self.frame);
 }
 
@@ -2869,7 +2891,8 @@ fn nextThrough(self: *StyleManager, node: *Node, parent: *Element) ?*Node {
 // one moves it to another index, and `placed` growing back over its old
 // one would make a stale offset valid again. So no child past `placed`
 // ever holds an offset, and every cut of `placed` comes through here.
-fn forgetOffsetsFrom(self: *StyleManager, parent: *Element, index: u32, next: ?*Node) void {
+// `restyled` lost its styles: see boxesMoved.
+fn forgetOffsetsFrom(self: *StyleManager, parent: *Element, index: u32, next: ?*Node, restyled: ?*Node) void {
     const memo = &self.layout_memo;
     const entry = memo.map.getPtr(parent) orelse return;
     if (entry.placed <= index) {
@@ -2886,10 +2909,13 @@ fn forgetOffsetsFrom(self: *StyleManager, parent: *Element, index: u32, next: ?*
     }
     // Each of the `stale` positions was an element's that layout has seen. They
     // include a display: contents child's children, where layout walked through
-    // one (see nextInFlow).
+    // one (see nextInFlow). Not a restyled one's: whether layout went through
+    // it was its old style's call, and its subtree's entries, which hold
+    // positions in its own box if it had one, are about to go. Counting
+    // those could stop before a placed sibling after it.
     const walks_through = entry.marks.walks_through;
     var sibling = next;
-    while (sibling) |s| : (sibling = if (walks_through) self.nextThrough(s, parent) else s.flatNextSibling(self.frame)) {
+    while (sibling) |s| : (sibling = if (walks_through) self.nextThrough(s, parent, restyled) else s.flatNextSibling(self.frame)) {
         const el = s.is(Element) orelse continue;
         const e = memo.map.getPtr(el) orelse continue;
         e.drop(.offset);
@@ -2907,8 +2933,9 @@ fn forgetOffsetsFrom(self: *StyleManager, parent: *Element, index: u32, next: ?*
 // content widths can change: unless one of them sizes other boxes by its
 // content (see Entry.Marks.sizes_others). Then every width under the topmost one
 // that does goes, and with them the heights there (text wraps at them) and
-// the offsets those place.
-fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bool {
+// the offsets those place. `restyled`, a child of `parent` whose subtree
+// loses its entries next, may have changed whether layout goes through it.
+fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node, restyled: ?*Node) bool {
     self.bottom_margin = null;
     const memo = &self.layout_memo;
     var el = parent;
@@ -2927,7 +2954,7 @@ fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node) bo
                 sizing = el;
             }
             if (from) |i| {
-                self.forgetOffsetsFrom(el, i, first);
+                self.forgetOffsetsFrom(el, i, first, restyled);
             }
             inline for (.{ .content_width, .full_content_width, .min_content_width, .scrollable_content_width }) |kind| {
                 entry.drop(kind);
@@ -3072,7 +3099,7 @@ fn dropReaders(self: *StyleManager, el: *Element) void {
         self.dropReaders(child);
     }
     if (moved) {
-        self.forgetOffsetsFrom(el, 0, el.asNode().flatFirstChild(self.frame));
+        self.forgetOffsetsFrom(el, 0, el.asNode().flatFirstChild(self.frame), null);
     }
 }
 
@@ -4020,7 +4047,7 @@ fn heightWritten(self: *StyleManager, el: *Element) void {
             return;
         };
         if (index) |i| {
-            self.forgetOffsetsFrom(parent, i + 1, self.nextInFlow(child.asNode(), parent));
+            self.forgetOffsetsFrom(parent, i + 1, self.nextInFlow(child.asNode(), parent), null);
         }
         entry.drop(.content_height);
         entry.forgetEscapes();
@@ -4054,7 +4081,7 @@ fn itemsRedefined(self: *StyleManager, container: *Element) void {
     if (memo.map.getPtr(container)) |entry| {
         entry.heights.sizes_items = false;
     }
-    self.forgetOffsetsFrom(container, 0, container.asNode().flatFirstChild(self.frame));
+    self.forgetOffsetsFrom(container, 0, container.asNode().flatFirstChild(self.frame), null);
     var children: TreeWalker.FlatChildren = .init(container.asNode(), .{ .frame = self.frame });
     while (children.next()) |node| {
         const el = node.is(Element) orelse continue;
@@ -4073,7 +4100,7 @@ fn itemsResized(self: *StyleManager, column: *Element) void {
     const memo = &self.layout_memo;
     const entry = memo.map.getPtr(column) orelse return;
     entry.heights.sizes_items = false;
-    self.forgetOffsetsFrom(column, 0, column.asNode().flatFirstChild(self.frame));
+    self.forgetOffsetsFrom(column, 0, column.asNode().flatFirstChild(self.frame), null);
     var children: TreeWalker.FlatChildren = .init(column.asNode(), .{ .frame = self.frame });
     while (children.next()) |node| {
         const el = node.is(Element) orelse continue;
@@ -16202,6 +16229,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.abs { display: flow-root; margin: 3px 0 } .hid { display: none } :empty { margin-top: 11px }
         \\div:focus-within > .blk { margin-top: 40px } .on span { display: block; margin: 6px 0 }
         ,
+        // Floats in and around display: contents boxes
+        \\.blk { height: 10px } .tall { height: 30px; clear: left } .box { display: flow-root; width: 300px }
+        \\.row { display: contents } .same { display: contents } .ib { float: left; width: 50px; height: 12px }
+        \\.wide { float: right; width: 200px; height: 20px } .on { clear: both; height: 6px }
+        \\.abs { position: absolute; top: 3px } .hid { display: none } .row > span { display: block; height: 4px }
+        ,
     };
     const classes = [_][]const u8{ "blk", "tall", "box", "hid", "ib", "abs", "wide", "on", "row", "same" };
 
@@ -16428,6 +16461,67 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         // The memo did survive changes, or this checked nothing
         try testing.expect(kept > 20);
     }
+}
+
+test "StyleManager: memo: a box turned display: contents holds no place of its parent's flow" {
+    const layout = @import("layout.zig");
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+    const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
+    try style_el.asNode().setTextContent(".c { display: contents }", frame);
+    _ = try body.appendChild(style_el.asNode(), frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div><span class=c><span id=inner><div style='margin-top: 11px'></div></span></span><div id=after></div></div>");
+    const inner = doc.getElementById("inner").?;
+    const after = doc.getElementById("after").?;
+
+    // The walk places after at position 2 of the div's flow, the span's
+    // child being inside inner's box
+    _ = try doc.hitTestVertical(0, frame);
+    // Now that child is the div's at position 2, and after moves to 3:
+    // dropping the offsets from the contents span on, inner's child mustn't
+    // count as one of the placed ones
+    try inner.setAttribute(comptime .wrap("class"), try String.init(testing.arena_allocator, "c", .{}), frame);
+    _ = try doc.hitTestVertical(0, frame);
+    const kept = layout.boxTop(after, frame);
+    frame.page_group.style_version += 1;
+    try testing.expectEqual(layout.boxTop(after, frame), kept);
+}
+
+test "StyleManager: memo: a change after a display: contents child drops the places of its children" {
+    const layout = @import("layout.zig");
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div><div><span style='display: contents' id=wrap><div id=child></div></span><b id=gone></b></div></div>");
+    const wrap = doc.getElementById("wrap").?;
+    const child = doc.getElementById("child").?;
+
+    // The flow is wrap, child, gone at positions 0, 1, 2
+    try testing.expectEqual(0, layout.boxTop(child, frame));
+    _ = layout.boxTop(doc.getElementById("gone").?, frame);
+    // The places from 1 on go: that's child's, inside wrap, not the next
+    // sibling's
+    doc.getElementById("gone").?.remove(frame);
+    // An element before child takes position 1, which its read places:
+    // child, now at 2, mustn't hold the offset it had at 1
+    const line = try doc.createElement("b", null, frame);
+    _ = try wrap.asNode().insertBefore(line.asNode(), child.asNode(), frame);
+    _ = layout.boxTop(line, frame);
+    const kept = layout.boxTop(child, frame);
+    frame.page_group.style_version += 1;
+    try testing.expectEqual(layout.boxTop(child, frame), kept);
+    try testing.expect(kept > 0);
 }
 
 test "StyleManager: memo: a height write moves only what's stacked below it" {
