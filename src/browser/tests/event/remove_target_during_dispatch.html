@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<div id=target></div>
+
+<!-- document.open() drops the listeners of every connected node, here while
+     the target's list is being dispatched. The type is longer than 12 bytes,
+     so its name is a separate allocation, freed only once the dispatch
+     unwinds. -->
+<script id=document_open_in_listener type=module>
+  {
+    const state = await testing.async();
+    const target = document.getElementById('target');
+
+    let first = 0;
+    let second = 0;
+    target.addEventListener('a-long-event-type', () => {
+      first++;
+      document.open();
+    });
+    target.addEventListener('a-long-event-type', () => second++);
+
+    let again = 0;
+    setTimeout(() => {
+      target.dispatchEvent(new Event('a-long-event-type'));
+      document.close();
+      // Listeners added after the removal start a fresh list.
+      target.addEventListener('a-long-event-type', () => again++);
+      target.dispatchEvent(new Event('a-long-event-type'));
+      state.resolve();
+    }, 5);
+
+    await state.done(() => {
+      testing.expectEqual(1, first);
+      testing.expectEqual(0, second);
+      testing.expectEqual(1, again);
+    });
+  }
+</script>

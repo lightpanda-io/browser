@@ -495,17 +495,7 @@ fn dispatchPhase(self: *EventManager, listeners: TargetListeners, current_target
 
     // Track dispatch depth for deferred removal
     base.dispatch_depth += 1;
-    defer {
-        base.dispatch_depth -= 1;
-        // Only destroy deferred listeners when we exit the outermost dispatch
-        if (base.dispatch_depth == 0) {
-            for (base.deferred_removals.items) |removal| {
-                removal.list.remove(&removal.listener.node);
-                base.destroyListener(removal.listener);
-            }
-            base.deferred_removals.clearRetainingCapacity();
-        }
-    }
+    defer base.endDispatch();
 
     // Use the last listener in the list as sentinel - listeners added during dispatch will be after it
     const last_node = list.last orelse return;
