@@ -2594,6 +2594,8 @@ test "agent script runtime: top-level await runs in an async wrapper" {
 }
 
 test "agent script runtime: page.goto exposes the HTTP status" {
+    defer testing.test_session.closeAllPages();
+
     var registry = NodeRegistry.init(testing.allocator);
     defer registry.deinit();
 
