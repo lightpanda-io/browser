@@ -19,6 +19,7 @@
 const std = @import("std");
 const lp = @import("lightpanda");
 const builtin = @import("builtin");
+const is_windows = builtin.os.tag == .windows;
 
 const App = @import("../App.zig");
 const Config = @import("../Config.zig");
@@ -138,7 +139,7 @@ pub fn init(app: *App, address: Address) !*Server {
     const config = app.config;
     const allocator = app.allocator;
 
-    const io_engine = try IOEngine.init();
+    var io_engine = try IOEngine.init(allocator);
     errdefer io_engine.deinit();
 
     var scratch = try std.Io.Writer.Allocating.initCapacity(allocator, 8192);
@@ -241,25 +242,57 @@ pub fn init(app: *App, address: Address) !*Server {
     return self;
 }
 
+const windows = std.os.windows;
+
 fn listenIp(address: sys_net.IpAddress, backlog: u31) !posix.socket_t {
-    const flags = posix.SOCK.STREAM | posix.SOCK.CLOEXEC | posix.SOCK.NONBLOCK;
-    const l = try sys_net.socket(sys_net.family(&address), flags, posix.IPPROTO.TCP);
-    errdefer sys_net.close(l);
+    switch (builtin.os.tag) {
+        .windows => {
+            const flags = ws2_32.WSA_FLAG_NO_HANDLE_INHERIT;
+            const maybe_listener = ws2_32.WSASocketW(
+                windows.ws2_32.AF.INET,
+                windows.ws2_32.SOCK.STREAM,
+                windows.ws2_32.IPPROTO.TCP,
+                null,
+                0,
+                flags,
+            );
+            if (maybe_listener == ws2_32.INVALID_SOCKET) {
+                return error.InvalidSocket;
+            }
+            const l = maybe_listener;
+            var nonblocking: windows.ULONG = 1;
+            if (ws2_32.ioctlsocket(l, ws2_32.FIONBIO, &nonblocking) == ws2_32.SOCKET_ERROR) {
+                return error.SocketNonBlocking;
+            }
 
-    try posix.setsockopt(l, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
-    if (@hasDecl(posix.TCP, "NODELAY")) {
-        try posix.setsockopt(l, posix.IPPROTO.TCP, posix.TCP.NODELAY, &std.mem.toBytes(@as(c_int, 1)));
+            const sa = sys_net.sockaddrFromAddress(&address);
+            _ = ws2_32.bind(l, sa.ptr(), sa.len);
+            _ = ws2_32.listen(l, backlog);
+            return l;
+        },
+        else => {
+            const flags = posix.SOCK.STREAM | posix.SOCK.CLOEXEC | posix.SOCK.NONBLOCK;
+            const l = try sys_net.socket(sys_net.family(&address), flags, posix.IPPROTO.TCP);
+            errdefer sys_net.close(l);
+
+            try posix.setsockopt(l, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
+            if (@hasDecl(posix.TCP, "NODELAY")) {
+                try posix.setsockopt(l, posix.IPPROTO.TCP, posix.TCP.NODELAY, &std.mem.toBytes(@as(c_int, 1)));
+            }
+
+            const sa = sys_net.sockaddrFromAddress(&address);
+            try sys_net.bind(l, sa.ptr(), sa.len);
+            try sys_net.listen(l, backlog);
+            return l;
+        },
     }
-
-    const sa = sys_net.sockaddrFromAddress(&address);
-    try sys_net.bind(l, sa.ptr(), sa.len);
-    try sys_net.listen(l, backlog);
-    return l;
 }
 
 // An existing file at `path` fails the bind with AddressInUse: it may be
 // another server's socket, so it is never removed.
 fn listenUnix(path: [:0]const u8, backlog: u31) !posix.socket_t {
+    // FIXME: Microsoft introduced native AF_UNIX at Win10. Implement this!
+    if (is_windows) unreachable;
     var sa = std.mem.zeroes(posix.sockaddr.un);
     lp.assert(path.len < sa.path.len, "unix socket path too long", .{ .len = path.len });
     sa.family = posix.AF.UNIX;
@@ -388,7 +421,7 @@ fn accept(self: *Server, now: u64) !void {
     while (true) {
         var address: posix.sockaddr.storage = undefined;
         var address_len: posix.socklen_t = @sizeOf(posix.sockaddr.storage);
-        const socket = sys_net.accept(self.listener, @ptrCast(&address), &address_len, posix.SOCK.NONBLOCK) catch |err| {
+        const socket = sys_net.accept(self.listener, @ptrCast(&address), &address_len, sys_net.NONBLOCK) catch |err| {
             switch (err) {
                 error.WouldBlock => break,
                 error.ConnectionAborted => {
@@ -440,7 +473,8 @@ fn configureSocket(socket: posix.socket_t) void {
     setSocketOption(socket, posix.SOL.SOCKET, posix.SO.KEEPALIVE, @as(c_int, 1), "SO_KEEPALIVE");
 
     const idle_opt = switch (builtin.target.os.tag) {
-        .macos, .ios => posix.TCP.KEEPALIVE,
+        // On Windows TCP_KEEPIDLE is 3 as well, which std names KEEPALIVE.
+        .macos, .ios, .windows => posix.TCP.KEEPALIVE,
         else => posix.TCP.KEEPIDLE,
     };
     setSocketOption(socket, posix.IPPROTO.TCP, idle_opt, Config.CDP_KEEPALIVE_IDLE_S, "TCP_KEEPIDLE");
@@ -453,7 +487,7 @@ fn configureSocket(socket: posix.socket_t) void {
 }
 
 fn setSocketOption(socket: posix.socket_t, level: i32, option: u32, value: anytype, comptime name: []const u8) void {
-    posix.setsockopt(socket, level, option, &std.mem.toBytes(value)) catch |err| {
+    sys_net.setsockopt(socket, level, option, &std.mem.toBytes(value)) catch |err| {
         log.warn(.serve, "setsockopt", .{ .err = err, .option = name });
     };
 }
@@ -1015,7 +1049,9 @@ fn nextDeadline(self: *const Server) ?u64 {
 
 fn fdBudget(config: *const Config) usize {
     const reserve: usize = @as(usize, config.httpMaxConcurrent()) + config.wsMaxConcurrent() + FD_HEADROOM;
-    const soft: u64 = blk: {
+    // Windows has no limit on open sockets to ask for; only the ceiling below
+    // applies there.
+    const soft: u64 = if (is_windows) std.math.maxInt(u64) else blk: {
         const limit = posix.getrlimit(.NOFILE) catch |err| {
             log.warn(.serve, "getrlimit", .{ .err = err });
             break :blk 1024;
@@ -1032,6 +1068,7 @@ fn fdBudget(config: *const Config) usize {
 const IOEngine = switch (builtin.target.os.tag) {
     .linux => EPoll,
     .macos, .ios, .tvos, .watchos, .freebsd, .netbsd, .dragonfly, .openbsd => KQueue,
+    .windows => WSAPoll,
     else => unreachable,
 };
 
@@ -1063,7 +1100,7 @@ const EPoll = struct {
     const linux = std.os.linux;
     const EpollEvent = linux.epoll_event;
 
-    fn init() !EPoll {
+    fn init(_: Allocator) !EPoll {
         const fd = try sys_net.epoll_create1(0);
         errdefer sys_net.close(fd);
 
@@ -1099,7 +1136,7 @@ const EPoll = struct {
         };
     }
 
-    fn deinit(self: *const EPoll) void {
+    fn deinit(self: *EPoll) void {
         sys_net.close(self.close_fd);
         sys_net.close(self.signal_fd);
         sys_net.close(self.fd);
@@ -1256,7 +1293,7 @@ const KQueue = struct {
     const SHUTDOWN: usize = 1;
     const SIGNAL: usize = 2;
 
-    fn init() !KQueue {
+    fn init(_: Allocator) !KQueue {
         const fd = try sys_net.kqueue();
         errdefer sys_net.close(fd);
 
@@ -1273,7 +1310,7 @@ const KQueue = struct {
         return self;
     }
 
-    fn deinit(self: *const KQueue) void {
+    fn deinit(self: *KQueue) void {
         sys_net.close(self.fd);
     }
 
@@ -1427,6 +1464,194 @@ const KQueue = struct {
                     };
                 },
             }
+        }
+    };
+};
+
+const win = @import("../sys/win.zig");
+const ws2_32 = win.ws2_32;
+
+/// Windows implementation is based off of `WSAPoll`. Designed after `EPoll`
+/// backend.
+const WSAPoll = struct {
+    allocator: Allocator,
+    /// File descriptors + userdata contexts.
+    entries: EntryList,
+    /// The next entry `Iterator` looks at. Lives here, not in `Iterator`, so
+    /// that `remove` can rewind it while an iteration is in progress.
+    cursor: usize = 0,
+
+    /// Where `monitorListener` and `pauseListener` mutate. We also assume
+    /// `init` will allocate space for this.
+    const LISTENER_INDEX: usize = 0;
+
+    /// `WSAPoll` don't have a field for context pointer in `WSAPOLLFD` struct.
+    /// `MultiArrayList` allow us to update two lists together; one for
+    /// `WSAPOLLFD` structure and one for context pointer.
+    ///
+    /// `udata` is tagged the same as `EPoll` and `KQueue` implementations.
+    const EntryList = std.MultiArrayList(struct { pollfd: ws2_32.WSAPOLLFD, udata: usize });
+
+    /// This implementation requires `Allocator` sadly to maintain `entries`.
+    fn init(allocator: Allocator) !WSAPoll {
+        var entries = try EntryList.initCapacity(allocator, 128);
+        errdefer entries.deinit(allocator);
+
+        return .{ .allocator = allocator, .entries = entries };
+    }
+
+    fn deinit(self: *WSAPoll) void {
+        self.entries.deinit(self.allocator);
+    }
+
+    /// Currently no-op.
+    fn stop(_: *const WSAPoll) void {}
+
+    /// Currently no-op.
+    fn signal(_: *const WSAPoll) void {}
+
+    /// Assumes that this will be called at the very beginning of `run` since
+    /// it doesn't grow `entries`.
+    fn monitorListener(self: *WSAPoll, fd: ws2_32.SOCKET) !void {
+        // Nothing is added to interest list yet.
+        if (self.entries.len == LISTENER_INDEX) {
+            // `init` reserved room for this.
+            return self.entries.appendAssumeCapacity(.{
+                .pollfd = .{ .fd = fd, .events = ws2_32.POLLIN, .revents = 0 },
+                .udata = 0,
+            });
+        }
+        // Meaning this being called a second time; just update events.
+        self.entries.items(.pollfd)[LISTENER_INDEX].events = ws2_32.POLLIN;
+    }
+
+    /// Pauses the listener by resetting its interest list.
+    fn pauseListener(self: *WSAPoll, _: ws2_32.SOCKET) !void {
+        const listener = &self.entries.items(.pollfd)[LISTENER_INDEX];
+        listener.events = 0;
+        listener.revents = 0; // Won't hurt.
+    }
+
+    pub fn monitorHTTP(self: *WSAPoll, conn: *Connection) !void {
+        return self.entries.append(self.allocator, .{
+            .pollfd = .{ .fd = conn.socket, .events = ws2_32.POLLRDNORM, .revents = 0 },
+            .udata = @intFromPtr(conn),
+        });
+    }
+
+    fn monitorWebSocket(self: *WSAPoll, worker: *Worker) !void {
+        return self.monitorRead(worker.link.?.socket, @intFromPtr(worker) | EPoll.WS_TAG);
+    }
+
+    fn monitorGuest(self: *WSAPoll, guest: *Guest) !void {
+        return self.monitorRead(guest.link.socket, @intFromPtr(guest) | EPoll.GUEST_TAG);
+    }
+
+    fn monitorRead(self: *WSAPoll, socket: ws2_32.SOCKET, data: usize) !void {
+        return self.entries.append(self.allocator, .{
+            .pollfd = .{ .fd = socket, .events = ws2_32.POLLRDNORM, .revents = 0 },
+            .udata = data,
+        });
+    }
+
+    pub fn waitWritable(self: *WSAPoll, conn: *Connection) !void {
+        const entry_index = self.indexOf(conn.socket) orelse return error.NotMonitored;
+        self.entries.items(.pollfd)[entry_index].events = ws2_32.POLLOUT;
+    }
+
+    pub fn waitReadable(self: *WSAPoll, conn: *Connection) !void {
+        const entry_index = self.indexOf(conn.socket) orelse return error.NotMonitored;
+        self.entries.items(.pollfd)[entry_index].events = ws2_32.POLLRDNORM;
+    }
+
+    /// Returns `entries` index by given `socket`.
+    fn indexOf(self: *const WSAPoll, socket: ws2_32.SOCKET) ?usize {
+        // It sucks that this happens in O(n) time, but we don't have many
+        // pollables anyway.
+        for (self.entries.items(.pollfd), 0..) |pollfd, i| {
+            if (pollfd.fd == socket) {
+                return i;
+            }
+        }
+        return null;
+    }
+
+    pub fn remove(self: *WSAPoll, socket: ws2_32.SOCKET) void {
+        // It might not be monitored at all; the other backends don't mind
+        // either.
+        const index = self.indexOf(socket) orelse return;
+        lp.assert(index != LISTENER_INDEX, "WSAPoll.remove listener", .{});
+
+        // The last entry takes the place of the removed one.
+        self.entries.swapRemove(index);
+        // If `Iterator` is already past that place, send it back there, or
+        // it would miss the entry that moved in. The ones it walks over
+        // again are skipped: their `revents` got cleared the first time.
+        if (index < self.cursor) {
+            self.cursor = index;
+        }
+    }
+
+    /// `null` blocks until an event arrives.
+    fn wait(self: *WSAPoll, timeout_ms: ?u64) Iterator {
+        const pollfds = self.entries.items(.pollfd);
+        const timeout: i32 = if (timeout_ms) |ms| @intCast(@min(ms, std.math.maxInt(i32))) else -1;
+
+        const rc = ws2_32.WSAPoll(pollfds.ptr, @intCast(pollfds.len), timeout);
+        if (rc == ws2_32.SOCKET_ERROR) {
+            log.err(.serve, "network poll", .{ .code = @backingInt(std.os.windows.GetLastError()), .type = "wsapoll" });
+        }
+
+        // Nothing to report after a timeout or a failure; skip the scan.
+        self.cursor = if (rc > 0) 0 else pollfds.len;
+        return .{ .engine = self };
+    }
+
+    /// Unlike epoll and kqueue, there's no list of ready events to walk;
+    /// this scans `entries` for the ones `WSAPoll` has set `revents` of.
+    ///
+    /// Entries can be added and removed while iterating, so nothing of
+    /// `entries` is held across calls to `next`.
+    const Iterator = struct {
+        engine: *WSAPoll,
+
+        fn next(self: *Iterator) ?IOEvent {
+            const engine = self.engine;
+            while (engine.cursor < engine.entries.len) {
+                const index = engine.cursor;
+                engine.cursor = index + 1;
+
+                const pollfd = &engine.entries.items(.pollfd)[index];
+                const flags = pollfd.revents;
+                if (flags == 0) {
+                    continue;
+                }
+                // Consumed; see `remove`.
+                pollfd.revents = 0;
+
+                switch (engine.entries.items(.udata)[index]) {
+                    0 => return .{ .accept = {} },
+                    else => |nptr| {
+                        return .{
+                            .read_write = .{
+                                .target = switch (nptr & EPoll.TAGS) {
+                                    EPoll.WS_TAG => .{ .worker = @ptrFromInt(nptr & ~EPoll.TAGS) },
+                                    EPoll.GUEST_TAG => .{ .guest = @ptrFromInt(nptr & ~EPoll.TAGS) },
+                                    else => .{ .http = @ptrFromInt(nptr) },
+                                },
+                                .readable = flags & ws2_32.POLLRDNORM != 0,
+                                .writable = flags & ws2_32.POLLWRNORM != 0,
+                                // These are reported whether asked for or not.
+                                // POLLHUP alone is a peer that's done sending,
+                                // which can still come with buffered bytes;
+                                // readers deal with the two together.
+                                .hangup = flags & (ws2_32.POLLHUP | ws2_32.POLLERR | ws2_32.POLLNVAL) != 0,
+                            },
+                        };
+                    },
+                }
+            }
+            return null;
         }
     };
 };
