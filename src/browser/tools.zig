@@ -443,6 +443,9 @@ pub const ToolResult = struct {
     /// The call left a different document current, so `--save` records the
     /// navigation a read tool's `url` made rather than one it skipped.
     navigated: bool = false,
+    /// The call's `url` only moved the loaded document to another fragment.
+    /// `navigated` stays false, but `--save` still replays it as a `goto`.
+    fragment_jump: bool = false,
     /// Only set when the caller passed `CallOpts.inline_image`.
     image: ?lp.screenshot.Prepared = null,
     /// Resolved before the action runs, because a navigation takes the node
@@ -464,6 +467,11 @@ pub const ToolResult = struct {
     /// What an in-band failure was, when something names it. Implies
     /// `is_error`; without it a client sees `tool_error`.
     failure: ?ErrorCode = null,
+
+    /// The call took the page somewhere a replay has to `goto` as well.
+    pub fn movedPage(self: *const ToolResult) bool {
+        return self.navigated or self.fragment_jump;
+    }
 
     pub fn errorCode(self: *const ToolResult) ?ErrorCode {
         if (!self.is_error) return null;
@@ -773,6 +781,8 @@ fn callInner(
         null;
 
     const loader_before = if (session.currentFrame()) |f| f._loader_id else null;
+    // Before dispatch: once the jump lands, the frame is already at the url.
+    const fragment_jump = tool.navigatesToUrl() and jumpsFragment(arena, session.currentFrame(), substituted);
     var result = dispatch(arena, session, registry, tool, substituted, opts) catch |err| {
         if (err == error.NavigationFailed) {
             if (formatNavigationError(arena, session)) |text|
@@ -786,6 +796,7 @@ fn callInner(
     };
     result.selector = selector;
     if (session.currentFrame()) |frame| result.navigated = frame._loader_id != loader_before;
+    result.fragment_jump = fragment_jump and !result.navigated;
     if (opts.nav_note) {
         if (session.currentFrame()) |frame| {
             if (result.navigated) {
@@ -2869,12 +2880,7 @@ fn ensurePage(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeReg
     if (url) |raw| {
         const u = try resolveNavigationUrl(arena, session.currentFrame(), raw);
         if (session.currentFrame()) |frame| {
-            const is_loaded = frame._parse_state != .pre and frame._last_navigate_error == null;
-            // Reloading would discard what a redirect or in-page navigation did.
-            const is_here = std.mem.eql(u8, frame.url, u) or std.mem.eql(u8, frame._requested_url, u);
-            if (is_loaded and is_here) {
-                return frame;
-            }
+            if (isHere(frame, u)) return frame;
             if (try navigateFragment(frame, u)) return frame;
         }
         _ = try performGoto(session, registry, u, .{ .timeout = timeout });
@@ -2910,12 +2916,42 @@ fn resolveNavigationUrl(arena: std.mem.Allocator, frame: ?*lp.Frame, url: [:0]co
     return lp.URL.resolve(arena, f.base(), url, .{ .encoding = f.charset }) catch ToolError.NavigationFailed;
 }
 
+/// The loaded page is already at `url`. Reloading would discard what a redirect
+/// or an in-page navigation did.
+fn isHere(frame: *const lp.Frame, url: []const u8) bool {
+    if (!isLoaded(frame)) return false;
+    return std.mem.eql(u8, frame.url, url) or std.mem.eql(u8, frame._requested_url, url);
+}
+
+fn isLoaded(frame: *const lp.Frame) bool {
+    return frame._parse_state != .pre and frame._last_navigate_error == null;
+}
+
+fn isFragmentOf(frame: *const lp.Frame, url: [:0]const u8) bool {
+    return isLoaded(frame) and std.mem.findScalar(u8, url, '#') != null and lp.URL.eqlDocument(frame.url, url);
+}
+
+/// The call's `url` would move the loaded page to another fragment, as
+/// `ensurePage` does when it is neither here nor a new document.
+fn jumpsFragment(arena: std.mem.Allocator, frame: ?*lp.Frame, args: ?std.json.Value) bool {
+    const f = frame orelse return false;
+    const a = args orelse return false;
+    if (a != .object) return false;
+    const raw = switch (a.object.get("url") orelse return false) {
+        .string => |str| str,
+        else => return false,
+    };
+    if (raw.len == 0) return false;
+    const raw_z = arena.dupeSentinel(u8, raw, 0) catch return false;
+    const u = resolveNavigationUrl(arena, f, raw_z) catch return false;
+    return !isHere(f, u) and isFragmentOf(f, u);
+}
+
 /// A url that only changes the loaded document's fragment moves within the
 /// page, as following the link would, so it keeps the page's state instead of
 /// reloading. False when `url` needs a real navigation.
 fn navigateFragment(frame: *lp.Frame, url: [:0]const u8) ToolError!bool {
-    if (frame._parse_state == .pre or frame._last_navigate_error != null) return false;
-    if (std.mem.findScalar(u8, url, '#') == null or !lp.URL.eqlDocument(frame.url, url)) return false;
+    if (!isFragmentOf(frame, url)) return false;
     frame.scheduleNavigation(url, .{ .kind = .{ .push = null } }, .{ .script = null }) catch return ToolError.NavigationFailed;
     return true;
 }
@@ -3824,6 +3860,32 @@ test "tools: a navigation that keeps the frame id counts as navigated" {
     try std.testing.expectEqual(frame_id, session.currentFrame().?._frame_id);
     try std.testing.expect(left.navigated);
     try std.testing.expect(std.mem.startsWith(u8, left.text, "HTTP 404 Not Found: this is likely an error"));
+}
+
+test "tools: a url that only changes the fragment is a fragment jump" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    const session = testing.test_session;
+    defer if (session.primaryPage()) |page| page.close();
+
+    const aa = testing.arena_allocator;
+    const opts: CallOpts = .{ .source = .user };
+    const url = "http://localhost:9582/src/browser/tests/mcp_actions.html";
+
+    const loaded = try call(aa, session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa, "{\"url\":\"" ++ url ++ "\",\"schema\":{\"btn\":\"#btn\"}}", .{}), opts);
+    try std.testing.expect(loaded.navigated and !loaded.fragment_jump and loaded.movedPage());
+
+    const here = try call(aa, session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa, "{\"url\":\"" ++ url ++ "\",\"schema\":{\"btn\":\"#btn\"}}", .{}), opts);
+    try std.testing.expect(!here.movedPage());
+
+    const jumped = try call(aa, session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa, "{\"url\":\"" ++ url ++ "#/route\",\"schema\":{\"btn\":\"#btn\"}}", .{}), opts);
+    try std.testing.expect(!jumped.navigated and jumped.fragment_jump);
+
+    const relative = try call(aa, session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"#/other","schema":{"btn":"#btn"}}
+    , .{}), opts);
+    try std.testing.expect(!relative.navigated and relative.fragment_jump);
 }
 
 test "tools: callPageTool runs the page's WebMCP tools" {

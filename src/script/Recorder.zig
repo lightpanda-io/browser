@@ -84,32 +84,29 @@ pub fn reset(self: *Recorder) void {
     _ = self.arena.reset(.retain_capacity);
 }
 
-/// When `navigated` is true, a call with a `url` is replayed as that `goto`
-/// (with its `timeout`), then the call without `url` and `timeout`. `extract` always drops them
-/// because `page.extract` takes only its schema; other tools keep a non-empty
-/// `url` when they didn't reload (the page was already there, or a fragment
-/// jump).
-pub fn record(self: *Recorder, cmd: Command, navigated: bool) !void {
+/// A script navigates with `goto` alone, so a call's `url` and `timeout` never
+/// reach the script. When the call moved the page, its `url` comes back as a
+/// `goto` (with the `timeout`) before the call.
+pub fn record(self: *Recorder, cmd: Command, moved: bool) !void {
     if (!cmd.isRecorded()) return;
     // `isRecorded` guarantees `.tool_call`.
     const tc = cmd.tool_call;
     const args = tc.args orelse return self.append(cmd);
     if (!tc.tool.navigatesToUrl() or args != .object) return self.append(cmd);
-    const url = args.object.get("url") orelse return self.append(cmd);
-
-    // Zero-filling models send `url: ""` for "no navigation".
-    const has_url = url == .string and url.string.len > 0;
-    if (has_url and !navigated and tc.tool != .extract) return self.append(cmd);
+    const url = args.object.get("url");
+    const timeout = args.object.get("timeout");
+    if (url == null and timeout == null) return self.append(cmd);
 
     var arena: std.heap.ArenaAllocator = .init(self.allocator);
     defer arena.deinit();
     const aa = arena.allocator();
-    if (has_url and navigated) {
+    // Zero-filling models send `url: ""` for "no navigation".
+    if (moved) if (url) |u| if (u == .string and u.string.len > 0) {
         var goto_args: std.json.ObjectMap = .empty;
-        try goto_args.put(aa, "url", url);
-        if (args.object.get("timeout")) |t| try goto_args.put(aa, "timeout", t);
+        try goto_args.put(aa, "url", u);
+        if (timeout) |t| try goto_args.put(aa, "timeout", t);
         try self.append(Command.fromToolCall(.goto, .{ .object = goto_args }));
-    }
+    };
 
     var rest = try args.object.clone(aa);
     _ = rest.orderedRemove("url");
@@ -295,7 +292,7 @@ test "record does not emit a second goto when the call did not navigate" {
     try recorder.record(parseLine(aa, "/goto https://example.com/"), true);
     try recorder.record(parseLine(aa, "/screenshot url=https://example.com/ path=test.png"), false);
     try std.testing.expectEqualStrings(
-        "const page = new Page();\nawait page.goto(\"https://example.com/\");\npage.screenshot({ path: \"test.png\", url: \"https://example.com/\" });\n",
+        "const page = new Page();\nawait page.goto(\"https://example.com/\");\npage.screenshot({ path: \"test.png\" });\n",
         recorder.bytes(),
     );
 

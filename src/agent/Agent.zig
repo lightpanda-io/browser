@@ -840,7 +840,7 @@ fn runRepl(self: *Agent) void {
                         .selector = result.selector,
                         .replay_args = result.replay_args,
                     });
-                    if (saveCommand(aa, tc.tool, replayable, result.navigated)) |to_record| self.recordSaveCommand(to_record, result.navigated);
+                    if (saveCommand(aa, tc.tool, replayable, result.movedPage())) |to_record| self.recordSaveCommand(to_record, result.movedPage());
                 }
                 const seen = tc.forModel(aa, command_text) catch continue :repl;
                 self.recordSlashToolCall(seen.line, tc.name(), seen.args, result) catch |err| {
@@ -1241,7 +1241,8 @@ const PathAndMode = struct { path: []const u8, mode: save.Mode };
 const SavedCall = struct {
     selector: ?[]const u8 = null,
     replay_args: ?[]const u8 = null,
-    navigated: bool = false,
+    /// The call took the page to its `url` (`ToolResult.movedPage`).
+    moved: bool = false,
     /// Pinned prompt args as the call ran (conversation arena).
     args: ?std.json.Value = null,
     /// An `extract` that matched nothing, so its selectors are wrong for the page.
@@ -1784,15 +1785,15 @@ fn withSelector(arena: std.mem.Allocator, args: ?std.json.Value, selector: ?[]co
     return .{ .object = rewritten };
 }
 
-fn recordSaveCommand(self: *Agent, cmd: Command, navigated: bool) void {
-    self.save_buffer.record(cmd, navigated) catch |err| self.logSaveBufferError(err);
+fn recordSaveCommand(self: *Agent, cmd: Command, moved: bool) void {
+    self.save_buffer.record(cmd, moved) catch |err| self.logSaveBufferError(err);
 }
 
 /// Synthesize the `goto` a navigating read tool performed (`markdown {url}`, …)
-/// so `/save` can replay it; null when it didn't navigate. The result borrows
+/// so `/save` can replay it; null when it didn't move the page. The result borrows
 /// `args`/`arena` — record it before either is freed.
-fn navigationGoto(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, navigated: bool) ?Command {
-    if (!navigated or !tool.navigatesToUrl()) return null;
+fn navigationGoto(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, moved: bool) ?Command {
+    if (!moved or !tool.navigatesToUrl()) return null;
     const url = urlArg(args) orelse return null;
     var obj: std.json.ObjectMap = .empty;
     obj.put(arena, "url", url) catch return null;
@@ -1802,10 +1803,10 @@ fn navigationGoto(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.V
 
 /// What `/save` records for a call: the call itself when it is recorded, else
 /// the `goto` a navigating read performed. Null when there is nothing to replay.
-fn saveCommand(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, navigated: bool) ?Command {
+fn saveCommand(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, moved: bool) ?Command {
     const cmd = Command.fromToolCall(tool, args);
     if (cmd.isRecorded()) return cmd;
-    return navigationGoto(arena, tool, args, navigated);
+    return navigationGoto(arena, tool, args, moved);
 }
 
 fn recordSaveComment(self: *Agent, comment: []const u8) void {
@@ -2216,7 +2217,7 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
             const saved: SavedCall = if (i < self.save_calls.items.len) self.save_calls.items[i] else .{};
             const call_args = saved.args orelse (zenai.provider.ToolCall.parseArguments(ca, tc.arguments) catch null);
             const args = browser_tools.normalizeArgs(ca, tool, call_args) catch call_args;
-            const cmd = saveCommand(ca, tool, replayArgs(ca, args, saved), saved.navigated) orelse continue;
+            const cmd = saveCommand(ca, tool, replayArgs(ca, args, saved), saved.moved) orelse continue;
             if (!recorded_any) {
                 if (input.record_comment) |c| self.recordSaveComment(c);
                 recorded_any = true;
@@ -2224,7 +2225,7 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
             if (tool == .extract and saved.no_data) {
                 self.recordSaveComment("This extract returned no data: its selectors match nothing on the page.");
             }
-            self.recordSaveCommand(cmd, saved.navigated);
+            self.recordSaveCommand(cmd, saved.moved);
         }
     }
 
@@ -2399,7 +2400,7 @@ fn handleToolCall(ctx: *anyopaque, allocator: std.mem.Allocator, tool_name: []co
         self.save_calls.append(self.allocator, .{
             .selector = kept,
             .replay_args = kept_replay,
-            .navigated = saved.navigated,
+            .moved = saved.moved,
             .args = saved.args,
             .no_data = saved.no_data,
         }) catch {};
@@ -2463,7 +2464,7 @@ fn toolOutcome(self: *Agent, allocator: std.mem.Allocator, tool_name: []const u8
     });
     saved.selector = result.selector;
     saved.replay_args = result.replay_args;
-    saved.navigated = result.navigated;
+    saved.moved = result.movedPage();
     saved.no_data = result.no_data;
     if (is_target and !result.is_error) {
         const t = &self.prompt_target.?;
