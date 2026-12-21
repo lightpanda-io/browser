@@ -2931,9 +2931,9 @@ fn ownHeight(self: *Element, flex: StyleManager.FlexHeight, cached_content: ?f64
             return basisHeight(self, edges.outer(basis.px), edges, cached_content, owner);
         }
     }
-    if (own.explicit) {
-        return .{ .height = clampHeight(self, edges.outer(own.value), edges, owner), .source = .fixed };
-    }
+    // A percentage of a definite height first: with one declared, what's
+    // explicit is only a replaced box's natural size (an iframe's 150, a
+    // video's), which it overrides
     if (style_manager.heightPercent(self)) |percent| {
         if (percentHeight(self, percent, owner)) |height| {
             return .{ .height = clampHeight(self, edges.outer(height), edges, owner), .source = .fixed };
@@ -2945,6 +2945,9 @@ fn ownHeight(self: *Element, flex: StyleManager.FlexHeight, cached_content: ?f64
             const space = containingSize(style_manager.containingBlock(self), .vertical, owner);
             return .{ .height = clampHeight(self, edges.outer(@max(0, percent.of(space))), edges, owner), .source = .insets };
         }
+    }
+    if (own.explicit) {
+        return .{ .height = clampHeight(self, edges.outer(own.value), edges, owner), .source = .fixed };
     }
     if (insetHeight(self, edges, owner)) |height| {
         return .{ .height = height, .source = .insets };
