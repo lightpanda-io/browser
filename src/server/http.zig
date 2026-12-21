@@ -17,6 +17,8 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const is_windows = builtin.os.tag == .windows;
 const lp = @import("lightpanda");
 
 const App = @import("../App.zig");
@@ -30,6 +32,8 @@ const bidi_session = @import("bidi/session.zig");
 const http_command = @import("bidi/http_command.zig");
 const uuidv4 = @import("../id.zig").uuidv4;
 const repeat = @import("../string.zig").repeat;
+
+const win = @import("../sys/win.zig");
 
 const log = lp.log;
 const posix = std.posix;
@@ -295,7 +299,7 @@ pub const Connection = struct {
                 try self.ensureCapacity(@min(self.buf.len * 2, self.max));
             }
 
-            const n = try posix.read(socket, self.buf[len..]);
+            const n = try sys_net.read(socket, self.buf[len..]);
             if (n == 0) {
                 return error.ConnectionClosed;
             }
@@ -362,7 +366,7 @@ pub const Connection = struct {
             }
 
             conn.node = .{};
-            conn.socket = -1;
+            conn.socket = if (comptime is_windows) win.ws2_32.INVALID_SOCKET else -1;
             conn.address = .{ .ip4 = .unspecified(0) };
             conn.deadline = 0;
             conn.pending = null;
@@ -379,7 +383,7 @@ pub const Connection = struct {
             errdefer allocator.destroy(conn);
             conn.* = .{
                 .node = .{},
-                .socket = -1,
+                .socket = if (comptime is_windows) win.ws2_32.INVALID_SOCKET else -1,
                 .address = .{ .ip4 = .unspecified(0) },
                 .deadline = 0,
                 .pending = null,
