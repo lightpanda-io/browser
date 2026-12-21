@@ -122,6 +122,7 @@ pub const Tool = enum {
     getUrl,
     getCookies,
     setCookies,
+    getClipboard,
     getEnv,
     popups,
     download,
@@ -171,6 +172,7 @@ pub const Tool = enum {
             .login => 34,
             .popups => 35,
             .setCookies => 36,
+            .getClipboard => 37,
         };
     }
 
@@ -180,14 +182,14 @@ pub const Tool = enum {
     pub fn isRecorded(self: Tool) bool {
         return switch (self) {
             .goto, .screenshot, .evaluate, .extract, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .download, .callPageTool, .classify, .acceptCookies, .login => true,
-            .search, .markdown, .html, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .pageTools => false,
+            .search, .markdown, .html, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getClipboard, .getEnv, .popups, .pageTools => false,
         };
     }
 
     /// Callable as `page.<tool>()` in a script: the recorded tools, plus the
     /// reads a script needs that a recording would only carry as noise.
     pub fn isScriptable(self: Tool) bool {
-        return self.isRecorded() or self == .getCookies or self == .setCookies;
+        return self.isRecorded() or self == .getCookies or self == .setCookies or self == .getClipboard;
     }
 
     /// Whether the tool's script form returns a Promise and so is recorded with
@@ -198,7 +200,7 @@ pub const Tool = enum {
     pub fn isAsync(self: Tool) bool {
         return switch (self) {
             .goto, .evaluate => true,
-            .extract, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+            .extract, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getClipboard, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
         };
     }
 
@@ -208,7 +210,7 @@ pub const Tool = enum {
     pub fn waitsForReadiness(self: Tool) bool {
         return switch (self) {
             .waitForSelector, .waitForScript, .waitForState => true,
-            .goto, .evaluate, .extract, .click, .fill, .scroll, .hover, .press, .selectOption, .setChecked, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+            .goto, .evaluate, .extract, .click, .fill, .scroll, .hover, .press, .selectOption, .setChecked, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getClipboard, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
         };
     }
 
@@ -218,7 +220,7 @@ pub const Tool = enum {
     /// Exhaustive so a new tool must choose.
     pub fn replaySafe(self: Tool) bool {
         return switch (self) {
-            .goto, .search, .markdown, .html, .links, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .pageTools, .classify => true,
+            .goto, .search, .markdown, .html, .links, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getClipboard, .getEnv, .popups, .pageTools, .classify => true,
             .evaluate, .click, .press, .screenshot, .download, .callPageTool, .acceptCookies, .login => false,
         };
     }
@@ -229,7 +231,7 @@ pub const Tool = enum {
     pub fn navigatesToUrl(self: Tool) bool {
         return switch (self) {
             .markdown, .html, .screenshot, .links, .tree, .interactiveElements, .structuredData, .detectForms, .extract => true,
-            .goto, .search, .evaluate, .nodeDetails, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+            .goto, .search, .evaluate, .nodeDetails, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getClipboard, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
         };
     }
 
@@ -239,7 +241,7 @@ pub const Tool = enum {
         return switch (self) {
             .click, .fill, .hover, .selectOption, .setChecked => &.{"selector"},
             .screenshot => &.{"path"},
-            .goto, .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .scroll, .waitForSelector, .waitForScript, .waitForState, .press, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => &.{},
+            .goto, .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .scroll, .waitForSelector, .waitForScript, .waitForState, .press, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getClipboard, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => &.{},
         };
     }
 
@@ -247,7 +249,7 @@ pub const Tool = enum {
     /// markdown, evaluate return value) rather than a status line on stderr.
     pub fn producesData(self: Tool) bool {
         return switch (self) {
-            .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .getEnv, .popups, .pageTools, .callPageTool, .classify, .acceptCookies, .login => true,
+            .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .getClipboard, .getEnv, .popups, .pageTools, .callPageTool, .classify, .acceptCookies, .login => true,
             .goto, .screenshot, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .download, .setCookies => false,
         };
     }
@@ -256,7 +258,7 @@ pub const Tool = enum {
     pub fn returnsJson(self: Tool) bool {
         return switch (self) {
             .extract, .classify, .acceptCookies, .login, .getCookies => true,
-            .goto, .search, .markdown, .html, .links, .evaluate, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getEnv, .popups, .screenshot, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .pageTools, .callPageTool, .download, .setCookies => false,
+            .goto, .search, .markdown, .html, .links, .evaluate, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getClipboard, .getEnv, .popups, .screenshot, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .pageTools, .callPageTool, .download, .setCookies => false,
         };
     }
 
@@ -268,7 +270,7 @@ pub const Tool = enum {
     pub fn reportsPageState(self: Tool) bool {
         return switch (self) {
             .goto, .click, .fill, .scroll, .hover, .press, .selectOption, .setChecked => true,
-            .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .screenshot, .waitForSelector, .waitForScript, .waitForState, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+            .search, .markdown, .html, .links, .evaluate, .extract, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getClipboard, .getEnv, .popups, .screenshot, .waitForSelector, .waitForScript, .waitForState, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
         };
     }
 
@@ -281,7 +283,7 @@ pub const Tool = enum {
             .extract, .classify, .evaluate => .extraction,
             .click, .fill, .scroll, .hover, .press, .selectOption, .setChecked, .acceptCookies, .login => .interaction,
             .waitForSelector, .waitForScript, .waitForState => .waiting,
-            .getUrl, .getCookies, .setCookies, .getEnv, .consoleLogs, .popups => .state,
+            .getUrl, .getCookies, .setCookies, .getClipboard, .getEnv, .consoleLogs, .popups => .state,
             .pageTools, .callPageTool => .page_tools,
         };
     }
@@ -896,6 +898,7 @@ fn dispatch(
         .getUrl => .{ .text = try execGetUrl(session) },
         .getCookies => .{ .text = try execGetCookies(arena, session, substituted, opts.structured) },
         .setCookies => .{ .text = try execSetCookies(arena, session, substituted) },
+        .getClipboard => .{ .text = try execGetClipboard(arena, session) },
         .download => try execDownload(arena, session, substituted),
         .pageTools => .{ .text = try execPageTools(arena, session) },
         .callPageTool => execCallPageTool(arena, session, registry, substituted),
@@ -2699,6 +2702,10 @@ fn execConsoleLogs(arena: std.mem.Allocator, session: *lp.Session) ToolError![]c
 fn execGetUrl(session: *lp.Session) ToolError![]const u8 {
     const page = try requireFrame(session);
     return page.url;
+}
+
+fn execGetClipboard(arena: std.mem.Allocator, session: *lp.Session) ToolError![]const u8 {
+    return try arena.dupe(u8, session.browser.clipboard);
 }
 
 /// One entry of the `popups` listing: the page's main window first, then the

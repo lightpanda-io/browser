@@ -61,7 +61,7 @@ pub fn init(self: *ToolSession, app: *App) !void {
 }
 
 /// Replace the session with a fresh one on the same browser: page, cookies,
-/// storage and history gone. The old `session` pointer is invalid afterwards.
+/// storage, history and clipboard gone. The old `session` pointer is invalid afterwards.
 pub fn restartSession(self: *ToolSession) !void {
     self.session = try self.browser.newSession(self.notification);
     try self.session.enableConsoleCapture();
@@ -144,4 +144,16 @@ test "ToolSession: a destroyed page takes its nodes out of the registry" {
     ts.session.closePage(page.frame_id);
     ts.session.processDestroyQueues();
     try testing.expectEqual(0, ts.registry.lookup_by_id.count());
+}
+
+test "ToolSession: restartSession clears the browser clipboard" {
+    var ts: ToolSession = undefined;
+    try ts.init(testing.test_app);
+    defer ts.deinit();
+
+    try ts.browser.setClipboard("copied-secret");
+    try testing.expectEqual("copied-secret", ts.browser.clipboard);
+
+    try ts.restartSession();
+    try testing.expectEqual("", ts.browser.clipboard);
 }

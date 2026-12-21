@@ -531,6 +531,13 @@ pub fn of(tool: Tool) Definition {
                 \\}
             ),
         },
+        .getClipboard => .{
+            .description = "Text currently in the browser's in-memory clipboard (isolated from the host OS clipboard; e.g. written by a page's Copy button via `navigator.clipboard.writeText` or `document.execCommand('copy')`). Empty string when nothing has been copied.",
+            .summary = "Read the browser clipboard",
+            .input_schema = minify(
+                \\{ "type": "object", "properties": {} }
+            ),
+        },
         .getEnv => .{
             .description = "List the LP_* env vars that are set, or with `name` say whether one is set. Never returns values: pass `$LP_*` placeholders in other tools' args and the browser substitutes them, so the value stays out of your context.",
             .summary = "List or check LP_* env vars",

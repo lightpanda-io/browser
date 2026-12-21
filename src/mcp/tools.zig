@@ -37,7 +37,7 @@ const read_only: protocol.ToolAnnotations = .{ .readOnlyHint = true, .destructiv
 /// storage, and waiting lets page scripts run, so neither qualifies.
 fn annotations(tool: BrowserTool) protocol.ToolAnnotations {
     return switch (tool) {
-        .nodeDetails, .findElement, .getUrl, .getCookies, .getEnv, .extract => read_only,
+        .nodeDetails, .findElement, .getUrl, .getCookies, .getClipboard, .getEnv, .extract => read_only,
         // Changes nothing on the page, but a third-party model answers it:
         // not closed-world, and not the same twice.
         .classify => .{ .readOnlyHint = true, .destructiveHint = false },
@@ -3083,6 +3083,23 @@ test "MCP - sessions: refused without a directory (stdio)" {
     try testing.expect(std.mem.find(u8, out.written(), "require the HTTP transport") != null);
 }
 
+test "MCP - getClipboard reads clipboard with no page loaded, navigator.clipboard, and execCommand copy" {
+    const aa = testing.arena_allocator;
+    var out: std.Io.Writer.Allocating = .init(aa);
+    var server = try Server.init(testing.allocator, testing.test_app, &out.writer);
+    defer server.deinit();
+
+    // Works before any page is loaded.
+    try testing.expectEqual("", try testCallTool(server, aa, &out, "getClipboard", null));
+    _ = try testCallTool(server, aa, &out, "goto", .{ .url = "http://localhost:9582/src/browser/tests/mcp_actions.html" });
+    _ = try testCallTool(server, aa, &out, "evaluate", .{ .script = "navigator.clipboard.writeText('copied-token')" });
+    try testing.expectEqual("copied-token", try testCallTool(server, aa, &out, "getClipboard", null));
+    try testing.expectEqual("true", try testCallTool(server, aa, &out, "evaluate", .{
+        .script = "(() => { const el = document.getElementById('inp'); el.value = 'exec-copied'; el.focus(); el.select(); return document.execCommand('copy'); })()",
+    }));
+    try testing.expectEqual("exec-copied", try testCallTool(server, aa, &out, "getClipboard", null));
+}
+
 /// The text of the tools/call result ending `output`, after any
 /// notifications; tools like findElement fill it with JSON.
 fn expectToolError(written: []const u8, id: i64, err: browser_tools.ToolError) !void {
@@ -3091,6 +3108,27 @@ fn expectToolError(written: []const u8, id: i64, err: browser_tools.ToolError) !
         .isError = true,
         ._meta = .{ .@"io.lightpanda/errorCode" = @tagName(browser_tools.errorCode(err)) },
     } }, written);
+}
+
+fn testCallTool(server: *Server, arena: std.mem.Allocator, out: *std.Io.Writer.Allocating, name: []const u8, args: anytype) ![]const u8 {
+    out.clearRetainingCapacity();
+    const msg = if (@TypeOf(args) == @TypeOf(null))
+        try std.json.Stringify.valueAlloc(arena, .{
+            .jsonrpc = "2.0",
+            .id = 1,
+            .method = "tools/call",
+            .params = .{ .name = name },
+        }, .{})
+    else
+        try std.json.Stringify.valueAlloc(arena, .{
+            .jsonrpc = "2.0",
+            .id = 1,
+            .method = "tools/call",
+            .params = .{ .name = name, .arguments = args },
+        }, .{});
+    try router.handleMessage(server, arena, msg);
+    try testing.expect(std.mem.find(u8, out.written(), "\"isError\":true") == null);
+    return testToolText(arena, out.written());
 }
 
 fn testToolText(arena: std.mem.Allocator, output: []const u8) ![]const u8 {

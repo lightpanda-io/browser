@@ -2677,3 +2677,43 @@ test "agent script runtime: page.status follows the page, not the last goto" {
         \\expect("after close", page.status, undefined);
     );
 }
+
+test "agent script runtime: page.getClipboard reads clipboard under read_only" {
+    defer testing.test_session.browser.clearClipboard();
+    defer testing.test_session.closeAllPages();
+    testing.test_session.browser.clearClipboard();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    // Empty clipboard is readable under read_only.
+    runtime.read_only = true;
+    try runTestScript(runtime,
+        \\globalThis.clipPage = new Page();
+        \\await clipPage.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\if (clipPage.getClipboard() !== "") throw new Error("expected empty clipboard");
+    );
+    try testing.expectEqual(null, runtime.refused);
+
+    // Populate clipboard from the page, then read it back under read_only.
+    runtime.read_only = false;
+    try runTestScript(runtime,
+        \\await clipPage.evaluate("navigator.clipboard.writeText('copied-from-page')");
+    );
+
+    runtime.read_only = true;
+    try runTestScript(runtime,
+        \\const text = clipPage.getClipboard();
+        \\if (text !== "copied-from-page") throw new Error("unexpected clipboard: " + text);
+    );
+    try testing.expectEqual(null, runtime.refused);
+
+    // Passing a positional argument is rejected.
+    const message = (try runtime.runSource(
+        \\clipPage.getClipboard("extra");
+    , "agent-runtime-clipboard-arity.js")).?;
+    try testing.expect(std.mem.find(u8, message, "invalid arguments") != null);
+}
