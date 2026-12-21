@@ -183,7 +183,8 @@ pub const save_synthesis_prompt =
 /// script. The agent's `/save` covers all of this via its skill doc instead.
 pub const save_script_rules =
     \\Script rules:
-    \\- `Page` is the only global. `new Page()` makes a page; `await page.goto(url)`
+    \\- `Page` is the only global (standard ECMAScript built-ins only — no `URL`,
+    \\  `URLSearchParams`, `fetch`, or Node APIs). `new Page()` makes a page; `await page.goto(url)`
     \\  navigates it. `goto` and `evaluate` are async — always `await` them. Every
     \\  other builtin is a synchronous method on that page: `const data =
     \\  page.extract({...})`, never `await page.extract`. The file runs as an async script, so top-level `await` is
