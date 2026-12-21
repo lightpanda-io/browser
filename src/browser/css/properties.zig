@@ -489,7 +489,7 @@ const properties = std.StaticStringMap(Property).initComptime(.{
     .{ "-webkit-text-emphasis-color", P{ .inherited = true, .initial = "rgb(0, 0, 0)", .computed = false } },
     .{ "-webkit-text-emphasis-position", P{ .inherited = true, .initial = "over", .computed = false } },
     .{ "-webkit-text-emphasis-style", P{ .inherited = true, .initial = "none", .computed = false } },
-    .{ "-webkit-text-fill-color", P{ .inherited = true, .initial = "rgb(0, 0, 0)" } },
+    .{ "-webkit-text-fill-color", P{ .inherited = true, .initial = "currentcolor" } },
     .{ "-webkit-text-orientation", P{ .inherited = true, .initial = "vertical-right" } },
     .{ "-webkit-text-security", P{ .inherited = true, .initial = "none" } },
     .{ "-webkit-text-size-adjust", P{ .inherited = true, .initial = "auto", .computed = false } },

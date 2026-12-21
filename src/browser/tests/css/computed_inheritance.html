@@ -139,3 +139,18 @@
   testing.expectEqual('rgb(0, 0, 0)', getComputedStyle($('#in-not-link')).color);
 }
 </script>
+
+<script id="text_fill_currentcolor">
+{
+  const parent = document.createElement('div');
+  parent.innerHTML = '<span style="color:white">Label</span>';
+  document.body.appendChild(parent);
+  const fill = () => getComputedStyle(parent.firstChild).getPropertyValue('-webkit-text-fill-color');
+  testing.expectEqual('rgb(255, 255, 255)', fill());
+  parent.style.setProperty('-webkit-text-fill-color', 'red');
+  testing.expectEqual('rgb(255, 0, 0)', fill());
+  parent.firstChild.style.setProperty('-webkit-text-fill-color', 'currentColor');
+  testing.expectEqual('rgb(255, 255, 255)', fill());
+  parent.remove();
+}
+</script>
