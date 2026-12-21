@@ -1095,15 +1095,16 @@ test "cdp.input: dispatchMouseEvent mouseWheel chains once the container is satu
     const leaf_x = try (try ls.local.compileAndRun("document.getElementById('innerleaf').getBoundingClientRect().x", null)).toF64();
     const leaf_y = try (try ls.local.compileAndRun("document.getElementById('innerleaf').getBoundingClientRect().y", null)).toF64();
 
-    // #outerscroll is a 100px box over 500px of content. A wheel latches to one
-    // scroller: the container takes the whole delta and keeps what doesn't fit,
-    // rather than passing the rest on.
+    // #outerscroll is a 100px box over 516px of content: 500px, below the
+    // leaf <p>'s top margin. A wheel latches to one scroller: the container
+    // takes the whole delta and keeps what doesn't fit, rather than passing
+    // the rest on.
     try ctx.processMessage(.{
         .id = 1,
         .method = "Input.dispatchMouseEvent",
         .params = .{ .type = "mouseWheel", .x = leaf_x, .y = leaf_y, .deltaY = 1000 },
     });
-    const latched = try ls.local.compileAndRun("document.getElementById('outerscroll').scrollTop === 400 && window.scrollY === 0", null);
+    const latched = try ls.local.compileAndRun("document.getElementById('outerscroll').scrollTop === 416 && window.scrollY === 0", null);
     try testing.expect(latched.isTrue());
 
     // Saturated now, so the next wheel latches to the viewport instead.
@@ -1112,7 +1113,7 @@ test "cdp.input: dispatchMouseEvent mouseWheel chains once the container is satu
         .method = "Input.dispatchMouseEvent",
         .params = .{ .type = "mouseWheel", .x = leaf_x, .y = leaf_y, .deltaY = 100 },
     });
-    const chained = try ls.local.compileAndRun("document.getElementById('outerscroll').scrollTop === 400 && window.scrollY === 100", null);
+    const chained = try ls.local.compileAndRun("document.getElementById('outerscroll').scrollTop === 416 && window.scrollY === 100", null);
     try testing.expect(chained.isTrue());
 
     // The container's scroll moved the leaf out of its box, and the viewport
@@ -1127,7 +1128,7 @@ test "cdp.input: dispatchMouseEvent mouseWheel chains once the container is satu
         .method = "Input.dispatchMouseEvent",
         .params = .{ .type = "mouseWheel", .x = leaf_x, .y = moved_y, .deltaY = 100 },
     });
-    const contained = try ls.local.compileAndRun("document.getElementById('outerscroll').scrollTop === 400 && window.scrollY === 100", null);
+    const contained = try ls.local.compileAndRun("document.getElementById('outerscroll').scrollTop === 416 && window.scrollY === 100", null);
     try testing.expect(contained.isTrue());
 
     // Reversing direction latches back to the container, which can move again.

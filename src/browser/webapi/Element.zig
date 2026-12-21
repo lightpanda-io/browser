@@ -1999,13 +1999,12 @@ pub fn getScrollWidth(self: *Element, frame: *Frame) f64 {
         return 0.0;
     }
 
+    const owner = self.ownerFrame(frame) orelse return self.getElementAxis(frame, .width).value;
     // Roots don't sum their children side by side. The root scroller
     // reports what the viewport scrolls over.
     if (self.isRootContainer()) {
-        return self.rootScrollSize(frame, .width) orelse self.getElementAxis(frame, .width).value;
+        return self.rootScrollSize(frame, .width) orelse layout.boxWidth(self, owner);
     }
-
-    const owner = self.ownerFrame(frame) orelse return self.getElementAxis(frame, .width).value;
     return layout.scrollSize(self, .width, owner);
 }
 

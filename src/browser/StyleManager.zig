@@ -10189,6 +10189,76 @@ const Visibility = struct {
     }
 };
 
+/// The margins and paddings the UA stylesheet gives el (Chrome 159's
+/// html.css), top, right, bottom, left; null when they're all 0. Headings
+/// and pre are in px: layout reads font-size from inline styles only, so
+/// their em would resolve at 16px, not at the UA's own font sizes.
+pub const UaEdges = struct {
+    margin: [4]Length = @splat(.{ .unit = .px }),
+    padding: [4]Length = @splat(.{}),
+};
+
+pub fn uaEdges(el: *Element, frame: *const Frame) ?UaEdges {
+    // getTag is namespace-blind: an svg <p> gets nothing
+    if (el._type != .html) {
+        return null;
+    }
+    const zero: Length = .{ .unit = .px };
+    const em: Length = .{ .value = 1, .unit = .em };
+    return switch (el.getTag()) {
+        .body => .{ .margin = @splat(.{ .value = 8, .unit = .px }) },
+        .p => .{ .margin = .{ em, zero, em, zero } },
+        .h1 => blockMargin(21.44),
+        .h2 => blockMargin(19.92),
+        .h3 => blockMargin(18.72),
+        .h4 => blockMargin(21.28),
+        .h5 => blockMargin(22.1776),
+        .h6 => blockMargin(24.9776),
+        .pre, .plaintext => blockMargin(13),
+        .unknown => {
+            const name = el.getTagNameLower();
+            return if (std.mem.eql(u8, name, "xmp") or std.mem.eql(u8, name, "listing")) blockMargin(13) else null;
+        },
+        .ul, .ol, .menu, .dir => .{
+            .margin = if (inList(el)) @splat(zero) else .{ em, zero, em, zero },
+            .padding = .{ .{}, .{}, .{}, .{ .value = 40, .unit = .px } },
+        },
+        .dl => if (inList(el)) null else .{ .margin = .{ em, zero, em, zero } },
+        .dd => .{ .margin = .{ zero, zero, zero, .{ .value = 40, .unit = .px } } },
+        .blockquote, .figure => .{ .margin = .{ em, .{ .value = 40, .unit = .px }, em, .{ .value = 40, .unit = .px } } },
+        .hr => .{ .margin = .{ .{ .value = 0.5, .unit = .em }, .{}, .{ .value = 0.5, .unit = .em }, .{} } },
+        .fieldset => .{
+            .margin = .{ zero, .{ .value = 2, .unit = .px }, zero, .{ .value = 2, .unit = .px } },
+            .padding = .{ .{ .value = 0.35, .unit = .em }, .{ .value = 0.75, .unit = .em }, .{ .value = 0.625, .unit = .em }, .{ .value = 0.75, .unit = .em } },
+        },
+        .legend => .{ .padding = .{ .{}, .{ .value = 2, .unit = .px }, .{}, .{ .value = 2, .unit = .px } } },
+        // Quirks mode only (HTML Rendering §15.3.3 "Flow content")
+        .form => if (el.asNode().getDocument(frame).isQuirksMode()) .{ .margin = .{ zero, zero, em, zero } } else null,
+        else => null,
+    };
+}
+
+fn blockMargin(px: f32) UaEdges {
+    const length: Length = .{ .value = px, .unit = .px };
+    return .{ .margin = .{ length, .{ .unit = .px }, length, .{ .unit = .px } } };
+}
+
+// A list inside another loses its block margins: :is(dir, dl, menu, ol, ul)
+// :is(dir, dl, menu, ol, ul) { margin-block: 0 }
+fn inList(el: *Element) bool {
+    var current = el.asNode().parentElement();
+    while (current) |ancestor| : (current = ancestor.asNode().parentElement()) {
+        if (ancestor._type != .html) {
+            continue;
+        }
+        switch (ancestor.getTag()) {
+            .ul, .ol, .menu, .dir, .dl => return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
 /// An element's box: its size and how it scrolls.
 const Geometry = struct {
     const Declared = struct {
@@ -10588,9 +10658,20 @@ const Geometry = struct {
         }
     };
 
-    // Presentational width and height attributes: author-level hints that
-    // any declaration beats, `height: auto` included.
-    pub fn finish(p: *Computed, el: *Element, _: *Frame, priorities: *const Priorities(Declared)) void {
+    // The UA's margins and paddings, and presentational width and height
+    // attributes: author-level hints. Any declaration beats both, `height:
+    // auto` included.
+    pub fn finish(p: *Computed, el: *Element, frame: *Frame, priorities: *const Priorities(Declared)) void {
+        if (uaEdges(el, frame)) |ua| {
+            inline for (.{ "top", "right", "bottom", "left" }, 0..) |side, i| {
+                if (priorities.get(@field(Field, "margin_" ++ side)) == 0) {
+                    @field(p, "margin_" ++ side) = ua.margin[i];
+                }
+                if (priorities.get(@field(Field, "padding_" ++ side)) == 0) {
+                    @field(p, "padding_" ++ side) = ua.padding[i];
+                }
+            }
+        }
         switch (el.getTag()) {
             // HTML Rendering §15.3.10 "Tables": td and th ignore a zero
             // height, table and tr don't
@@ -10640,6 +10721,8 @@ const Geometry = struct {
             else => {},
         }
     }
+
+    const Field = std.meta.FieldEnum(Declared);
 
     const DimensionHints = struct {
         width: bool,
@@ -14272,10 +14355,11 @@ test "StyleManager: hit bands: a hit test skips the subtrees the point is outsid
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
     try Frame.parse.htmlAsChildren(frame, body,
         \\<div style="height: 100px"><i style="display: block; height: 10px"></i></div>
         \\<div style="height: 100px"><b style="display: block; position: absolute; top: 10px; height: 20px"></b></div>
-        \\<div style="height: 100px" inert><p style="height: 50px"></p></div>
+        \\<div style="height: 100px" inert><p style="margin: 0; height: 50px"></p></div>
     );
     const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
     try style_el.asNode().setTextContent(".low { position: absolute; top: 340px }", frame);
@@ -14329,7 +14413,8 @@ test "StyleManager: hit bands: the same point again doesn't walk" {
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
-    try Frame.parse.htmlAsChildren(frame, body, "<div style='width: 100px; height: 50px'></div><p style='height: 50px'></p>");
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div style='width: 100px; height: 50px'></div><p style='margin: 0; height: 50px'></p>");
     const div = body.firstChild().?.as(Element);
     const p = body.lastChild().?.as(Element);
 
@@ -14596,12 +14681,13 @@ test "StyleManager: hit bands: a class no rule moves a box with keeps the layout
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
     const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
     try style_el.asNode().setTextContent(".off { pointer-events: none; opacity: 0.5 } .gone { visibility: hidden } .gone i { z-index: 2 }" ++
         " .down { position: relative; top: 30px } .tall { height: 80px !important } .mixed { opacity: 0 } p.mixed { width: 40px }", frame);
     _ = try html.insertBefore(style_el.asNode(), body, frame);
     try Frame.parse.htmlAsChildren(frame, body, "<div style='width: 100px; height: 50px'><i></i></div>" ++
-        "<p style='width: 100px; height: 50px'></p>");
+        "<p style='margin: 0; width: 100px; height: 50px'></p>");
     const div = body.firstChild().?.as(Element);
     const p = body.lastChild().?.as(Element);
     const class: String = comptime .wrap("class");
@@ -14657,11 +14743,12 @@ test "StyleManager: memo: a class change keeps what its values didn't change" {
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
     const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
     try style_el.asNode().setTextContent(".a { height: 50px } .b { height: 50px } .flat { margin-top: 0 } .c { height: 60px }" ++
         " .w { height: 60px; width: 40px } .faded { opacity: 0 } .k i { height: 5px }", frame);
     _ = try html.insertBefore(style_el.asNode(), body, frame);
-    try Frame.parse.htmlAsChildren(frame, body, "<div class=a><i></i></div><p></p>");
+    try Frame.parse.htmlAsChildren(frame, body, "<div class=a><i></i></div><p style='margin: 0'></p>");
     const div = body.firstChild().?.as(Element);
     const p = body.lastChild().?.as(Element);
     const class: String = comptime .wrap("class");
@@ -14716,7 +14803,8 @@ test "StyleManager: a viewport change drops the layout" {
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
-    try Frame.parse.htmlAsChildren(frame, body, "<div style='height: 50vh'></div><p style='height: 10px'></p>");
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div style='height: 50vh'></div><p style='margin: 0; height: 10px'></p>");
     const p = body.lastChild().?.as(Element);
 
     browser.setViewportOverride(.{ .width = 400, .height = 800, .scale = 1 });
@@ -14847,18 +14935,19 @@ test "StyleManager: the root's width follows the viewport" {
     const div = body.firstChild().?.as(Element);
     const p = div.asNode().firstChild().?.as(Element);
 
-    try testing.expectEqual(1920, layout.boxWidth(body.as(Element), frame));
+    // Less body's 8px margins
+    try testing.expectEqual(1904, layout.boxWidth(body.as(Element), frame));
 
     browser.setViewportOverride(.{ .width = 400, .height = 800, .scale = 1 });
     defer browser.setViewportOverride(null);
     try testing.expectEqual(400, layout.boxWidth(html.as(Element), frame));
-    try testing.expectEqual(400, layout.boxWidth(body.as(Element), frame));
-    try testing.expectEqual(400, layout.boxWidth(div, frame));
-    try testing.expectEqual(200, layout.boxWidth(p, frame));
+    try testing.expectEqual(384, layout.boxWidth(body.as(Element), frame));
+    try testing.expectEqual(384, layout.boxWidth(div, frame));
+    try testing.expectEqual(192, layout.boxWidth(p, frame));
 
     browser.setViewportOverride(.{ .width = 300, .height = 800, .scale = 1 });
-    try testing.expectEqual(300, layout.boxWidth(body.as(Element), frame));
-    try testing.expectEqual(150, layout.boxWidth(p, frame));
+    try testing.expectEqual(284, layout.boxWidth(body.as(Element), frame));
+    try testing.expectEqual(142, layout.boxWidth(p, frame));
 }
 
 test "StyleManager: hit bands: a scoped change drops them" {
@@ -15266,6 +15355,7 @@ test "StyleManager: memo: a sibling's own match changing keeps the styles under 
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
     try Frame.parse.htmlAsChildren(frame, body, "<div><p><i></i></p><p><i></i></p></div>");
     const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
     try style_el.asNode().setTextContent("p:first-child { margin-top: 5px } i { width: 7px }", frame);
@@ -15284,7 +15374,8 @@ test "StyleManager: memo: a sibling's own match changing keeps the styles under 
     try testing.expectEqual(version, frame.page_group.style_version);
     try testing.expectEqual(false, sm.geometry.memo.contains(first));
     try testing.expectEqual(true, sm.geometry.memo.contains(inner));
-    try testing.expectEqual(Length{ .unit = .px }, sm.geometryProps(first).margin_top);
+    // The UA's, now that the rule doesn't match
+    try testing.expectEqual(Length{ .value = 1, .unit = .em }, sm.geometryProps(first).margin_top);
 
     // A match under the sibling reads across the gap: its subtree goes
     try style_el.asNode().setTextContent("p:first-child i { width: 7px }", frame);
@@ -15837,7 +15928,8 @@ test "StyleManager: memo: a kept origin moves with the scroll under a fixed box"
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
-    try Frame.parse.htmlAsChildren(frame, body, "<div style='height: 5000px'></div><div style='position: fixed; top: 10px; left: 5px'><p id=a style='height: 20px'></p><p id=b style='height: 20px'></p></div>");
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div style='height: 5000px'></div><div style='position: fixed; top: 10px; left: 5px'><p id=a style='margin: 0; height: 20px'></p><p id=b style='margin: 0; height: 20px'></p></div>");
     const a = doc.getElementById("a").?;
     const b = doc.getElementById("b").?;
 
@@ -15938,6 +16030,7 @@ test "StyleManager: memo: reading a grid's tops in order replays one row at most
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
     try Frame.parse.htmlAsChildren(frame, body, "<div id=g style='display:grid; grid-template-columns: repeat(3, 1fr)'></div>");
     const grid = doc.getElementById("g").?;
     var els: [30]*Element = undefined;
@@ -15987,6 +16080,7 @@ test "StyleManager: memo: reading tops in order stacks each sibling once" {
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
     // blocks, a line of inline boxes (as tall as its tallest), a hidden block
     // and an out-of-flow box, with text between
     try Frame.parse.htmlAsChildren(frame, body,
@@ -16058,6 +16152,7 @@ test "StyleManager: memo: reading lefts in order measures each sibling once" {
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
     const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
     try style_el.asNode().setTextContent("i { display: inline-block; width: 10px } .w { width: 25px }", frame);
     _ = try body.appendChild(style_el.asNode(), frame);
@@ -16124,7 +16219,8 @@ test "StyleManager: memo: an offset cut from the placed ones doesn't come back" 
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
-    try Frame.parse.htmlAsChildren(frame, body, "<div><p style='height: 10px'></p><section></section><p style='height: 10px'></p></div>");
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div><p style='margin: 0; height: 10px'></p><section></section><p style='margin: 0; height: 10px'></p></div>");
     const box = body.firstChild().?;
     const first = box.firstChild().?;
     const middle = first.nextSibling().?;
@@ -16161,6 +16257,7 @@ test "StyleManager: margins: a chain of first children deeper than the stack" {
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
 
     const outer = try doc.createElement("div", null, frame);
     var inner = outer;
@@ -16237,8 +16334,18 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.wide { float: right; width: 200px; height: 20px } .on { clear: both; height: 6px }
         \\.abs { position: absolute; top: 3px } .hid { display: none } .row > span { display: block; height: 4px }
         ,
+        // The UA's margins and paddings (see ua_tags), and declarations that
+        // beat them
+        \\.blk { height: 10px } .tall { height: 30px; margin-top: 0 } .box { padding: 1px 0 }
+        \\.on { margin: 0 } .same { padding-left: 0 } .wide { width: 200px; margin-left: auto }
+        \\.row { display: flex } .ib { display: inline-block; height: 12px } .abs { position: absolute }
+        \\.hid { display: none } .on + .blk { margin-bottom: 0 }
+        ,
     };
     const classes = [_][]const u8{ "blk", "tall", "box", "hid", "ib", "abs", "wide", "on", "row", "same" };
+    // New elements on the last sheet: these have UA margins or paddings,
+    // lists inside lists lose theirs
+    const ua_tags = [_][]const u8{ "div", "span", "p", "ul", "ol", "li", "dl", "dd", "h1", "blockquote", "hr", "pre" };
 
     for (sheets, 0..) |sheet, seed| {
         const frame = try testing.createFrame();
@@ -16298,7 +16405,8 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
             switch (random.uintLessThan(u8, 11)) {
                 // A new element, appended or inserted before a child
                 0, 1, 2 => if (node.isConnected() and els.items.len < 120) {
-                    const el = try doc.createElement(if (random.boolean()) "div" else "span", null, frame);
+                    const tag = if (seed == sheets.len - 1) ua_tags[random.uintLessThan(usize, ua_tags.len)] else if (random.boolean()) "div" else "span";
+                    const el = try doc.createElement(tag, null, frame);
                     if (random.boolean()) {
                         const class = classes[random.uintLessThan(usize, classes.len)];
                         try el.setAttribute(comptime .wrap("class"), try String.init(arena, class, .{}), frame);
@@ -16505,6 +16613,7 @@ test "StyleManager: memo: a change after a display: contents child drops the pla
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
     try Frame.parse.htmlAsChildren(frame, body, "<div><div><span style='display: contents' id=wrap><div id=child></div></span><b id=gone></b></div></div>");
     const wrap = doc.getElementById("wrap").?;
     const child = doc.getElementById("child").?;
@@ -16537,6 +16646,7 @@ test "StyleManager: memo: a height write moves only what's stacked below it" {
     _ = try doc.asNode().appendChild(html, frame);
     const body = (try doc.createElement("body", null, frame)).asNode();
     _ = try html.appendChild(body, frame);
+    try body.as(Element).setAttribute(comptime .wrap("style"), comptime .wrap("margin: 0"), frame);
     try Frame.parse.htmlAsChildren(frame, body,
         \\<div id=a><div id=b><div id=c><div id=d style="height:10px"></div> <div id=e style="height:20px"></div></div><div id=f><div id=g style="height:30px"></div></div><div id=h style="height:40px"></div></div><div id=i style="height:50px"><div id=k style="position:absolute"></div></div></div>
     );

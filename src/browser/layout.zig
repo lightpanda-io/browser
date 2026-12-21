@@ -47,8 +47,9 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
     const own = self.getElementAxis(owner, .width);
     const width = blk: {
         if (self.isRootContainer()) {
-            // html/body return their set value regardless of children.
-            break :blk own.value;
+            // html/body take their set value regardless of children, or
+            // else fill the viewport, less margins: body's UA 8px
+            break :blk if (own.explicit) own.value else fillWidth(self, owner);
         }
         const sizing = style_manager.widthSizing(self);
         if (sizing == .contents) {
@@ -316,8 +317,8 @@ noinline fn findEscapingChild(self: *Element, comptime edge: StyleManager.Edge, 
             style_manager.setMarginEscape(inner, edge, if (style_manager.hasDisplayContents(inner)) .none else .never);
             break;
         }
-        // body's height is the document's: it holds its last margin
-        const child = if (edge == .bottom and inner.isRootContainer()) null else edgeChild(inner, edge, owner);
+        // The document ends below html's last margin: html holds it
+        const child = if (edge == .bottom and inner.getTag() == .html and inner.isRootContainer()) null else edgeChild(inner, edge, owner);
         if (child == null) {
             style_manager.setMarginEscape(inner, edge, .none);
             break;
@@ -1575,6 +1576,12 @@ pub fn boxTop(self: *Element, owner: *Frame) f64 {
 pub fn bodyOffset(body: *Element, owner: *Frame) f64 {
     const html = body.asNode().flatTreeParentElement(owner) orelse return 0;
     return boxOffset(body, html, owner);
+}
+
+/// The margin below body in html: its own, its last child's included when
+/// that one goes out of it
+pub fn bodyBottomMargin(body: *Element, owner: *Frame) f64 {
+    return outerMargin(body, .bottom, owner).size();
 }
 
 /// The box's top, given its flat-tree parent and the parent's top (for walks

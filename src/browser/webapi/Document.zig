@@ -540,8 +540,8 @@ pub fn extent(self: *Document) Extent {
         if (facts.position == .fixed and !facts.contents) {
             size.height = html_declared;
         } else {
-            // From html's top: a margin above body moves it down
-            size.height = @max(layout.bodyOffset(body, frame) + self.bodyHeight(body), html_declared);
+            // From html's top: the margins above and below body count
+            size.height = @max(layout.bodyOffset(body, frame) + self.bodyHeight(body) + layout.bodyBottomMargin(body, frame), html_declared);
             size.width = style_manager.inlineSize(body, .width) orelse 0;
             var children: TreeWalker.FlatChildren = .init(body.asNode(), .{ .frame = frame });
             while (children.next()) |node| {
@@ -569,7 +569,7 @@ pub fn bodyHeight(self: *Document, body: *Element) f64 {
     const frame = self._frame orelse return 0;
     const style_manager = &frame._style_manager;
     const declared = @max(style_manager.rootHeight(body) orelse 0, style_manager.rootMinHeight(body));
-    return @ceil(@max(layout.contentHeight(body, frame), declared));
+    return @max(layout.contentHeight(body, frame), declared);
 }
 
 /// What the viewport scrolls over: the document, at least viewport-sized.
