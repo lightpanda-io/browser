@@ -37,3 +37,23 @@ pub const clear_line = "\x1b[2K";
 pub const kitty_disambiguate = "\x1b[>1u";
 pub const kitty_legacy = "\x1b[>0u";
 pub const kitty_pop = "\x1b[<u";
+
+const std = @import("std");
+const builtin = @import("builtin");
+const win = @import("../sys/win.zig");
+
+/// Writes straight to stdout, with no buffer and no lock. Best effort.
+pub fn writeStdout(bytes: []const u8) void {
+    switch (builtin.os.tag) {
+        .windows => win.nt.writeAllSync(win.nt.stdout(), bytes) catch {},
+        else => _ = std.c.write(std.posix.STDOUT_FILENO, bytes.ptr, bytes.len),
+    }
+}
+
+/// Writes straight to stderr, with no buffer and no lock. Best effort.
+pub fn writeStderr(bytes: []const u8) void {
+    switch (builtin.os.tag) {
+        .windows => win.nt.writeAllSync(win.nt.stderr(), bytes) catch {},
+        else => _ = std.c.write(std.posix.STDERR_FILENO, bytes.ptr, bytes.len),
+    }
+}

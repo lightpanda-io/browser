@@ -17,9 +17,11 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const lp = @import("lightpanda");
 const log = lp.log;
 const ansi = @import("ansi.zig");
+const win = @import("../sys/win.zig");
 const truncateUtf8 = @import("../string.zig").truncateUtf8;
 
 const Spinner = @This();
@@ -145,7 +147,7 @@ pub fn stop(self: *Spinner) void {
         "\r" ++ clear_eol ++ ansi.dim ++ "[agent: worked for {d:.1}s · {d} tool call{s}]" ++ ansi.reset ++ "\n",
         .{ elapsed_s, self.tool_calls, if (self.tool_calls == 1) "" else "s" },
     ) catch return;
-    _ = std.c.write(std.posix.STDERR_FILENO, (summary).ptr, (summary).len);
+    ansi.writeStderr(summary);
 
     self.state = .idle;
     self.paused = false;
@@ -159,7 +161,7 @@ pub fn cancel(self: *Spinner) void {
     self.mu.lockUncancelable(lp.io);
     defer self.mu.unlock(lp.io);
     if (self.state == .idle) return;
-    _ = std.c.write(std.posix.STDERR_FILENO, ("\r" ++ clear_eol).ptr, ("\r" ++ clear_eol).len);
+    ansi.writeStderr("\r" ++ clear_eol);
     self.state = .idle;
     self.paused = false;
     self.last_render_len = 0;
@@ -175,7 +177,7 @@ pub fn pause(self: *Spinner) void {
     defer self.mu.unlock(lp.io);
     if (self.state == .idle or self.paused) return;
     self.paused = true;
-    _ = std.c.write(std.posix.STDERR_FILENO, ("\r" ++ clear_eol).ptr, ("\r" ++ clear_eol).len);
+    ansi.writeStderr("\r" ++ clear_eol);
     self.last_render_len = 0;
     self.cv.signal(lp.io);
 }
@@ -234,10 +236,10 @@ pub fn emitAbove(self: *Spinner, text: []const u8) bool {
     self.mu.lockUncancelable(lp.io);
     defer self.mu.unlock(lp.io);
     if (self.state == .idle) return false;
-    _ = std.c.write(std.posix.STDERR_FILENO, ("\r" ++ clear_eol).ptr, ("\r" ++ clear_eol).len);
-    _ = std.c.write(std.posix.STDERR_FILENO, (text).ptr, (text).len);
+    ansi.writeStderr("\r" ++ clear_eol);
+    ansi.writeStderr(text);
     if (text.len == 0 or text[text.len - 1] != '\n') {
-        _ = std.c.write(std.posix.STDERR_FILENO, ("\n").ptr, ("\n").len);
+        ansi.writeStderr("\n");
     }
     self.last_render_len = 0;
     self.renderLocked();
@@ -310,14 +312,24 @@ fn renderLocked(self: *Spinner) void {
     if (written.len == self.last_render_len and std.mem.eql(u8, written, self.last_render_buf[0..self.last_render_len])) return;
     @memcpy(self.last_render_buf[0..written.len], written);
     self.last_render_len = written.len;
-    _ = std.c.write(std.posix.STDERR_FILENO, (written).ptr, (written).len);
+    ansi.writeStderr(written);
 }
 
-/// Current terminal width in columns, queried via TIOCGWINSZ on stderr.
+/// Current terminal width in columns, queried via TIOCGWINSZ on stderr; on
+/// Windows, from the console's screen buffer.
 /// Null when stderr isn't a tty, the ioctl fails, or the kernel reports 0
 /// (some pseudo-ttys leave the field unset). Cheap enough to call per render
 /// frame; picks up resizes without SIGWINCH plumbing.
 fn columns() ?u16 {
+    if (builtin.os.tag == .windows) {
+        var info: win.kernel32.CONSOLE_SCREEN_BUFFER_INFO = undefined;
+        if (win.kernel32.GetConsoleScreenBufferInfo(win.nt.stderr(), &info) == .FALSE) return null;
+        // The window, not the buffer, which can be wider.
+        const width = @as(i32, info.srWindow.Right) - info.srWindow.Left + 1;
+        if (width <= 0) return null;
+        return @intCast(width);
+    }
+
     var ws: std.posix.winsize = undefined;
     // bitcast via c_uint: on archs where `_IOR` sets the direction bit
     // (MIPS/PPC/SPARC), `IOCGWINSZ` exceeds i32 range, so a plain @intCast
