@@ -1796,6 +1796,7 @@ fn navigationGoto(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.V
     const url = urlArg(args) orelse return null;
     var obj: std.json.ObjectMap = .empty;
     obj.put(arena, "url", url) catch return null;
+    if (args.?.object.get("timeout")) |t| obj.put(arena, "timeout", t) catch return null;
     return Command.fromToolCall(.goto, .{ .object = obj });
 }
 
@@ -2441,7 +2442,12 @@ fn toolOutcome(self: *Agent, allocator: std.mem.Allocator, tool_name: []const u8
 
     if (self.save_repair) {
         const tool = std.meta.stringToEnum(BrowserTool, tool_name);
-        if (tool != .extract) if (readOnlyRefusal(tool, args)) |refusal| return switch (refusal) {
+        // `extract` isn't in the reading group, but may still only read.
+        const refusal: ?ReadOnlyRefusal = if (tool == .extract)
+            (if (urlArg(args) != null) .navigation else null)
+        else
+            readOnlyRefusal(tool, args);
+        if (refusal) |r| return switch (r) {
             .other_tool => .{ .content = "Error: only the read-only tools and extract are available while fixing the script.", .is_error = true },
             .navigation => .{ .content = "Error: read the page that is open; don't navigate.", .is_error = true },
         };

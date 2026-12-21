@@ -964,7 +964,7 @@ const schema_walker_prefix =
     \\  // the selector nor the field.
     \\  function query(el, sel, all, path){
     \\    try { return all ? el.querySelectorAll(sel) : el.querySelector(sel); }
-    \\    catch (e) { throw new Error('extract: invalid CSS selector ' + JSON.stringify(sel) + ' at ' + path + ' (standard CSS only, matched inside the item)'); }
+    \\    catch (e) { throw new Error('extract: invalid CSS selector ' + JSON.stringify(sel) + ' at ' + path + (el === document ? ' (standard CSS only)' : ' (standard CSS only, matched inside the item)')); }
     \\  }
     \\  function valueOf(m, inner, path){
     \\    if (inner.fields) {
@@ -4452,7 +4452,13 @@ test "extract: an invalid selector is named with its field" {
     , .{});
     const r = try call(aa, page.session, &registry, "extract", args, .{ .source = .user });
     try std.testing.expect(r.is_error);
-    try std.testing.expect(std.mem.find(u8, r.text, "invalid CSS selector \"+ tr .score\" at rows[].points") != null);
+    try std.testing.expect(std.mem.find(u8, r.text, "invalid CSS selector \"+ tr .score\" at rows[].points (standard CSS only, matched inside the item)") != null);
+
+    const top = try call(aa, page.session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"schema":{"points":"+ tr .score"}}
+    , .{}), .{ .source = .user });
+    try std.testing.expect(top.is_error);
+    try std.testing.expect(std.mem.find(u8, top.text, "invalid CSS selector \"+ tr .score\" at points (standard CSS only)") != null);
 }
 
 test "extract: navigates to url first" {

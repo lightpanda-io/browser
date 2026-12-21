@@ -84,10 +84,11 @@ pub fn reset(self: *Recorder) void {
     _ = self.arena.reset(.retain_capacity);
 }
 
-/// When `navigated` is true, a call with a `url` is replayed as that `goto`,
-/// then the call without `url` and `timeout`. `extract` always drops them
+/// When `navigated` is true, a call with a `url` is replayed as that `goto`
+/// (with its `timeout`), then the call without `url` and `timeout`. `extract` always drops them
 /// because `page.extract` takes only its schema; other tools keep a non-empty
-/// `url` when they didn't reload (e.g. a fragment jump).
+/// `url` when they didn't reload (the page was already there, or a fragment
+/// jump).
 pub fn record(self: *Recorder, cmd: Command, navigated: bool) !void {
     if (!cmd.isRecorded()) return;
     // `isRecorded` guarantees `.tool_call`.
@@ -106,6 +107,7 @@ pub fn record(self: *Recorder, cmd: Command, navigated: bool) !void {
     if (has_url and navigated) {
         var goto_args: std.json.ObjectMap = .empty;
         try goto_args.put(aa, "url", url);
+        if (args.object.get("timeout")) |t| try goto_args.put(aa, "timeout", t);
         try self.append(Command.fromToolCall(.goto, .{ .object = goto_args }));
     }
 
@@ -277,7 +279,7 @@ test "record replays a navigating call as goto, then the call without url" {
     , .{});
     try recorder.record(Command.fromToolCall(.extract, args), true);
     try std.testing.expectEqualStrings(
-        "const page = new Page();\nawait page.goto(\"https://example.com/\");\npage.extract({ title: \"h1\" });\n",
+        "const page = new Page();\nawait page.goto({ url: \"https://example.com/\", timeout: 5000 });\npage.extract({ title: \"h1\" });\n",
         recorder.bytes(),
     );
 }
