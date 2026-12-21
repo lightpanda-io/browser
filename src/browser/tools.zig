@@ -2120,16 +2120,20 @@ fn formatActionResult(
 
 /// What `finalizeAction` compares against; take it before the action runs.
 pub const ActionScope = struct {
-    frame: ?*lp.Frame,
+    loader_id: ?u32,
     popups: usize,
-    /// Watch for a window the action opens late. Click-like actions only:
-    /// the watch can cost its full budget on pages that never go quiet.
-    await_late_popup: bool = false,
+    /// Budget (ms) to drain pending tasks/fetches after a non-navigating action.
+    /// Quiet pages pay nothing; busy ones pay at most this. Click and press
+    /// raise it to `late_popup_budget_ms` unless `waitForPopup` is false.
+    settle_budget_ms: u32 = action_settle_budget_ms,
 };
 
 pub fn beginAction(session: *lp.Session) ActionScope {
     const frame = session.currentFrame();
-    return .{ .frame = frame, .popups = if (frame) |f| session.popupOwner(f.page).popups.items.len else 0 };
+    return .{
+        .loader_id = if (frame) |f| f._loader_id else null,
+        .popups = if (frame) |f| session.popupOwner(f.page).popups.items.len else 0,
+    };
 }
 
 /// Where a settled action left the page.
@@ -2145,19 +2149,19 @@ const Settled = struct {
 /// `finalizeAction` adds the prose a single-action tool reports; a tool that
 /// writes its own result calls this directly.
 pub fn settleAction(session: *lp.Session, registry: *NodeRegistry, scope: ActionScope) ToolError!Settled {
-    const before = scope.frame;
+    const before = scope.loader_id;
     var page = try drainNavigation(session, registry, before);
 
     // Skipped after a navigation: the new page's timers would hold the watch
     // for its full budget, and the old page's pending popup died with it.
-    if (scope.await_late_popup and page == before and session.popupOwner(page.page).popups.items.len == scope.popups) {
-        watchLatePopup(session, scope.popups) catch |err| switch (err) {
-            // A cancel must not come out as a plain "Clicked".
+    if (scope.settle_budget_ms > 0 and page._loader_id == before and session.popupOwner(page.page).popups.items.len == scope.popups) {
+        drainActionTasks(session, scope.popups, scope.settle_budget_ms) catch |err| switch (err) {
+            // A cancel must not come out as a successful action.
             error.Cancelled => return ToolError.Cancelled,
             // Best effort: any other tick error just ends the watch.
-            else => log.debug(.browser, "late popup watch", .{ .err = err }),
+            else => log.debug(.browser, "action settle drain", .{ .err = err }),
         };
-        // The watch can end with the click's own navigation still queued.
+        // The drain can end with a queued navigation still pending.
         page = try drainNavigation(session, registry, before);
     }
 
@@ -2186,36 +2190,48 @@ pub fn settleAction(session: *lp.Session, registry: *NodeRegistry, scope: Action
     return .{ .frame = page, .note = note };
 }
 
-/// Drain a queued navigation and resolve the live frame. A navigation that
-/// swapped the root tore down the Page `before` belonged to
-/// (`Session.replaceRootImmediate` / `commitPendingPage`), so every DOMNode
-/// pointer in the registry dangles. `before` is only compared, never
-/// dereferenced.
-fn drainNavigation(session: *lp.Session, registry: *NodeRegistry, before: ?*lp.Frame) ToolError!*lp.Frame {
+/// Drain a queued navigation and resolve the live frame. A root navigation
+/// invalidates every DOMNode pointer in the registry — either by swapping the
+/// Page (`Session.replaceRootImmediate` / `commitPendingPage`) or, when
+/// `page.group.isShared()`, by re-initializing `&page.frame` at the same
+/// pointer address with a new `_loader_id` (`Session.navigateRootInPlace`).
+/// Comparing `_loader_id` catches both.
+fn drainNavigation(session: *lp.Session, registry: *NodeRegistry, before_loader_id: ?u32) ToolError!*lp.Frame {
     try awaitQueuedNavigation(session);
     const page = try requireFrame(session);
-    if (before != null and before.? != page) registry.reset();
+    if (before_loader_id != null and before_loader_id.? != page._loader_id) registry.reset();
     return page;
 }
+
+// Non-navigating actions (fill, selectOption, setChecked, hover) run a short
+// drain so short timers (e.g. 0 ms) and fast fetches settle before the caller
+// inspects the page. `scroll` runs the same path, though `scroll`/`scrollend`
+// events are scheduled with `.blocks_done = false`, so `msToNextBlockingTask()`
+// skips them and only blocking timers/fetches run during the drain. Quiet
+// pages return immediately.
+const action_settle_budget_ms = 50;
 
 // Handlers that fetch or set a timer before `window.open`. A quiet page pays
 // nothing; a busy one pays at most this.
 const late_popup_budget_ms = 1000;
 
-/// Watch for a window the action opens late. Ends once one opens, or once
-/// nothing could still open one inside the budget: an unrelated timer due
-/// after the deadline must not hold the watch for its full length.
-fn watchLatePopup(session: *lp.Session, popups_before: usize) !void {
+/// Drain pending tasks and fetches up to `budget_ms` after an action. Ends
+/// once a popup opens, or once nothing could still run inside the budget: an
+/// unrelated timer due after the deadline must not hold the drain.
+fn drainActionTasks(session: *lp.Session, popups_before: usize, budget_ms: u32) !void {
     const frame = session.currentFrame() orelse return;
     const Watch = struct {
         session: *lp.Session,
         frame_id: u32,
+        before_loader_id: u32,
         popups_before: usize,
         deadline: u64,
 
         pub fn met(self: @This()) !bool {
             const page = self.session.pendingOrLivePage(self.frame_id) orelse return true;
             if (page.popups.items.len > self.popups_before) return true;
+            const current = self.session.currentFrame() orelse return true;
+            if (current._queued_navigation != null or current._loader_id != self.before_loader_id) return true;
             const browser = self.session.browser;
             if (!browser.http_client.activity().idle()) return false;
             if (browser.foreground_task_posted.load(.acquire)) return false;
@@ -2226,11 +2242,12 @@ fn watchLatePopup(session: *lp.Session, popups_before: usize) !void {
     const watch: Watch = .{
         .session = session,
         .frame_id = session.popupOwner(frame.page).frame._frame_id,
+        .before_loader_id = frame._loader_id,
         .popups_before = popups_before,
-        .deadline = lp.datetime.milliTimestamp(.boot) + late_popup_budget_ms,
+        .deadline = lp.datetime.milliTimestamp(.boot) + budget_ms,
     };
     var runner = session.runner(.{});
-    runner.waitUntil(watch.frame_id, late_popup_budget_ms, watch) catch |err| switch (err) {
+    runner.waitUntil(watch.frame_id, budget_ms, watch) catch |err| switch (err) {
         error.Timeout => {},
         else => return err,
     };
@@ -2273,7 +2290,7 @@ fn execClick(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
     const caveat = clickCaveat(resolved);
 
     var scope = beginAction(session);
-    scope.await_late_popup = args.waitForPopup;
+    scope.settle_budget_ms = if (args.waitForPopup) late_popup_budget_ms else 0;
 
     lp.actions.click(resolved.node, resolved.page) catch |err| return mapActionError(err);
 
@@ -2493,7 +2510,7 @@ fn execPress(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegi
     }
 
     var scope = beginAction(session);
-    scope.await_late_popup = args.waitForPopup;
+    scope.settle_budget_ms = if (args.waitForPopup) late_popup_budget_ms else 0;
 
     lp.actions.press(target_node, args.key, page) catch |err| return mapActionError(err);
 
@@ -4450,4 +4467,76 @@ test "extract: no_data when every match holds nothing" {
         try std.testing.expect(!r.is_error);
         try std.testing.expectEqual(no_data, r.no_data);
     }
+}
+
+test "settleAction: fill settles a 0ms timer and skips a timer past the budget" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("mcp_async_popup.html", .{});
+    defer page.close();
+    const session = page.session;
+    const aa = testing.arena_allocator;
+
+    const filled = try call(aa, session, &registry, "fill", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"selector":"#async_fill","value":"hello"}
+    , .{}), .{ .source = .user });
+    try std.testing.expect(!filled.is_error);
+    try std.testing.expect(std.mem.find(u8, filled.text, "title: filled:hello") != null);
+    try std.testing.expectEqual(@as(?u64, null), session.browser.msToNextBlockingTask());
+
+    const slow = try call(aa, session, &registry, "fill", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"selector":"#slow_fill","value":"x"}
+    , .{}), .{ .source = .user });
+    try std.testing.expect(!slow.is_error);
+    try std.testing.expect(std.mem.find(u8, slow.text, "title: filled:hello") != null);
+    // The 60 s timer stays queued rather than holding the settle drain open.
+    const next_ms = session.browser.msToNextBlockingTask() orelse return error.MissingTimer;
+    try std.testing.expect(next_ms > 30_000);
+}
+
+test "settleAction: resets NodeRegistry and skips drainActionTasks after in-place root navigation" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    const page = try testing.pageTest("mcp_async_popup.html", .{});
+    const session = page.session;
+    defer session.closeAllPages();
+
+    const opener_frame = page.frame().?;
+    {
+        var ls: lp.js.Local.Scope = undefined;
+        opener_frame.js.localScope(&ls);
+        defer ls.deinit();
+        try ls.local.eval("window.open('about:blank', 'w');", null);
+    }
+    try std.testing.expect(opener_frame.page.group.isShared());
+    try std.testing.expectEqual(opener_frame, session.currentFrame().?);
+
+    const before_frame_ptr = opener_frame;
+    _ = try registry.register(opener_frame.document.asNode());
+    try std.testing.expectEqual(@as(usize, 1), registry.lookup_by_id.count());
+
+    var scope = beginAction(session);
+    // Generous budget: if `drainActionTasks` mistakenly ran on the new page's
+    // 20 ms interval (`ticking.html`), `settleAction` would hold for the full
+    // budget and advance `#ticks`.
+    scope.settle_budget_ms = 2000;
+    try std.testing.expectEqual(@as(usize, 1), scope.popups);
+
+    {
+        var ls: lp.js.Local.Scope = undefined;
+        opener_frame.js.localScope(&ls);
+        defer ls.deinit();
+        try ls.local.eval("location.href = 'ticking.html';", null);
+    }
+
+    const started = std.Io.Timestamp.now(lp.io, .boot);
+    const settled = try settleAction(session, &registry, scope);
+    const elapsed_ms = started.untilNow(lp.io, .boot).toMilliseconds();
+
+    try std.testing.expectEqual(before_frame_ptr, settled.frame);
+    try std.testing.expect(settled.frame._loader_id != scope.loader_id.?);
+    try std.testing.expectEqual(@as(usize, 0), registry.lookup_by_id.count());
+    try std.testing.expect(elapsed_ms < 1000);
 }

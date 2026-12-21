@@ -1133,6 +1133,33 @@ test "MCP - click doesn't watch for a popup no timer can open inside the budget"
     try testing.expect(std.mem.find(u8, out.written(), "Page url: http://localhost:9582/src/browser/tests/mcp_async_popup.html") != null);
 }
 
+test "MCP - fill and selectOption settle short timers before returning" {
+    const cases = .{
+        .{ "fill", .{ .selector = "#async_fill", .value = "hello" }, "title: filled:hello" },
+        .{ "selectOption", .{ .selector = "#async_select", .value = "b" }, "title: selected:b" },
+        // A timer past the settle budget must not hold fill open.
+        .{ "fill", .{ .selector = "#slow_fill", .value = "x" }, "title: selected:b" },
+    };
+    var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    const server = try testLoadPage("http://localhost:9582/src/browser/tests/mcp_async_popup.html", &out.writer);
+    defer server.deinit();
+
+    inline for (cases) |case| {
+        const name, const args, const expected = case;
+        out.clearRetainingCapacity();
+        const msg = try std.json.Stringify.valueAlloc(testing.arena_allocator, .{
+            .jsonrpc = "2.0",
+            .id = 1,
+            .method = "tools/call",
+            .params = .{ .name = name, .arguments = args },
+        }, .{});
+        const started = std.Io.Timestamp.now(lp.io, .boot);
+        try router.handleMessage(server, testing.arena_allocator, msg);
+        try testing.expect(started.untilNow(lp.io, .boot).toMilliseconds() < 500);
+        try testing.expect(std.mem.find(u8, out.written(), expected) != null);
+    }
+}
+
 test "MCP - click follows a window opened after a fetch" {
     var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
     const server = try testLoadPage("http://localhost:9582/src/browser/tests/mcp_async_popup.html", &out.writer);

@@ -314,8 +314,11 @@ pub fn clickAndSettle(
 /// the second pass, scoped from after the first, follows that window. A page
 /// that never goes idle is not a failure, only one we stop waiting for.
 pub fn settleAndFollow(session: *lp.Session, registry: *NodeRegistry, scope: tools.ActionScope) ToolError!void {
-    _ = try settleAction(session, registry, scope);
-    const settled = beginAction(session);
+    var initial = scope;
+    initial.settle_budget_ms = 0;
+    _ = try settleAction(session, registry, initial);
+    var settled = beginAction(session);
+    settled.settle_budget_ms = 0;
     tools.watchPopups(session, settled.popups, .networkidle, settle_timeout_ms) catch |err| switch (err) {
         error.Cancelled => return ToolError.Cancelled,
         else => {
