@@ -544,4 +544,5 @@ test "WebApi: EventTarget" {
     try testing.htmlRunner("events.html", .{});
     try testing.htmlRunner("event/listener_removal.html", .{});
     try testing.htmlRunner("event/message_multiple_listeners.html", .{});
+    try testing.htmlRunner("event/remove_target_during_dispatch.html", .{});
 }

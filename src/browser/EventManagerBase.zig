@@ -37,47 +37,48 @@ const Allocator = std.mem.Allocator;
 // loop for non-propagating events.
 pub const EventManagerBase = @This();
 
-arena: Allocator,
-// `lookup` grows with the number of targets, and removeTarget drops a
-// target's list: an arena would keep every outgrown table and every dropped
-// list until the page goes away. The table, a few large blocks, goes to a
-// general-purpose allocator that gives an outgrown one back. The lists, one
-// small block per target, go to one that recycles freed blocks of a size.
 allocator: Allocator,
-list_allocator: Allocator,
+type_pool: std.heap.MemoryPool(TypeListeners),
 listener_pool: std.heap.MemoryPool(Listener),
-list_pool: std.heap.MemoryPool(std.DoublyLinkedList),
-// @intFromPtr(event_target) -> [{type, listener-linked-list}]
-lookup: std.AutoHashMapUnmanaged(usize, std.ArrayList(TypeListeners)),
+// @intFromPtr(event_target) -> the target's types, linked through `next`
+lookup: std.AutoHashMapUnmanaged(usize, *TypeListeners),
 dispatch_depth: usize,
 deferred_removals: std.ArrayList(struct { list: *std.DoublyLinkedList, listener: *Listener }),
+// Types of targets removed mid-dispatch
+deferred_types: ?*TypeListeners,
 
-pub fn init(arena: Allocator, allocator: Allocator, list_allocator: Allocator) EventManagerBase {
+pub fn init(allocator: Allocator) EventManagerBase {
     return .{
-        .arena = arena,
         .allocator = allocator,
-        .list_allocator = list_allocator,
-        .lookup = .{},
-        .list_pool = .empty,
+        .lookup = .empty,
+        .type_pool = .empty,
         .listener_pool = .empty,
         .dispatch_depth = 0,
         .deferred_removals = .empty,
+        .deferred_types = null,
     };
 }
 
-// Frees `lookup` and its lists. Listeners, their linked lists and their
-// persisted functions belong to the arena and the owner's GlobalTracker.
+// Listeners' persisted functions belong to the owner's GlobalTracker.
 pub fn deinit(self: *EventManagerBase) void {
+    const allocator = self.allocator;
     var it = self.lookup.valueIterator();
-    while (it.next()) |types| {
-        types.deinit(self.list_allocator);
+    while (it.next()) |head| {
+        var next: ?*TypeListeners = head.*;
+        while (next) |entry| : (next = entry.next) {
+            entry.typ.deinit(allocator);
+        }
     }
-    self.lookup.deinit(self.allocator);
+    self.lookup.deinit(allocator);
+    self.deferred_removals.deinit(allocator);
+    self.type_pool.deinit(allocator);
+    self.listener_pool.deinit(allocator);
 }
 
-const TypeListeners = struct {
+pub const TypeListeners = struct {
     typ: String,
-    list: *std.DoublyLinkedList,
+    next: ?*TypeListeners,
+    list: std.DoublyLinkedList = .{},
 };
 
 pub const RegisterOptions = struct {
@@ -139,7 +140,7 @@ pub fn register(self: *EventManagerBase, target: *EventTarget, typ: []const u8, 
         .object => |o| Function{ .object = try o.persist() },
     };
 
-    const listener = try self.listener_pool.create(self.arena);
+    const listener = try self.listener_pool.create(self.allocator);
     listener.* = .{
         .node = .{},
         .once = opts.once,
@@ -190,7 +191,7 @@ fn setHandlerFunction(self: *EventManagerBase, target: *EventTarget, typ: []cons
     const f = function orelse return null;
 
     const list, const type_string = try self.getOrCreateList(target, typ);
-    const listener = try self.listener_pool.create(self.arena);
+    const listener = try self.listener_pool.create(self.allocator);
     listener.* = .{
         .node = .{},
         .once = false,
@@ -219,21 +220,32 @@ fn findHandler(list: *const std.DoublyLinkedList) ?*Listener {
 }
 
 fn getOrCreateList(self: *EventManagerBase, target: *EventTarget, typ: []const u8) !struct { *std.DoublyLinkedList, String } {
-    const arena = self.arena;
-    const gop = try self.lookup.getOrPut(self.allocator, @intFromPtr(target));
-    if (gop.found_existing == false) {
-        gop.value_ptr.* = .empty;
+    const allocator = self.allocator;
+    const gop = try self.lookup.getOrPut(allocator, @intFromPtr(target));
+    // Types stay in registration order, which tools report.
+    var tail: ?*TypeListeners = null;
+    if (gop.found_existing) {
+        var next: ?*TypeListeners = gop.value_ptr.*;
+        while (next) |entry| : (next = entry.next) {
+            if (entry.typ.eql(.wrap(typ))) {
+                return .{ &entry.list, entry.typ };
+            }
+            tail = entry;
+        }
     }
-    const types = gop.value_ptr;
+    errdefer if (tail == null) self.lookup.removeByPtr(gop.key_ptr);
 
-    if (findType(types.items, .wrap(typ))) |existing| {
-        return .{ existing.list, existing.typ };
+    const type_string = try String.init(allocator, typ, .{});
+    errdefer type_string.deinit(allocator);
+
+    const entry = try self.type_pool.create(allocator);
+    entry.* = .{ .typ = type_string, .next = null };
+    if (tail) |t| {
+        t.next = entry;
+    } else {
+        gop.value_ptr.* = entry;
     }
-    const type_string = try String.init(arena, typ, .{});
-    const list = try self.list_pool.create(arena);
-    list.* = .{};
-    try types.append(self.list_allocator, .{ .typ = type_string, .list = list });
-    return .{ list, type_string };
+    return .{ &entry.list, type_string };
 }
 
 pub fn remove(self: *EventManagerBase, target: *EventTarget, typ: []const u8, callback: Callback, use_capture: bool) void {
@@ -248,9 +260,10 @@ pub fn remove(self: *EventManagerBase, target: *EventTarget, typ: []const u8, ca
 pub fn listenerCount(self: *const EventManagerBase) usize {
     var count: usize = 0;
     var it = self.lookup.valueIterator();
-    while (it.next()) |type_listeners| {
-        for (type_listeners.items) |tl| {
-            var node = tl.list.first;
+    while (it.next()) |head| {
+        var next: ?*TypeListeners = head.*;
+        while (next) |entry| : (next = entry.next) {
+            var node = entry.list.first;
             while (node) |n| : (node = n.next) {
                 const listener: *const Listener = @alignCast(@fieldParentPtr("node", n));
                 if (!listener.removed) count += 1;
@@ -269,7 +282,7 @@ pub fn removeListener(self: *EventManagerBase, list: *std.DoublyLinkedList, list
     // If we're in a dispatch, defer removal to avoid invalidating iteration
     if (self.dispatch_depth > 0) {
         listener.removed = true;
-        self.deferred_removals.append(self.arena, .{ .list = list, .listener = listener }) catch unreachable;
+        self.deferred_removals.append(self.allocator, .{ .list = list, .listener = listener }) catch unreachable;
     } else {
         // Outside dispatch, remove immediately
         list.remove(&listener.node);
@@ -277,28 +290,54 @@ pub fn removeListener(self: *EventManagerBase, list: *std.DoublyLinkedList, list
     }
 }
 
-pub fn destroyListener(self: *EventManagerBase, listener: *Listener) void {
+fn destroyListener(self: *EventManagerBase, listener: *Listener) void {
     listener.function.release();
     self.listener_pool.destroy(listener);
 }
 
+// The matching `self.dispatch_depth += 1` is at the start of each dispatch.
+// The outermost one destroys what was removed while it ran: the listeners
+// first, as they're unlinked from their types' lists.
+pub fn endDispatch(self: *EventManagerBase) void {
+    self.dispatch_depth -= 1;
+    if (self.dispatch_depth > 0) {
+        return;
+    }
+    for (self.deferred_removals.items) |removal| {
+        removal.list.remove(&removal.listener.node);
+        self.destroyListener(removal.listener);
+    }
+    self.deferred_removals.clearRetainingCapacity();
+
+    while (self.deferred_types) |entry| {
+        self.deferred_types = entry.next;
+        self.destroyType(entry);
+    }
+}
+
+fn destroyType(self: *EventManagerBase, entry: *TypeListeners) void {
+    entry.typ.deinit(self.allocator);
+    self.type_pool.destroy(entry);
+}
+
 /// Drops every listener on `target`.
 pub fn removeTarget(self: *EventManagerBase, target: *EventTarget) void {
-    var kv = self.lookup.fetchRemove(@intFromPtr(target)) orelse return;
-    for (kv.value.items) |type_listeners| {
-        const list = type_listeners.list;
-        var node = list.first;
+    const kv = self.lookup.fetchRemove(@intFromPtr(target)) orelse return;
+    var next: ?*TypeListeners = kv.value;
+    while (next) |entry| {
+        next = entry.next;
+        var node = entry.list.first;
         while (node) |n| {
             node = n.next;
-            self.removeListener(list, @alignCast(@fieldParentPtr("node", n)));
+            self.removeListener(&entry.list, @alignCast(@fieldParentPtr("node", n)));
         }
         if (self.dispatch_depth == 0) {
-            self.list_pool.destroy(list);
+            self.destroyType(entry);
         } else {
-            // we leak this until the arena is cleared, no big deal
+            entry.next = self.deferred_types;
+            self.deferred_types = entry;
         }
     }
-    kv.value.deinit(self.list_allocator);
 }
 
 /// Check if there are any listeners registered for a target/type combination.
@@ -309,13 +348,14 @@ fn hasListeners(self: *EventManagerBase, target: *EventTarget, typ: []const u8) 
 
 /// Get the listener list for a target/type, if any exist.
 pub fn getListeners(self: *EventManagerBase, target: *EventTarget, event_type: String) ?*std.DoublyLinkedList {
-    const types = self.lookup.get(@intFromPtr(target)) orelse return null;
-    const entry = findType(types.items, event_type) orelse return null;
-    return entry.list;
+    const head = self.lookup.get(@intFromPtr(target)) orelse return null;
+    const entry = findType(head, event_type) orelse return null;
+    return &entry.list;
 }
 
-fn findType(types: []const TypeListeners, event_type: String) ?*const TypeListeners {
-    for (types) |*entry| {
+fn findType(head: ?*TypeListeners, event_type: String) ?*TypeListeners {
+    var next = head;
+    while (next) |entry| : (next = entry.next) {
         if (entry.typ.eql(event_type)) {
             return entry;
         }
@@ -407,17 +447,7 @@ pub fn dispatchDirect(
 
     // Track dispatch depth for deferred removal.
     self.dispatch_depth += 1;
-    defer {
-        self.dispatch_depth -= 1;
-        // Only destroy deferred listeners when we exit the outermost dispatch
-        if (self.dispatch_depth == 0) {
-            for (self.deferred_removals.items) |removal| {
-                removal.list.remove(&removal.listener.node);
-                self.destroyListener(removal.listener);
-            }
-            self.deferred_removals.clearRetainingCapacity();
-        }
-    }
+    defer self.endDispatch();
 
     // Per spec the set of listeners is collected at the start of dispatch, so
     // a listener added while we're dispatching must not be invoked for this
@@ -508,6 +538,7 @@ fn findListener(list: *const std.DoublyLinkedList, callback: Callback, capture: 
 }
 
 pub const Listener = struct {
+    // Shares its TypeListeners' bytes, which are freed with that list.
     typ: String,
     once: bool,
     capture: bool,

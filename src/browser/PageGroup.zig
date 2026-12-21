@@ -217,6 +217,7 @@ globals: js.GlobalTracker,
 
 // Allocated in its own arena, which deinit releases last.
 pub fn init(session: *Session) !*PageGroup {
+    const gpa = session.browser.app.allocator;
     const arena = try session.arena_pool.acquire(.large, "Page.arena");
     errdefer arena.release();
 
@@ -228,12 +229,11 @@ pub fn init(session: *Session) !*PageGroup {
         ._arena = arena,
         .arena = arena.allocator(),
         ._recycling = .init(arena.allocator()),
-        .globals = .init(session.browser.app.allocator),
-        .identity = .{ .allocator = session.browser.app.allocator },
-        .event_listeners = undefined,
+        .globals = .init(gpa),
+        .identity = .{ .allocator = gpa },
+        .event_listeners = .init(gpa),
     };
     self.recycling = self._recycling.allocator();
-    self.event_listeners = .init(self.arena, session.browser.app.allocator, self.recycling);
     return self;
 }
 

@@ -28,6 +28,7 @@ const Element = @import("webapi/Element.zig");
 const Node = @import("webapi/Node.zig");
 const EventTarget = @import("webapi/EventTarget.zig");
 const popover = @import("webapi/element/popover.zig");
+const EventManagerBase = @import("EventManagerBase.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -317,7 +318,8 @@ pub fn buildListenerTargetMap(frame: *Frame, arena: Allocator) !ListenerTargetMa
     // Listeners, event handlers (onclick, ...) included
     var it = frame.page_group.event_listeners.lookup.iterator();
     while (it.next()) |entry| {
-        for (entry.value_ptr.items) |*type_listeners| {
+        var next: ?*EventManagerBase.TypeListeners = entry.value_ptr.*;
+        while (next) |type_listeners| : (next = type_listeners.next) {
             if (type_listeners.list.first != null) {
                 const gop = try map.getOrPut(arena, entry.key_ptr.*);
                 if (!gop.found_existing) gop.value_ptr.* = .empty;

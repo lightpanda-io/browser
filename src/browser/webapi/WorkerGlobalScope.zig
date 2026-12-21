@@ -171,7 +171,7 @@ pub fn init(
             ._frame_id = frame_id,
             ._loader_id = loader_id,
             ._document_frame_id = frame._frame_id,
-            ._event_manager = .init(arena, session.browser.app.allocator, session.browser.app.allocator),
+            ._event_manager = .init(session.browser.app.allocator),
             ._script_manager = undefined,
             ._location = .{ ._url = url },
             ._performance = try .init(factory, arena),
