@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<body>
+<button id="outside">Outside</button>
+<button id="invoker" popovertarget="panel">Open</button>
+<div id="panel" popover="auto">Panel <span id="inside">Inside</span></div>
+<div id="manual" popover="manual">Manual</div>
+<div id="hint" popover="hint">Hint</div>
+<div id="outer" popover="auto">
+  <span id="outerText">Outer</span>
+  <div id="inner" popover="auto"><span id="innerText">Inner</span></div>
+</div>
+<dialog id="dialog">Dialog</dialog>
+<iframe id="f" srcdoc="<!DOCTYPE html><div id=c popover>c</div>"></iframe>
+<script>
+  // Driven by the "popover light dismiss" test in popover.zig, which sends
+  // trusted keyboard and pointer input between steps.
+  window.panel = document.getElementById('panel');
+  window.manual = document.getElementById('manual');
+  window.hint = document.getElementById('hint');
+  window.outer = document.getElementById('outer');
+  window.inner = document.getElementById('inner');
+  window.dialog = document.getElementById('dialog');
+  window.outside = document.getElementById('outside');
+  window.C = () => document.getElementById('f').contentDocument.getElementById('c');
+  window.preventKeydown = false;
+  window.lastTrusted = false;
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    lastTrusted = e.isTrusted;
+    if (preventKeydown) e.preventDefault();
+  });
+
+  window.reset = () => {
+    preventKeydown = false;
+    lastTrusted = false;
+    for (const el of [inner, outer, panel, hint, manual]) {
+      if (el.matches(':popover-open')) el.hidePopover();
+    }
+    if (dialog.open) dialog.close();
+    outside.focus();
+  };
+</script>
+</body>

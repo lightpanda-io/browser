@@ -354,6 +354,18 @@ fn dispatchPointer(
         .metaKey = g.modifiers.meta,
     }, owner);
     const cancelled = try owner._event_manager.dispatchCancelable(target, event.asEvent());
+    // Popover light dismiss runs after dispatch and is not a cancelable default
+    // action: preventDefault() does not stop it, and listeners on this event
+    // still see the popover open.
+    if (comptime std.mem.eql(u8, typ, "pointerdown") or std.mem.eql(u8, typ, "pointerup")) {
+        if (!owner.window._closed) {
+            if (target.is(Node)) |node| {
+                popover.lightDismiss(node, std.mem.eql(u8, typ, "pointerdown"), owner) catch |err| {
+                    log.debug(.frame, "popover light dismiss", .{ .err = err, .type = typ });
+                };
+            }
+        }
+    }
     return cancelled or owner.window._closed;
 }
 
@@ -2097,7 +2109,7 @@ pub fn handleKeydown(frame: *Frame, target: *Node, event: *Event) !void {
     }
 
     if (key == .Escape) {
-        return Element.Html.Dialog.requestCloseTopModal(frame);
+        return popover.requestClose(frame);
     }
 
     if (key == .Enter) {
