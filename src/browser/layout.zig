@@ -32,6 +32,11 @@ const isAllWhitespace = @import("../string.zig").isAllWhitespace;
 // Width flows down (height flows up): a block in normal flow is as wide as
 // its containing block.
 pub fn boxWidth(self: *Element, owner: *Frame) f64 {
+    if (comptime lp.IS_DEBUG) {
+        if (StyleManager.Oracle.top(owner)) |oracle| {
+            return oracle.check("boxWidth", self, boxWidth, .{ self, owner });
+        }
+    }
     const style_manager = &owner._style_manager;
     if (style_manager.getCachedLayout(self, .box_width)) |width| {
         return width;
@@ -1332,6 +1337,11 @@ fn rowGrowShare(row: *Element, owner: *Frame) f64 {
 // no line breaking, which keeps the "append until the lane outgrows its
 // shell" idiom terminating); only text does.
 pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f64 {
+    if (comptime lp.IS_DEBUG) {
+        if (StyleManager.Oracle.top(owner)) |oracle| {
+            return oracle.check("contentWidth", self, contentWidth, .{ self, mode, owner });
+        }
+    }
     const kind: StyleManager.LayoutKind = switch (mode) {
         .full => .full_content_width,
         .clipped => .content_width,
@@ -1540,6 +1550,11 @@ pub fn LineText(comptime mode: ContentMode) type {
 /// StyleManager.heightWritten). A positioned box then moves from there (see
 /// Anchor), along with its subtree.
 pub fn boxTop(self: *Element, owner: *Frame) f64 {
+    if (comptime lp.IS_DEBUG) {
+        if (StyleManager.Oracle.top(owner)) |oracle| {
+            return oracle.check("boxTop", self, boxTop, .{ self, owner });
+        }
+    }
     var top: f64 = 0;
     var el = self;
     while (true) {
@@ -1652,6 +1667,11 @@ pub fn scrollShift(self: *Element, owner: *Frame) Origin {
 
 // scrollWidth or scrollHeight of a box that isn't the root.
 pub fn scrollSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
+    if (comptime lp.IS_DEBUG) {
+        if (StyleManager.Oracle.top(owner)) |oracle| {
+            return oracle.check("scrollSize", self, scrollSize, .{ self, axis, owner });
+        }
+    }
     const padding = Edges.of(self, axis, true, owner).padding;
     const reach = positionedReach(self, owner);
     return switch (axis) {
@@ -1806,12 +1826,22 @@ pub fn placingBox(el: *Element, position: StyleManager.Position, owner: *Frame) 
 /// Its parent's origin is kept (StyleManager.originMemo), so reading every
 /// child of one parent walks the ancestors once.
 pub fn boxOrigin(self: *Element, owner: *Frame, frame: *Frame) Origin {
+    if (comptime lp.IS_DEBUG) {
+        if (StyleManager.Oracle.top(owner)) |oracle| {
+            return oracle.check("boxOrigin", self, boxOrigin, .{ self, owner, frame });
+        }
+    }
     return placedOrigin(self, owner, frame).origin;
 }
 
 /// boxOrigin without what transforms moved it by, its ancestors' included:
 /// offsetTop and offsetLeft ignore them (CSSOM View §7).
 pub fn untransformedOrigin(self: *Element, owner: *Frame, frame: *Frame) Origin {
+    if (comptime lp.IS_DEBUG) {
+        if (StyleManager.Oracle.top(owner)) |oracle| {
+            return oracle.check("untransformedOrigin", self, untransformedOrigin, .{ self, owner, frame });
+        }
+    }
     const placed = placedOrigin(self, owner, frame);
     return placed.origin.minus(placed.moved);
 }
@@ -2654,6 +2684,11 @@ fn gridResumePoint(self: *Element, parent: *Element, owner: *Frame) ?ResumePoint
 /// flex column's sizing), else the content's (within min-height and
 /// max-height). A wrapping row's item stretches to its line's.
 pub fn boxHeight(self: *Element, owner: *Frame) f64 {
+    if (comptime lp.IS_DEBUG) {
+        if (StyleManager.Oracle.top(owner)) |oracle| {
+            return oracle.check("boxHeight", self, boxHeight, .{ self, owner });
+        }
+    }
     const style_manager = &owner._style_manager;
     const cached = style_manager.getCachedHeights(self);
     const flex = flexOf(self, cached, owner);
@@ -3108,6 +3143,11 @@ fn clampHeight(self: *Element, height: f64, edges: Edges, owner: *Frame) f64 {
 
 /// The height the children take
 pub fn contentHeight(self: *Element, owner: *Frame) f64 {
+    if (comptime lp.IS_DEBUG) {
+        if (StyleManager.Oracle.top(owner)) |oracle| {
+            return oracle.check("contentHeight", self, contentHeight, .{ self, owner });
+        }
+    }
     const style_manager = &owner._style_manager;
     if (style_manager.getCachedLayout(self, .content_height)) |height| {
         return height;

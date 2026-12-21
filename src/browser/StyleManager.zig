@@ -93,6 +93,9 @@ nth_version: usize = 0,
 // Document.hitTest's prune, see HitBands
 hit_bands: HitBands = .{},
 
+// Checks what the memos answer against an answer from none, see Oracle
+oracle: if (lp.IS_DEBUG) Oracle else void = if (lp.IS_DEBUG) .{} else {},
+
 // Skips rules whose ancestor classes, ids or tags el's ancestors lack, see AncestorFilter
 ancestors: AncestorFilter = .{},
 
@@ -331,11 +334,15 @@ retired: std.ArrayList(RuleStore.Entry) = .empty,
 
 pub fn init(frame: *Frame) !StyleManager {
     const arena = try frame.getArena(.medium, "StyleManager");
-    return .{
+    var self: StyleManager = .{
         .frame = frame,
         .arena = arena,
         .nth = .{ .allocator = arena.allocator(), .walk_only = true },
     };
+    if (comptime lp.IS_DEBUG) {
+        self.oracle.enabled = std.c.getenv("LIGHTPANDA_LAYOUT_ORACLE") != null;
+    }
+    return self;
 }
 
 // el's index into every StyleManager's records
@@ -1203,6 +1210,189 @@ pub const fill_check = struct {
         if (self.readsAttribute(name) == false) {
             std.debug.panic("StyleManager memo read untracked attribute '{s}': add it to always_read or pseudoClassAttributes", .{name});
         }
+    }
+};
+
+/// In a debug build run with LIGHTPANDA_LAYOUT_ORACLE set, we read from both
+/// the memos and the recomputed value. The two must agree.
+/// Memos tend to be layered, that's what makes it fast: a miss in one can
+/// generally be rebuilt using other memos (e.g. a visibility on an element can
+/// be answered by a memo hit on its ancestor). Here, the "recomputed value"
+/// sets aside _all_ memos.
+pub const Oracle = struct {
+    enabled: bool = false,
+    // A check is running: the reads under it are part of its two answers
+    active: bool = false,
+    // Rebuilds, which reset the arena every memo lives in
+    epoch: usize = 0,
+
+    // What the answer from nothing fills, in their place
+    layout_memo: LayoutMemo = .{},
+    hit_bands: HitBands = .{},
+
+    // Stale answers found, by any StyleManager: a test that finds one fails
+    // (see testing.zig's afterEach)
+    pub var stale: usize = 0;
+
+    const Kept = struct {
+        memo_versions: [group_fields.len]usize,
+        fills: [group_fields.len]usize,
+        detached: [group_fields.len]bool,
+        line_resume: ?LineResume,
+        wrap_line: ?WrapLine,
+        flow_resume: ?FlowResume,
+        origin_memo: ?OriginMemo,
+        bottom_margin: ?BottomMargin,
+        shift_memo: ?ShiftMemo,
+        reach_memo: ?ReachMemo,
+        unscoped_sizing: bool,
+        counters: if (lp.IS_TEST) Counters else void,
+    };
+
+    const Counters = struct {
+        walked: usize,
+        offsets_placed: usize,
+        hit_walks: usize,
+        offset_steps: usize,
+        line_steps: usize,
+        cascades: [group_fields.len]usize,
+        work: [group_fields.len]Work,
+    };
+
+    /// The oracle, for a read that is no part of another: not one a check is
+    /// answering, nor one a style read makes (a container query's).
+    pub fn top(frame: *Frame) ?*Oracle {
+        const sm = &frame._style_manager;
+        const self = &sm.oracle;
+        if (self.enabled == false or self.active or sm.querying.items.len != 0 or sm.height_depth != 0) {
+            return null;
+        }
+        return self;
+    }
+
+    /// `f(args)`, as the memos answer it. `el`: the box read, for the report.
+    pub fn check(self: *Oracle, comptime name: []const u8, el: ?*Element, comptime f: anytype, args: anytype) @TypeOf(@call(.auto, f, args)) {
+        const sm: *StyleManager = @fieldParentPtr("oracle", self);
+        self.active = true;
+        defer self.active = false;
+
+        const got = @call(.auto, f, args);
+
+        const epoch = self.epoch;
+        const style_version = sm.frame.page_group.style_version;
+        const kept = self.setAside(sm);
+        const want = @call(.auto, f, args);
+        if (self.epoch != epoch or sm.frame.page_group.style_version != style_version) {
+            // The second answer reset every memo (a container query's answer
+            // changed): there's nothing to put back, and nothing to compare
+            return got;
+        }
+        self.putBack(sm, kept);
+
+        if (std.meta.eql(got, want) == false) {
+            stale += 1;
+            log.err(.browser, "layout oracle", .{
+                .read = name,
+                .tag = if (el) |e| e.getTagNameLower() else "",
+                .id = if (el) |e| e.getId() orelse "" else "",
+                .class = if (el) |e| e.getClassName() orelse "" else "",
+                .memo = got,
+                .fresh = want,
+            });
+        }
+        return got;
+    }
+
+    fn setAside(self: *Oracle, sm: *StyleManager) Kept {
+        var kept: Kept = .{
+            .memo_versions = undefined,
+            .fills = undefined,
+            .detached = undefined,
+            .line_resume = sm.line_resume,
+            .wrap_line = sm.wrap_line,
+            .flow_resume = sm.flow_resume,
+            .origin_memo = sm.origin_memo,
+            .bottom_margin = sm.bottom_margin,
+            .shift_memo = sm.shift_memo,
+            .reach_memo = sm.reach_memo,
+            .unscoped_sizing = sm.unscoped_sizing,
+            .counters = if (lp.IS_TEST) .{
+                .walked = sm.walked,
+                .offsets_placed = sm.offsets_placed,
+                .hit_walks = sm.hit_walks,
+                .offset_steps = sm.offset_steps,
+                .line_steps = sm.line_steps,
+                .cascades = undefined,
+                .work = undefined,
+            } else {},
+        };
+        inline for (group_fields, 0..) |field, i| {
+            const group = &@field(sm, field);
+            kept.memo_versions[i] = group.memo_version;
+            kept.fills[i] = group.fills;
+            kept.detached[i] = group.detached;
+            if (comptime lp.IS_TEST) {
+                kept.counters.cascades[i] = group.cascades;
+                kept.counters.work[i] = @TypeOf(group.*).work;
+            }
+            group.shadow.clear();
+            std.mem.swap(@TypeOf(group.memo), &group.memo, &group.shadow);
+            group.detached = false;
+        }
+        self.layout_memo.map.clear();
+        self.layout_memo.version = 0;
+        self.layout_memo.detached = false;
+        std.mem.swap(LayoutMemo, &sm.layout_memo, &self.layout_memo);
+        self.hit_bands.map.clear();
+        self.hit_bands = .{ .map = self.hit_bands.map };
+        std.mem.swap(HitBands, &sm.hit_bands, &self.hit_bands);
+        sm.line_resume = null;
+        sm.wrap_line = null;
+        sm.flow_resume = null;
+        sm.origin_memo = null;
+        sm.bottom_margin = null;
+        sm.shift_memo = null;
+        sm.reach_memo = null;
+        sm.unscoped_sizing = false;
+        return kept;
+    }
+
+    fn putBack(self: *Oracle, sm: *StyleManager, kept: Kept) void {
+        inline for (group_fields, 0..) |field, i| {
+            const group = &@field(sm, field);
+            std.mem.swap(@TypeOf(group.memo), &group.memo, &group.shadow);
+            group.memo_version = kept.memo_versions[i];
+            group.fills = kept.fills[i];
+            group.detached = kept.detached[i];
+            if (comptime lp.IS_TEST) {
+                group.cascades = kept.counters.cascades[i];
+                @TypeOf(group.*).work = kept.counters.work[i];
+            }
+        }
+        std.mem.swap(LayoutMemo, &sm.layout_memo, &self.layout_memo);
+        std.mem.swap(HitBands, &sm.hit_bands, &self.hit_bands);
+        sm.line_resume = kept.line_resume;
+        sm.wrap_line = kept.wrap_line;
+        sm.flow_resume = kept.flow_resume;
+        sm.origin_memo = kept.origin_memo;
+        sm.bottom_margin = kept.bottom_margin;
+        sm.shift_memo = kept.shift_memo;
+        sm.reach_memo = kept.reach_memo;
+        sm.unscoped_sizing = kept.unscoped_sizing;
+        if (comptime lp.IS_TEST) {
+            sm.walked = kept.counters.walked;
+            sm.offsets_placed = kept.counters.offsets_placed;
+            sm.hit_walks = kept.counters.hit_walks;
+            sm.offset_steps = kept.counters.offset_steps;
+            sm.line_steps = kept.counters.line_steps;
+        }
+    }
+
+    // The rebuild reset the arena the memos lived in
+    fn reset(self: *Oracle) void {
+        self.layout_memo = .{};
+        self.hit_bands = .{};
+        self.epoch += 1;
     }
 };
 
@@ -4253,6 +4443,9 @@ fn rebuild(self: *StyleManager) !void {
     self.nth = .{ .allocator = self.arena.allocator(), .walk_only = true };
     self.layout_memo = .{};
     self.hit_bands = .{};
+    if (comptime lp.IS_DEBUG) {
+        self.oracle.reset();
+    }
     self.ancestors = .{};
     self.line_resume = null;
     self.wrap_line = null;
@@ -7400,6 +7593,9 @@ fn Group(comptime Spec: type) type {
         memo: Records(Stored) = .{},
         memo_version: usize = 0,
 
+        // The memo an Oracle check fills from nothing, in the memo's place
+        shadow: if (lp.IS_DEBUG) Records(Stored) else void = if (lp.IS_DEBUG) .{} else {},
+
         // Entries put, ever: see StyleManager.dropped
         fills: usize = 0,
 
@@ -7427,6 +7623,9 @@ fn Group(comptime Spec: type) type {
 
         fn reset(self: *Self, allocator: Allocator, caps: Capacities) !void {
             self.memo = .{};
+            if (comptime lp.IS_DEBUG) {
+                self.shadow = .{};
+            }
             self.path = .empty;
 
             try self.document.parent.reset(allocator, caps.parent);
@@ -15578,6 +15777,12 @@ test "StyleManager: memo: a height read stops at layout's depth" {
 
     // Cut, not a stack overflow, and not kept
     testing.expectLog(&.{.browser});
+    if (comptime lp.IS_DEBUG) {
+        if (sm.oracle.enabled) {
+            // its answer from nothing is cut too
+            testing.expectLog(&.{.browser});
+        }
+    }
     _ = layout.boxHeight(deep, frame);
     try testing.expectEqual(0, sm.height_depth);
     try testing.expectEqual(false, sm.height_cut);

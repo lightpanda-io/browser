@@ -2119,6 +2119,11 @@ pub fn horizontalPositionIn(self: *Element, ancestor: ?*Element, frame: *Frame) 
     var x: f64 = 0.0;
     var current = self.asNode();
     const owner = self.ownerFrame(frame) orelse return 0;
+    if (comptime lp.IS_DEBUG) {
+        if (StyleManager.Oracle.top(owner)) |oracle| {
+            return oracle.check("horizontalPosition", self, horizontalPositionIn, .{ self, ancestor, frame });
+        }
+    }
     const stop: ?*Node = if (ancestor) |a| a.asNode() else null;
 
     while (current != stop) {
