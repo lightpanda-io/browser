@@ -23,6 +23,7 @@ const App = @import("../App.zig");
 const Config = @import("../Config.zig");
 
 const libcurl = @import("../sys/libcurl.zig");
+const sys_net = @import("../sys/net.zig");
 
 const http = @import("http.zig");
 const IpFilter = @import("IpFilter.zig");
@@ -65,6 +66,10 @@ dns_share: *http.DnsShare,
 ip_filter: ?*IpFilter = null,
 
 pub fn init(app: *App) !Network {
+    // Ours as much as curl's: the servers open sockets too.
+    try sys_net.startup();
+    errdefer sys_net.cleanup();
+
     libcurl.curl_global_init(.{ .ssl = true }, null) catch |err| {
         lp.assert(false, "curl global init", .{ .err = err });
     };
@@ -176,6 +181,7 @@ pub fn deinit(self: *Network) void {
     }
 
     libcurl.curl_global_cleanup();
+    sys_net.cleanup();
 }
 
 pub fn getConnection(self: *Network) ?*http.Connection {

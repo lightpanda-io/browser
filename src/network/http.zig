@@ -17,6 +17,8 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const is_windows = builtin.os.tag == .windows;
 const lp = @import("lightpanda");
 
 const URL = @import("../browser/URL.zig");
@@ -25,6 +27,7 @@ const sys_net = @import("../sys/net.zig");
 const brotli = @import("../sys/brotli.zig");
 const libcurl = @import("../sys/libcurl.zig");
 const crypto = @import("../sys/libcrypto.zig");
+const win = @import("../sys/win.zig");
 
 const IpFilter = @import("IpFilter.zig");
 const Certificates = @import("Certificates.zig");
@@ -314,12 +317,30 @@ fn opensocketCallback(
         return libcurl.CURL_SOCKET_BAD;
     }
 
-    const fd = sys_net.socket(
-        @intCast(address.family),
-        @intCast(address.socktype),
-        @intCast(address.protocol),
-    ) catch return libcurl.CURL_SOCKET_BAD;
-    return fd;
+    return switch (builtin.os.tag) {
+        .windows => {
+            // FIXME: Should we set this?
+            const flags = win.ws2_32.WSA_FLAG_NO_HANDLE_INHERIT | win.ws2_32.WSA_FLAG_OVERLAPPED;
+            const fd = win.ws2_32.WSASocketW(
+                @intCast(address.family),
+                @intCast(address.socktype),
+                @intCast(address.protocol),
+                null,
+                0,
+                flags,
+            );
+            if (fd == win.ws2_32.INVALID_SOCKET) {
+                return libcurl.CURL_SOCKET_BAD;
+            }
+            // curl follows winsock2.h, where a socket is an integer.
+            return @intFromPtr(fd);
+        },
+        else => sys_net.socket(
+            @intCast(address.family),
+            @intCast(address.socktype),
+            @intCast(address.protocol),
+        ) catch return libcurl.CURL_SOCKET_BAD,
+    };
 }
 
 pub const Connection = struct {
