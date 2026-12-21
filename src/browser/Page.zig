@@ -87,6 +87,10 @@ input_hover_target: ?*Element = null,
 // Shared across frames because a hovered child designates its containing iframe.
 hover_selector_observed: bool = false,
 
+// How each kind of style change was taken, reported when the page goes (see
+// Frame.change.report)
+style_changes: Frame.change.Tallies = .initFill(.{}),
+
 // Touch contact and tap state; see user_input.TouchInput.
 input_touch: @import("frame/user_input.zig").TouchInput = .{},
 
@@ -219,6 +223,7 @@ pub fn deinit(self: *Page) void {
 
 pub fn deinitFrames(self: *Page) void {
     log.log(.frame, self.log_context.max_level, "navigation done", .{ .url = self.frame.url });
+    Frame.change.report(&self.style_changes);
 
     for (self.closed_frames.items) |frame| {
         frame.deinit();

@@ -2746,6 +2746,9 @@ fn naturalHeight(self: *Element, cached: StyleManager.CachedHeights, flex: Style
     if (style_manager.height_cut or style_manager.height_depth == max_height_depth) {
         if (style_manager.height_cut == false) {
             style_manager.height_cut = true;
+            if (comptime lp.IS_DEBUG) {
+                style_manager.oracle.cut = true;
+            }
             log.warn(.browser, "layout height depth", .{ .depth = max_height_depth });
         }
         return 0;

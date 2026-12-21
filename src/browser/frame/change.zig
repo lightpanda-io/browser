@@ -25,7 +25,9 @@
 // right after the link/unlink and before anything that can run script, so
 // script never reads a cache built before the mutation.
 
+const std = @import("std");
 const lp = @import("lightpanda");
+const log = lp.log;
 
 const Frame = @import("../Frame.zig");
 const observers = @import("observers.zig");
@@ -38,6 +40,72 @@ const Element = @import("../webapi/Element.zig");
 const ShadowRoot = @import("../webapi/ShadowRoot.zig");
 
 const String = lp.String;
+
+/// What reported a style change, for Page.style_changes
+pub const Cause = enum {
+    class,
+    style, // the style attribute, or an inline write
+    attribute, // any other one a selector or the engine reads
+    tree,
+    parser,
+    fragment, // innerHTML and the like, into a connected parent
+    text,
+    state, // value, checked, selectedness, :defined, an open popover
+    hover,
+    focus,
+    image,
+    document, // :target, designMode
+    rules,
+    shadow, // a shadow root attached, a slot's assignment
+};
+
+/// How a page's style changes of one cause were taken. Changes nothing reads
+/// (an attribute no selector names, a detached tree's) aren't counted.
+pub const Tally = struct {
+    // The StyleManager dropped what the change reaches, or found nothing to
+    scoped: u32 = 0,
+    // The style stamp moved: every memo of the page goes
+    full: u32 = 0,
+    // ... of which those that found entries to drop. A stamp between two
+    // reads costs nothing: the memos are empty.
+    live: u32 = 0,
+    // The entries those dropped, the frame's own
+    lost: u64 = 0,
+};
+
+pub const Tallies = std.EnumArray(Cause, Tally);
+
+// Counted only for a page whose line gets written (see report)
+inline fn counting() bool {
+    return log.enabled(.frame, .debug);
+}
+
+fn scoped(frame: *Frame, cause: Cause) void {
+    if (counting()) {
+        frame.page.style_changes.getPtr(cause).scoped += 1;
+    }
+}
+
+/// One debug line per page, when it's torn down: each cause that changed a
+/// style, as scoped/full/live/lost (see Tally).
+pub fn report(tallies: *const Tallies) void {
+    if (counting() == false) {
+        return;
+    }
+    var buf: [640]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    for (std.enums.values(Cause)) |cause| {
+        const tally = tallies.get(cause);
+        if (tally.scoped == 0 and tally.full == 0) {
+            continue;
+        }
+        writer.print("{s}:{d}/{d}/{d}/{d} ", .{ @tagName(cause), tally.scoped, tally.full, tally.live, tally.lost }) catch break;
+    }
+    const counts = writer.buffered();
+    if (counts.len != 0) {
+        log.debug(.frame, "style changes", .{ .counts = counts });
+    }
+}
 
 pub fn attributeSet(element: *Element, name: String, old: ?String, new: String, frame: *Frame) void {
     if (old) |o| {
@@ -57,6 +125,7 @@ pub fn inertStyleSet(element: *Element, frame: *Frame) void {
         cascadeReads(owner, comptime .wrap("style"), frame);
     }
     if (detachedHandled(element.asNode(), frame) == false) {
+        scoped(frame, .style);
         layoutObserversChanged(frame);
     }
 }
@@ -67,7 +136,7 @@ pub fn imageSized(element: *Element, frame: *Frame) void {
     if (element.ownerFrame(frame) == null or detachedHandled(element.asNode(), frame)) {
         return;
     }
-    renderingChanged(frame);
+    renderingChanged(frame, .image);
 }
 
 pub fn attributeRemoved(element: *Element, name: String, old: String, frame: *Frame) void {
@@ -90,21 +159,26 @@ fn attributeChanged(element: *Element, name: String, old: ?[]const u8, new: ?[]c
     if (detachedHandled(element.asNode(), frame)) {
         return;
     }
+    var cause: Cause = .attribute;
     if (name.eql(comptime .wrap("style"))) {
+        cause = .style;
         if (owner._style_manager.styleAttributeChanged(element, old, new)) {
+            scoped(frame, .style);
             layoutObserversChanged(frame);
             return;
         }
     } else if (name.eql(comptime .wrap("class"))) {
+        cause = .class;
         if (owner._style_manager.classChanged(element, old, new)) {
             // the stylemanager handled the classChange (maybe it was a noop
             // maybe there was an optimized path). Whatever the case, we don't
             // need to signal a rendering change.
+            scoped(frame, .class);
             layoutObserversChanged(frame);
             return;
         }
     }
-    renderingChanged(frame);
+    renderingChanged(frame, cause);
 }
 
 pub fn childInserted(parent: *Node, child: *Node, frame: *Frame) void {
@@ -153,14 +227,16 @@ fn treeChanged(parent: *Node, child: *Node, previous: ?*Node, next: ?*Node, op: 
         if (op == .inserted or detachedHandled(child, frame)) {
             return;
         }
-        styleChanged(frame);
+        styleChanged(frame, .tree);
         return;
     }
     if (parent.ownerFrame(frame)) |owner| {
-        if (owner._style_manager.treeChanged(parent, child, previous, next, op) == false) {
+        if (owner._style_manager.treeChanged(parent, child, previous, next, op)) {
+            scoped(frame, .tree);
+        } else {
             // style manager wasn't able to restrict the change to a part of
             // the tree, we need to invalidate everything
-            styleChanged(frame);
+            styleChanged(frame, .tree);
         }
     }
     layoutObserversChanged(frame);
@@ -180,9 +256,10 @@ pub fn parserInserted(parent: *Node, child: *Node, frame: *Frame) void {
         }
         // fragmentParsed stamps the lot
     } else if (frame._style_manager.parserInserted(parent, child)) {
+        scoped(frame, .parser);
         return;
     }
-    styleChanged(frame);
+    styleChanged(frame, .parser);
 }
 
 /// A fragment parse into `parent` finished (Frame.parse.fragment). Its
@@ -195,7 +272,7 @@ pub fn fragmentParsed(parent: *Node, frame: *Frame) void {
         frame.page_group.dom_version += 1;
         return;
     }
-    domChanged(frame);
+    domChanged(frame, .fragment);
 }
 
 /// Text data can flip `:empty` but never a live collection, so only the style
@@ -203,7 +280,7 @@ pub fn fragmentParsed(parent: *Node, frame: *Frame) void {
 pub fn textChanged(cdata: *CData, old: String, frame: *Frame) void {
     _ = old;
     if (detachedHandled(cdata.asNode(), frame) == false) {
-        styleChanged(frame);
+        styleChanged(frame, .text);
         observers.layoutChanged(frame, .resize);
     }
 }
@@ -221,19 +298,19 @@ pub const State = enum {
 pub fn stateChanged(element: *Element, state: State, frame: *Frame) void {
     const handled = detachedHandled(element.asNode(), frame);
     switch (state) {
-        .value, .checked, .indeterminate => if (handled == false) styleChanged(frame),
+        .value, .checked, .indeterminate => if (handled == false) styleChanged(frame, .state),
         .defined => {
             if (joinsFormControls(element)) {
                 frame.page_group.dom_version += 1;
             }
             if (handled == false) {
-                styleChanged(frame);
+                styleChanged(frame, .state);
             }
         },
-        .popover_open => if (handled == false) renderingChanged(frame),
+        .popover_open => if (handled == false) renderingChanged(frame, .state),
         .selectedness => if (handled) {
             frame.page_group.dom_version += 1;
-        } else domChanged(frame),
+        } else domChanged(frame, .state),
     }
 }
 
@@ -256,10 +333,11 @@ pub fn hoverChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
     {
         // getComputedStyle also caches declarations the layout manager never tracks.
         frame.page_group.cascade_version += 1;
+        scoped(frame, .hover);
         layoutObserversChanged(frame);
         return;
     }
-    renderingChanged(frame);
+    renderingChanged(frame, .hover);
 }
 
 pub fn focusChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
@@ -270,8 +348,10 @@ pub fn focusChanged(old: ?*Element, new: ?*Element, frame: *Frame) void {
     // StyleManager only tracks this in the rules it tracks, so we have to
     // invalidate the entire cascade cache for this.
     frame.page_group.cascade_version += 1;
-    if (owner._style_manager.focusChanged(old, new) == false) {
-        styleChanged(frame);
+    if (owner._style_manager.focusChanged(old, new)) {
+        scoped(frame, .focus);
+    } else {
+        styleChanged(frame, .focus);
     }
 }
 
@@ -284,27 +364,27 @@ pub const DocumentState = enum {
 
 pub fn documentStateChanged(state: DocumentState, frame: *Frame) void {
     _ = state;
-    styleChanged(frame);
+    styleChanged(frame, .document);
 }
 
 /// The cascade's rules changed: a sheet was added, removed, edited or
 /// rebuilt. An observed size can change without any element changing.
 pub fn rulesChanged(frame: *Frame) void {
-    styleChanged(frame);
+    styleChanged(frame, .rules);
     observers.scheduleResizeChecks(frame);
 }
 
 /// The host's children leave the flat tree until a slot takes them.
 pub fn shadowAttached(host: *Element, frame: *Frame) void {
     if (detachedHandled(host.asNode(), frame) == false) {
-        renderingChanged(frame);
+        renderingChanged(frame, .shadow);
     }
 }
 
 /// A slotted node inherits from its slot.
 pub fn slotAssignmentChanged(slot: *Element.Html.Slot, frame: *Frame) void {
     if (detachedHandled(slot.asNode(), frame) == false) {
-        renderingChanged(frame);
+        renderingChanged(frame, .shadow);
     }
 }
 
@@ -346,15 +426,15 @@ fn liveCollectionsRead(element: *Element, name: String) bool {
     return false;
 }
 
-fn domChanged(frame: *Frame) void {
+fn domChanged(frame: *Frame, cause: Cause) void {
     frame.page_group.dom_version += 1;
-    renderingChanged(frame);
+    renderingChanged(frame, cause);
 }
 
 /// A style change that is also our "rendering opportunity": re-evaluate the
 /// layout observers. Both are no-ops unless something they track changed.
-fn renderingChanged(frame: *Frame) void {
-    styleChanged(frame);
+fn renderingChanged(frame: *Frame, cause: Cause) void {
+    styleChanged(frame, cause);
     layoutObserversChanged(frame);
 }
 
@@ -366,7 +446,16 @@ fn layoutObserversChanged(frame: *Frame) void {
 
 /// Stamps the cascade: any change that can alter a selector match or cascade
 /// result, including non-tree state that live collections never see.
-fn styleChanged(frame: *Frame) void {
+fn styleChanged(frame: *Frame, cause: Cause) void {
+    if (counting()) {
+        const tally = frame.page.style_changes.getPtr(cause);
+        tally.full += 1;
+        const entries = frame._style_manager.memoEntries();
+        if (entries != 0) {
+            tally.live += 1;
+            tally.lost += entries;
+        }
+    }
     frame.page_group.style_version += 1;
 }
 
