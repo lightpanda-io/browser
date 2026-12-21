@@ -614,6 +614,31 @@ fn paddingTwoDigits(value: usize) [2]u8 {
 }
 
 pub fn localTime(ts: i64) !LibcTm {
+    if (@import("builtin").os.tag == .windows) {
+        var local: WinTm = undefined;
+        if (_localtime64_s(&local, &ts) != 0) {
+            return error.InvalidArgument;
+        }
+        // The local time read as if it were UTC is off by the UTC offset.
+        var as_utc = local;
+        const offset = _mkgmtime64(&as_utc) - ts;
+        return .{
+            .tm_sec = local.tm_sec,
+            .tm_min = local.tm_min,
+            .tm_hour = local.tm_hour,
+            .tm_mday = local.tm_mday,
+            .tm_mon = local.tm_mon,
+            .tm_year = local.tm_year,
+            .tm_wday = local.tm_wday,
+            .tm_yday = local.tm_yday,
+            .tm_isdst = local.tm_isdst,
+            .tm_gmtoff = @intCast(offset),
+            // Windows names its zones ("Pacific Daylight Time"), it has no
+            // abbreviations.
+            .tm_zone = null,
+        };
+    }
+
     var tm: LibcTm = undefined;
     if (localtime_r(&ts, &tm) == null) {
         return error.InvalidArgument;
@@ -635,6 +660,23 @@ pub const LibcTm = extern struct {
     tm_zone: ?[*:0]const u8,
 };
 extern "c" fn localtime_r(timep: *const i64, result: *LibcTm) ?*LibcTm;
+
+/// `struct tm` of Windows' C runtime, which ends at `tm_isdst`.
+const WinTm = extern struct {
+    tm_sec: c_int,
+    tm_min: c_int,
+    tm_hour: c_int,
+    tm_mday: c_int,
+    tm_mon: c_int,
+    tm_year: c_int,
+    tm_wday: c_int,
+    tm_yday: c_int,
+    tm_isdst: c_int,
+};
+/// Returns 0, or an errno value.
+extern "c" fn _localtime64_s(result: *WinTm, timep: *const i64) c_int;
+/// `timegm`. Returns -1 for a date it can't represent.
+extern "c" fn _mkgmtime64(tm: *WinTm) i64;
 
 const Parser = struct {
     input: []const u8,
