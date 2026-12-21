@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body>
+<div id=root></div>
+<script>
+  const root = document.getElementById('root');
+  const $id = (id) => document.getElementById(id);
+  const rect = (el) => el.getBoundingClientRect();
+  const offsets = (id) => {
+    const el = $id(id);
+    return [el.offsetParent, el.offsetTop, el.offsetLeft];
+  };
+</script>
+
+<script id=body>
+{
+  // body's are 0, and under it they're the document's
+  root.innerHTML = '<div style="height: 50px"></div><div id=a style="margin-left: 30px; height: 5px"></div>';
+  testing.expectEqual([null, 0, 0], [document.body.offsetParent, document.body.offsetTop, document.body.offsetLeft]);
+  testing.expectEqual([document.body, 58, 38], offsets('a'));
+}
+</script>
+
+<script id=positioned>
+{
+  // From the positioned ancestor's padding edge, at any depth
+  root.innerHTML = '<div id=rel style="position: relative; margin: 10px 0 0 30px; padding: 5px">' +
+    '<div style="height: 20px"></div><div id=a style="height: 10px; margin-left: 7px"></div>' +
+    '<div id=abs style="position: absolute; top: 7px; left: 9px; width: 30px; height: 30px"><div id=b style="margin-top: 3px; height: 4px"></div></div></div>';
+  testing.expectEqual([$id('rel'), 25, 12], offsets('a'));
+  testing.expectEqual([$id('rel'), 7, 9], offsets('abs'));
+  testing.expectEqual([$id('abs'), 3, 0], offsets('b'));
+  testing.expectEqual([document.body, 10, 38], offsets('rel'));
+
+  // A fixed box has no offsetParent: its own place
+  root.innerHTML = '<div id=a style="position: fixed; top: 10px; left: 20px; width: 5px; height: 5px"></div>';
+  testing.expectEqual([null, 10, 20], offsets('a'));
+}
+</script>
+
+<script id=tables>
+{
+  // A static box in a cell is placed from the cell, a cell from its table
+  root.innerHTML = '<table id=t style="border-collapse: collapse"><tr><td id=a style="padding: 0; width: 50px; vertical-align: top"><div id=c style="margin-left: 3px; width: 5px; height: 5px"></div></td>' +
+    '<td id=b style="padding: 0">y</td></tr></table>';
+  testing.expectEqual([$id('t'), 0, 0], offsets('a'));
+  testing.expectEqual([$id('t'), 0, 50], offsets('b'));
+  testing.expectEqual([$id('a'), 0, 3], offsets('c'));
+}
+</script>
+
+<script id=whole_pixels>
+{
+  // Rounded to the nearest pixel, the sizes too
+  root.innerHTML = '<div style="height: 52.875px"></div><div id=a style="margin-left: 10.6px; height: 10.5px"></div>';
+  testing.expectEqual([document.body, 61, 19], offsets('a'));
+  testing.expectEqual(11, $id('a').offsetHeight);
+  testing.expectEqual(Math.round(rect(document.body).width - 10.6), $id('a').offsetWidth);
+}
+</script>
+
+<script id=scrolled>
+{
+  // A scroll doesn't move them
+  root.innerHTML = '<div id=s style="position: relative; height: 40px; overflow: auto"><div style="height: 60px"></div><div id=a style="height: 10px"></div><div style="height: 100px"></div></div>';
+  $id('s').scrollTop = 25;
+  testing.expectEqual([$id('s'), 60, 0], offsets('a'));
+}
+</script>
+
+<script id=shadow>
+{
+  root.innerHTML = '<div id=host></div>';
+  const shadow = $id('host').attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<div id=p style="position: relative; margin-left: 11px"><div id=a style="margin-left: 2px; height: 3px"></div></div>';
+  const a = shadow.getElementById('a');
+  testing.expectEqual([shadow.getElementById('p'), 0, 2], [a.offsetParent, a.offsetTop, a.offsetLeft]);
+}
+</script>
+</body>
