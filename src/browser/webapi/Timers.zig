@@ -29,6 +29,11 @@ const js = @import("../js/js.zig");
 const log = lp.log;
 
 const CLAMP_MS = 4;
+// Render loops on a no-op WebGL context draw nothing yet burn ~30% of a core
+// at the default 5 ms cadence during long serve/MCP sessions. Keep startup
+// frames (1..CLAMP_NESTING) unthrottled so initial mount and double-rAF stay
+// fast and block completion, then cap deeper loops to 4 Hz.
+const NOOP_WEBGL_RAF_MS: u32 = 250;
 const CLAMP_NESTING = 5;
 
 // Once we hit this depth, tasks are scheduled with blocks_done = false. This
@@ -62,6 +67,10 @@ _callbacks: CallbackHashMap = .{},
 _nesting_level: u8 = 0,
 
 _in_animation_frame: bool = false,
+
+// A no-op WebGL context was created in this global (Window or WorkerGlobalScope).
+// Used to throttle self-rescheduling requestAnimationFrame loops.
+has_noop_webgl: bool = false,
 
 const Key = u32;
 const CallbackHashMap = std.HashMapUnmanaged(
@@ -119,7 +128,14 @@ pub fn schedule(
     self._timer_id = timer_id;
 
     const nesting = @min(self._nesting_level + 1, BLOCKING_NESTING + 1);
-    const delay = if (nesting > CLAMP_NESTING and delay_ms < CLAMP_MS) CLAMP_MS else delay_ms;
+    const is_raf_loop = opts.mode == .animation_frame and self._in_animation_frame;
+    const throttled_raf = is_raf_loop and self.has_noop_webgl and nesting > CLAMP_NESTING;
+    const delay = if (throttled_raf)
+        @max(delay_ms, NOOP_WEBGL_RAF_MS)
+    else if (nesting > CLAMP_NESTING and delay_ms < CLAMP_MS)
+        CLAMP_MS
+    else
+        delay_ms;
 
     var persisted_params: []js.Value.Global = &.{};
     if (opts.params.len > 0) {
@@ -158,9 +174,10 @@ pub fn schedule(
         .name = opts.name,
         .kind = kind,
         // We cut on a deep nested, or a RAF calling a RAF (which we assume is a
-        // render loop, not a polling loop)
-        .cut = (nesting > BLOCKING_NESTING) or (opts.mode == .animation_frame and self._in_animation_frame),
-        .blocks_done = opts.blocks_done and nesting <= BLOCKING_NESTING,
+        // render loop, not a polling loop). Throttled no-op WebGL loops also
+        // stop blocking completion so `.done` doesn't wait seconds on no-op draws.
+        .cut = (nesting > BLOCKING_NESTING) or is_raf_loop,
+        .blocks_done = opts.blocks_done and nesting <= BLOCKING_NESTING and !throttled_raf,
         .finalizer = ScheduleCallback.cancelled,
     });
 
@@ -291,6 +308,10 @@ const ScheduleCallback = struct {
         timers._nesting_level = self.nesting;
         defer timers._nesting_level = prev_nesting;
 
+        const was_in_animation_frame = timers._in_animation_frame;
+        timers._in_animation_frame = self.mode == .animation_frame;
+        defer timers._in_animation_frame = was_in_animation_frame;
+
         switch (self.mode) {
             .idle => {
                 const IdleDeadline = @import("IdleDeadline.zig");
@@ -301,9 +322,6 @@ const ScheduleCallback = struct {
                     .frame => |frame| frame.window._performance.now(),
                     .worker => |worker| worker._performance.now(),
                 };
-                const was_in_animation_frame = timers._in_animation_frame;
-                timers._in_animation_frame = true;
-                defer timers._in_animation_frame = was_in_animation_frame;
                 self.invoke(&ls.local, .{now}, "RAF");
             },
             .normal => self.invoke(&ls.local, self.params, "timer"),

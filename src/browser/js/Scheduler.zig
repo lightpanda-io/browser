@@ -222,6 +222,12 @@ pub fn msToNext(self: *Scheduler) ?u64 {
     return if (run_at <= now) 0 else run_at - now;
 }
 
+/// Boot timestamp (ms) of the earliest scheduled timed task, if any.
+pub fn nextTimedRunAt(self: *const Scheduler) ?u64 {
+    const task = self.timed.peek() orelse return null;
+    return task.runAt();
+}
+
 /// `msToNext`, counting only tasks that hold the page open (`blocks_done`).
 pub fn msToNextBlocking(self: *Scheduler) ?u64 {
     if (self.blocking == 0) {

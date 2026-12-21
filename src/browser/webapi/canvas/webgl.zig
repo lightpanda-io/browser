@@ -474,3 +474,228 @@ test "WebApi: WebGL" {
 test "WebApi: WebGL disabled" {
     try testing.htmlRunner("canvas/webgl_disabled.html", .{});
 }
+
+fn eval(frame: anytype, comptime T: type, src: []const u8) !T {
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    if (T == void) {
+        return ls.local.eval(src, null);
+    }
+    const val = try ls.local.exec(src, null);
+    return switch (T) {
+        u32 => val.toU32(),
+        bool => val.toBool(),
+        else => @compileError("unsupported eval type"),
+    };
+}
+
+fn expectUnthrottledRaf(frame: anytype, runner: anytype, src: []const u8, counter: []const u8) !void {
+    try eval(frame, void, src);
+    try runner.waitForFrame(frame._frame_id, 500, .{ .until = .done });
+    try testing.expectEqual(false, frame.window._timers.has_noop_webgl);
+    try testing.expectEqual(@as(u32, 10), try eval(frame, u32, counter));
+    const unthrottled_ms = frame.js.scheduler.msToNext() orelse return error.MissingRaf;
+    try testing.expect(unthrottled_ms <= 5);
+}
+
+fn expectThrottledRaf(frame: anytype, runner: anytype, src: []const u8, counter: []const u8) !void {
+    const before = lp.datetime.milliTimestamp(.boot);
+    try eval(frame, void, src);
+    try runner.waitForFrame(frame._frame_id, 500, .{ .until = .done });
+    try testing.expectEqual(true, frame.window._timers.has_noop_webgl);
+    try testing.expectEqual(@as(u32, 5), try eval(frame, u32, counter));
+    const run_at = frame.js.scheduler.nextTimedRunAt() orelse return error.MissingThrottledRaf;
+    try testing.expect(run_at >= before + 250);
+}
+
+fn navigateAndExpectReset(page: anytype, runner: anytype) !void {
+    try page.session.initiateRootNavigation(page.frame_id, "http://127.0.0.1:9582/src/browser/tests/mcp_actions.html", .{});
+    try runner.waitForFrame(page.frame_id, 2000, .{ .until = .done });
+    try testing.expectEqual(false, page.frame().?.window._timers.has_noop_webgl);
+}
+
+test "WebApi: WebGL throttles requestAnimationFrame render loops" {
+    testing.test_session.experimental_features.webgl = true;
+    defer testing.test_session.experimental_features = .{};
+
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var runner = page.session.runner(.{});
+
+    // Without WebGL, a self-rescheduling rAF runs BLOCKING_NESTING (10) frames
+    // at the 5 ms cadence before `.done`.
+    try expectUnthrottledRaf(frame, &runner,
+        \\window._frames = 0;
+        \\window._raf = requestAnimationFrame(function step() {
+        \\  window._frames++;
+        \\  window._raf = requestAnimationFrame(step);
+        \\});
+    , "window._frames");
+
+    // Once a no-op WebGL context is created, startup frames (1..5) still run
+    // at 5 ms and block `.done`, and frame 6+ is throttled to >= 250 ms.
+    try expectThrottledRaf(frame, &runner,
+        \\cancelAnimationFrame(window._raf);
+        \\document.createElement('canvas').getContext('webgl2');
+        \\window._gl_frames = 0;
+        \\requestAnimationFrame(function step() {
+        \\  window._gl_frames++;
+        \\  requestAnimationFrame(step);
+        \\});
+    , "window._gl_frames");
+}
+
+test "WebApi: WebGL rAF preserves double-rAF and throttles async loops" {
+    testing.test_session.experimental_features.webgl = true;
+    defer testing.test_session.experimental_features = .{};
+
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var runner = page.session.runner(.{});
+
+    // Double-rAF (mount/measure pattern) completes before `.done` even with WebGL active.
+    try eval(frame, void,
+        \\document.createElement('canvas').getContext('webgl2');
+        \\window._double_done = false;
+        \\requestAnimationFrame(() => requestAnimationFrame(() => {
+        \\  window._double_done = true;
+        \\}));
+    );
+    try runner.waitForFrame(frame._frame_id, 500, .{ .until = .done });
+    try testing.expectEqual(true, try eval(frame, bool, "window._double_done"));
+
+    // Microtask-rescheduled and `async/await` rAF loops still observe `_in_animation_frame`.
+    try expectThrottledRaf(frame, &runner,
+        \\window._async_frames = 0;
+        \\window._async_raf = requestAnimationFrame(function step() {
+        \\  window._async_frames++;
+        \\  Promise.resolve().then(() => {
+        \\    window._async_raf = requestAnimationFrame(step);
+        \\  });
+        \\});
+    , "window._async_frames");
+
+    try expectThrottledRaf(frame, &runner,
+        \\cancelAnimationFrame(window._async_raf);
+        \\window._await_frames = 0;
+        \\requestAnimationFrame(async function step() {
+        \\  window._await_frames++;
+        \\  await Promise.resolve();
+        \\  requestAnimationFrame(step);
+        \\});
+    , "window._await_frames");
+}
+
+test "WebApi: WebGL disabled does not throttle requestAnimationFrame" {
+    testing.test_session.experimental_features.webgl = false;
+    defer testing.test_session.experimental_features = .{};
+
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var runner = page.session.runner(.{});
+
+    try expectUnthrottledRaf(frame, &runner,
+        \\window._null_canvas = document.createElement('canvas').getContext('webgl2') === null;
+        \\window._null_offscreen = new OffscreenCanvas(1, 1).getContext('webgl') === null;
+        \\window._frames = 0;
+        \\requestAnimationFrame(function step() {
+        \\  window._frames++;
+        \\  requestAnimationFrame(step);
+        \\});
+    , "window._frames");
+    try testing.expectEqual(true, try eval(frame, bool, "window._null_canvas"));
+    try testing.expectEqual(true, try eval(frame, bool, "window._null_offscreen"));
+}
+
+test "WebApi: WebGL OffscreenCanvas scopes rAF throttling to window and worker" {
+    testing.test_session.experimental_features.webgl = true;
+    defer testing.test_session.experimental_features = .{};
+
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var runner = page.session.runner(.{});
+
+    // Creating a WebGL OffscreenCanvas in a dedicated Worker sets the worker's
+    // `_timers.has_noop_webgl` without flipping the main window's flag.
+    const before_worker = lp.datetime.milliTimestamp(.boot);
+    try eval(frame, void,
+        \\window._worker_done = false;
+        \\const blob = new Blob([`
+        \\  const gl = new OffscreenCanvas(1, 1).getContext('webgl');
+        \\  let frames = 0;
+        \\  requestAnimationFrame(function step() {
+        \\    frames++;
+        \\    if (frames === 5) postMessage(gl !== null);
+        \\    requestAnimationFrame(step);
+        \\  });
+        \\`], { type: 'application/javascript' });
+        \\window._worker = new Worker(URL.createObjectURL(blob));
+        \\window._worker.onmessage = (e) => { window._worker_done = e.data; };
+    );
+    try runner.waitForScript(frame._frame_id, "window._worker_done === true", 1000);
+    try testing.expectEqual(false, frame.window._timers.has_noop_webgl);
+    try testing.expectEqual(@as(usize, 1), frame.workers.items.len);
+    const wgs = frame.workers.items[0]._worker_scope.?._proto;
+    try testing.expectEqual(true, wgs._timers.has_noop_webgl);
+    const worker_run_at = wgs.js.scheduler.nextTimedRunAt() orelse return error.MissingWorkerRaf;
+    try testing.expect(worker_run_at >= before_worker + 250);
+
+    // Creating a WebGL OffscreenCanvas on the main window sets the window's
+    // `_timers.has_noop_webgl` and throttles window rAF loops.
+    try expectThrottledRaf(frame, &runner,
+        \\window._worker.terminate();
+        \\new OffscreenCanvas(1, 1).getContext('webgl');
+        \\window._offscreen_frames = 0;
+        \\requestAnimationFrame(function step() {
+        \\  window._offscreen_frames++;
+        \\  requestAnimationFrame(step);
+        \\});
+    , "window._offscreen_frames");
+}
+
+test "WebApi: WebGL rAF flag isolates iframes and resets on navigation" {
+    testing.test_session.experimental_features.webgl = true;
+    defer testing.test_session.experimental_features = .{};
+
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer testing.test_session.closeAllPages();
+    const frame = page.frame().?;
+    var runner = page.session.runner(.{});
+
+    // WebGL in an iframe sets the iframe's `_timers.has_noop_webgl` while
+    // leaving the parent frame unthrottled.
+    try expectUnthrottledRaf(frame, &runner,
+        \\const iframe = document.createElement('iframe');
+        \\document.body.appendChild(iframe);
+        \\iframe.contentWindow.eval("document.createElement('canvas').getContext('webgl');");
+        \\window._parent_frames = 0;
+        \\requestAnimationFrame(function step() {
+        \\  window._parent_frames++;
+        \\  requestAnimationFrame(step);
+        \\});
+    , "window._parent_frames");
+    try testing.expectEqual(@as(usize, 1), frame.child_frames.items.len);
+    try testing.expectEqual(true, frame.child_frames.items[0].window._timers.has_noop_webgl);
+
+    // Setting WebGL on the parent frame flips its flag, and navigating resets it.
+    try eval(frame, void, "document.createElement('canvas').getContext('webgl2');");
+    try testing.expectEqual(true, frame.window._timers.has_noop_webgl);
+    try navigateAndExpectReset(&page, &runner);
+
+    // In-place root navigation (shared PageGroup via window.open) reuses the
+    // same `Page` struct but re-initializes `Frame`/`Window`, so `_timers.has_noop_webgl`
+    // still resets cleanly.
+    const shared_page = page.page().?;
+    try eval(page.frame().?, void,
+        \\window.open('about:blank');
+        \\document.createElement('canvas').getContext('webgl2');
+    );
+    try testing.expectEqual(true, page.frame().?.window._timers.has_noop_webgl);
+    try navigateAndExpectReset(&page, &runner);
+    try testing.expectEqual(shared_page, page.page().?);
+}

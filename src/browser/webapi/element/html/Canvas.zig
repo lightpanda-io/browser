@@ -101,10 +101,12 @@ fn getContext(self: *Canvas, context_type: []const u8, frame: *Frame) !?DrawingC
         if (frame._session.experimental_features.webgl == false) {
             return null;
         }
-        break :blk switch (version) {
+        const ctx: DrawingContext = switch (version) {
             .webgl1 => .{ .webgl = try frame._factory.create(WebGLRenderingContext{ ._canvas = .{ .canvas = self } }) },
             .webgl2 => .{ .webgl2 = try frame._factory.create(WebGL2RenderingContext{ ._canvas = .{ .canvas = self } }) },
         };
+        frame.window._timers.has_noop_webgl = true;
+        break :blk ctx;
     };
     self._cached = drawing_context;
     return drawing_context;
