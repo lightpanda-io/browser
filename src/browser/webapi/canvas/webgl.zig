@@ -567,19 +567,29 @@ test "WebApi: WebGL rAF preserves double-rAF and throttles async loops" {
     try runner.waitForFrame(frame._frame_id, 500, .{ .until = .done });
     try testing.expectEqual(true, try eval(frame, bool, "window._double_done"));
 
-    // Microtask-rescheduled and `async/await` rAF loops still observe `_in_animation_frame`.
+    // Microtask-rescheduled rAF loops still observe `_in_animation_frame`.
     try expectThrottledRaf(frame, &runner,
         \\window._async_frames = 0;
-        \\window._async_raf = requestAnimationFrame(function step() {
+        \\requestAnimationFrame(function step() {
         \\  window._async_frames++;
-        \\  Promise.resolve().then(() => {
-        \\    window._async_raf = requestAnimationFrame(step);
-        \\  });
+        \\  Promise.resolve().then(() => requestAnimationFrame(step));
         \\});
     , "window._async_frames");
+}
+
+// Separate page: a cancelled rAF stays in the scheduler heap until its run_at,
+// so a previous throttled loop's frame would be what `nextTimedRunAt` sees.
+test "WebApi: WebGL rAF throttles async/await loops" {
+    testing.test_session.experimental_features.webgl = true;
+    defer testing.test_session.experimental_features = .{};
+
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var runner = page.session.runner(.{});
 
     try expectThrottledRaf(frame, &runner,
-        \\cancelAnimationFrame(window._async_raf);
+        \\document.createElement('canvas').getContext('webgl2');
         \\window._await_frames = 0;
         \\requestAnimationFrame(async function step() {
         \\  window._await_frames++;
