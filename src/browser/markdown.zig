@@ -292,6 +292,16 @@ const Context = struct {
         try self.writer.writeByte(' ');
     }
 
+    // Flex and grid items are separate boxes. Normally, a space keeps a row of
+    // them on one line. However, in a code block each item gets its own line,
+    // (just like innerText does).
+    fn separateItem(self: *Context) !void {
+        if (self.state.pre_node != null) {
+            return self.ensureNewline();
+        }
+        return self.writeSpace();
+    }
+
     fn ensureNewline(self: *Context) !void {
         if (!self.state.last_char_was_newline) {
             try self.writer.writeByte('\n');
@@ -347,14 +357,14 @@ const Context = struct {
             .element => |display| {
                 const el = child.node.subtype(Node.Element);
                 if (!child.hidden and child.separated and !el.getTag().isBlock() and !self.state.last_char_was_newline) {
-                    try self.writeSpace();
+                    try self.separateItem();
                 }
                 try self.renderElement(el, display, child.hidden);
             },
             .text => |text| {
                 if (child.hidden) return;
                 if (child.separated and !self.state.last_char_was_newline) {
-                    try self.writeSpace();
+                    try self.separateItem();
                 }
                 try self.renderText(text);
             },
@@ -1155,6 +1165,17 @@ test "browser.markdown: flex and grid items are separated" {
     try testMarkdownHTML(
         \\<div style="display:flex"><div>a</div><div>b</div></div>
     , "a\nb\n");
+    // In a code block each item is a line (Nextra makes its <code> a grid).
+    try testMarkdownHTML(
+        \\<pre><code style="display:grid"><span>npm init</span>
+        \\<span>npm pkg set type=module</span></code></pre>
+    , "\n```\nnpm init\nnpm pkg set type=module\n```\n");
+    try testMarkdownHTML(
+        \\<pre><code class="language-js" style="display:grid"><span>const a = {</span>
+        \\<span>  // b</span>
+        \\<span>  c: 1,</span>
+        \\<span>}</span></code></pre>
+    , "\n```js\nconst a = {\n  // b\n  c: 1,\n}\n```\n");
 }
 
 test "browser.markdown: flex from a stylesheet" {
