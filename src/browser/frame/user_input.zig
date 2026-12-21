@@ -1910,10 +1910,8 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
 }
 
 // Follow a link on activation. Shared by HTML <a> and SVG <a>.
+// An empty href="" resolves to the document's base URL and reloads it.
 fn followLink(frame: *Frame, target: *Node, element: *Element, href: []const u8, target_name: []const u8, user_initiated: bool) !void {
-    if (href.len == 0) {
-        return;
-    }
 
     // The link's document initiates the navigation, which isn't `frame` when
     // a script clicks a link in another frame.
@@ -6745,6 +6743,39 @@ test "user_input: a touch cancelled before it moves still gets and loses its cap
     try touchStart(t.frame, null, .{ .x = 20, .y = 20 }, .{});
     try touchCancel(t.frame, .{});
     try t.expectEvents("pointerover@thumb#2 pointerdown@thumb#2 gotpointercapture@thumb#2 pointercancel@thumb#2 lostpointercapture@thumb#2 pointerout@thumb#2");
+}
+
+test "user_input: clicking a link with empty href reloads the page" {
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    const initial_loader_id = frame._loader_id;
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.compileAndRun(
+            \\window.marker = 'before';
+            \\const a = document.createElement('a');
+            \\a.id = 'empty-href';
+            \\a.href = '';
+            \\a.textContent = 'Reload';
+            \\document.body.appendChild(a);
+            \\a.click();
+        , null);
+    }
+    var runner = testing.test_session.runner(.{});
+    try runner.waitForAll(2000, .{ .until = .done });
+
+    const reloaded = page.frame().?;
+    try testing.expect(reloaded._loader_id != initial_loader_id);
+    {
+        var ls: js.Local.Scope = undefined;
+        reloaded.js.localScope(&ls);
+        defer ls.deinit();
+        try testing.expect((try ls.local.compileAndRun("window.marker === undefined", null)).isTrue());
+    }
 }
 
 test "user_input: a pan's pointercancel goes to the element just captured" {
