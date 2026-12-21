@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="testing.js"></script>
 
 <script id=basic>
@@ -63,13 +64,13 @@
   const serializer = new XMLSerializer();
   const br = document.createElement('br');
   const img = document.createElement('img');
-  img.src = 'test.png';
+  img.src = 'data:,';
 
   const brResult = serializer.serializeToString(br);
   testing.expectEqual('<br xmlns="http://www.w3.org/1999/xhtml" />', brResult);
 
   const imgResult = serializer.serializeToString(img);
-  testing.expectEqual('<img xmlns="http://www.w3.org/1999/xhtml" src="test.png" />', imgResult);
+  testing.expectEqual('<img xmlns="http://www.w3.org/1999/xhtml" src="data:," />', imgResult);
 }
 </script>
 
@@ -135,7 +136,9 @@
 
   const serializer = new XMLSerializer();
   const serialized = serializer.serializeToString(div.getAttributeNode('over'));
-  testing.expectEqual('', serialized);
+  testing.diverges('DOM Parsing serializes an Attr as the empty string, Chrome serializes its value', () => {
+    testing.expectEqual('', serialized);
+  });
 }
 </script>
 

@@ -287,17 +287,14 @@ pub const RGBA = packed struct(u32) {
         }
 
         // Prefer RGBA format for everything else.
-        return writer.print("rgba({d}, {d}, {d}, {d:.2})", .{ self.r, self.g, self.b, self.normalizedAlpha() });
+        try writer.print("rgba({d}, {d}, {d}, ", .{ self.r, self.g, self.b });
+        try writeNumber(writer, byteAlpha(self.a), 3);
+        try writer.writeByte(')');
     }
 
     /// Returns true if `Color` is opaque.
     inline fn isOpaque(self: *const RGBA) bool {
         return self.a == std.math.maxInt(u8);
-    }
-
-    /// Returns the normalized alpha value.
-    inline fn normalizedAlpha(self: *const RGBA) f32 {
-        return @as(f32, @floatFromInt(self.a)) / 255;
     }
 };
 
@@ -1169,6 +1166,24 @@ const Stream = struct {
 
 // var() and friends substitute at computed-value time; the value can't be
 // checked or split before then.
+/// Any CSS <color> as 8-bit sRGB, as canvas styles take them. Null when
+/// invalid, or only known at used-value time (currentcolor, system colors).
+pub fn parseRGBA(input: []const u8) ?RGBA {
+    var buf: [1024]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    const value = switch (parse(fba.allocator(), input) catch return null) {
+        .value => |v| v,
+        .invalid, .unsupported => return null,
+    };
+    const srgb = color_space.convert(value.resolve() orelse return null, .srgb);
+    return .{
+        .r = channelByte((srgb.channels[0] orelse 0) * 255),
+        .g = channelByte((srgb.channels[1] orelse 0) * 255),
+        .b = channelByte((srgb.channels[2] orelse 0) * 255),
+        .a = @intFromFloat(@round(std.math.clamp(srgb.alpha orelse 0, 0, 1) * 255)),
+    };
+}
+
 pub fn usesSubstitution(input: []const u8) bool {
     var tokenizer: Tokenizer = .{ .input = input };
     while (tokenizer.next()) |token| {

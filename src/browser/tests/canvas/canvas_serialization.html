@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <head>
   <script src="../testing.js"></script>
 </head>
@@ -40,7 +41,9 @@
   a.width = 10; a.height = 10;
   const b = document.createElement('canvas');
   b.width = 20; b.height = 20;
-  testing.expectEqual(a.toDataURL(), b.toDataURL());
+  testing.diverges('no rasterizer: every canvas serializes to the same 1x1 PNG', () => {
+    testing.expectEqual(a.toDataURL(), b.toDataURL());
+  });
 }
 </script>
 
@@ -58,8 +61,11 @@
 {
   const canvas = document.getElementById('c');
   // Per spec an unsupported type falls back to image/png.
-  testing.expectEqual(true, canvas.toDataURL('image/jpeg').startsWith('data:image/png;base64,'));
-  testing.expectEqual(true, canvas.toDataURL('image/webp', 0.5).startsWith('data:image/png;base64,'));
+  testing.expectEqual(true, canvas.toDataURL('image/bogus').startsWith('data:image/png;base64,'));
+  testing.diverges('only PNG is encoded, Chrome also encodes JPEG and WebP', () => {
+    testing.expectEqual(true, canvas.toDataURL('image/jpeg').startsWith('data:image/png;base64,'));
+    testing.expectEqual(true, canvas.toDataURL('image/webp', 0.5).startsWith('data:image/png;base64,'));
+  });
 }
 </script>
 
@@ -85,7 +91,9 @@
   await state.done((blob) => {
     testing.expectEqual(true, blob instanceof Blob);
     testing.expectEqual('image/png', blob.type);
-    testing.expectEqual(67, blob.size);
+    testing.diverges('no rasterizer: every canvas serializes to the same 1x1 PNG', () => {
+      testing.expectEqual(67, blob.size);
+    });
   });
 }
 </script>

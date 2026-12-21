@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="testing.js"></script>
 
 <script id=weblocksSurface>
@@ -68,16 +69,18 @@
   const state = await testing.async();
   const order = [];
   let release1;
+  const granted = Promise.withResolvers();
   const first = navigator.locks.request('serial', () => new Promise((resolve) => {
     order.push('first-start');
     release1 = resolve;
+    granted.resolve();
   }));
   const second = navigator.locks.request('serial', () => {
     order.push('second-start');
   });
 
-  // give the first request a tick to be granted before releasing it
-  await new Promise((r) => setTimeout(r, 0));
+  // Chrome grants through the browser process: a tick isn't enough
+  await granted.promise;
   release1();
 
   await Promise.all([first, second]);
@@ -111,15 +114,17 @@
   const state = await testing.async();
   const order = [];
   let releaseShared;
+  const granted = Promise.withResolvers();
   const shared = navigator.locks.request('mix', { mode: 'shared' }, () => new Promise((resolve) => {
     order.push('shared-start');
     releaseShared = resolve;
+    granted.resolve();
   }));
   const exclusive = navigator.locks.request('mix', () => {
     order.push('exclusive-start');
   });
 
-  await new Promise((r) => setTimeout(r, 0));
+  await granted.promise;
   releaseShared();
 
   await Promise.all([shared, exclusive]);
@@ -134,11 +139,13 @@
 {
   const state = await testing.async();
   let releaseHeld;
+  const granted = Promise.withResolvers();
   const held = navigator.locks.request('avail', () => new Promise((resolve) => {
     releaseHeld = resolve;
+    granted.resolve();
   }));
 
-  await new Promise((r) => setTimeout(r, 0));
+  await granted.promise;
 
   const result = await navigator.locks.request('avail', { ifAvailable: true }, (lock) => {
     return lock === null ? 'unavailable' : 'should-not-happen';
@@ -159,13 +166,15 @@
   const state = await testing.async();
   const order = [];
   let heldRejection = null;
+  const granted = Promise.withResolvers();
 
   const held = navigator.locks.request('steal-me', (lock) => new Promise((_resolve, reject) => {
     order.push('held-start');
+    granted.resolve();
     // never resolves on its own - it should be aborted by the steal
   })).catch((e) => { heldRejection = e.name; });
 
-  await new Promise((r) => setTimeout(r, 0));
+  await granted.promise;
 
   const stolen = await navigator.locks.request('steal-me', { steal: true }, (lock) => {
     order.push('stolen-start');
@@ -190,15 +199,17 @@
   const state = await testing.async();
   const order = [];
   let releaseStolen;
+  const granted = Promise.withResolvers();
 
   const holder = navigator.locks.request('steal-queue', (lock) => new Promise((resolve) => {
     order.push('holder-start');
     releaseStolen = resolve;
+    granted.resolve();
   }));
   // stolen below: its request rejects with AbortError
   holder.catch(() => {});
 
-  await new Promise((r) => setTimeout(r, 0));
+  await granted.promise;
 
   // queued behind the current holder
   const waiter = navigator.locks.request('steal-queue', (lock) => {
@@ -214,10 +225,8 @@
     return 'stealer-done';
   });
 
-  const result = await Promise.race([
-    waiter.then(() => 'waiter-settled'),
-    new Promise((resolve) => setTimeout(() => resolve('timed-out'), 50)),
-  ]);
+  // a waiter that's never granted leaves the test pending, which fails it
+  const result = await waiter.then(() => 'waiter-settled');
 
   state.resolve(JSON.stringify({ order, result }));
   await state.done((v) => {
@@ -298,11 +307,13 @@
   const state = await testing.async();
   const order = [];
   let releaseHeld;
+  const granted = Promise.withResolvers();
   const held = navigator.locks.request('abort-pending', () => new Promise((resolve) => {
     releaseHeld = resolve;
+    granted.resolve();
   }));
 
-  await new Promise((r) => setTimeout(r, 0));
+  await granted.promise;
 
   const controller = new AbortController();
   const aborted = navigator.locks.request('abort-pending', { signal: controller.signal }, () => {
@@ -483,11 +494,13 @@
 {
   const state = await testing.async();
   let release;
+  const granted = Promise.withResolvers();
   const held = navigator.locks.request('query-test', () => new Promise((resolve) => {
     release = resolve;
+    granted.resolve();
   }));
 
-  await new Promise((r) => setTimeout(r, 0));
+  await granted.promise;
 
   const pending = navigator.locks.request('query-test', () => {});
 
