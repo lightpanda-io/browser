@@ -263,8 +263,14 @@ pub const List = struct {
             if (is_id) {
                 owner.removeElementId(element, e.value());
             }
-            if (!value.eql(old_value.?)) {
-                e.setValue(try owner.dupeString(value.str()));
+            const bytes = value.str();
+            const old = e.value();
+            // Reject a changed suffix before scanning a long common prefix.
+            if (bytes.len != old.len or
+                (bytes.len > 0 and bytes[bytes.len - 1] != old[old.len - 1]) or
+                !value.eql(old_value.?))
+            {
+                e.setValue(try owner.dupeString(bytes));
             }
             entry = e;
 
