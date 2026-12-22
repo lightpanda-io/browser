@@ -638,14 +638,14 @@ test "cdp.accessibility: ignoredReasons names why a node is hidden" {
     }
 }
 
-test "cdp.accessibility: aria-hidden on body and option is ignored" {
+test "cdp.accessibility: aria-hidden excludes descendants from names but is ignored on body and option" {
     var ctx = try testing.context();
     defer ctx.deinit();
 
     _ = try ctx.loadBrowserContext(.{ .id = "BID-A", .url = "cdp/ax_aria_hidden_body.html" });
 
-    inline for (.{ .{ "btn", "button" }, .{ "opt", "option" } }, 0..) |case, i| {
-        const dom_id, const role = case;
+    inline for (.{ .{ "btn", "button", "b" }, .{ "opt", "option", "o" }, .{ "link", "link", "Inbox" } }, 0..) |case, i| {
+        const dom_id, const role, const name = case;
         try ctx.processMessage(.{ .id = 2 * i + 1, .method = "Runtime.evaluate", .params = .{
             .expression = "document.getElementById('" ++ dom_id ++ "')",
         } });
@@ -656,6 +656,7 @@ test "cdp.accessibility: aria-hidden on body and option is ignored" {
         } });
         const node = (try testing.sentResult(&ctx, 2 * i + 2)).get("nodes").?.array.items[0].object;
         try testing.expectEqual(role, axRole(node));
+        try testing.expectEqual(name, node.get("name").?.object.get("value").?.string);
         try testing.expectEqual(false, node.get("ignored").?.bool);
     }
 }
