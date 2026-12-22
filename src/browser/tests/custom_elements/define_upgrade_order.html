@@ -135,6 +135,42 @@
 }
 </script>
 
+<iframe id="other_realm"></iframe>
+<order-i id="i1"></order-i><order-i id="i2"></order-i><order-i id="i3"></order-i>
+<script id="moved_to_iframe_during_upgrade">
+{
+    // The iframe's registry has no definition, so the move itself upgrades
+    // nothing. The candidate is still upgraded when its turn comes.
+    const log = [];
+    class OrderI extends HTMLElement {
+        constructor() {
+            super();
+            log.push(this.id);
+            if (this.id === 'i1') {
+                document.getElementById('other_realm').contentDocument.body.append(i2);
+            }
+        }
+        connectedCallback() { log.push('cc:' + this.id); }
+    }
+    const i2 = document.getElementById('i2');
+    customElements.define('order-i', OrderI);
+    testing.expectEqual(['i1', 'cc:i1', 'i2', 'cc:i2', 'i3', 'cc:i3'], log);
+    testing.expectEqual(true, i2 instanceof OrderI);
+
+    // Same when the definition exists before the move.
+    const late = document.createElement('order-j');
+    let constructed = 0;
+    customElements.define('order-j', class extends HTMLElement {
+        constructor() { super(); constructed++; }
+    });
+    document.getElementById('other_realm').contentDocument.body.append(late);
+    testing.expectEqual(0, constructed);
+    document.body.append(late);
+    testing.expectEqual(1, constructed);
+    testing.expectEqual(true, late.matches(':defined'));
+}
+</script>
+
 <order-x id="x1"></order-x>
 <script id="built_in_skips_autonomous">
 {

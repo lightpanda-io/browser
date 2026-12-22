@@ -209,17 +209,14 @@ pub fn enqueueConnectedCallbackOnElement(comptime from_parser: bool, element: *E
                 return;
             }
 
-            {
-                // a document without a browsing context (DOMParser et al.) has
-                // no custom element.
-                const document = element.asNode().ownerDocument(frame) orelse return;
-                if (document._frame == null) {
-                    return;
-                }
-            }
+            // The registry is the document's, which might not be the caller's
+            // (e.g. iframe.contentDocument.body.append(el)). A document without
+            // a browsing context (DOMParser et al.) has no custom element.
+            const document = element.asNode().ownerDocument(frame) orelse return;
+            const realm = document._frame orelse return;
 
             const name = custom._tag_name.str();
-            if (frame.window._custom_elements._definitions.get(name)) |definition| {
+            if (realm.window._custom_elements._definitions.get(name)) |definition| {
                 try frame._ce_reactions.enqueueUpgrade(frame, custom, definition);
                 return;
             }
