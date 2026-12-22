@@ -1385,6 +1385,11 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     // A wrapping grid's columns aren't counted: its items are summed as one
     // line, already more than it takes
     const gap = if (child_flow == .row) style_manager.gap(self, .width) else 0;
+    // At its least, a wrapping flex row has each item on its own line
+    const item_per_line = if (comptime mode == .min) blk: {
+        const row = style_manager.flexRow(self) orelse break :blk false;
+        break :blk row.wraps;
+    } else false;
     var widest: f64 = 0;
     var line: f64 = 0;
     var text: LineText(mode) = .{ .parent = self };
@@ -1421,6 +1426,10 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
             continue;
         }
         const width = widthContribution(el, mode, owner);
+        if (item_per_line) {
+            widest = @max(widest, addRowText(0, &text, 0), width);
+            continue;
+        }
         if (child_flow == .row) {
             // The text before an item is an item of its own, gaps included,
             // as rowFit counts it
