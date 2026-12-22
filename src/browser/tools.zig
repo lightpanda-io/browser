@@ -223,14 +223,13 @@ pub const Tool = enum {
         };
     }
 
-    /// A read tool that navigates when handed a `url`. The read isn't recorded,
-    /// but the navigation is, so the recorder captures it as a `goto`. Excludes
-    /// `evaluate` (carries its own `url`), `search` (derived engine URL), and
-    /// `getCookies` (`url` filters, not navigates).
+    /// A tool that navigates when handed a `url`, which a recording replays as
+    /// a `goto`. Excludes `evaluate` (its script form carries `url`), `search`
+    /// (derived engine URL), and `getCookies` (`url` filters, not navigates).
     pub fn navigatesToUrl(self: Tool) bool {
         return switch (self) {
-            .markdown, .html, .screenshot, .links, .tree, .interactiveElements, .structuredData, .detectForms => true,
-            .goto, .search, .evaluate, .extract, .nodeDetails, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+            .markdown, .html, .screenshot, .links, .tree, .interactiveElements, .structuredData, .detectForms, .extract => true,
+            .goto, .search, .evaluate, .nodeDetails, .click, .fill, .scroll, .waitForSelector, .waitForScript, .waitForState, .hover, .press, .selectOption, .setChecked, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
         };
     }
 
@@ -419,7 +418,7 @@ pub fn errorCode(err: ToolError) ErrorCode {
 pub fn errorMessage(err: ToolError) []const u8 {
     return switch (err) {
         error.NodeNotFound => "NodeNotFound: the selector or backendNodeId matched nothing on the current page. Re-inspect the page (tree/interactiveElements) for fresh node ids, or omit backendNodeId to target the document root.",
-        error.FrameNotLoaded => "FrameNotLoaded: no page is loaded — call goto (or pass a url) first.",
+        error.FrameNotLoaded => "FrameNotLoaded: no page is loaded — call goto first, or pass `url` to a tool that takes one.",
         error.NavigationTimeout => "NavigationTimeout: no response arrived before the timeout, so the page is empty. Other sessions may be holding every connection (see --http-max-concurrent); retry goto or close idle sessions.",
         error.InvalidParams => "InvalidParams: the arguments don't fit this tool. Check names and types against the tool's input schema; `selector` parameters take plain CSS only.",
         error.InvalidSelector => "InvalidSelector: the selector argument is not a valid CSS selector. Only plain CSS is supported — playwright-style prefixes (text=, role=, xpath=) are not. Use findElement(role, name) for text/role lookup, or read tree/markdown to find a usable id/class.",
@@ -441,8 +440,7 @@ pub fn errorMessage(err: ToolError) []const u8 {
 pub const ToolResult = struct {
     text: []const u8,
     is_error: bool = false,
-    /// The call left a different document current, so `--save` records the
-    /// navigation a read tool's `url` made rather than one it skipped.
+    /// The call left a different document current.
     navigated: bool = false,
     /// Only set when the caller passed `CallOpts.inline_image`.
     image: ?lp.screenshot.Prepared = null,
@@ -526,6 +524,10 @@ pub const CallOpts = struct {
     /// Fill in `ToolResult.selector`: a registry id means nothing in a later
     /// session, so `--save` cannot replay a call that used one.
     record: bool = false,
+    /// Set to whether the call left another page loaded, or the same one at
+    /// another fragment, so a replay has to `goto` there as well. Not in
+    /// `ToolResult` because a call can move the page and then return an error.
+    moved: ?*bool = null,
     /// Scripts parse the text, so only model-facing callers set it.
     nav_note: bool = false,
     /// Set by model-facing callers so results report the page's WebMCP
@@ -774,6 +776,16 @@ fn callInner(
         null;
 
     const loader_before = if (session.currentFrame()) |f| f._loader_id else null;
+    // Before dispatch: once the jump lands, the frame is already at the url.
+    const jumps_from: ?[]const u8 = if (tool.navigatesToUrl() and jumpsFragment(arena, session.currentFrame(), substituted))
+        try arena.dupe(u8, session.currentFrame().?.url)
+    else
+        null;
+    defer if (opts.moved) |moved| {
+        moved.* = if (session.currentFrame()) |frame| isLoaded(frame) and
+            (frame._loader_id != loader_before or
+                (jumps_from != null and !std.mem.eql(u8, jumps_from.?, frame.url))) else false;
+    };
     var result = dispatch(arena, session, registry, tool, substituted, opts) catch |err| {
         if (err == error.NavigationFailed) {
             if (formatNavigationError(arena, session)) |text|
@@ -917,6 +929,8 @@ pub fn extract(
     session: *lp.Session,
     registry: *NodeRegistry,
     schema_json: []const u8,
+    url: ?[:0]const u8,
+    timeout: ?u32,
 ) ToolError!ToolResult {
     const trimmed = std.mem.trim(u8, schema_json, &std.ascii.whitespace);
     if (trimmed.len == 0 or trimmed[0] != '{') return error.InvalidParams;
@@ -924,7 +938,7 @@ pub fn extract(
     if (!valid) return error.InvalidParams;
 
     const script = try std.mem.concatWithSentinel(arena, u8, &.{ schema_walker_prefix, schema_json, schema_walker_suffix }, 0);
-    const page = try ensurePage(arena, session, registry, null, null);
+    const page = try ensurePage(arena, session, registry, url, timeout);
     var result = try runEval(arena, page, script, null, .default, .text);
     // Checked here, on the full text: callers cap what they pass on.
     if (!result.is_error) result.no_data = isEmptyJson(arena, result.text);
@@ -959,10 +973,16 @@ fn isEmptyValue(value: std.json.Value) bool {
 // string here would collide with the `{`/`}` throughout the walker body.
 const schema_walker_prefix =
     \\(function(schema){
-    \\  function valueOf(m, inner){
+    \\  // A bad selector otherwise surfaces as a bare SyntaxError naming neither
+    \\  // the selector nor the field.
+    \\  function query(el, sel, all, path){
+    \\    try { return all ? el.querySelectorAll(sel) : el.querySelector(sel); }
+    \\    catch (e) { throw new Error('extract: invalid CSS selector ' + JSON.stringify(sel) + ' at ' + path + (el === document ? ' (standard CSS only)' : ' (standard CSS only, matched inside the item)')); }
+    \\  }
+    \\  function valueOf(m, inner, path){
     \\    if (inner.fields) {
     \\      const r = {};
-    \\      for (const k in inner.fields) r[k] = ext(m, inner.fields[k]);
+    \\      for (const k in inner.fields) r[k] = ext(m, inner.fields[k], path + '.' + k);
     \\      return r;
     \\    }
     \\    if (inner.attr) {
@@ -976,26 +996,27 @@ const schema_walker_prefix =
     \\    }
     \\    return m.textContent.trim();
     \\  }
-    \\  function ext(el, v){
+    \\  function ext(el, v, path){
     \\    if (typeof v === 'string') {
     \\      if (v === '') return el.textContent.trim();
-    \\      const m = el.querySelector(v);
+    \\      const m = query(el, v, false, path);
     \\      return m ? m.textContent.trim() : null;
     \\    }
     \\    if (Array.isArray(v)) {
     \\      const inner = typeof v[0] === 'string' ? { selector: v[0] } : v[0];
-    \\      let matches = Array.from(el.querySelectorAll(inner.selector));
+    \\      let matches = Array.from(query(el, inner.selector, true, path));
     \\      if (typeof inner.limit === 'number') matches = matches.slice(0, inner.limit);
-    \\      return matches.map(function(m){ return valueOf(m, inner); });
+    \\      const item = path + '[]';
+    \\      return matches.map(function(m){ return valueOf(m, inner, item); });
     \\    }
-    \\    const t = v.selector ? el.querySelector(v.selector) : el;
+    \\    const t = v.selector ? query(el, v.selector, false, path) : el;
     \\    if (!t) return null;
-    \\    return valueOf(t, v);
+    \\    return valueOf(t, v, path);
     \\  }
     \\  const out = {};
     \\  let any = false;
     \\  for (const k in schema) {
-    \\    out[k] = ext(document, schema[k]);
+    \\    out[k] = ext(document, schema[k], k);
     \\    const v = out[k];
     \\    // A resolved array — even empty — is a real result (e.g. a page with
     \\    // zero comments); only an all-null schema means every selector missed.
@@ -1667,6 +1688,8 @@ fn execExtract(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRe
     const Params = struct {
         schema: std.json.Value,
         save: ?[]const u8 = null,
+        url: ?[:0]const u8 = null,
+        timeout: ?u32 = null,
     };
     const args = try parseArgs(Params, arena, arguments);
     // The schema used to be declared as a JSON string; scripts and clients
@@ -1676,7 +1699,7 @@ fn execExtract(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRe
         .object => std.json.Stringify.valueAlloc(arena, args.schema, .{}) catch return ToolError.OutOfMemory,
         else => return ToolError.InvalidParams,
     };
-    const result = try extract(arena, session, registry, schema);
+    const result = try extract(arena, session, registry, schema, args.url, args.timeout);
 
     if (!result.is_error) if (args.save) |name| {
         bridgeStoreSet(session.browser.app.allocator, &session.bridge_store, name, result.text) catch |err| switch (err) {
@@ -2859,12 +2882,7 @@ fn ensurePage(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeReg
     if (url) |raw| {
         const u = try resolveNavigationUrl(arena, session.currentFrame(), raw);
         if (session.currentFrame()) |frame| {
-            const is_loaded = frame._parse_state != .pre and frame._last_navigate_error == null;
-            // Reloading would discard what a redirect or in-page navigation did.
-            const is_here = std.mem.eql(u8, frame.url, u) or std.mem.eql(u8, frame._requested_url, u);
-            if (is_loaded and is_here) {
-                return frame;
-            }
+            if (isHere(frame, u)) return frame;
             if (try navigateFragment(frame, u)) return frame;
         }
         _ = try performGoto(session, registry, u, .{ .timeout = timeout });
@@ -2900,12 +2918,42 @@ fn resolveNavigationUrl(arena: std.mem.Allocator, frame: ?*lp.Frame, url: [:0]co
     return lp.URL.resolve(arena, f.base(), url, .{ .encoding = f.charset }) catch ToolError.NavigationFailed;
 }
 
+/// The loaded page is already at `url`. Reloading would discard what a redirect
+/// or an in-page navigation did.
+fn isHere(frame: *const lp.Frame, url: []const u8) bool {
+    if (!isLoaded(frame)) return false;
+    return std.mem.eql(u8, frame.url, url) or std.mem.eql(u8, frame._requested_url, url);
+}
+
+fn isLoaded(frame: *const lp.Frame) bool {
+    return frame._parse_state != .pre and frame._last_navigate_error == null;
+}
+
+fn isFragmentOf(frame: *const lp.Frame, url: [:0]const u8) bool {
+    return isLoaded(frame) and std.mem.findScalar(u8, url, '#') != null and lp.URL.eqlDocument(frame.url, url);
+}
+
+/// The call's `url` would move the loaded page to another fragment, as
+/// `ensurePage` does when it is neither here nor a new document.
+fn jumpsFragment(arena: std.mem.Allocator, frame: ?*lp.Frame, args: ?std.json.Value) bool {
+    const f = frame orelse return false;
+    const a = args orelse return false;
+    if (a != .object) return false;
+    const raw = switch (a.object.get("url") orelse return false) {
+        .string => |str| str,
+        else => return false,
+    };
+    if (raw.len == 0) return false;
+    const raw_z = arena.dupeSentinel(u8, raw, 0) catch return false;
+    const u = resolveNavigationUrl(arena, f, raw_z) catch return false;
+    return !isHere(f, u) and isFragmentOf(f, u);
+}
+
 /// A url that only changes the loaded document's fragment moves within the
 /// page, as following the link would, so it keeps the page's state instead of
 /// reloading. False when `url` needs a real navigation.
 fn navigateFragment(frame: *lp.Frame, url: [:0]const u8) ToolError!bool {
-    if (frame._parse_state == .pre or frame._last_navigate_error != null) return false;
-    if (std.mem.findScalar(u8, url, '#') == null or !lp.URL.eqlDocument(frame.url, url)) return false;
+    if (!isFragmentOf(frame, url)) return false;
     frame.scheduleNavigation(url, .{ .kind = .{ .push = null } }, .{ .script = null }) catch return ToolError.NavigationFailed;
     return true;
 }
@@ -3816,6 +3864,55 @@ test "tools: a navigation that keeps the frame id counts as navigated" {
     try std.testing.expect(std.mem.startsWith(u8, left.text, "HTTP 404 Not Found: this is likely an error"));
 }
 
+test "tools: moved reports the page a call opened, even when it failed" {
+    const aa = testing.arena_allocator;
+    const session = testing.test_session;
+    const page = "http://localhost:9582/src/browser/tests/mcp_actions.html";
+    const Step = struct { tool: []const u8 = "extract", args: []const u8, moved: bool, fails: bool = false };
+    const ok = "\"schema\":{\"btn\":\"#btn\"}}";
+    const bad = "\"schema\":{\"btn\":\"+ p\"}}";
+
+    // Each case starts without a page.
+    const cases = [_][]const Step{
+        &.{
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ ok, .moved = true },
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ ok, .moved = false },
+            .{ .args = "{\"url\":\"" ++ page ++ "#/route\"," ++ ok, .moved = true },
+            .{ .args = "{\"url\":\"#/other\"," ++ ok, .moved = true },
+            .{ .args = "{\"url\":\"#/failed\"," ++ bad, .moved = true, .fails = true },
+            // Refused before the jump.
+            .{ .args = "{\"url\":\"#/never\",\"schema\":1}", .moved = false, .fails = true },
+        },
+        &.{
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ bad, .moved = true, .fails = true },
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ ok, .moved = false },
+        },
+        // Fails with a Zig error rather than in-band.
+        &.{
+            .{ .tool = "markdown", .args = "{\"url\":\"" ++ page ++ "\",\"selector\":\"#missing\"}", .moved = true, .fails = true },
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ ok, .moved = false },
+        },
+        // The navigation itself failed, so a retry navigates again.
+        &.{
+            .{ .args = "{\"url\":\"http://localhost:65534/\"," ++ ok, .moved = false, .fails = true },
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ ok, .moved = true },
+        },
+    };
+    for (cases) |steps| {
+        var registry: NodeRegistry = .init(std.testing.allocator);
+        defer registry.deinit();
+        defer if (session.primaryPage()) |p| p.close();
+        for (steps) |step| {
+            errdefer std.debug.print("step: {s} {s}\n", .{ step.tool, step.args });
+            var moved = !step.moved;
+            const args = try std.json.parseFromSliceLeaky(std.json.Value, aa, step.args, .{});
+            const failed = if (call(aa, session, &registry, step.tool, args, .{ .moved = &moved, .source = .user })) |r| r.is_error else |_| true;
+            try std.testing.expectEqual(step.fails, failed);
+            try std.testing.expectEqual(step.moved, moved);
+        }
+    }
+}
+
 test "tools: callPageTool runs the page's WebMCP tools" {
     var registry: NodeRegistry = .init(std.testing.allocator);
     defer registry.deinit();
@@ -4427,6 +4524,44 @@ test "isEmptyJson: no data in the value" {
     for ([_][]const u8{ "", "0", "false", "Bridgestone", "[{\"price\":275}]", "{\"items\":[null,\"x\"]}" }) |data| {
         try std.testing.expect(!isEmptyJson(a, data));
     }
+}
+
+test "extract: an invalid selector is named with its field" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+
+    const aa = testing.arena_allocator;
+    const args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"schema":{"rows":[{"selector":"body","fields":{"points":"+ tr .score"}}],"btn":"#btn"}}
+    , .{});
+    const r = try call(aa, page.session, &registry, "extract", args, .{ .source = .user });
+    try std.testing.expect(r.is_error);
+    try std.testing.expect(std.mem.find(u8, r.text, "invalid CSS selector \"+ tr .score\" at rows[].points (standard CSS only, matched inside the item)") != null);
+
+    const top = try call(aa, page.session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"schema":{"points":"+ tr .score"}}
+    , .{}), .{ .source = .user });
+    try std.testing.expect(top.is_error);
+    try std.testing.expect(std.mem.find(u8, top.text, "invalid CSS selector \"+ tr .score\" at points (standard CSS only)") != null);
+}
+
+test "extract: navigates to url first" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    const session = testing.test_session;
+    defer if (session.primaryPage()) |page| page.close();
+
+    const aa = testing.arena_allocator;
+    const r = try call(aa, session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"http://localhost:9582/src/browser/tests/mcp_actions.html","schema":{"btn":"#btn"}}
+    , .{}), .{ .source = .user });
+    try std.testing.expect(!r.is_error);
+    try std.testing.expect(r.navigated);
+    try std.testing.expectEqualStrings("{\"btn\":\"Click Me\"}", r.text);
 }
 
 test "extract: no_data when every match holds nothing" {

@@ -60,7 +60,7 @@ pub const Definition = struct {
 pub fn of(tool: Tool) Definition {
     return switch (tool) {
         .goto => .{
-            .description = "Navigate the current page to a URL. Returns the HTTP status once `waitUntil` fires (default `load`), or a timeout notice; a 4xx or 5xx means the page you got is an error page, not the content — check it before reading on; content rendered by post-load JavaScript may not be there yet (see `waitForState`). The page stays loaded for later reads and actions. To navigate and read in one call, pass `url` to `markdown`, `tree` or `html` instead; use `goto` when the next step is an action or `extract`.",
+            .description = "Navigate the current page to a URL. Returns the HTTP status once `waitUntil` fires (default `load`), or a timeout notice; a 4xx or 5xx means the page you got is an error page, not the content — check it before reading on; content rendered by post-load JavaScript may not be there yet (see `waitForState`). The page stays loaded for later reads and actions. To navigate and read in one call, pass `url` to `markdown`, `tree`, `html` or `extract` instead; use `goto` when the next step is an action.",
             .summary = "Open a URL and keep the page in memory",
             .input_schema = minify(
                 \\{
@@ -176,7 +176,7 @@ pub fn of(tool: Tool) Definition {
         },
         .extract => .{
             .description =
-            \\Extract structured data from the current page (navigate first). `schema` is a JSON object mapping output field names to CSS-selector specs. It is NOT a JSON Schema — no "type"/"properties" wrappers; the keys ARE your output fields. Value shapes:
+            \\Extract structured data from the current page, or from `url` after navigating to it. `schema` is a JSON object mapping output field names to CSS-selector specs. It is NOT a JSON Schema — no "type"/"properties" wrappers; the keys ARE your output fields. Value shapes:
             \\```text
             \\"<sel>"                                → first match's text (trimmed; null if no match)
             \\["<sel>"]                              → every match's text (string[])
@@ -203,7 +203,9 @@ pub fn of(tool: Tool) Definition {
                 \\  "type": "object",
                 \\  "properties": {
                 \\    "schema": { "type": "object", "description": "Extraction schema: an object mapping output field names to CSS-selector specs (see tool description). Not a JSON Schema." },
-                \\    "save": { "type": "string", "description": "Bridge-store key. The extracted JSON is stored under this name and exposed as `lp.<name>` in subsequent /evaluate calls." }
+                \\    "save": { "type": "string", "description": "Bridge-store key. The extracted JSON is stored under this name and exposed as `lp.<name>` in subsequent /evaluate calls." },
+                \\    "url": { "type": "string", "description": "URL to navigate to first." },
+                \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." }
                 \\  },
                 \\  "required": ["schema"]
                 \\}

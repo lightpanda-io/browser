@@ -645,7 +645,7 @@ fn gotoStart(self: *Agent, url: [:0]const u8) bool {
         self.terminal.printError("could not open {s}: {s}", .{ url, result.text });
         return false;
     }
-    self.recordSaveCommand(Command.fromToolCall(.goto, args));
+    self.recordSaveCommand(Command.fromToolCall(.goto, args), true);
     return true;
 }
 
@@ -815,7 +815,8 @@ fn runRepl(self: *Agent) void {
                     }
                 }
                 self.terminal.beginTool(tc.name(), slash_split.?.rest);
-                const result = self.runCommand(aa, tc);
+                var moved = false;
+                const result = self.runCommand(aa, tc, &moved);
                 self.terminal.endTool();
 
                 // Tried before checking the key: the replay path needs none.
@@ -835,13 +836,11 @@ fn runRepl(self: *Agent) void {
                 }
 
                 self.printCommandResult(tc, result);
-                if (!result.is_error) {
-                    const replayable = Command.fromToolCall(tc.tool, replayArgs(aa, tc.args, .{
-                        .selector = result.selector,
-                        .replay_args = result.replay_args,
-                    }));
-                    self.recordSaveCommand(navigationGoto(aa, tc.tool, tc.args, result.navigated) orelse replayable);
-                }
+                const replayable = replayArgs(aa, tc.args, .{
+                    .selector = result.selector,
+                    .replay_args = result.replay_args,
+                });
+                if (saveCommand(aa, tc.tool, replayable, .{ .keep = !result.is_error, .moved = moved })) |to_record| self.recordSaveCommand(to_record, moved);
                 const seen = tc.forModel(aa, command_text) catch continue :repl;
                 self.recordSlashToolCall(seen.line, tc.name(), seen.args, result) catch |err| {
                     self.terminal.printWarning("LLM conversation out of sync (/{s}: {s}); next prompt may not see this action", .{ tc.name(), @errorName(err) });
@@ -1241,7 +1240,8 @@ const PathAndMode = struct { path: []const u8, mode: save.Mode };
 const SavedCall = struct {
     selector: ?[]const u8 = null,
     replay_args: ?[]const u8 = null,
-    navigated: bool = false,
+    /// The call took the page to its `url` (`CallOpts.moved`).
+    moved: bool = false,
     /// Pinned prompt args as the call ran (conversation arena).
     args: ?std.json.Value = null,
     /// An `extract` that matched nothing, so its selectors are wrong for the page.
@@ -1784,19 +1784,35 @@ fn withSelector(arena: std.mem.Allocator, args: ?std.json.Value, selector: ?[]co
     return .{ .object = rewritten };
 }
 
-fn recordSaveCommand(self: *Agent, cmd: Command) void {
-    self.save_buffer.record(cmd) catch |err| self.logSaveBufferError(err);
+fn recordSaveCommand(self: *Agent, cmd: Command, moved: bool) void {
+    self.save_buffer.record(cmd, moved) catch |err| self.logSaveBufferError(err);
 }
 
 /// Synthesize the `goto` a navigating read tool performed (`markdown {url}`, …)
-/// so `/save` can replay it; null when it didn't navigate. The result borrows
+/// so `/save` can replay it; null when it didn't move the page. The result borrows
 /// `args`/`arena` — record it before either is freed.
-fn navigationGoto(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, navigated: bool) ?Command {
-    if (!navigated or !tool.navigatesToUrl()) return null;
+fn navigationGoto(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, moved: bool) ?Command {
+    if (!moved or !tool.navigatesToUrl()) return null;
     const url = urlArg(args) orelse return null;
     var obj: std.json.ObjectMap = .empty;
     obj.put(arena, "url", url) catch return null;
+    if (args.?.object.get("timeout")) |t| obj.put(arena, "timeout", t) catch return null;
     return Command.fromToolCall(.goto, .{ .object = obj });
+}
+
+const SaveOpts = struct {
+    /// False for a call the script leaves out: it failed, or a later `extract`
+    /// answered instead. Later calls still ran on the page it opened.
+    keep: bool,
+    moved: bool,
+};
+
+/// What `/save` records for a call: the call itself when it is kept and
+/// recorded, else the `goto` it performed. Null when there is nothing to replay.
+fn saveCommand(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, opts: SaveOpts) ?Command {
+    const cmd = Command.fromToolCall(tool, args);
+    if (opts.keep and cmd.isRecorded()) return cmd;
+    return navigationGoto(arena, tool, args, opts.moved);
 }
 
 fn recordSaveComment(self: *Agent, comment: []const u8) void {
@@ -1896,9 +1912,9 @@ fn printSlashHelp(self: *Agent, arena: std.mem.Allocator, target: []const u8) vo
     if (tool_schema.tool == .login) self.terminal.printInfo("{s}", .{Command.bare_login_help});
 }
 
-fn runCommand(self: *Agent, arena: std.mem.Allocator, tc: Command.ToolCall) browser_tools.ToolResult {
+fn runCommand(self: *Agent, arena: std.mem.Allocator, tc: Command.ToolCall, moved: *bool) browser_tools.ToolResult {
     // The terminal can't show an image, but the conversation can.
-    return browser_tools.call(arena, self.ts.session, &self.ts.registry, tc.name(), tc.args, .{ .inline_image = self.ai_client != null, .record = true, .nav_note = true, .page_tools_seen = &self.ts.page_tools_seen, .tree_seen = &self.ts.tree_seen, .source = .user }) catch |err| .{
+    return browser_tools.call(arena, self.ts.session, &self.ts.registry, tc.name(), tc.args, .{ .inline_image = self.ai_client != null, .record = true, .moved = moved, .nav_note = true, .page_tools_seen = &self.ts.page_tools_seen, .tree_seen = &self.ts.tree_seen, .source = .user }) catch |err| .{
         .text = switch (err) {
             error.OutOfMemory => "out of memory",
             error.FrameNotLoaded => "no page loaded — run /goto <url> first",
@@ -2198,31 +2214,21 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
 
         var recorded_any = false;
         for (result.tool_calls_made, 0..) |tc, i| {
-            if (tc.is_error) continue;
             const tool = std.meta.stringToEnum(BrowserTool, tc.name) orelse continue;
-            if (answer_extract) |idx| {
-                if (tool == .extract and idx != i) continue;
-            }
+            const keep = !tc.is_error and (tool != .extract or answer_extract == i);
             const ca = self.conversation.arena.allocator();
             const saved: SavedCall = if (i < self.save_calls.items.len) self.save_calls.items[i] else .{};
             const call_args = saved.args orelse (zenai.provider.ToolCall.parseArguments(ca, tc.arguments) catch null);
             const args = browser_tools.normalizeArgs(ca, tool, call_args) catch call_args;
-            // Fall back to the navigation a read tool performed, so a
-            // markdown/tree-driven turn isn't lost from `/save`.
-            const replayable = replayArgs(ca, args, saved);
-            const cmd = Command.fromToolCall(tool, replayable);
-            const to_record = if (cmd.isRecorded())
-                cmd
-            else
-                navigationGoto(ca, tool, replayable, saved.navigated) orelse continue;
+            const cmd = saveCommand(ca, tool, replayArgs(ca, args, saved), .{ .keep = keep, .moved = saved.moved }) orelse continue;
             if (!recorded_any) {
                 if (input.record_comment) |c| self.recordSaveComment(c);
                 recorded_any = true;
             }
-            if (tool == .extract and saved.no_data) {
+            if (keep and tool == .extract and saved.no_data) {
                 self.recordSaveComment("This extract returned no data: its selectors match nothing on the page.");
             }
-            self.recordSaveCommand(to_record);
+            self.recordSaveCommand(cmd, saved.moved);
         }
     }
 
@@ -2397,7 +2403,7 @@ fn handleToolCall(ctx: *anyopaque, allocator: std.mem.Allocator, tool_name: []co
         self.save_calls.append(self.allocator, .{
             .selector = kept,
             .replay_args = kept_replay,
-            .navigated = saved.navigated,
+            .moved = saved.moved,
             .args = saved.args,
             .no_data = saved.no_data,
         }) catch {};
@@ -2440,7 +2446,12 @@ fn toolOutcome(self: *Agent, allocator: std.mem.Allocator, tool_name: []const u8
 
     if (self.save_repair) {
         const tool = std.meta.stringToEnum(BrowserTool, tool_name);
-        if (tool != .extract) if (readOnlyRefusal(tool, args)) |refusal| return switch (refusal) {
+        // `extract` isn't in the reading group, but may still only read.
+        const refusal: ?ReadOnlyRefusal = if (tool == .extract)
+            (if (urlArg(args) != null) .navigation else null)
+        else
+            readOnlyRefusal(tool, args);
+        if (refusal) |r| return switch (r) {
             .other_tool => .{ .content = "Error: only the read-only tools and extract are available while fixing the script.", .is_error = true },
             .navigation => .{ .content = "Error: read the page that is open; don't navigate.", .is_error = true },
         };
@@ -2449,6 +2460,7 @@ fn toolOutcome(self: *Agent, allocator: std.mem.Allocator, tool_name: []const u8
     const result = try browser_tools.call(allocator, self.ts.session, &self.ts.registry, tool_name, args, .{
         .inline_image = true,
         .record = self.capturing_for_save,
+        .moved = &saved.moved,
         .nav_note = true,
         .page_tools_seen = &self.ts.page_tools_seen,
         .tree_seen = &self.ts.tree_seen,
@@ -2456,7 +2468,6 @@ fn toolOutcome(self: *Agent, allocator: std.mem.Allocator, tool_name: []const u8
     });
     saved.selector = result.selector;
     saved.replay_args = result.replay_args;
-    saved.navigated = result.navigated;
     saved.no_data = result.no_data;
     if (is_target and !result.is_error) {
         const t = &self.prompt_target.?;
@@ -2710,6 +2721,30 @@ test "replayArgs: a backendNodeId still becomes the resolved selector" {
     const rewritten = replayArgs(aa, args, .{ .selector = "#main" }).?;
     try std.testing.expect(rewritten.object.get("backendNodeId") == null);
     try std.testing.expectEqualStrings("#main", rewritten.object.get("selector").?.string);
+}
+
+test "saveCommand: a call left out of the script still records the page it opened" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    var recorder: Recorder = .init(std.testing.allocator);
+    defer recorder.deinit();
+
+    const dropped = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"https://example.com/","timeout":5000,"schema":{"t":"+ p"}}
+    , .{});
+    const kept = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"https://example.com/","schema":{"t":"p"}}
+    , .{});
+    try recorder.record(saveCommand(aa, .extract, dropped, .{ .keep = false, .moved = true }).?, true);
+    try recorder.record(saveCommand(aa, .extract, kept, .{ .keep = true, .moved = false }).?, false);
+    try std.testing.expectEqualStrings(
+        "const page = new Page();\nawait page.goto({ url: \"https://example.com/\", timeout: 5000 });\npage.extract({ t: \"p\" });\n",
+        recorder.bytes(),
+    );
+
+    try std.testing.expect(saveCommand(aa, .extract, dropped, .{ .keep = false, .moved = false }) == null);
 }
 
 test "readsOnly: scripts that act on a page are not replayed" {
