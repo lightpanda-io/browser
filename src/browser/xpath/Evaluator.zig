@@ -737,7 +737,8 @@ fn cmpBool(a: bool, b: bool, op: ast.BinOpKind) bool {
     return switch (op) {
         .eq => a == b,
         .neq => a != b,
-        else => unreachable,
+        // <, > etc. compare booleans as numbers
+        else => cmpNumber(@floatFromInt(@intFromBool(a)), @floatFromInt(@intFromBool(b)), op),
     };
 }
 
@@ -816,6 +817,9 @@ test "Evaluator: cmpBool" {
     try testing.expect(cmpBool(true, true, .eq));
     try testing.expect(!cmpBool(true, false, .eq));
     try testing.expect(cmpBool(true, false, .neq));
+    try testing.expect(cmpBool(false, true, .lt));
+    try testing.expect(!cmpBool(true, true, .lt));
+    try testing.expect(cmpBool(true, true, .gte));
 }
 
 test "Evaluator: predicateMatches numeric vs boolean" {

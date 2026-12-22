@@ -2565,8 +2565,8 @@ fn revealInScrollContainers(self: *Element, block: ScrollAlign, inline_align: Sc
         const top = block.delta(target.y, self.boxAxis(frame, .height), box.y, container.clientAxis(frame, .height));
         if (left != 0 or top != 0) {
             _ = container.writeScroll(.{ .by = .{
-                .left = if (left != 0) @intFromFloat(left) else null,
-                .top = if (top != 0) @intFromFloat(top) else null,
+                .left = if (left != 0) std.math.lossyCast(i32, left) else null,
+                .top = if (top != 0) std.math.lossyCast(i32, top) else null,
             } }, frame) catch {};
         }
     }
@@ -2670,8 +2670,7 @@ fn clampScroll(self: *Element, frame: *Frame, comptime axis: Axis, target: i64) 
     if (clamped < 0) {
         clamped = 0;
     } else if (self.scrollExtent(frame, axis)) |extent| {
-        const max: i64 = @floor(extent);
-        clamped = @min(clamped, max);
+        clamped = @min(clamped, std.math.lossyCast(i64, @floor(extent)));
     }
     return @intCast(@min(clamped, std.math.maxInt(u32)));
 }

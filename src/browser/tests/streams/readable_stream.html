@@ -1345,3 +1345,24 @@
     testing.expectEqual('hi', sync_start);
   });
 </script>
+
+<script id=high_water_mark_is_a_double>
+{
+  const sizes = (highWaterMark) => {
+    const seen = [];
+    new ReadableStream({
+      start(c) {
+        seen.push(c.desiredSize);
+        c.enqueue(1);
+        seen.push(c.desiredSize);
+      },
+    }, { highWaterMark });
+    return seen;
+  };
+  testing.expectEqual([2147483648, 2147483647], sizes(2 ** 31));
+  testing.expectEqual([1.5, 0.5], sizes(1.5));
+  testing.expectEqual([Infinity, Infinity], sizes(Infinity));
+  testing.expectError('RangeError', () => sizes(-1));
+  testing.expectError('RangeError', () => sizes(NaN));
+}
+</script>

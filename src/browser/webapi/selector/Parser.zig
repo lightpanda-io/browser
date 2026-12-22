@@ -325,7 +325,11 @@ fn absolutize(arena: Allocator, selector: Selector.Selector, combinator: Combina
 fn parsePart(self: *Parser, arena: Allocator) !Part {
     return switch (self.peek()) {
         '#' => .{ .id = try self.id(arena) },
-        '.' => .{ .class = try self.class(arena) },
+        '.' => blk: {
+            const name = try self.class(arena);
+            // An escaped separator (.a\20 b): no class has one in its name
+            break :blk if (std.mem.findAny(u8, name, "\t\n\x0C\r ") != null) .never else .{ .class = name };
+        },
         '*' => blk: {
             self.input = self.input[1..];
             break :blk .universal;
@@ -2251,7 +2255,7 @@ test "Selector: Parser escaped newline ends an identifier" {
     }
 }
 
-test "Selector: Parser.attribute values that can never match" {
+test "Selector: Parser.parts that can never match" {
     const arena = testing.arena_allocator;
 
     const never = [_][]const u8{ "[a^=\"\"]", "[a$=\"\"]", "[a*=\"\" i]", "[a~=\"\"]", "[a~=\"b c\"]", "[a~=\"b\\9 c\"]" };
@@ -2259,6 +2263,12 @@ test "Selector: Parser.attribute values that can never match" {
         var parser = Parser{ .input = input };
         const part = try parser.attribute(arena);
         try testing.expectEqual(.never, std.meta.activeTag(part));
+    }
+
+    const never_class = [_][]const u8{ ".a\\ b", ".a\\20 b", ".\\9 a" };
+    for (never_class) |input| {
+        var parser = Parser{ .input = input };
+        try testing.expectEqual(.never, std.meta.activeTag(try parser.parsePart(arena)));
     }
 
     // = and |= with an empty value can still match an empty attribute

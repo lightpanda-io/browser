@@ -65,3 +65,14 @@
   testing.expectEqual('deep-span', outerDiv.querySelector('.level1 .level2 span').id);
 }
 </script>
+
+<p id=two-classes class="a b"></p>
+<script id=escaped_separator_in_class>
+{
+  // One class whose name has a space, which no element can have
+  for (const selector of ['.a\\ b', '.a\\20 b']) {
+    testing.expectEqual(null, document.querySelector(selector));
+    testing.expectEqual(true, $('#two-classes').matches(`:not(${selector})`));
+  }
+}
+</script>

@@ -192,3 +192,21 @@
   testing.expectEqual(null, r.iterateNext());
 }
 </script>
+
+<script id=node_set_and_boolean>
+{
+  // Relational operators compare the booleans as numbers
+  const cases = {
+    '//p < true()': false,
+    '//p <= true()': true,
+    '//p > false()': true,
+    '//nope < true()': true,
+    '//nope >= false()': true,
+    'true() > //nope': true,
+    'false() < //p': true,
+  };
+  for (const [expr, expected] of Object.entries(cases)) {
+    testing.expectEqual(expected, document.evaluate(expr, document, null, XPathResult.BOOLEAN_TYPE, null).booleanValue);
+  }
+}
+</script>

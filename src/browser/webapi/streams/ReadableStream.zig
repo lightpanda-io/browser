@@ -66,12 +66,15 @@ const UnderlyingSource = struct {
 };
 
 const QueueingStrategy = struct {
-    highWaterMark: u32 = 1,
+    highWaterMark: f64 = 1,
     size: ?js.Function = null,
 };
 
 pub fn init(src_: ?UnderlyingSource, strategy_: ?QueueingStrategy, exec: *const Execution) !*ReadableStream {
     const strategy: QueueingStrategy = strategy_ orelse .{};
+    if (std.math.isNan(strategy.highWaterMark) or strategy.highWaterMark < 0) {
+        return error.RangeError;
+    }
 
     const self = try exec._factory.create(ReadableStream{
         ._execution = exec.handle(),
