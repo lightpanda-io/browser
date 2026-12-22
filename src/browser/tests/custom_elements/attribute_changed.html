@@ -61,6 +61,19 @@
 
     el.setAttribute('watched', 'value');
     testing.expectEqual(1, callbackCalls.length);
+
+    // Reusing the stored bytes must still report the write and keep the Attr live.
+    const attr = el.getAttributeNode('watched');
+    const observer = new MutationObserver(() => {});
+    observer.observe(el, { attributes: true, attributeOldValue: true });
+    el.setAttribute('watched', 'value');
+    testing.expectEqual(2, callbackCalls.length);
+    testing.expectEqual('value', callbackCalls[1].oldValue);
+    testing.expectEqual('value', callbackCalls[1].newValue);
+    testing.expectEqual(['value'], observer.takeRecords().map(record => record.oldValue));
+    observer.disconnect();
+    el.setAttribute('watched', 'other');
+    testing.expectEqual('other', attr.value);
 }
 
 {
