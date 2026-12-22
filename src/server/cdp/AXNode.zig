@@ -1489,14 +1489,14 @@ fn writeAccessibleNameFallback(node: *DOMNode, writer: *std.Io.Writer, frame: *c
     }
 }
 
-/// Pre-order walk tracking the outermost aria-hidden or inert ancestor and the
-/// nearest ancestor bearing a non-empty `aria-disabled` attribute, since
-/// TreeWalker leaves subtrees without saying so. CSS needs no tracking: the
 const AriaDisabledAncestor = struct {
     node: *DOMNode,
     state: bool,
 };
 
+/// Pre-order walk tracking the outermost aria-hidden or inert ancestor and the
+/// nearest ancestor bearing a non-empty `aria-disabled` attribute, since
+/// TreeWalker leaves subtrees without saying so. CSS needs no tracking: the
 /// StyleManager resolves it through flat-tree ancestors. Walks the flat tree,
 /// like Chrome's AX tree: shadow content under its host, slotted nodes under
 /// their slot, unslotted light children skipped.
@@ -3116,5 +3116,41 @@ test "AXNode: aria-disabled propagation, overrides, role gating, settable, optio
         const reg = try registry.register(el.asNode());
         const ax = findByBackendId(nodes, reg.id) orelse return error.NodeNotFound;
         try testing.expectEqual(null, nodeProperty(ax, "disabled"));
+    }
+}
+
+test "AXNode: an ancestors walk follows each node's own aria-disabled ancestor" {
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("cdp/aria_disabled_ancestors.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    const doc = frame.window._document;
+
+    var label_index: Label.LabelByForIndex = .{};
+    const temp_arena = try frame.getArena("AXNode");
+    defer temp_arena.release();
+
+    const cases = [_]struct { id: []const u8, disabled: []const bool }{
+        // The button, then each enclosing group, innermost first.
+        .{ .id = "inherits", .disabled = &.{ true, true, false, true } },
+        .{ .id = "overrides", .disabled = &.{ false, true, false, true } },
+    };
+    for (cases) |case| {
+        const el = doc.getElementById(case.id) orelse return error.ElementNotFound;
+        const json = try std.json.Stringify.valueAlloc(testing.arena_allocator, Writer{
+            .root = try registry.register(el.asNode()),
+            .registry = &registry,
+            .frame = frame,
+            .label_index = &label_index,
+            .temp_arena = temp_arena,
+            .scope = .ancestors,
+        }, .{});
+        const nodes = (try std.json.parseFromSliceLeaky(std.json.Value, testing.arena_allocator, json, .{})).array.items;
+        for (case.disabled, nodes[0..case.disabled.len]) |expected, node| {
+            try testing.expectEqual(expected, nodeProperty(node.object, "disabled") != null);
+        }
     }
 }
