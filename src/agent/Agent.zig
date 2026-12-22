@@ -815,7 +815,8 @@ fn runRepl(self: *Agent) void {
                     }
                 }
                 self.terminal.beginTool(tc.name(), slash_split.?.rest);
-                const result = self.runCommand(aa, tc);
+                var moved = false;
+                const result = self.runCommand(aa, tc, &moved);
                 self.terminal.endTool();
 
                 // Tried before checking the key: the replay path needs none.
@@ -835,13 +836,11 @@ fn runRepl(self: *Agent) void {
                 }
 
                 self.printCommandResult(tc, result);
-                if (!result.is_error) {
-                    const replayable = replayArgs(aa, tc.args, .{
-                        .selector = result.selector,
-                        .replay_args = result.replay_args,
-                    });
-                    if (saveCommand(aa, tc.tool, replayable, result.movedPage())) |to_record| self.recordSaveCommand(to_record, result.movedPage());
-                }
+                const replayable = replayArgs(aa, tc.args, .{
+                    .selector = result.selector,
+                    .replay_args = result.replay_args,
+                });
+                if (saveCommand(aa, tc.tool, replayable, .{ .keep = !result.is_error, .moved = moved })) |to_record| self.recordSaveCommand(to_record, moved);
                 const seen = tc.forModel(aa, command_text) catch continue :repl;
                 self.recordSlashToolCall(seen.line, tc.name(), seen.args, result) catch |err| {
                     self.terminal.printWarning("LLM conversation out of sync (/{s}: {s}); next prompt may not see this action", .{ tc.name(), @errorName(err) });
@@ -1241,7 +1240,7 @@ const PathAndMode = struct { path: []const u8, mode: save.Mode };
 const SavedCall = struct {
     selector: ?[]const u8 = null,
     replay_args: ?[]const u8 = null,
-    /// The call took the page to its `url` (`ToolResult.movedPage`).
+    /// The call took the page to its `url` (`CallOpts.moved`).
     moved: bool = false,
     /// Pinned prompt args as the call ran (conversation arena).
     args: ?std.json.Value = null,
@@ -1801,12 +1800,19 @@ fn navigationGoto(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.V
     return Command.fromToolCall(.goto, .{ .object = obj });
 }
 
-/// What `/save` records for a call: the call itself when it is recorded, else
-/// the `goto` a navigating read performed. Null when there is nothing to replay.
-fn saveCommand(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, moved: bool) ?Command {
+const SaveOpts = struct {
+    /// False for a call the script leaves out: it failed, or a later `extract`
+    /// answered instead. Later calls still ran on the page it opened.
+    keep: bool,
+    moved: bool,
+};
+
+/// What `/save` records for a call: the call itself when it is kept and
+/// recorded, else the `goto` it performed. Null when there is nothing to replay.
+fn saveCommand(arena: std.mem.Allocator, tool: BrowserTool, args: ?std.json.Value, opts: SaveOpts) ?Command {
     const cmd = Command.fromToolCall(tool, args);
-    if (cmd.isRecorded()) return cmd;
-    return navigationGoto(arena, tool, args, moved);
+    if (opts.keep and cmd.isRecorded()) return cmd;
+    return navigationGoto(arena, tool, args, opts.moved);
 }
 
 fn recordSaveComment(self: *Agent, comment: []const u8) void {
@@ -1906,9 +1912,9 @@ fn printSlashHelp(self: *Agent, arena: std.mem.Allocator, target: []const u8) vo
     if (tool_schema.tool == .login) self.terminal.printInfo("{s}", .{Command.bare_login_help});
 }
 
-fn runCommand(self: *Agent, arena: std.mem.Allocator, tc: Command.ToolCall) browser_tools.ToolResult {
+fn runCommand(self: *Agent, arena: std.mem.Allocator, tc: Command.ToolCall, moved: *bool) browser_tools.ToolResult {
     // The terminal can't show an image, but the conversation can.
-    return browser_tools.call(arena, self.ts.session, &self.ts.registry, tc.name(), tc.args, .{ .inline_image = self.ai_client != null, .record = true, .nav_note = true, .page_tools_seen = &self.ts.page_tools_seen, .tree_seen = &self.ts.tree_seen, .source = .user }) catch |err| .{
+    return browser_tools.call(arena, self.ts.session, &self.ts.registry, tc.name(), tc.args, .{ .inline_image = self.ai_client != null, .record = true, .moved = moved, .nav_note = true, .page_tools_seen = &self.ts.page_tools_seen, .tree_seen = &self.ts.tree_seen, .source = .user }) catch |err| .{
         .text = switch (err) {
             error.OutOfMemory => "out of memory",
             error.FrameNotLoaded => "no page loaded — run /goto <url> first",
@@ -2208,21 +2214,18 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
 
         var recorded_any = false;
         for (result.tool_calls_made, 0..) |tc, i| {
-            if (tc.is_error) continue;
             const tool = std.meta.stringToEnum(BrowserTool, tc.name) orelse continue;
-            if (answer_extract) |idx| {
-                if (tool == .extract and idx != i) continue;
-            }
+            const keep = !tc.is_error and (tool != .extract or answer_extract == i);
             const ca = self.conversation.arena.allocator();
             const saved: SavedCall = if (i < self.save_calls.items.len) self.save_calls.items[i] else .{};
             const call_args = saved.args orelse (zenai.provider.ToolCall.parseArguments(ca, tc.arguments) catch null);
             const args = browser_tools.normalizeArgs(ca, tool, call_args) catch call_args;
-            const cmd = saveCommand(ca, tool, replayArgs(ca, args, saved), saved.moved) orelse continue;
+            const cmd = saveCommand(ca, tool, replayArgs(ca, args, saved), .{ .keep = keep, .moved = saved.moved }) orelse continue;
             if (!recorded_any) {
                 if (input.record_comment) |c| self.recordSaveComment(c);
                 recorded_any = true;
             }
-            if (tool == .extract and saved.no_data) {
+            if (keep and tool == .extract and saved.no_data) {
                 self.recordSaveComment("This extract returned no data: its selectors match nothing on the page.");
             }
             self.recordSaveCommand(cmd, saved.moved);
@@ -2457,6 +2460,7 @@ fn toolOutcome(self: *Agent, allocator: std.mem.Allocator, tool_name: []const u8
     const result = try browser_tools.call(allocator, self.ts.session, &self.ts.registry, tool_name, args, .{
         .inline_image = true,
         .record = self.capturing_for_save,
+        .moved = &saved.moved,
         .nav_note = true,
         .page_tools_seen = &self.ts.page_tools_seen,
         .tree_seen = &self.ts.tree_seen,
@@ -2464,7 +2468,6 @@ fn toolOutcome(self: *Agent, allocator: std.mem.Allocator, tool_name: []const u8
     });
     saved.selector = result.selector;
     saved.replay_args = result.replay_args;
-    saved.moved = result.movedPage();
     saved.no_data = result.no_data;
     if (is_target and !result.is_error) {
         const t = &self.prompt_target.?;
@@ -2718,6 +2721,30 @@ test "replayArgs: a backendNodeId still becomes the resolved selector" {
     const rewritten = replayArgs(aa, args, .{ .selector = "#main" }).?;
     try std.testing.expect(rewritten.object.get("backendNodeId") == null);
     try std.testing.expectEqualStrings("#main", rewritten.object.get("selector").?.string);
+}
+
+test "saveCommand: a call left out of the script still records the page it opened" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    var recorder: Recorder = .init(std.testing.allocator);
+    defer recorder.deinit();
+
+    const dropped = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"https://example.com/","timeout":5000,"schema":{"t":"+ p"}}
+    , .{});
+    const kept = try std.json.parseFromSliceLeaky(std.json.Value, aa,
+        \\{"url":"https://example.com/","schema":{"t":"p"}}
+    , .{});
+    try recorder.record(saveCommand(aa, .extract, dropped, .{ .keep = false, .moved = true }).?, true);
+    try recorder.record(saveCommand(aa, .extract, kept, .{ .keep = true, .moved = false }).?, false);
+    try std.testing.expectEqualStrings(
+        "const page = new Page();\nawait page.goto({ url: \"https://example.com/\", timeout: 5000 });\npage.extract({ t: \"p\" });\n",
+        recorder.bytes(),
+    );
+
+    try std.testing.expect(saveCommand(aa, .extract, dropped, .{ .keep = false, .moved = false }) == null);
 }
 
 test "readsOnly: scripts that act on a page are not replayed" {

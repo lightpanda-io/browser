@@ -440,12 +440,8 @@ pub fn errorMessage(err: ToolError) []const u8 {
 pub const ToolResult = struct {
     text: []const u8,
     is_error: bool = false,
-    /// The call left a different document current, so `--save` records the
-    /// navigation a read tool's `url` made rather than one it skipped.
+    /// The call left a different document current.
     navigated: bool = false,
-    /// The call's `url` only moved the loaded document to another fragment.
-    /// `navigated` stays false, but `--save` still replays it as a `goto`.
-    fragment_jump: bool = false,
     /// Only set when the caller passed `CallOpts.inline_image`.
     image: ?lp.screenshot.Prepared = null,
     /// Resolved before the action runs, because a navigation takes the node
@@ -467,11 +463,6 @@ pub const ToolResult = struct {
     /// What an in-band failure was, when something names it. Implies
     /// `is_error`; without it a client sees `tool_error`.
     failure: ?ErrorCode = null,
-
-    /// The call took the page somewhere a replay has to `goto` as well.
-    pub fn movedPage(self: *const ToolResult) bool {
-        return self.navigated or self.fragment_jump;
-    }
 
     pub fn errorCode(self: *const ToolResult) ?ErrorCode {
         if (!self.is_error) return null;
@@ -533,6 +524,10 @@ pub const CallOpts = struct {
     /// Fill in `ToolResult.selector`: a registry id means nothing in a later
     /// session, so `--save` cannot replay a call that used one.
     record: bool = false,
+    /// Set to whether the call left another page loaded, or the same one at
+    /// another fragment, so a replay has to `goto` there as well. Not in
+    /// `ToolResult` because a call can move the page and then return an error.
+    moved: ?*bool = null,
     /// Scripts parse the text, so only model-facing callers set it.
     nav_note: bool = false,
     /// Set by model-facing callers so results report the page's WebMCP
@@ -782,7 +777,15 @@ fn callInner(
 
     const loader_before = if (session.currentFrame()) |f| f._loader_id else null;
     // Before dispatch: once the jump lands, the frame is already at the url.
-    const fragment_jump = tool.navigatesToUrl() and jumpsFragment(arena, session.currentFrame(), substituted);
+    const jumps_from: ?[]const u8 = if (tool.navigatesToUrl() and jumpsFragment(arena, session.currentFrame(), substituted))
+        try arena.dupe(u8, session.currentFrame().?.url)
+    else
+        null;
+    defer if (opts.moved) |moved| {
+        moved.* = if (session.currentFrame()) |frame| isLoaded(frame) and
+            (frame._loader_id != loader_before or
+                (jumps_from != null and !std.mem.eql(u8, jumps_from.?, frame.url))) else false;
+    };
     var result = dispatch(arena, session, registry, tool, substituted, opts) catch |err| {
         if (err == error.NavigationFailed) {
             if (formatNavigationError(arena, session)) |text|
@@ -796,7 +799,6 @@ fn callInner(
     };
     result.selector = selector;
     if (session.currentFrame()) |frame| result.navigated = frame._loader_id != loader_before;
-    result.fragment_jump = fragment_jump and !result.navigated;
     if (opts.nav_note) {
         if (session.currentFrame()) |frame| {
             if (result.navigated) {
@@ -3862,30 +3864,53 @@ test "tools: a navigation that keeps the frame id counts as navigated" {
     try std.testing.expect(std.mem.startsWith(u8, left.text, "HTTP 404 Not Found: this is likely an error"));
 }
 
-test "tools: a url that only changes the fragment is a fragment jump" {
-    var registry: NodeRegistry = .init(std.testing.allocator);
-    defer registry.deinit();
-
-    const session = testing.test_session;
-    defer if (session.primaryPage()) |page| page.close();
-
+test "tools: moved reports the page a call opened, even when it failed" {
     const aa = testing.arena_allocator;
-    const opts: CallOpts = .{ .source = .user };
-    const url = "http://localhost:9582/src/browser/tests/mcp_actions.html";
+    const session = testing.test_session;
+    const page = "http://localhost:9582/src/browser/tests/mcp_actions.html";
+    const Step = struct { tool: []const u8 = "extract", args: []const u8, moved: bool, fails: bool = false };
+    const ok = "\"schema\":{\"btn\":\"#btn\"}}";
+    const bad = "\"schema\":{\"btn\":\"+ p\"}}";
 
-    const loaded = try call(aa, session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa, "{\"url\":\"" ++ url ++ "\",\"schema\":{\"btn\":\"#btn\"}}", .{}), opts);
-    try std.testing.expect(loaded.navigated and !loaded.fragment_jump and loaded.movedPage());
-
-    const here = try call(aa, session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa, "{\"url\":\"" ++ url ++ "\",\"schema\":{\"btn\":\"#btn\"}}", .{}), opts);
-    try std.testing.expect(!here.movedPage());
-
-    const jumped = try call(aa, session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa, "{\"url\":\"" ++ url ++ "#/route\",\"schema\":{\"btn\":\"#btn\"}}", .{}), opts);
-    try std.testing.expect(!jumped.navigated and jumped.fragment_jump);
-
-    const relative = try call(aa, session, &registry, "extract", try std.json.parseFromSliceLeaky(std.json.Value, aa,
-        \\{"url":"#/other","schema":{"btn":"#btn"}}
-    , .{}), opts);
-    try std.testing.expect(!relative.navigated and relative.fragment_jump);
+    // Each case starts without a page.
+    const cases = [_][]const Step{
+        &.{
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ ok, .moved = true },
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ ok, .moved = false },
+            .{ .args = "{\"url\":\"" ++ page ++ "#/route\"," ++ ok, .moved = true },
+            .{ .args = "{\"url\":\"#/other\"," ++ ok, .moved = true },
+            .{ .args = "{\"url\":\"#/failed\"," ++ bad, .moved = true, .fails = true },
+            // Refused before the jump.
+            .{ .args = "{\"url\":\"#/never\",\"schema\":1}", .moved = false, .fails = true },
+        },
+        &.{
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ bad, .moved = true, .fails = true },
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ ok, .moved = false },
+        },
+        // Fails with a Zig error rather than in-band.
+        &.{
+            .{ .tool = "markdown", .args = "{\"url\":\"" ++ page ++ "\",\"selector\":\"#missing\"}", .moved = true, .fails = true },
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ ok, .moved = false },
+        },
+        // The navigation itself failed, so a retry navigates again.
+        &.{
+            .{ .args = "{\"url\":\"http://localhost:65534/\"," ++ ok, .moved = false, .fails = true },
+            .{ .args = "{\"url\":\"" ++ page ++ "\"," ++ ok, .moved = true },
+        },
+    };
+    for (cases) |steps| {
+        var registry: NodeRegistry = .init(std.testing.allocator);
+        defer registry.deinit();
+        defer if (session.primaryPage()) |p| p.close();
+        for (steps) |step| {
+            errdefer std.debug.print("step: {s} {s}\n", .{ step.tool, step.args });
+            var moved = !step.moved;
+            const args = try std.json.parseFromSliceLeaky(std.json.Value, aa, step.args, .{});
+            const failed = if (call(aa, session, &registry, step.tool, args, .{ .moved = &moved, .source = .user })) |r| r.is_error else |_| true;
+            try std.testing.expectEqual(step.fails, failed);
+            try std.testing.expectEqual(step.moved, moved);
+        }
+    }
 }
 
 test "tools: callPageTool runs the page's WebMCP tools" {
