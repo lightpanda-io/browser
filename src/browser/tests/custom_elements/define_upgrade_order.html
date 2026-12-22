@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<body>
+<script src="../testing.js"></script>
+
+<order-a id="a1"></order-a><order-a id="a2"></order-a>
+<order-b id="b1" x="1"></order-b><order-b id="b2" x="2"></order-b><order-b id="b3" x="3"></order-b>
+<order-c id="c1"></order-c><order-c id="c2"></order-c><order-c id="c3"></order-c>
+<script id="upgrade_order">
+{
+    // Each element's attributeChanged and connected callbacks run before
+    // the next element is constructed.
+    const log = [];
+    customElements.define('order-a', class extends HTMLElement {
+        constructor() { super(); log.push(this.id); }
+    });
+    customElements.define('order-b', class extends HTMLElement {
+        static observedAttributes = ['x'];
+        constructor() { super(); log.push(this.id); }
+        attributeChangedCallback(name, oldValue, newValue) { log.push(`ac:${this.id}:${newValue}`); }
+        connectedCallback() { log.push('cc:' + this.id); }
+    });
+    customElements.define('order-c', class extends HTMLElement {
+        constructor() { super(); log.push(this.id); }
+    });
+    testing.expectEqual([
+        'a1', 'a2',
+        'b1', 'ac:b1:1', 'cc:b1',
+        'b2', 'ac:b2:2', 'cc:b2',
+        'b3', 'ac:b3:3', 'cc:b3',
+        'c1', 'c2', 'c3',
+    ], log);
+}
+</script>
+
+<script id="tree_order">
+{
+    // Upgrades follow shadow-including tree order, not creation order.
+    const els = {};
+    for (const id of ['d5', 'd4', 'd3', 'd2', 'd1']) {
+        els[id] = document.createElement('order-d');
+        els[id].id = id;
+    }
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const container = document.createElement('div');
+    document.body.append(container);
+    container.append(els.d1, host, els.d5);
+    host.append(els.d4);
+    shadow.append(els.d2);
+    els.d2.append(els.d3);
+
+    const log = [];
+    customElements.define('order-d', class extends HTMLElement {
+        constructor() { super(); log.push(this.id); }
+        connectedCallback() { log.push('cc:' + this.id); }
+    });
+    testing.expectEqual([
+        'd1', 'cc:d1', 'd2', 'cc:d2', 'd3', 'cc:d3', 'd4', 'cc:d4', 'd5', 'cc:d5',
+    ], log);
+    container.remove();
+}
+</script>
+
+<order-e id="e1"></order-e><order-e id="e2"></order-e><order-e id="e3"></order-e>
+<script id="disconnected_during_upgrade">
+{
+    // Candidates are collected before any constructor runs, so one that an
+    // earlier constructor disconnects is still upgraded.
+    const log = [];
+    class OrderE extends HTMLElement {
+        constructor() {
+            super();
+            log.push(this.id);
+            if (this.id === 'e1') {
+                document.getElementById('e2').remove();
+            }
+        }
+        connectedCallback() { log.push('cc:' + this.id); }
+    }
+    const e2 = document.getElementById('e2');
+    customElements.define('order-e', OrderE);
+    testing.expectEqual(['e1', 'cc:e1', 'e2', 'e3', 'cc:e3'], log);
+    testing.expectEqual(true, e2 instanceof OrderE);
+    testing.expectEqual(false, e2.isConnected);
+}
+</script>
+
+<div id="builtins"><button is="order-f" id="f1"></button><button is="order-f" id="f2"></button></div>
+<script id="built_in_order">
+{
+    const f0 = document.createElement('button', { is: 'order-f' });
+    f0.id = 'f0';
+    const f3 = document.createElement('button', { is: 'order-f' });
+    f3.id = 'f3';
+    const builtins = document.getElementById('builtins');
+    builtins.prepend(f0);
+    builtins.append(f3);
+
+    const log = [];
+    customElements.define('order-f', class extends HTMLButtonElement {
+        constructor() { super(); log.push(this.id); }
+        connectedCallback() { log.push('cc:' + this.id); }
+    }, { extends: 'button' });
+    testing.expectEqual([
+        'f0', 'cc:f0', 'f1', 'cc:f1', 'f2', 'cc:f2', 'f3', 'cc:f3',
+    ], log);
+}
+</script>
+
+<div id="reinserted"><order-g id="g1"></order-g><order-g id="g2"></order-g><order-g id="g3"></order-g><p is="order-h" id="h1"></p><p is="order-h" id="h2"></p><p is="order-h" id="h3"></p></div>
+<script id="upgraded_by_earlier_constructor">
+{
+    // Re-inserting a later candidate upgrades it right away. It must not be
+    // constructed a second time.
+    const log = [];
+    const container = document.getElementById('reinserted');
+    function reinsert(id) {
+        const later = document.getElementById(id);
+        later.remove();
+        container.append(later);
+        log.push('moved');
+    }
+    customElements.define('order-g', class extends HTMLElement {
+        constructor() { super(); log.push(this.id); if (this.id === 'g1') reinsert('g3'); }
+        connectedCallback() { log.push('cc:' + this.id); }
+    });
+    customElements.define('order-h', class extends HTMLParagraphElement {
+        constructor() { super(); log.push(this.id); if (this.id === 'h1') reinsert('h3'); }
+        connectedCallback() { log.push('cc:' + this.id); }
+    }, { extends: 'p' });
+    testing.expectEqual([
+        'g1', 'g3', 'cc:g3', 'moved', 'cc:g1', 'g2', 'cc:g2',
+        'h1', 'h3', 'cc:h3', 'moved', 'cc:h1', 'h2', 'cc:h2',
+    ], log);
+}
+</script>
+
+<iframe id="other_realm"></iframe>
+<order-i id="i1"></order-i><order-i id="i2"></order-i><order-i id="i3"></order-i>
+<script id="moved_to_iframe_during_upgrade">
+{
+    // The iframe's registry has no definition, so the move itself upgrades
+    // nothing. The candidate is still upgraded when its turn comes.
+    const log = [];
+    class OrderI extends HTMLElement {
+        constructor() {
+            super();
+            log.push(this.id);
+            if (this.id === 'i1') {
+                document.getElementById('other_realm').contentDocument.body.append(i2);
+            }
+        }
+        connectedCallback() { log.push('cc:' + this.id); }
+    }
+    const i2 = document.getElementById('i2');
+    customElements.define('order-i', OrderI);
+    testing.expectEqual(['i1', 'cc:i1', 'i2', 'cc:i2', 'i3', 'cc:i3'], log);
+    testing.expectEqual(true, i2 instanceof OrderI);
+
+    // Same when the definition exists before the move.
+    const late = document.createElement('order-j');
+    let constructed = 0;
+    customElements.define('order-j', class extends HTMLElement {
+        constructor() { super(); constructed++; }
+    });
+    document.getElementById('other_realm').contentDocument.body.append(late);
+    testing.expectEqual(0, constructed);
+    document.body.append(late);
+    testing.expectEqual(1, constructed);
+    testing.expectEqual(true, late.matches(':defined'));
+}
+</script>
+
+<order-x id="x1"></order-x>
+<script id="built_in_skips_autonomous">
+{
+    // A customized built-in only upgrades elements of the tag it extends.
+    let constructed = 0;
+    customElements.define('order-x', class extends HTMLButtonElement {
+        constructor() { super(); constructed++; }
+    }, { extends: 'button' });
+    testing.expectEqual(0, constructed);
+    testing.expectEqual(false, document.getElementById('x1').matches(':defined'));
+}
+</script>
