@@ -12,6 +12,19 @@
   fetched it again.
 -->
 
+<script>
+  // Registered before the links: their events can fire before a later script
+  // runs. load and error don't bubble, hence the capture.
+  let loaded = 0;
+  let errored = [];
+  document.addEventListener('load', (e) => {
+    if (e.target.tagName === 'LINK') {
+      loaded += 1;
+    }
+  }, true);
+  document.addEventListener('error', (e) => { errored.push(e.target.id); }, true);
+</script>
+
 <link rel="stylesheet" href="/serve-count/prescan_sheet.css">
 
 <script id="blocking">
@@ -42,18 +55,10 @@
 <link id="failed" rel="stylesheet" href="/serve-count/prescan_sheet_failed.css">
 
 <script id="events">
-  {
-    let loaded = 0;
-    let errored = [];
-    for (const link of document.querySelectorAll('link')) {
-      link.addEventListener('load', () => { loaded += 1; });
-      link.addEventListener('error', () => { errored.push(link.id); });
-    }
-    testing.onload(() => {
-      testing.expectEqual(2, loaded);
-      testing.expectEqual(['failed'], errored);
-    });
-  }
+  testing.onload(() => {
+    testing.expectEqual(2, loaded);
+    testing.expectEqual(['failed'], errored);
+  });
 </script>
 
 <script id="failed_serve_count" type=module>
