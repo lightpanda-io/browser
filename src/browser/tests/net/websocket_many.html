@@ -4,17 +4,22 @@
 <script src="../testing.js"></script>
 
 <script id=more_sockets_than_host_limit type=module>
-// Open sockets don't count toward --http-max-host-open (16 in tests)
+// Open sockets don't count toward --http-max-host-open (16 in tests). Opened
+// one at a time: Chrome throttles concurrent handshakes.
 {
   const state = await testing.async();
-  const sockets = Array.from({ length: 20 }, () => new WebSocket('ws://127.0.0.1:9584/'));
-  const opened = sockets.map((ws) => new Promise((resolve) => {
-    ws.addEventListener('open', () => resolve('open'));
-    ws.addEventListener('error', () => resolve('error'));
-  }));
-  Promise.all(opened).then(state.resolve);
+  const sockets = [];
+  const results = [];
+  for (let i = 0; i < 20; i++) {
+    const ws = new WebSocket('ws://127.0.0.1:9584/');
+    sockets.push(ws);
+    results.push(await new Promise((resolve) => {
+      ws.addEventListener('open', () => resolve('open'));
+      ws.addEventListener('error', () => resolve('error'));
+    }));
+  }
+  state.resolve();
 
-  const results = await state.promise;
   await state.done(() => {
     testing.expectEqual(Array(20).fill('open'), results);
     sockets.forEach((ws) => ws.close());
