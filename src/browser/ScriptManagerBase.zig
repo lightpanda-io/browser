@@ -899,6 +899,9 @@ pub const Script = struct {
                 .async => {
                     manager.async_scripts.remove(&self.node);
                     manager.ready_scripts.append(&self.node);
+                    self.queueHintEvent(.load);
+                    // Callbacks queued before the fetch ended go first
+                    return fe.frame._script_manager.evaluateSoon();
                 },
                 .@"defer" => {}, // stays in defer_scripts; drained in order
                 .ordered => {}, // stays in ordered_scripts; drained in order
