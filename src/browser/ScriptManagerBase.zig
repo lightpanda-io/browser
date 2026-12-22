@@ -677,7 +677,8 @@ pub const Script = struct {
     url: []const u8,
     arena: *lp.Arena,
 
-    // Where `script_cache` and decoded source live, when it isn't `arena`.
+    // A blocking fetch's response arena, adopted whole. It holds the body and
+    // the script cache.
     source_arena: ?*lp.Arena = null,
 
     // A module script's graph, from its first loadGraph.
@@ -802,15 +803,6 @@ pub const Script = struct {
         self.arena.release();
     }
 
-    // For what lives as long as the source (script cache, decoded text).
-    // Acquired on first use.
-    fn sourceAllocator(self: *Script) !Allocator {
-        if (self.source_arena == null) {
-            self.source_arena = try self.manager.acquireArena("SM.source");
-        }
-        return self.source_arena.?.allocator();
-    }
-
     pub fn setContentType(self: *Script, content_type: ?[]const u8) void {
         const mime = Mime.parse(content_type orelse return) catch return;
         self.encoding = .forLabel(mime.explicitCharset());
@@ -834,7 +826,7 @@ pub const Script = struct {
         if (encoding.isUtf8() and !std.mem.startsWith(u8, bytes, "\xFE\xFF") and !std.mem.startsWith(u8, bytes, "\xFF\xFE")) {
             return bytes;
         }
-        return h5e.decodeToUtf8(try self.sourceAllocator(), encoding.handle.?, bytes);
+        return h5e.decodeToUtf8(self.arena.allocator(), encoding.handle.?, bytes);
     }
 
     pub fn startCallback(transfer: *HttpClient.Transfer) !void {
@@ -881,8 +873,9 @@ pub const Script = struct {
         lp.assert(self.source.remote.items().len == 0, "ScriptManagerBase.Header buffer", .{ .len = self.source.remote.items().len });
 
         if (transfer.script_cache) |sc| {
-            // A redirect re-runs this callback; it reuses the arena.
-            const allocator = try self.sourceAllocator();
+            // A redirect re-runs this callback. The earlier copy stays in the
+            // arena until the script is freed.
+            const allocator = self.arena.allocator();
             self.script_cache = .{
                 .key = try allocator.dupe(u8, sc.key),
                 .bytes = if (sc.bytes) |b| try allocator.dupe(u8, b) else null,
