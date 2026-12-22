@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- Each frame has its own Navigation. An iframe's load must not add its URL to
+     the parent's: the parent's history.back() then loaded the iframe's URL. -->
+
+<script>
+  function loadFrame() {
+    return new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.onload = () => {
+        // Skip the load of the initial about:blank document.
+        if (frame.contentWindow.location.pathname !== '/echo_method') return;
+        frame.onload = null;
+        resolve(frame);
+      };
+      frame.src = '/echo_method';
+      document.body.appendChild(frame);
+    });
+  }
+
+  function back(win) {
+    return new Promise((resolve) => {
+      win.addEventListener('popstate', () => resolve(), { once: true });
+      win.history.back();
+    });
+  }
+</script>
+
+<!-- One block: Chrome's history.back() is joint across frames, so two blocks
+     running at the same time would traverse each other's entries. -->
+<script id=iframe_session_history type=module>
+  {
+    const state = await testing.async();
+    const start = location.href;
+    const length = history.length;
+    const entry = navigation.currentEntry;
+    const entries = navigation.entries().length;
+
+    const frame = await loadFrame();
+    const win = frame.contentWindow;
+    win.marker = 1;
+    const after_load = [history.length, navigation.entries().length, navigation.currentEntry === entry];
+    const shared = win.navigation === navigation;
+    // The load replaced the iframe's initial about:blank entry.
+    const inner = [win.navigation.entries().length, win.navigation.currentEntry.url === win.location.href];
+
+    // The parent goes back to its own entry, not to the iframe's URL.
+    history.pushState(null, '', '#top1');
+    const pushed = [location.hash, win.navigation.entries().length];
+    await back(window);
+    const after_back = [location.href, win.location.pathname];
+
+    // The iframe goes back through its own entries, not to the parent's URL.
+    win.history.pushState(null, '', '#a1');
+    win.location.hash = '#a2';
+    const inner_pushed = [win.location.hash, win.navigation.entries().length];
+    await back(win);
+    const inner_back1 = win.location.hash;
+    await back(win);
+    const inner_back2 = [win.location.pathname, win.location.hash, win.marker];
+    const top_after = [location.href, navigation.currentEntry === entry];
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual([length, entries, true], after_load);
+      testing.expectEqual(false, shared);
+      testing.expectEqual([1, true], inner);
+      testing.expectEqual(['#top1', 1], pushed);
+      testing.expectEqual([start, '/echo_method'], after_back);
+      testing.expectEqual(['#a2', 3], inner_pushed);
+      testing.expectEqual('#a1', inner_back1);
+      testing.expectEqual(['/echo_method', '', 1], inner_back2);
+      testing.expectEqual([start, true], top_after);
+    });
+  }
+</script>

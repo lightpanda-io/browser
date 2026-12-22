@@ -357,8 +357,7 @@ pub const NavigateEventResult = union(enum) {
 // ongoing one first.
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#inner-navigate-event-firing-algorithm
 pub fn fireNavigateEvent(self: *Navigation, params: NavigateEventParams, frame: *Frame) !NavigateEventResult {
-    // A page has one Navigation, shared by its iframes. An iframe's own
-    // navigations must not show up on it.
+    // TODO: Chrome also fires it in an iframe, on the iframe's Navigation.
     if (frame.parent != null) {
         return .not_fired;
     }
