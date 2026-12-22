@@ -57,4 +57,23 @@
   $('#row').style.width = '600px';
   testing.expectEqual(500, item.offsetWidth);
 </script>
+
+<script id=nested_wrapping_row>
+  // The least a wrapping row takes is its widest item, not all of them
+  const nested = (outer, inner = '') => {
+    root.innerHTML = `<div style="${outer}"><div id=inner style="display: flex; flex-wrap: wrap; gap: 0 10px; ${inner}"><div style="width: 180px; height: 10px; flex-shrink: 0"></div><div style="width: 160px; height: 10px; flex-shrink: 0"></div></div></div>`;
+    const rect = $('#inner').getBoundingClientRect();
+    return [rect.width, rect.height];
+  };
+  testing.expectEqual([300, 20], nested('display: flex; width: 300px'));
+  testing.expectEqual([300, 20], nested('display: flex; flex-wrap: wrap; width: 300px'));
+  testing.expectEqual([180, 20], nested('display: flex; width: 100px'));
+  testing.expectEqual([340, 20], nested('display: flex; width: 300px', 'padding: 0 80px'));
+  // It still takes one line where there's room
+  testing.expectEqual([350, 10], nested('display: flex; width: 400px'));
+  // And every item's width when it doesn't wrap
+  testing.expectEqual([350, 10], nested('display: flex; width: 300px', 'flex-wrap: nowrap'));
+  // A box sized by its content
+  testing.expectEqual([300, 20], nested('width: 300px', 'display: inline-flex'));
+</script>
 </body>
