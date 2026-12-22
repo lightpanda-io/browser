@@ -761,6 +761,10 @@ const InnerTextState = struct {
         if (n > self.pending_breaks) {
             self.pending_breaks = n;
         }
+        // A block boundary trims the whitespace on either side of it.
+        self.pre_w = false;
+        self.trim_left = true;
+        self.in_word = false;
     }
 
     fn flushBreaks(self: *InnerTextState) !void {
@@ -773,9 +777,25 @@ const InnerTextState = struct {
             }
         }
         self.pending_breaks = 0;
-        // A block boundary trims the whitespace on either side of it.
-        self.pre_w = false;
+    }
+
+    // An atomic inline sits on the line like a word. The collapsible spaces on
+    // either side of it are kept. e.g. `a <input> b` -> "a  b".
+    fn enterAtomicInline(self: *InnerTextState) !void {
+        if (self.pre_w) {
+            try self.flushBreaks();
+            try self.writer.writeByte(' ');
+            self.wrote_any = true;
+            self.pre_w = false;
+        }
         self.trim_left = true;
+        self.in_word = false;
+    }
+
+    fn leaveAtomicInline(self: *InnerTextState) void {
+        // Its trailing space ends its own line
+        self.pre_w = false;
+        self.trim_left = false;
         self.in_word = false;
     }
 
@@ -887,7 +907,7 @@ fn collectInnerText(self: *HtmlElement, state: *InnerTextState, row_group: bool)
     }
 }
 
-const Display = enum { skip, replaced, replaced_block, @"inline", block, block_p, transparent, row_group, table_cell, table_row };
+const Display = enum { skip, replaced, replaced_block, @"inline", atomic_inline, block, block_p, transparent, row_group, table_cell, table_row };
 
 fn handleChildElement(
     he: *HtmlElement,
@@ -917,13 +937,11 @@ fn handleChildElement(
     const display = innerTextDisplay(he, used, state.mode);
     switch (display) {
         .skip => return,
-        .replaced, .replaced_block => {
-            // `foo<img style="display:block">bar` is "foo\nbar"
-            if (display == .replaced_block) {
-                state.requireBreaks(1);
-            }
-            // `foo<img>bar` capitalizes to "FooBar"
-            state.in_word = false;
+        // `foo<img style="display:block">bar` is "foo\nbar"
+        .replaced_block => return state.requireBreaks(1),
+        .replaced => {
+            try state.enterAtomicInline();
+            state.leaveAtomicInline();
             return;
         },
         else => {},
@@ -947,6 +965,11 @@ fn handleChildElement(
     switch (display) {
         .skip, .replaced, .replaced_block => unreachable,
         .@"inline", .transparent => try he.collectInnerText(state, false),
+        .atomic_inline => {
+            try state.enterAtomicInline();
+            try he.collectInnerText(state, false);
+            state.leaveAtomicInline();
+        },
         .row_group => try he.collectInnerText(state, true),
         .block => {
             state.requireBreaks(1);
@@ -992,16 +1015,23 @@ fn innerTextDisplay(he: *HtmlElement, used: StyleManager.UsedDisplay, mode: Rend
         // WebDriver visible text includes a textarea's child text, which
         // represents its default value even after the user edits the control.
         .textarea => if (mode == .webdriver) .@"inline" else replaced(used),
-        else => switch (used) {
-            .none => .skip,
-            .block => .block,
-            .@"inline" => .@"inline",
-            // Neither adds a break of its own
-            .contents => .transparent,
-            .table_row_group => .row_group,
-            .table_cell => .table_cell,
-            .table_row => .table_row,
-        },
+        // Their UA display is inline-block, which our UA box doesn't model
+        .button, .select => if (used == .@"inline") .atomic_inline else fromUsed(used),
+        else => fromUsed(used),
+    };
+}
+
+fn fromUsed(used: StyleManager.UsedDisplay) Display {
+    return switch (used) {
+        .none => .skip,
+        .block => .block,
+        .@"inline" => .@"inline",
+        .atomic_inline => .atomic_inline,
+        // Neither adds a break of its own
+        .contents => .transparent,
+        .table_row_group => .row_group,
+        .table_cell => .table_cell,
+        .table_row => .table_row,
     };
 }
 
@@ -1089,7 +1119,10 @@ fn writeRenderedText(c: *Node.CData, state: *InnerTextState) !void {
     }
 
     if (isAllCollapsibleSpace(s)) {
-        state.pre_w = state.wrote_any and state.trim_left == false;
+        // Keeps a space already pending: `a <span></span> b` is "a b"
+        if (state.trim_left == false) {
+            state.pre_w = true;
+        }
         state.in_word = false;
         return;
     }
@@ -1124,7 +1157,7 @@ fn writePreLine(s: []const u8, state: *InnerTextState) !void {
             state.trim_left = true;
             state.in_word = false;
         } else if (Node.CData.isCollapsibleSpace(ch)) {
-            if (state.wrote_any and state.trim_left == false) {
+            if (state.trim_left == false) {
                 state.pre_w = true;
             }
             state.in_word = false;

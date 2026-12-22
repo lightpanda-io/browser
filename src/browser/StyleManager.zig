@@ -6436,6 +6436,7 @@ pub const UsedDisplay = enum {
     contents,
     block,
     @"inline",
+    atomic_inline,
     table_cell,
     table_row,
     table_row_group,
@@ -6451,7 +6452,8 @@ pub fn usedBox(self: *StyleManager, el: *Element) UsedDisplay {
     const kind: UsedDisplay = switch (visibility.box) {
         .block_level, .table => .block,
         .contents => .contents,
-        .inline_level, .atomic_inline => .@"inline",
+        .inline_level => .@"inline",
+        .atomic_inline => .atomic_inline,
         .table_cell => .table_cell,
         .table_row => .table_row,
         .table_row_group => .table_row_group,
@@ -6459,7 +6461,7 @@ pub fn usedBox(self: *StyleManager, el: *Element) UsedDisplay {
     const blockified = switch (kind) {
         .none, .block, .contents => false,
         // A flex or grid item's box already is (Visibility.Computed.resolve)
-        .@"inline", .table_cell, .table_row, .table_row_group => visibility.position.outOfFlow() or visibility.floated,
+        .@"inline", .atomic_inline, .table_cell, .table_row, .table_row_group => visibility.position.outOfFlow() or visibility.floated,
     };
     return if (blockified) .block else kind;
 }
@@ -9165,7 +9167,7 @@ const Box = enum(u3) {
     block_level,
     // A plain inline box: not a block container, so not a containing block
     inline_level,
-    // inline-block, inline-flex, ...: inline outside, block container inside
+    // inline outside, block container inside (inline-block, inline-flex, ...)
     atomic_inline,
     contents,
     table,
