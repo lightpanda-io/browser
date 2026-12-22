@@ -26,6 +26,7 @@ const PageGroup = @import("PageGroup.zig");
 const Factory = @import("Factory.zig");
 const Session = @import("Session.zig");
 const DocumentRegistry = @import("DocumentRegistry.zig");
+const DomGc = @import("DomGc.zig");
 const EventManager = @import("EventManager.zig");
 const ScriptManager = @import("ScriptManager.zig");
 const StyleManager = @import("StyleManager.zig");
@@ -3146,6 +3147,7 @@ pub fn removeNode(self: *Frame, parent: *Node, child: *Node, opts: RemoveNodeOpt
     const old_id_map = idMapForRoot(old_root);
 
     child._parent = null;
+    DomGc.removed(self, old_root, child);
     change.childRemoved(parent, child, previous_sibling, next_sibling, self);
 
     // deferred: the id maps are only updated further down
@@ -3502,6 +3504,7 @@ fn _insertNodeRelative(self: *Frame, comptime from_parser: bool, parent: *Node, 
         },
     }
     child._parent = parent;
+    DomGc.inserted(self, child);
     if (comptime from_parser) {
         change.parserInserted(parent, child, self);
     } else {

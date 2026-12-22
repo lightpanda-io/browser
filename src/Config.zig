@@ -245,7 +245,7 @@ pub const LoadResources = packed struct(u7) {
     none: bool = false,
 };
 
-pub const ExperimentalFeatures = packed struct(u7) {
+pub const ExperimentalFeatures = packed struct(u8) {
     cors: bool = false, // ignored, kept only for backward compatibility.
     serviceworker: bool = false,
     privatecache: bool = false,
@@ -253,6 +253,8 @@ pub const ExperimentalFeatures = packed struct(u7) {
     webgl: bool = false,
     computedstyle: bool = false, // ignored, always on. Kept for backward compatibility.
     sharedbrowser: bool = false, // serve only
+    // Wrappers of removed DOM nodes become collectable (see DomGc.zig).
+    domgc: bool = false,
 };
 
 const DisabledFeatures = packed struct(u1) {

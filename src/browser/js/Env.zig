@@ -81,6 +81,10 @@ isolate_params: *v8.CreateParams,
 
 context_id: usize,
 
+// Callers (JS -> Zig calls) in progress, across contexts. At 0, no native
+// operation is midway, which DomGc.drain waits for.
+caller_depth: u32 = 0,
+
 // Maps origin -> shared Origin contains, for v8 values shared across
 // same-origin Contexts. There's a mismatch here between our JS model and our
 // Browser model. Origins only live as long as the root frame of a session exists.
@@ -1104,6 +1108,12 @@ const PrivateSymbols = struct {
     document_images: Private,
     document_links: Private,
     document_scripts: Private,
+    // DomGc: a detached node's wrapper -> its holder's (tree root, or shadow
+    // host), a holder -> the wrappers it holds, a wrapper -> its node's
+    // listeners.
+    domgc_root: Private,
+    domgc_members: Private,
+    domgc_listeners: Private,
     // Set on a WebGL object (WebGLBuffer, …) once bound, and once deleted
     webgl_bound: Private,
     webgl_deleted: Private,

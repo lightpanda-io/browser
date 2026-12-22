@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("js/js.zig");
 const Page = @import("Page.zig");
+const DomGc = @import("DomGc.zig");
 
 const Event = @import("webapi/Event.zig");
 const Node = @import("webapi/Node.zig");
@@ -152,6 +153,9 @@ pub fn register(self: *EventManagerBase, target: *EventTarget, typ: []const u8, 
     };
     // append the listener to the list of listeners for this target
     list.append(&listener.node);
+    DomGc.listenerAdded(switch (callback) {
+        inline else => |c| c.local,
+    }, target, func);
 
     return listener;
 }
@@ -320,6 +324,14 @@ fn destroyType(self: *EventManagerBase, entry: *TypeListeners) void {
     self.type_pool.destroy(entry);
 }
 
+/// Clears the tombstones of removed targets, which slow lookups down.
+pub fn rehash(self: *EventManagerBase) void {
+    // rehash needs an allocated map
+    if (self.lookup.capacity() > 0) {
+        self.lookup.rehash(std.hash_map.AutoContext(usize){});
+    }
+}
+
 /// Drops every listener on `target`.
 pub fn removeTarget(self: *EventManagerBase, target: *EventTarget) void {
     const kv = self.lookup.fetchRemove(@intFromPtr(target)) orelse return;
@@ -339,6 +351,30 @@ pub fn removeTarget(self: *EventManagerBase, target: *EventTarget) void {
         }
     }
 }
+
+// A target's live listeners, type by type.
+pub fn targetListeners(self: *const EventManagerBase, target: *EventTarget) ListenerIterator {
+    return .{ .entry = self.lookup.get(@intFromPtr(target)), .node = null };
+}
+
+pub const ListenerIterator = struct {
+    entry: ?*TypeListeners,
+    node: ?*std.DoublyLinkedList.Node,
+
+    pub fn next(self: *ListenerIterator) ?*Listener {
+        while (true) {
+            if (self.node) |n| {
+                self.node = n.next;
+                const listener: *Listener = @alignCast(@fieldParentPtr("node", n));
+                if (listener.removed) continue;
+                return listener;
+            }
+            const entry = self.entry orelse return null;
+            self.node = entry.list.first;
+            self.entry = entry.next;
+        }
+    }
+};
 
 /// Check if there are any listeners registered for a target/type combination.
 fn hasListeners(self: *EventManagerBase, target: *EventTarget, typ: []const u8) bool {

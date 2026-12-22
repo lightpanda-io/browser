@@ -27,6 +27,7 @@ const Page = @import("Page.zig");
 const Session = @import("Session.zig");
 const Factory = @import("Factory.zig");
 const EventManagerBase = @import("EventManagerBase.zig");
+const DomGc = @import("DomGc.zig");
 
 const properties = @import("css/properties.zig");
 
@@ -215,6 +216,9 @@ event_listeners: EventManagerBase,
 // individually. See js.GlobalTracker.
 globals: js.GlobalTracker,
 
+// Weak wrappers of detached nodes, with --experimental-features domgc.
+domgc: DomGc.State = .{},
+
 // Allocated in its own arena, which deinit releases last.
 pub fn init(session: *Session) !*PageGroup {
     const gpa = session.browser.app.allocator;
@@ -340,6 +344,7 @@ fn deinit(self: *PageGroup) void {
     defer session.browser.env.memoryPressureNotification(.moderate);
 
     self.identity.deinit();
+    self.domgc.deinit(session.browser.app.allocator);
 
     // Force cleanup all remaining finalized objects.
     {
