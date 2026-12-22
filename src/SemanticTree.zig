@@ -39,7 +39,7 @@ const Self = @This();
 
 dom_node: *Node,
 registry: Registry,
-frame: *Frame, // we never visit iframes, every node we visit is in the same frame as dom_node
+frame: *Frame,
 arena: std.mem.Allocator,
 prune: bool,
 interactive_only: bool,
@@ -47,6 +47,10 @@ max_depth: u32,
 max_bytes: ?u32,
 ids: bool,
 link_urls: bool,
+with_frames: bool,
+frame_depth: u8 = 0,
+
+const max_frame_depth: u8 = 16;
 
 pub const Registry = union(enum) {
     // ids a client can later resolve back to their node
@@ -68,6 +72,8 @@ pub const Opts = struct {
     /// Text form: follow each link with ` -> ` and where it goes, without the
     /// query or fragment, and as a bare path when it stays on this site.
     link_urls: bool = false,
+    /// Descend into loaded iframe content documents under their `Iframe` node.
+    with_frames: bool = false,
 };
 
 /// `frame` only seeds the owner lookup; the tree is walked with the frame
@@ -86,6 +92,7 @@ pub fn init(arena: std.mem.Allocator, node: *Node, registry: Registry, frame: *F
         .max_bytes = opts.max_bytes,
         .ids = opts.ids,
         .link_urls = opts.link_urls,
+        .with_frames = opts.with_frames,
     };
 }
 
@@ -740,6 +747,25 @@ fn visitNode(
         opened = true;
     } else if (@hasDecl(@TypeOf(visitor.*), "visitPruned")) {
         opened = try visitor.visitPruned(node, &data);
+    }
+
+    if (self.with_frames and self.frame_depth < max_frame_depth and children != .none) {
+        if (node.is(Element.Html.IFrame)) |iframe| {
+            if (iframe.getContentDocument()) |doc| {
+                if (doc.asNode().ownerFrame(self.frame)) |child_frame| {
+                    var child_st = self;
+                    child_st.dom_node = doc.asNode();
+                    child_st.frame = child_frame;
+                    child_st.max_depth = self.max_depth -| @as(u32, @intCast(current_depth + 1));
+                    child_st.frame_depth = self.frame_depth + 1;
+                    try child_st.visitAll(visitor);
+                    if (opened) try visitor.leave();
+                    ctx.xpath_buffer.shrinkRetainingCapacity(initial_xpath_len);
+                    ctx.names.shrinkRetainingCapacity(names_len);
+                    return;
+                }
+            }
+        }
     }
 
     // Its text is the only thing saying what it is, as outside a heading.
@@ -1784,4 +1810,30 @@ test "SemanticTree: maxBytes ranks headings first and navigation last" {
     try testing.expect(std.mem.find(u8, out, "'$3,879.00'") != null);
     try testing.expect(std.mem.find(u8, out, "Category 1'") == null);
     try testing.expect(std.mem.find(u8, out, "Footer link 1'") == null);
+}
+
+test "SemanticTree: with_frames descends into nested iframe content" {
+    var page = try testing.pageTest("dump_frames.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    var without_id: NodeRegistry.Id = 0;
+    const st_without: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .ephemeral = &without_id }, frame, .{});
+    var without: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer without.deinit();
+    try st_without.textStringify(&without.writer);
+    try testing.expect(std.mem.find(u8, without.written(), "'before'") != null);
+    try testing.expect(std.mem.find(u8, without.written(), "'inner'") == null);
+    try testing.expect(std.mem.find(u8, without.written(), "'deep'") == null);
+
+    var with_id: NodeRegistry.Id = 0;
+    const st_with: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .ephemeral = &with_id }, frame, .{ .with_frames = true });
+    var with: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer with.deinit();
+    try st_with.textStringify(&with.writer);
+    try testing.expect(std.mem.find(u8, with.written(), "'before'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'inner'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'deep'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'after'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'ignored'") == null);
 }

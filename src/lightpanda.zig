@@ -555,7 +555,7 @@ fn dumpContent(app: *App, mode: Config.DumpFormat, opts: FetchOpts, frame: *Fram
     const state = try RenderTree.resolve(arena.allocator(), try dumpRoot(frame, opts.selector), opts.dump.strip, frame);
     switch (mode) {
         .html => try dump.render(state, opts.dump, writer, frame),
-        .markdown => try markdown.dump(state, .{ .max_bytes = opts.dump.max_bytes }, writer, frame),
+        .markdown => try markdown.dump(state, .{ .max_bytes = opts.dump.max_bytes, .with_frames = opts.dump.with_frames }, writer, frame),
         .png => {
             _ = try screenshot.png(arena.allocator(), state, pngOpts(frame, opts), writer, frame);
         },
@@ -566,6 +566,7 @@ fn dumpContent(app: *App, mode: Config.DumpFormat, opts: FetchOpts, frame: *Fram
             var last_id: NodeRegistry.Id = 0;
             const st: SemanticTree = try .init(frame.call_arena, state.root, .{ .ephemeral = &last_id }, frame, .{
                 .prune = (mode == .semantic_tree_text),
+                .with_frames = opts.dump.with_frames,
             });
 
             if (mode == .semantic_tree) {

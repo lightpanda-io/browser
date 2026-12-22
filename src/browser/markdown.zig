@@ -36,7 +36,10 @@ const repeat = @import("../string.zig").repeat;
 
 pub const Opts = struct {
     max_bytes: ?u32 = null,
+    with_frames: bool = false,
 };
+
+const max_frame_depth: u8 = 16;
 
 const truncation_marker = LimitedWriter.truncation_marker;
 
@@ -242,6 +245,8 @@ const Context = struct {
     stack: std.ArrayList(Open) = .empty,
     // Parsed once: a page can hold tens of thousands of links.
     base: ?URL.Base,
+    with_frames: bool,
+    frame_depth: u8,
 
     // Content still to render, followed by what closes the element.
     const Open = struct {
@@ -261,13 +266,15 @@ const Context = struct {
         blockquote: *QuoteWriter,
     };
 
-    fn init(writer: *std.Io.Writer, state: RenderTree.State, frame: *Frame) Context {
+    fn init(writer: *std.Io.Writer, state: RenderTree.State, frame: *Frame, with_frames: bool, frame_depth: u8) Context {
         return .{
             .state = .{},
             .writer = writer,
             .frame = frame,
             .tree = .{ .frame = frame, .state = state },
             .base = .init(frame.base(), frame.charset),
+            .with_frames = with_frames,
+            .frame_depth = frame_depth,
         };
     }
 
@@ -618,6 +625,31 @@ const Context = struct {
                 return;
             },
             .slot => return self.open(self.tree.slotted(el.as(Slot)), .none),
+            .iframe => {
+                if (self.with_frames and self.frame_depth < max_frame_depth) {
+                    if (el.is(Element.Html.IFrame)) |iframe| {
+                        if (iframe.getContentDocument()) |doc| {
+                            if (doc.asNode().ownerFrame(self.frame)) |child_frame| {
+                                try self.ensureNewline();
+                                const child_state = try RenderTree.resolve(
+                                    self.frame.call_arena,
+                                    doc.asNode(),
+                                    self.tree.state.strip,
+                                    child_frame,
+                                );
+                                var child_ctx: Context = .init(self.writer, child_state, child_frame, true, self.frame_depth + 1);
+                                defer child_ctx.deinit();
+                                try child_ctx.render(child_state.root);
+                                if (!child_ctx.state.last_char_was_newline) {
+                                    try self.writer.writeByte('\n');
+                                }
+                                self.state.last_char_was_newline = true;
+                            }
+                        }
+                    }
+                }
+                return;
+            },
             else => {},
         }
 
@@ -946,7 +978,7 @@ pub fn dump(state: RenderTree.State, opts: Opts, writer: *std.Io.Writer, frame: 
     }
     if (opts.max_bytes) |limit| {
         var lw = LimitedWriter.init(writer, limit);
-        var ctx: Context = .init(&lw.writer, state, frame);
+        var ctx: Context = .init(&lw.writer, state, frame, opts.with_frames, 0);
         defer ctx.deinit();
         ctx.render(node) catch |err| switch (err) {
             error.OutOfMemory => return err,
@@ -962,7 +994,7 @@ pub fn dump(state: RenderTree.State, opts: Opts, writer: *std.Io.Writer, frame: 
         return;
     }
 
-    var ctx: Context = .init(writer, state, frame);
+    var ctx: Context = .init(writer, state, frame, opts.with_frames, 0);
     defer ctx.deinit();
     try ctx.render(node);
     if (!ctx.state.last_char_was_newline) {
@@ -1542,6 +1574,28 @@ test "browser.markdown: inline aria-hidden shadow host follows its flat tree" {
     try dump(.{ .root = host.asNode() }, .{}, &aw.writer, frame);
 
     try testing.expectString("\nshadow block\n", aw.written());
+}
+
+test "browser.markdown: with_frames includes nested iframe content" {
+    var page = try testing.pageTest("dump_frames.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    var without: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer without.deinit();
+    try dump(.{ .root = frame.window._document.asNode() }, .{}, &without.writer, frame);
+    try testing.expect(std.mem.find(u8, without.written(), "before") != null);
+    try testing.expect(std.mem.find(u8, without.written(), "inner") == null);
+    try testing.expect(std.mem.find(u8, without.written(), "deep") == null);
+
+    var with: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer with.deinit();
+    try dump(.{ .root = frame.window._document.asNode() }, .{ .with_frames = true }, &with.writer, frame);
+    try testing.expect(std.mem.find(u8, with.written(), "before") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "inner") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "**deep**") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "after") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "ignored") == null);
 }
 
 test "browser.markdown: stylesheet display:none is skipped" {

@@ -1444,6 +1444,24 @@ pub fn parseArgs(allocator: Allocator, proc_args: std.process.Args) !Config {
         return error.MissingArgument;
     }
 
+    if (command == .fetch) {
+        const opts = command.fetch;
+        if (opts.with_frames) {
+            const supported = if (opts.dump) |d| switch (d) {
+                .html, .markdown, .semantic_tree, .semantic_tree_text => true,
+                .png, .pdf, .wpt, .structured_data => false,
+            } else false;
+            if (!supported) {
+                log.fatal(.app, "invalid argument", .{
+                    .arg = "--with-frames",
+                    .dump = opts.dump,
+                    .hint = "requires --dump html, markdown, semantic_tree, or semantic_tree_text",
+                });
+                return error.InvalidArgument;
+            }
+        }
+    }
+
     // Agent mode quiets page-driven `console.error` noise unless
     // verbosity=high. Depends on --verbosity/--task, so it can only be
     // resolved after the options are parsed; an explicit --log-level wins.
@@ -1700,6 +1718,32 @@ test "Config: parseArgs --dump tells a url from a misspelt format" {
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--dump", "markdwon", "https://example.com" };
         const proc_args: std.process.Args = .{ .vector = &argv };
         try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), proc_args));
+    }
+}
+
+test "Config: parseArgs --with-frames validates --dump format" {
+    const allowed = [_][*:0]const u8{ "html", "markdown", "semantic_tree", "semantic_tree_text" };
+    for (allowed) |format| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--dump", format, "--with-frames", "https://example.com" };
+        const config = try parseArgs(arena.allocator(), .{ .vector = &argv });
+        try std.testing.expect(config.mode.fetch.with_frames);
+    }
+    const rejected = [_][*:0]const u8{ "png", "pdf", "wpt", "structured_data" };
+    for (rejected) |format| {
+        log.expectLog(&.{.app});
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--dump", format, "--with-frames", "https://example.com" };
+        try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), .{ .vector = &argv }));
+    }
+    {
+        log.expectLog(&.{.app});
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--with-frames", "https://example.com" };
+        try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), .{ .vector = &argv }));
     }
 }
 
