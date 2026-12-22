@@ -2023,33 +2023,47 @@ fn scrollExtent(self: *Element, frame: *Frame, comptime axis: Axis) ?f64 {
     return @max(0, content - client);
 }
 
-// Unlike clientHeight, the root's offsetHeight is the document height.
+// The offset* values are whole pixels, rounded . Unlike clientHeight,
+// the root's offsetHeight is the document height.
 pub fn getOffsetHeight(self: *Element, frame: *Frame) f64 {
     if (!self.isVisible(frame)) {
         return 0.0;
     }
-    return self.boxAxis(frame, .height);
+    return @round(self.boxAxis(frame, .height));
 }
 
 pub fn getOffsetWidth(self: *Element, frame: *Frame) f64 {
     if (!self.isVisible(frame)) {
         return 0.0;
     }
-    return self.boxAxis(frame, .width);
+    return @round(self.boxAxis(frame, .width));
 }
 
 pub fn getOffsetTop(self: *Element, frame: *Frame) f64 {
-    if (!self.isVisible(frame)) {
-        return 0.0;
-    }
-    return self.documentOrigin(frame).y;
+    return @round(self.offsetOrigin(frame).y);
 }
 
 pub fn getOffsetLeft(self: *Element, frame: *Frame) f64 {
-    if (!self.isVisible(frame)) {
-        return 0.0;
+    return @round(self.offsetOrigin(frame).x);
+}
+
+// From the offsetParent's padding edge, or the document's origin when that's
+// body or there's none.
+fn offsetOrigin(self: *Element, frame: *Frame) layout.Origin {
+    if (!self.isVisible(frame) or isRootBody(self)) {
+        return .{};
     }
-    return self.documentOrigin(frame).x;
+    const origin = self.documentOrigin(frame);
+    const parent = self.getOffsetParent(frame) orelse return origin;
+    if (isRootBody(parent)) {
+        return origin;
+    }
+    // Without borders, the padding edge is the border box's
+    return origin.minus(parent.documentOrigin(frame));
+}
+
+fn isRootBody(self: *const Element) bool {
+    return self.getTag() == .body and self.isRootContainer();
 }
 
 pub fn getOffsetParent(self: *Element, frame: *Frame) ?*Element {
