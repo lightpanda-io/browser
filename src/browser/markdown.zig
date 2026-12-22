@@ -99,14 +99,15 @@ fn ariaHiddenLabelFallback(el: *Element, frame: *Frame) Error!?[]const u8 {
     if (labelledby == null and aria_label == null) return null;
 
     if (RenderTree.hasVisibleContent(el, frame)) return null;
-    if (!hasAriaHiddenText(el, frame)) return null;
+    if (!RenderTree.hasAriaHiddenText(el, frame)) return null;
 
     if (labelledby) |ids| {
         var aw: std.Io.Writer.Allocating = .init(frame.local_arena);
         var it = std.mem.tokenizeAny(u8, ids, &std.ascii.whitespace);
+        var piece: std.Io.Writer.Allocating = .init(frame.local_arena);
         while (it.next()) |id| {
             const target = Frame.getElementByIdFromNode(el.asNode(), id) orelse continue;
-            var piece: std.Io.Writer.Allocating = .init(frame.local_arena);
+            piece.clearRetainingCapacity();
             target.getInnerText(&piece.writer, frame) catch |err| switch (err) {
                 error.NotHtmlElement => continue,
                 error.WriteFailed => return error.WriteFailed,
@@ -124,37 +125,6 @@ fn ariaHiddenLabelFallback(el: *Element, frame: *Frame) Error!?[]const u8 {
         if (trimmed.len > 0) return trimmed;
     }
     return null;
-}
-
-fn hasAriaHiddenText(root: *Element, frame: *Frame) bool {
-    const TreeWalker = @import("webapi/TreeWalker.zig");
-    var tw = TreeWalker.FlatExcludeSelf.init(root.asNode(), .{ .frame = frame });
-    var hidden_root: ?*Node = null;
-    while (tw.next()) |node| {
-        if (hidden_root) |hr| {
-            if (!hr.contains(node)) hidden_root = null;
-        }
-        if (node.is(Element)) |el| {
-            const tag = el.getTag();
-            const owner = el.ownerFrame(frame) orelse frame;
-            if (tag.isMetadata() or tag == .svg or owner._style_manager.display(el) == .none) {
-                tw.skipChildren();
-                continue;
-            }
-            if (hidden_root == null) {
-                if (el.getAttributeInterned("aria-hidden")) |v| {
-                    if (std.ascii.eqlIgnoreCase(v, "true")) {
-                        hidden_root = node;
-                    }
-                }
-            }
-        } else if (hidden_root != null) {
-            if (node.is(Node.CData.Text)) |text| {
-                if (!isAllWhitespace(text.ownData())) return true;
-            }
-        }
-    }
-    return false;
 }
 
 /// The fence info string for a `<pre>`: the `language-*` (or `lang-*`) class
@@ -1730,6 +1700,20 @@ test "browser.markdown: aria-labelledby and aria-label recover text cut by aria-
         \\
     );
 
+    // Text that doesn't paint has no label to recover.
+    try testMarkdownHTML(
+        \\<p>before</p>
+        \\<div style="content-visibility: hidden" aria-label="skipped"><span aria-hidden="true">x</span></div>
+        \\<div aria-label="skipped child"><span aria-hidden="true" style="content-visibility: hidden; display: inline-block">x</span></div>
+        \\<div aria-label="invisible"><span aria-hidden="true" style="visibility: hidden">x</span></div>
+        \\<div aria-label="visible again"><span aria-hidden="true" style="visibility: hidden">x<i style="visibility: visible">y</i></span></div>
+    ,
+        \\
+        \\before
+        \\visible again
+        \\
+    );
+
     // When the referenced label is not aria-hidden, render it once with no duplication.
     try testMarkdownHTML(
         \\<div role="group" aria-labelledby="p2"><span aria-hidden="true">EUR 287</span><span id="p2">Current price EUR 287</span></div>
@@ -1737,6 +1721,21 @@ test "browser.markdown: aria-labelledby and aria-label recover text cut by aria-
         \\Current price EUR 287
         \\
     );
+}
+
+test "browser.markdown: aria-label recovers text in an aria-hidden shadow host" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const div = try frame.window._document.createElement("div", null, frame);
+    try div.setHTMLUnsafe(
+        \\<div aria-label="EUR 287"><x-price aria-hidden="true"><template shadowrootmode="open"><span>287</span></template></x-price></div>
+    , null, frame);
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try dump(.{ .root = div.asNode() }, .{}, &aw.writer, frame);
+    try testing.expectString("EUR 287\n", aw.written());
 }
 
 test "browser.markdown: stylesheet display:none is skipped" {
