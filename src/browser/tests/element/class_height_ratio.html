@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .ratio { aspect-ratio: 2; float: left; }
+  .h50 { height: 50px; }
+  .h80 { height: 80px; }
+</style>
+<body>
+<div id="box" class="ratio h50"></div>
+
+<script id="class_height_ratio">
+  const box = document.getElementById('box');
+  testing.expectEqual(100, box.offsetWidth);
+  testing.expectEqual(50, box.offsetHeight);
+
+  // The ratio turns the new height into a new width
+  box.className = 'ratio h80';
+  testing.expectEqual(160, box.offsetWidth);
+  testing.expectEqual(80, box.offsetHeight);
+</script>
+</body>
