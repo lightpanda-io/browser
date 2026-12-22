@@ -1476,7 +1476,7 @@ fn enterNameContent(node: *DOMNode, buf: *std.Io.Writer.Allocating, frame: *Fram
     const tag = el.getTag();
     if (hidden == .pruned or tag.isMetadata()) return false;
     if (el.is(DOMNode.Element.Svg)) |svg| {
-        if (svg._type == .desc) return false;
+        if (svg._type == .desc or svg._type == .metadata) return false;
     }
 
     if (hidden == .visible) {
@@ -1537,12 +1537,15 @@ fn writeSvgTitle(el: *DOMNode.Element, buf: *std.Io.Writer.Allocating) !bool {
     while (it.next()) |child| {
         const svg = child.is(DOMNode.Element.Svg) orelse continue;
         if (svg._type != .title) continue;
-        try buf.writer.writeByte(' ');
         const start = buf.written().len;
-        try child.getTextContent(&buf.writer);
-        const named = !isAllWhitespace(buf.written()[start..]);
         try buf.writer.writeByte(' ');
-        return named;
+        try child.getTextContent(&buf.writer);
+        if (isAllWhitespace(buf.written()[start..])) {
+            buf.shrinkRetainingCapacity(start);
+            return false;
+        }
+        try buf.writer.writeByte(' ');
+        return true;
     }
     return false;
 }
@@ -1786,7 +1789,7 @@ fn writeLabelText(
     if (hiddenState(label_el.asNode(), frame) != .visible) return false;
 
     if (ownAriaLabel(label_el)) |label| {
-        try w.write(label);
+        try writeString(label, w);
         return true;
     }
 
@@ -3345,6 +3348,9 @@ test "AXNode: names leave out hidden descendants" {
         .{ .id = "g-text", .expected = "a b H" },
         .{ .id = "g-desc", .expected = "H" },
         .{ .id = "g-emptytitle", .expected = "tx H" },
+        .{ .id = "g-metadata", .expected = "T H" },
+        .{ .id = "b-blanktitle", .expected = "AB" },
+        .{ .id = "l-ownspaces", .expected = "Own Text" },
     };
     for (cases) |c| {
         errdefer std.debug.print("case: {s}\n", .{c.id});
