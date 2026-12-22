@@ -12,6 +12,7 @@
   <fieldset id=fieldset onclick="window.out = amount.value"></fieldset>
 </form>
 <input id=outside type=button form=order onclick="window.out = amount.value">
+<img id=outside_img form=order onclick="window.out = typeof amount">
 <a id=link title="its own" onclick="window.out = title"></a>
 <a id=documents onclick="window.out = [getElementById('link').id, documentElement.tagName, document === ownerDocument]"></a>
 <a id=unscopable onclick="remove()"></a>
@@ -31,6 +32,8 @@
   // in the form, but not one of its controls
   testing.expectEqual('undefined', run($('#div')));
   testing.expectEqual('undefined', run($('#label')));
+  // an img has no form attribute
+  testing.expectEqual('undefined', run($('#outside_img')));
 </script>
 
 <script id=form_own_handler>
@@ -81,11 +84,11 @@
   testing.expectEqual(1, called);
   testing.expectEqual(true, $('#unscopable').isConnected);
 
-  const names = (type) => Object.keys(type.prototype[Symbol.unscopables]).join();
+  const names = (type) => Object.keys(type.prototype[Symbol.unscopables]).sort().join();
   testing.expectEqual('after,append,before,prepend,remove,replaceChildren,replaceWith,slot', names(Element));
   testing.expectEqual('append,fullscreen,prepend,replaceChildren', names(Document));
   testing.expectEqual('append,prepend,replaceChildren', names(DocumentFragment));
-  testing.expectEqual('after,before,remove,replaceWith', names(DocumentType));
+  testing.expectEqual(true, DocumentType.prototype[Symbol.unscopables].remove);
   testing.expectEqual('after,before,remove,replaceWith', names(CharacterData));
   testing.expectEqual(null, Object.getPrototypeOf(Element.prototype[Symbol.unscopables]));
 

@@ -141,6 +141,7 @@ pub const Function = struct {
     noop: bool = false,
     wpt_only: bool = false,
     unforgeable: bool = false, // Web IDL [LegacyUnforgeable]
+    unscopable: bool = false, // Web IDL [Unscopable]
     js_name: ?[:0]const u8 = null,
     exposed: Caller.Function.Opts.Exposed = .both,
     cache: ?Caller.Function.Opts.Caching = null,
@@ -153,6 +154,7 @@ pub const Function = struct {
             .static = opts.static,
             .wpt_only = opts.wpt_only,
             .unforgeable = opts.unforgeable,
+            .unscopable = opts.unscopable,
             .js_name = opts.js_name,
             .exposed = opts.exposed,
             .rejects_bad_receiver = reflect.returnsPromise(@TypeOf(func)),
@@ -212,6 +214,7 @@ pub const Accessor = struct {
     deletable: bool = true,
     wpt_only: bool = false,
     unforgeable: bool = false, // Web IDL [LegacyUnforgeable]
+    unscopable: bool = false, // Web IDL [Unscopable]
     exposed: Caller.Function.Opts.Exposed = .both,
     cache: ?Caller.Function.Opts.Caching = null,
     getter: ?*const fn (?*const v8.FunctionCallbackInfo) callconv(.c) void = null,
@@ -224,6 +227,7 @@ pub const Accessor = struct {
             .wpt_only = opts.wpt_only,
             .deletable = opts.deletable,
             .unforgeable = opts.unforgeable,
+            .unscopable = opts.unscopable,
             .exposed = opts.exposed,
         };
 
@@ -716,6 +720,7 @@ pub const Property = struct {
     value: Value,
     template: bool,
     readonly: bool,
+    unscopable: bool, // Web IDL [Unscopable]
 
     const Value = union(enum) {
         null,
@@ -728,6 +733,7 @@ pub const Property = struct {
     const Opts = struct {
         template: bool,
         readonly: bool = true,
+        unscopable: bool = false,
     };
 
     fn init(value: Value, opts: Opts) Property {
@@ -735,6 +741,7 @@ pub const Property = struct {
             .value = value,
             .template = opts.template,
             .readonly = opts.readonly,
+            .unscopable = opts.unscopable,
         };
     }
 };

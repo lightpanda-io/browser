@@ -710,16 +710,17 @@ pub const Listener = struct {
                 // ErrorEvent: see runHandler.
                 const is_window_error = target._type == .window and self.typ.eql(comptime .wrap("error"));
                 var scope_buf: [3]*const js.v8.Object = undefined;
-                const scopes = handlerScopes(target, &ls.local, &scope_buf) catch |err| blk: {
-                    log.err(.event, "event handler scope", .{ .err = err });
-                    break :blk &.{};
-                };
-                const compiled = if (is_window_error)
-                    ls.local.compileFunction(source, &.{ "event", "source", "lineno", "colno", "error" }, scopes)
-                else
-                    ls.local.compileFunction(source, &.{"event"}, scopes);
 
                 const handler: ?js.Function.Global = blk: {
+                    const scopes = handlerScopes(target, &ls.local, &scope_buf) catch |err| {
+                        log.err(.event, "event handler scope", .{ .err = err });
+                        break :blk null;
+                    };
+                    const compiled = if (is_window_error)
+                        ls.local.compileFunction(source, &.{ "event", "source", "lineno", "colno", "error" }, scopes)
+                    else
+                        ls.local.compileFunction(source, &.{"event"}, scopes);
+
                     const func = compiled catch |err| {
                         log.debug(.js, "event handler source", .{ .source = source, .err = err });
                         reportException(&try_catch, ls.local.ctx);
@@ -745,9 +746,10 @@ pub const Listener = struct {
         const node = target.is(Node) orelse return &.{};
         const element = node.is(Node.Element) orelse return &.{};
 
-        var scopes: std.ArrayList(*const js.v8.Object) = .initBuffer(buf);
+        var n: usize = 0;
         if (node.ownerDocument(frame)) |document| {
-            scopes.appendAssumeCapacity(@ptrCast((try local.zigValueToJs(document, .{})).handle));
+            buf[n] = @ptrCast((try local.zigValueToJs(document, .{})).handle);
+            n += 1;
         }
         const form_associated = switch (element.getTag()) {
             .button, .fieldset, .img, .input, .object, .output, .select, .textarea => true,
@@ -756,11 +758,12 @@ pub const Listener = struct {
         };
         if (form_associated) {
             if (Form.ownerOf(element)) |form| {
-                scopes.appendAssumeCapacity(@ptrCast((try local.zigValueToJs(form, .{})).handle));
+                buf[n] = @ptrCast((try local.zigValueToJs(form, .{})).handle);
+                n += 1;
             }
         }
-        scopes.appendAssumeCapacity(@ptrCast((try local.zigValueToJs(element, .{})).handle));
-        return scopes.items;
+        buf[n] = @ptrCast((try local.zigValueToJs(element, .{})).handle);
+        return buf[0 .. n + 1];
     }
 
     // Runs an on* handler. Returning true cancels the event. Special handling

@@ -515,10 +515,10 @@ pub const JsApi = struct {
     pub const replaceData = bridge.function(CData.replaceData, .{ .ce_reactions = true });
     pub const substringData = bridge.function(CData.substringData, .{});
 
-    pub const remove = bridge.function(CData.remove, .{ .ce_reactions = true });
-    pub const before = bridge.function(CData.before, .{ .ce_reactions = true });
-    pub const after = bridge.function(CData.after, .{ .ce_reactions = true });
-    pub const replaceWith = bridge.function(CData.replaceWith, .{ .ce_reactions = true });
+    pub const remove = bridge.function(CData.remove, .{ .ce_reactions = true, .unscopable = true });
+    pub const before = bridge.function(CData.before, .{ .ce_reactions = true, .unscopable = true });
+    pub const after = bridge.function(CData.after, .{ .ce_reactions = true, .unscopable = true });
+    pub const replaceWith = bridge.function(CData.replaceWith, .{ .ce_reactions = true, .unscopable = true });
 
     pub const nextElementSibling = bridge.accessor(CData.nextElementSibling, null, .{});
     pub const previousElementSibling = bridge.accessor(CData.previousElementSibling, null, .{});

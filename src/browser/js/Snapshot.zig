@@ -353,6 +353,10 @@ fn createSnapshotContext(
                 }
             }
 
+            if (comptime unscopableNames(JsApi).len > 0) {
+                try installUnscopables(JsApi, isolate, context.?, func.?);
+            }
+
             // WebIDL [Exposed=...] gating. Members are installed on the shared
             // FunctionTemplate by attachClass; here we delete the ones that don't
             // match this realm from the per-context Func.prototype.
@@ -410,27 +414,6 @@ fn createSnapshotContext(
         _ = v8.v8__Script__Run(script, context) orelse return error.ScriptRunFailed;
     }
 
-    if (comptime realm == .window) {
-        // [Unscopable]: not seen by name in an inline event handler, so that
-        // onclick="remove()" calls the page's function.
-        const code_str =
-            \\for (const [type, names] of [
-            \\  [Element, ['after', 'append', 'before', 'prepend', 'remove', 'replaceChildren', 'replaceWith', 'slot']],
-            \\  [Document, ['append', 'fullscreen', 'prepend', 'replaceChildren']],
-            \\  [DocumentFragment, ['append', 'prepend', 'replaceChildren']],
-            \\  [DocumentType, ['after', 'before', 'remove', 'replaceWith']],
-            \\  [CharacterData, ['after', 'before', 'remove', 'replaceWith']],
-            \\]) {
-            \\  const value = Object.create(null);
-            \\  for (const name of names) value[name] = true;
-            \\  Object.defineProperty(type.prototype, Symbol.unscopables, { value, configurable: true });
-            \\}
-        ;
-        const code = v8.v8__String__NewFromUtf8(isolate, code_str.ptr, v8.kNormal, @intCast(code_str.len));
-        const script = v8.v8__Script__Compile(context, code, null) orelse return error.ScriptCompileFailed;
-        _ = v8.v8__Script__Run(script, context) orelse return error.ScriptRunFailed;
-    }
-
     {
         // The global is a js_global instance, so js_global's prototype object,
         // with a `constructor` of its own, would sit above it. Link the global to
@@ -455,6 +438,7 @@ fn isLazy(comptime JsApi: type) bool {
         // legacy factory function.
         if (hasGatedMember(JsApi)) @compileError("lazy interface with [Exposed]-gated members: " ++ JsApi.Meta.name);
         if (@hasDecl(JsApi.Meta, "constructor_alias")) @compileError("lazy interface with a constructor_alias: " ++ JsApi.Meta.name);
+        if (unscopableNames(JsApi).len > 0) @compileError("lazy interface with [Unscopable] members: " ++ JsApi.Meta.name);
         if (isNamespace(JsApi)) @compileError("lazy interface not installed on the global: " ++ JsApi.Meta.name);
         return true;
     }
@@ -504,6 +488,54 @@ fn hasGatedMember(comptime JsApi: type) bool {
             }
         }
         return false;
+    }
+}
+
+fn unscopableNames(comptime JsApi: type) []const [:0]const u8 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var names: []const [:0]const u8 = &.{};
+        for (@typeInfo(JsApi).@"struct".decl_names) |decl_name| {
+            const value = @field(JsApi, decl_name);
+            switch (@TypeOf(value)) {
+                bridge.Accessor, bridge.Function, bridge.Property => if (value.unscopable) {
+                    names = names ++ &[_][:0]const u8{decl_name};
+                },
+                else => {},
+            }
+        }
+        return names;
+    }
+}
+
+// Web IDL [Unscopable]: names that a `with` skips, which is how an inline event
+// handler's scopes behave. So onclick="remove()" calls the page's function.
+fn installUnscopables(comptime JsApi: type, isolate: *v8.Isolate, context: *const v8.Context, func: *const v8.Function) !void {
+    const prototype_key = v8.v8__String__NewFromUtf8(isolate, "prototype", v8.kNormal, 9);
+    const prototype = v8.v8__Object__Get(@ptrCast(func), context, prototype_key) orelse return error.PrototypeMissing;
+
+    var result: v8.MaybeBool = undefined;
+
+    // Not a template: its instances would inherit from Object.prototype, making
+    // toString & co unscopable.
+    const list = v8.v8__Object__New(isolate).?;
+    v8.v8__Object__SetPrototype(list, context, @ptrCast(v8.v8__Null(isolate)), &result);
+    if (result.has_value == false or result.value == false) {
+        return error.UnscopablesFailed;
+    }
+
+    const js_true = try js.simpleZigValueToJs(.{ .handle = isolate }, true, true, false);
+    inline for (comptime unscopableNames(JsApi)) |name| {
+        const js_name = v8.v8__String__NewFromUtf8(isolate, name.ptr, v8.kNormal, @intCast(name.len));
+        v8.v8__Object__Set(list, context, js_name, js_true, &result);
+        if (result.has_value == false or result.value == false) {
+            return error.UnscopablesFailed;
+        }
+    }
+
+    v8.v8__Object__DefineOwnProperty(@ptrCast(prototype), context, @ptrCast(v8.v8__Symbol__GetUnscopables(isolate)), @ptrCast(list), v8.ReadOnly + v8.DontEnum, &result);
+    if (result.has_value == false or result.value == false) {
+        return error.UnscopablesFailed;
     }
 }
 

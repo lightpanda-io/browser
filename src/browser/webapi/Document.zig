@@ -2497,10 +2497,10 @@ pub const JsApi = struct {
     pub const getElementsByName = bridge.function(Document.getElementsByName, .{});
     pub const adoptNode = bridge.function(Document.adoptNode, .{ .ce_reactions = true });
     pub const importNode = bridge.function(Document.importNode, .{ .ce_reactions = true });
-    pub const append = bridge.function(Document.append, .{ .ce_reactions = true });
-    pub const prepend = bridge.function(Document.prepend, .{ .ce_reactions = true });
+    pub const append = bridge.function(Document.append, .{ .ce_reactions = true, .unscopable = true });
+    pub const prepend = bridge.function(Document.prepend, .{ .ce_reactions = true, .unscopable = true });
     pub const moveBefore = bridge.function(Document.moveBefore, .{ .ce_reactions = true });
-    pub const replaceChildren = bridge.function(Document.replaceChildren, .{ .ce_reactions = true });
+    pub const replaceChildren = bridge.function(Document.replaceChildren, .{ .ce_reactions = true, .unscopable = true });
     pub const elementFromPoint = bridge.function(Document.elementFromPoint, .{});
     pub const elementsFromPoint = bridge.function(Document.elementsFromPoint, .{});
     pub const write = bridge.function(Document.write, .{ .ce_reactions = true });
@@ -2564,7 +2564,7 @@ pub const JsApi = struct {
     }.defaultView, null, .{});
     pub const hasFocus = bridge.function(Document.hasFocus, .{});
     pub const fullscreenEnabled = bridge.property(false, .{ .template = false, .readonly = true });
-    pub const fullscreen = bridge.property(false, .{ .template = false, .readonly = true });
+    pub const fullscreen = bridge.property(false, .{ .template = false, .readonly = true, .unscopable = true });
     pub const fullscreenElement = bridge.accessor(Document.getFullscreenElement, null, .{});
     pub const exitFullscreen = bridge.function(Document.exitFullscreen, .{});
     pub const execCommand = bridge.function(Document.execCommand, .{});
