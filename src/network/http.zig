@@ -918,7 +918,8 @@ pub const Handles = struct {
         const multi = libcurl.curl_multi_init() orelse return error.FailedToInitializeMulti;
         errdefer libcurl.curl_multi_cleanup(multi) catch {};
 
-        try libcurl.curl_multi_setopt(multi, .max_host_connections, config.httpMaxHostOpen());
+        const handles: Handles = .{ .multi = multi };
+        try handles.setMaxHostOpen(config.httpMaxHostOpen());
         // --http-max-concurrent is dynamic (based on --cdp-max-connections in
         // serve), so we don't want this to be based on that, since it could
         // result in an unexpected large # of keepalive connection. Instead, we
@@ -926,7 +927,11 @@ pub const Handles = struct {
         // was fixed (and it seemed to be safe/work well, so why mess with it?)
         try libcurl.curl_multi_setopt(multi, .max_connects, 160);
 
-        return .{ .multi = multi };
+        return handles;
+    }
+
+    pub fn setMaxHostOpen(self: *const Handles, max: usize) !void {
+        try libcurl.curl_multi_setopt(self.multi, .max_host_connections, max);
     }
 
     pub fn deinit(self: *Handles) void {

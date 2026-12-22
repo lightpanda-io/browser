@@ -593,7 +593,8 @@
     \\          Defaults to 40. For serve, defaults to 8 per
     \\          --cdp-max-connections with a min of 40 and a max of 256.
     \\  --http-max-host-open <INT>
-    \\          Maximum open connections to a given host:port.
+    \\          Maximum open connections to a given host:port. WebSockets
+    \\          don't count.
     \\          Defaults to 6.
     \\  --http-max-response-size <INT>
     \\          Limits the acceptable response size for any request
@@ -614,6 +615,7 @@
     \\          Defaults to none.
     \\  --http-timeout <INT>
     \\          Maximum time in ms the transfer is allowed to complete. 0 means never.
+    \\          For a WebSocket, this only covers the opening handshake.
     \\          Defaults to 15000.
     \\  --http-version <VERSION>
     \\          HTTP version to negotiate. "1.1" never offers HTTP/2. "auto"
@@ -712,7 +714,9 @@
     \\  --web-bot-auth-keyid <STRING>
     \\          The JWK thumbprint of your public key.
     \\  --ws-max-concurrent <INT>
-    \\          Maximum number of concurrent WebSocket connections.
-    \\          Defaults to 8.
+    \\          Maximum number of concurrent WebSocket connections, shared by
+    \\          every session.
+    \\          Defaults to 40. For serve, defaults to 8 per
+    \\          --cdp-max-connections with a min of 40 and a max of 256.
     ,
 }

@@ -56,7 +56,7 @@ conn_mutex: std.Io.Mutex = .init,
 
 ws_pool: std.heap.MemoryPool(http.Connection),
 ws_count: usize = 0,
-ws_max: u8,
+ws_max: u16,
 ws_mutex: std.Io.Mutex = .init,
 
 dns_share: *http.DnsShare,

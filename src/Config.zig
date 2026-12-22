@@ -275,7 +275,7 @@ const CommonOptions = .{
     .{ .name = "http_connect_timeout", .type = ?u31 },
     .{ .name = "http_header", .type = HttpHeader, .multiple = true, .validator = httpHeaderValidator },
     .{ .name = "http_max_response_size", .type = ?usize },
-    .{ .name = "ws_max_concurrent", .type = ?u8 },
+    .{ .name = "ws_max_concurrent", .type = ?u16 },
     .{ .name = "insecure_disable_tls_host_verification", .type = bool },
     .{ .name = "log_level", .type = ?log.Level, .validator = logLevelValidator },
     .{ .name = "log_format", .type = ?log.Format, .validator = logFormatValidator },
@@ -837,9 +837,10 @@ pub fn httpMaxResponseSize(self: *const Config) ?usize {
     };
 }
 
-pub fn wsMaxConcurrent(self: *const Config) u8 {
+pub fn wsMaxConcurrent(self: *const Config) u16 {
     return switch (self.mode) {
-        inline .serve, .fetch, .mcp, .agent => |*opts| opts.ws_max_concurrent orelse 8,
+        .serve => |*opts| opts.ws_max_concurrent orelse std.math.clamp(opts.cdp_max_connections *| 8, 40, 256),
+        inline .fetch, .mcp, .agent => |*opts| opts.ws_max_concurrent orelse 40,
         else => unreachable,
     };
 }
@@ -1681,6 +1682,26 @@ test "Config: httpMaxConcurrent default scales with --cdp-max-connections on ser
         const proc_args: std.process.Args = .{ .vector = case.argv };
         const config = try parseArgs(arena.allocator(), proc_args);
         try std.testing.expectEqual(case.expected, config.httpMaxConcurrent());
+    }
+}
+
+test "Config: wsMaxConcurrent default scales with --cdp-max-connections on serve" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const cases = [_]struct { argv: []const [*:0]const u8, expected: u16 }{
+        .{ .argv = &.{ "lightpanda", "serve" }, .expected = 128 },
+        .{ .argv = &.{ "lightpanda", "serve", "--cdp-max-connections", "2" }, .expected = 40 },
+        .{ .argv = &.{ "lightpanda", "serve", "--cdp-max-connections", "65535" }, .expected = 256 },
+        .{ .argv = &.{ "lightpanda", "serve", "--ws-max-concurrent", "1000" }, .expected = 1000 },
+        .{ .argv = &.{ "lightpanda", "serve", "--http-max-concurrent", "10" }, .expected = 128 },
+        .{ .argv = &.{ "lightpanda", "fetch", "https://example.com" }, .expected = 40 },
+        .{ .argv = &.{ "lightpanda", "mcp" }, .expected = 40 },
+    };
+    for (cases) |case| {
+        const proc_args: std.process.Args = .{ .vector = case.argv };
+        const config = try parseArgs(arena.allocator(), proc_args);
+        try std.testing.expectEqual(case.expected, config.wsMaxConcurrent());
     }
 }
 

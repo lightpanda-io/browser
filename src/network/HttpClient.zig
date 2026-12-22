@@ -2192,7 +2192,10 @@ pub fn trackConn(self: *Client, conn: *http.Connection) !void {
     self.in_use.append(&conn.node);
     switch (conn.transport) {
         .http => self.http_active += 1,
-        .websocket => self.ws_active += 1,
+        .websocket => {
+            self.ws_active += 1;
+            self.updateMaxHostOpen();
+        },
         else => unreachable,
     }
 }
@@ -2201,7 +2204,10 @@ pub fn removeConn(self: *Client, conn: *http.Connection) void {
     self.in_use.remove(&conn.node);
     switch (conn.transport) {
         .http => self.http_active -= 1,
-        .websocket => self.ws_active -= 1,
+        .websocket => {
+            self.ws_active -= 1;
+            self.updateMaxHostOpen();
+        },
         else => unreachable,
     }
     // User code never runs inside perform anymore, so this can't be a
@@ -2210,6 +2216,17 @@ pub fn removeConn(self: *Client, conn: *http.Connection) void {
         lp.assert(false, "multi_remove_handle", .{ .err = err });
     };
     self.releaseConn(conn);
+}
+
+// libcurl has  single max connections per host setting, which includes HTTP
+// and websocket connections. We don't want websocket connections to block /
+// limit HTTP connections, we we adjust the max based on the # of websocket
+// connections we have.
+fn updateMaxHostOpen(self: *Client) void {
+    const max = self.network.config.httpMaxHostOpen() + self.ws_active;
+    self.handles.setMaxHostOpen(max) catch |err| {
+        log.warn(.http, "max host open", .{ .err = err });
+    };
 }
 
 fn releaseConn(self: *Client, conn: *http.Connection) void {
