@@ -550,7 +550,7 @@
 
   const perPage = Math.floor(shell.offsetWidth / 320);
   testing.expectTrue(perPage >= 1);
-  testing.expectEqual(Math.ceil(24 / perPage), 4);
+  testing.expectEqual(Math.ceil(24 / perPage), 5);
 
   // Percentages and intermediate auto blocks resolve against the ancestor
   section.style.width = '700px';
@@ -1314,7 +1314,7 @@
     row.style.cssText = 'display: flex; width: 600px';
     const wrapper = document.createElement('div');
     const list = document.createElement('ul');
-    list.style.overflow = 'hidden';
+    list.style.cssText = 'overflow: hidden; padding: 0';
     for (let i = 0; i < 3; i++) {
       const item = document.createElement('li');
       item.style.cssText = 'display: inline-block; width: 100px';

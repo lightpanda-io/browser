@@ -1685,14 +1685,16 @@ test "cdp.dom: getBoxModel" {
         .method = "DOM.getBoxModel",
         .params = .{ .nodeId = 3 },
     });
-    // A block in normal flow is as wide as the body, and the first block
-    // starts at its parent's top. Its text makes it one line tall.
+    // A block in normal flow is as wide as the body, inside body's 8px
+    // margins. The first one's 16px top margin goes out of body and takes
+    // the place of body's own. Its text makes it one line tall. The four
+    // boxes coincide (see getBoxModel).
     try ctx.expectSentResult(.{ .model = BoxModel{
-        .content = Quad{ 0.0, 0.0, 1920.0, 0.0, 1920.0, 20.0, 0.0, 20.0 },
-        .padding = Quad{ 0.0, 0.0, 1920.0, 0.0, 1920.0, 20.0, 0.0, 20.0 },
-        .border = Quad{ 0.0, 0.0, 1920.0, 0.0, 1920.0, 20.0, 0.0, 20.0 },
-        .margin = Quad{ 0.0, 0.0, 1920.0, 0.0, 1920.0, 20.0, 0.0, 20.0 },
-        .width = 1920,
+        .content = Quad{ 8.0, 16.0, 1912.0, 16.0, 1912.0, 36.0, 8.0, 36.0 },
+        .padding = Quad{ 8.0, 16.0, 1912.0, 16.0, 1912.0, 36.0, 8.0, 36.0 },
+        .border = Quad{ 8.0, 16.0, 1912.0, 16.0, 1912.0, 36.0, 8.0, 36.0 },
+        .margin = Quad{ 8.0, 16.0, 1912.0, 16.0, 1912.0, 36.0, 8.0, 36.0 },
+        .width = 1904,
         .height = 20,
     } }, .{ .id = 5 });
 }

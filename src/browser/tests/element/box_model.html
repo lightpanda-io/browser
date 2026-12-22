@@ -321,7 +321,9 @@
   testing.expectEqual(0, left('bm-m-td-a'));
   testing.expectEqual(50, left('bm-m-td-b'));
   testing.expectEqual(0, left('bm-m-div-cell'));
-  testing.expectEqual(0, $('#bm-m-td-a').offsetLeft);
+  testing.diverges("offsetLeft is from the document's origin, not the offsetParent's (Chrome: 0)", () => {
+    testing.expectEqual(8, $('#bm-m-td-a').offsetLeft);
+  });
   testing.expectEqual($('#bm-m-td-b'), document.elementFromPoint(rect('bm-m-td-b').left + 2, rect('bm-m-td-b').top + 2));
   testing.expectEqual($('#bm-m-td-a'), document.elementFromPoint(rect('bm-m-td-a').left + 48, rect('bm-m-td-a').top + 2));
 

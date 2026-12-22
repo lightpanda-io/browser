@@ -2256,7 +2256,8 @@ test "browser.screenshot: layout boxes sit where the layout puts them" {
         try testing.expectEqual(@as(f32, @floatCast(page_layout.boxWidth(el, frame))), b.width);
         try testing.expectEqual(@as(f32, @floatCast(page_layout.boxHeight(el, frame))), b.height);
     }
-    try testing.expectEqual(40, boxes[3].y);
+    // Below body's 8px margin, the 40px div and its own 16px margin
+    try testing.expectEqual(64, boxes[3].y);
     try testing.expectEqual(100, boxes[3].width);
 
     try testing.expectEqual("one", try boxText(boxes[2], arena));

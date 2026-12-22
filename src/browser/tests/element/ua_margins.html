@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .h { height: 20px }
+</style>
+<body>
+<div id=root></div>
+<script>
+  const root = document.getElementById('root');
+  const rect = (el) => el.getBoundingClientRect();
+  const $id = (id) => document.getElementById(id);
+</script>
+
+<script id=body>
+{
+  // 8px all round: the root's width is the viewport's, less those
+  root.innerHTML = '<div id=a class=h></div>';
+  testing.expectEqual(8, rect(document.body).left);
+  testing.expectEqual(8, rect($id('a')).top);
+  testing.expectEqual(document.documentElement.clientWidth - 16, rect(document.body).width);
+  testing.expectEqual(document.documentElement.clientWidth - 16, rect($id('a')).width);
+  testing.expectEqual(document.documentElement.clientWidth - 16, document.body.scrollWidth);
+  // html holds body's margins, the bottom one too
+  testing.expectEqual(36, rect(document.documentElement).height);
+}
+</script>
+
+<script id=blocks>
+{
+  // 1em above and below, collapsed with body's and each other's
+  root.innerHTML = '<p id=a class=h></p><p id=b class=h></p>';
+  testing.expectEqual(16, rect($id('a')).top);
+  testing.expectEqual(52, rect($id('b')).top);
+  // The first's and the last's go out of body, into html
+  testing.expectEqual(56, rect(document.body).height);
+  testing.expectEqual(88, rect(document.documentElement).height);
+
+  for (const tag of ['p', 'ul', 'ol', 'menu', 'dl', 'blockquote', 'figure']) {
+    root.innerHTML = `<div id=a class=h></div><${tag} id=b class=h></${tag}><div id=c class=h></div>`;
+    testing.expectEqual(16, rect($id('b')).top - rect($id('a')).bottom, tag);
+    testing.expectEqual(16, rect($id('c')).top - rect($id('b')).bottom, tag);
+  }
+  root.innerHTML = '<div id=a class=h></div><pre id=b class=h></pre><div id=c class=h></div>';
+  testing.expectEqual(13, rect($id('b')).top - rect($id('a')).bottom);
+  root.innerHTML = '<div id=a class=h></div><hr id=b><div id=c class=h></div>';
+  testing.expectEqual(8, rect($id('b')).top - rect($id('a')).bottom);
+  testing.expectEqual(8, rect($id('c')).top - rect($id('b')).bottom);
+
+  // An em is the element's font size
+  root.innerHTML = '<div id=a class=h></div><div style="font-size: 10px"><p id=b class=h></p></div>';
+  testing.expectEqual(10, rect($id('b')).top - rect($id('a')).bottom);
+
+  // A heading's is of its own, larger font size
+  root.innerHTML = '<div id=a class=h></div><h1 id=b class=h></h1>';
+  testing.expectEqual(21, Math.round(rect($id('b')).top - rect($id('a')).bottom));
+}
+</script>
+
+<script id=sides>
+{
+  // 40px each side
+  for (const tag of ['blockquote', 'figure']) {
+    root.innerHTML = `<${tag} id=a class=h></${tag}>`;
+    testing.expectEqual(48, rect($id('a')).left, tag);
+    testing.expectEqual(rect(document.body).width - 80, rect($id('a')).width, tag);
+  }
+  root.innerHTML = '<dl><dt id=a class=h></dt><dd id=b class=h></dd></dl>';
+  testing.expectEqual(8, rect($id('a')).left);
+  testing.expectEqual(48, rect($id('b')).left);
+  // A list's items sit inside its 40px padding
+  root.innerHTML = '<ul id=a><li id=b class=h></li></ul>';
+  testing.expectEqual(8, rect($id('a')).left);
+  testing.expectEqual(48, rect($id('b')).left);
+  // An hr with a width is centred between its auto margins
+  root.innerHTML = '<hr id=a style="width: 100px">';
+  testing.expectEqual(Math.round(8 + (rect(document.body).width - rect($id('a')).width) / 2), Math.round(rect($id('a')).left));
+}
+</script>
+
+<script id=nested_lists>
+{
+  // A list in another list has no block margins, at any depth
+  root.innerHTML = '<ul id=a><li><ul id=b><li id=c class=h></li></ul></li></ul><div id=d class=h></div>';
+  testing.expectEqual(rect($id('a')).top, rect($id('b')).top);
+  testing.expectEqual(88, rect($id('c')).left);
+  testing.expectEqual(16, rect($id('d')).top - rect($id('a')).bottom);
+  testing.expectEqual('0px', getComputedStyle($id('b')).marginTop);
+  root.innerHTML = '<ol><li><div><dl id=a><dd class=h></dd></dl></div></li></ol>';
+  testing.expectEqual('0px', getComputedStyle($id('a')).marginBottom);
+
+  // Moved into a list, it loses them; moved out, it has them again
+  root.innerHTML = '<ul><li id=a class=h></li></ul><ul id=b><li class=h></li></ul>';
+  const b = $id('b');
+  testing.expectEqual(16, rect(b).top - rect($id('a')).bottom);
+  $id('a').append(b);
+  testing.expectEqual(rect($id('a')).top, rect(b).top);
+  root.append(b);
+  testing.expectEqual('16px', getComputedStyle(b).marginTop);
+}
+</script>
+
+<script id=author_wins>
+{
+  // Any declaration beats the UA's, one side at a time
+  root.innerHTML = '<style>.flat { margin-top: 0 }</style><div id=a class=h></div><p id=b class="h flat"></p><div id=c class=h></div>';
+  testing.expectEqual(0, rect($id('b')).top - rect($id('a')).bottom);
+  testing.expectEqual(16, rect($id('c')).top - rect($id('b')).bottom);
+  root.innerHTML = '<div id=a class=h></div><p id=b class=h style="margin: initial"></p>';
+  testing.expectEqual(0, rect($id('b')).top - rect($id('a')).bottom);
+  root.innerHTML = '<ul id=a style="padding: 0"><li id=b class=h></li></ul>';
+  testing.expectEqual(8, rect($id('b')).left);
+
+  // A change to a declaration brings the UA's back
+  root.innerHTML = '<div id=a class=h></div><p id=b class=h style="margin: 0"></p>';
+  testing.expectEqual(0, rect($id('b')).top - rect($id('a')).bottom);
+  $id('b').style.margin = '';
+  testing.expectEqual(16, rect($id('b')).top - rect($id('a')).bottom);
+}
+</script>
+
+<script id=computed>
+{
+  root.innerHTML = '<h1 id=h1></h1><h2 id=h2></h2><h3 id=h3></h3><h4 id=h4></h4><h5 id=h5></h5><h6 id=h6></h6>' +
+    '<p id=p></p><ul id=ul></ul><dd id=dd></dd><blockquote id=bq></blockquote><pre id=pre></pre>';
+  const style = (id) => getComputedStyle($id(id));
+  testing.expectEqual('8px', getComputedStyle(document.body).marginLeft);
+  testing.expectEqual('21.44px', style('h1').marginTop);
+  testing.expectEqual('19.92px', style('h2').marginBottom);
+  testing.expectEqual('18.72px', style('h3').marginTop);
+  testing.expectEqual('21.28px', style('h4').marginTop);
+  testing.expectEqual('22.1776px', style('h5').marginTop);
+  testing.expectEqual('24.9776px', style('h6').marginTop);
+  testing.expectEqual('16px', style('p').marginTop);
+  testing.expectEqual('0px', style('p').marginLeft);
+  testing.expectEqual('40px', style('ul').paddingLeft);
+  testing.expectEqual('0px', style('ul').paddingTop);
+  testing.expectEqual('40px', style('dd').marginLeft);
+  testing.expectEqual('40px', style('bq').marginRight);
+  testing.expectEqual('13px', style('pre').marginTop);
+
+  // Without a box too
+  root.innerHTML = '<p id=a hidden></p><ul id=b style="display: none"></ul>';
+  testing.expectEqual('16px', style('a').marginBottom);
+  testing.expectEqual('40px', style('b').paddingLeft);
+}
+</script>
+</body>

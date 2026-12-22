@@ -147,8 +147,9 @@
   const before = document.documentElement.scrollHeight;
   const nested_body = document.body.appendChild(document.createElement('body'));
   const nested_html = document.body.appendChild(document.createElement('html'));
+  // The nested body has body's 8px margins, which an empty box keeps apart
   testing.diverges('an empty block is 5px tall (Chrome: 0)', () => {
-    testing.expectEqual(before + 10, document.documentElement.scrollHeight);
+    testing.expectEqual(before + 26, document.documentElement.scrollHeight);
   });
   testing.expectTrue(document.documentElement.scrollWidth > 0);
   nested_body.remove();
