@@ -96,6 +96,17 @@ pub fn end(self: *Trace, usage: zenai.provider.Usage) void {
     });
 }
 
+pub fn fallback(self: *Trace, from: []const u8, to: []const u8, model: []const u8, reason: []const u8) void {
+    self.write(.{
+        .type = "fallback",
+        .t = self.elapsed(),
+        .from = from,
+        .to = to,
+        .model = model,
+        .reason = reason,
+    });
+}
+
 /// Shared with the `$usage` line so both use the same names and meanings.
 pub const Tokens = struct {
     input: i32,
@@ -196,4 +207,25 @@ test "Trace writes result text only when asked" {
     const record = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, std.mem.trimEnd(u8, written, "\n"), .{});
     defer record.deinit();
     try std.testing.expectEqualStrings("# Title", record.value.object.get("result").?.string);
+}
+
+test "Trace writes fallback event" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try testing.tmpPath(&tmp, "trace.jsonl");
+
+    var trace: Trace = try .create(std.testing.allocator, path, false);
+    trace.fallback("lightpanda", "anthropic", "claude-test", "quota exceeded");
+    trace.deinit();
+
+    const written = try std.Io.Dir.cwd().readFileAlloc(lp.io, path, std.testing.allocator, .limited(4096));
+    defer std.testing.allocator.free(written);
+    const record = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, std.mem.trimEnd(u8, written, "\n"), .{});
+    defer record.deinit();
+    const obj = record.value.object;
+    try std.testing.expectEqualStrings("fallback", obj.get("type").?.string);
+    try std.testing.expectEqualStrings("lightpanda", obj.get("from").?.string);
+    try std.testing.expectEqualStrings("anthropic", obj.get("to").?.string);
+    try std.testing.expectEqualStrings("claude-test", obj.get("model").?.string);
+    try std.testing.expectEqualStrings("quota exceeded", obj.get("reason").?.string);
 }
