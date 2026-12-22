@@ -186,6 +186,12 @@ pub fn commitNavigation(self: *Navigation, frame: *Frame) !void {
         kind = .{ .push = null };
     } else if (was_initial_entry) {
         kind = .{ .replace = null };
+    } else switch (kind) {
+        // A pushState since the traversal was queued can have removed its entry.
+        .traverse => |index| if (index >= self._entries.items.len) {
+            kind = .{ .push = null };
+        },
+        else => {},
     }
     self._initial_entry = false;
 
@@ -1113,6 +1119,25 @@ test "Navigation: reload on empty stack seeds an entry" {
         "Navigation.test",
     );
     try testing.expect(result.isTrue());
+}
+
+test "Navigation: a traversal whose entry is gone commits as a push" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const navigation = testing.test_session.navigationFor(frame);
+    navigation._initial_entry = false;
+    try testing.expectEqual(1, navigation._entries.items.len);
+
+    // As left by history.go(2); history.go(-2); history.pushState(...) on the
+    // first of three documents: the first go() is still queued when pushState
+    // removes the entry it goes to.
+    navigation._current_navigation_kind = .{ .traverse = 2 };
+    try navigation.commitNavigation(frame);
+
+    try testing.expectEqual(2, navigation._entries.items.len);
+    try testing.expectEqual(1, navigation._index);
+    try testing.expectEqual(frame.url, navigation.getCurrentEntry()._url.?);
 }
 
 test "WebApi: NavigateEvent" {
