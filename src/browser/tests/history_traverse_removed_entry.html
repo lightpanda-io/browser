@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="testing.js"></script>
+
+<script id=traversal_entry_removed_by_abort type=module>
+  {
+    // Traversing aborts the ongoing navigation, whose abort listener pushes an
+    // entry: that removes the entry the traversal goes to, which cancels it.
+    const state = await testing.async();
+    const original = location.href;
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+    const pops = [];
+    const onpop = (e) => pops.push(e.state);
+
+    async function run(traverse) {
+      history.pushState({n: 'base'}, '', '?base');
+      const base = navigation.currentEntry.index;
+      for (const n of [1, 2, 3]) {
+        history.pushState({n}, '', '?e=' + n);
+      }
+      history.go(-3);
+      await tick();
+
+      navigation.addEventListener('navigate', (e) => {
+        e.signal.addEventListener('abort', () => history.pushState({n: 'won'}, '', '?won'));
+        e.intercept({handler: () => new Promise(() => {})});
+      }, {once: true});
+      history.replaceState({n: 'base'}, '', '?ongoing');
+
+      window.addEventListener('popstate', onpop);
+      const promises = traverse(navigation.entries()[base + 3].key);
+      const settled = promises && await Promise.all([promises.committed, promises.finished].map((p) => p.then(() => 'resolved', (err) => err)));
+      await tick();
+      window.removeEventListener('popstate', onpop);
+
+      return {
+        settled,
+        moved: navigation.currentEntry.index - base,
+        after: navigation.entries().length - base,
+        search: location.search,
+        state: history.state,
+      };
+    }
+
+    const last = await run(() => history.go(3));
+    // The pushed entry lands on the removed one's index
+    const next = await run(() => history.go(1));
+    const api = await run((key) => navigation.traverseTo(key));
+    history.replaceState(null, '', original);
+    state.resolve();
+
+    await state.done(() => {
+      for (const r of [last, next, api]) {
+        testing.expectEqual(1, r.moved);
+        testing.expectEqual(2, r.after);
+        testing.expectEqual('?won', r.search);
+        testing.expectEqual({n: 'won'}, r.state);
+      }
+      testing.expectEqual([], pops);
+      testing.expectEqual('AbortError', api.settled[0].name);
+      testing.expectEqual(api.settled[0], api.settled[1]);
+    });
+  }
+</script>

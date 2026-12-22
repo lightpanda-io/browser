@@ -226,7 +226,9 @@ pub fn deinitFrames(self: *Page) void {
     Frame.change.report(&self.style_changes);
 
     for (self.closed_frames.items) |frame| {
+        const closed_id = frame._frame_id;
         frame.deinit();
+        self.session.removeNavigation(closed_id);
     }
     self.closed_frames = .empty;
 

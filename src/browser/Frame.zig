@@ -491,7 +491,9 @@ pub fn deinit(self: *Frame) void {
             // don't try to free the frame again.
             iframe._window = null;
         }
+        const child_id = frame._frame_id;
         frame.deinit();
+        self._session.removeNavigation(child_id);
     }
 
     // The Page outlives an iframe or popup that re-navigates: don't leave its
@@ -896,7 +898,9 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
             .timestamp_us = lp.datetime.microTimestamp(.boot),
         });
 
-        if (self.parent == null) {
+        // An iframe's first about:blank is the entry it was created with, which
+        // its first real navigation replaces.
+        if (self.parent == null or opts.reason != .initialFrameNavigation or !URL.isAboutBlank(request_url)) {
             const navigation = session.navigationFor(self);
             navigation._current_navigation_kind = opts.kind;
             try navigation.commitNavigation(self);
@@ -1183,9 +1187,7 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
             .navigation_type = .fragment,
         });
 
-        if (target.parent == null) {
-            try session.navigationFor(target).updateEntries(target.url, opts.kind, target, true);
-        }
+        try session.navigationFor(target).updateEntries(target.url, opts.kind, target, true);
 
         // `:target` matches off the fragment, which just changed.
         change.documentStateChanged(.target, target);
@@ -1228,9 +1230,7 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
             .navigation_type = .other,
         });
 
-        if (target.parent == null) {
-            try session.navigationFor(target).updateEntries(target.url, opts.kind, target, true);
-        }
+        try session.navigationFor(target).updateEntries(target.url, opts.kind, target, true);
 
         // `:target` matches off the fragment, which might have just changed.
         change.documentStateChanged(.target, target);
@@ -2418,6 +2418,9 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
 
     try Frame.init(new_frame, frame_id, self.page, .{ .parent = self });
     errdefer new_frame.deinit();
+
+    try session.createNavigation(new_frame);
+    errdefer session.removeNavigation(frame_id);
 
     // until the navigate commits, the iframe is about:blank and inherits the parent's origin
     try new_frame.js.setOrigin(self.origin);

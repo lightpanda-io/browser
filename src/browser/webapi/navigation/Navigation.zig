@@ -186,6 +186,12 @@ pub fn commitNavigation(self: *Navigation, frame: *Frame) !void {
         kind = .{ .push = null };
     } else if (was_initial_entry) {
         kind = .{ .replace = null };
+    } else switch (kind) {
+        // A pushState since the traversal was queued can have removed its entry.
+        .traverse => |index| if (index >= self._entries.items.len) {
+            kind = .{ .push = null };
+        },
+        else => {},
     }
     self._initial_entry = false;
 
@@ -357,8 +363,7 @@ pub const NavigateEventResult = union(enum) {
 // ongoing one first.
 // https://html.spec.whatwg.org/multipage/nav-history-apis.html#inner-navigate-event-firing-algorithm
 pub fn fireNavigateEvent(self: *Navigation, params: NavigateEventParams, frame: *Frame) !NavigateEventResult {
-    // A page has one Navigation, shared by its iframes. An iframe's own
-    // navigations must not show up on it.
+    // TODO: Chrome also fires it in an iframe, on the iframe's Navigation.
     if (frame.parent != null) {
         return .not_fired;
     }
@@ -368,6 +373,22 @@ pub fn fireNavigateEvent(self: *Navigation, params: NavigateEventParams, frame: 
     }
 
     try self.abortOngoing(frame);
+
+    if (params.entry) |entry| {
+        // An abort or navigateerror listener's pushState can remove the entry
+        // this traversal goes to.
+        if (std.mem.indexOfScalar(*NavigationHistoryEntry, self._entries.items, entry) == null) {
+            const dom = try frame.page_arena.create(DOMException);
+            dom.* = .init("Navigation was aborted", "AbortError");
+            if (params.committed) |c| {
+                c.reject("Navigation.traverse committed", dom);
+            }
+            if (params.finished) |f| {
+                f.reject("Navigation.traverse finished", dom);
+            }
+            return .canceled;
+        }
+    }
 
     const target = self.asEventTarget();
     if (params.finished == null and
@@ -1114,6 +1135,25 @@ test "Navigation: reload on empty stack seeds an entry" {
         "Navigation.test",
     );
     try testing.expect(result.isTrue());
+}
+
+test "Navigation: a traversal whose entry is gone commits as a push" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const navigation = testing.test_session.navigationFor(frame);
+    navigation._initial_entry = false;
+    try testing.expectEqual(1, navigation._entries.items.len);
+
+    // As left by history.go(2); history.go(-2); history.pushState(...) on the
+    // first of three documents: the first go() is still queued when pushState
+    // removes the entry it goes to.
+    navigation._current_navigation_kind = .{ .traverse = 2 };
+    try navigation.commitNavigation(frame);
+
+    try testing.expectEqual(2, navigation._entries.items.len);
+    try testing.expectEqual(1, navigation._index);
+    try testing.expectEqual(frame.url, navigation.getCurrentEntry()._url.?);
 }
 
 test "WebApi: NavigateEvent" {

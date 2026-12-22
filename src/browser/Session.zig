@@ -564,8 +564,8 @@ pub fn closePage(self: *Session, frame_id: u32) void {
     self.tearDownPage(live, true);
 }
 
-// Creates the session history of `frame`, a new top-level browsing context:
-// a page's root frame or a popup.
+// Creates the session history of `frame`, a new browsing context: a page's
+// root frame, a popup or an iframe.
 // https://html.spec.whatwg.org/multipage/document-sequences.html --
 // Creating a new browsing context always produces an initial about:blank
 // Document with its own session history entry, even before any real
@@ -582,7 +582,7 @@ pub fn createNavigation(self: *Session, frame: *Frame) !void {
     navigation._initial_entry = true;
 }
 
-// Drops the session history of the top-level browsing context `frame_id`.
+// Drops the session history of the browsing context `frame_id`.
 // The Navigation's memory lives in the session arena.
 pub fn removeNavigation(self: *Session, frame_id: u32) void {
     _ = self.navigations.remove(frame_id);
@@ -601,14 +601,12 @@ fn getOrCreateNavigation(self: *Session, frame_id: u32) !*Navigation {
     return gop.value_ptr.*;
 }
 
-// The session history of `frame`'s top-level browsing context: its page's
-// root frame or a popup, both without a parent. Child frames share theirs.
+// The session history of `frame`'s own browsing context, kept when the frame
+// navigates.
+// TODO: window.history is joint in Chrome: its length and traversals cover the
+// entries of every frame of the page. Ours only covers the frame's own.
 pub fn navigationFor(self: *const Session, frame: *const Frame) *Navigation {
-    var top = frame;
-    while (top.parent) |parent| {
-        top = parent;
-    }
-    return self.navigations.get(top._frame_id) orelse {
+    return self.navigations.get(frame._frame_id) orelse {
         lp.assert(false, "Session.navigationFor no navigation", .{ .frame_id = frame._frame_id });
     };
 }
