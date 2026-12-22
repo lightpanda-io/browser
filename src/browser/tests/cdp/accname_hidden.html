@@ -35,4 +35,28 @@
   <button id="h-svgtitle"><svg><title aria-hidden="true">icon</title></svg>H</button>
   <button id="h-svgnone"><svg style="display:none"><title>icon</title></svg>H</button>
   <button id="h-label"><span aria-label="Lab">x</span>N</button>
+
+  <label for="l-own" aria-label="Own">Text</label><input id="l-own">
+  <span id="t1" aria-label="Custom">Fallback</span><button id="b-own" aria-labelledby="t1">z</button>
+  <span id="t2" aria-label="Hid" style="display:none">x</span><button id="b-ownhidden" aria-labelledby="t2">z</button>
+  <img id="t3" aria-label="ImgAria" alt="ImgAlt"><button id="b-ownimg" aria-labelledby="t3">z</button>
+  <button id="b-self" aria-label="Del" aria-labelledby="b-self t1">z</button>
+  <button id="b-tab" aria-labelledby="r8&#9;r9&#10;">z</button>
+  <svg id="t4"><title id="t5">SvgTitle</title><desc>SvgDesc</desc><text>SvgText</text></svg><button id="b-svgroot" aria-labelledby="t4">z</button><button id="b-svgtitle" aria-labelledby="t5">z</button>
+  <svg id="t6"><text>OnlyText</text></svg><button id="b-svgtext" aria-labelledby="t6">z</button>
+  <span id="t7" style="display:none;text-transform:uppercase">upper</span><button id="b-lower" aria-labelledby="t7">z</button>
+
+  <button id="s-altempty">A<img alt="">B</button>
+  <button id="s-altnone">A<img>B</button>
+  <button id="s-imghidden">A<img style="visibility:hidden" alt="X">B</button>
+  <button id="s-brhidden">A<br style="visibility:hidden">B</button>
+  <button id="s-atomicempty">A<span style="display:inline-block"></span>B</button>
+  <button id="s-input">A<input>B</button>
+
+  <button id="g-title"><svg><g><title>GT</title></g></svg>H</button>
+  <button id="g-text"><svg><text>a</text><text>b</text></svg>H</button>
+  <button id="g-desc"><svg><desc>D</desc></svg>H</button>
+  <button id="g-emptytitle"><svg><title></title><text>tx</text></svg>H</button>
+
+  <div id="host"><template shadowrootmode="open"><span id="t8">ShadowRef</span><button id="b-shadow" aria-labelledby="t8">z</button></template></div>
 </body>

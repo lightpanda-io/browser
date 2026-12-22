@@ -1283,28 +1283,21 @@ fn writeName(
             const el = node.subtype(DOMNode.Element);
             // Handle aria-labelledby attribute (highest priority)
             if (el.getAttributeSafe(.wrap("aria-labelledby"))) |labelledby| {
-                // Get the document to look up elements by ID
-                const doc = node.ownerDocument(frame) orelse return null;
-
-                // Parse space-separated list of IDs and concatenate their text content
-                var it = std.mem.splitScalar(u8, labelledby, ' ');
-
                 var buf = std.Io.Writer.Allocating.init(scratchAllocator(temp_arena, frame));
+                var it = std.mem.tokenizeAny(u8, labelledby, &std.ascii.whitespace);
                 while (it.next()) |id| {
-                    const trimmed_id = std.mem.trim(u8, id, &std.ascii.whitespace);
-                    if (trimmed_id.len == 0) continue;
-
-                    if (doc.getElementById(trimmed_id)) |referenced_el| {
-                        const target = referenced_el.asNode();
-                        if (referenced_el.getTag() == .img) {
-                            try buf.writer.writeAll(referenced_el.getAttributeSafe(comptime .wrap("alt")) orelse "");
-                        } else {
-                            // A hidden target contributes its whole subtree (accname 2A)
-                            const hidden = hidingAncestor(target, frame) != null or hiddenState(target, frame) != .visible;
-                            try writeNameFromContent(target, &buf, frame, .{ .include_hidden = hidden, .transform = true });
-                        }
-                        try buf.writer.writeByte(' ');
+                    const target_el = Frame.getElementByIdFromNode(node, id) orelse continue;
+                    const target = target_el.asNode();
+                    if (ownAriaLabel(target_el)) |label| {
+                        try buf.writer.writeAll(label);
+                    } else if (target_el.getTag() == .img) {
+                        try buf.writer.writeAll(target_el.getAttributeInterned("alt") orelse "");
+                    } else {
+                        // A hidden target contributes its whole subtree (accname 2A)
+                        const hidden = hidingAncestor(target, frame) != null or hiddenState(target, frame) != .visible;
+                        try writeNameFromContent(target, &buf, frame, .{ .include_hidden = hidden, .transform = true });
                     }
+                    try buf.writer.writeByte(' ');
                 }
 
                 if (!isAllWhitespace(buf.written())) {
@@ -1313,10 +1306,7 @@ fn writeName(
                 }
             }
 
-            // A blank aria-label is ignored (accname 2D), so the name comes
-            // from content instead.
-            const aria_label = el.getAttributeInterned("aria-label") orelse "";
-            if (!isAllWhitespace(aria_label)) {
+            if (ownAriaLabel(el)) |aria_label| {
                 try w.write(aria_label);
                 return .aria_label;
             }
@@ -1410,9 +1400,12 @@ const NameFromContent = struct {
 /// apart by a space. The caller collapses whitespace.
 fn writeNameFromContent(root: *DOMNode, buf: *std.Io.Writer.Allocating, frame: *Frame, opts: NameFromContent) !void {
     const writer = &buf.writer;
+    if (root.is(DOMNode.Element)) |el| {
+        if (try writeSvgTitle(el, buf)) return;
+    }
     var node = root.flatFirstChild(frame) orelse return;
     while (true) {
-        if (try enterNameContent(root, node, buf, frame, opts)) {
+        if (try enterNameContent(node, buf, frame, opts)) {
             if (node.flatFirstChild(frame)) |child| {
                 node = child;
                 continue;
@@ -1433,88 +1426,113 @@ fn writeNameFromContent(root: *DOMNode, buf: *std.Io.Writer.Allocating, frame: *
 }
 
 /// Returns whether to walk `node`'s children.
-fn enterNameContent(root: *DOMNode, node: *DOMNode, buf: *std.Io.Writer.Allocating, frame: *Frame, opts: NameFromContent) !bool {
+fn enterNameContent(node: *DOMNode, buf: *std.Io.Writer.Allocating, frame: *Frame, opts: NameFromContent) !bool {
     const writer = &buf.writer;
-    const parent = node.flatParent(frame).?;
-    const parent_el = parent.is(DOMNode.Element);
+    const hidden: Hidden = if (opts.include_hidden) .visible else hiddenState(node, frame);
 
     const el = node.is(DOMNode.Element) orelse {
-        if (node.is(DOMNode.CData.Text) == null) return false;
-        const text = node.subtype(DOMNode.CData)._data.str();
-        const container = parent_el orelse {
-            try writer.writeAll(text);
-            return false;
-        };
-        // UA styles hide an SVG <title>, which still names
-        if (!opts.include_hidden and !isSvgTitle(container) and hiddenState(node, frame) != .visible) {
-            return false;
-        }
+        if (node.is(DOMNode.CData.Text) == null or hidden != .visible) return false;
         const start = buf.written().len;
-        try writer.writeAll(text);
-        if (opts.transform) {
-            if (container.ownerFrame(frame)) |owner| {
-                const Html = DOMNode.Element.Html;
-                const in_word = Html.endsInWord(buf.written()[0..start], false);
-                Html.applyTextTransform(buf.written()[start..], owner._style_manager.textTransform(container), in_word);
-            }
-        }
+        try writer.writeAll(node.subtype(DOMNode.CData)._data.str());
+        if (opts.transform) applyNameTransform(node, buf, start, frame);
         return false;
     };
-
-    // Inside an SVG, only a <title> names it
-    if (parent != root and parent_el != null and parent_el.?.getTag() == .svg) {
-        if (!isSvgTitle(el)) return false;
-        try writer.writeByte(' ');
-        return true;
-    }
 
     if (el == opts.skip) {
         try writer.writeByte(' ');
         return false;
     }
 
-    const hidden: Hidden = if (opts.include_hidden) .visible else hiddenState(node, frame);
-    if (hidden == .pruned) return false;
-
     const tag = el.getTag();
-    if (tag != .svg and tag.isMetadata()) return false;
+    if (hidden == .pruned or tag.isMetadata()) return false;
+    if (el.is(DOMNode.Element.Svg)) |svg| {
+        if (svg._type == .desc) return false;
+    }
 
     if (hidden == .visible) {
-        const aria_label = el.getAttributeInterned("aria-label") orelse "";
-        if (!isAllWhitespace(aria_label)) {
-            try writer.print(" {s} ", .{aria_label});
+        if (ownAriaLabel(el)) |label| {
+            try writer.print(" {s} ", .{label});
             return false;
         }
+        if (try writeSvgTitle(el, buf)) return false;
+    }
+
+    switch (tag) {
+        .br => {
+            if (hidden == .visible) try writer.writeByte(' ');
+            return false;
+        },
+        .img => {
+            // alt="" marks the image as decorative: not even a space
+            const alt = el.getAttributeInterned("alt") orelse " ";
+            if (hidden == .visible and alt.len > 0) try writer.print(" {s} ", .{alt});
+            return false;
+        },
+        else => {},
     }
 
     if (separatesName(node, frame)) try writer.writeByte(' ');
-    if (tag == .img) {
-        if (hidden == .visible) {
-            if (el.getAttributeSafe(comptime .wrap("alt"))) |alt| {
-                try writer.print(" {s} ", .{alt});
-            }
-        }
-        return false;
-    }
     return true;
 }
 
-fn isSvgTitle(el: *DOMNode.Element) bool {
-    return el.is(DOMNode.Element.Svg) != null and std.mem.eql(u8, el.getTagNameLower(), "title");
+/// Apply `text`'s text-transform to what it wrote in `buf` from `start` on.
+fn applyNameTransform(text: *DOMNode, buf: *std.Io.Writer.Allocating, start: usize, frame: *Frame) void {
+    const container = text.flatTreeParentElement(frame) orelse return;
+    const owner = container.ownerFrame(frame) orelse return;
+    const style_manager = &owner._style_manager;
+    const transform = style_manager.textTransform(container);
+    switch (transform) {
+        .none, .inherit, .math_auto => return,
+        .capitalize, .uppercase, .lowercase => {},
+    }
+    // Text that isn't rendered keeps its case
+    if (style_manager.rendering(container) == .none) return;
+
+    const Html = DOMNode.Element.Html;
+    const in_word = Html.endsInWord(buf.written()[0..start], false);
+    Html.applyTextTransform(buf.written()[start..], transform, in_word);
+}
+
+/// A blank aria-label is ignored (accname 2D).
+fn ownAriaLabel(el: *DOMNode.Element) ?[]const u8 {
+    const label = el.getAttributeInterned("aria-label") orelse return null;
+    return if (isAllWhitespace(label)) null else label;
+}
+
+/// An SVG element's <title> child names it in place of its contents, if not blank. Hiding
+/// the <title> itself changes nothing.
+fn writeSvgTitle(el: *DOMNode.Element, buf: *std.Io.Writer.Allocating) !bool {
+    if (el.is(DOMNode.Element.Svg) == null) return false;
+    var it = el.asNode().childrenIterator();
+    while (it.next()) |child| {
+        const svg = child.is(DOMNode.Element.Svg) orelse continue;
+        if (svg._type != .title) continue;
+        try buf.writer.writeByte(' ');
+        const start = buf.written().len;
+        try child.getTextContent(&buf.writer);
+        const named = !isAllWhitespace(buf.written()[start..]);
+        try buf.writer.writeByte(' ');
+        return named;
+    }
+    return false;
 }
 
 /// Whether the text around `node` is kept apart from the text in it.
 fn separatesName(node: *DOMNode, frame: *Frame) bool {
     const el = node.is(DOMNode.Element) orelse return false;
     switch (el.getTag()) {
-        .br, .svg => return true,
+        .svg, .text, .input => return true,
         else => {},
     }
-    if (isSvgTitle(el)) return true;
     const owner = el.ownerFrame(frame) orelse return false;
     const style_manager = &owner._style_manager;
     // Without a box, Chrome can't tell what is inline
-    return style_manager.rendering(el) == .none or style_manager.usedBox(el) != .@"inline";
+    if (style_manager.rendering(el) == .none) return true;
+    return switch (style_manager.usedBox(el)) {
+        .@"inline" => false,
+        .atomic_inline => node.flatFirstChild(frame) != null,
+        else => true,
+    };
 }
 
 /// Pre-order walk tracking the outermost aria-hidden or inert ancestor, since
@@ -1679,11 +1697,15 @@ fn writeLabelText(
     // its control
     if (hiddenState(label_el.asNode(), frame) != .visible) return false;
 
+    if (ownAriaLabel(label_el)) |label| {
+        try w.write(label);
+        return true;
+    }
+
     var buf: std.Io.Writer.Allocating = .init(scratchAllocator(temp_arena, frame));
     try writeNameFromContent(label_el.asNode(), &buf, frame, .{ .transform = true, .skip = control });
-    const text = std.mem.trim(u8, buf.written(), &std.ascii.whitespace);
-    if (text.len == 0) return false;
-    try writeString(text, w);
+    if (isAllWhitespace(buf.written())) return false;
+    try writeString(buf.written(), w);
     return true;
 }
 
@@ -3023,6 +3045,26 @@ test "AXNode: names leave out hidden descendants" {
         .{ .id = "h-svgtitle", .expected = "icon H" },
         .{ .id = "h-svgnone", .expected = "H" },
         .{ .id = "h-label", .expected = "Lab N" },
+        .{ .id = "l-own", .expected = "Own" },
+        .{ .id = "b-own", .expected = "Custom" },
+        .{ .id = "b-ownhidden", .expected = "Hid" },
+        .{ .id = "b-ownimg", .expected = "ImgAria" },
+        .{ .id = "b-self", .expected = "Del Custom" },
+        .{ .id = "b-tab", .expected = "A B" },
+        .{ .id = "b-svgroot", .expected = "SvgTitle" },
+        .{ .id = "b-svgtitle", .expected = "SvgTitle" },
+        .{ .id = "b-svgtext", .expected = "OnlyText" },
+        .{ .id = "b-lower", .expected = "upper" },
+        .{ .id = "s-altempty", .expected = "AB" },
+        .{ .id = "s-altnone", .expected = "A B" },
+        .{ .id = "s-imghidden", .expected = "AB" },
+        .{ .id = "s-brhidden", .expected = "AB" },
+        .{ .id = "s-atomicempty", .expected = "AB" },
+        .{ .id = "s-input", .expected = "A B" },
+        .{ .id = "g-title", .expected = "GT H" },
+        .{ .id = "g-text", .expected = "a b H" },
+        .{ .id = "g-desc", .expected = "H" },
+        .{ .id = "g-emptytitle", .expected = "tx H" },
     };
     for (cases) |c| {
         errdefer std.debug.print("case: {s}\n", .{c.id});
@@ -3034,4 +3076,9 @@ test "AXNode: names leave out hidden descendants" {
             try testing.expect(name == null);
         }
     }
+
+    const shadow = doc.getElementById("host").?.hostedShadowRoot(frame).?;
+    const button = shadow.getElementById("b-shadow").?;
+    const name = try AXNode.fromNode(button.asNode()).getName(frame, testing.arena_allocator, &labels);
+    try testing.expectEqual("ShadowRef", name.?);
 }
