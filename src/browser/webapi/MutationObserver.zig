@@ -75,7 +75,7 @@ const ObserveOptions = struct {
 };
 
 pub fn init(callback: js.Function.Global, frame: *Frame) !*MutationObserver {
-    const arena = try frame.getArena(.small, "MutationObserver");
+    const arena = try frame.getArena("MutationObserver");
     errdefer arena.release();
     const self = try arena.create(MutationObserver);
     self.* = .{
@@ -231,7 +231,7 @@ pub fn notifyAttributeChange(
             }
         }
 
-        const arena = try frame.getArena(.tiny, "MutationRecord");
+        const arena = try frame.getArena("MutationRecord");
         const record = try arena.create(MutationRecord);
         record.* = .{
             ._rc = .init(1),
@@ -276,7 +276,7 @@ pub fn notifyCharacterDataChange(
             continue;
         }
 
-        const arena = try frame.getArena(.tiny, "MutationRecord");
+        const arena = try frame.getArena("MutationRecord");
         const record = try arena.create(MutationRecord);
         record.* = .{
             ._rc = .init(1),
@@ -324,7 +324,7 @@ pub fn notifyChildListChange(
             continue;
         }
 
-        const arena = try frame.getArena(.tiny, "MutationRecord");
+        const arena = try frame.getArena("MutationRecord");
         const record = try arena.create(MutationRecord);
         record.* = .{
             ._rc = .init(1),

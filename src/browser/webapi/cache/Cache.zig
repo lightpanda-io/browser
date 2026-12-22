@@ -179,7 +179,7 @@ const Batch = struct {
     };
 
     fn init(cache: *const Cache, resolver: js.PromiseResolver.Global, requests: []const *Request, exec: *const Execution) !*Batch {
-        const arena = try exec.getArena(.small, "Cache.addAll");
+        const arena = try exec.getArena("Cache.addAll");
         errdefer arena.release();
 
         const self = try arena.create(Batch);
@@ -338,7 +338,7 @@ fn toEntry(allocator: Allocator, url: []const u8, response: *const Response, bod
 }
 
 fn toResponse(entry: *const Store.Entry, exec: *const Execution) !*Response {
-    const arena = try exec.getPinnedArena(entry.body.len + entry.response_url.len + 256, "Cache.match");
+    const arena = try exec.getPinnedArena("Cache.match");
     errdefer arena.release();
 
     const response = try arena.create(Response);

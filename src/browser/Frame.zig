@@ -362,7 +362,7 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     const parent = opts.parent;
 
     const session = page.session;
-    const call_arena = try session.getArena(.medium, "call_arena");
+    const call_arena = try session.getArena("call_arena");
     errdefer call_arena.release();
 
     const factory = page.factory;
@@ -691,12 +691,12 @@ pub fn headersForRequest(self: *Frame, transfer: *HttpClient.Transfer, opts: JS.
     }
 }
 
-pub fn getArena(self: *Frame, size_or_bucket: anytype, debug: []const u8) !*lp.Arena {
-    return self._session.getArena(size_or_bucket, debug);
+pub fn getArena(self: *Frame, debug: []const u8) !*lp.Arena {
+    return self._session.getArena(debug);
 }
 
-pub fn getPinnedArena(self: *Frame, size_or_bucket: anytype, debug: []const u8) !*lp.Arena {
-    return self._session.getPinnedArena(size_or_bucket, debug);
+pub fn getPinnedArena(self: *Frame, debug: []const u8) !*lp.Arena {
+    return self._session.getPinnedArena(debug);
 }
 
 // HTML's "completely loaded": the load event has been dispatched.
@@ -830,7 +830,7 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
                 log.debug(.js, "invalid blob", .{ .url = request_url });
                 return error.BlobNotFound;
             };
-            const parse_arena = try self.getArena(.medium, "Frame.parseBlob");
+            const parse_arena = try self.getArena("Frame.parseBlob");
             defer parse_arena.release();
             // A script executed mid-parse can revoke the blob URL, letting GC
             // free the buffer under the parser; parse a copy.
@@ -853,7 +853,7 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
                     return error.InjectBlankFailed;
                 };
             } else {
-                const parse_arena = try self.getArena(content.len, "Frame.parseSrcdoc");
+                const parse_arena = try self.getArena("Frame.parseSrcdoc");
                 defer parse_arena.release();
                 // A script executed mid-parse can rewrite the srcdoc attribute,
                 // freeing the value under the parser; parse a copy.
@@ -1032,7 +1032,7 @@ fn recordNavigateTelemetry(self: *Frame, tls: bool) void {
 // as the caller almost certainly doesn't expect the frame to go away during the
 // call. So, we schedule the navigation for the next tick.
 pub fn scheduleNavigation(self: *Frame, request_url: []const u8, opts: NavigateOpts, nt: Navigation) !void {
-    const arena = try self._session.getArena(.small, "scheduleNavigation");
+    const arena = try self._session.getArena("scheduleNavigation");
     errdefer arena.release();
     return self.scheduleNavigationWithArena(arena, request_url, opts, nt);
 }
@@ -2116,7 +2116,7 @@ fn frameDone(self: *Frame, body: []const u8) !void {
         });
     };
 
-    const parse_arena = try self.getArena(.medium, "Frame.parse");
+    const parse_arena = try self.getArena("Frame.parse");
     defer parse_arena.release();
 
     var parser = Parser.init(parse_arena.allocator(), self.document.asNode(), self, .{ .allow_declarative_shadow = true });
@@ -2787,7 +2787,7 @@ pub fn loadExternalStylesheet(self: *Frame, link: *Element.Html.Link, href: []co
     const element = link.asElement();
 
     // HttpClient will take out a larger arena for the body, if necessary
-    const arena = try session.getArena(.large, "Frame.loadExternalStylesheet");
+    const arena = try session.getArena("Frame.loadExternalStylesheet");
     defer arena.release();
 
     const resolved = URL.resolve(arena.allocator(), self.base(), href, .{ .encoding = self.charset }) catch |err| {
@@ -4420,7 +4420,7 @@ pub fn submitForm(self: *Frame, submitter_: ?*Element, form_: ?*Element.Html.For
 
     const is_post = std.mem.eql(u8, method, "post");
 
-    const arena = try self._session.getArena(.medium, "submitForm");
+    const arena = try self._session.getArena("submitForm");
     errdefer arena.release();
 
     var boundary_buf: [36]u8 = undefined;

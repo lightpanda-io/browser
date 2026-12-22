@@ -47,7 +47,7 @@ const ByName = struct {
 };
 
 pub fn initByName(root: *Node, name: []const u8, frame: *Frame) !*NodeList {
-    const arena = try frame.getArena(.tiny, "getElementsByName");
+    const arena = try frame.getArena("getElementsByName");
     errdefer arena.release();
     const allocator = arena.allocator();
 

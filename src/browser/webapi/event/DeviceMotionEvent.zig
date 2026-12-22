@@ -40,7 +40,7 @@ const DeviceMotionEventOptions = struct {
 const Options = Event.inheritOptions(DeviceMotionEvent, DeviceMotionEventOptions);
 
 pub fn init(typ: []const u8, _opts: ?Options, frame: *Frame) !*DeviceMotionEvent {
-    const arena = try frame.getArena(.tiny, "DeviceMotionEvent");
+    const arena = try frame.getArena("DeviceMotionEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

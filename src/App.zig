@@ -22,7 +22,7 @@ const lp = @import("lightpanda");
 const Regex = @import("Regex.zig");
 const Config = @import("Config.zig");
 const Watchdog = @import("Watchdog.zig");
-pub const ArenaPool = @import("ArenaPool.zig");
+pub const ArenaFactory = @import("ArenaFactory.zig");
 
 const Snapshot = @import("browser/js/Snapshot.zig");
 const Platform = @import("browser/js/Platform.zig");
@@ -46,7 +46,7 @@ snapshot: Snapshot,
 telemetry: Telemetry,
 watchdog: Watchdog,
 allocator: Allocator,
-arena_pool: ArenaPool,
+arena_factory: ArenaFactory,
 app_dir_path: ?[]const u8,
 
 regex_context: *Regex.Context,
@@ -114,7 +114,7 @@ pub fn init(allocator: Allocator, config: *const Config) !*App {
         .network = undefined,
         .app_dir_path = undefined,
         .telemetry = undefined,
-        .arena_pool = undefined,
+        .arena_factory = undefined,
         .default_sanitizer = undefined,
         .watchdog = .init(config.watchdogMs()),
         .http_client = zenai.http.newClient(lp.io, allocator),
@@ -141,16 +141,10 @@ pub fn init(allocator: Allocator, config: *const Config) !*App {
     app.telemetry = try Telemetry.init(app);
     errdefer app.telemetry.deinit(allocator);
 
-    var arena_config: ArenaPool.Config = .{};
-    // Undocumented, for experimentation on remove the pool
-    if (std.c.getenv("LIGHTPANDA_DISABLE_ARENA_POOL") != null) {
-        arena_config.enabled = false;
-        log.info(.app, "arena pool disabled", .{});
-    }
-    app.arena_pool = ArenaPool.init(allocator, arena_config);
-    errdefer app.arena_pool.deinit();
+    app.arena_factory = .init(allocator);
+    errdefer app.arena_factory.deinit();
 
-    app.default_sanitizer = try .initDefault(&app.arena_pool);
+    app.default_sanitizer = try .initDefault(&app.arena_factory);
 
     return app;
 }
@@ -192,7 +186,7 @@ pub fn deinit(self: *App) void {
     self.platform.deinit();
     self.default_sanitizer.deinitDefault();
     self.render_fonts.deinit(allocator);
-    self.arena_pool.deinit();
+    self.arena_factory.deinit();
 
     self.decisions.deinit();
     if (self.cloud) |*c| c.deinit();

@@ -57,7 +57,7 @@ fn constructor(options: Options, frame: *Frame) !*AudioBuffer {
 pub fn create(number_of_channels: u32, length: u32, sample_rate: f32, local: *const js.Local, page: *Page) !*AudioBuffer {
     try validate(number_of_channels, length, sample_rate);
 
-    const arena = try page.getArena(.tiny, "AudioBuffer");
+    const arena = try page.getArena("AudioBuffer");
     errdefer arena.release();
 
     const channels = try arena.allocator().alloc(js.ArrayBufferRef(.float32).Global, number_of_channels);

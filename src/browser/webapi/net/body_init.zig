@@ -51,16 +51,6 @@ pub const BodyInit = union(enum) {
     buffer: js.BufferSource,
     bytes: []const u8, // must be last, js.Bridge will map anything to a string
 
-    // How much a call to `extract` will dupe. Used for ArenaPool size selection.
-    pub fn sizeHint(self: BodyInit) ?usize {
-        return switch (self) {
-            .bytes => |b| b.len,
-            .buffer => |b| b.bytes().len,
-            .blob => |b| b._slice.len + b._mime.len,
-            .form_data, .url_search_params, .stream => null,
-        };
-    }
-
     pub fn extract(self: BodyInit, arena: Allocator) !Extracted {
         switch (self) {
             .bytes => |b| {
@@ -177,7 +167,7 @@ test "BodyInit: bytes pass through with text/plain" {
 }
 
 test "BodyInit: URLSearchParams emit urlencoded body + content-type" {
-    const arena = try testing.test_app.arena_pool.acquire(.small, "body_init test");
+    const arena = try testing.test_app.arena_factory.acquire("body_init test");
     defer arena.release();
 
     const usp = try arena.create(URLSearchParams);
@@ -191,7 +181,7 @@ test "BodyInit: URLSearchParams emit urlencoded body + content-type" {
 }
 
 test "BodyInit: FormData emits multipart with random boundary" {
-    const arena = try testing.test_app.arena_pool.acquire(.small, "body_init test");
+    const arena = try testing.test_app.arena_factory.acquire("body_init test");
     defer arena.release();
 
     const fd = try arena.create(FormData);

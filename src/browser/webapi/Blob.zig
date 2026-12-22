@@ -132,7 +132,7 @@ pub fn buildValue(parts_: ?[]const Part, opts: InitOptions, exec: *const Executi
 
     const data, const arena = blk: {
         const parts = parts_ orelse {
-            break :blk .{ "", try exec.getPinnedArena(.tiny, "Blob") };
+            break :blk .{ "", try exec.getPinnedArena("Blob") };
         };
         const chunks = try exec.call_arena.alloc([]const u8, parts.len);
         var len: usize = 0;
@@ -144,7 +144,7 @@ pub fn buildValue(parts_: ?[]const Part, opts: InitOptions, exec: *const Executi
             len += chunk.len;
         }
         // +256, ~struct overhead, mime dupe, ...
-        const arena = try exec.getPinnedArena(len + 256, "blob");
+        const arena = try exec.getPinnedArena("blob");
 
         const buf = try arena.alloc(u8, len);
         var w: Writer = .fixed(buf);
@@ -191,7 +191,7 @@ fn normalizeType(arena: std.mem.Allocator, input: []const u8) ![]const u8 {
 
 /// Creates a new Blob from raw byte slices (for internal Zig use).
 pub fn initFromBytes(data: []const u8, content_type: []const u8, exec: *const Execution) !*Blob {
-    const arena = try exec.getPinnedArena(data.len + content_type.len + 256, "Blob");
+    const arena = try exec.getPinnedArena("Blob");
     errdefer arena.release();
 
     const self = try arena.create(Blob);
@@ -203,7 +203,7 @@ pub fn initFromBytes(data: []const u8, content_type: []const u8, exec: *const Ex
 /// Like `initFromBytes` but where `content_type` is a Content-Type header value
 /// and needs to be parsed.
 pub fn initFromContentType(data: []const u8, content_type: []const u8, exec: *const Execution) !*Blob {
-    const arena = try exec.getPinnedArena(data.len + content_type.len + 256, "Blob");
+    const arena = try exec.getPinnedArena("Blob");
     errdefer arena.release();
 
     const self = try arena.create(Blob);
@@ -239,7 +239,7 @@ pub fn structuredDeserialize(reader: *js.StructuredReader, page: *Page) !*Blob {
     const mime = try reader.readBytes();
     const data = try reader.readBytes();
 
-    const arena = try page.getPinnedArena(data.len + mime.len + 256, "Blob.clone");
+    const arena = try page.getPinnedArena("Blob.clone");
     errdefer arena.release();
 
     const self = try arena.create(Blob);

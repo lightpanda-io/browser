@@ -37,7 +37,7 @@ const GamepadEventOptions = struct {};
 const Options = Event.inheritOptions(GamepadEvent, GamepadEventOptions);
 
 pub fn init(typ: []const u8, _opts: ?Options, frame: *Frame) !*GamepadEvent {
-    const arena = try frame.getArena(.tiny, "GamepadEvent");
+    const arena = try frame.getArena("GamepadEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

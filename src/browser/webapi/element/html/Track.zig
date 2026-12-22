@@ -141,7 +141,7 @@ const TrackLoad = struct {
     status: u16 = 0,
 
     fn schedule(track: *Track, frame: *Frame) !void {
-        const arena = try frame._session.getArena(.medium, "Track.load");
+        const arena = try frame._session.getArena("Track.load");
         errdefer arena.release();
 
         const self = try arena.allocator().create(TrackLoad);

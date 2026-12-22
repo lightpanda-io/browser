@@ -773,7 +773,7 @@ fn deliverResponse(self: *Server, worker: *Worker, response: Connection.Writing.
 
 // Into the worker's mailbox.
 fn push(self: *Server, worker: *Worker, payload: Inbox.Message.Payload) void {
-    const arena = self.app.arena_pool.acquire(.tiny, "worker push") catch |err| switch (err) {
+    const arena = self.app.arena_factory.acquire("worker push") catch |err| switch (err) {
         error.OutOfMemory => @panic("OOM"),
     };
     worker.inbox.push(arena, payload);

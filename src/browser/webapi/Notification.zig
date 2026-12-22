@@ -67,7 +67,7 @@ const Options = struct {
 };
 
 pub fn init(title: []const u8, options_: ?Options, exec: *const Execution) !*Notification {
-    const arena = try exec.getArena(.small, "Notification");
+    const arena = try exec.getArena("Notification");
     errdefer arena.release();
 
     const options = options_ orelse Options{};

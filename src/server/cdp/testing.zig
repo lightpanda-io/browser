@@ -143,7 +143,7 @@ pub const TestContext = struct {
     pub fn queueMessage(self: *TestContext, msg: anytype) !void {
         _ = self.cdp();
         const bytes = try std.json.Stringify.valueAlloc(base.arena_allocator, msg, .{});
-        const arena = try base.test_app.arena_pool.acquire(bytes.len, "cdp test message");
+        const arena = try base.test_app.arena_factory.acquire("cdp test message");
         errdefer arena.release();
 
         var raw: []const u8 = try arena.dupe(u8, bytes);

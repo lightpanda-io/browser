@@ -1437,7 +1437,7 @@ pub fn getElementsByTagName(self: *Node, tag_name: []const u8, frame: *Frame) !G
         };
     }
 
-    const arena = try frame.getArena(.tiny, "getElementsByTagName");
+    const arena = try frame.getArena("getElementsByTagName");
     errdefer arena.release();
     return .{ .tag_name = collections.NodeLive(.tag_name).init(self, .{
         .name = try String.init(arena.allocator(), tag_name, .{}),
@@ -1457,7 +1457,7 @@ pub fn getElementsByTagNameNS(self: *Node, namespace: ?[]const u8, local_name: [
     else
         Element.Namespace.null;
 
-    const arena = try frame.getArena(.tiny, "getElementsByTagNameNS");
+    const arena = try frame.getArena("getElementsByTagNameNS");
     errdefer arena.release();
     return collections.NodeLive(.tag_name_ns).init(self, .{
         .namespace = ns,
@@ -1468,7 +1468,7 @@ pub fn getElementsByTagNameNS(self: *Node, namespace: ?[]const u8, local_name: [
 
 // Not exposed in the WebAPI, but used by both Element and Document
 pub fn getElementsByClassName(self: *Node, class_name: []const u8, frame: *Frame) !collections.NodeLive(.class_name) {
-    const arena = try frame.getArena(.tiny, "getElementsByClassName");
+    const arena = try frame.getArena("getElementsByClassName");
     errdefer arena.release();
     const allocator = arena.allocator();
 

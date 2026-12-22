@@ -40,14 +40,14 @@ const PageTransitionEventOptions = struct {
 const Options = Event.inheritOptions(PageTransitionEvent, PageTransitionEventOptions);
 
 pub fn init(typ: []const u8, _opts: ?Options, frame: *Frame) !*PageTransitionEvent {
-    const arena = try frame.getArena(.tiny, "PageTransitionEvent");
+    const arena = try frame.getArena("PageTransitionEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, _opts, false, frame);
 }
 
 pub fn initTrusted(typ: String, _opts: ?Options, frame: *Frame) !*PageTransitionEvent {
-    const arena = try frame.getArena(.tiny, "PageTransitionEvent.trusted");
+    const arena = try frame.getArena("PageTransitionEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, _opts, true, frame);
 }

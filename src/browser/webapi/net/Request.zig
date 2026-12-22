@@ -120,7 +120,7 @@ const Mode = enum {
 };
 
 pub fn init(input: Input, opts_: ?InitOpts, exec: *const Execution) !*Request {
-    const arena = try exec.getPinnedArena(.medium, "Request");
+    const arena = try exec.getPinnedArena("Request");
     errdefer arena.release();
 
     const url = switch (input) {
@@ -499,7 +499,7 @@ pub fn clone(self: *Request, exec: *const Execution) !*Request {
         error.TypeError => return exec.js.local.?.typeError("Failed to read ReadableStream body"),
         else => return err,
     };
-    const arena = try exec.getPinnedArena(if (body) |b| b.len else 512, "Request.clone");
+    const arena = try exec.getPinnedArena("Request.clone");
     errdefer arena.release();
 
     const request = try arena.create(Request);

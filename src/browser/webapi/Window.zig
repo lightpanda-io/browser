@@ -819,7 +819,7 @@ pub fn postMessage(self: *Window, message: js.Value, target_origin_or_options: ?
 
     const ports = try MessagePort.transferList(transfer_arg);
 
-    const arena = try target_frame.getArena(.medium, "Window.postMessage");
+    const arena = try target_frame.getArena("Window.postMessage");
     errdefer arena.release();
 
     // Clone the message into the target window's realm now: the receiver gets

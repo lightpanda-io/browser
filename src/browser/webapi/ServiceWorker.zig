@@ -105,7 +105,7 @@ pub fn stateChanged(self: *ServiceWorker) void {
 fn scheduleStateChange(self: *ServiceWorker) !void {
     const exec = self._exec.get() orelse return;
 
-    const arena = try exec.getArena(.tiny, "ServiceWorker.statechange");
+    const arena = try exec.getArena("ServiceWorker.statechange");
     errdefer arena.release();
 
     const callback = try arena.create(StateChangeCallback);

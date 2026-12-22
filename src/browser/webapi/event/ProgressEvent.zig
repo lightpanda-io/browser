@@ -40,14 +40,14 @@ const ProgressEventOptions = struct {
 const Options = Event.inheritOptions(ProgressEvent, ProgressEventOptions);
 
 pub fn init(typ: []const u8, _opts: ?Options, page: *Page) !*ProgressEvent {
-    const arena = try page.getArena(.tiny, "ProgressEvent");
+    const arena = try page.getArena("ProgressEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, _opts, false, page);
 }
 
 pub fn initTrusted(typ: String, _opts: ?Options, page: *Page) !*ProgressEvent {
-    const arena = try page.getArena(.tiny, "ProgressEvent.trusted");
+    const arena = try page.getArena("ProgressEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, _opts, true, page);
 }

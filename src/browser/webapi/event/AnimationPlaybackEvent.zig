@@ -42,14 +42,14 @@ const AnimationPlaybackEventOptions = struct {
 const Options = Event.inheritOptions(AnimationPlaybackEvent, AnimationPlaybackEventOptions);
 
 pub fn init(typ: []const u8, _opts: ?Options, frame: *Frame) !*AnimationPlaybackEvent {
-    const arena = try frame.getArena(.tiny, "AnimationPlaybackEvent");
+    const arena = try frame.getArena("AnimationPlaybackEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, _opts, false, frame);
 }
 
 pub fn initTrusted(typ: String, _opts: ?Options, frame: *Frame) !*AnimationPlaybackEvent {
-    const arena = try frame.getArena(.tiny, "AnimationPlaybackEvent.trusted");
+    const arena = try frame.getArena("AnimationPlaybackEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, _opts, true, frame);
 }

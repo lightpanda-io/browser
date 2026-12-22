@@ -54,7 +54,7 @@ pub fn initTrusted(method_name: []const u8, method_details: ?js.Object.Global, p
 }
 
 fn initWithTrusted(typ: []const u8, opts_: ?Options, page: *Page, comptime trusted: bool) !*PaymentMethodChangeEvent {
-    const arena = try page.getArena(.tiny, "PaymentMethodChangeEvent");
+    const arena = try page.getArena("PaymentMethodChangeEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

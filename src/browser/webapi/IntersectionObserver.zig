@@ -81,7 +81,7 @@ const ObserverInit = struct {
 };
 
 pub fn init(callback: js.Function.Global, options: ?ObserverInit, frame: *Frame) !*IntersectionObserver {
-    const arena = try frame.getArena(.small, "IntersectionObserver");
+    const arena = try frame.getArena("IntersectionObserver");
     errdefer arena.release();
 
     const opts = options orelse ObserverInit{};
@@ -475,7 +475,7 @@ fn checkIntersection(self: *IntersectionObserver, target: *Element, observation:
     }
     const first_check = observation.threshold_index == -1;
 
-    const arena = try frame.getArena(.tiny, "IntersectionObserverEntry");
+    const arena = try frame.getArena("IntersectionObserverEntry");
     errdefer arena.release();
 
     const entry = try arena.create(IntersectionObserverEntry);

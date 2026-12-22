@@ -231,7 +231,7 @@ pub fn init(app: *App, opts: InitOpts) !Env {
         disabled_api_names = DisabledApiNames.init(isolate_handle);
     }
 
-    const local_arena = try app.arena_pool.acquire(.medium, "Env.local_arena");
+    const local_arena = try app.arena_factory.acquire("Env.local_arena");
     errdefer local_arena.release();
 
     var inspector: ?*js.Inspector = null;
@@ -323,7 +323,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
     const T = @TypeOf(global);
     const is_frame = T == *Frame;
 
-    const context_arena = try self.app.arena_pool.acquire(.medium, params.debug_name);
+    const context_arena = try self.app.arena_factory.acquire(params.debug_name);
     errdefer context_arena.release();
 
     const isolate = self.isolate;

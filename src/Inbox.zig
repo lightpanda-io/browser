@@ -241,23 +241,23 @@ fn testPing(arena: *lp.Arena, body: []const u8) !Message.Payload {
 }
 
 test "Inbox: push then pop returns FIFO order" {
-    const arena_pool = &testing.test_app.arena_pool;
+    const arena_factory = &testing.test_app.arena_factory;
 
     var inbox = Inbox{};
     defer inbox.deinit();
 
     {
-        const arena = try arena_pool.acquire(.tiny, "inbox test");
+        const arena = try arena_factory.acquire("inbox test");
         inbox.push(arena, try testPing(arena, "first"));
     }
 
     {
-        const arena = try arena_pool.acquire(.tiny, "inbox test");
+        const arena = try arena_factory.acquire("inbox test");
         inbox.push(arena, try testPing(arena, "second"));
     }
 
     {
-        const arena = try arena_pool.acquire(.tiny, "inbox test");
+        const arena = try arena_factory.acquire("inbox test");
         inbox.push(arena, .{ .disconnect = null });
     }
 
@@ -280,15 +280,15 @@ test "Inbox: push then pop returns FIFO order" {
 }
 
 test "Inbox: deinit frees remaining items" {
-    const arena_pool = &testing.test_app.arena_pool;
+    const arena_factory = &testing.test_app.arena_factory;
 
     var inbox = Inbox{};
     {
-        const arena = try arena_pool.acquire(.tiny, "inbox test");
+        const arena = try arena_factory.acquire("inbox test");
         inbox.push(arena, try testPing(arena, "leftover"));
     }
     {
-        const arena = try arena_pool.acquire(.tiny, "inbox test");
+        const arena = try arena_factory.acquire("inbox test");
         inbox.push(arena, .{ .disconnect = error.PeerClosed });
     }
 
@@ -315,16 +315,16 @@ test "Inbox: popIf on empty queue returns null" {
 }
 
 test "Inbox: popIf with no match leaves queue intact" {
-    const arena_pool = &testing.test_app.arena_pool;
+    const arena_factory = &testing.test_app.arena_factory;
     var inbox = Inbox{};
     defer inbox.deinit();
 
     {
-        const arena = try arena_pool.acquire(.tiny, "popif test");
+        const arena = try arena_factory.acquire("popif test");
         inbox.push(arena, try testPing(arena, "first"));
     }
     {
-        const arena = try arena_pool.acquire(.tiny, "popif test");
+        const arena = try arena_factory.acquire("popif test");
         inbox.push(arena, try testPing(arena, "second"));
     }
 
@@ -345,16 +345,16 @@ test "Inbox: popIf with no match leaves queue intact" {
 }
 
 test "Inbox: popIf with always-true predicate behaves like pop" {
-    const arena_pool = &testing.test_app.arena_pool;
+    const arena_factory = &testing.test_app.arena_factory;
     var inbox = Inbox{};
     defer inbox.deinit();
 
     {
-        const arena = try arena_pool.acquire(.tiny, "popif test");
+        const arena = try arena_factory.acquire("popif test");
         inbox.push(arena, try testPing(arena, "a"));
     }
     {
-        const arena = try arena_pool.acquire(.tiny, "popif test");
+        const arena = try arena_factory.acquire("popif test");
         inbox.push(arena, try testPing(arena, "b"));
     }
 
@@ -372,20 +372,20 @@ test "Inbox: popIf with always-true predicate behaves like pop" {
 }
 
 test "Inbox: popIf cherry-picks middle, preserves order of remainder" {
-    const arena_pool = &testing.test_app.arena_pool;
+    const arena_factory = &testing.test_app.arena_factory;
     var inbox = Inbox{};
     defer inbox.deinit();
 
     {
-        const arena = try arena_pool.acquire(.tiny, "popif test");
+        const arena = try arena_factory.acquire("popif test");
         inbox.push(arena, .{ .disconnect = null });
     }
     {
-        const arena = try arena_pool.acquire(.tiny, "popif test");
+        const arena = try arena_factory.acquire("popif test");
         inbox.push(arena, try testPing(arena, "middle"));
     }
     {
-        const arena = try arena_pool.acquire(.tiny, "popif test");
+        const arena = try arena_factory.acquire("popif test");
         inbox.push(arena, .{ .disconnect = error.PeerClosed });
     }
 
@@ -411,20 +411,20 @@ test "Inbox: popIf cherry-picks middle, preserves order of remainder" {
 }
 
 test "Inbox: popIf picks first match in FIFO order" {
-    const arena_pool = &testing.test_app.arena_pool;
+    const arena_factory = &testing.test_app.arena_factory;
     var inbox = Inbox{};
     defer inbox.deinit();
 
     {
-        const arena = try arena_pool.acquire(.tiny, "popif test");
+        const arena = try arena_factory.acquire("popif test");
         inbox.push(arena, try testPing(arena, "first"));
     }
     {
-        const arena = try arena_pool.acquire(.tiny, "popif test");
+        const arena = try arena_factory.acquire("popif test");
         inbox.push(arena, .{ .disconnect = null });
     }
     {
-        const arena = try arena_pool.acquire(.tiny, "popif test");
+        const arena = try arena_factory.acquire("popif test");
         inbox.push(arena, try testPing(arena, "second"));
     }
 
@@ -434,7 +434,7 @@ test "Inbox: popIf picks first match in FIFO order" {
 }
 
 test "Inbox: queued bytes track the payloads" {
-    const arena_pool = &testing.test_app.arena_pool;
+    const arena_factory = &testing.test_app.arena_factory;
 
     var inbox = Inbox{};
     defer inbox.deinit();
@@ -442,20 +442,20 @@ test "Inbox: queued bytes track the payloads" {
     try testing.expectEqual(0, inbox.queuedBytes());
 
     {
-        const arena = try arena_pool.acquire(.tiny, "inbox test");
+        const arena = try arena_factory.acquire("inbox test");
         inbox.push(arena, try testPing(arena, "12345"));
     }
     try testing.expectEqual(5, inbox.queuedBytes());
 
     {
         // control payloads are free; only what the peer sends counts
-        const arena = try arena_pool.acquire(.tiny, "inbox test");
+        const arena = try arena_factory.acquire("inbox test");
         inbox.push(arena, .{ .disconnect = null });
     }
     try testing.expectEqual(5, inbox.queuedBytes());
 
     {
-        const arena = try arena_pool.acquire(.tiny, "inbox test");
+        const arena = try arena_factory.acquire("inbox test");
         inbox.push(arena, .{ .bidi = .{ .raw = try arena.dupe(u8, "abc"), .input = null } });
     }
     try testing.expectEqual(8, inbox.queuedBytes());

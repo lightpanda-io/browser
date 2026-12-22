@@ -16,7 +16,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// An arena checked out of an ArenaPool. Owners hold the *Arena and release it
+// An arena handed out by an ArenaFactory. Owners hold the *Arena and release it
 // when they're done with it; everything downstream takes the plain Allocator
 // from allocator().
 //
@@ -25,14 +25,14 @@
 const std = @import("std");
 const lp = @import("lightpanda");
 
-const ArenaPool = @import("ArenaPool.zig");
+const ArenaFactory = @import("ArenaFactory.zig");
 const ArenaAllocator = @import("ArenaAllocator.zig");
 
 const Allocator = std.mem.Allocator;
 
 const Arena = @This();
 
-// In Debug, don't pool and don't retain capacity. Both can mask UAF.
+// In Debug, don't retain capacity on reset. It can mask UAF.
 pub const SAFETY = lp.IS_DEBUG == true and lp.IS_TEST == false;
 
 // Amount of memory the arena hasn't reported to v8 yet. This is only tracked
@@ -42,22 +42,14 @@ pub const Account = struct {
 };
 
 _arena: ArenaAllocator,
-pool: *ArenaPool,
-bucket: *ArenaPool.Bucket,
-
-// Only meaningful while this arena sits in its bucket's free list.
-next: ?*Arena,
-
-// Used to detect a double-release. Allows us to fail when it happens rather
-// than triggering a double-free which will fail in a seemingly unrelated way
-released: bool,
+factory: *ArenaFactory,
 
 // Bytes _arena holds from the backing allocator, maintained by the vtable
 // below. Changes only when the arena grows or frees a node, so this costs
 // O(log n) updates over an arena's life, not one per allocation.
 bytes: usize,
 
-// Set only for an arena pinned by a V8 finalizer: see ArenaPool.acquirePinned.
+// Set only for an arena pinned by a V8 finalizer: see ArenaFactory.acquirePinned.
 account: ?*Account,
 
 // `bytes` as of the last report() — what the account has already been told.
@@ -70,7 +62,7 @@ pub fn allocator(self: *Arena) Allocator {
     return self._arena.allocator();
 }
 
-// The allocator _arena grows from. Sits between the arena and the pool's
+// The allocator _arena grows from. Sits between the arena and the factory's
 // allocator purely to keep `bytes` current.
 pub fn backing(self: *Arena) Allocator {
     return .{ .ptr = self, .vtable = &vtable };
@@ -79,7 +71,7 @@ pub fn backing(self: *Arena) Allocator {
 // Attribute everything this arena is currently holding to V8's external memory
 // counter. Only meaningful for a pinned arena, and only correct once nothing
 // but the JS wrapper's finalizer is keeping the arena alive — before that a GC
-// can't reclaim it and reporting is pure GC pressure. See ArenaPool.acquirePinned.
+// can't reclaim it and reporting is pure GC pressure. See ArenaFactory.acquirePinned.
 pub fn report(self: *Arena) void {
     const account = self.account orelse return;
     account.pending += @as(i64, @intCast(self.bytes)) - @as(i64, @intCast(self.reported));
@@ -87,7 +79,7 @@ pub fn report(self: *Arena) void {
 }
 
 pub fn release(self: *Arena) void {
-    self.pool.release(self);
+    self.factory.release(self);
 }
 
 pub fn reset(self: *Arena, retain: usize) void {
@@ -147,27 +139,27 @@ const vtable = Allocator.VTable{
 
 fn rawAlloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
     const self: *Arena = @ptrCast(@alignCast(ctx));
-    const buf = self.pool.allocator.rawAlloc(len, alignment, ra) orelse return null;
+    const buf = self.factory.allocator.rawAlloc(len, alignment, ra) orelse return null;
     self.grew(len);
     return buf;
 }
 
 fn rawResize(ctx: *anyopaque, mem: []u8, alignment: std.mem.Alignment, new_len: usize, ra: usize) bool {
     const self: *Arena = @ptrCast(@alignCast(ctx));
-    if (!self.pool.allocator.rawResize(mem, alignment, new_len, ra)) return false;
+    if (!self.factory.allocator.rawResize(mem, alignment, new_len, ra)) return false;
     self.resized(mem.len, new_len);
     return true;
 }
 
 fn rawRemap(ctx: *anyopaque, mem: []u8, alignment: std.mem.Alignment, new_len: usize, ra: usize) ?[*]u8 {
     const self: *Arena = @ptrCast(@alignCast(ctx));
-    const buf = self.pool.allocator.rawRemap(mem, alignment, new_len, ra) orelse return null;
+    const buf = self.factory.allocator.rawRemap(mem, alignment, new_len, ra) orelse return null;
     self.resized(mem.len, new_len);
     return buf;
 }
 
 fn rawFree(ctx: *anyopaque, mem: []u8, alignment: std.mem.Alignment, ra: usize) void {
     const self: *Arena = @ptrCast(@alignCast(ctx));
-    self.pool.allocator.rawFree(mem, alignment, ra);
+    self.factory.allocator.rawFree(mem, alignment, ra);
     self.shrank(mem.len);
 }

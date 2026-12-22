@@ -164,7 +164,7 @@ const Resource = struct {
             const plane_size = std.math.mul(u64, planeStride(plane, width), ceilDiv(height, plane.height)) catch return error.TypeError;
             size = std.math.add(u64, size, plane_size) catch return error.TypeError;
         }
-        const arena = try page.getPinnedArena(@as(usize, @intCast(size)) + 128, "VideoFrame.resource");
+        const arena = try page.getPinnedArena("VideoFrame.resource");
         errdefer arena.release();
 
         const self = try arena.create(Resource);
@@ -561,7 +561,7 @@ fn initOrientation(self: *VideoFrame, init: ImageInit, format: PixelFormat, defa
 // (released here on failure). The caller fills in every other field.
 fn create(resource: *Resource, page: *Page) !*VideoFrame {
     errdefer resource.release();
-    const arena = try page.getPinnedArena(.tiny, "VideoFrame");
+    const arena = try page.getPinnedArena("VideoFrame");
     errdefer arena.release();
     const self = try arena.create(VideoFrame);
     self._arena = arena;

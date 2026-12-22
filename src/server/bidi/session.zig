@@ -108,7 +108,7 @@ fn end(cmd: *BiDi.Command) !void {
     try cmd.sendResult(struct {}{});
 
     const bidi = cmd.bidi;
-    const arena = try bidi.browser.arena_pool.acquire(.tiny, "bidi session end");
+    const arena = try bidi.browser.arena_factory.acquire("bidi session end");
     bidi.inbox.push(arena, .quit);
 }
 

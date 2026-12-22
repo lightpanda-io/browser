@@ -123,7 +123,7 @@ pub const HtmlDocumentOpts = struct {
 // Build a detached HTMLDocument from `html` (DOMParser.parseFromString and
 // Document.parseHTML). The caller sets its URL.
 pub fn htmlDocument(frame: *Frame, html: []const u8, opts: HtmlDocumentOpts) !*HTMLDocument {
-    const arena = try frame.getArena(.medium, "parse.htmlDocument");
+    const arena = try frame.getArena("parse.htmlDocument");
     defer arena.release();
 
     // Frame-side hooks triggered from `Build.created` / `nodeIsReady`
@@ -158,7 +158,7 @@ pub fn htmlDocument(frame: *Frame, html: []const u8, opts: HtmlDocumentOpts) !*H
 // XMLHttpRequest.responseXML). Returns null when the input isn't well-formed
 // XML.
 pub fn xmlDocument(frame: *Frame, xml: []const u8) !?*Document.XMLDocument {
-    const arena = try frame.getArena(.medium, "parse.xmlDocument");
+    const arena = try frame.getArena("parse.xmlDocument");
     defer arena.release();
 
     const previous_parse_mode = frame._parse_mode;

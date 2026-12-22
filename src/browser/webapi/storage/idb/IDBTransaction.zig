@@ -131,7 +131,7 @@ pub const Durability = enum {
 };
 
 pub fn init(db: *IDBDatabase, mode: Mode, durability: Durability, exec: *Execution) !*IDBTransaction {
-    const arena = try exec.getArena(.small, "IDBTransaction");
+    const arena = try exec.getArena("IDBTransaction");
 
     const self = blk: {
         errdefer arena.release();
@@ -160,7 +160,7 @@ pub fn init(db: *IDBDatabase, mode: Mode, durability: Durability, exec: *Executi
 // no gate registration, so it starts with zero refs: the caller (the open
 // path) must pin it for the duration of the upgrade.
 pub fn initVersionChange(db: *IDBDatabase, exec: *Execution) !*IDBTransaction {
-    const arena = try exec.getArena(.small, "IDBTransaction");
+    const arena = try exec.getArena("IDBTransaction");
     errdefer arena.release();
 
     const self = try exec._factory.eventTargetWithAllocator(arena.allocator(), IDBTransaction{
@@ -567,7 +567,7 @@ fn getDb(self: *IDBTransaction) *IDBDatabase {
 }
 
 pub fn getObjectStoreNames(self: *IDBTransaction, exec: *Execution) !*DOMStringList {
-    const arena = try exec.getArena(.small, "IDB.getObjectStoreNames");
+    const arena = try exec.getArena("IDB.getObjectStoreNames");
     errdefer arena.release();
 
     // A versionchange transaction spans every store; its set changes as the

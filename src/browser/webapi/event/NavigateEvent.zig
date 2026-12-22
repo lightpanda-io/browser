@@ -77,14 +77,14 @@ const NavigateEventOptions = struct {
 pub const Options = Event.inheritOptions(NavigateEvent, NavigateEventOptions);
 
 pub fn init(typ: []const u8, opts: Options, frame: *Frame) !*NavigateEvent {
-    const arena = try frame.getArena(.tiny, "NavigateEvent");
+    const arena = try frame.getArena("NavigateEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, opts, false, frame);
 }
 
 pub fn initTrusted(opts: Options, frame: *Frame) !*NavigateEvent {
-    const arena = try frame.getArena(.tiny, "NavigateEvent.trusted");
+    const arena = try frame.getArena("NavigateEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, comptime .wrap("navigate"), opts, true, frame);
 }

@@ -148,7 +148,7 @@ pub const Task = struct {
             task.arena = null;
             return task;
         }
-        const arena = try exec.getArena(.tiny, "scheduler.task");
+        const arena = try exec.getArena("scheduler.task");
         const task = try arena.create(Task);
         task.exec = exec;
         task.arena = arena;

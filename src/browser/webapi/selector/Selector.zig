@@ -136,7 +136,7 @@ pub fn querySelector(root: *Node, input: []const u8, frame: *Frame) !?*Node.Elem
 }
 
 pub fn querySelectorAll(root: *Node, input: []const u8, frame: *Frame) !*List {
-    const arena = try frame.getArena(.small, "querySelectorAll");
+    const arena = try frame.getArena("querySelectorAll");
     errdefer arena.release();
     return collectAll(arena, try cachedParse(frame._session.browser, input), root, frame);
 }
@@ -165,7 +165,7 @@ pub fn querySelectorAllUncached(root: *Node, input: []const u8, frame: *Frame) !
     if (input.len == 0) {
         return error.SyntaxError;
     }
-    const arena = try frame.getArena(.small, "querySelectorAllUncached");
+    const arena = try frame.getArena("querySelectorAllUncached");
     errdefer arena.release();
     return collectAll(arena, try Parser.parseList(arena.allocator(), input), root, frame);
 }

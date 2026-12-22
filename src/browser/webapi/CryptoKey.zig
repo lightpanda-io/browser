@@ -107,7 +107,7 @@ pub const Usages = struct {
 /// slices (`_key`, `_algorithm.hash`, `_algorithm.public_exponent`). `_algorithm.name` and `_named_curve`
 /// are expected to be static strings. Takes ownership of `_vary.pkey`.
 pub fn init(exec: *const Execution, key: CryptoKey) !*CryptoKey {
-    const arena = try exec.getArena(.tiny, "CryptoKey");
+    const arena = try exec.getArena("CryptoKey");
     errdefer arena.release();
 
     const self = try arena.create(CryptoKey);
@@ -165,7 +165,7 @@ pub fn structuredDeserialize(reader: *js.StructuredReader, page: *Page) !*Crypto
     const extractable = try reader.readUint32() != 0;
     const usages: u8 = std.math.cast(u8, try reader.readUint32()) orelse return error.DataClone;
 
-    const arena = try page.getArena(.tiny, "CryptoKey");
+    const arena = try page.getArena("CryptoKey");
     errdefer arena.release();
 
     const key = try arena.dupe(u8, try reader.readBytes());

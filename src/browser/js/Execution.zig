@@ -84,12 +84,12 @@ pub fn dupeString(self: *const Execution, value: []const u8) ![]const u8 {
     return self.page_arena.dupe(u8, value);
 }
 
-pub fn getArena(self: *const Execution, size_or_bucket: anytype, debug: []const u8) !*lp.Arena {
-    return self.page.getArena(size_or_bucket, debug);
+pub fn getArena(self: *const Execution, debug: []const u8) !*lp.Arena {
+    return self.page.getArena(debug);
 }
 
-pub fn getPinnedArena(self: *const Execution, size_or_bucket: anytype, debug: []const u8) !*lp.Arena {
-    return self.page.getPinnedArena(size_or_bucket, debug);
+pub fn getPinnedArena(self: *const Execution, debug: []const u8) !*lp.Arena {
+    return self.page.getPinnedArena(debug);
 }
 
 // Everything below forwards to the GlobalScope (Frame or WorkerGlobalScope);

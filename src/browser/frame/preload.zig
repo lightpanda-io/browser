@@ -41,7 +41,7 @@ pub fn scriptHint(frame: *Frame, element: ?*Element.Html, href: []const u8) bool
         return false;
     }
 
-    const arena = frame.getArena(.small, "preload.scriptHint") catch return false;
+    const arena = frame.getArena("preload.scriptHint") catch return false;
     defer arena.release();
 
     const resolved = URL.resolve(arena.allocator(), frame.base(), href, .{ .encoding = frame.charset }) catch return false;
@@ -83,7 +83,7 @@ pub fn prescan(frame: *Frame, html: []const u8) void {
     if (frame.isGoingAway() or frame._parse_mode == .fragment) {
         return;
     }
-    const arena = frame.getArena(.small, "preload.prescan") catch return;
+    const arena = frame.getArena("preload.prescan") catch return;
     defer arena.release();
 
     var scan = Prescan{ .frame = frame, .base = frame.base(), .arena = arena.allocator() };
@@ -203,7 +203,7 @@ pub const Stylesheet = struct {
     body: HttpClient.Body = .empty,
 
     fn fetch(frame: *Frame, base: [:0]const u8, href: []const u8) !void {
-        const arena = try frame.getArena(.small, "preload.Stylesheet");
+        const arena = try frame.getArena("preload.Stylesheet");
         errdefer arena.release();
 
         const url = try URL.resolve(arena.allocator(), base, href, .{ .encoding = frame.charset });

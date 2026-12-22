@@ -44,7 +44,7 @@ key: []const u8,
 security_token: v8.Global,
 
 pub fn init(app: *App, isolate: js.Isolate, key: []const u8) !*Origin {
-    const arena = try app.arena_pool.acquire(.tiny, "Origin");
+    const arena = try app.arena_factory.acquire("Origin");
     errdefer arena.release();
 
     var hs: js.HandleScope = undefined;

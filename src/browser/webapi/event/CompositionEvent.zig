@@ -40,7 +40,7 @@ const CompositionEventOptions = struct {
 const Options = Event.inheritOptions(CompositionEvent, CompositionEventOptions);
 
 pub fn init(typ: []const u8, opts_: ?Options, frame: *Frame) !*CompositionEvent {
-    const arena = try frame.getArena(.tiny, "CompositionEvent");
+    const arena = try frame.getArena("CompositionEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

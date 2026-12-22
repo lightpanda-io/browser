@@ -22,7 +22,7 @@
 //! type-tagged accessors, and serves the iterator/snapshot APIs.
 //!
 //! Lifetime model: each `XPathResult` owns a per-instance arena
-//! (`getArena(.medium, ...)`) that holds both the struct and the result
+//! (`getArena(...)`) that holds both the struct and the result
 //! data (node-set slice, formatted strings). The arena is released in
 //! `deinit` once the JS wrapper's refcount hits zero.
 //!
@@ -89,7 +89,7 @@ pub fn fromExpression(
     requested_type: u16,
     frame: *Frame,
 ) !*XPathResult {
-    const arena = try frame.getArena(.medium, "XPathResult");
+    const arena = try frame.getArena("XPathResult");
     errdefer arena.release();
 
     // The AST borrows string slices from its input (literals, names,

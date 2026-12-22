@@ -41,14 +41,14 @@ const SubmitEventOptions = struct {
 const Options = Event.inheritOptions(SubmitEvent, SubmitEventOptions);
 
 pub fn init(typ: []const u8, opts_: ?Options, frame: *Frame) !*SubmitEvent {
-    const arena = try frame.getArena(.tiny, "SubmitEvent");
+    const arena = try frame.getArena("SubmitEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, opts_, false, frame);
 }
 
 pub fn initTrusted(typ: String, _opts: ?Options, frame: *Frame) !*SubmitEvent {
-    const arena = try frame.getArena(.tiny, "SubmitEvent.trusted");
+    const arena = try frame.getArena("SubmitEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, _opts, true, frame);
 }

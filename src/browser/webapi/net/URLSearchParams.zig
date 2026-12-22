@@ -54,7 +54,7 @@ const InitOpts = union(enum) {
 };
 
 pub fn init(opts_: ?InitOpts, exec: *const Execution) !*URLSearchParams {
-    const arena = try exec.getArena(.small, "URLSearchParams");
+    const arena = try exec.getArena("URLSearchParams");
     errdefer arena.release();
 
     const params: KeyValueList = blk: {

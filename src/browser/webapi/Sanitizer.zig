@@ -229,7 +229,7 @@ pub fn init(configuration_: ?js.Value, exec: *const Execution) !*Sanitizer {
 }
 
 fn create(configuration_: ?js.Value, permissive_defaults: bool, exec: *const Execution) !*Sanitizer {
-    const arena = try exec.getPinnedArena(.small, "Sanitizer");
+    const arena = try exec.getPinnedArena("Sanitizer");
     errdefer arena.release();
 
     const self = try arena.create(Sanitizer);
@@ -272,8 +272,8 @@ pub fn deinit(self: *Sanitizer, _: *PageGroup) void {
 // one. This has ~300 entries, so rather than creating it every time, we have
 // one global default Sanitizer on the app. This value is only ever used internally
 // in sanitize where it is immutable.
-pub fn initDefault(arena_pool: *lp.ArenaPool) !*Sanitizer {
-    const arena = try arena_pool.acquire(.small, "Sanitizer.default");
+pub fn initDefault(arena_factory: *lp.ArenaFactory) !*Sanitizer {
+    const arena = try arena_factory.acquire("Sanitizer.default");
     errdefer arena.release();
 
     const self = try arena.create(Sanitizer);

@@ -42,14 +42,14 @@ const HashChangeEventOptions = struct {
 const Options = Event.inheritOptions(HashChangeEvent, HashChangeEventOptions);
 
 pub fn init(typ: []const u8, _opts: ?Options, frame: *Frame) !*HashChangeEvent {
-    const arena = try frame.getArena(.tiny, "HashChangeEvent");
+    const arena = try frame.getArena("HashChangeEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, _opts, false, frame);
 }
 
 pub fn initTrusted(typ: String, _opts: ?Options, frame: *Frame) !*HashChangeEvent {
-    const arena = try frame.getArena(.tiny, "HashChangeEvent.trusted");
+    const arena = try frame.getArena("HashChangeEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, _opts, true, frame);
 }

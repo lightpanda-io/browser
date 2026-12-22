@@ -477,7 +477,7 @@
   // A worker fetch() whose response arrives during a blocking importScripts()
   // is deferred by the DeferringLayer; the worker must flush it (it has no
   // ScriptManager). Without the flush the fetch never resolves and its
-  // Response arena leaks (caught by the runner's ArenaPool leak check).
+  // Response arena leaks (caught by the runner's ArenaFactory leak check).
   {
     const state = await testing.async();
     const worker = new Worker('fetch-defer-worker.js');

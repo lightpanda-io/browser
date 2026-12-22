@@ -45,7 +45,7 @@ pub const Type = union(enum) {
 pub const Options = Event.inheritOptions(PaymentRequestUpdateEvent, struct {});
 
 pub fn init(typ: []const u8, opts_: ?Options, page: *Page) !*PaymentRequestUpdateEvent {
-    const arena = try page.getArena(.tiny, "PaymentRequestUpdateEvent");
+    const arena = try page.getArena("PaymentRequestUpdateEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

@@ -638,7 +638,7 @@ fn respondHTTPStatus(self: *BiDi, status: std.http.Status, value: anytype) !void
         .http => |worker| worker,
         .bidi_only => return, // an .http reply only comes from onHttpCommand, which checks
     };
-    const arena = try self.app.arena_pool.acquire(.small, "http response");
+    const arena = try self.app.arena_factory.acquire("http response");
     errdefer arena.release();
     const bytes = try http.webDriverResponse(arena, status, value);
     worker.respond(.{ .arena = arena, .bytes = bytes });

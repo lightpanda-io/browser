@@ -51,14 +51,14 @@ const ErrorEventOptions = struct {
 const Options = Event.inheritOptions(ErrorEvent, ErrorEventOptions);
 
 pub fn init(typ: []const u8, opts_: ?Options, page: *Page) !*ErrorEvent {
-    const arena = try page.getArena(.small, "ErrorEvent");
+    const arena = try page.getArena("ErrorEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, opts_, false, page);
 }
 
 pub fn initTrusted(typ: String, opts_: ?Options, page: *Page) !*ErrorEvent {
-    const arena = try page.getArena(.small, "ErrorEvent.trusted");
+    const arena = try page.getArena("ErrorEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, opts_, true, page);
 }

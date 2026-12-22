@@ -297,7 +297,7 @@ const Channel = struct {
         const local = exec.js.local.?;
         const value = value_ orelse try local.zigValueToJs({}, .{});
 
-        const arena = try bidi.app.arena_pool.acquire(.small, "bidi channel");
+        const arena = try bidi.app.arena_factory.acquire("bidi channel");
         defer arena.release();
 
         var serializer = remote_value.Serializer.init(bidi, arena.allocator(), frame, local, self.opts);
@@ -528,7 +528,7 @@ pub const Pending = struct {
 
     fn await(reply: *const Reply, promise: js.Promise, opts: remote_value.Serializer.Options) !void {
         const bidi = reply.bidi;
-        const arena = try bidi.app.arena_pool.acquire(.small, "bidi Pending");
+        const arena = try bidi.app.arena_factory.acquire("bidi Pending");
         errdefer arena.release();
 
         const pending = try arena.allocator().create(Pending);

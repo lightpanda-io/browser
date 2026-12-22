@@ -96,7 +96,7 @@ pub fn initTrusted(typ: []const u8, _opts: ?Options, frame: *Frame) !*PointerEve
 }
 
 fn initWithTrusted(typ: []const u8, _opts: ?Options, trusted: bool, frame: *Frame) !*PointerEvent {
-    const arena = try frame.getArena(.tiny, "PointerEvent");
+    const arena = try frame.getArena("PointerEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

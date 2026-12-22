@@ -41,14 +41,14 @@ const Options = Event.inheritOptions(FormDataEvent, struct {
 });
 
 pub fn init(typ: []const u8, maybe_options: Options, frame: *Frame) !*FormDataEvent {
-    const arena = try frame.getArena(.tiny, "FormDataEvent");
+    const arena = try frame.getArena("FormDataEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, maybe_options, false, frame);
 }
 
 pub fn initTrusted(typ: String, _opts: ?Options, frame: *Frame) !*FormDataEvent {
-    const arena = try frame.getArena(.tiny, "FormDataEvent.trusted");
+    const arena = try frame.getArena("FormDataEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, _opts, true, frame);
 }

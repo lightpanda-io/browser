@@ -150,7 +150,7 @@ fn checkOwnerFrame(node: *const NodeRegistry.Node, frame: ?*Frame) !void {
 // Reply with the AX nodes `opts` selects around `node`: a `nodes` list, or a
 // single `node` for the .bare_node scope.
 fn sendAXNodes(cmd: *CDP.Command, target: *CDP.Target, frame: *Frame, node: *const NodeRegistry.Node, opts: AXNode.Writer.Opts) !void {
-    const temp_arena = try frame.getArena(.medium, "AXNode");
+    const temp_arena = try frame.getArena("AXNode");
     defer temp_arena.release();
 
     const writer = try target.axnodeWriter(temp_arena, node, opts);

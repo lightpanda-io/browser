@@ -52,7 +52,7 @@ pub fn loadFromDisk(allocator: Allocator, page: *Page, paths: []const []const u8
 fn fileFromDiskPath(page: *Page, path: []const u8) !*File {
     // Mirrors File.init: a Blob and File sharing one reference-counted arena,
     // but read the bytes straight off disk into it (single copy, no JS parts).
-    const arena = try page.getArena(.large, "File");
+    const arena = try page.getArena("File");
     errdefer arena.release();
 
     const data = try std.Io.Dir.cwd().readFileAlloc(lp.io, path, arena.allocator(), .limited(MAX_FILE_BYTES));

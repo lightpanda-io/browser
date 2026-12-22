@@ -60,7 +60,7 @@ fn constructor(options_: ?Options, frame: *Frame) !*AudioContext {
         return error.NotSupported;
     }
 
-    const arena = try frame.getArena(.medium, "AudioContext");
+    const arena = try frame.getArena("AudioContext");
     errdefer arena.release();
 
     const self = try Factory.chainedWithAllocator(arena.allocator(), .{

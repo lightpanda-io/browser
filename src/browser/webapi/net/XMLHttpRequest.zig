@@ -133,7 +133,7 @@ const ResponseType = enum {
 };
 
 pub fn init(exec: *const Execution) !*XMLHttpRequest {
-    const arena = try exec.getPinnedArena(.large, "XMLHttpRequest");
+    const arena = try exec.getPinnedArena("XMLHttpRequest");
     errdefer arena.release();
     const self = try exec._factory.xhrEventTarget(arena.allocator(), XMLHttpRequest{
         ._exec = exec.handle(),

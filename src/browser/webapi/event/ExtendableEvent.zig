@@ -43,7 +43,7 @@ pub const Callback = struct {
 const Options = Event.inheritOptions(ExtendableEvent, struct {});
 
 pub fn init(typ: []const u8, opts_: ?Options, page: *Page) !*ExtendableEvent {
-    const arena = try page.getArena(.tiny, "ExtendableEvent");
+    const arena = try page.getArena("ExtendableEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 
@@ -57,7 +57,7 @@ pub fn init(typ: []const u8, opts_: ?Options, page: *Page) !*ExtendableEvent {
 }
 
 pub fn initTrusted(typ: String, opts_: ?Options, page: *Page) !*ExtendableEvent {
-    const arena = try page.getArena(.tiny, "ExtendableEvent.trusted");
+    const arena = try page.getArena("ExtendableEvent.trusted");
     errdefer arena.release();
 
     const opts = opts_ orelse Options{};

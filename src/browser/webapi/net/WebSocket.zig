@@ -176,7 +176,7 @@ pub fn init(url: []const u8, protocols_: ?Protocols, exec: *const Execution) !*W
         }
     }
 
-    const arena = try exec.getArena(.medium, "WebSocket");
+    const arena = try exec.getArena("WebSocket");
     errdefer arena.release();
 
     const resolved_url = blk: {
@@ -513,7 +513,7 @@ fn bufferMessage(self: *WebSocket, message: []const u8, frame_type: http.WsFrame
         return error.MessageTooLarge;
     }
     const arena = self._batch_arena orelse blk: {
-        const arena = try self._exec.pageGroup().session.getArena(message.len, "WebSocket.recv");
+        const arena = try self._exec.pageGroup().session.getArena("WebSocket.recv");
         self._batch_arena = arena;
         break :blk arena;
     };
@@ -597,7 +597,7 @@ pub fn send(self: *WebSocket, data: SendData) !void {
 
     switch (data) {
         .blob => |blob| {
-            const arena = try self._exec.pageGroup().session.getArena(blob._slice.len, "WebSocket.message");
+            const arena = try self._exec.pageGroup().session.getArena("WebSocket.message");
             errdefer arena.release();
             try self.queueMessage(.{ .binary = .{
                 .arena = arena,
@@ -608,7 +608,7 @@ pub fn send(self: *WebSocket, data: SendData) !void {
             if (js_val.isArrayBuffer() == false and js_val.isArrayBufferView() == false) {
                 // Anything that isn't a buffer is sent as its string, as in Chrome
                 const str = try js_val.toString();
-                const arena = try self._exec.pageGroup().session.getArena(str.len(), "WebSocket.message");
+                const arena = try self._exec.pageGroup().session.getArena("WebSocket.message");
                 errdefer arena.release();
                 try self.queueMessage(.{ .text = .{
                     .arena = arena,
@@ -617,7 +617,7 @@ pub fn send(self: *WebSocket, data: SendData) !void {
             } else {
                 const buffer = (try js_val.toZig(js.BufferSource)).bytes();
 
-                const arena = try self._exec.pageGroup().session.getArena(buffer.len, "WebSocket.message");
+                const arena = try self._exec.pageGroup().session.getArena("WebSocket.message");
                 errdefer arena.release();
                 try self.queueMessage(.{ .binary = .{
                     .arena = arena,

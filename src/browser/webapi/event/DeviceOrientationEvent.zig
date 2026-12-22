@@ -46,7 +46,7 @@ const DeviceOrientationEventOptions = struct {
 const Options = Event.inheritOptions(DeviceOrientationEvent, DeviceOrientationEventOptions);
 
 pub fn init(typ: []const u8, _opts: ?Options, frame: *Frame) !*DeviceOrientationEvent {
-    const arena = try frame.getArena(.tiny, "DeviceOrientationEvent");
+    const arena = try frame.getArena("DeviceOrientationEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
 

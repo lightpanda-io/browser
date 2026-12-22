@@ -41,14 +41,14 @@ const IDBVersionChangeEventOptions = struct {
 const Options = Event.inheritOptions(IDBVersionChangeEvent, IDBVersionChangeEventOptions);
 
 pub fn init(typ: []const u8, opts_: ?Options, exec: *const Execution) !*IDBVersionChangeEvent {
-    const arena = try exec.getArena(.tiny, "IDBVersionChangeEvent");
+    const arena = try exec.getArena("IDBVersionChangeEvent");
     errdefer arena.release();
     const type_string = try String.init(arena.allocator(), typ, .{});
     return initWithTrusted(arena, type_string, opts_, false, exec);
 }
 
 pub fn initTrusted(typ: String, old_version: u64, new_version: ?u64, exec: *const Execution) !*IDBVersionChangeEvent {
-    const arena = try exec.getArena(.tiny, "IDBVersionChangeEvent.trusted");
+    const arena = try exec.getArena("IDBVersionChangeEvent.trusted");
     errdefer arena.release();
     return initWithTrusted(arena, typ, .{ .oldVersion = old_version, .newVersion = new_version }, true, exec);
 }

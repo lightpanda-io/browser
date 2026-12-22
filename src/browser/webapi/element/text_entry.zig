@@ -90,7 +90,7 @@ pub fn TextEntry(comptime T: type) type {
             };
 
             {
-                const scratch = try frame.getArena(current_value.len + str.len, "TextEntry.innerInsert");
+                const scratch = try frame.getArena("TextEntry.innerInsert");
                 defer scratch.release();
                 const new_value = try std.mem.concat(scratch.allocator(), u8, &.{ current_value[0..start], str, current_value[end..] });
                 try self.setUserValue(new_value, frame);
@@ -146,7 +146,7 @@ pub fn TextEntry(comptime T: type) type {
             }
 
             {
-                const scratch = try frame.getArena(current_value.len, "TextEntry.innerDelete");
+                const scratch = try frame.getArena("TextEntry.innerDelete");
                 defer scratch.release();
                 const new_value = try std.mem.concat(scratch.allocator(), u8, &.{
                     current_value[0..start],
@@ -386,7 +386,7 @@ pub fn TextEntry(comptime T: type) type {
             {
                 const byte_start = selectionOffsetFromJs(value, start);
                 const byte_end = selectionOffsetFromJs(value, end);
-                const scratch = try frame.getArena(value.len + replacement.len, "TextEntry.setRangeText");
+                const scratch = try frame.getArena("TextEntry.setRangeText");
                 defer scratch.release();
                 const new_value = try std.mem.concat(scratch.allocator(), u8, &.{ value[0..byte_start], replacement, value[byte_end..] });
                 try self.setValue(new_value, frame);

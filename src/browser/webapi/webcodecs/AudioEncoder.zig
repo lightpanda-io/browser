@@ -112,7 +112,7 @@ pub const Config = struct {
 };
 
 fn init(callbacks: codec.Init, exec: *Execution) !*AudioEncoder {
-    const arena = try exec.getArena(.tiny, "AudioEncoder");
+    const arena = try exec.getArena("AudioEncoder");
     errdefer arena.release();
     return exec._factory.eventTargetWithAllocator(arena.allocator(), AudioEncoder{
         ._proto = undefined,

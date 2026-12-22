@@ -95,7 +95,7 @@ pub fn workerActivated(self: *ServiceWorkerContainer) void {
 fn scheduleReady(self: *ServiceWorkerContainer) !void {
     const frame = self._frame.get() orelse return;
 
-    const arena = try frame._session.getArena(.tiny, "ServiceWorkerContainer.ready");
+    const arena = try frame._session.getArena("ServiceWorkerContainer.ready");
     errdefer arena.release();
 
     const callback = try arena.create(ReadyCallback);

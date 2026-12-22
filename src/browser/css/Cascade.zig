@@ -567,7 +567,7 @@ fn readable(id: properties.Id, shorthand: ?properties.Id, value: []const u8, mod
 fn sync(self: *Cascade, style_manager: *StyleManager) !void {
     const kept = &self.kept;
     if (kept.arena == null) {
-        kept.arena = try style_manager.frame.getArena(.medium, "Cascade");
+        kept.arena = try style_manager.frame.getArena("Cascade");
     }
     const live = kept.known.items.len - kept.dead;
     if (kept.dead > live + 64) {

@@ -639,7 +639,7 @@ pub fn index(self: *IDBObjectStore, name: []const u8, _: *Execution) !*IDBIndex 
 }
 
 pub fn getIndexNames(self: *IDBObjectStore, exec: *Execution) !*DOMStringList {
-    const arena = try exec.getArena(.small, "IDB.getIndexNames");
+    const arena = try exec.getArena("IDB.getIndexNames");
     errdefer arena.release();
 
     const names = try self._engine.indexNames(arena.allocator(), self._store_id);

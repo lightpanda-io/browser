@@ -71,7 +71,7 @@ const WorkerOptions = struct {
 pub fn init(url: []const u8, options: ?WorkerOptions, frame: *Frame) !*Worker {
     const session = frame._session;
 
-    const arena = try session.getArena(.small, "Worker");
+    const arena = try session.getArena("Worker");
     errdefer arena.release();
 
     const resolved_url = try URL.resolve(arena.allocator(), frame.base(), url, .{ .encoding = frame.charset });
@@ -100,7 +100,7 @@ pub fn init(url: []const u8, options: ?WorkerOptions, frame: *Frame) !*Worker {
         return self;
     }
 
-    self._script_arena = try session.getArena(.small, "Worker.script");
+    self._script_arena = try session.getArena("Worker.script");
     errdefer self.releaseScriptArena();
 
     const transfer = frame.newRequest(.{
@@ -374,7 +374,7 @@ pub fn receiveMessage(self: *Worker, data: js.Value, transfer: []const *MessageP
     const message = try MessagePort.cloneMessage(data, transfer, &frame.js.execution);
     errdefer message.release();
 
-    const message_arena = try frame.getArena(.tiny, "Worker.receiveMessage");
+    const message_arena = try frame.getArena("Worker.receiveMessage");
     errdefer message_arena.release();
 
     const callback = try message_arena.create(ReceiveMessageCallback);

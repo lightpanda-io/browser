@@ -128,7 +128,7 @@ fn scheduleMessage(self: *DedicatedWorkerGlobalScope, cloned_data: MessagePort.M
     const wgs = self._proto;
     const session = wgs._session;
 
-    const message_arena = try session.getArena(.tiny, "DedicatedWorkerGlobalScope.receiveMessage");
+    const message_arena = try session.getArena("DedicatedWorkerGlobalScope.receiveMessage");
     errdefer message_arena.release();
 
     const callback = try message_arena.create(ReceiveMessageCallback);
