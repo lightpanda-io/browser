@@ -296,6 +296,19 @@ pub fn enqueueDisconnectedCallbackOnElement(element: *Element, frame: *Frame) vo
     };
 }
 
+// Enqueues the disconnected + connected pair of an element that was moved
+// while connected, then those of its shadow tree.
+pub fn enqueueReconnectedCallbacksOnElement(element: *Element, frame: *Frame) error{OutOfMemory}!void {
+    enqueueDisconnectedCallbackOnElement(element, frame);
+    try enqueueConnectedCallbackOnElement(false, element, frame);
+
+    const shadow_root = element.hostedShadowRoot(frame) orelse return;
+    var tw = TreeWalker.FullExcludeSelf.Elements.init(shadow_root.asNode(), .{});
+    while (tw.next()) |el| {
+        try enqueueReconnectedCallbacksOnElement(el, frame);
+    }
+}
+
 // Enqueues an atomic-move reaction (moveBefore). Unlike connect/disconnect there
 // is no dedup state to flip: a move always fires, and the element's connected
 // state is unchanged by the move. The element's shadow tree (if any) always
@@ -564,9 +577,17 @@ fn upgradeBuiltIn(element: *Element, definition: *CustomElementDefinition, frame
         ls.deinit();
     };
 
-    var caught: js.TryCatch.Caught = .{};
-    _ = local.toLocal(definition.constructor).newInstance(&caught) catch |err| {
-        log.debug(.js, "custom builtin ctor", .{ .name = definition.name, .err = err, .caught = caught });
+    var try_catch: js.TryCatch = undefined;
+    try_catch.init(local);
+    defer try_catch.deinit();
+
+    _ = local.toLocal(definition.constructor).newInstanceThrow() catch |err| {
+        if (err != error.ExecutionTerminated) {
+            log.debug(.js, "custom builtin ctor", .{ .name = definition.name, .err = err });
+            if (try_catch.thrown()) |thrown| {
+                frame.window.reportException(thrown) catch {};
+            }
+        }
         return;
     };
 

@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <div id="container"></div>
@@ -219,12 +220,16 @@
   const bare = document.createElement('ei-bare');
   testing.expectTrue(bare.matches(':valid'));
   bare.setAttribute('disabled', '');
-  testing.expectFalse(bare.matches(':valid'));
   testing.expectFalse(bare.matches(':invalid'));
+  testing.diverges('Chrome keeps matching :valid when a form-associated custom element is barred from validation', () => {
+    testing.expectFalse(bare.matches(':valid'));
+  });
   bare.removeAttribute('disabled');
   bare.setAttribute('readonly', '');
-  testing.expectFalse(bare.matches(':valid'));
   testing.expectFalse(bare.matches(':invalid'));
+  testing.diverges('Chrome keeps matching :valid when a form-associated custom element is barred from validation', () => {
+    testing.expectFalse(bare.matches(':valid'));
+  });
 }
 </script>
 
