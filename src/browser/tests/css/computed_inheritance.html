@@ -140,6 +140,21 @@
 }
 </script>
 
+<script id="color_properties_currentcolor">
+{
+  // Border, outline and text decoration colors default to or are set to currentcolor
+  const parent = document.createElement('div');
+  parent.innerHTML = '<span style="color: rgb(1, 2, 3); border-top: 1px solid; outline: 1px solid currentColor; text-decoration-color: currentcolor; border-left-color: CurrentColor"></span>';
+  document.body.appendChild(parent);
+  const style = getComputedStyle(parent.firstChild);
+  testing.expectEqual('rgb(1, 2, 3)', style.borderTopColor);
+  testing.expectEqual('rgb(1, 2, 3)', style.outlineColor);
+  testing.expectEqual('rgb(1, 2, 3)', style.textDecorationColor);
+  testing.expectEqual('rgb(1, 2, 3)', style.borderLeftColor);
+  parent.remove();
+}
+</script>
+
 <script id="text_fill_currentcolor">
 {
   const parent = document.createElement('div');

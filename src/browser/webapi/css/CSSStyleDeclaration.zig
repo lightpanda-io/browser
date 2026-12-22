@@ -132,7 +132,8 @@ pub fn getKnownPropertyValue(self: *const CSSStyleDeclaration, id: properties.Id
         return resolvedTransform(value, frame);
     }
 
-    if (id == .@"-webkit-text-fill-color" and std.ascii.eqlIgnoreCase(value, "currentcolor")) {
+    // A color property set to currentcolor is the element's color
+    if (id != .color and isColorProperty(id) and std.ascii.eqlIgnoreCase(std.mem.trim(u8, value, &std.ascii.whitespace), "currentcolor")) {
         return self.getKnownPropertyValue(.color, frame);
     }
 
