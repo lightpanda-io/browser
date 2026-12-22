@@ -1791,7 +1791,9 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
             return .{ .value = size + style_manager.boxEdges(self, axis).padding.px };
         }
     }
-    return .{ .value = 5.0 };
+    // Nothing in it: no size, as a browser lays it out (an empty <span> or
+    // <p> doesn't push what follows down)
+    return .{ .value = 0 };
 }
 
 // The document's <html>, or a <body> under it. These span the document and

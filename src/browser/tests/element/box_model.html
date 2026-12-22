@@ -616,6 +616,22 @@
 }
 </script>
 
+<script id="emptyBoxes">
+{
+  // An empty element has no size and moves nothing
+  const wrap = document.createElement('div');
+  wrap.style.width = '300px';
+  document.body.appendChild(wrap);
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+  wrap.innerHTML = '<div id="eb-top"></div><span id="eb-span"></span><p id="eb-p" style="margin: 0"></p><a id="eb-a" href="#"></a><div id="eb-after" style="height: 20px"></div>';
+  const top = rect('eb-top').top;
+  testing.expectEqual(0, rect('eb-top').height);
+  testing.expectEqual(0, rect('eb-p').height);
+  testing.expectEqual(0, rect('eb-after').top - top);
+  wrap.remove();
+}
+</script>
+
 <script id="hitTest">
 {
   // A box that is all padding takes a click
