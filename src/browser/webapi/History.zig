@@ -173,8 +173,9 @@ pub fn traverse(index: usize, frame: *Frame) !void {
 
     _ = try navigation.navigateInner(entry._url, .{ .traverse = index }, .{ .api_method = false }, frame);
 
-    // The index doesn't move when the navigate event was canceled.
-    if (same_document and navigation._index == index) {
+    // Another entry is current when the navigation was canceled. Keys, as a
+    // currententrychange listener's replaceState swaps the entry but keeps it.
+    if (same_document and std.mem.eql(u8, navigation.getCurrentEntry()._key, entry._key)) {
         try firePopState(frame, entry._state.value);
         // hashchange is queued by navigateInner.
     }
@@ -227,5 +228,6 @@ test "WebApi: History" {
     try testing.htmlRunner("history.html", .{});
     try testing.htmlRunner("history_url_update.html", .{});
     try testing.htmlRunner("history_traverse.html", .{});
+    try testing.htmlRunner("history_traverse_removed_entry.html", .{});
     try testing.htmlRunner("history_state.html", .{});
 }

@@ -374,6 +374,22 @@ pub fn fireNavigateEvent(self: *Navigation, params: NavigateEventParams, frame: 
 
     try self.abortOngoing(frame);
 
+    if (params.entry) |entry| {
+        // An abort or navigateerror listener's pushState can remove the entry
+        // this traversal goes to.
+        if (std.mem.indexOfScalar(*NavigationHistoryEntry, self._entries.items, entry) == null) {
+            const dom = try frame.page_arena.create(DOMException);
+            dom.* = .init("Navigation was aborted", "AbortError");
+            if (params.committed) |c| {
+                c.reject("Navigation.traverse committed", dom);
+            }
+            if (params.finished) |f| {
+                f.reject("Navigation.traverse finished", dom);
+            }
+            return .canceled;
+        }
+    }
+
     const target = self.asEventTarget();
     if (params.finished == null and
         frame.hasDirectListeners(target, "navigate") == false and
