@@ -829,10 +829,14 @@ fn collectInnerText(self: *HtmlElement, state: *InnerTextState, row_group: bool)
         else => .none,
     };
 
-    // Inside table containers, inter-cell/row whitespace text is not rendered.
-    const table_ctx = switch (self_tag) {
+    // Whitespace-only text isn't rendered between cells/rows of a table nor
+    // between the items of a flex or grid container, whatever its white-space.
+    const skips_whitespace = switch (self_tag) {
         .table, .tbody, .thead, .tfoot, .tr => true,
-        else => false,
+        else => switch (state.style_manager.display(el)) {
+            .flex, .grid => true,
+            .none, .other => false,
+        },
     };
 
     // Track whether we've already emitted a cell in this row so we can insert
@@ -894,7 +898,7 @@ fn collectInnerText(self: *HtmlElement, state: *InnerTextState, row_group: bool)
                             // <details> is skipped, as is visibility:hidden text
                             continue;
                         }
-                        if (table_ctx and isAllAsciiWhitespace(c.getData().str())) {
+                        if (skips_whitespace and isAllAsciiWhitespace(c.getData().str())) {
                             continue;
                         }
                         try writeText(c, state);

@@ -392,6 +392,10 @@
       ['<div style="display:flex">x<span style="display:table-cell">a</span>y</div>', 'x\na\ny'],
       ['<div style="display:flex">x<span style="display:contents"><i>a</i><i>b</i></span>y</div>', 'x\na\nb\ny'],
       ['x<span style="display:inline-flex"><i>a</i><i>b</i></span>y', 'x\na\nb\ny'],
+      // Whitespace-only text between flex/grid items isn't rendered, even pre
+      ['<pre style="display:grid"><i>a</i>\n<i>b</i></pre>', 'a\nb'],
+      ['<pre><code style="display:grid"><span>a</span>\n  <span>b</span></code></pre>', 'a\nb'],
+      ['<div style="display:flex;white-space:pre"> <i>a</i> \t <i>b</i> </div>', 'a\nb'],
       // Replaced elements have no text, but a block one still breaks the line
       ['x<img style="display:block">y', 'x\ny'],
       ['x<input style="display:block" value=v>y', 'x\ny'],
