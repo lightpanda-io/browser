@@ -126,7 +126,7 @@ pub fn scriptReturns(tool: BrowserTool) ?[]const u8 {
     // What `finalizeAction` appends to every action's status line.
     const page_state = ", then the resulting page's URL, HTTP status and title";
     return switch (tool) {
-        .goto => "A promise of the page object it was called on",
+        .goto => "A promise of the page object it was called on. `page.status` is the HTTP status of the document the page holds, `null` when it has none",
         .download => "`saved <bytes> bytes (<content type>) to <absolute path>`",
         .screenshot => "`Saved <width>x<height> PNG to <path>`. A script must pass `path`; without it the call throws `` pass `path`: this client cannot display an inline image ``",
         .evaluate => "A promise of the script's value as a string, JSON-encoded when it is an object or array. Empty when `save` is set or an async script returns nothing",

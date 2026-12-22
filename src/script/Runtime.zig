@@ -270,7 +270,7 @@ fn createContext(self: *Runtime) InitError!void {
         self.primitive_data[i] = .{ .runtime = self, .tool = t };
         i += 1;
     }
-    try self.installFunction(context, global, "Page", pageConstructor, self);
+    try self.installPage(context, global);
     try self.installConsole(context, global);
 }
 
@@ -296,6 +296,24 @@ fn installFunction(
     const func = v8.v8__Function__New__DEFAULT2(context, callback, external) orelse
         return error.RuntimeInitFailed;
     try self.setObjectProperty(context, object, name, @ptrCast(func));
+}
+
+/// `Page` is a template so `status` can be an accessor: a page can navigate
+/// without a `goto` (a click, a form submit), which would leave a value stale.
+fn installPage(self: *Runtime, context: *const v8.Context, global: *const v8.Object) InitError!void {
+    const isolate = self.env.isolate;
+    const external: *const v8.Value = @ptrCast(isolate.createExternal(self));
+    const template = v8.v8__FunctionTemplate__New__DEFAULT3(isolate.handle, pageConstructor, external) orelse
+        return error.RuntimeInitFailed;
+    const getter = v8.v8__FunctionTemplate__New__DEFAULT3(isolate.handle, statusCallback, external) orelse
+        return error.RuntimeInitFailed;
+    const key = isolate.initStringHandle("status") catch return error.RuntimeInitFailed;
+    const prototype = v8.v8__FunctionTemplate__PrototypeTemplate(template);
+    v8.v8__Template__SetAccessorProperty(@ptrCast(prototype), @ptrCast(key), getter, null, v8.ReadOnly);
+
+    const func = v8.v8__FunctionTemplate__GetFunction(template, context) orelse
+        return error.RuntimeInitFailed;
+    try self.setObjectProperty(context, global, "Page", @ptrCast(func));
 }
 
 fn installConsole(
@@ -582,7 +600,6 @@ pub const page_methods = [_]PageMethod{
 /// Property carrying a page handle's claim on a live frame. Numeric while the
 /// page is navigated; absent/undefined once never-navigated or closed.
 const frame_id_key = "__lpFrameId";
-const status_key = "status";
 
 /// `page.close()`: stale the wrapper so later method calls error. A single
 /// synchronous page has no popups to free; the active page is reclaimed on the
@@ -591,7 +608,23 @@ fn invokeClose(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
     const context = v8.v8__Isolate__GetCurrentContext(self.env.isolate.handle) orelse return;
     const this = v8.v8__FunctionCallbackInfo__This(info) orelse return;
     self.setObjectProperty(context, this, frame_id_key, self.env.isolate.initUndefined()) catch {};
-    self.setObjectProperty(context, this, status_key, self.env.isolate.initUndefined()) catch {};
+}
+
+fn statusCallback(info_handle: ?*const v8.FunctionCallbackInfo) callconv(.c) void {
+    const info, const self = callbackData(Runtime, info_handle) orelse return;
+    self.getStatus(info);
+}
+
+/// `page.status`: the HTTP status of the document the page holds now, null when
+/// it has none (`about:blank`), undefined without a page: never navigated,
+/// closed, or lost to a failed `goto`.
+fn getStatus(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
+    const context = v8.v8__Isolate__GetCurrentContext(self.env.isolate.handle) orelse return;
+    const frame_id = self.receiverFrameId(context, info) orelse return;
+    const frame = self.session.findFrameByFrameId(frame_id) orelse return;
+    const status = frame._http_status orelse return self.setReturnValue(info, self.env.isolate.initNull());
+    const value = v8.v8__Integer__NewFromUnsigned(self.env.isolate.handle, status) orelse return;
+    self.setReturnValue(info, @ptrCast(value));
 }
 
 fn invoke(self: *Runtime, tool: BrowserTool, info: *const v8.FunctionCallbackInfo) void {
@@ -987,11 +1020,6 @@ fn settlePending(self: *Runtime, context: *const v8.Context, pending: *PendingGo
                 result = .internal;
                 break :done;
             };
-            self.bindStatus(context, this, frame.?._http_status) catch {
-                self.rejectResolver(context, resolver, "internal: page bind failed");
-                result = .internal;
-                break :done;
-            };
             self.resolveResolver(context, resolver, @ptrCast(this));
         },
         .failed => self.rejectResolver(context, resolver, "navigation failed"),
@@ -1048,14 +1076,6 @@ fn bindFrameId(self: *Runtime, context: *const v8.Context, this: *const v8.Objec
     const value = v8.v8__Integer__NewFromUnsigned(self.env.isolate.handle, frame_id) orelse
         return error.RuntimeInitFailed;
     return self.setObjectProperty(context, this, frame_id_key, @ptrCast(value));
-}
-
-fn bindStatus(self: *Runtime, context: *const v8.Context, this: *const v8.Object, status: ?u16) InitError!void {
-    const value: *const v8.Value = if (status) |code|
-        @ptrCast(v8.v8__Integer__NewFromUnsigned(self.env.isolate.handle, code) orelse return error.RuntimeInitFailed)
-    else
-        self.env.isolate.initNull();
-    return self.setObjectProperty(context, this, status_key, value);
 }
 
 /// The receiver's own frame, or a thrown error when it has none: sibling pages
@@ -2613,5 +2633,47 @@ test "agent script runtime: page.goto exposes the HTTP status" {
         \\
         \\const { status: blankStatus } = await page.goto("about:blank");
         \\if (blankStatus !== null) throw new Error("expected null status for about:blank, got " + blankStatus);
+    );
+}
+
+test "agent script runtime: page.status follows the page, not the last goto" {
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try runTestScript(runtime,
+        \\const expect = (what, actual, expected) => {
+        \\  if (actual !== expected) throw new Error(`${what}: expected ${expected}, got ${actual}`);
+        \\};
+        \\const page = new Page();
+        \\expect("before goto", page.status, undefined);
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\await page.evaluate(`
+        \\  const a = document.createElement('a');
+        \\  a.id = 'gone';
+        \\  a.href = '/download_tool/missing';
+        \\  a.textContent = 'gone';
+        \\  document.body.append(a);
+        \\`);
+        \\page.click("#gone");
+        \\expect("after click", page.status, 404);
+        \\
+        \\const other = new Page();
+        \\await other.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\expect("sibling", other.status, 200);
+        \\expect("first page", page.status, 404);
+        \\
+        \\await other.goto("http://localhost:65534/").then(
+        \\  () => { throw new Error("expected goto to fail"); },
+        \\  () => {},
+        \\);
+        \\expect("after a failed goto", other.status, undefined);
+        \\
+        \\page.close();
+        \\expect("after close", page.status, undefined);
     );
 }
