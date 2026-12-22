@@ -9790,7 +9790,10 @@ pub const Calc = struct {
     const Packed = packed struct(u32) { px: f16, coefficient: f16 };
 
     fn isCalc(text: []const u8) bool {
-        return std.ascii.startsWithIgnoreCase(text, "calc(");
+        inline for (.{ "calc(", "min(", "max(", "clamp(" }) |name| {
+            if (std.ascii.startsWithIgnoreCase(text, name)) return true;
+        }
+        return false;
     }
 
     fn parse(text: []const u8) Length {
@@ -9882,13 +9885,69 @@ pub const Calc = struct {
         tokenizer: Tokenizer,
         depth: u8 = 0,
 
-        // Past `calc(`, through its `)`
+        // A calc(), min(), max() or clamp(), through its `)`
         pub fn calc(self: *Parser) ?Calc {
             const first = self.nextToken() orelse return null;
-            if (first != .function or std.ascii.eqlIgnoreCase(first.function, "calc") == false) {
+            if (first != .function) {
                 return null;
             }
-            return self.group();
+            return self.function(first.function);
+        }
+
+        // Past `name(`, through its `)`
+        fn function(self: *Parser, name: []const u8) ?Calc {
+            if (std.ascii.eqlIgnoreCase(name, "calc")) return self.group();
+            if (std.ascii.eqlIgnoreCase(name, "min")) return self.extreme(.min);
+            if (std.ascii.eqlIgnoreCase(name, "max")) return self.extreme(.max);
+            if (std.ascii.eqlIgnoreCase(name, "clamp")) return self.extreme(.clamp);
+            return null;
+        }
+
+        // min(), max() and clamp(min, value, max) of values in one unit:
+        // min(100%, 50%) is 50%. Of different units (min(100%, 500px)) it
+        // depends on what the % is of, which a Length doesn't hold: null.
+        fn extreme(self: *Parser, comptime kind: enum { min, max, clamp }) ?Calc {
+            if (self.depth == 16) {
+                return null;
+            }
+            self.depth += 1;
+            defer self.depth -= 1;
+            var args: [8]Calc = undefined;
+            var n: usize = 0;
+            while (true) {
+                if (n == args.len) return null;
+                args[n] = self.sum() orelse return null;
+                n += 1;
+                switch (self.nextToken() orelse return null) {
+                    .comma => {},
+                    .close_parenthesis => break,
+                    else => return null,
+                }
+            }
+            return switch (kind) {
+                .min => pick(args[0..n], false),
+                .max => pick(args[0..n], true),
+                .clamp => if (n != 3) null else pick(&.{ args[0], pick(args[1..3], false) orelse return null }, true),
+            };
+        }
+
+        // The least or the most of `values`, all in one unit (a 0 is any's)
+        fn pick(values: []const Calc, most: bool) ?Calc {
+            var term: ?usize = null;
+            for (values) |each| {
+                if (each.number != values[0].number) return null;
+                for (each.terms, 0..) |coefficient, i| {
+                    if (coefficient == 0) continue;
+                    if (term != null and term.? != i) return null;
+                    term = i;
+                }
+            }
+            const t = term orelse return values[0];
+            var best = values[0];
+            for (values[1..]) |each| {
+                if (if (most) each.terms[t] > best.terms[t] else each.terms[t] < best.terms[t]) best = each;
+            }
+            return best;
         }
 
         // A sum and its closing parenthesis
@@ -9956,12 +10015,7 @@ pub const Calc = struct {
                     }
                 },
                 .parenthesis_block => return self.group(),
-                .function => |name| {
-                    if (std.ascii.eqlIgnoreCase(name, "calc") == false) {
-                        return null;
-                    }
-                    return self.group();
-                },
+                .function => |name| return self.function(name),
                 else => return null,
             }
             return result;
