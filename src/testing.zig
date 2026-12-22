@@ -792,16 +792,6 @@ pub fn silenceLog(comptime scopes: []const log.Scope) void {
 test "tests:afterEach" {
     defer reset();
     const unmet = log.resetTestState();
-    if (comptime lp.IS_DEBUG) {
-        // Answers a memo got wrong (see StyleManager.Oracle)
-        const Oracle = @import("browser/StyleManager.zig").Oracle;
-        const stale = Oracle.stale;
-        Oracle.stale = 0;
-        if (stale != 0) {
-            std.debug.print("the layout oracle found {d} stale answer(s)\n", .{stale});
-            return error.StaleLayoutMemo;
-        }
-    }
     if (@import("root").hasSubfilter()) {
         // only part of the test ran, so expectations about what it logs
         // don't hold.

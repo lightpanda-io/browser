@@ -1214,7 +1214,7 @@ pub const fill_check = struct {
 };
 
 /// In a debug build run with LIGHTPANDA_LAYOUT_ORACLE set, we read from both
-/// the memos and the recomputed value. The two must agree.
+/// the memos and the recomputed value. The two must agree: a difference panics.
 /// Memos tend to be layered, that's what makes it fast: a miss in one can
 /// generally be rebuilt using other memos (e.g. a visibility on an element can
 /// be answered by a memo hit on its ancestor). Here, the "recomputed value"
@@ -1225,14 +1225,12 @@ pub const Oracle = struct {
     active: bool = false,
     // Rebuilds, which reset the arena every memo lives in
     epoch: usize = 0,
+    // An answer was cut at layout's depth (see layout.naturalHeight)
+    cut: bool = false,
 
     // What the answer from nothing fills, in their place
     layout_memo: LayoutMemo = .{},
     hit_bands: HitBands = .{},
-
-    // Stale answers found, by any StyleManager: a test that finds one fails
-    // (see testing.zig's afterEach)
-    pub var stale: usize = 0;
 
     const Kept = struct {
         memo_versions: [group_fields.len]usize,
@@ -1276,8 +1274,11 @@ pub const Oracle = struct {
         self.active = true;
         defer self.active = false;
 
+        self.cut = false;
         const got = @call(.auto, f, args);
+        const got_cut = self.cut;
 
+        self.cut = false;
         const epoch = self.epoch;
         const style_version = sm.frame.page_group.style_version;
         const kept = self.setAside(sm);
@@ -1289,15 +1290,20 @@ pub const Oracle = struct {
         }
         self.putBack(sm, kept);
 
+        if (self.cut != got_cut) {
+            // Past layout's depth a height is 0 unless it's cached: a deep
+            // tree read from the bottom up gets through with the memos, and
+            // is cut without them. Neither answer is stale.
+            return got;
+        }
         if (std.meta.eql(got, want) == false) {
-            stale += 1;
-            log.err(.browser, "layout oracle", .{
-                .read = name,
-                .tag = if (el) |e| e.getTagNameLower() else "",
-                .id = if (el) |e| e.getId() orelse "" else "",
-                .class = if (el) |e| e.getClassName() orelse "" else "",
-                .memo = got,
-                .fresh = want,
+            std.debug.panic("layout oracle: {s} of <{s} id='{s}' class='{s}'> is {any} from the memos, {any} without them", .{
+                name,
+                if (el) |e| e.getTagNameLower() else "",
+                if (el) |e| e.getId() orelse "" else "",
+                if (el) |e| e.getClassName() orelse "" else "",
+                got,
+                want,
             });
         }
         return got;
@@ -3263,6 +3269,22 @@ fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, boxes: *BoxScop
         return true;
     }
     return self.dropSubtree(node, layout, budget);
+}
+
+/// The entries a full style change drops: those the next read would
+/// have kept.
+pub fn memoEntries(self: *StyleManager) usize {
+    var entries: usize = 0;
+    inline for (group_fields) |field| {
+        const group = &@field(self, field);
+        if (group.fresh(self.frame)) {
+            entries += group.memo.count();
+        }
+    }
+    if (self.layoutMemoLive()) {
+        entries += self.layout_memo.map.count();
+    }
+    return entries;
 }
 
 fn memoFills(self: *const StyleManager) usize {

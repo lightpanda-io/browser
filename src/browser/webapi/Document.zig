@@ -1098,6 +1098,11 @@ pub fn hitTestVertical(self: *Document, y: f64, frame: *Frame) !?*Element {
 
 fn hitTestImpl(self: *Document, viewport_x: f64, viewport_y: f64, ignore_x: bool, frame: *Frame) !?*Element {
     const owner = self.asNode().ownerFrame(frame) orelse return null;
+    if (comptime lp.IS_DEBUG) {
+        if (StyleManager.Oracle.top(owner)) |oracle| {
+            return oracle.check("hitTest", null, hitTestImpl, .{ self, viewport_x, viewport_y, ignore_x, frame });
+        }
+    }
     // The elements whose scroll moves their content, compared with each box
     // the walk opens. Null: too many to compare, each box is looked up.
     var scroller_buf: [layout.max_scrollers]layout.Scroller = undefined;
