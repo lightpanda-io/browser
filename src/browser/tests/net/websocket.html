@@ -989,3 +989,44 @@
   });
 }
 </script>
+
+<script id=peer_ignores_close type=module>
+// The server never answers our close frame: the close times out, without an
+// error event (after 60s in Chrome)
+{
+  const state = await testing.async();
+  let errors = 0;
+  let ws = new WebSocket('ws://127.0.0.1:9584/');
+  ws.addEventListener('error', () => { errors += 1; });
+
+  ws.addEventListener('open', () => {
+    ws.send('ignore-close');
+    ws.close(1000, 'bye');
+  });
+  ws.addEventListener('close', (e) => state.resolve(e));
+
+  const e = await state.promise;
+  await state.done(() => {
+    testing.expectEqual([1006, '', false], [e.code, e.reason, e.wasClean]);
+    testing.expectEqual(WebSocket.CLOSED, ws.readyState);
+    testing.expectEqual(0, errors);
+  });
+}
+</script>
+
+<script id=peer_closes_without_hanging_up type=module>
+// Both close frames were exchanged: the close is clean, even if the server
+// leaves the connection open
+{
+  const state = await testing.async();
+  let ws = new WebSocket('ws://127.0.0.1:9584/');
+
+  ws.addEventListener('open', () => ws.send('close-no-hangup'));
+  ws.addEventListener('close', (e) => state.resolve(e));
+
+  const e = await state.promise;
+  await state.done(() => {
+    testing.expectEqual([3001, 'done', true], [e.code, e.reason, e.wasClean]);
+  });
+}
+</script>

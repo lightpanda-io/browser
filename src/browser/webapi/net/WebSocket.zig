@@ -38,6 +38,11 @@ const Execution = js.Execution;
 
 const WebSocket = @This();
 
+// How long the peer has to answer our close frame, then, once
+// both sides sent theirs, how long to hang up.
+const CLOSE_ANSWER_TIMEOUT_MS = if (lp.IS_TEST) 200 else 60_000;
+const CLOSE_HANGUP_TIMEOUT_MS = if (lp.IS_TEST) 200 else 2_000;
+
 pub const Proto = EventTarget;
 
 _rc: lp.RC = .{},
@@ -55,6 +60,7 @@ _got_101: bool = false,
 _got_upgrade: bool = false,
 
 _conn: ?*http.Connection,
+_connect_at: u64 = 0,
 _http_client: *HttpClient,
 
 _owner_node: std.DoublyLinkedList.Node = .{},
@@ -96,6 +102,7 @@ _active: bool = true,
 // close info for event dispatch
 _close_code: u16 = 1000,
 _close_reason: []const u8 = "",
+_close_received: bool = false,
 
 // negotiated protocol
 _protocol: []const u8 = "",
@@ -320,6 +327,7 @@ fn connect(self: *WebSocket, protocols: []const []const u8) !void {
     try http_client.trackConn(conn);
 
     self._conn = conn;
+    self._connect_at = lp.datetime.milliTimestamp(.boot);
 }
 
 pub fn deinit(self: *WebSocket, group: *PageGroup) void {
@@ -445,10 +453,24 @@ fn handleCloseFrame(self: *WebSocket) void {
     self.queueMessage(.close) catch |err| {
         log.debug(.websocket, "reciprocal close", .{ .err = err, .url = self._url });
     };
+    self.setClosingTimeout(CLOSE_HANGUP_TIMEOUT_MS);
+}
+
+fn setClosingTimeout(self: *WebSocket, timeout_ms: u64) void {
+    const conn = self._conn orelse return;
+    // libcurl measures the timeout from the start of the transfer
+    const elapsed = lp.datetime.milliTimestamp(.boot) - self._connect_at;
+    conn.setTimeout(@intCast(@min(elapsed + timeout_ms, std.math.maxInt(i32)))) catch |err| {
+        log.warn(.websocket, "closing timeout", .{ .err = err, .url = self._url });
+    };
 }
 
 fn disconnected(self: *WebSocket, err_: ?anyerror) void {
-    const was_clean = self._ready_state == .closing and err_ == null;
+    const closing = self._ready_state == .closing;
+    const closing_timedout = closing and err_ != null and err_.? == error.OperationTimedout;
+    // Once both sides sent their close frame, it's a clean close even if the
+    // peer never hangs up.
+    const was_clean = closing and (err_ == null or (closing_timedout and self._close_received));
     self._ready_state = .closed;
 
     if (err_) |err| {
@@ -463,8 +485,9 @@ fn disconnected(self: *WebSocket, err_: ?anyerror) void {
     const code = if (was_clean) self._close_code else 1006;
     const reason = if (was_clean) self._close_reason else "";
 
-    // Spec requires error event before close on abnormal closure.
-    if (!was_clean) {
+    // Spec requires error event before close on abnormal closure. Like Chrome,
+    // a peer that didn't answer our close frame isn't an error.
+    if (!was_clean and !closing_timedout) {
         self.dispatchErrorEvent() catch |err| {
             log.debug(.websocket, "error event dispatch failed", .{ .err = err });
         };
@@ -663,6 +686,7 @@ pub fn close(self: *WebSocket, code_: ?u16, reason_: ?[]const u8) !void {
     self._close_code = code;
     self._close_reason = try self._arena.dupe(u8, reason);
     try self.queueMessage(.close);
+    self.setClosingTimeout(CLOSE_ANSWER_TIMEOUT_MS);
 }
 
 pub fn getUrl(self: *const WebSocket) []const u8 {
@@ -946,6 +970,7 @@ fn receivedControl(self: *WebSocket, meta: http.WsFrameMeta, data: []const u8) !
             self._close_reason = try self._arena.dupe(u8, message[2..]);
         }
     }
+    self._close_received = true;
     try self.bufferEvent(.close_frame);
 }
 
@@ -977,6 +1002,9 @@ fn receivedHeaderCallback(buffer: [*]const u8, header_count: usize, buf_len: usi
             log.warn(.websocket, "no subprotocol in response", .{});
             return 0;
         }
+
+        // --http-timeout covered the handshake, an open socket has no limit
+        conn.setTimeout(0) catch return 0;
 
         log.info(.websocket, "connected", .{ .url = self._url });
 
@@ -1083,6 +1111,11 @@ test "WebApi: WebSocket" {
     try testing.htmlRunner("net/websocket.html", .{});
 }
 
+// On its own page: the config caps the number of concurrent WebSockets.
+test "WebApi: WebSocket more sockets than --http-max-host-open" {
+    try testing.htmlRunner("net/websocket_many.html", .{});
+}
+
 test "WebApi: WebSocket in worker" {
     try testing.htmlRunner("net/websocket_worker.html", .{});
 }
@@ -1140,4 +1173,27 @@ test "WebApi: an event keeps its WebSocket target alive" {
 
     event.releaseRef(frame.page_group);
     try testing.expectEqual(refs, ws._rc._refs.load(.monotonic));
+}
+
+test "WebApi: WebSocket --http-timeout covers the handshake only" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    const ws = try WebSocket.init("ws://127.0.0.1:9584/", null, &frame.js.execution);
+    ws.acquireRef();
+    defer ws.releaseRef(frame.page_group);
+
+    const http_timeout_ms = 500;
+    try ws._conn.?.setTimeout(http_timeout_ms);
+
+    const http_client = ws._http_client;
+    const start = lp.datetime.milliTimestamp(.boot);
+    while (lp.datetime.milliTimestamp(.boot) - start < http_timeout_ms + 100) {
+        _ = try http_client.tick(20);
+    }
+    try testing.expectEqual(.open, ws._ready_state);
 }

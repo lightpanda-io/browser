@@ -61,7 +61,7 @@ fn runImpl(self: *TestWSServer, wg: *lp.WaitGroup) !void {
     try posix.setsockopt(socket, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
     const sa = sys_net.sockaddrFromAddress(&addr);
     try sys_net.bind(socket, sa.ptr(), sa.len);
-    try sys_net.listen(socket, 8);
+    try sys_net.listen(socket, 128);
 
     self.port = (try sys_net.boundAddress(socket)).getPort();
 
@@ -182,11 +182,16 @@ fn handleClient(client: posix.socket_t) void {
     // Set once we've sent a close frame (the close:CODE:REASON command); the
     // client's close frame then completes that handshake.
     var close_sent = false;
+    // Set by the ignore-close command: we never answer the client's close frame.
+    var ignore_close = false;
     while (true) {
         const frame = recv_buf.readFrame(client) orelse break;
 
         // Close frame - echo it back before closing, unless it answers ours
         if (frame.opcode == 8) {
+            if (ignore_close) {
+                continue;
+            }
             if (!close_sent) {
                 sendFrame(client, 8, "", frame.payload) catch {};
             }
@@ -197,6 +202,11 @@ fn handleClient(client: posix.socket_t) void {
         if (frame.opcode == 1) { // Text
             handleTextMessage(client, frame.payload, cookie_buf[0..cookie_len], origin_buf[0..origin_len]) catch |err| switch (err) {
                 error.CloseSent => close_sent = true,
+                error.IgnoreClose => ignore_close = true,
+                error.CloseSentIgnoreClose => {
+                    close_sent = true;
+                    ignore_close = true;
+                },
                 else => break,
             };
         } else if (frame.opcode == 2) { // Binary
@@ -307,6 +317,18 @@ fn handleTextMessage(client: posix.socket_t, payload: []const u8, cookie_header:
     // Command: force-close - close socket immediately without close frame
     if (std.mem.eql(u8, payload, "force-close")) {
         return error.ForceClose;
+    }
+
+    // Command: ignore-close - never answer a close frame, nor hang up
+    if (std.mem.eql(u8, payload, "ignore-close")) {
+        return error.IgnoreClose;
+    }
+
+    // Command: close-no-hangup - send a close frame, then keep the TCP
+    // connection open even once the client has answered it
+    if (std.mem.eql(u8, payload, "close-no-hangup")) {
+        try sendCloseFrame(client, 3001, "done");
+        return error.CloseSentIgnoreClose;
     }
 
     // Command: get-cookie - send the Cookie header value the upgrade
