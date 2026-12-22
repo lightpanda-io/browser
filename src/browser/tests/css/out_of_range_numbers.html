@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<p id=p></p>
+
+<script id=colors>
+{
+  const p = document.getElementById('p');
+  const color = (value) => {
+    p.style.color = '';
+    p.style.color = value;
+    return [p.style.color, getComputedStyle(p).color];
+  };
+
+  // A literal is clamped to the largest float
+  const max = '3.4028234663852886e38';
+  testing.expectEqual(color(`color(srgb ${max} 0 0)`), color('color(srgb 1e39 0 0)'));
+  testing.expectEqual(color(`color(srgb ${max} 0 0)`), color('color(srgb 1e999 0 0)'));
+  testing.expectEqual(color(`color(srgb -${max} 0 0)`), color('color(srgb -1e39 0 0)'));
+  testing.expectEqual(color(`oklch(0.5 ${max} 20)`), color('oklch(0.5 1e999 20)'));
+  testing.expectEqual(['color(srgb 0 0 0)', 'color(srgb 0 0 0)'], color('color(srgb 0e999 0 0)'));
+  testing.expectEqual('color(srgb calc(infinity) 0 0)', color('color(srgb calc(infinity) 0 0)')[0]);
+}
+</script>
+
+<div id=scroller style="width:100px; height:100px; overflow:auto">
+  <div style="height:1e30px"></div>
+  <a id=below href="#">x</a>
+</div>
+
+<script id=scroll>
+{
+  const scroller = document.getElementById('scroller');
+  scroller.scrollTop = 5;
+  testing.expectEqual(5, scroller.scrollTop);
+  document.getElementById('below').scrollIntoView();
+  testing.expectTrue(scroller.scrollTop > 1000000);
+}
+</script>
+
+<div style="width:99999999999px; display:grid; grid-template-columns:repeat(auto-fill, 1px)">
+  <p id=first>a</p>
+  <p id=last style="grid-column:-2">b</p>
+</div>
+
+<script id=grid>
+{
+  const left = (id) => document.getElementById(id).getBoundingClientRect().left;
+  testing.expectTrue(left('last') > left('first'));
+}
+</script>

@@ -728,6 +728,10 @@ test "Cascade: a sheet's transform translations move the box" {
     try testing.htmlRunner("css/transform_translate.html", .{});
 }
 
+test "Cascade: numbers past a float's range" {
+    try testing.htmlRunner("css/out_of_range_numbers.html", .{});
+}
+
 test "Cascade: shadow tree scoping" {
     try testing.htmlRunner("shadowroot/style_scoping.html", .{});
 }

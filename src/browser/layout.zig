@@ -3836,6 +3836,9 @@ fn gridColumnByWalk(item: *Element, grid: *Element, tracks: u32, owner: *Frame) 
     return 0;
 }
 
+// Chrome's limit. Column arithmetic relies on it to fit a u32.
+const max_grid_tracks = 10_000_000;
+
 // A wrapping grid's columns: its fixed tracks, and as many repeat(auto-fill)
 // ones as its width holds with a gap between each.
 fn gridTrackCount(grid: *Element, owner: *Frame) u32 {
@@ -3845,7 +3848,8 @@ fn gridTrackCount(grid: *Element, owner: *Frame) u32 {
     if (tracks.fill_px > 0) {
         const fill: f64 = @floatFromInt(tracks.fill_px);
         const gap = style_manager.gap(grid, .width);
-        count += @intFromFloat(@max(1, @floor((innerWidth(grid, owner) + gap) / (fill + gap))));
+        const fits = @floor((innerWidth(grid, owner) + gap) / (fill + gap));
+        count += @intFromFloat(std.math.clamp(fits, 1, max_grid_tracks));
     }
     return @max(count, 1);
 }

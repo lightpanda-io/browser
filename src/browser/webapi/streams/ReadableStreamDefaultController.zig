@@ -42,9 +42,9 @@ _execution: js.ExecutionHandle,
 _arena: std.mem.Allocator,
 _queue: std.Deque(js.Value.Global),
 _pending_reads: std.ArrayList(ReadableStreamDefaultReader.ReadRequest),
-_high_water_mark: u32,
+_high_water_mark: f64,
 
-pub fn init(stream: *ReadableStream, high_water_mark: u32, exec: *const Execution) !*ReadableStreamDefaultController {
+pub fn init(stream: *ReadableStream, high_water_mark: f64, exec: *const Execution) !*ReadableStreamDefaultController {
     return exec._factory.create(ReadableStreamDefaultController{
         ._queue = .empty,
         ._stream = stream,
@@ -254,14 +254,13 @@ pub fn dequeue(self: *ReadableStreamDefaultController) ?js.Value.Global {
     return chunk;
 }
 
-pub fn getDesiredSize(self: *const ReadableStreamDefaultController) ?i32 {
+pub fn getDesiredSize(self: *const ReadableStreamDefaultController) ?f64 {
     switch (self._stream._state) {
         .errored => return null,
         .closed => return 0,
         .readable => {
-            const queue_size: i32 = @intCast(self._queue.len);
-            const hwm: i32 = @intCast(self._high_water_mark);
-            return hwm - queue_size;
+            const queue_size: f64 = @floatFromInt(self._queue.len);
+            return self._high_water_mark - queue_size;
         },
     }
 }

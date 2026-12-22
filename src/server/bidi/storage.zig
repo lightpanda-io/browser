@@ -102,7 +102,7 @@ pub const HttpCookie = struct {
         try jws.write(cookie.http_only);
         if (cookie.expires) |expires| {
             try jws.objectField("expiry");
-            try jws.write(@as(i64, @intFromFloat(expires)));
+            try jws.write(expiryValue(expires));
         }
         try jws.objectField("sameSite");
         try jws.write(switch (cookie.same_site) {
@@ -113,6 +113,13 @@ pub const HttpCookie = struct {
         try jws.endObject();
     }
 };
+
+// The largest js-uint. A page's Max-Age can be any i64.
+const max_expiry = 9007199254740991;
+
+fn expiryValue(expires: f64) u64 {
+    return @intFromFloat(std.math.clamp(expires, 0, max_expiry));
+}
 
 // A network.Cookie.
 pub const BiDiCookie = struct {
@@ -139,7 +146,7 @@ pub const BiDiCookie = struct {
         try jws.write(@tagName(sameSite(cookie)));
         if (cookie.expires) |expires| {
             try jws.objectField("expiry");
-            try jws.write(@as(i64, @intFromFloat(expires)));
+            try jws.write(expiryValue(expires));
         }
         try jws.endObject();
     }
@@ -405,6 +412,26 @@ test "bidi.storage: cookies" {
     try ctx.expectSentError("no such frame", null, .{ .id = 9 });
     try ctx.processMessage(.{ .id = 10, .method = "storage.getCookies", .params = .{ .partition = .{ .type = "storageKey", .userContext = "nope" } } });
     try ctx.expectSentError("no such user context", null, .{ .id = 10 });
+
+    // an expiry past what a js-uint holds
+    {
+        const now = lp.datetime.timestamp(.real);
+        const jar = &ctx.bidi().user_context.session.cookie_jar;
+        const cookie = try Cookie.parse(testing.allocator, "http://example.com/", "far=1; max-age=9223372036854775807");
+        try jar.add(cookie, now, true);
+        try ctx.processMessage(.{ .id = 12, .method = "storage.getCookies", .params = .{ .filter = .{ .name = "far" } } });
+        try ctx.expectSentResult(.{ .cookies = .{.{ .name = "far", .expiry = max_expiry }} }, .{ .id = 12 });
+
+        var buf: [256]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        var it2 = jar.iterator();
+        while (it2.next()) |c| {
+            if (std.mem.eql(u8, c.name, "far")) {
+                try std.json.Stringify.value(HttpCookie{ .cookie = c }, .{}, &writer);
+            }
+        }
+        try testing.expect(std.mem.indexOf(u8, writer.buffered(), "\"expiry\":9007199254740991") != null);
+    }
 
     // clears the rest
     try ctx.processMessage(.{ .id = 11, .method = "storage.deleteCookies", .params = struct {}{} });

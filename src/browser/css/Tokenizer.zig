@@ -551,6 +551,10 @@ fn consumeNumeric(self: *Tokenizer) Token {
             }
         }
         value *= std.math.pow(f64, 10.0, mul * exponent);
+        if (std.math.isNan(value)) {
+            // 0e999: 0 * infinity
+            value = 0;
+        }
     }
 
     const int_value: ?i32 = if (is_integer) blk: {
@@ -571,7 +575,7 @@ fn consumeNumeric(self: *Tokenizer) Token {
         return .{ .percentage = .{
             .has_sign = has_sign,
             .int_value = int_value,
-            .unit_value = @as(f32, @floatCast(value / 100.0)),
+            .unit_value = finiteF32(value / 100.0),
         } };
     }
 
@@ -579,7 +583,7 @@ fn consumeNumeric(self: *Tokenizer) Token {
         return .{ .dimension = .{
             .has_sign = has_sign,
             .int_value = int_value,
-            .value = @as(f32, @floatCast(value)),
+            .value = finiteF32(value),
             .unit = consumeName(self),
         } };
     }
@@ -587,8 +591,14 @@ fn consumeNumeric(self: *Tokenizer) Token {
     return .{ .number = .{
         .has_sign = has_sign,
         .int_value = int_value,
-        .value = @as(f32, @floatCast(value)),
+        .value = finiteF32(value),
     } };
+}
+
+// A literal past f32's range is its largest value: only a calc() is infinite.
+fn finiteF32(value: f64) f32 {
+    const max = std.math.floatMax(f32);
+    return @floatCast(std.math.clamp(value, -max, max));
 }
 
 // Consume a url token per CSS Syntax Level 3 §4.3.6, called after `url(`.
@@ -832,6 +842,21 @@ test "smoke" {
         .semicolon,
         .close_curly_bracket,
     });
+}
+
+test "numbers past f32's range are clamped" {
+    const max = std.math.floatMax(f32);
+    const cases = [_]struct { []const u8, f32 }{
+        .{ "1e39", max },
+        .{ "-1e39", -max },
+        .{ "1e999", max },
+        .{ "0e999", 0 },
+        .{ "1e-999", 0 },
+    };
+    for (cases) |case| {
+        var tokenizer = Tokenizer{ .input = case[0] };
+        try testing.expectEqual(case[1], tokenizer.next().?.number.value);
+    }
 }
 
 test "url: unquoted" {
