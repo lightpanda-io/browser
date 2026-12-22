@@ -99,6 +99,9 @@ style_version: usize = 0,
 // none of the versions above.
 cascade_version: usize = 0,
 
+// Whether any of these documents ever defined a custom element.
+has_custom_elements: bool = false,
+
 // The next Element._style_slot to hand out.
 next_style_slot: u32 = 1,
 

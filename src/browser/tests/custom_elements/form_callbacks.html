@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <script>
@@ -111,13 +112,19 @@ customElements.define('fc-control', FcControl);
   testing.expectEqual([f1], with_attr.forms);
 
   div1.moveBefore(with_attr, null);
-  testing.expectEqual([f1], with_attr.forms);
+  testing.expectEqual(f1, with_attr.forms.at(-1));
 
   f1.moveBefore(control, null);
-  testing.expectEqual([f2, f1], control.forms);
+  testing.expectEqual(f1, control.forms.at(-1));
 
   div2.moveBefore(control, null);
-  testing.expectEqual([f2, f1], control.forms);
+  testing.expectEqual(f1, control.forms.at(-1));
+
+  // per spec, resetting the form owner is a noop when it doesn't change
+  testing.diverges('Chrome clears the form owner on every move, then sets it again', () => {
+    testing.expectEqual([f1], with_attr.forms);
+    testing.expectEqual([f2, f1], control.forms);
+  });
   container.innerHTML = '';
 }
 

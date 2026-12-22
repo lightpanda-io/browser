@@ -1010,9 +1010,9 @@ pub fn moveBefore(self: *Node, node_val: js.Value, child_val: js.Value, frame: *
     }
 
     if (ref) |r| {
-        try frame.insertNodeRelative(self, node, .{ .before = r }, .{ .previous_root = previous_root });
+        try frame.insertNodeRelative(self, node, .{ .before = r }, .{ .previous_root = previous_root, .move = true });
     } else {
-        try frame.appendNode(self, node, .{ .previous_root = previous_root });
+        try frame.appendNode(self, node, .{ .previous_root = previous_root, .move = true });
     }
 
     if (old_parent) |op| {

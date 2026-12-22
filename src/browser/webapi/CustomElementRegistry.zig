@@ -105,6 +105,7 @@ pub fn define(self: *CustomElementRegistry, name: []const u8, constructor: js.Fu
     }
     gop.key_ptr.* = owned_name;
     gop.value_ptr.* = definition;
+    frame.page_group.has_custom_elements = true;
 
     // Upgrade any undefined custom elements with this name. A customized
     // built-in only upgrades elements of the tag it extends.

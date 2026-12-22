@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <body>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 <script id="disconnected">
 {
@@ -89,7 +90,7 @@
     const div = document.createElement('div');
     document.body.appendChild(div);
     div.appendChild(el);
-    testing.expectEqual(0, disconnectedCount);
+    testing.expectEqual(1, disconnectedCount);
 }
 
 {
@@ -147,5 +148,70 @@
     el.remove();
     testing.expectEqual(2, connectedCount);
     testing.expectEqual(2, disconnectedCount);
+}
+</script>
+
+<div id="move_a"></div>
+<div id="move_b"></div>
+
+<script id="move">
+{
+    let log = [];
+    const take = () => {
+        const out = log.join(' ');
+        log = [];
+        return out;
+    };
+
+    const callbacks = (Base) => class extends Base {
+        connectedCallback() { log.push(this.id + '+'); }
+        disconnectedCallback() { log.push(this.id + '-'); }
+    };
+    customElements.define('move-order', callbacks(HTMLElement));
+    customElements.define('move-button', callbacks(HTMLButtonElement), { extends: 'button' });
+
+    const a = document.getElementById('move_a');
+    const b = document.getElementById('move_b');
+    a.innerHTML = '<move-order id="p"><move-order id="c"></move-order><button is="move-button" id="btn"></button></move-order>';
+    const p = document.getElementById('p');
+    const c = document.getElementById('c');
+    testing.expectEqual('p+ c+ btn+', take());
+
+    // each element gets both of its callbacks before the next one gets any
+    b.appendChild(p);
+    testing.expectEqual('p- p+ c- c+ btn- btn+', take());
+
+    // even when it ends up where it was
+    b.appendChild(p);
+    testing.expectEqual('p- p+ c- c+ btn- btn+', take());
+
+    b.replaceChild(p, p);
+    testing.expectEqual('p- p+ c- c+ btn- btn+', take());
+
+    a.append(c);
+    testing.expectEqual('c- c+', take());
+
+    // from the document to a shadow tree
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.appendChild(c);
+    testing.expectEqual('c- c+', take());
+
+    // with the shadow tree that holds it
+    b.appendChild(host);
+    testing.expectEqual('c- c+', take());
+
+    // without a connectedMoveCallback, an atomic move falls back to one pair
+    a.moveBefore(host, null);
+    testing.expectEqual('c- c+', take());
+
+    // moved within a detached tree
+    host.remove();
+    testing.expectEqual('c-', take());
+    const detached = document.createElement('div');
+    detached.appendChild(host);
+    shadow.appendChild(c);
+    testing.expectEqual('', take());
 }
 </script>

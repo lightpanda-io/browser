@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <body>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 <script id="connected">
 {
@@ -68,7 +69,7 @@
     const div = document.createElement('div');
     document.body.appendChild(div);
     div.appendChild(el);
-    testing.expectEqual(1, connectedCount);
+    testing.expectEqual(2, connectedCount);
 }
 
 {
