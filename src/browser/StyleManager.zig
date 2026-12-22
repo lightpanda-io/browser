@@ -2237,99 +2237,32 @@ pub fn classChanged(self: *StyleManager, el: *Element, old: ?[]const u8, new: ?[
         // changed. Unless the layout does: below drops only the boxes el
         // moves, an inline write all of them.
         if (self.ownValuesChanged(el, groups)) |changed| scoped: {
-            if (changed.reach.contains(.layout)) {
+            const own_reach = self.ratioReach(el, changed.reach);
+            if (own_reach.contains(.layout)) {
                 break :scoped;
             }
             const dropped = self.dropInheritors(el, &changed);
             if (dropped == false) {
                 break :scoped;
             }
-            if (changed.moves_box) {
-                self.inline_bumps += 1;
-                self.origin_memo = null;
-            }
-            if (changed.reach.contains(.heights)) {
-                self.heightWritten(el);
-            }
-            if (changed.reach.intersectWith(query_affecting_memos).count() != 0) {
+            if (own_reach.intersectWith(query_affecting_memos).count() != 0) {
                 self.markQueriesStale();
             }
+            self.boxWritten(el, own_reach, changed.moves_box);
             return true;
         }
     }
-    if (moves == .layout or groups.intersectWith(query_affecting_memos).count() != 0) {
-        self.markQueriesStale();
-    }
-    if (moves == .hit) {
-        self.inline_bumps += 1;
-    }
 
-    var memos: Memos = .empty;
-    var budget: usize = 0;
-    inline for (group_fields) |field| {
-        const group = &@field(self, field);
-        if (group.memo.count() != 0 and group.fresh(self.frame)) {
-            memos.insert(@field(Memo, field));
-            budget += group.memo.count();
-        }
-    }
-    if (budget == 0) {
-        if (moves == .layout) {
-            self.bumpLayout();
-        }
-        return true;
-    }
     const node = el.asNode();
-    const root = if (scope == .parent_subtree) node._parent orelse node else node;
-    if (self.droppedCovers(root)) {
-        // nothing under it was read since it was dropped, boxes included
-        return true;
+    if (groups.contains(.container)) {
+        subjects.container = el;
     }
-    // Boxes can move: the ones whose styles go, and what they push around.
-    // Unless no rule the classes are in declares anything that moves one:
-    // the layout memo and the hit bands then outlive the styles.
-    var boxes: BoxScope = if (moves == .layout) .init(self, &memos, &budget) else .{ .style_manager = self, .memos = &memos, .scoped = false };
-    keyed: {
-        // Or el's container-name or type can change what's under it finds
-        if (subjects.any or (groups.contains(.container) and self.containerChanged(el))) {
-            break :keyed;
-        }
-        // No changed class is a subject's own: root keeps its style, and so
-        // does what's under it but the rules' subjects, with what inherits
-        // from those.
-        // Looking for them costs more per element than dropping it, and
-        // like dropSubtree, past what's cached that's more than starting over
-        var visits = budget *| 8;
-        var tw = TreeWalker.Full.Elements.init(root, .{});
-        while (tw.next()) |under| {
-            if (visits == 0) {
-                return false;
-            }
-            visits -= 1;
-            if (under._flags.shadow_host) {
-                // what it reaches in there isn't known
-                break :keyed;
-            }
-            if (under.asNode() == root or subjects.matches(under) == false) {
-                continue;
-            }
-            boxes.restyled(under.asNode());
-            if (self.dropSubtree(under.asNode(), memos, &budget) == false) {
-                return false;
-            }
-            tw.tw.skipChildren();
-        }
-        return true;
-    }
-    boxes.restyled(root);
-    if (self.dropSubtree(root, memos, &budget) == false) {
-        return false;
-    }
-    if (moves == .layout) {
-        // droppedCovers answers for the boxes too, and these were kept
-        self.recordDropped(root);
-    }
-    return true;
+    return self.apply(.{
+        .boxes = moves,
+        .queries = moves == .layout or groups.intersectWith(query_affecting_memos).count() != 0,
+        .roots = &.{reachRoot(node, scope)},
+        .subjects = if (subjects.any) null else &subjects,
+    });
 }
 
 const OwnChange = struct {
@@ -2442,6 +2375,8 @@ const ClassSubjects = struct {
     any: bool = false,
     compounds: [4]*const Compounds = undefined,
     len: u8 = 0,
+    // The element, when its container-name or type can change
+    container: ?*Element = null,
 
     fn add(self: *ClassSubjects, style_manager: *const StyleManager, use: ClassUse) void {
         if (use.subjects == ClassUse.any_subject or self.len == self.compounds.len) {
@@ -2559,8 +2494,7 @@ pub fn focusChanged(self: *StyleManager, old: ?*Element, new: ?*Element) bool {
         }
     }
 
-    if (sizes) self.markQueriesStale();
-    return self.dropStateRoots(roots[0..len], sizes);
+    return self.apply(.state(roots[0..len], sizes));
 }
 
 // Walk only the elements whose :hover match flips. The common ancestors
@@ -2591,40 +2525,119 @@ pub fn hoverChanged(self: *StyleManager, old: *Element, new: *Element) bool {
         }
     }
     if (count == 0) return true;
-    if (sizes) self.markQueriesStale();
-    return self.dropStateRoots(roots[0..count], sizes);
+    return self.apply(.state(roots[0..count], sizes));
 }
 
-fn dropStateRoots(self: *StyleManager, roots: []const *Node, sizes: bool) bool {
-    var memos: Memos = .empty;
-    var budget: usize = 0;
-    inline for (group_fields) |field| {
-        const group = &@field(self, field);
-        if (group.memo.count() != 0 and group.fresh(self.frame)) {
-            memos.insert(@field(Memo, field));
-            budget += group.memo.count();
-        }
+// What a change to the cascade can reach, as its entry point worked it out.
+// apply does the rest, for all of them.
+const Change = struct {
+    // The groups whose values can change
+    groups: Memos = all_groups,
+    // What it does to the boxes of the elements it restyles
+    boxes: BoxReach,
+    // Whether a container query can answer differently
+    queries: bool,
+    // The subtrees that lose their styles
+    roots: []const *Node = &.{},
+    // Under a root, only these do. Null: everything
+    subjects: ?*const ClassSubjects = null,
+    // A tree change finds its own roots (see applyMove)
+    moved: ?*const Moved = null,
+
+    fn state(roots: []const *Node, sizes: bool) Change {
+        return .{ .boxes = if (sizes) .layout else .none, .queries = sizes, .roots = roots };
     }
-    if (budget == 0) {
-        if (sizes) self.bumpLayout();
+};
+
+const Moved = struct {
+    parent: *Node,
+    child: *Node,
+    previous: ?*Node,
+    next: ?*Node,
+    op: TreeChange,
+};
+
+// Drops what `change` reaches. False when that's everything, or costs more
+// than starting over: the caller reports a full style change.
+fn apply(self: *StyleManager, change: Change) bool {
+    if (change.queries) {
+        self.markQueriesStale();
+    }
+    if (change.boxes == .hit) {
+        self.inline_bumps += 1;
+    }
+    var drop = Drop.init(self, change.groups) orelse {
+        if (change.boxes == .layout) {
+            self.bumpLayout();
+        }
         return true;
+    };
+    if (change.moved) |moved| {
+        drop.includeBoxes();
+        return self.applyMove(moved, &drop);
     }
-    var boxes: BoxScope = if (sizes) .init(self, &memos, &budget) else .{ .style_manager = self, .memos = &memos, .scoped = false };
-    for (roots) |root| {
-        if (root._type == .document) {
-            return false;
-        }
+
+    // recordDropped speaks for every memo, the layout's included
+    const covers = change.boxes == .layout and change.groups.eql(all_groups);
+    var boxes_included = change.boxes != .layout;
+    for (change.roots) |root| {
         if (self.droppedCovers(root)) {
+            // nothing under it was read since it was dropped, boxes included
             continue;
         }
-        boxes.restyled(root);
-        if (self.dropSubtree(root, memos, &budget) == false) {
+        if (boxes_included == false) {
+            boxes_included = true;
+            drop.includeBoxes();
+        }
+        if (change.subjects) |subjects| {
+            switch (self.dropSubjects(root, subjects, &drop)) {
+                .dropped => continue,
+                .over_budget => return false,
+                .unknown => {},
+            }
+        }
+        if (drop.restyle(root) == false) {
             return false;
         }
-        // A partial drop leaves layout entries that a later size change must evict.
-        if (sizes) self.recordDropped(root);
+        if (covers) {
+            self.recordDropped(root);
+        }
     }
     return true;
+}
+
+// No changed class is a subject's own: root keeps its style, and so does
+// what's under it but the rules' subjects, with what inherits from those.
+// Unknown: root's whole subtree has to go.
+fn dropSubjects(self: *StyleManager, root: *Node, subjects: *const ClassSubjects, drop: *Drop) enum { dropped, over_budget, unknown } {
+    if (subjects.container) |el| {
+        // What's under it can find another container
+        if (self.containerChanged(el)) {
+            return .unknown;
+        }
+    }
+    // Looking for them costs more per element than dropping it, and
+    // like dropSubtree, past what's cached that's more than starting over
+    var visits = drop.budget *| 8;
+    var tw = TreeWalker.Full.Elements.init(root, .{});
+    while (tw.next()) |under| {
+        if (visits == 0) {
+            return .over_budget;
+        }
+        visits -= 1;
+        if (under._flags.shadow_host) {
+            // what it reaches in there isn't known
+            return .unknown;
+        }
+        if (under.asNode() == root or subjects.matches(under) == false) {
+            continue;
+        }
+        if (drop.restyle(under.asNode()) == false) {
+            return .over_budget;
+        }
+        tw.tw.skipChildren();
+    }
+    return .dropped;
 }
 
 // Where the drop starts for a match that flips on `node`
@@ -2696,25 +2709,21 @@ pub fn treeChanged(self: *StyleManager, parent: *Node, child: *Node, previous: ?
         return false;
     }
 
-    // A memo the next read clears anyway holds nothing to drop
-    var memos: Memos = .empty;
-    var budget: usize = 0;
-    inline for (group_fields) |field| {
-        const group = &@field(self, field);
-        if (group.memo.count() != 0 and group.fresh(self.frame)) {
-            memos.insert(@field(Memo, field));
-            budget += group.memo.count();
-        }
-    }
-    if (budget == 0) {
-        self.bumpLayout();
-        return true;
-    }
+    // Boxes move whatever the cascade does
+    return self.apply(.{
+        .boxes = .layout,
+        .queries = false, // marked above
+        .moved = &.{ .parent = parent, .child = child, .previous = previous, .next = next, .op = op },
+    });
+}
 
-    // Boxes move whatever the cascade does: the child's siblings and what
-    // its parent pushes around, then whatever gets restyled below.
-    var boxes: BoxScope = .init(self, &memos, &budget);
-    boxes.childMoved(parent, child, previous, next);
+fn applyMove(self: *StyleManager, moved: *const Moved, drop: *Drop) bool {
+    const parent = moved.parent;
+    const child = moved.child;
+
+    // The child's siblings and what its parent pushes around, then whatever
+    // gets restyled below.
+    drop.childMoved(moved);
 
     if ((self.focus_reach != null or self.focus_within_reach != null) and self.holdsFocus(child)) {
         // :focus-within on the ancestors
@@ -2736,42 +2745,36 @@ pub fn treeChanged(self: *StyleManager, parent: *Node, child: *Node, previous: ?
         // Changes batched between two reads: parent's subtree was dropped and
         // nothing filled since, but what this inserts can come with entries
         // (read while detached).
-        if (op == .inserted and self.dropSubtree(child, memos, &budget) == false) {
+        if (moved.op == .inserted and drop.subtree(child) == false) {
             return false;
         }
-    } else if (root != parent or (if (child.is(Element)) |el| self.readsAllSiblings(el, previous, next) or movesClosedDetailsSummary(parent, el) else false)) {
+    } else if (root != parent or (if (child.is(Element)) |el| self.readsAllSiblings(el, moved.previous, moved.next) or movesClosedDetailsSummary(parent, el) else false)) {
         // Widened (a :has() anchor, a form), or a match reads every sibling
         // and there are some, or a closed details' first summary can change:
         // everything under root, which batching can skip next time
-        if (op == .removed and self.dropSubtree(child, memos, &budget) == false) {
+        if (moved.op == .removed and drop.subtree(child) == false) {
             return false;
         }
-        boxes.restyled(root);
-        if (self.dropSubtree(root, memos, &budget) == false) {
+        if (drop.restyle(root) == false) {
             return false;
         }
         self.recordDropped(root);
     } else {
         // What moved, and the siblings whose matches read across the gap it
         // opened or closed. parent's own match doesn't change but for :empty.
-        if (self.dropSubtree(child, memos, &budget) == false) {
+        if (drop.subtree(child) == false) {
             return false;
         }
-        if (child._type == .element and self.dropSiblings(previous, next, &boxes, &budget) == false) {
+        if (child._type == .element and self.dropSiblings(moved.previous, moved.next, drop) == false) {
             return false;
         }
     }
     if (self.reads_empty and emptinessFlips(parent, child)) {
         // parent's :empty, and through `:empty + x` and `:empty ~ x` its later
         // siblings
-        boxes.restyled(parent);
-        if (self.dropSubtree(parent, memos, &budget) == false) {
-            return false;
-        }
-        var sibling = parent.nextSibling();
-        while (sibling) |s| : (sibling = s.nextSibling()) {
-            boxes.restyled(s);
-            if (self.dropSubtree(s, memos, &budget) == false) {
+        var node: ?*Node = parent;
+        while (node) |n| : (node = n.nextSibling()) {
+            if (drop.restyle(n) == false) {
                 return false;
             }
         }
@@ -2779,62 +2782,95 @@ pub fn treeChanged(self: *StyleManager, parent: *Node, child: *Node, previous: ?
     return true;
 }
 
-/// The boxes a tree or class change moves, when the layout memo can keep the
-/// rest: `memos` then drops a restyled element's entries with its styles.
-/// Once it can't (see boxesMoved), the whole layout memo goes, as it does
-/// when a caller returns false for a full style change.
-const BoxScope = struct {
+// The memos a change drops from, and the boxes it moves when the layout memo
+// can keep the rest: a restyled element's entries then go with its styles.
+// Once it can't (see boxesMoved), the whole layout memo goes, as it does
+// when a caller returns false for a full style change.
+const Drop = struct {
     style_manager: *StyleManager,
-    memos: *Memos,
-    scoped: bool,
+    memos: Memos,
+    // What's cached: visiting more elements costs more than starting over
+    budget: usize,
+    // Whether memos has the layout's, to keep up with the boxes that move
+    scoped: bool = false,
 
-    fn init(style_manager: *StyleManager, memos: *Memos, budget: *usize) BoxScope {
-        const scoped = style_manager.layoutMemoLive() and style_manager.unscoped_sizing == false;
-        if (scoped) {
-            memos.insert(.layout);
-            budget.* += style_manager.layout_memo.map.count();
-        } else {
-            style_manager.bumpLayout();
+    // Null when none of `groups` holds anything. A memo the next read clears
+    // anyway holds nothing to drop.
+    fn init(style_manager: *StyleManager, groups: Memos) ?Drop {
+        var memos: Memos = .empty;
+        var budget: usize = 0;
+        inline for (group_fields) |field| {
+            const group = &@field(style_manager, field);
+            if (groups.contains(@field(Memo, field)) and group.memo.count() != 0 and group.fresh(style_manager.frame)) {
+                memos.insert(@field(Memo, field));
+                budget += group.memo.count();
+            }
         }
-        return .{ .style_manager = style_manager, .memos = memos, .scoped = scoped };
+        if (budget == 0) {
+            return null;
+        }
+        return .{ .style_manager = style_manager, .memos = memos, .budget = budget };
     }
 
-    fn giveUp(self: *BoxScope) void {
+    // The change moves boxes
+    fn includeBoxes(self: *Drop) void {
+        const sm = self.style_manager;
+        if (sm.layoutMemoLive() and sm.unscoped_sizing == false) {
+            self.scoped = true;
+            self.memos.insert(.layout);
+            self.budget += sm.layout_memo.map.count();
+        } else {
+            sm.bumpLayout();
+        }
+    }
+
+    fn giveUp(self: *Drop) void {
         self.scoped = false;
         self.memos.remove(.layout);
         self.style_manager.bumpLayout();
     }
 
-    // `child` entered or left `parent`, between `previous` and `next`.
+    // `node`'s subtree loses its styles, where it is. False past the budget.
+    fn restyle(self: *Drop, node: *Node) bool {
+        self.restyled(node);
+        return self.subtree(node);
+    }
+
+    // The entries alone: the boxes around it are the caller's
+    fn subtree(self: *Drop, node: *Node) bool {
+        return self.style_manager.dropSubtree(node, self.memos, &self.budget);
+    }
+
+    // A child entered or left its parent.
     // Positions are counted in the flat tree, which is the DOM's only where
     // no shadow tree or slot is involved.
-    fn childMoved(self: *BoxScope, parent: *Node, child: *Node, previous: ?*Node, next: ?*Node) void {
+    fn childMoved(self: *Drop, moved: *const Moved) void {
         if (self.scoped == false) {
             return;
         }
         const sm = self.style_manager;
-        const el = parent.is(Element) orelse return self.giveUp();
-        if (el._flags.shadow_host or el.is(Element.Html.Slot) != null or child._flags.assigned_slot) {
+        const el = moved.parent.is(Element) orelse return self.giveUp();
+        if (el._flags.shadow_host or el.is(Element.Html.Slot) != null or moved.child._flags.assigned_slot) {
             return self.giveUp();
         }
 
         // The children before it keep their offsets. Text takes no position,
         // but can make its parent taller.
         var index: ?u32 = 0;
-        if (previousElement(previous)) |before| {
+        if (previousElement(moved.previous)) |before| {
             const last = sm.lastInFlow(el, before.as(Element)) orelse return self.giveUp();
             const entry = sm.layout_memo.map.getPtr(last);
             // Not placed: nothing after it is either
             index = if (entry) |e| (if (e.get(.offset) != null) e.position + 1 else null) else null;
         }
-        if (sm.boxesMoved(el, index, next, null) == false) {
+        if (sm.boxesMoved(el, index, moved.next, null) == false) {
             self.giveUp();
         }
     }
 
     // `node`'s subtree is about to lose its styles: its box can change in
     // any way, and so can the boxes inside it.
-    fn restyled(self: *BoxScope, node: *Node) void {
+    fn restyled(self: *Drop, node: *Node) void {
         if (self.scoped == false) {
             return;
         }
@@ -3247,18 +3283,18 @@ fn previousElement(from: ?*Node) ?*Node {
 // and `next`) whose match can change (see SiblingReads), with their subtrees.
 // Only the nearest ones: readsAllSiblings sent the rest to the parent's
 // subtree.
-fn dropSiblings(self: *StyleManager, previous: ?*Node, next: ?*Node, boxes: *BoxScope, budget: *usize) bool {
+fn dropSiblings(self: *StyleManager, previous: ?*Node, next: ?*Node, drop: *Drop) bool {
     var sibling = next;
     for (0..self.siblings.next) |i| {
         const s = nextElement(sibling) orelse break;
-        if (self.dropRestyled(s, i < self.siblings.next_subtrees, boxes, budget) == false) {
+        if (self.dropRestyled(s, i < self.siblings.next_subtrees, drop) == false) {
             return false;
         }
         sibling = s.nextSibling();
     }
     if (self.siblings.previous) {
         if (previousElement(previous)) |s| {
-            if (self.dropRestyled(s, self.siblings.previous_subtree, boxes, budget) == false) {
+            if (self.dropRestyled(s, self.siblings.previous_subtree, drop) == false) {
                 return false;
             }
         }
@@ -3270,15 +3306,15 @@ fn dropSiblings(self: *StyleManager, previous: ?*Node, next: ?*Node, boxes: *Box
 // box can change in any way, and so can the boxes inside it, which it sizes:
 // their layout goes either way. Without `subtree` the styles under it stay,
 // but for what inherits from it.
-fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, boxes: *BoxScope, budget: *usize) bool {
-    boxes.restyled(node);
+fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, drop: *Drop) bool {
+    drop.restyled(node);
     // What finds node as its container is under it
     if (subtree or self.containerChanged(node.as(Element))) {
-        return self.dropSubtree(node, boxes.memos.*, budget);
+        return drop.subtree(node);
     }
     const el = node.as(Element);
     var layout: Memos = .empty;
-    var it = boxes.memos.iterator();
+    var it = drop.memos.iterator();
     while (it.next()) |memo| {
         switch (memo) {
             .layout, .heights => layout.insert(memo),
@@ -3295,7 +3331,7 @@ fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, boxes: *BoxScop
     if (layout.count() == 0) {
         return true;
     }
-    return self.dropSubtree(node, layout, budget);
+    return self.dropSubtree(node, layout, &drop.budget);
 }
 
 /// The entries a full style change drops: those the next read would
@@ -3499,6 +3535,14 @@ fn dropSubtree(self: *StyleManager, root: *Node, memos: Memos, budget: *usize) b
 const Memo = enum { visibility, geometry, touch_action, text, text_wrap, grid, container, transform, enclosure, layout, heights };
 const Memos = std.EnumSet(Memo);
 
+const all_groups: Memos = blk: {
+    var memos: Memos = .empty;
+    for (group_fields) |field| {
+        memos.insert(@field(Memo, field));
+    }
+    break :blk memos;
+};
+
 comptime {
     for (group_fields) |field| {
         _ = @field(Memo, field);
@@ -3632,34 +3676,16 @@ fn customChanged(self: *StyleManager, el: *Element, reach: Memos) bool {
     if (reach.count() == 0) {
         return true;
     }
-    self.origin_memo = null;
     const moves: BoxReach = .ofMemos(reach);
-    if (moves == .hit) {
-        self.inline_bumps += 1;
+    if (moves != .none) {
+        self.origin_memo = null;
     }
-    var memos: Memos = .empty;
-    var budget: usize = 0;
-    inline for (group_fields) |field| {
-        const group = &@field(self, field);
-        if (reach.contains(@field(Memo, field)) and group.memo.count() != 0 and group.fresh(self.frame)) {
-            memos.insert(@field(Memo, field));
-            budget += group.memo.count();
-        }
-    }
-    if (budget == 0) {
-        if (moves == .layout) {
-            self.bumpLayout();
-        }
-        return true;
-    }
-    const root = el.asNode();
-    if (self.droppedCovers(root)) {
-        return true;
-    }
-    // recordDropped speaks for every memo: only those in reach go here
-    var boxes: BoxScope = if (moves == .layout) .init(self, &memos, &budget) else .{ .style_manager = self, .memos = &memos, .scoped = false };
-    boxes.restyled(root);
-    return self.dropSubtree(root, memos, &budget);
+    return self.apply(.{
+        .groups = reach.intersectWith(all_groups),
+        .boxes = moves,
+        .queries = false, // the callers marked them
+        .roots = &.{el.asNode()},
+    });
 }
 
 // The memos a style attribute's declarations reach
@@ -3704,40 +3730,51 @@ fn nextReaching(it: *CssParser.DeclarationsIterator, memo: Memo) ?Reaching {
 }
 
 fn invalidateInline(self: *StyleManager, el: *Element, reach_: Memos, moves_box: bool) void {
+    const reach = self.ratioReach(el, reach_);
+    inline for (group_fields) |field| {
+        const group = &@field(self, field);
+        // A stale memo: the next read clears it
+        if (reach.contains(@field(Memo, field)) and group.fresh(self.frame)) {
+            if (comptime @TypeOf(group.*).inherits) {
+                self.dropInherited(&group.memo, el.asNode());
+            } else {
+                // el1.style.width = '100px' might change the bounding
+                // rect of its parent or children, but not their styles.
+                _ = group.memo.remove(el);
+            }
+        }
+    }
+    self.boxWritten(el, reach, moves_box);
+}
+
+// el's own values in `reach` changed, and their entries are up to date or
+// gone: the boxes that follow them. The callers marked the container answers
+// stale.
+fn boxWritten(self: *StyleManager, el: *Element, reach: Memos, moves_box: bool) void {
+    if (moves_box) {
+        if (reach.count() != 0) {
+            self.inline_bumps += 1;
+        }
+        self.origin_memo = null;
+        self.origin_bumps += 1;
+    }
+    if (reach.contains(.layout)) {
+        self.layout_bumps += 1;
+    }
+    if (reach.contains(.heights)) {
+        self.heightWritten(el);
+    }
+}
+
+// An aspect ratio turns a height into a width (see declaredSize): what
+// reaches the heights then reaches the layout.
+fn ratioReach(self: *StyleManager, el: *Element, reach_: Memos) Memos {
     var reach = reach_;
     if (reach.contains(.heights) and self.hadAspectRatio(el)) {
-        // The ratio turns the height into a width (see declaredSize)
         reach.remove(.heights);
         reach.insert(.layout);
     }
-    if (moves_box and reach.count() != 0) {
-        self.inline_bumps += 1;
-    }
-    self.origin_memo = null;
-    if (moves_box) {
-        self.origin_bumps += 1;
-    }
-    var it = reach.iterator();
-    while (it.next()) |memo| {
-        switch (memo) {
-            // The callers marked the container answers stale
-            .layout => self.layout_bumps += 1,
-            .heights => self.heightWritten(el),
-            inline else => |m| {
-                const group = &@field(self, @tagName(m));
-                // A stale memo: the next read clears it
-                if (group.fresh(self.frame)) {
-                    if (comptime @TypeOf(group.*).inherits) {
-                        self.dropInherited(&group.memo, el.asNode());
-                    } else {
-                        // el1.style.width = '100px' might change the bounding
-                        // rect of its parent or children, but not their styles.
-                        _ = group.memo.remove(el);
-                    }
-                }
-            },
-        }
-    }
+    return reach;
 }
 
 // Whether a write of el's transform left it at the same height, as a
@@ -7180,7 +7217,7 @@ const HitBands = struct {
 };
 
 // Every change that can move a box bumps one of these. A scoped tree, class
-// or focus change does through BoxScope: extent_bumps when the layout memo
+// or focus change does through Drop: extent_bumps when the layout memo
 // kept the rest, layout_bumps when it couldn't.
 fn hitVersion(self: *const StyleManager) usize {
     return self.extentVersion() + self.inline_bumps + self.scroll_bumps;
