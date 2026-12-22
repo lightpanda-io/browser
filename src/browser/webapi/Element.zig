@@ -3154,7 +3154,7 @@ pub const JsApi = struct {
         fn wrap(self: *const Element) []const u8 {
             return self.getSlot() orelse "";
         }
-    }.wrap, Element.setSlot, .{ .ce_reactions = true });
+    }.wrap, Element.setSlot, .{ .ce_reactions = true, .unscopable = true });
     pub const role = ariaAccessor("role");
     pub const ariaAtomic = ariaAccessor("aria-atomic");
     pub const ariaAutoComplete = ariaAccessor("aria-autocomplete");
@@ -3267,14 +3267,14 @@ pub const JsApi = struct {
             .serializable = init.serializable,
         }, frame);
     }
-    pub const replaceChildren = bridge.function(Element.replaceChildren, .{ .ce_reactions = true });
-    pub const replaceWith = bridge.function(Element.replaceWith, .{ .ce_reactions = true });
-    pub const remove = bridge.function(Element.remove, .{ .ce_reactions = true });
-    pub const append = bridge.function(Element.append, .{ .ce_reactions = true });
-    pub const prepend = bridge.function(Element.prepend, .{ .ce_reactions = true });
+    pub const replaceChildren = bridge.function(Element.replaceChildren, .{ .ce_reactions = true, .unscopable = true });
+    pub const replaceWith = bridge.function(Element.replaceWith, .{ .ce_reactions = true, .unscopable = true });
+    pub const remove = bridge.function(Element.remove, .{ .ce_reactions = true, .unscopable = true });
+    pub const append = bridge.function(Element.append, .{ .ce_reactions = true, .unscopable = true });
+    pub const prepend = bridge.function(Element.prepend, .{ .ce_reactions = true, .unscopable = true });
     pub const moveBefore = bridge.function(Element.moveBefore, .{ .ce_reactions = true });
-    pub const before = bridge.function(Element.before, .{ .ce_reactions = true });
-    pub const after = bridge.function(Element.after, .{ .ce_reactions = true });
+    pub const before = bridge.function(Element.before, .{ .ce_reactions = true, .unscopable = true });
+    pub const after = bridge.function(Element.after, .{ .ce_reactions = true, .unscopable = true });
     pub const firstElementChild = bridge.accessor(Element.firstElementChild, null, .{});
     pub const lastElementChild = bridge.accessor(Element.lastElementChild, null, .{});
     pub const nextElementSibling = bridge.accessor(Element.nextElementSibling, null, .{});

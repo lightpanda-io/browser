@@ -278,9 +278,9 @@ pub fn isSubmitButton(element: *Element) bool {
 pub fn ownerOf(element: *Element) ?*Form {
     // A form attribute is authoritative, even when it names nothing. It
     // resolves in the control's own tree (shadow root or document), not the
-    // calling realm's.
+    // calling realm's. An <img> has a form owner but no form attribute.
     const element_node = element.asNode();
-    if (element_node.isConnected()) {
+    if (element.getTag() != .img and element_node.isConnected()) {
         if (element.getAttributeSafe(comptime .wrap("form"))) |form_id| {
             const form_element = Frame.getElementByIdFromNode(element_node, form_id) orelse return null;
             return form_element.is(Form);

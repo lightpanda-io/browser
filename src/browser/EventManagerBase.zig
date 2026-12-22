@@ -24,6 +24,7 @@ const Page = @import("Page.zig");
 
 const Event = @import("webapi/Event.zig");
 const Node = @import("webapi/Node.zig");
+const Form = @import("webapi/element/html/Form.zig");
 const EventTarget = @import("webapi/EventTarget.zig");
 const ErrorEvent = @import("webapi/event/ErrorEvent.zig");
 const BeforeUnloadEvent = @import("webapi/event/BeforeUnloadEvent.zig");
@@ -708,12 +709,18 @@ pub const Listener = struct {
                 // window.onerror (incl. <body onerror>) gets the decomposed
                 // ErrorEvent: see runHandler.
                 const is_window_error = target._type == .window and self.typ.eql(comptime .wrap("error"));
-                const compiled = if (is_window_error)
-                    ls.local.compileFunction(source, &.{ "event", "source", "lineno", "colno", "error" }, &.{})
-                else
-                    ls.local.compileFunction(source, &.{"event"}, &.{});
+                var scope_buf: [3]*const js.v8.Object = undefined;
 
                 const handler: ?js.Function.Global = blk: {
+                    const scopes = handlerScopes(target, &ls.local, &scope_buf) catch |err| {
+                        log.err(.event, "event handler scope", .{ .err = err });
+                        break :blk null;
+                    };
+                    const compiled = if (is_window_error)
+                        ls.local.compileFunction(source, &.{ "event", "source", "lineno", "colno", "error" }, scopes)
+                    else
+                        ls.local.compileFunction(source, &.{"event"}, scopes);
+
                     const func = compiled catch |err| {
                         log.debug(.js, "event handler source", .{ .source = source, .err = err });
                         reportException(&try_catch, ls.local.ctx);
@@ -726,6 +733,37 @@ pub const Listener = struct {
             },
             .value, .object => unreachable,
         }
+    }
+
+    // What an element's inline handler sees by name, outermost first: its
+    // document, its form owner, and itself. Settled when it's compiled.
+    // https://html.spec.whatwg.org/#getting-the-current-value-of-the-event-handler
+    fn handlerScopes(target: *EventTarget, local: *const js.Local, buf: *[3]*const js.v8.Object) ![]const *const js.v8.Object {
+        const frame = switch (local.ctx.global) {
+            .frame => |frame| frame,
+            .worker => return &.{},
+        };
+        const node = target.is(Node) orelse return &.{};
+        const element = node.is(Node.Element) orelse return &.{};
+
+        var n: usize = 0;
+        if (node.ownerDocument(frame)) |document| {
+            buf[n] = @ptrCast((try local.zigValueToJs(document, .{})).handle);
+            n += 1;
+        }
+        const form_associated = switch (element.getTag()) {
+            .button, .fieldset, .img, .input, .object, .output, .select, .textarea => true,
+            .custom => if (element.is(Node.Element.Html.Custom)) |custom| custom.isFormAssociated() else false,
+            else => false,
+        };
+        if (form_associated) {
+            if (Form.ownerOf(element)) |form| {
+                buf[n] = @ptrCast((try local.zigValueToJs(form, .{})).handle);
+                n += 1;
+            }
+        }
+        buf[n] = @ptrCast((try local.zigValueToJs(element, .{})).handle);
+        return buf[0 .. n + 1];
     }
 
     // Runs an on* handler. Returning true cancels the event. Special handling
