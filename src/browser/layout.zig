@@ -486,7 +486,7 @@ fn endsAtContent(self: *Element, owner: *Frame) bool {
     if (style_manager.heightIsFixed(self) or style_manager.aspectRatio(self) != null) {
         return false;
     }
-    const limits = style_manager.heightLimits(self);
+    const limits = heightLimits(self, owner);
     if (limits.min orelse 0 == 0 and limits.max == null) {
         return true;
     }
@@ -2991,7 +2991,7 @@ fn ratioHeight(self: *Element, aspect: StyleManager.UsedAspectRatio, edges: Edge
     if (self.getTag().isReplacedOrControl() or
         style_manager.sizeContainment(self) == .size or
         style_manager.isScrollContainer(self) or
-        style_manager.heightLimits(self).min != null)
+        heightLimits(self, owner).min != null)
     {
         return .{ .height = clampHeight(self, height, edges, owner), .source = .fixed };
     }
@@ -3190,7 +3190,7 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
                     specified = edges.outer(own.value);
                 }
             }
-            const limits = style_manager.heightLimits(el);
+            const limits = heightLimits(el, owner);
             // min-height: auto is the content's height, unless the box
             // clips its overflow (CSS Flexbox 1 §4.5)
             const min = if (limits.min) |m| edges.outer(m) else if (style_manager.overflowClipAxes(el).y) edges.padding else blk: {
@@ -3279,9 +3279,24 @@ fn insetHeight(self: *Element, edges: Edges, owner: *Frame) ?f64 {
     return clampHeight(self, @max(spanned, edges.padding), edges, owner);
 }
 
+/// min-height and max-height in px; null for none. A percentage is of the
+/// containing block's height, and none when that isn't definite (CSS 2
+/// §10.7).
+fn heightLimits(self: *Element, owner: *Frame) struct { min: ?f64, max: ?f64 } {
+    const limits = owner._style_manager.heightLimits(self);
+    return .{ .min = heightLimitPx(self, limits.min, owner), .max = heightLimitPx(self, limits.max, owner) };
+}
+
+fn heightLimitPx(self: *Element, limit: ?StyleManager.BoxLength, owner: *Frame) ?f64 {
+    return switch (limit orelse return null) {
+        .px => |px| px,
+        .percent => |percent| percentHeight(self, percent, owner),
+    };
+}
+
 // Like the height, the limits are of the box `box-sizing` names
 fn clampHeight(self: *Element, height: f64, edges: Edges, owner: *Frame) f64 {
-    const limits = owner._style_manager.heightLimits(self);
+    const limits = heightLimits(self, owner);
     var clamped = height;
     if (limits.max) |max| {
         // max-height clamps the height

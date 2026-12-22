@@ -6697,16 +6697,20 @@ pub fn widthLimits(self: *StyleManager, el: *Element) struct { min: ?BoxLength, 
     return .{ .min = self.widthLimit(el, min), .max = self.widthLimit(el, max) };
 }
 
-/// min-height and max-height in px. Null if there's no limit (aka auto).
-pub fn heightLimits(self: *StyleManager, el: *Element) struct { min: ?f64, max: ?f64 } {
+/// min-height and max-height: px, or a percentage of the containing block's
+/// height (layout.heightLimits resolves it). Null if there's no limit (aka auto).
+pub fn heightLimits(self: *StyleManager, el: *Element) struct { min: ?BoxLength, max: ?BoxLength } {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .{ .min = null, .max = null };
     const min, const max = self.geometry.ownPair(self.arena.allocator(), el, "min_height", "max_height", self.frame);
     return .{ .min = self.heightLimit(el, min), .max = self.heightLimit(el, max) };
 }
 
-fn heightLimit(self: *StyleManager, el: *Element, length: Length) ?f64 {
-    return @max(0, length.resolve(self, el) orelse return null);
+fn heightLimit(self: *StyleManager, el: *Element, length: Length) ?BoxLength {
+    if (length.percentage()) |percent| {
+        return .{ .percent = percent };
+    }
+    return .{ .px = @max(0, length.resolve(self, el) orelse return null) };
 }
 
 fn widthLimit(self: *StyleManager, el: *Element, length: Length) ?BoxLength {

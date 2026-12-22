@@ -2216,6 +2216,15 @@
   testing.expectEqual(80, rect('mh-dyn').height);
   testing.expectEqual(rect('mh-dyn').top + 80, rect('mh-next').top);
 
+  // A percentage of a definite height limits: an in-flow box's of its
+  // parent's, an absolutely positioned one's of its containing block (what
+  // it holds at its bottom is at the bottom of that)
+  wrap.innerHTML = `<div id="mh-cb" style="height: 200px; position: relative"><div id="mh-pct-min" style="min-height: 50%"></div><div id="mh-pct-max" style="max-height: 25%">${block}</div><div id="mh-abs" style="position: absolute; top: 0; width: 10px; min-height: 100%"><div id="mh-abs-end" style="position: absolute; bottom: 0; height: 30px"></div></div></div>`;
+  testing.expectEqual(100, rect('mh-pct-min').height);
+  testing.expectEqual(50, rect('mh-pct-max').height);
+  testing.expectEqual(200, rect('mh-abs').height);
+  testing.expectEqual(rect('mh-cb').top + 170, rect('mh-abs-end').top);
+
   wrap.remove();
 }
 </script>
