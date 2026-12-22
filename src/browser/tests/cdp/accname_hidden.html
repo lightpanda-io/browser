@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<title>AccName hidden content</title>
+<body>
+  <label><span aria-hidden="true">*</span>Wrapped<input id="l-wrap"></label>
+  <label for="l-for"><span aria-hidden="true">*</span>For</label><input id="l-for">
+  <label>Pho<b>ne</b><input id="l-inline"></label>
+  <label>Country <select id="l-select"><option>One<option>Two</select></label>
+  <label for="l-css">C<i style="display:none">n</i><i hidden>h</i><i style="visibility:hidden">v</i><i inert>i</i>ss</label><input id="l-css">
+  <label style="display:none" for="l-none">None</label><input id="l-none">
+  <label aria-hidden="true" for="l-aria">Aria</label><input id="l-aria">
+  <div aria-hidden="true"><label for="l-anc">Anc <i aria-hidden="true">h</i></label></div><input id="l-anc">
+  <label for="l-blank"><i aria-hidden="true">*</i></label><input id="l-blank">
+  <label for="l-img"><img alt="Pic"></label><input id="l-img">
+  <label for="l-upper" style="text-transform:uppercase">upper</label><input id="l-upper">
+
+  <span id="r1"><i aria-hidden="true">*</i>Ref</span><button id="b-ref" aria-labelledby="r1">z</button>
+  <span id="r2" aria-hidden="true"><i aria-hidden="true">*</i>Ref</span><button id="b-aria" aria-labelledby="r2">z</button>
+  <span id="r3" style="display:none">None<i aria-hidden="true">*</i><i style="display:none">n</i></span><button id="b-none" aria-labelledby="r3">z</button>
+  <span id="r4" style="visibility:hidden">Vis<i aria-hidden="true">*</i></span><button id="b-vis" aria-labelledby="r4">z</button>
+  <span id="r5"><i aria-hidden="true">*</i></span><button id="b-empty" aria-labelledby="r5">z</button>
+  <img id="r6" alt="Alt"><button id="b-img" aria-labelledby="r6">z</button>
+  <svg><text id="r7">svgt</text></svg><button id="b-svg" aria-labelledby="r7">z</button>
+  <span id="r8">A</span><span id="r9">B</span><button id="b-two" aria-labelledby="r8 r9">z</button>
+
+  <button id="s-inline">Pho<b>ne</b></button>
+  <button id="s-block">A<div>B</div>C</button>
+  <button id="s-atomic">A<b style="display:inline-block">B</b>C</button>
+  <button id="s-br">A<br>B</button>
+  <button id="s-img">A<img alt="I">B</button>
+  <button id="s-svg">A<svg><title>I</title></svg>B</button>
+  <button id="s-comment">A<!-- x -->B</button>
+
+  <button id="h-css">C<i style="display:none">n</i><i hidden>h</i><i style="visibility:hidden">v</i><i inert>i</i>ss</button>
+  <button id="h-visible"><span style="visibility:hidden">n<b style="visibility:visible">back</b></span>V</button>
+  <button id="h-svgtitle"><svg><title aria-hidden="true">icon</title></svg>H</button>
+  <button id="h-svgnone"><svg style="display:none"><title>icon</title></svg>H</button>
+  <button id="h-label"><span aria-label="Lab">x</span>N</button>
+</body>
