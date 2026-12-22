@@ -16334,6 +16334,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.wide { float: right; width: 200px; height: 20px } .on { clear: both; height: 6px }
         \\.abs { position: absolute; top: 3px } .hid { display: none } .row > span { display: block; height: 4px }
         ,
+        // Wrapping rows narrower than their items, which shrink to them
+        \\.blk { height: 10px } .tall { height: 30px; min-width: 150px } .box { width: 260px; padding-left: 30px }
+        \\.row { display: flex; flex-wrap: wrap; width: 120px } .on.row { width: auto } .same { flex-shrink: 0 }
+        \\.wide { width: 200px } .on { margin-left: 15px } .ib { width: 70px; height: 12px } .wide > .blk { width: 180px }
+        \\.abs { position: absolute } .hid { display: none } .same.row { flex-wrap: nowrap } .on + .wide { overflow: hidden }
+        ,
         // The UA's margins and paddings (see ua_tags), and declarations that
         // beat them
         \\.blk { height: 10px } .tall { height: 30px; margin-top: 0 } .box { padding: 1px 0 }

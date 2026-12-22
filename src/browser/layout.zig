@@ -64,8 +64,10 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
             const row = style_manager.boxParent(self).?;
             // The row's items size each other where rowFit and rowGrowShare
             // read them, which mark it
-            const item = flexBase(self, innerWidth(row, owner), owner);
-            const shrunk = snapWidth(item.base * (1 - rowShrinkRatio(row, owner)));
+            const row_width = innerWidth(row, owner);
+            const item = flexBase(self, row_width, owner);
+            const ratio = rowShrinkRatio(row, owner);
+            const shrunk = snapWidth(if (ratio == 0) lineShrunk(self, item, row, row_width, owner) else item.base * (1 - ratio));
             var width = @max(item.floor, shrunk);
             if (style_manager.itemGrows(self)) {
                 width = @max(width, growShare(self, item.grow_base, owner));
@@ -673,11 +675,28 @@ fn flexMinWidth(self: *Element, base: f64, padding: f64, owner: *Frame) f64 {
 // The fraction of its base each shrinking item of an overflowing flex row
 // gives up: the overflow, gaps included, split in proportion to the bases
 // (a flex-shrink is 0 or 1 here). Items that would drop below their floor
-// freeze there and the rest share what they couldn't give (CSS Flexbox §9.7). A wrapping row moves
-// items to a new line instead, so it shrinks nothing.
+// freeze there and the rest share what they couldn't give (CSS Flexbox §9.7).
+// 0 for a wrapping row, whose items shrink on their line (see lineShrunk).
 fn rowShrinkRatio(self: *Element, owner: *Frame) f64 {
     const fit = rowFit(self, owner);
     return if (fit >= 0 and fit <= 1) fit else 0;
+}
+
+// An item's width before its row grows it, when no ratio shrinks the row. A
+// wrapping row moves what doesn't fit to a new line, so only an item alone on
+// its line can overflow it: that one gives up all of the overflow, whatever
+// the others' widths.
+fn lineShrunk(self: *Element, item: FlexBase, row: *Element, row_width: f64, owner: *Frame) f64 {
+    if (item.base <= item.floor) {
+        return item.base;
+    }
+    const style_manager = &owner._style_manager;
+    const available = row_width - flexItemMargins(self, row_width, style_manager);
+    if (item.base <= available) {
+        return item.base;
+    }
+    const flex = style_manager.flexRow(row) orelse return item.base;
+    return if (flex.wraps) available else item.base;
 }
 
 /// Where a flex row's free space goes: before its first item, between each

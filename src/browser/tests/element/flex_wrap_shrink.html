@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .row { display: flex; flex-wrap: wrap; align-items: flex-start; width: 300px }
+  .row > div { height: 10px }
+</style>
+<body>
+<div id=root></div>
+
+<script id=alone_on_its_line>
+  const root = document.getElementById('root');
+  const widths = (items) => {
+    root.innerHTML = `<div class=row>${items.map((style) => `<div style="${style}"></div>`).join('')}</div>`;
+    return Array.from(root.firstChild.children, (el) => el.getBoundingClientRect().width);
+  };
+
+  testing.expectEqual([300], widths(['width: 500px']));
+  // Not with the others: they go on other lines
+  testing.expectEqual([300, 100, 300], widths(['width: 500px', 'width: 100px', 'width: 400px']));
+  testing.expectEqual([200, 200], widths(['width: 200px', 'width: 200px']));
+  testing.expectEqual([265], widths(['width: 500px; margin: 0 20px 0 15px']));
+  testing.expectEqual([310], widths(['width: 500px; margin-left: -10px']));
+</script>
+
+<script id=floors>
+  testing.expectEqual([400], widths(['width: 500px; min-width: 400px']));
+  testing.expectEqual([500], widths(['width: 500px; flex-shrink: 0']));
+
+  // No narrower than its content, unless it clips it
+  root.innerHTML = '<div class=row><div id=content style="width: 500px"><div style="width: 350px"></div></div><div id=clips style="width: 500px; overflow: hidden"><div style="width: 350px"></div></div></div>';
+  testing.expectEqual(350, $('#content').getBoundingClientRect().width);
+  testing.expectEqual(300, $('#clips').getBoundingClientRect().width);
+</script>
+
+<script id=text_wraps>
+  // An item as wide as its text would be wraps it instead
+  root.innerHTML = `<div class=row style="align-items: stretch"><div id=text style="height: auto">${'some words '.repeat(40)}</div><div id=after></div></div>`;
+  const text = $('#text').getBoundingClientRect();
+  testing.expectEqual(300, text.width);
+  testing.expectEqual(true, text.height > 50);
+  testing.expectEqual(text.bottom, $('#after').getBoundingClientRect().top);
+</script>
+
+<script id=follows_the_row>
+  root.innerHTML = '<div id=row class=row><div id=item style="width: 500px"></div></div>';
+  const item = $('#item');
+  testing.expectEqual(300, item.offsetWidth);
+  $('#row').style.width = '200px';
+  testing.expectEqual(200, item.offsetWidth);
+  $('#row').style.flexWrap = 'nowrap';
+  testing.expectEqual(200, item.offsetWidth);
+  $('#row').style.flexWrap = 'wrap';
+  item.style.marginLeft = '30px';
+  testing.expectEqual(170, item.offsetWidth);
+  $('#row').style.width = '600px';
+  testing.expectEqual(500, item.offsetWidth);
+</script>
+</body>
