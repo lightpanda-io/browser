@@ -786,11 +786,9 @@ const boolean_attributes_lookup = std.StaticStringMap(void).initComptime(blk: {
 });
 
 fn writeEscapedAttributeValue(value: []const u8, first_offset: usize, writer: *std.Io.Writer) !void {
-    // Write everything before the first special character
-    try writer.writeAll(value[0..first_offset]);
-
-    var remaining = value[first_offset..];
-    while (std.mem.findAny(u8, remaining, "&\"<>\xc2")) |offset| {
+    var remaining = value;
+    var next: ?usize = first_offset;
+    while (next) |offset| : (next = std.mem.findAny(u8, remaining, "&\"<>\xc2")) {
         try writer.writeAll(remaining[0..offset]);
         const escaped: []const u8 = switch (remaining[offset]) {
             '&' => "&amp;",
