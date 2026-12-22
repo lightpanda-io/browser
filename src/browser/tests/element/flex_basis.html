@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .row { display: flex; width: 600px }
+  .row > div { height: 10px }
+  .column { display: flex; flex-direction: column; width: 100px; height: 400px }
+</style>
+<body>
+<div id=root></div>
+
+<script id=replaces_the_width>
+  const root = document.getElementById('root');
+  const sizes = (container, axis, items) => {
+    root.innerHTML = `<div ${container}>${items.map(([style, content]) => `<div style="${style}">${content ?? ''}</div>`).join('')}</div>`;
+    return Array.from(root.firstChild.children, (el) => el.getBoundingClientRect()[axis]);
+  };
+  const widths = (...items) => sizes('class=row', 'width', items);
+
+  testing.expectEqual([100], widths(['flex: 0 0 100px']));
+  testing.expectEqual([120], widths(['flex-basis: 120px; width: 60px']));
+  testing.expectEqual([240], widths(['flex: 0 0 40%']));
+  testing.expectEqual([290], widths(['flex: 0 0 calc(50% - 10px)']));
+  testing.expectEqual([130], widths(['flex: 0 0 100px; padding: 0 15px']));
+  testing.expectEqual([100], widths(['flex: 0 0 100px; padding: 0 15px; box-sizing: border-box']));
+  // auto is the width, content isn't
+  testing.expectEqual([80], widths(['flex: 0 0 auto; width: 80px']));
+  testing.expectEqual([50], widths(['flex: 0 0 content; width: 80px', '<div style="width: 50px"></div>']));
+</script>
+
+<script id=grows_and_shrinks_from_it>
+  testing.expectEqual([350, 250], widths(['flex: 1 1 200px'], ['flex: 1 1 100px']));
+  // A lone basis grows and shrinks
+  testing.expectEqual([600], widths(['flex: 150px']));
+  testing.expectEqual([300, 300], widths(['flex: 400px'], ['flex: 400px']));
+  testing.expectEqual([400, 400], widths(['flex: 0 0 400px'], ['flex: 0 0 400px']));
+  // No smaller than its content, which takes from the others' share
+  testing.expectEqual([350, 250], widths(['flex: 1 1 100px', '<div style="width: 350px"></div>'], ['flex: 1 1 100px']));
+  testing.expectEqual([100], widths(['flex: 0 0 100px; overflow: hidden', '<div style="width: 350px"></div>']));
+</script>
+
+<script id=carousel>
+  root.innerHTML = `<div id=lane style="display: flex; width: 300px; overflow-x: auto">${'<div style="flex: 0 0 100%; height: 10px"></div>'.repeat(4)}</div>`;
+  const lane = $('#lane');
+  testing.expectEqual(300, lane.children[1].getBoundingClientRect().left);
+  testing.expectEqual(1200, lane.scrollWidth);
+  lane.scrollLeft = 600;
+  testing.expectEqual(600, lane.scrollLeft);
+  testing.expectEqual(0, lane.children[2].getBoundingClientRect().left);
+</script>
+
+<script id=sized_by_its_content>
+  // The basis counts where the item can't flex
+  const fits = (style, content = 60) => {
+    root.innerHTML = `<div style="display: inline-flex"><div style="${style}"><div style="width: ${content}px; height: 5px"></div></div></div>`;
+    return root.firstChild.getBoundingClientRect().width;
+  };
+  testing.expectEqual(100, fits('flex: 0 0 100px'));
+  testing.expectEqual(60, fits('flex: 1 1 100px'));
+  testing.expectEqual(60, fits('flex: 0 0 40%'));
+  testing.expectEqual(250, fits('flex: 0 0 100px', 250));
+</script>
+
+<script id=column>
+  const heights = (...items) => sizes('class=column', 'height', items);
+  testing.expectEqual([100], heights(['flex: 0 0 100px']));
+  testing.expectEqual([120], heights(['flex-basis: 120px; height: 60px']));
+  testing.expectEqual([160], heights(['flex: 0 0 40%']));
+  testing.expectEqual([250, 150], heights(['flex: 1 1 200px'], ['flex: 1 1 100px']));
+  // Content past the basis leaves no room to grow: the others shrink
+  testing.expectEqual([60, 280, 60], heights(['height: 70px'], ['flex: 1 1 100px', '<div style="height: 280px"></div>'], ['height: 70px']));
+
+  // A column as tall as its items
+  const auto = (...items) => sizes('style="display: flex; flex-direction: column"', 'height', items);
+  testing.expectEqual([100, 250], auto(['flex: 1 1 100px'], ['flex: 1 1 100px', '<div style="height: 250px"></div>']));
+  testing.expectEqual([120], auto(['flex-basis: 120px; height: 60px']));
+</script>
+
+<script id=changes>
+  widths(['flex: 0 0 100px; width: 50px'], ['flex: 1']);
+  const [first, second] = root.firstChild.children;
+  testing.expectEqual(500, second.offsetWidth);
+  first.style.flexBasis = '200px';
+  testing.expectEqual(200, first.offsetWidth);
+  testing.expectEqual(400, second.offsetWidth);
+  first.style.flexBasis = 'auto';
+  testing.expectEqual(50, first.offsetWidth);
+  testing.expectEqual(550, second.offsetWidth);
+
+  // A declared height doesn't stop its content from reaching the column's
+  root.innerHTML = '<div style="display: flex; flex-direction: column"><div style="flex-basis: 50px; height: 200px"><div id=inside style="height: 20px"></div></div></div>';
+  testing.expectEqual(50, root.offsetHeight);
+  $('#inside').style.height = '150px';
+  testing.expectEqual(150, root.offsetHeight);
+  $('#inside').appendChild(document.createElement('div')).style.height = '10px';
+  $('#inside').style.height = 'auto';
+  testing.expectEqual(50, root.offsetHeight);
+  $('#inside').firstChild.style.height = '120px';
+  testing.expectEqual(120, root.offsetHeight);
+</script>
+</body>

@@ -75,9 +75,8 @@
   row.innerHTML = '<div style="flex:1; max-width:100px">a</div><div style="flex:1">b</div>';
   document.body.appendChild(row);
   testing.expectEqual(100, row.children[0].offsetWidth);
-  testing.diverges('Chrome: 500, the space a max-width leaves goes to the other growers', () => {
-    testing.expectEqual(300, row.children[1].offsetWidth);
-  });
+  // The space a max-width leaves goes to the other growers
+  testing.expectEqual(500, row.children[1].offsetWidth);
   row.remove();
 }
 </script>

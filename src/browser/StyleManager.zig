@@ -3155,7 +3155,7 @@ fn dropLayout(self: *StyleManager, root: *Node, dropped: Dropped) void {
         }
         if (self.layout_memo.map.getPtr(el)) |entry| {
             if (dropped.widths) {
-                inline for (.{ .box_width, .content_width, .full_content_width, .min_content_width, .scrollable_content_width, .row_fit, .grow_share }) |kind| {
+                inline for (.{ .box_width, .content_width, .full_content_width, .min_content_width, .scrollable_content_width, .row_fit }) |kind| {
                     entry.drop(kind);
                 }
                 entry.marks.sizes_others = false;
@@ -3228,7 +3228,9 @@ fn memoizedHeightDeclared(self: *StyleManager, el: *Element) bool {
         return false;
     }
     const stored = group.memo.getPtr(el) orelse return false;
-    return @TypeOf(group.*).load(stored.*).height.resolves();
+    const own = @TypeOf(group.*).load(stored.*);
+    // A sized flex-basis replaces it in a column, no shorter than the content
+    return own.height.resolves() and own.flex_sized_basis == false;
 }
 
 // Whether `child` entering or leaving between `previous` and `next` can
@@ -4094,12 +4096,16 @@ fn heightWritten(self: *StyleManager, el: *Element) void {
         // html and body take the document's height, so they never stop it,
         // nor does a display: contents parent: its children are its box
         // parent's (see layout.throughBox)
-        if (parent.isRootContainer() == false and self.generatesBox(parent) and (entry.fixedHeight() or parent.getElementAxis(self.frame, .height).explicit)) {
+        if (parent.isRootContainer() == false and self.generatesBox(parent) and (entry.fixedHeight() or (parent.getElementAxis(self.frame, .height).explicit and self.hasSizedBasis(parent) == false))) {
             return;
         }
         self.boxHeightChanged(parent, entry);
     }
     self.extent_bumps += 1;
+}
+
+fn hasSizedBasis(self: *StyleManager, el: *Element) bool {
+    return self.geometry.ownProp(self.arena.allocator(), el, "flex_sized_basis", self.frame);
 }
 
 // el's height can change: a definite one's descendants may have taken
@@ -5572,18 +5578,35 @@ pub fn flexWraps(self: *StyleManager, el: *Element) bool {
     return row.display == .flex and !row.flex_column and row.flex_wrap;
 }
 
-/// A flex item that grows from a zero basis (`flex: 1`).
-pub fn growsFromZero(self: *StyleManager, el: *Element) bool {
-    self.assertOwns(el);
-    self.rebuildIfDirty() catch return false;
-    const zero_basis, const grow = self.geometry.ownPair(self.arena.allocator(), el, "flex_zero_basis", "flex_grow", self.frame);
-    return zero_basis and grow;
-}
+/// A flex item's flex-basis: its size on the main axis before it flexes.
+pub const FlexBasis = union(enum) {
+    // Its width or height
+    auto,
+    // Its content's size, whatever its width or height
+    content,
+    px: f64,
+    percent: Percent,
+};
 
-pub fn flexZeroBasis(self: *StyleManager, el: *Element) bool {
+pub fn flexBasis(self: *StyleManager, el: *Element) FlexBasis {
     self.assertOwns(el);
-    self.rebuildIfDirty() catch return false;
-    return self.geometry.ownProp(self.arena.allocator(), el, "flex_zero_basis", self.frame);
+    self.rebuildIfDirty() catch return .auto;
+    const zero, const sized = self.geometry.ownPair(self.arena.allocator(), el, "flex_zero_basis", "flex_sized_basis", self.frame);
+    if (zero) {
+        return .{ .px = 0 };
+    }
+    if (sized == false) {
+        return .auto;
+    }
+    const basis = self.grid.ownProp(self.arena.allocator(), el, "flex_basis", self.frame);
+    if (basis.percentage()) |percent| {
+        return .{ .percent = percent };
+    }
+    if (basis.resolve(self, el)) |px| {
+        // a calc() can go below 0, a basis can't
+        return .{ .px = @max(0, px) };
+    }
+    return if (basis.unit == .content) .content else .auto;
 }
 
 pub fn itemGrows(self: *StyleManager, el: *Element) bool {
@@ -6693,10 +6716,9 @@ fn widthLimit(self: *StyleManager, el: *Element, length: Length) ?BoxLength {
     return .{ .px = length.resolve(self, el) orelse return null };
 }
 
-// row_fit is how a flex row's items fit it (layout.rowFit), and grow_share
-// what each of its growing items gets (layout.rowGrowShare), not widths.
+// row_fit is how a flex row's items fit it (layout.rowFit), not a width.
 // Offsets aren't a kind: see getCachedOffset.
-pub const LayoutKind = enum { box_width, content_width, full_content_width, min_content_width, scrollable_content_width, row_fit, grow_share, box_height, content_height };
+pub const LayoutKind = enum { box_width, content_width, full_content_width, min_content_width, scrollable_content_width, row_fit, box_height, content_height };
 
 /// Element's computed layout (see layout.zig), valid for one layout version.
 const LayoutMemo = struct {
@@ -9543,6 +9565,11 @@ pub const Length = packed struct(u36) {
         return fromParsed(parsed);
     }
 
+    fn parseBasis(text: []const u8) Length {
+        const trimmed = std.mem.trim(u8, text, &std.ascii.whitespace);
+        return if (std.ascii.eqlIgnoreCase(trimmed, "content")) .{ .unit = .content } else .parse(trimmed);
+    }
+
     // An inset or a padding: it has no intrinsic sizes, and an inset may be
     // negative. auto, and what doesn't parse, are auto.
     fn parseEdge(text: []const u8) Length {
@@ -9585,6 +9612,14 @@ pub const Length = packed struct(u36) {
     // auto, or a reset's 0
     fn isNone(self: Length) bool {
         return self.unit == .auto or (self.unit == .px and self.value == 0);
+    }
+
+    // A 0 in any unit, but for a calc()'s
+    fn isZero(self: Length) bool {
+        return switch (self.unit) {
+            .px, .percent, .em, .rem, .vw, .vh => self.value == 0,
+            else => false,
+        };
     }
 
     // Whether resolve() gives a value
@@ -10320,7 +10355,9 @@ const Geometry = struct {
         overflow_x_couples: ?bool = null,
         overflow_y_couples: ?bool = null,
         flex_grow: ?bool = null,
+        // Its flex-basis is 0, or a size the Grid group has. Neither: auto.
         flex_zero_basis: ?bool = null,
+        flex_sized_basis: ?bool = null,
         flex_no_shrink: ?bool = null,
         overflow_y_scrolls: ?bool = null,
         overscroll_x_contains: ?bool = null,
@@ -10362,7 +10399,7 @@ const Geometry = struct {
                     self.overflow_x_clips = overflowClips(value);
                     self.overflow_x_couples = overflowCouples(value);
                 },
-                .@"flex-basis" => self.flex_zero_basis = isZeroBasis(value),
+                .@"flex-basis" => self.setBasis(.parseBasis(value)),
                 .@"flex-grow" => {
                     self.flex_grow = flexGrows(value);
                 },
@@ -10372,9 +10409,10 @@ const Geometry = struct {
                     }
                 },
                 .flex => {
-                    self.flex_zero_basis = flexShorthandZeroBasis(value);
-                    self.flex_grow = flexShorthandGrows(value);
-                    self.flex_no_shrink = flexShorthandNoShrink(value);
+                    const flex: Flex = .parse(value);
+                    self.setBasis(flex.basis);
+                    self.flex_grow = flex.grows;
+                    self.flex_no_shrink = flex.shrinks == false;
                 },
                 .margin => {
                     const sides = boxSides(value, Length.parseMargin) orelse return;
@@ -10601,48 +10639,51 @@ const Geometry = struct {
             return if (number >= 0) number else null;
         }
 
-        fn isZeroBasis(value: []const u8) bool {
-            const basis = Length.parse(value);
-            return switch (basis.unit) {
-                .px, .percent, .em, .rem, .vw, .vh => basis.value == 0,
-                else => false,
-            };
+        fn setBasis(self: *Declared, basis: Length) void {
+            self.flex_zero_basis = basis.isZero();
+            self.flex_sized_basis = basis.isZero() == false and basis.unit != .auto;
         }
 
-        // A numeric shorthand with no basis expands to a zero percentage.
-        fn flexShorthandZeroBasis(value: []const u8) bool {
-            var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
-            const first = it.next() orelse return false;
-            if (flexFactor(first) == null) return isZeroBasis(first);
-            const second = it.next() orelse return true;
-            if (flexFactor(second) == null) return isZeroBasis(second);
-            const third = it.next() orelse return true;
-            return isZeroBasis(third);
-        }
+        const Flex = struct {
+            grows: bool,
+            shrinks: bool,
+            basis: Length,
 
-        // `flex: <grow> [<shrink>] [<basis>]`; `auto` grows, `none` and
-        // `initial` don't, and a lone width (`flex: 200px`) is a basis.
-        fn flexShorthandGrows(value: []const u8) bool {
-            var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
-            const first = it.next() orelse return false;
-            if (std.ascii.eqlIgnoreCase(first, "auto")) return true;
-            return flexGrows(first);
-        }
-
-        // Only `none` and an explicit 0 shrink factor stop the shrinking; an
-        // omitted shrink is 1. The shrink is the number after the grow.
-        fn flexShorthandNoShrink(value: []const u8) bool {
-            var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
-            const first = it.next() orelse return false;
-            if (std.ascii.eqlIgnoreCase(first, "none")) {
-                return true;
+            // `none | auto | <flex-grow> <flex-shrink>? || <flex-basis>`
+            fn parse(value: []const u8) Flex {
+                const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+                if (std.ascii.eqlIgnoreCase(trimmed, "none")) {
+                    return .{ .grows = false, .shrinks = false, .basis = .{} };
+                }
+                if (std.ascii.eqlIgnoreCase(trimmed, "auto")) {
+                    return .{ .grows = true, .shrinks = true, .basis = .{} };
+                }
+                for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
+                    if (std.ascii.eqlIgnoreCase(trimmed, keyword)) {
+                        return .{ .grows = false, .shrinks = true, .basis = .{} };
+                    }
+                }
+                var grows: ?bool = null;
+                var shrinks: ?bool = null;
+                var basis: ?Length = null;
+                var it: Components = .{ .value = trimmed };
+                while (it.next()) |token| {
+                    const factor = flexFactor(token) orelse {
+                        basis = .parseBasis(token);
+                        continue;
+                    };
+                    if (grows == null) {
+                        grows = factor > 0;
+                    } else if (shrinks == null) {
+                        shrinks = factor > 0;
+                    } else {
+                        // A unitless 0 after both factors
+                        basis = .{ .unit = .px };
+                    }
+                }
+                return .{ .grows = grows orelse true, .shrinks = shrinks orelse true, .basis = basis orelse .{ .unit = .percent } };
             }
-            if (flexFactor(first) == null) {
-                return false;
-            }
-            const second = it.next() orelse return false;
-            return flexFactor(second) == 0;
-        }
+        };
 
         // Null for an invalid value, which drops the declaration.
         // Null for an invalid value, which drops the declaration, and for
@@ -10811,7 +10852,7 @@ const Geometry = struct {
         return .{ .value = value, .unit = if (percent) .percent else .px };
     }
 
-    const Computed = packed struct(u759) {
+    const Computed = packed struct(u760) {
         overflow_x_scrolls: bool = false,
         overflow_x_clips: bool = false,
         overflow_y_clips: bool = false,
@@ -10819,6 +10860,7 @@ const Geometry = struct {
         overflow_y_couples: bool = false,
         flex_grow: bool = false,
         flex_zero_basis: bool = false,
+        flex_sized_basis: bool = false,
         flex_no_shrink: bool = false,
         overflow_y_scrolls: bool = false,
         overscroll_x_contains: bool = false,
@@ -11514,7 +11556,7 @@ pub const Container = struct {
 const Grid = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self" };
+        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis" };
         const reaches = [_]Reach.Field{};
 
         tracks: ?u8 = null,
@@ -11527,9 +11569,12 @@ const Grid = struct {
         column_gap: ?Length = null,
         justify_items: ?SelfAlignment = null,
         justify_self: ?SelfAlignment = null,
+        flex_basis: ?Length = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
+                .flex => self.setBasis(Geometry.Declared.Flex.parse(value).basis),
+                .@"flex-basis" => self.setBasis(.parseBasis(value)),
                 .@"justify-items" => self.justify_items = SelfAlignment.parse(value),
                 .@"justify-self" => self.justify_self = SelfAlignment.parse(value),
                 // row [column]
@@ -11587,6 +11632,14 @@ const Grid = struct {
                     }
                 },
                 else => {},
+            }
+        }
+
+        // Read only when Geometry's flex_sized_basis says there's one: the
+        // others, `flex: 1` most of all, aren't worth tracking a rule for
+        fn setBasis(self: *Declared, basis: Length) void {
+            if (basis.isZero() == false and basis.unit != .auto) {
+                self.flex_basis = basis;
             }
         }
 
@@ -11724,7 +11777,7 @@ const Grid = struct {
         }
     };
 
-    const Computed = packed struct(u127) {
+    const Computed = packed struct(u163) {
         tracks: u8 = 0,
         fill_px: u16 = 0,
         flow_column: bool = false,
@@ -11737,6 +11790,8 @@ const Grid = struct {
         // `normal` stretches
         justify_items: SelfAlignment = .stretch,
         justify_self: SelfAlignment = .auto,
+        // A flex item's: here and not with its width, which every box has
+        flex_basis: Length = .{},
     };
 };
 
@@ -11871,7 +11926,23 @@ const Var = struct {
 };
 
 const Declarations = struct {
-    const names = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Grid.Declared.names ++ Container.Declared.names ++ Transform.Declared.names ++ Enclosure.Declared.names;
+    // Once each: two groups can read the same property (`flex`)
+    const names = blk: {
+        @setEvalBranchQuota(100_000);
+        const all = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Grid.Declared.names ++ Container.Declared.names ++ Transform.Declared.names ++ Enclosure.Declared.names;
+        var unique: [all.len][]const u8 = undefined;
+        var len: usize = 0;
+        next: for (all) |name| {
+            for (unique[0..len]) |seen| {
+                if (std.mem.eql(u8, seen, name)) {
+                    continue :next;
+                }
+            }
+            unique[len] = name;
+            len += 1;
+        }
+        break :blk unique[0..len].*;
+    };
 
     visibility: Visibility.Declared = .{},
     geometry: Geometry.Declared = .{},
@@ -12207,7 +12278,7 @@ fn Slots(comptime Declared: type) type {
             std.debug.assert(Declared.names.len < untracked);
             var result: [properties.known_count]u8 = @splat(untracked);
             for (ids, 0..) |id, i| {
-                // A name in two groups' lists would only reach the last
+                // A name listed twice would only reach the last
                 std.debug.assert(result[@backingInt(id)] == untracked);
                 result[@backingInt(id)] = i;
             }
@@ -15916,7 +15987,7 @@ test "StyleManager: calc() reduces to px and one relative term" {
 }
 
 test "StyleManager: records: the layout memo keeps each kind apart" {
-    try testing.expectEqual(104, @sizeOf(Records(LayoutMemo.Entry).Entry));
+    try testing.expectEqual(96, @sizeOf(Records(LayoutMemo.Entry).Entry));
 
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();
@@ -16370,6 +16441,19 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.row { display: contents } .same { display: contents } .ib { float: left; width: 50px; height: 12px }
         \\.wide { float: right; width: 200px; height: 20px } .on { clear: both; height: 6px }
         \\.abs { position: absolute; top: 3px } .hid { display: none } .row > span { display: block; height: 4px }
+        ,
+        // Wrapping rows narrower than their items, which shrink to them
+        \\.blk { height: 10px } .tall { height: 30px; min-width: 150px } .box { width: 260px; padding-left: 30px }
+        \\.row { display: flex; flex-wrap: wrap; width: 120px } .on.row { width: auto } .same { flex-shrink: 0 }
+        \\.wide { width: 200px } .on { margin-left: 15px } .ib { width: 70px; height: 12px } .wide > .blk { width: 180px }
+        \\.abs { position: absolute } .hid { display: none } .same.row { flex-wrap: nowrap } .on + .wide { min-width: 0 }
+        ,
+        // Rows and columns whose items have a flex-basis, with and without a
+        // declared size of their own
+        \\.blk { height: 10px; flex: 1 1 50px } .tall { height: 90px; flex-basis: 40px } .box { width: 200px; height: 150px }
+        \\.row { display: flex } .on.row { flex-direction: column } .same { flex: 0 0 30%; min-width: 0 }
+        \\.wide { width: 200px; flex-basis: 120px } .on { flex: 1 } .ib { width: 70px; height: 12px } .same.row { flex-wrap: wrap }
+        \\.abs { position: absolute } .hid { display: none } .on + .tall { flex: none } .wide > .ib { flex-basis: content }
         ,
         // The UA's margins and paddings (see ua_tags), and declarations that
         // beat them
