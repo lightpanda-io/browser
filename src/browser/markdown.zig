@@ -626,11 +626,14 @@ const Context = struct {
             },
             .slot => return self.open(self.tree.slotted(el.as(Slot)), .none),
             .iframe => {
+                // visibility: hidden on the iframe hides its whole document, whatever that sets.
+                if (hidden) return;
                 if (self.with_frames and self.frame_depth < max_frame_depth) {
                     if (el.is(Element.Html.IFrame)) |iframe| {
                         if (iframe.getContentDocument()) |doc| {
                             if (doc.asNode().ownerFrame(self.frame)) |child_frame| {
-                                try self.ensureNewline();
+                                const in_table = self.state.inTable();
+                                if (in_table) try self.separate() else try self.ensureNewline();
                                 const child_state = try RenderTree.resolve(
                                     self.frame.call_arena,
                                     doc.asNode(),
@@ -639,11 +642,16 @@ const Context = struct {
                                 );
                                 var child_ctx: Context = .init(self.writer, child_state, child_frame, true, self.frame_depth + 1);
                                 defer child_ctx.deinit();
+                                // A cell holds the frame as it holds any block: on the row's line.
+                                if (in_table) child_ctx.state = self.state;
                                 try child_ctx.render(child_state.root);
-                                if (!child_ctx.state.last_char_was_newline) {
-                                    try self.writer.writeByte('\n');
+                                if (in_table) {
+                                    self.state.last_char_was_newline = child_ctx.state.last_char_was_newline;
+                                    self.state.cell_gap = !self.state.last_char_was_newline;
+                                } else {
+                                    try child_ctx.ensureNewline();
+                                    self.state.last_char_was_newline = true;
                                 }
-                                self.state.last_char_was_newline = true;
                             }
                         }
                     }
@@ -1596,6 +1604,28 @@ test "browser.markdown: with_frames includes nested iframe content" {
     try testing.expect(std.mem.find(u8, with.written(), "**deep**") != null);
     try testing.expect(std.mem.find(u8, with.written(), "after") != null);
     try testing.expect(std.mem.find(u8, with.written(), "ignored") == null);
+}
+
+test "browser.markdown: with_frames keeps a table row whole and skips a hidden iframe" {
+    var page = try testing.pageTest("dump_frames_styled.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try dump(.{ .root = frame.window._document.asNode() }, .{ .with_frames = true }, &aw.writer, frame);
+    try testing.expectString(
+        \\
+        \\## cell
+        \\
+        \\two
+        \\[link](https://frame.example/dir/page)
+        \\
+        \\| A | B |
+        \\|---|---|
+        \\| x  ## head one two y | z |
+        \\
+    , aw.written());
 }
 
 test "browser.markdown: stylesheet display:none is skipped" {
