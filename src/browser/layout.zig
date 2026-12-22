@@ -62,17 +62,15 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
         }
         if (style_manager.isFlexRowItem(self)) {
             const row = style_manager.boxParent(self).?;
-            // The row's items size each other where rowFit and rowGrowShare
+            // The row's items size each other where rowFit and grownWidth
             // read them, which mark it
             const row_width = innerWidth(row, owner);
             const item = flexBase(self, row_width, owner);
             const ratio = rowShrinkRatio(row, owner);
-            const shrunk = snapWidth(if (ratio == 0) lineShrunk(self, item, row, row_width, owner) else item.base * (1 - ratio));
-            var width = @max(item.floor, shrunk);
-            if (style_manager.itemGrows(self)) {
-                width = @max(width, growShare(self, item.grow_base, owner));
+            if (ratio == 0) {
+                break :blk if (style_manager.itemGrows(self)) grownWidth(self, row, row_width, owner) else lineWidth(self, item, edges, row, row_width, owner);
             }
-            break :blk clampWidth(self, width, .box, edges, owner);
+            break :blk clampWidth(self, @max(item.floor, snapWidth(item.base * (1 - ratio))), .box, edges, owner);
         }
         const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
             .fixed => |width| edges.outer(width),
@@ -614,8 +612,6 @@ const FlexBase = struct {
     base: f64, // The width before the row shrinks it
     floor: f64, // The least it shrinks to; base when it doesn't shrink
     grow_base: f64, // What a growing item's share of the free space goes on top of
-    // The share its minimum takes for itself: a smaller one leaves it at base
-    min_share: f64 = 0,
 };
 
 // Get a flex row's item hypothetical width and how far it can shrink.
@@ -668,26 +664,24 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
             .auto => unreachable,
             .content => contentWidth(self, .full, owner) + edges.padding,
             .px => |px| edges.outer(px),
-            .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
+            .percent => |percent| edges.outer(percentWidth(percent, row_width)),
         };
         const limit = if (own.explicit) edges.outer(own.value) else switch (sizing) {
-            .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
+            .percent => |percent| edges.outer(percentWidth(percent, row_width)),
             .fixed => |width| edges.outer(width),
             else => if (self.getTag().isReplacedOrControl()) @max(own.value, edges.padding) else std.math.inf(f64),
         };
         const min = flexMinWidth(self, limit, edges.padding, owner);
         const base = clampWidth(self, @max(start, min), .box, edges, owner);
-        const grow_base = @min(start, base);
         return .{
             .base = base,
             .floor = if (style_manager.flexShrinks(self)) @min(base, clampWidth(self, min, .box, edges, owner)) else base,
-            .grow_base = grow_base,
-            .min_share = base - grow_base,
+            .grow_base = @min(start, base),
         };
     }
     const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
         .fixed => |width| edges.outer(width),
-        .percent => |percent| edges.outer(@max(0, percent.of(row_width))),
+        .percent => |percent| edges.outer(percentWidth(percent, row_width)),
         .shrink, .grow, .intrinsic, .fill => @max(own.value, contentWidth(self, .full, owner) + edges.padding),
         .contents => unreachable,
     };
@@ -697,6 +691,12 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
         return .{ .base = base, .floor = base, .grow_base = grow_base };
     }
     return .{ .base = base, .floor = flexMinWidth(self, base, edges.padding, owner), .grow_base = grow_base };
+}
+
+// A flex item's percentage of its row, snapped to Chrome's 1/64px layout unit.
+// Down, unlike snapWidth: three of 33.3333% fit on a line.
+fn percentWidth(percent: StyleManager.Percent, row_width: f64) f64 {
+    return @floor(@max(0, percent.of(row_width)) * 64 + 1e-6) / 64;
 }
 
 // min-width: auto on a flex item: no narrower than its content, or than its
@@ -743,6 +743,18 @@ fn lineShrunk(self: *Element, item: FlexBase, row: *Element, row_width: f64, own
     }
     const flex = style_manager.flexRow(row) orelse return item.base;
     return if (flex.wraps) available else item.base;
+}
+
+// Whether a line's items don't fit it: by more than a float error, as those
+// that grow add up to all of it
+fn pastLine(width: f64, available: f64) bool {
+    return width > available + 1e-6;
+}
+
+// An item's width when no ratio shrinks its row and it doesn't grow.
+fn lineWidth(self: *Element, item: FlexBase, edges: Edges, row: *Element, row_width: f64, owner: *Frame) f64 {
+    const width = @max(item.floor, snapWidth(lineShrunk(self, item, row, row_width, owner)));
+    return clampWidth(self, width, .box, edges, owner);
 }
 
 /// Where a flex row's free space goes: before its first item, between each
@@ -971,7 +983,7 @@ const WrapWalk = struct {
 
     fn init(row: *Element, owner: *Frame) WrapWalk {
         const style_manager = &owner._style_manager;
-        // Its items' widths don't size each other (rowFit, rowGrowShare say
+        // Its items' widths don't size each other (rowFit, grownWidth say
         // when they do), but their lines and its height follow them
         style_manager.setWrapsItems(row);
         return .{
@@ -1048,7 +1060,9 @@ const WrapWalk = struct {
         // position is past el already: placeElement counted it
         const index = if (el != null) self.position - 1 else self.position;
         var starts_line = self.line.count == 0;
-        if (starts_line == false and self.line.width + self.gap + width > self.available) {
+        // The same lines as GrowLine.add, from the widths after they grew:
+        // that fills a line, and never past its end
+        if (starts_line == false and pastLine(self.line.width + self.gap + width, self.available)) {
             self.top += self.line.height + self.row_gap;
             self.ended = self.line;
             self.line = .{ .first = index };
@@ -1270,123 +1284,148 @@ pub fn containingBlockWidth(self: *Element, owner: *Frame) f64 {
     return innerWidth(parent, owner);
 }
 
-/// A growing flex item's width from its row: its share of the free space on
-/// top of its base. 0 without free space, as a row that overflows shrinks it
-/// instead.
-fn growShare(self: *Element, base: f64, owner: *Frame) f64 {
-    const parent = owner._style_manager.boxParent(self) orelse return 0;
-    const share = rowGrowShare(parent, owner);
-    return if (share > 0) base + share else 0;
-}
-
-// What a flex row's items take before its growing items share the rest.
-// A display: contents item's children, and its text runs, are the row's
-// items.
-const GrowTally = struct {
-    row_width: f64,
-    taken: f64 = 0,
-    count: f64 = 0,
-    growers: f64 = 0,
-    largest_min_share: f64 = 0,
-
-    fn add(self: *GrowTally, el: *Element, owner: *Frame) void {
-        const style_manager = &owner._style_manager;
-        const sizing = style_manager.widthSizing(el);
-        if (sizing == .contents and el.getElementAxis(owner, .width).explicit == false) {
-            var items: RowItems = .init(el, owner);
-            while (items.next(owner)) |child| {
-                self.addText(items.text_width);
-                self.add(child, owner);
-            }
-            self.addText(items.text_width);
-            return;
-        }
-        self.count += 1;
-        if (style_manager.itemGrows(el)) {
-            // Not its box: that's this share on top of its base
-            const item = flexBase(el, self.row_width, owner);
-            self.growers += 1;
-            self.taken += item.grow_base;
-            self.largest_min_share = @max(self.largest_min_share, item.min_share);
-        } else {
-            // Only walks up, and the row's width never reads a child's box
-            self.taken += boxWidth(el, owner);
-        }
-        self.taken += flexItemMargins(el, self.row_width, style_manager);
-    }
-
-    // A text run before an item, or the one that ends the row
-    fn addText(self: *GrowTally, width: f64) void {
-        if (width > 0) {
-            self.taken += width;
-            self.count += 1;
-        }
-    }
-
-    // What the growers that their minimum keeps wider than share
-    // reserve, and how many they are
-    fn reserve(el: *Element, share: f64, reserved: *f64, frozen: *f64, row_width: f64, owner: *Frame) void {
-        const style_manager = &owner._style_manager;
-        if (style_manager.widthSizing(el) == .contents and el.getElementAxis(owner, .width).explicit == false) {
-            var children: TreeWalker.FlatChildren = .init(el.asNode(), .{ .frame = owner });
-            while (nextFlexItem(&children, style_manager)) |child| {
-                reserve(child, share, reserved, frozen, row_width, owner);
-            }
-            return;
-        }
-        if (style_manager.itemGrows(el) == false) return;
-        const min_share = flexBase(el, row_width, owner).min_share;
-        if (min_share <= share) return;
-        reserved.* += min_share;
-        frozen.* += 1;
-    }
-};
-
-// The row's free space, after the siblings that don't grow, everyone's
-// margins and the gaps, split evenly among those that do. Every growing
-// item reads it, so it's cached on the row. An item that its
-// minimum keeps wider than its share takes that space from the others.
-fn rowGrowShare(row: *Element, owner: *Frame) f64 {
+// A growing flex item's width: its share of the space its line has left, on
+// top of its base. Finds the width of all the row's growing items, and caches
+// them: they size each other.
+fn grownWidth(self: *Element, row: *Element, row_width: f64, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     style_manager.setSizesOthers(row);
-    if (style_manager.getCachedLayout(row, .grow_share)) |share| {
-        return share;
-    }
-    const fill = StyleManager.fill_check.enter(style_manager);
-    defer StyleManager.fill_check.exit(fill);
-
-    const row_width = innerWidth(row, owner);
-    var tally: GrowTally = .{ .row_width = row_width };
-    var items: RowItems = .init(row, owner);
-    while (items.next(owner)) |el| {
-        tally.addText(items.text_width);
-        tally.add(el, owner);
-    }
-    tally.addText(items.text_width);
-    var taken = tally.taken;
-    const count = tally.count;
-    const growers = tally.growers;
-    const largest_min_share = tally.largest_min_share;
-    if (count > 1) {
-        taken += style_manager.gap(row, .width) * (count - 1);
-    }
-    const free = @max(0, row_width - taken);
-    var share = free / @max(1, growers);
-    // Most rows fit on the first pass (including rows with no minimum)
-    while (share > 0 and largest_min_share > share) {
-        var frozen: f64 = 0;
-        var reserved: f64 = 0;
-        var children: TreeWalker.FlatChildren = .init(row.asNode(), .{ .frame = owner });
-        while (nextFlexItem(&children, style_manager)) |el| {
-            GrowTally.reserve(el, share, &reserved, &frozen, row_width, owner);
-        }
-        const remaining = @max(0, free - reserved) / @max(1, growers - frozen);
-        if (remaining >= share) break;
-        share = remaining;
-    }
-    style_manager.setCacheLayout(row, .grow_share, share);
-    return share;
+    var line: GrowLine = .{
+        .self = self,
+        .row = row,
+        .row_width = row_width,
+        .gap = style_manager.gap(row, .width),
+        .wraps = style_manager.flexWraps(row),
+    };
+    line.addItems(row, owner);
+    line.end(owner);
+    return line.self_width;
 }
+
+// A line of a flex row's items, for the width of those that grow (CSS Flexbox
+// §9.7, with every grow factor 1: only whether one is 0 is known).
+const GrowLine = struct {
+    self: *Element,
+    self_width: f64 = 0,
+    row: *Element,
+    row_width: f64,
+    gap: f64,
+    wraps: bool,
+
+    // Its items' outer widths before any grows, and the gaps between them
+    width: f64 = 0,
+    count: usize = 0,
+    growers: std.ArrayList(Grower) = .empty,
+
+    const Grower = struct {
+        el: *Element,
+        item: FlexBase,
+        max: f64,
+        width: f64 = 0,
+        frozen: bool = false,
+    };
+
+    // A display: contents item's children, and its text runs, are the row's
+    // items.
+    fn addItems(self: *GrowLine, parent: *Element, owner: *Frame) void {
+        const style_manager = &owner._style_manager;
+        var items: RowItems = .init(parent, owner);
+        while (items.next(owner)) |el| {
+            if (items.text_width > 0) {
+                self.add(items.text_width, owner);
+            }
+            if (style_manager.widthSizing(el) == .contents and el.getElementAxis(owner, .width).explicit == false) {
+                self.addItems(el, owner);
+                continue;
+            }
+            const item = flexBase(el, self.row_width, owner);
+            self.add(item.base + flexItemMargins(el, self.row_width, style_manager), owner);
+            if (style_manager.itemGrows(el)) {
+                const max = if (style_manager.widthLimits(el).max == null) std.math.inf(f64) else clampWidth(el, std.math.inf(f64), .box, .of(el, .width, true, owner), owner);
+                self.growers.append(owner.local_arena, .{ .el = el, .item = item, .max = max }) catch {
+                    // It keeps its base
+                    if (el == self.self) self.self_width = item.base;
+                };
+            }
+        }
+        if (items.text_width > 0) {
+            self.add(items.text_width, owner);
+        }
+    }
+
+    // Lines break on the widths before any grows
+    fn add(self: *GrowLine, width: f64, owner: *Frame) void {
+        if (self.count > 0) {
+            if (self.wraps and pastLine(self.width + self.gap + width, self.row_width)) {
+                self.end(owner);
+            } else {
+                self.width += self.gap;
+            }
+        }
+        self.width += width;
+        self.count += 1;
+    }
+
+    // Sizes the line's growing items, and starts the next one
+    fn end(self: *GrowLine, owner: *Frame) void {
+        const style_manager = &owner._style_manager;
+        const growers = self.growers.items;
+        if (growers.len > 0) {
+            const free = self.row_width - self.width;
+            if (free > 0) {
+                share(growers, free);
+            } else for (growers) |*grower| {
+                grower.width = lineWidth(grower.el, grower.item, .of(grower.el, .width, true, owner), self.row, self.row_width, owner);
+            }
+            for (growers) |grower| {
+                if (grower.el == self.self) {
+                    self.self_width = grower.width;
+                } else {
+                    style_manager.setCacheLayout(grower.el, .box_width, grower.width);
+                }
+            }
+            self.growers.clearRetainingCapacity();
+        }
+        self.width = 0;
+        self.count = 0;
+    }
+
+    // Splits the free space evenly. Those their share would leave under
+    // their minimum or put over their maximum stay there, and the others
+    // share again what that takes or leaves.
+    fn share(growers: []Grower, line_free: f64) void {
+        var free = line_free;
+        for (growers) |grower| {
+            free += grower.item.base - grower.item.grow_base;
+        }
+        var left = growers.len;
+        while (left > 0) {
+            const each = free / @as(f64, @floatFromInt(left));
+            var limited: f64 = 0;
+            for (growers) |*grower| {
+                if (grower.frozen == false) {
+                    const width = grower.item.grow_base + each;
+                    grower.width = std.math.clamp(width, grower.item.base, @max(grower.item.base, grower.max));
+                    limited += grower.width - width;
+                }
+            }
+            if (limited == 0) {
+                // None is limited, or what some take the others leave
+                return;
+            }
+            for (growers) |*grower| {
+                if (grower.frozen == false) {
+                    const width = grower.item.grow_base + each;
+                    if (if (limited > 0) grower.width > width else grower.width < width) {
+                        grower.frozen = true;
+                        free -= grower.width - grower.item.grow_base;
+                        left -= 1;
+                    }
+                }
+            }
+        }
+    }
+};
 
 // The width the children would take unconstrained: the sum of their
 // contributions. In a flex row or grid they sit side by side, a row's with

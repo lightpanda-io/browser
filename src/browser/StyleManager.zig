@@ -3119,7 +3119,7 @@ fn dropLayout(self: *StyleManager, root: *Node, dropped: Dropped) void {
         }
         if (self.layout_memo.map.getPtr(el)) |entry| {
             if (dropped.widths) {
-                inline for (.{ .box_width, .content_width, .full_content_width, .min_content_width, .scrollable_content_width, .row_fit, .grow_share }) |kind| {
+                inline for (.{ .box_width, .content_width, .full_content_width, .min_content_width, .scrollable_content_width, .row_fit }) |kind| {
                     entry.drop(kind);
                 }
                 entry.marks.sizes_others = false;
@@ -6679,10 +6679,9 @@ fn widthLimit(self: *StyleManager, el: *Element, length: Length) ?BoxLength {
     return .{ .px = length.resolve(self, el) orelse return null };
 }
 
-// row_fit is how a flex row's items fit it (layout.rowFit), and grow_share
-// what each of its growing items gets (layout.rowGrowShare), not widths.
+// row_fit is how a flex row's items fit it (layout.rowFit), not a width.
 // Offsets aren't a kind: see getCachedOffset.
-pub const LayoutKind = enum { box_width, content_width, full_content_width, min_content_width, scrollable_content_width, row_fit, grow_share, box_height, content_height };
+pub const LayoutKind = enum { box_width, content_width, full_content_width, min_content_width, scrollable_content_width, row_fit, box_height, content_height };
 
 /// Element's computed layout (see layout.zig), valid for one layout version.
 const LayoutMemo = struct {
@@ -15951,7 +15950,7 @@ test "StyleManager: calc() reduces to px and one relative term" {
 }
 
 test "StyleManager: records: the layout memo keeps each kind apart" {
-    try testing.expectEqual(104, @sizeOf(Records(LayoutMemo.Entry).Entry));
+    try testing.expectEqual(96, @sizeOf(Records(LayoutMemo.Entry).Entry));
 
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();

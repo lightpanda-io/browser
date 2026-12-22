@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .row { display: flex; flex-wrap: wrap; align-items: flex-start; width: 400px }
+  .row > div { height: 10px }
+</style>
+<body>
+<div id=root></div>
+
+<script id=grows_on_its_line>
+  const root = document.getElementById('root');
+  // Each item's [left, top, width]
+  const boxes = (row, items) => {
+    root.innerHTML = `<div class=row style="${row}">${items.map((style) => `<div style="${style}"></div>`).join('')}</div>`;
+    return Array.from(root.firstChild.children, (el) => {
+      const rect = el.getBoundingClientRect();
+      return [rect.left, rect.top, rect.width];
+    });
+  };
+
+  // The last one has a line to itself
+  testing.expectEqual([[0, 0, 200], [200, 0, 200], [0, 10, 400]], boxes('', Array(3).fill('flex: 1 1 150px')));
+  testing.expectEqual([[0, 0, 195], [205, 0, 195], [0, 20, 400]], boxes('gap: 10px', Array(3).fill('flex: 1 1 150px')));
+  // Lines break before anything grows
+  testing.expectEqual([[0, 0, 200], [200, 0, 200]], boxes('', Array(2).fill('flex: 1 1 200px')));
+  testing.expectEqual([[0, 0, 400], [0, 10, 400]], boxes('', Array(2).fill('flex: 1 1 201px')));
+  // Among items that don't grow
+  testing.expectEqual([[0, 0, 100], [100, 0, 300], [0, 10, 300], [300, 10, 100]], boxes('', ['width: 100px', 'flex: 1 1 250px', 'flex: 1 1 250px', 'width: 100px']));
+  testing.expectEqual([[0, 0, 400], [0, 10, 400]], boxes('', ['flex: 1 1 100px', 'width: 500px']));
+  testing.expectEqual([[20, 0, 160], [220, 0, 160], [20, 10, 360]], boxes('', Array(3).fill('flex: 1 1 100px; margin: 0 20px')));
+</script>
+
+<script id=thirds>
+  // They fit on a line, whatever the row's width
+  for (const style of ['width: 33.3333%', 'flex: 0 0 33.3333%', 'flex: 1 1 33.3333%', 'width: calc(100% / 3)']) {
+    for (const width of [400, 401, 250]) {
+      testing.expectEqual([0, 0, 0, 10], boxes(`width: ${width}px`, Array(4).fill(style)).map((box) => box[1]));
+    }
+  }
+</script>
+
+<script id=limits>
+  // What a maximum leaves goes to the line's others, what a minimum takes
+  // comes from them
+  testing.expectEqual([[0, 0, 120], [120, 0, 280], [0, 10, 400]], boxes('', ['flex: 1 1 100px; max-width: 120px', 'flex: 1 1 200px', 'flex: 1 1 350px']));
+  testing.expectEqual([[0, 0, 300], [300, 0, 100], [0, 10, 400]], boxes('', ['flex: 1 1 0px; min-width: 300px', 'flex: 1 1 100px', 'flex: 1 1 50px']));
+  testing.expectEqual([[0, 0, 50], [50, 0, 125], [175, 0, 225]], boxes('flex-wrap: nowrap', ['flex: 1; max-width: 50px', 'flex: 1; max-width: 125px', 'flex: 1 1 0px']));
+  // The rest of its line's space is left empty
+  testing.expectEqual([[125, 0, 150]], boxes('justify-content: center', ['flex: 1 1 100px; max-width: 150px']));
+</script>
+
+<script id=follows_the_others>
+  boxes('', Array(3).fill('flex: 1 1 150px'));
+  const row = root.firstChild;
+  const widths = () => Array.from(row.children, (el) => el.offsetWidth);
+  const [first, second, third] = row.children;
+  testing.expectEqual([200, 200, 400], widths());
+  // It fits on the first line now
+  third.style.flexBasis = '70px';
+  testing.expectEqual([160, 160, 80], widths());
+  testing.expectEqual(10, row.offsetHeight);
+  first.style.display = 'none';
+  testing.expectEqual([0, 240, 160], widths());
+  first.style.display = '';
+  second.style.flexGrow = 0;
+  third.style.flexBasis = '150px';
+  testing.expectEqual([250, 150, 400], widths());
+  row.style.width = '600px';
+  testing.expectEqual([225, 150, 225], widths());
+  testing.expectEqual(10, row.offsetHeight);
+  row.insertBefore(document.createElement('div'), first).style.width = '200px';
+  testing.expectEqual([200, 250, 150, 600], widths());
+  row.style.flexWrap = 'nowrap';
+  testing.expectEqual(10, row.offsetHeight);
+</script>
+
+<script id=rewraps_text>
+  // An item joining a line narrows the ones on it, whose text then wraps
+  root.innerHTML = `<div class=row><div id=text style="flex: 1 1 100px; height: auto">${'some words '.repeat(8)}</div><div id=joins style="flex: 1 1 350px"></div></div>`;
+  const text = $('#text');
+  const tall = text.offsetHeight;
+  testing.expectEqual(400, text.offsetWidth);
+  $('#joins').style.flex = '0 0 300px';
+  testing.expectEqual(100, text.offsetWidth);
+  testing.expectEqual(true, text.offsetHeight > tall);
+  testing.expectEqual(100, $('#joins').getBoundingClientRect().left);
+</script>
+</body>
