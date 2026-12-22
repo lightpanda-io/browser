@@ -9549,7 +9549,7 @@ pub const Length = packed struct(u36) {
 
     // for space-saving, calc() is reduced to one relative term and a px term,
     // allowing us to store both directly.
-    const Unit = enum(u4) { auto, content, px, vw, vh, percent, em, rem, calc_percent, calc_vw, calc_vh, calc_em, calc_rem };
+    const Unit = enum(u4) { auto, content, px, vw, vh, vmin, vmax, percent, em, rem, calc_percent, calc_vw, calc_vh, calc_em, calc_rem };
 
     fn parse(text: []const u8) Length {
         if (isIntrinsic(text)) {
@@ -9591,7 +9591,7 @@ pub const Length = packed struct(u36) {
 
     fn fromParsed(parsed: units.Parsed) Length {
         return switch (parsed.unit) {
-            inline .vw, .vh, .em, .rem => |unit| .{ .value = @floatCast(parsed.value), .unit = @field(Unit, @tagName(unit)) },
+            inline .vw, .vh, .vmin, .vmax, .em, .rem => |unit| .{ .value = @floatCast(parsed.value), .unit = @field(Unit, @tagName(unit)) },
             .percentage => .{ .value = @floatCast(parsed.value), .unit = .percent },
             else => .{
                 .value = @floatCast(parsed.value * (units.absoluteLengthFactor(parsed.unit) orelse return .{})),
@@ -9617,7 +9617,7 @@ pub const Length = packed struct(u36) {
     // A 0 in any unit, but for a calc()'s
     fn isZero(self: Length) bool {
         return switch (self.unit) {
-            .px, .percent, .em, .rem, .vw, .vh => self.value == 0,
+            .px, .percent, .em, .rem, .vw, .vh, .vmin, .vmax => self.value == 0,
             else => false,
         };
     }
@@ -9645,7 +9645,7 @@ pub const Length = packed struct(u36) {
     /// instructions)
     noinline fn resolveRelative(self: Length, style_manager: *StyleManager, el: *Element) f64 {
         return switch (self.unit) {
-            .vw, .vh, .em, .rem => self.value * unitSize(self.unit, style_manager, el),
+            .vw, .vh, .vmin, .vmax, .em, .rem => self.value * unitSize(self.unit, style_manager, el),
             .calc_vw, .calc_vh, .calc_em, .calc_rem => {
                 const terms = Calc.unpack(self.value);
                 return terms.px + terms.coefficient * unitSize(self.unit, style_manager, el);
@@ -9671,6 +9671,8 @@ pub const Length = packed struct(u36) {
         return switch (unit) {
             .vw, .calc_vw => style_manager.viewportUnit(.width),
             .vh, .calc_vh => style_manager.viewportUnit(.height),
+            .vmin => @min(style_manager.viewportUnit(.width), style_manager.viewportUnit(.height)),
+            .vmax => @max(style_manager.viewportUnit(.width), style_manager.viewportUnit(.height)),
             .em, .calc_em => style_manager.computedFontSize(el),
             .rem, .calc_rem => style_manager.computedFontSize(style_manager.frame.document.getDocumentElement()),
             else => unreachable,
@@ -13240,6 +13242,8 @@ fn parseFontSize(self: *StyleManager, source: anytype, raw: []const u8, parent: 
         .rem => self.rootFontSize(source, parent, hops),
         .vw => self.viewportUnit(.width),
         .vh => self.viewportUnit(.height),
+        .vmin => @min(self.viewportUnit(.width), self.viewportUnit(.height)),
+        .vmax => @max(self.viewportUnit(.width), self.viewportUnit(.height)),
         else => return null,
     };
     const size = parsed.value * factor;

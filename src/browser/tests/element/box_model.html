@@ -533,6 +533,20 @@
 }
 </script>
 
+<script id="viewportMinMax">
+{
+  // vmin and vmax are the viewport's smaller and larger side
+  const wrap = document.createElement('div');
+  document.body.appendChild(wrap);
+  wrap.innerHTML = '<div id="vm-a" style="width: 10vmin; height: 5vmax"></div><div id="vm-b" style="width: 50dvmin; height: 1px"></div>';
+  const small = Math.min(innerWidth, innerHeight), large = Math.max(innerWidth, innerHeight);
+  testing.expectEqual(small / 10, $('#vm-a').getBoundingClientRect().width);
+  testing.expectEqual(large / 20, $('#vm-a').getBoundingClientRect().height);
+  testing.expectEqual(small / 2, $('#vm-b').getBoundingClientRect().width);
+  wrap.remove();
+}
+</script>
+
 <script id="hitTest">
 {
   // A box that is all padding takes a click

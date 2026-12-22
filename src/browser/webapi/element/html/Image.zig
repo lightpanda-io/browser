@@ -474,6 +474,8 @@ fn lengthPx(value: []const u8, viewport: Viewport) ?f64 {
         .none => return if (parsed.value == 0) 0 else null,
         .vw => width,
         .vh => height,
+        .vmin => @min(width, height),
+        .vmax => @max(width, height),
         else => return image_dimensions.length(value),
     };
     return if (parsed.value < 0) null else parsed.value * viewport_size / 100;

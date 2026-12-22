@@ -41,6 +41,8 @@ pub const Unit = enum {
     pc,
     vh,
     vw,
+    vmin,
+    vmax,
     deg,
     rad,
     grad,
@@ -57,6 +59,15 @@ const WHITESPACE = " \t\r\n\x0c";
 // Longer suffixes first: "5grad" must not match the "rad" entry, nor "2rem"
 // the "em" one.
 const suffixes = [_]struct { []const u8, Unit }{
+    // Before "in": "10vmin" ends in it too
+    .{ "svmin", .vmin },
+    .{ "lvmin", .vmin },
+    .{ "dvmin", .vmin },
+    .{ "svmax", .vmax },
+    .{ "lvmax", .vmax },
+    .{ "dvmax", .vmax },
+    .{ "vmin", .vmin },
+    .{ "vmax", .vmax },
     .{ "turn", .turn },
     .{ "grad", .grad },
     .{ "deg", .deg },
@@ -167,6 +178,9 @@ test "css units: parse" {
     try testing.expectEqual(Parsed{ .value = 50, .unit = .vh }, try parse("50vh"));
     try testing.expectEqual(Parsed{ .value = 100, .unit = .vh }, try parse("100dvh"));
     try testing.expectEqual(Parsed{ .value = 75, .unit = .vw }, try parse("75DVW"));
+    try testing.expectEqual(Parsed{ .value = 10, .unit = .vmin }, try parse("10vmin"));
+    try testing.expectEqual(Parsed{ .value = 5, .unit = .vmax }, try parse("5VMAX"));
+    try testing.expectEqual(Parsed{ .value = 20, .unit = .vmin }, try parse("20dvmin"));
     try testing.expectEqual(Parsed{ .value = 50, .unit = .vh }, try parse("50svh"));
     try testing.expectEqual(Parsed{ .value = 50, .unit = .vh }, try parse("50lvh"));
     try testing.expectEqual(Parsed{ .value = 25, .unit = .vw }, try parse("25svw"));
