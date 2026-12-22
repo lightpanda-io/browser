@@ -487,36 +487,36 @@ pub fn upgradeCandidates(candidates: []*Element, definition: *CustomElementDefin
 }
 
 // One shadow-including walk of the document: an element, then its shadow
-// tree, then its children. Candidates outside the document go last, in the
-// order they came.
+// tree, then its children. Candidates in another document go last.
 fn sortInTreeOrder(candidates: []*Element, frame: *Frame) !void {
-    var pending: std.AutoHashMapUnmanaged(*Element, void) = .empty;
-    try pending.ensureTotalCapacity(frame.call_arena, @intCast(candidates.len));
+    var pending: std.AutoArrayHashMapUnmanaged(*Element, void) = .empty;
+    try pending.ensureTotalCapacity(frame.call_arena, candidates.len);
     for (candidates) |element| {
         pending.putAssumeCapacity(element, {});
     }
 
-    var sorted: std.ArrayList(*Element) = try .initCapacity(frame.call_arena, candidates.len);
+    // pending has them all, so candidates can be overwritten
+    var sorted: std.ArrayList(*Element) = .initBuffer(candidates);
     collectInTreeOrder(frame.document.asNode(), &pending, &sorted, frame);
-    for (candidates) |element| {
-        if (pending.contains(element)) {
-            sorted.appendAssumeCapacity(element);
-        }
-    }
-    @memcpy(candidates, sorted.items);
+    sorted.appendSliceAssumeCapacity(pending.keys());
 }
 
-fn collectInTreeOrder(root: *Node, pending: *std.AutoHashMapUnmanaged(*Element, void), sorted: *std.ArrayList(*Element), frame: *Frame) void {
+fn collectInTreeOrder(root: *Node, pending: *std.AutoArrayHashMapUnmanaged(*Element, void), sorted: *std.ArrayList(*Element), frame: *Frame) void {
     var tw = TreeWalker.Full.Elements.init(root, .{});
     while (tw.next()) |element| {
-        if (pending.count() == 0) {
-            return;
-        }
-        if (pending.remove(element)) {
+        // skip the lookup for elements that can't be a candidate
+        const maybe_candidate = element._flags.builtin_undefined or element.is(Custom) != null;
+        if (maybe_candidate and pending.swapRemove(element)) {
             sorted.appendAssumeCapacity(element);
+            if (pending.count() == 0) {
+                return;
+            }
         }
         if (element.hostedShadowRoot(frame)) |shadow_root| {
             collectInTreeOrder(shadow_root.asNode(), pending, sorted, frame);
+            if (pending.count() == 0) {
+                return;
+            }
         }
     }
 }
