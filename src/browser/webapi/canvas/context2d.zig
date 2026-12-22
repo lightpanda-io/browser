@@ -64,6 +64,7 @@ pub const StyleOutput = union(enum) {
 pub const State = struct {
     fill_style: Style = .{ .color = color.RGBA.Named.black },
     stroke_style: Style = .{ .color = color.RGBA.Named.black },
+    shadow_color: color.RGBA = color.RGBA.Named.transparent,
 
     font_size: f64 = 10,
     font_buf: [font_capacity]u8 = default_font.* ++ @as([font_capacity - default_font.len]u8, @splat(0)),
@@ -131,7 +132,7 @@ pub const State = struct {
                 // straight through `style` writes the tag before the payload,
                 // so an early return from inside it leaves a `.color` with
                 // no colour.
-                const parsed = color.RGBA.parse(c) catch return;
+                const parsed = color.parseRGBA(c) orelse return;
                 style.* = .{ .color = parsed };
             },
         }
@@ -142,14 +143,25 @@ pub const State = struct {
         switch (style) {
             .gradient => |g| return .{ .gradient = g },
             .pattern => |p| return .{ .pattern = p },
-            .color => |c| {
-                var w = std.Io.Writer.Allocating.init(exec.local_arena);
-                try c.format(&w.writer);
-                return .{ .color = w.written() };
-            },
+            .color => |c| return .{ .color = try serializeColor(c, exec) },
         }
     }
+
+    pub fn getShadowColor(self: *const State, exec: *const Execution) ![]const u8 {
+        return serializeColor(self.shadow_color, exec);
+    }
+
+    // An unparseable color keeps the current one, as for fillStyle.
+    pub fn setShadowColor(self: *State, value: []const u8) void {
+        self.shadow_color = color.parseRGBA(value) orelse return;
+    }
 };
+
+fn serializeColor(c: color.RGBA, exec: *const Execution) ![]const u8 {
+    var w = std.Io.Writer.Allocating.init(exec.local_arena);
+    try c.format(&w.writer);
+    return w.written();
+}
 
 /// The size in px out of a CSS font shorthand, or null when there is none.
 fn parseFontSize(font: []const u8) ?f64 {

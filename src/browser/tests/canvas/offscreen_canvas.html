@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <script id=OffscreenCanvas>
@@ -62,13 +63,17 @@
 <script id=OffscreenCanvas#convertToBlob>
 {
   const canvas = new OffscreenCanvas(64, 64);
+  // Chrome rejects with InvalidStateError while there's no context.
+  canvas.getContext('2d');
   const promise = canvas.convertToBlob();
   testing.expectEqual(true, promise instanceof Promise);
   // The same blank PNG as HTMLCanvasElement.toBlob.
   promise.then(blob => {
     testing.expectEqual(true, blob instanceof Blob);
     testing.expectEqual('image/png', blob.type);
-    testing.expectEqual(67, blob.size);
+    testing.diverges('no rasterizer: every canvas serializes to the same 1x1 PNG', () => {
+      testing.expectEqual(67, blob.size);
+    });
   });
 }
 </script>
@@ -76,6 +81,7 @@
 <script id=OffscreenCanvas#convertToBlob_zero_size_rejects>
 {
   const canvas = new OffscreenCanvas(0, 64);
+  canvas.getContext('2d');
   canvas.convertToBlob().then(
     () => testing.expectEqual('rejected', 'resolved'),
     (err) => testing.expectEqual('IndexSizeError', err.name),
@@ -113,8 +119,8 @@
   testing.expectEqual(imageData.data[3], 0);
 
   // Zero or negative dimensions should throw.
-  testing.expectError('Index or size', () => ctx.getImageData(0, 0, 0, 10));
-  testing.expectError('Index or size', () => ctx.getImageData(0, 0, 10, -5));
+  testing.expectError('IndexSizeError', () => ctx.getImageData(0, 0, 0, 10));
+  testing.expectEqual(5, ctx.getImageData(0, 0, 10, -5).height);
 }
 </script>
 
@@ -122,7 +128,9 @@
 {
   const ctx = new OffscreenCanvas(10, 10).getContext("2d");
   ctx.font = "16px sans-serif";
-  testing.expectEqual(48, ctx.measureText("hello").width);
+  testing.diverges('measureText has no font metrics: every glyph is 0.6em wide', () => {
+    testing.expectEqual(48, ctx.measureText("hello").width);
+  });
   ctx.setLineDash([1, 2]);
   testing.expectEqual("1,2", ctx.getLineDash().join());
   testing.expectEqual(true, ctx.createLinearGradient(0, 0, 1, 1) instanceof CanvasGradient);

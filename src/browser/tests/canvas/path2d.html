@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <script id=constructor>
@@ -56,7 +57,10 @@
     ctx.clip(path);
     ctx.clip(path, "nonzero");
     testing.expectEqual(false, ctx.isPointInPath(path, 5, 5));
-    testing.expectEqual(false, ctx.isPointInStroke(path, 5, 5));
+    testing.expectEqual(false, ctx.isPointInStroke(path, 50, 50));
+    testing.diverges('no path is kept: isPointInStroke is always false', () => {
+      testing.expectEqual(false, ctx.isPointInStroke(path, 5, 5));
+    });
   }
 }
 </script>

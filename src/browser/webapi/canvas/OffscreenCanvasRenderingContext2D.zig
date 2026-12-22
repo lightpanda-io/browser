@@ -57,6 +57,14 @@ fn setStrokeStyle(self: *OffscreenCanvasRenderingContext2D, value: context2d.Sty
     self._state.setStyle(.stroke, value);
 }
 
+fn getShadowColor(self: *const OffscreenCanvasRenderingContext2D, exec: *const Execution) ![]const u8 {
+    return self._state.getShadowColor(exec);
+}
+
+fn setShadowColor(self: *OffscreenCanvasRenderingContext2D, value: []const u8) void {
+    self._state.setShadowColor(value);
+}
+
 const WidthOrImageData = union(enum) {
     width: u32,
     image_data: *ImageData,
@@ -94,10 +102,11 @@ fn getImageData(
     sh: i32,
     exec: *Execution,
 ) !*ImageData {
-    if (sw <= 0 or sh <= 0) {
+    if (sw == 0 or sh == 0) {
         return error.IndexSizeError;
     }
-    return ImageData.init(@intCast(sw), @intCast(sh), null, exec);
+    // A negative size flips the rectangle: the data is just as big.
+    return ImageData.init(@abs(sw), @abs(sh), null, exec);
 }
 
 fn getFont(self: *const OffscreenCanvasRenderingContext2D) []const u8 {
@@ -216,7 +225,7 @@ pub const JsApi = struct {
     pub const createConicGradient = bridge.function(OffscreenCanvasRenderingContext2D.createConicGradient, .{});
     pub const createPattern = bridge.function(OffscreenCanvasRenderingContext2D.createPattern, .{});
     pub const shadowBlur = bridge.property(0.0, .{ .template = false, .readonly = false });
-    pub const shadowColor = bridge.property("rgba(0, 0, 0, 0)", .{ .template = false, .readonly = false });
+    pub const shadowColor = bridge.accessor(OffscreenCanvasRenderingContext2D.getShadowColor, OffscreenCanvasRenderingContext2D.setShadowColor, .{});
     pub const shadowOffsetX = bridge.property(0.0, .{ .template = false, .readonly = false });
     pub const shadowOffsetY = bridge.property(0.0, .{ .template = false, .readonly = false });
     pub const filter = bridge.property("none", .{ .template = false, .readonly = false });
