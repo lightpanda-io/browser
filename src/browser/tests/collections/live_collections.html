@@ -46,6 +46,69 @@
   }
 </script>
 
+<div id=nested><b class=n id=n0><b class=n id=n1><i>-</i></b><i><b class=n id=n2></b></i></b><p>-<b class=n id=n3></b></p><i></i><b class=n id=n4></b><i><u>-</u></i></div>
+<b class=n id=outside></b>
+<script id=any_order>
+  {
+    const nested = document.getElementById('nested');
+    const ids = ['n0', 'n1', 'n2', 'n3', 'n4'];
+    const at = (list, i) => list[i]?.id;
+
+    // every move from one index to another, with and without length first
+    for (const by_length of [true, false]) {
+      for (let from = 0; from <= 5; from++) {
+        for (let to = 0; to <= 5; to++) {
+          const list = nested.getElementsByClassName('n');
+          if (by_length) testing.expectEqual(5, list.length);
+          testing.expectEqual(ids[from], at(list, from));
+          testing.expectEqual(ids[to], at(list, to));
+          // and the cursor still goes forward from there
+          testing.expectEqual(ids[to + 1], at(list, to + 1));
+          testing.expectEqual(5, list.length);
+        }
+      }
+    }
+
+    const children = nested.children;
+    const tags = [];
+    for (let i = children.length - 1; i >= 0; i--) tags.push(children[i].tagName);
+    testing.expectEqual(['I', 'B', 'I', 'P', 'B'], tags);
+  }
+</script>
+
+<script id=descending_while_changing>
+  {
+    const box = document.createElement('div');
+    box.innerHTML = '<b></b><i><b></b></i><b></b><b></b>';
+    const list = box.getElementsByTagName('b');
+    for (let i = list.length - 1; i >= 0; i--) {
+      list[i].remove();
+      testing.expectEqual(i, list.length);
+    }
+    testing.expectEqual(undefined, list[0]);
+
+    // the shape of Vite's preload helper
+    for (let n = 0; n < 4; n++) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        testing.expectEqual(String(i), list[i].id);
+      }
+      const b = document.createElement('b');
+      b.id = n;
+      box.appendChild(b);
+    }
+  }
+</script>
+
+<table id=rows><tfoot><tr id=r3></tr></tfoot><tr id=r1></tr><thead><tr id=r0></tr></thead><tbody><tr id=r2></tr></tbody></table>
+<script id=descending_table_rows>
+  {
+    const rows = document.getElementById('rows').rows;
+    const acc = [];
+    for (let i = rows.length - 1; i >= 0; i--) acc.push(rows[i].id);
+    testing.expectEqual(['r3', 'r2', 'r1', 'r0'], acc);
+  }
+</script>
+
 <script id=out_of_range_then_in_range>
   {
     // an out of range read walks the collection dry; the cursor has to recover

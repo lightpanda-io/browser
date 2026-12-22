@@ -114,6 +114,10 @@ const Filters = union(Mode) {
 // the collection via incrementing indexes.
 // The element that walk returned is kept alongside its index (see _cursor_element), so
 // re-reading the same index - `coll[i].a` then `coll[i].b` - is free too.
+//
+// Decrementing indexes (for (i = coll.length - 1; i >= 0; i--) coll[i]) are
+// covered too: length leaves the cursor on the last element, and a smaller index
+// steps back from the cursor when that's closer than starting over.
 
 pub fn NodeLive(comptime mode: Mode) type {
     const Filter = Filters.TypeOf(mode);
@@ -143,6 +147,9 @@ pub fn NodeLive(comptime mode: Mode) type {
         const Self = @This();
 
         const no_length = std.math.maxInt(u32);
+
+        // Table.RowWalker's order isn't tree order, it can only go forward.
+        const can_step_back = mode != .table_rows;
 
         pub fn init(root: *Node, filter: Filter, frame: *Frame) Self {
             return .{
@@ -177,23 +184,29 @@ pub fn NodeLive(comptime mode: Mode) type {
             }
             // If we're here, it means it's either the first time we're called
             // or the DOM version has changed. Either way, the _tw should be
-            // at the start position. It's important that there is no cursor
-            // (which it always should be in these cases), because we're going to
-            // reset _tw at the end of this, the cursor should always be null when
-            // _tw is reset. Again, this should always be the case, but we're
-            // asserting to make sure, else we'll have weird behavior, namely
-            // the wrong item being returned for the wrong index.
+            // at the start position, with no cursor. This should always be the
+            // case, but we're asserting to make sure, else we'd count from the
+            // middle of the collection.
             lp.assert(self._cursor_element == null, "NodeLives.length", .{ .index = self._cursor_index });
 
-            var tw = &self._tw;
-            defer tw.reset();
+            const tw = &self._tw;
 
             var l: u32 = 0;
-            while (self.nextTw(tw)) |_| {
+            var last: ?*Element = null;
+            while (self.nextTw(tw)) |el| {
                 l += 1;
+                last = el;
             }
 
             self._last_length = l;
+            if (comptime can_step_back) {
+                if (last) |el| {
+                    // coll[coll.length - 1] is often next
+                    self.setCursor(el, l - 1);
+                    return l;
+                }
+            }
+            tw.reset();
             return l;
         }
 
@@ -211,6 +224,15 @@ pub fn NodeLive(comptime mode: Mode) type {
                     // the walker is parked after cursor_element
                     current = cursor_index + 1;
                 } else {
+                    if (comptime can_step_back) {
+                        // Both distances are in elements of the collection
+                        if (cursor_index - index <= index + 1) {
+                            if (self.stepBack(cursor_element, cursor_index - index)) |el| {
+                                self.setCursor(el, @intCast(index));
+                                return el;
+                            }
+                        }
+                    }
                     self._tw.reset();
                     self._cursor_element = null;
                 }
@@ -231,6 +253,28 @@ pub fn NodeLive(comptime mode: Mode) type {
             tw.reset();
             self._cursor_element = null;
             return null;
+        }
+
+        // The element `count` places before `from` in the collection
+        fn stepBack(self: *const Self, from: *Element, count: usize) ?*Element {
+            var remaining = count;
+            var node = from.asNode();
+            while (self._tw.before(node)) |previous| {
+                node = previous;
+                if (self.matches(node)) {
+                    remaining -= 1;
+                    if (remaining == 0) {
+                        return node.as(Element);
+                    }
+                }
+            }
+            return null;
+        }
+
+        fn setCursor(self: *Self, el: *Element, index: u32) void {
+            self._tw.parkAfter(el.asNode());
+            self._cursor_index = index;
+            self._cursor_element = el;
         }
 
         pub fn getByName(self: *Self, name: []const u8) ?*Element {
@@ -545,6 +589,11 @@ test "NodeLive: indexed reads stay linear" {
         const ratio = growth(frame, small, SMALL, large, SMALL * TIMES, repeatedScan);
         try testing.expect(ratio < LIMIT);
     }
+
+    {
+        const ratio = growth(frame, small, SMALL, large, SMALL * TIMES, descendingScan);
+        try testing.expect(ratio < LIMIT);
+    }
 }
 
 fn buildSpans(frame: *Frame, count: usize) !*Node {
@@ -561,6 +610,16 @@ fn buildSpans(frame: *Frame, count: usize) !*Node {
 fn ascendingScan(root: *Node, count: usize, frame: *Frame) void {
     var nodes = NodeLive(.tag).init(root, .span, frame);
     for (0..count) |i| {
+        std.debug.assert(nodes.getAtIndex(i, frame) != null);
+    }
+}
+
+fn descendingScan(root: *Node, count: usize, frame: *Frame) void {
+    var nodes = NodeLive(.tag).init(root, .span, frame);
+    var i: usize = nodes.length(frame);
+    std.debug.assert(i == count);
+    while (i > 0) {
+        i -= 1;
         std.debug.assert(nodes.getAtIndex(i, frame) != null);
     }
 }

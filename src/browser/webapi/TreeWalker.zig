@@ -105,6 +105,40 @@ pub fn TreeWalker(comptime mode: Mode, comptime tree: Tree) type {
             self._next = self.firstNext();
         }
 
+        // The node that next() yields right before `node`, null if `node` is
+        // the first. `node` must be one that this walker yields.
+        pub fn before(self: *const Self, node: *Node) ?*Node {
+            if (comptime tree == .flat) {
+                @compileError("before is only implemented for the dom tree");
+            }
+
+            if (comptime mode == .children) {
+                return node.previousSibling();
+            }
+
+            if (node == self._root) {
+                return null;
+            }
+
+            var current = node.previousSibling() orelse {
+                const parent = node._parent orelse return null;
+                if ((comptime mode == .exclude_self) and parent == self._root) {
+                    return null;
+                }
+                return parent;
+            };
+            while (current.lastChild()) |child| {
+                current = child;
+            }
+            return current;
+        }
+
+        // Moves the walker, so that next() yields what follows `node`.
+        pub fn parkAfter(self: *Self, node: *Node) void {
+            self._next = node;
+            _ = self.next();
+        }
+
         pub fn contains(self: *const Self, target: *const Node) bool {
             const root = self._root;
 
@@ -215,6 +249,37 @@ pub fn TreeWalker(comptime mode: Mode, comptime tree: Tree) type {
             };
         }
     };
+}
+
+test "TreeWalker: before and parkAfter" {
+    const testing = @import("../../testing.zig");
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const doc = frame.window._document;
+
+    // <div>
+    //   <b><i>A</i><u></u></b>
+    //   <p></p>
+    //   B
+    // </div>
+    // with siblings around <div>, which must never be reached
+    const outer = try doc.createElement("div", null, frame);
+    try Frame.parse.htmlAsChildren(frame, outer.asNode(), "<s>x</s><div><b><i>A</i><u></u></b><p></p>B</div><s>y</s>");
+    const root = outer.asNode().firstChild().?.nextSibling().?;
+
+    inline for (.{ Full, FullExcludeSelf, Children }) |Walker| {
+        var tw = Walker.init(root, .{});
+        var previous: ?*Node = null;
+        while (tw.next()) |node| {
+            try testing.expectEqual(previous, tw.before(node));
+
+            var parked = Walker.init(root, .{});
+            parked.parkAfter(node);
+            try testing.expectEqual(tw._next, parked.next());
+            previous = node;
+        }
+        try testing.expect(previous != null);
+    }
 }
 
 test "TreeWalker: skipChildren" {
