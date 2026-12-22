@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- document.open() gives the document the URL of the entry document: the one
+     whose script is running, not the one being opened.
+     https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#document-open-steps -->
+
+<script>
+  function createFrame(attributes = {}) {
+    const frame = document.createElement('iframe');
+    for (const [name, value] of Object.entries(attributes)) {
+      frame.setAttribute(name, value);
+    }
+    return frame;
+  }
+
+  function addFrame() {
+    return document.documentElement.appendChild(createFrame());
+  }
+
+  function loadFrame(attributes) {
+    return new Promise((resolve) => {
+      const frame = createFrame(attributes);
+      frame.onload = () => {
+        frame.onload = null;
+        resolve(frame);
+      };
+      document.documentElement.appendChild(frame);
+    });
+  }
+
+  function reopen(frame) {
+    const doc = frame.contentDocument;
+    doc.open();
+    doc.write('<p>hello</p>');
+    doc.close();
+  }
+
+  function expectURL(expected, frame) {
+    testing.expectEqual(expected, frame.contentDocument.URL);
+    testing.expectEqual(expected, frame.contentWindow.location.href);
+    testing.expectEqual(expected, frame.contentDocument.baseURI);
+    testing.expectEqual(location.origin, frame.contentWindow.location.origin);
+  }
+</script>
+
+<script id=open_blank>
+{
+  const frame = addFrame();
+  const frameLocation = frame.contentWindow.location;
+  testing.expectEqual('about:blank', frameLocation.href);
+  testing.expectEqual('null', frameLocation.origin);
+
+  frame.contentDocument.open();
+  expectURL(location.href, frame);
+  frame.contentDocument.close();
+
+  testing.expectEqual(true, frameLocation === frame.contentWindow.location);
+}
+</script>
+
+<script id=write_without_open>
+{
+  const frame = addFrame();
+  frame.contentDocument.write('<p>hello</p>');
+  frame.contentDocument.close();
+  expectURL(location.href, frame);
+}
+</script>
+
+<script id=written_script_sees_url>
+{
+  const frame = addFrame();
+  frame.contentDocument.write('<script>window.seenOrigin = location.origin;<\/script>');
+  frame.contentDocument.close();
+  testing.expectEqual(location.origin, frame.contentWindow.seenOrigin);
+}
+</script>
+
+<script id=fragment_is_dropped>
+{
+  const url = location.href;
+  history.replaceState(null, '', '#fragment');
+  const frame = addFrame();
+  reopen(frame);
+  history.replaceState(null, '', url);
+  expectURL(url, frame);
+}
+</script>
+
+<!-- about:blank inherits the parent's base URL, the opened document doesn't. -->
+<script id=inherited_base_is_dropped>
+{
+  const base = document.createElement('base');
+  base.href = '/assets/';
+  document.head.appendChild(base);
+  const frame = addFrame();
+  testing.expectEqual(new URL('/assets/', location.href).href, frame.contentDocument.baseURI);
+  reopen(frame);
+  base.remove();
+  expectURL(location.href, frame);
+}
+</script>
+
+<script id=open_srcdoc type=module>
+{
+  const state = await testing.async();
+  const frame = await loadFrame({ srcdoc: '<p>srcdoc</p>' });
+  const before = frame.contentWindow.location.href;
+  reopen(frame);
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('about:srcdoc', before);
+    expectURL(location.href, frame);
+  });
+}
+</script>
+
+<script id=open_loaded_page type=module>
+{
+  const state = await testing.async();
+  const frame = await loadFrame({ src: 'support/page.html' });
+  const before = frame.contentWindow.location.pathname;
+  reopen(frame);
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(true, before.endsWith('/support/page.html'));
+    expectURL(location.href, frame);
+  });
+}
+</script>
+
+<!-- The entry document is this one, though the function calling open() belongs
+     to the frame. -->
+<script id=open_through_a_function_of_the_frame type=module>
+{
+  const state = await testing.async();
+  const frame = await loadFrame({ src: 'support/document_open_self.html' });
+  frame.contentWindow.reopen();
+  state.resolve();
+  await state.done(() => expectURL(location.href, frame));
+}
+</script>
+
+<script id=open_itself type=module>
+{
+  const state = await testing.async();
+  const frame = await loadFrame({ src: 'support/document_open_self.html' });
+  const before = frame.contentWindow.location.href;
+  await new Promise((resolve) => {
+    frame.contentWindow.reopened = resolve;
+    frame.contentWindow.reopenLater();
+  });
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('reopened', frame.contentDocument.body.textContent);
+    expectURL(before, frame);
+  });
+}
+</script>

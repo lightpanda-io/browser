@@ -706,7 +706,7 @@ pub fn isCompletelyLoaded(self: *const Frame) bool {
     return self._load_state == .complete and self._load_event_in_progress == false;
 }
 
-fn sameOrigin(a: *const Frame, b: *const Frame) bool {
+pub fn sameOrigin(a: *const Frame, b: *const Frame) bool {
     const a_origin = a.origin orelse return false;
     const b_origin = b.origin orelse return false;
     return std.mem.eql(u8, a_origin, b_origin);
