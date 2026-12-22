@@ -59,6 +59,7 @@
   .style-then-font { font-style: italic; font: 12px serif; }
   .font-important { font-style: oblique !important; font: 12px serif; }
   .font-var { --f: 13px/20px Arial; font: var(--f); }
+  .glued-var { --w: 3px; border-left: var(--w)solid red; }
   .font-broken { font: var(--missing); }
   .flex-two { flex: 2; }
   .flex-none { flex: none; }
@@ -125,6 +126,7 @@
 <div id=font-inline style="font: oblique 12px monospace"></div>
 <div id=font-inline-then style="font: 12px monospace; font-family: serif"></div>
 <div id=font-var class=font-var></div>
+<div id=glued-var class=glued-var></div>
 <div style="font-style: italic"><div id=font-broken class=font-broken></div></div>
 <div id=flex-two class=flex-two></div>
 <div id=flex-none class=flex-none></div>
@@ -204,6 +206,8 @@
   testing.expectEqual('rgb(1, 2, 3)', vars.accentColor);
   testing.expectEqual('italic', vars.fontStyle);
   testing.expectEqual('rgb(4, 5, 6)', vars.caretColor);
+  // A var() ends a token, even with nothing after it: var(--w)solid
+  testing.expectEqual('3px', getComputedStyle($('#glued-var')).borderLeftWidth);
 
   // invalid at computed-value time: unset, so cursor inherits
   testing.expectEqual('help', getComputedStyle($('#broken')).cursor);

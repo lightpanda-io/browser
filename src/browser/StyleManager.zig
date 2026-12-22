@@ -12639,6 +12639,12 @@ fn expandVars(self: *StyleManager, el: *Element, reach: Memos, value: []const u8
             }
         }
         rest = rest[end + 1 ..];
+        // A var() ends a token: var(--w)solid is a width, then solid
+        if (rest.len > 0 and (std.ascii.isAlphanumeric(rest[0]) or rest[0] == '-' or rest[0] == '_' or rest[0] == '#' or rest[0] == '.')) {
+            if (out.append(" ") == false) {
+                return false;
+            }
+        }
     }
     return out.append(rest);
 }
