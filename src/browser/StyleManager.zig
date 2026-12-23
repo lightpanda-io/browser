@@ -223,9 +223,9 @@ dirty: bool = false,
 // flips one rebuilds them (see viewportChanged).
 media_results: std.StringHashMapUnmanaged(bool) = .empty,
 
-// A rule's selector reads the style attribute, so any inline style write can
-// change what it matches.
-reads_style_attribute: bool = false,
+// The compounds reading the style attribute: an inline style write can change
+// what they match.
+style_readers: StyleReaders = .{},
 
 // The attribute names the tracked selectors read. Nested selectors (:is,
 // :not, :has, ...) and pseudo-classes included.
@@ -1072,7 +1072,7 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
         const arguments: []const Selector.Selector = switch (part.*) {
             .attribute => |attr| {
                 if (attr.name.eql(comptime .wrap("style"))) {
-                    self.reads_style_attribute = true;
+                    try self.style_readers.add(allocator, compound, hover.enclosing);
                 }
                 try self.attribute_names.put(allocator, attr.name.str(), {});
                 continue;
@@ -1735,6 +1735,80 @@ const Compounds = struct {
 
     fn matches(self: *const Compounds, el: *Element) bool {
         return self.any or self.keys.matches(el);
+    }
+};
+
+// A style write only changes `div:empty[style]` on an empty div: el has to
+// match the rest of the compound, whatever its style.
+const StyleReaders = struct {
+    // One any element can match, or too many to check on every write
+    any: bool = false,
+    list: std.ArrayList(Reader) = .empty,
+
+    const max_readers = 32;
+
+    const Reader = struct {
+        compound: Selector.Compound,
+        // The one it's an argument of, testing the same element
+        enclosing: ?Selector.Compound,
+    };
+
+    fn add(self: *StyleReaders, allocator: Allocator, compound: Selector.Compound, enclosing: ?Selector.Compound) Allocator.Error!void {
+        if (self.any) {
+            return;
+        }
+        const narrowed = narrows(compound) or (if (enclosing) |outer| narrows(outer) else false);
+        if (narrowed == false or self.list.items.len == max_readers) {
+            self.any = true;
+            return;
+        }
+        try self.list.append(allocator, .{ .compound = compound, .enclosing = enclosing });
+    }
+
+    fn matches(self: *const StyleReaders, el: *Element, frame: *Frame) bool {
+        if (self.any) {
+            return true;
+        }
+        for (self.list.items) |reader| {
+            if (matchesRest(el, reader.compound, frame) == false) {
+                continue;
+            }
+            if (reader.enclosing) |outer| {
+                if (matchesRest(el, outer, frame) == false) {
+                    continue;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    fn matchesRest(el: *Element, compound: Selector.Compound, frame: *Frame) bool {
+        for (compound.parts) |*part| {
+            if (isChecked(part) and SelectorList.matchesPart(el, part, .{ .scope = frame.document.asNode() }, null, frame) == false) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    fn narrows(compound: Selector.Compound) bool {
+        for (compound.parts) |*part| {
+            if (isChecked(part)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The parts read off the element alone, and not its style
+    fn isChecked(part: *const Selector.Part) bool {
+        return switch (part.*) {
+            .id, .class, .tag, .tag_name => true,
+            .attribute => |attr| attr.name.eql(comptime .wrap("style")) == false,
+            .pseudo_class => |pseudo| pseudo == .empty,
+            .universal, .pseudo_element, .never => false,
+        };
     }
 };
 
@@ -3564,7 +3638,7 @@ pub fn inlineStyleWritten(self: *StyleManager, el: *Element, id: properties.Id) 
     if (el.asNode().isConnected() == false) {
         return self.detachedChanged(el.asNode());
     }
-    if (self.rulesPending() or self.reads_style_attribute) {
+    if (self.rulesPending() or self.style_readers.matches(el, self.frame)) {
         return false;
     }
     if (@backingInt(id) >= properties.known_count) {
@@ -3612,7 +3686,7 @@ fn insetOnlyMoves(self: *StyleManager, el: *Element, id: properties.Id) bool {
 /// scoped: the caller reports a full style change.
 pub fn styleAttributeChanged(self: *StyleManager, el: *Element, old: ?[]const u8, new: ?[]const u8) bool {
     self.assertOwns(el);
-    if (self.rulesPending() or self.reads_style_attribute) {
+    if (self.rulesPending() or self.style_readers.matches(el, self.frame)) {
         return false;
     }
     var reach: Memos = .empty;
@@ -4550,7 +4624,7 @@ fn rebuild(self: *StyleManager) !void {
     self.dirty = false;
     errdefer self.dirty = true;
     self.rebuilt = true;
-    self.reads_style_attribute = false;
+    self.style_readers = .{};
     self.reads_form = false;
     self.reads_default = false;
     self.siblings = .{};
@@ -13885,6 +13959,83 @@ test "StyleManager: memo: an inline write it doesn't cascade keeps it" {
     try testing.expectEqual(false, sm.hasDisplayNone(div));
     try style.setProperty("transform", "rotate(5deg)", null, frame);
     try testing.expectEqual(true, sm.hasDisplayNone(div));
+}
+
+test "StyleManager: memo: an inline write only a [style] compound can match drops it" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const sm = &frame._style_manager;
+
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+
+    const Case = struct { css: []const u8, reader: []const u8, other: []const u8, reader_hidden: bool = true };
+    for ([_]Case{
+        .{ .css = ".a[style*=rotate] { display: none }", .reader = "<p class=a></p>", .other = "<p class=b></p>" },
+        .{ .css = "[style*=rotate][data-x=y] { display: none }", .reader = "<p data-x=y></p>", .other = "<p data-x=z></p>" },
+        .{ .css = "p:empty[style*=rotate] { display: none }", .reader = "<p></p>", .other = "<p>x</p>" },
+        .{ .css = "p:is(.a[style*=rotate], .c) { display: none }", .reader = "<p class=a></p>", .other = "<p class=b></p>" },
+        // the argument has only [style]: the enclosing compound narrows it
+        .{ .css = ".a:not([style*=rotate]) { display: none }", .reader = "<p class=a></p>", .other = "<p class=b></p>", .reader_hidden = false },
+    }) |case| {
+        const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
+        try style_el.asNode().setTextContent(case.css, frame);
+        try Frame.parse.htmlAsChildren(frame, body, case.reader);
+        const reader = body.lastChild().?.as(Element);
+        try Frame.parse.htmlAsChildren(frame, body, case.other);
+        const other = body.lastChild().?.as(Element);
+        _ = try body.appendChild(style_el.asNode(), frame);
+
+        try testing.expectEqual(!case.reader_hidden, sm.hasDisplayNone(reader));
+        try testing.expectEqual(false, sm.hasDisplayNone(other));
+
+        const version = frame.page_group.style_version;
+        const style = (try other.getOrCreateStyle(frame)).asCSSStyleDeclaration();
+        try style.setProperty("transform", "rotate(5deg)", null, frame);
+        try other.setAttribute(comptime .wrap("style"), .wrap("transform: rotate(6deg)"), frame);
+        try testing.expectEqual(version, frame.page_group.style_version);
+        try testing.expectEqual(false, sm.hasDisplayNone(other));
+
+        const reader_style = (try reader.getOrCreateStyle(frame)).asCSSStyleDeclaration();
+        try reader_style.setProperty("transform", "rotate(5deg)", null, frame);
+        try testing.expectEqual(case.reader_hidden, sm.hasDisplayNone(reader));
+
+        while (body.firstChild()) |child| {
+            _ = try body.removeChild(child, frame);
+        }
+    }
+}
+
+test "StyleManager: memo: a [style] compound's other parts are read at the write" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const sm = &frame._style_manager;
+
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<p>x</p>");
+    const p = body.firstChild().?.as(Element);
+    const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
+    try style_el.asNode().setTextContent("p:empty[style*=rotate], .a[style*=scale] { display: none }", frame);
+    _ = try body.appendChild(style_el.asNode(), frame);
+    try testing.expectEqual(false, sm.hasDisplayNone(p));
+
+    // Neither matches yet: the write keeps the memo, what comes after drops it
+    const style = (try p.getOrCreateStyle(frame)).asCSSStyleDeclaration();
+    try style.setProperty("transform", "rotate(5deg) scale(2)", null, frame);
+    try testing.expectEqual(false, sm.hasDisplayNone(p));
+    try p.setAttribute(comptime .wrap("class"), comptime .wrap("a"), frame);
+    try testing.expectEqual(true, sm.hasDisplayNone(p));
+    try p.setAttribute(comptime .wrap("class"), comptime .wrap("b"), frame);
+    try testing.expectEqual(false, sm.hasDisplayNone(p));
+    _ = try p.asNode().removeChild(p.asNode().firstChild().?, frame);
+    try testing.expectEqual(true, sm.hasDisplayNone(p));
 }
 
 test "StyleManager: memo: validity pseudo-classes read only listed attributes" {
