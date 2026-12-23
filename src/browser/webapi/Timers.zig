@@ -31,8 +31,15 @@ const log = lp.log;
 const CLAMP_MS = 4;
 const CLAMP_NESTING = 5;
 
-// Throttle rAF loops past BLOCKING_NESTING to 4 Hz.
-const RAF_THROTTLE_MS: u32 = 250;
+// rAF loops slow down in two steps. Past BLOCKING_NESTING they run at 60 Hz,
+// which is still quick enough for Puppeteer and Playwright, whose
+// waitForFunction polls with nested rAF, and for animations that count frames.
+const RAF_THROTTLE_MS = 16;
+
+// A loop that's still going after this many frames is most likely a
+// render loop that never ends, it drops to 4 Hz.
+const RAF_IDLE_NESTING = 160;
+const RAF_IDLE_THROTTLE_MS = 250;
 
 // Once we hit this depth, tasks are scheduled with blocks_done = false. This
 // prevents, for example, a setTimeout that sets itself, from blocking the Runner
@@ -66,7 +73,7 @@ _nesting_level: u8 = 0,
 
 // Consecutive requestAnimationFrame depth (spans runMicrotasks; separate from
 // _in_animation_frame so microtasks don't cut settled attribution).
-_raf_depth: u8 = 0,
+_raf_depth: u16 = 0,
 
 _in_animation_frame: bool = false,
 
@@ -126,11 +133,13 @@ pub fn schedule(
     self._timer_id = timer_id;
 
     const nesting = @min(self._nesting_level + 1, BLOCKING_NESTING + 1);
-    const raf_depth: u8 = if (opts.mode == .animation_frame)
-        @min(self._raf_depth + 1, BLOCKING_NESTING + 1)
+    const raf_depth: u16 = if (opts.mode == .animation_frame)
+        @min(self._raf_depth + 1, RAF_IDLE_NESTING + 1)
     else
         0;
-    const delay = if (raf_depth > BLOCKING_NESTING)
+    const delay = if (raf_depth > RAF_IDLE_NESTING)
+        @max(delay_ms, RAF_IDLE_THROTTLE_MS)
+    else if (raf_depth > BLOCKING_NESTING)
         @max(delay_ms, RAF_THROTTLE_MS)
     else if (nesting > CLAMP_NESTING and delay_ms < CLAMP_MS)
         CLAMP_MS
@@ -245,7 +254,7 @@ const ScheduleCallback = struct {
     // The nesting of this task. When it executes, this nesting will become
     // the Timer's _nesting_level so that any new timers will become nesting + 1
     nesting: u8,
-    raf_depth: u8,
+    raf_depth: u16,
 
     cb: js.Function.Global,
 
@@ -358,24 +367,31 @@ fn evalTest(frame: anytype, comptime T: type, src: []const u8) !T {
     }
     const val = try ls.local.exec(src, null);
     return switch (T) {
-        u32 => val.toU32(),
         bool => val.toBool(),
         else => @compileError("unsupported eval type"),
     };
 }
 
-fn expectThrottledRaf(src: []const u8, counter: []const u8) !void {
+fn pendingRafDepth(timers: *const Timers) ?u16 {
+    var it = timers._callbacks.valueIterator();
+    while (it.next()) |callback| {
+        if (callback.*.mode == .animation_frame) {
+            return callback.*.raf_depth;
+        }
+    }
+    return null;
+}
+
+fn expectThrottledRaf(src: []const u8, done: [:0]const u8) !void {
     var page = try testing.pageTest("mcp_actions.html", .{});
     defer page.close();
     const frame = page.frame().?;
     var runner = page.session.runner(.{});
 
-    const before = lp.datetime.milliTimestamp(.boot);
     try evalTest(frame, void, src);
-    try runner.waitForFrame(page.frame_id, 500, .{ .until = .done });
-    try testing.expectEqual(@as(u32, BLOCKING_NESTING), try evalTest(frame, u32, counter));
-    const run_at = frame.js.scheduler.nextTimedRunAt() orelse return error.MissingThrottledRaf;
-    try testing.expect(run_at >= before + RAF_THROTTLE_MS);
+    try runner.waitForScript(page.frame_id, done, 2000);
+    const depth = pendingRafDepth(&frame.window._timers) orelse return error.MissingRaf;
+    try testing.expect(depth > BLOCKING_NESTING);
 }
 
 test "Timers: deeply nested requestAnimationFrame loops are throttled" {
@@ -385,7 +401,7 @@ test "Timers: deeply nested requestAnimationFrame loops are throttled" {
         \\  window._frames++;
         \\  requestAnimationFrame(step);
         \\});
-    , "window._frames");
+    , "window._frames >= 10");
 
     try expectThrottledRaf(
         \\window._micro_frames = 0;
@@ -393,7 +409,7 @@ test "Timers: deeply nested requestAnimationFrame loops are throttled" {
         \\  window._micro_frames++;
         \\  Promise.resolve().then(() => requestAnimationFrame(step));
         \\});
-    , "window._micro_frames");
+    , "window._micro_frames >= 10");
 
     try expectThrottledRaf(
         \\window._await_frames = 0;
@@ -402,7 +418,37 @@ test "Timers: deeply nested requestAnimationFrame loops are throttled" {
         \\  await Promise.resolve();
         \\  requestAnimationFrame(step);
         \\});
-    , "window._await_frames");
+    , "window._await_frames >= 10");
+}
+
+test "Timers: requestAnimationFrame delay steps" {
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    const timers = &frame.window._timers;
+    defer timers._raf_depth = 0;
+
+    const cases = [_]struct { depth: u16, delay: u64 }{
+        .{ .depth = 0, .delay = 5 },
+        .{ .depth = BLOCKING_NESTING - 1, .delay = 5 },
+        .{ .depth = BLOCKING_NESTING, .delay = RAF_THROTTLE_MS },
+        .{ .depth = RAF_IDLE_NESTING - 1, .delay = RAF_THROTTLE_MS },
+        .{ .depth = RAF_IDLE_NESTING, .delay = RAF_IDLE_THROTTLE_MS },
+        .{ .depth = RAF_IDLE_NESTING + 1, .delay = RAF_IDLE_THROTTLE_MS },
+    };
+    for (cases) |case| {
+        frame.js.scheduler.reset();
+        timers.reset();
+        timers._raf_depth = case.depth;
+
+        const before = lp.datetime.milliTimestamp(.boot);
+        try evalTest(frame, void, "requestAnimationFrame(() => {});");
+        const after = lp.datetime.milliTimestamp(.boot);
+
+        const run_at = frame.js.scheduler.nextTimedRunAt() orelse return error.MissingRaf;
+        try testing.expect(run_at >= before + case.delay);
+        try testing.expect(run_at <= after + case.delay);
+    }
 }
 
 test "Timers: awaited requestAnimationFrame chain stays tracked for settled" {
@@ -434,7 +480,6 @@ test "Timers: deeply nested worker requestAnimationFrame loop is throttled" {
     const frame = page.frame().?;
     var runner = page.session.runner(.{});
 
-    const before = lp.datetime.milliTimestamp(.boot);
     try evalTest(frame, void,
         \\window._worker_done = false;
         \\const blob = new Blob([`
@@ -451,8 +496,8 @@ test "Timers: deeply nested worker requestAnimationFrame loop is throttled" {
     try runner.waitForScript(frame._frame_id, "window._worker_done === true", 1000);
     try testing.expectEqual(@as(usize, 1), frame.workers.items.len);
     const wgs = frame.workers.items[0]._worker_scope.?._proto;
-    const worker_run_at = wgs.js.scheduler.nextTimedRunAt() orelse return error.MissingWorkerRaf;
-    try testing.expect(worker_run_at >= before + RAF_THROTTLE_MS);
+    const depth = pendingRafDepth(&wgs._timers) orelse return error.MissingWorkerRaf;
+    try testing.expect(depth > BLOCKING_NESTING);
 }
 
 test "Timers: setTimeout resets consecutive requestAnimationFrame throttle depth" {
@@ -474,6 +519,6 @@ test "Timers: setTimeout resets consecutive requestAnimationFrame throttle depth
         \\tick(12);
     );
     try runner.waitForScript(frame._frame_id, "window._raf_scheduled === true", 2000);
-    const delay_ms = frame.js.scheduler.msToNext() orelse return error.MissingRaf;
-    try testing.expect(delay_ms < RAF_THROTTLE_MS);
+    const depth = pendingRafDepth(&frame.window._timers) orelse return error.MissingRaf;
+    try testing.expectEqual(1, depth);
 }
