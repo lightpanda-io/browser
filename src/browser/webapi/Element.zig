@@ -2270,9 +2270,9 @@ pub const LineCursor = struct {
         const style_manager = &owner._style_manager;
         if (self.mode == .row) {
             if (self.text) |t| {
-                if (style_manager.flexWraps(t.parent)) {
+                if (style_manager.wrappingRow(t.parent)) |row| {
                     if (node.is(Element)) |el| {
-                        if (layout.wrappedLeft(el, t.parent, owner)) |x| {
+                        if (layout.wrappedLeft(el, row, owner)) |x| {
                             return x;
                         }
                     }
@@ -2285,7 +2285,8 @@ pub const LineCursor = struct {
             break :blk space;
         };
         if (self.mode == .row and self.gap == null) {
-            self.gap = if (self.text) |t| style_manager.gap(t.parent, .width) else 0;
+            // A display: contents parent's children are its box parent's items
+            self.gap = if (self.text) |t| style_manager.gap(style_manager.boxElement(t.parent) orelse t.parent, .width) else 0;
         }
         while (self.next) |s| : (self.next = s.flatNextSibling(self.frame)) {
             if (s == node) break;

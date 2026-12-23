@@ -942,8 +942,13 @@ const RowItems = struct {
 // run of text between items is an item of its own. boxOffset caches each
 // child's top with whether it starts its line (the column slot: 0 for a line
 // start), so a later walk resumes at the start of a line (wrapResumePoint).
+// A display: contents child has no box: its children are the row's items, and
+// take the positions after it (see LayoutMemo.nextInFlow).
 const WrapWalk = struct {
+    row: *Element,
     next: ?*Node,
+    // Whether the walk can be in a display: contents child
+    through: bool,
     available: f64,
     gap: f64,
     row_gap: f64,
@@ -986,8 +991,10 @@ const WrapWalk = struct {
         const style_manager = &owner._style_manager;
         // Its items' widths don't size each other (rowFit, grownWidth say
         // when they do), but their lines and its height follow them
-        style_manager.layout_memo.setWrapsItems(row);
+        const through = style_manager.layout_memo.setWrapsItems(row);
         return .{
+            .row = row,
+            .through = through,
             .next = row.asNode().flatFirstChild(owner),
             .available = innerWidth(row, owner),
             .gap = style_manager.gap(row, .width),
@@ -1010,14 +1017,24 @@ const WrapWalk = struct {
             return self.placeElement(el, owner);
         }
         while (self.next) |node| {
-            self.next = node.flatNextSibling(owner);
             const el = node.is(Element) orelse {
                 if (node.is(Node.CData.Text)) |data| {
+                    if (self.through) {
+                        if (self.leaveText(node, owner)) |run| {
+                            return run;
+                        }
+                    }
                     self.text.add(data.ownData(), owner);
                 }
+                self.next = self.after(node, owner);
                 continue;
             };
-            switch (style_manager.flowRole(el)) {
+            const role = style_manager.flowRole(el);
+            if (role == .line and style_manager.flowsThrough(el)) {
+                return self.enter(el, owner);
+            }
+            self.next = self.after(node, owner);
+            switch (role) {
                 .none, .out_of_flow => {
                     self.position += 1;
                     return .{ .el = el, .position = self.position - 1, .item = false, .top = self.top };
@@ -1033,6 +1050,44 @@ const WrapWalk = struct {
             return self.placeElement(el, owner);
         }
         return self.textRun(owner);
+    }
+
+    // The node after `node`, not going into it
+    fn after(self: *const WrapWalk, node: *Node, owner: *Frame) ?*Node {
+        return if (self.through) self.afterThrough(node, owner) else node.flatNextSibling(owner);
+    }
+
+    // noinline, like the two below: few rows have display: contents children,
+    // and the walk of the others pays for a bigger step()
+    noinline fn afterThrough(self: *const WrapWalk, node: *Node, owner: *Frame) ?*Node {
+        return flowNext(node, self.row, false, owner);
+    }
+
+    // Goes into a display: contents child, after the text before it
+    noinline fn enter(self: *WrapWalk, el: *Element, owner: *Frame) Step {
+        if (self.textRun(owner)) |run| {
+            // step() comes back to el
+            return run;
+        }
+        owner._style_manager.layout_memo.setWalksThrough(self.row);
+        self.through = true;
+        self.next = flowNext(el.asNode(), self.row, true, owner);
+        self.position += 1;
+        return .{ .el = el, .position = self.position - 1, .item = false, .top = self.top };
+    }
+
+    // Each parent's text is a run of its own, as in GrowLine: the one before
+    // `node`, a text node, when that's another parent's
+    noinline fn leaveText(self: *WrapWalk, node: *Node, owner: *Frame) ?Step {
+        const parent = node.flatParent(owner).?.as(Element);
+        if (parent == self.text.parent) {
+            return null;
+        }
+        if (self.textRun(owner)) |run| {
+            return run;
+        }
+        self.text = .{ .parent = parent };
+        return null;
     }
 
     // The text since the last item, as an item: snapped to Chrome's 1/64px
@@ -1107,7 +1162,7 @@ fn walkWrapped(self: *Element, row: *Element, comptime whole_line: bool, owner: 
     const start = contentStart(row, .height, owner);
     var walk: WrapWalk = .init(row, owner);
     var placed: u32 = 0;
-    if (wrapResumePoint(self, row, start, owner)) |point| {
+    if (wrapResumePoint(self, row, start, walk.through, owner)) |point| {
         walk.resumeAt(point);
         // The children replayed up to there keep the offsets they have
         placed = style_manager.layout_memo.getCachedPlaced(row);
@@ -1152,7 +1207,7 @@ fn walkWrapped(self: *Element, row: *Element, comptime whole_line: bool, owner: 
 // Like gridResumePoint: the nearest child before self that starts a line and
 // has its offset cached. A run of text starting a line isn't one: the walk
 // then resumes at a line before.
-fn wrapResumePoint(self: *Element, row: *Element, start: f64, owner: *Frame) ?ResumePoint {
+fn wrapResumePoint(self: *Element, row: *Element, start: f64, through: bool, owner: *Frame) ?ResumePoint {
     const style_manager = &owner._style_manager;
     if (style_manager.layout_memo.getCachedPlaced(row) == 0) {
         return null;
@@ -1162,10 +1217,30 @@ fn wrapResumePoint(self: *Element, row: *Element, start: f64, owner: *Frame) ?Re
         // Slotted nodes aren't DOM siblings, the others aren't laid out
         return null;
     }
+    if (through or self_node._parent != row.asNode()) {
+        return wrapResumeWalk(true, self, row, start, owner);
+    }
+    return wrapResumeWalk(false, self, row, start, owner);
+}
+
+// `through`: see resumeWalk
+fn wrapResumeWalk(comptime through: bool, self: *Element, row: *Element, start: f64, owner: *Frame) ?ResumePoint {
+    const style_manager = &owner._style_manager;
     var cached = false;
-    var previous = self_node.previousSibling();
-    while (previous) |node| : (previous = node.previousSibling()) {
+    var previous = wrapPrevious(through, self.asNode(), row);
+    while (previous) |step| {
+        const node = step.node;
+        previous = wrapPrevious(through, node, row);
         const el = node.is(Element) orelse continue;
+        if (through and step.out == false and style_manager.flowsThrough(el)) {
+            // On to its last child, where the DOM is the flat tree
+            if (el._flags.shadow_host or node.is(Element.Html.Slot) != null) {
+                return null;
+            }
+            if (node.lastChild()) |last| {
+                previous = .{ .node = last, .out = false };
+            }
+        }
         const placement = style_manager.layout_memo.getCachedPlacement(el, row) orelse {
             if (cached) {
                 // The cached prefix ends nowhere but at its start
@@ -1179,6 +1254,13 @@ fn wrapResumePoint(self: *Element, row: *Element, start: f64, owner: *Frame) ?Re
         }
     }
     return null;
+}
+
+inline fn wrapPrevious(comptime through: bool, node: *Node, row: *Element) ?FlowStep {
+    if (comptime through) {
+        return flowPrevious(node, row);
+    }
+    return .{ .node = node.previousSibling() orelse return null, .out = false };
 }
 
 // The height of the line an item of a wrapping row is on. Its line's other
@@ -1197,13 +1279,15 @@ fn wrappedLineHeight(self: *Element, row: *Element, owner: *Frame) ?f64 {
 
 /// An item's left edge in a wrapping row, from the row's content left: on
 /// its line, after the free space the line's auto margins or justify-content
-/// place there. Null when el isn't one of the row's items.
+/// place there. Null when el isn't one of the row's items. `row` is its box
+/// parent: the ones between are display: contents.
 pub fn wrappedLeft(el: *Element, row: *Element, owner: *Frame) ?f64 {
     const style_manager = &owner._style_manager;
     const item = walkWrapped(el, row, true, owner) orelse return null;
     const s = item.step;
     if (s.item == false) {
-        return null;
+        // A display: contents child's children are placed from the row
+        return if (style_manager.flowsThrough(el)) 0 else null;
     }
     const line = item.line;
     const free = @max(0, item.available - line.width);
@@ -1335,7 +1419,7 @@ const GrowLine = struct {
             if (items.text_width > 0) {
                 self.add(items.text_width, owner);
             }
-            if (style_manager.widthSizing(el) == .contents and el.getElementAxis(owner, .width).explicit == false) {
+            if (style_manager.widthSizing(el) == .contents and (self.wraps or el.getElementAxis(owner, .width).explicit == false)) {
                 self.addItems(el, owner);
                 continue;
             }
@@ -1461,14 +1545,13 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
 
     const child_flow = style_manager.childFlow(self);
     const in_row = child_flow != .block;
+    // A display: contents box's children are its box parent's items
+    const row_box = if (child_flow == .row) style_manager.boxElement(self) orelse self else self;
     // A wrapping grid's columns aren't counted: its items are summed as one
     // line, already more than it takes
-    const gap = if (child_flow == .row) style_manager.gap(self, .width) else 0;
+    const gap = if (child_flow == .row) style_manager.gap(row_box, .width) else 0;
     // At its least, a wrapping flex row has each item on its own line
-    const item_per_line = if (comptime mode == .min) blk: {
-        const row = style_manager.flexRow(self) orelse break :blk false;
-        break :blk row.wraps;
-    } else false;
+    const item_per_line = if (comptime mode == .min) style_manager.flexWraps(row_box) else false;
     var widest: f64 = 0;
     var line: f64 = 0;
     var text: LineText(mode) = .{ .parent = self };
@@ -2396,15 +2479,15 @@ noinline fn placeOffset(self: *Element, parent: *Element, owner: *Frame) f64 {
     return placeChild(self, parent, owner).offset;
 }
 
-// The box in whose block flow a "display: contents" element's children go, in
-// its place.
+// The box in whose block flow, or on whose lines (a wrapping flex row), a
+// "display: contents" element's children go, in its place.
 fn throughBox(el: *Element, owner: *Frame) ?*Element {
     const style_manager = &owner._style_manager;
     if (style_manager.flowsThrough(el) == false) {
         return null;
     }
     const box = style_manager.boxParent(el) orelse return null;
-    return if (style_manager.childFlow(box) == .block) box else null;
+    return if (style_manager.childFlow(box) == .block or style_manager.flexWraps(box)) box else null;
 }
 
 /// The node after `node` in `parent`'s block flow: into a display: contents
@@ -2818,11 +2901,6 @@ pub fn boxHeight(self: *Element, owner: *Frame) f64 {
         return natural;
     }
     const row = style_manager.boxParent(self) orelse return natural;
-    if (self.asNode().flatTreeParentElement(owner) != row) {
-        // Under a display: contents child, which the row's walk measures
-        // whole, self in it: asking for its line would measure it again
-        return natural;
-    }
     if (self.getElementAxis(owner, .height).explicit) {
         return natural;
     }
@@ -3339,6 +3417,11 @@ fn measureContentHeight(self: *Element, owner: *Frame) f64 {
     var keeps_newlines: ?bool = null;
 
     var flow: Flow = .of(self, owner);
+    if (flow.mode == .row and style_manager.wrappingRow(self) != null) {
+        // display: contents: its children are on the lines of its box parent,
+        // whose height they can take
+        return 0;
+    }
     var next = self.asNode().flatFirstChild(owner);
     // Whether next goes into the node (see flowNext)
     var through = false;
