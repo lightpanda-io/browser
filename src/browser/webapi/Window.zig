@@ -278,6 +278,10 @@ fn getNavigator(self: *Window) *Navigator {
     return &self._navigator;
 }
 
+fn setClientInformation(self: *Window, value: js.Value) void {
+    self.replaceGlobalProperty(value, "clientInformation");
+}
+
 fn getScheduler(self: *Window) *Scheduler {
     return &self._scheduler;
 }
@@ -770,14 +774,17 @@ pub fn close(self: *Window) void {
 // navigator.onLine changed (see Session.setOffline). Nothing for a window that
 // was closed or removed.
 pub fn fireOnlineChange(frame: *Frame, offline: bool) !void {
+    return fireSimpleEvent(frame, if (offline) "offline" else "online", "online change");
+}
+
+fn fireSimpleEvent(frame: *Frame, name: []const u8, comptime context: []const u8) !void {
     if (frame.window._closed) {
         return;
     }
     const target = frame.window.asEventTarget();
-    const name = if (offline) "offline" else "online";
     if (frame._event_manager.hasDirectListeners(target, name)) {
         const event = try Event.initTrusted(.wrap(name), .{}, frame.page);
-        try frame._event_manager.dispatchDirect(target, event, .{ .context = "online change" });
+        try frame._event_manager.dispatchDirect(target, event, .{ .context = context });
     }
 }
 
@@ -787,6 +794,29 @@ pub fn blur(_: *Window) void {}
 pub fn stop(self: *Window) void {
     const frame = self._frame.get() orelse return;
     frame.stopLoading();
+}
+
+fn print(self: *Window) !void {
+    const frame = self._frame.get() orelse return;
+    if (frame._print_state == .printing) {
+        return;
+    }
+    if (frame.isCompletelyLoaded() == false) {
+        // Frame._documentIsComplete does it, once, however many calls there were.
+        frame._print_state = .requested;
+        return;
+    }
+    return firePrintEvents(frame);
+}
+
+// There's nothing to print to. Pages see what they'd see from a user who
+// dismisses the print dialog: many wait for afterprint to clean up or close.
+pub fn firePrintEvents(frame: *Frame) !void {
+    frame._print_state = .printing;
+    defer frame._print_state = .idle;
+
+    try fireSimpleEvent(frame, "beforeprint", "before print");
+    try fireSimpleEvent(frame, "afterprint", "after print");
 }
 
 // postMessage(message, targetOrigin, transfer) or postMessage(message, options).
@@ -1307,6 +1337,7 @@ pub const JsApi = struct {
     pub const window = bridge.accessor(Window.getWindow, null, .{});
     pub const parent = bridge.accessor(Window.getParent, Window.setParent, .{});
     pub const navigator = bridge.accessor(Window.getNavigator, null, .{});
+    pub const clientInformation = bridge.accessor(Window.getNavigator, Window.setClientInformation, .{});
     pub const scheduler = bridge.accessor(Window.getScheduler, null, .{});
     pub const screen = bridge.accessor(Window.getScreen, Window.setScreen, .{});
     pub const visualViewport = bridge.accessor(Window.getVisualViewport, Window.setVisualViewport, .{});
@@ -1492,6 +1523,7 @@ pub const JsApi = struct {
     pub const focus = bridge.function(Window.focus, .{});
     pub const blur = bridge.function(Window.blur, .{});
     pub const stop = bridge.function(Window.stop, .{});
+    pub const print = bridge.function(Window.print, .{});
 
     pub const alert = bridge.function(struct {
         fn alert(win: *const Window, message: ?[]const u8) void {

@@ -28,6 +28,12 @@
   }
 </script>
 
+<script id="client_information">
+  {
+    testing.expectEqual(true, window.clientInformation === navigator);
+  }
+</script>
+
 <script id="devicePixelRatio">
   {
     testing.expectEqual(1, window.devicePixelRatio);

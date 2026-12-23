@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<body></body>
+<script src="../testing.js"></script>
+
+<!--
+A handler can also remove a frame whose print() waited for it to load. Not in
+print.html: in Chrome, a frame's print() fires beforeprint in its parent too.
+-->
+<script id=removed_loading_frame type=module>
+  const state = await testing.async();
+  const events = [];
+  const frame = document.createElement('iframe');
+  const printed = new Promise((resolve) => {
+    window.printEvent = (type) => {
+      events.push(type);
+      frame.remove();
+      resolve();
+    };
+  });
+  frame.onload = () => events.push('iframe load');
+  frame.srcdoc = `<script>
+    onbeforeprint = () => parent.printEvent('beforeprint');
+    onafterprint = () => parent.printEvent('afterprint');
+    print();
+  <\/script>`;
+  document.body.append(frame);
+  await printed;
+  // afterprint, if it wrongly came, would come synchronously after beforeprint
+  await new Promise((r) => setTimeout(r));
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['iframe load', 'beforeprint'], events);
+  });
+</script>

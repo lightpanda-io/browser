@@ -47,6 +47,8 @@ onmessage = async function(event) {
       no_register_protocol_handler: navigator.registerProtocolHandler === undefined,
       no_model_context: navigator.modelContext === undefined,
       no_send_beacon: navigator.sendBeacon === undefined,
+      no_product_sub: navigator.productSub === undefined,
+      no_pdf_viewer_enabled: navigator.pdfViewerEnabled === undefined,
       no_cookie_enabled: navigator.cookieEnabled === undefined,
     };
     postMessage({ ok: true, results });
