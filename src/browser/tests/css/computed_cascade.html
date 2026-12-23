@@ -59,7 +59,8 @@
   .style-then-font { font-style: italic; font: 12px serif; }
   .font-important { font-style: oblique !important; font: 12px serif; }
   .font-var { --f: 13px/20px Arial; font: var(--f); }
-  .glued-var { --w: 3px; border-left: var(--w)solid red; }
+  .glued-var { --w: 3px; border-left: var(--w)solid red; --s: "hi"; --i: foo; --glued-string: var(--s)bar; --glued-hash: var(--w)#fff; --glued-dot: var(--w).5px; --glued-ident: var(--i)bar; }
+  .glued-calc { --w: 100px; width: calc(var(--w)- 20px); }
   .font-broken { font: var(--missing); }
   .flex-two { flex: 2; }
   .flex-none { flex: none; }
@@ -127,6 +128,7 @@
 <div id=font-inline-then style="font: 12px monospace; font-family: serif"></div>
 <div id=font-var class=font-var></div>
 <div id=glued-var class=glued-var></div>
+<div style="width: 200px"><div id=glued-calc class=glued-calc></div></div>
 <div style="font-style: italic"><div id=font-broken class=font-broken></div></div>
 <div id=flex-two class=flex-two></div>
 <div id=flex-none class=flex-none></div>
@@ -207,7 +209,19 @@
   testing.expectEqual('italic', vars.fontStyle);
   testing.expectEqual('rgb(4, 5, 6)', vars.caretColor);
   // A var() ends a token, even with nothing after it: var(--w)solid
-  testing.expectEqual('3px', getComputedStyle($('#glued-var')).borderLeftWidth);
+  const glued = getComputedStyle($('#glued-var'));
+  testing.expectEqual('3px', glued.borderLeftWidth);
+  testing.expectEqual('solid', glued.borderLeftStyle);
+  testing.expectEqual('rgb(255, 0, 0)', glued.borderLeftColor);
+  // A custom property's own value keeps its tokens as written; two idents
+  // meeting get an empty comment between them
+  testing.expectEqual('"hi"bar', glued.getPropertyValue('--glued-string'));
+  testing.expectEqual('3px#fff', glued.getPropertyValue('--glued-hash'));
+  // .5px is kept as 0.5px: without the comment it would read as 3px0
+  testing.expectEqual('3px/**/0.5px', glued.getPropertyValue('--glued-dot'));
+  testing.expectEqual('foo/**/bar', glued.getPropertyValue('--glued-ident'));
+  // calc() with no space before its -: invalid, so auto (not 80px)
+  testing.expectEqual(200, $('#glued-calc').getBoundingClientRect().width);
 
   // invalid at computed-value time: unset, so cursor inherits
   testing.expectEqual('help', getComputedStyle($('#broken')).cursor);
