@@ -225,7 +225,7 @@ pub fn handleInitialize(self: *Self, req: protocol.Request) !void {
             .resources = .{},
             .tools = .{},
         },
-        .serverInfo = .{ .name = "lightpanda", .version = "0.1.0" },
+        .serverInfo = .{ .name = "lightpanda", .version = lp.build_config.version },
         .instructions = lp.tools.driver_guidance,
     });
 }
@@ -387,7 +387,14 @@ test "MCP.Server - Integration: synchronous smoke test" {
 
     try router.processRequests(server, &in_reader);
 
-    try testing.expectJson(.{ .jsonrpc = "2.0", .id = 1, .result = .{ .protocolVersion = "2024-11-05" } }, out_alloc.writer.buffered());
+    try testing.expectJson(.{
+        .jsonrpc = "2.0",
+        .id = 1,
+        .result = .{
+            .protocolVersion = "2024-11-05",
+            .serverInfo = .{ .name = "lightpanda", .version = lp.build_config.version },
+        },
+    }, out_alloc.writer.buffered());
 }
 
 test "MCP.Server - initialize negotiates the protocol version" {
