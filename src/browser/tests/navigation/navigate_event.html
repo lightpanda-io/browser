@@ -1,4 +1,6 @@
 <!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 <!--
   navigate_event_target.html doesn't exist on purpose: every navigation to it
@@ -627,17 +629,19 @@
     });
     const e = events[0];
     testing.expectTrue(e.canIntercept);
+    // Chrome prefixes the messages with "Failed to execute 'scroll' on
+    // 'NavigateEvent': ".
     testing.expectEqual('InvalidStateError', scroll_before_intercept.name);
-    testing.expectEqual('intercept() must be called before scroll()', scroll_before_intercept.message);
+    testing.expectTrue(scroll_before_intercept.message.endsWith('intercept() must be called before scroll()'));
     testing.expectTrue(handler_type_error instanceof TypeError);
     testing.expectEqual('InvalidStateError', scroll_after_failed_handler.name);
-    testing.expectEqual('intercept() must be called before scroll()', scroll_after_failed_handler.message);
+    testing.expectTrue(scroll_after_failed_handler.message.endsWith('intercept() must be called before scroll()'));
     testing.expectEqual('InvalidStateError', scroll_before_commit.name);
-    testing.expectEqual('scroll() may only be called once the navigation has committed', scroll_before_commit.message);
+    testing.expectTrue(scroll_before_commit.message.endsWith('scroll() may not be called before commit.'));
 
     testing.withError((err) => {
       testing.expectEqual('InvalidStateError', err.name);
-      testing.expectEqual('intercept() may only be called while the navigate event is being dispatched.', err.message);
+      testing.expectTrue(err.message.endsWith('intercept() may only be called while the navigate event is being dispatched.'));
     }, () => e.intercept());
   }
 </script>
