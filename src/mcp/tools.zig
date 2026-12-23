@@ -269,10 +269,24 @@ fn dispatchBrowserTool(
 
     const active = server.active_session;
     var result = browser_tools.call(arena, active.session, &active.registry, name, arguments, .{ .inline_image = true, .nav_note = true, .page_tools_seen = &active.page_tools_seen, .tree_seen = &active.tree_seen, .source = .mcp }) catch |err| {
+        if (Server.clearTerminated(active)) {
+            return sendToolResult(server, id, .{
+                .text = terminated_message,
+                .is_error = true,
+                .failure = .timeout,
+            });
+        }
         // Bad arguments too: the spec asks for them in-band, so the model can
         // correct the call.
         return sendToolResult(server, id, .{ .text = browser_tools.errorMessage(err), .is_error = true, .failure = browser_tools.errorCode(err) });
     };
+    if (Server.clearTerminated(active)) {
+        return sendToolResult(server, id, .{
+            .text = terminated_message,
+            .is_error = true,
+            .failure = .timeout,
+        });
+    }
 
     // Here and not in the tool: scripts and the agent read the status
     // themselves, and a 404 must not throw in `page.goto`.
@@ -287,6 +301,8 @@ fn dispatchBrowserTool(
     }
     try sendToolResult(server, id, result);
 }
+
+const terminated_message = "Script execution was terminated (watchdog or JS heap limit). JavaScript has been reset for subsequent calls.";
 
 fn sendToolResult(server: *Server, id: std.json.Value, result: browser_tools.ToolResult) !void {
     const error_code: ?[]const u8 = if (result.errorCode()) |code| @tagName(code) else null;
@@ -2692,6 +2708,48 @@ test "MCP - click and hover accept a text node's backendNodeId and reject docume
     defer try_catch.deinit();
     const result = try ls.local.exec("window.clicked === true && window.hovered === true", null);
     try testing.expect(result.isTrue());
+}
+
+test "MCP - recovers JS execution after watchdog termination" {
+    testing.expectLog(&.{.watchdog});
+    const aa = testing.arena_allocator;
+
+    var out: std.Io.Writer.Allocating = .init(aa);
+    const server = try testLoadPage("about:blank", &out.writer);
+    defer server.deinit();
+
+    const Hook = struct {
+        env: *lp.js.Env,
+        fn onConsole(ctx: *anyopaque, _: *const lp.Notification.ConsoleMessage) !void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.env.requestTerminateForStall(31_000);
+        }
+    };
+    var hook: Hook = .{ .env = &server.active_session.browser.env };
+    try server.active_session.session.notification.register(.console_message, &hook, Hook.onConsole);
+    defer server.active_session.session.notification.unregister(.console_message, &hook);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa,
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"evaluate","arguments":{"script":"console.log('stall'); for (;;) {}"}}}
+    );
+    try testing.expect(std.mem.find(u8, out.written(), "\"isError\":true") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "watchdog") != null);
+
+    // Unregister before loading the next page so recovery is tested cleanly.
+    server.active_session.session.notification.unregister(.console_message, &hook);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa,
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"markdown","arguments":{"url":"data:text/html,<h1>Tent</h1><p id=price>Loading the price...</p><script>price.textContent = 'Price: 42 EUR'</script>"}}}
+    );
+    try testing.expect(std.mem.find(u8, out.written(), "Price: 42 EUR") != null);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa,
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"evaluate","arguments":{"script":"price.textContent"}}}
+    );
+    try testing.expectEqual("Price: 42 EUR", try testToolText(aa, out.written()));
 }
 
 test "MCP - findElement" {
