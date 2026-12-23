@@ -2231,10 +2231,10 @@ pub const LineCursor = struct {
     }
 
     /// offsetOf, going on from the last read of this line when `node` is a
-    /// little further along it (see StyleManager.LineResume).
+    /// little further along it (see LayoutMemo.LineResume).
     pub fn resumed(parent: *Node, mode: Mode, node: *Node, owner: *Frame, frame: *Frame) f64 {
         const style_manager = &owner._style_manager;
-        if (style_manager.lineResume(parent)) |saved| {
+        if (style_manager.layout_memo.lineResume(parent)) |saved| {
             if (saved.mode == mode and saved.reaches(node, frame)) {
                 saved.frame = frame;
                 return saved.offsetOf(node, owner);
@@ -2242,7 +2242,7 @@ pub const LineCursor = struct {
         }
         var cursor: LineCursor = .init(parent, mode, frame);
         const x = cursor.offsetOf(node, owner);
-        style_manager.setLineResume(parent, &cursor);
+        style_manager.layout_memo.setLineResume(parent, &cursor);
         return x;
     }
 
