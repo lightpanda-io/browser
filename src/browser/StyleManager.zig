@@ -9789,7 +9789,7 @@ pub const Calc = struct {
     // is in the high f16's), so it's never a NaN to compare.
     const Packed = packed struct(u32) { px: f16, coefficient: f16 };
 
-    fn isCalc(text: []const u8) bool {
+    pub fn isCalc(text: []const u8) bool {
         inline for (.{ "calc(", "min(", "max(", "clamp(" }) |name| {
             if (std.ascii.startsWithIgnoreCase(text, name)) return true;
         }
@@ -9906,17 +9906,26 @@ pub const Calc = struct {
         // min(), max() and clamp(min, value, max) of values in one unit:
         // min(100%, 50%) is 50%. Of different units (min(100%, 500px)) it
         // depends on what the % is of, which a Length doesn't hold: null.
+        // min() and max() fold as their arguments are read, any number of
+        // them; one argument is itself, a sum (min(100% - 20px)) too.
         fn extreme(self: *Parser, comptime kind: enum { min, max, clamp }) ?Calc {
             if (self.depth == 16) {
                 return null;
             }
             self.depth += 1;
             defer self.depth -= 1;
-            var args: [8]Calc = undefined;
+            var result: Calc = undefined;
+            var clamp: [3]Calc = undefined;
             var n: usize = 0;
             while (true) {
-                if (n == args.len) return null;
-                args[n] = self.sum() orelse return null;
+                const each = self.sum() orelse return null;
+                switch (kind) {
+                    .clamp => {
+                        if (n == clamp.len) return null;
+                        clamp[n] = each;
+                    },
+                    .min, .max => result = if (n == 0) each else (pick(result, each, kind == .max) orelse return null),
+                }
                 n += 1;
                 switch (self.nextToken() orelse return null) {
                     .comma => {},
@@ -9924,30 +9933,42 @@ pub const Calc = struct {
                     else => return null,
                 }
             }
-            return switch (kind) {
-                .min => pick(args[0..n], false),
-                .max => pick(args[0..n], true),
-                .clamp => if (n != 3) null else pick(&.{ args[0], pick(args[1..3], false) orelse return null }, true),
-            };
+            if (kind != .clamp) {
+                return result;
+            }
+            if (n != 3) {
+                return null;
+            }
+            // The min wins over a max below it: clamp(100px, 50px, 20px) is 100px
+            return pick(clamp[0], pick(clamp[1], clamp[2], false) orelse return null, true);
         }
 
-        // The least or the most of `values`, all in one unit (a 0 is any's)
-        fn pick(values: []const Calc, most: bool) ?Calc {
+        // The less or the more of two values in one unit (a 0 is any's).
+        // Null for two units, or a value that isn't a number (a NaN).
+        fn pick(a: Calc, b: Calc, most: bool) ?Calc {
+            if (a.number != b.number) {
+                return null;
+            }
+            const t = sharedTerm(a, b) orelse return null;
+            const x = a.terms[t];
+            const y = b.terms[t];
+            if (std.math.isNan(x) or std.math.isNan(y)) {
+                return null;
+            }
+            return if (if (most) y > x else y < x) b else a;
+        }
+
+        // The one term two values have between them: any when both are 0
+        fn sharedTerm(a: Calc, b: Calc) ?usize {
             var term: ?usize = null;
-            for (values) |each| {
-                if (each.number != values[0].number) return null;
+            for ([_]Calc{ a, b }) |each| {
                 for (each.terms, 0..) |coefficient, i| {
                     if (coefficient == 0) continue;
                     if (term != null and term.? != i) return null;
                     term = i;
                 }
             }
-            const t = term orelse return values[0];
-            var best = values[0];
-            for (values[1..]) |each| {
-                if (if (most) each.terms[t] > best.terms[t] else each.terms[t] < best.terms[t]) best = each;
-            }
-            return best;
+            return term orelse 0;
         }
 
         // A sum and its closing parenthesis
@@ -16005,6 +16026,18 @@ test "StyleManager: calc() reduces to px and one relative term" {
         .{ "calc(1em + calc(4px / 2))", .calc_em, 1, 2 },
         .{ "calc(-50% + 10px)", .calc_percent, -50, 10 },
         .{ "calc(100% - 100%)", .px, 0, 0 },
+        // min(), max() and clamp() of one unit
+        .{ "min(10px, 20px)", .px, 10, 0 },
+        .{ "MAX(10%, 20%, 15%)", .percent, 20, 0 },
+        .{ "min(1px, 2px, 3px, 4px, 5px, 6px, 7px, 8px, 9px, 0.5px)", .px, 0.5, 0 },
+        .{ "clamp(10px, 15px, 20px)", .px, 15, 0 },
+        .{ "clamp(10px, 5px, 20px)", .px, 10, 0 }, // the value below the min
+        .{ "clamp(100px, 50px, 20px)", .px, 100, 0 }, // a max below the min: the min
+        .{ "min(max(5px, 10px), 8px)", .px, 8, 0 },
+        .{ "calc(min(1px, 2px) + 3px)", .px, 4, 0 },
+        .{ "min(100% - 20px)", .calc_percent, 100, -20 }, // one argument, a sum
+        .{ "max(0px, 10%)", .percent, 10, 0 }, // a 0 is any unit's
+        .{ "min(2rem, 1rem)", .rem, 1, 0 },
     };
     for (cases) |case| {
         const text, const unit, const coefficient, const px = case;
@@ -16035,6 +16068,14 @@ test "StyleManager: calc() reduces to px and one relative term" {
         "calc(3)",
         "calc(var(--x) * 2)",
         "calc(min(10px, 5%))",
+        "min(10px, 5%)", // two units
+        "max(1em, 1rem)",
+        "min()",
+        "min(10px, )",
+        "min(10px, 0)", // a number and a length
+        "clamp(1px, 2px)",
+        "clamp(1px, 2px, 3px, 4px)",
+        "min(10px 20px)",
         "calc(10px",
         "calc(10px))",
         "calc(10px) 5px",
