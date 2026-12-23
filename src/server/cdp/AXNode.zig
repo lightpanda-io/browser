@@ -2885,10 +2885,10 @@ test "AXNode: wrapping <label> only names its labeled control" {
     var labels: Label.LabelByForIndex = .{};
 
     const cases = [_]struct { id: []const u8, expected: []const u8 }{
-        .{ .id = "phone", .expected = "PhoneFrance Spain" },
+        .{ .id = "phone", .expected = "Phone France Spain" },
         .{ .id = "fr", .expected = "France" },
         .{ .id = "es", .expected = "Spain" },
-        .{ .id = "name", .expected = "NameClear" },
+        .{ .id = "name", .expected = "Name Clear" },
         .{ .id = "clear", .expected = "Clear" },
     };
     for (cases) |c| {
