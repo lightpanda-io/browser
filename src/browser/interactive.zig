@@ -29,6 +29,11 @@ const Node = @import("webapi/Node.zig");
 const EventTarget = @import("webapi/EventTarget.zig");
 const popover = @import("webapi/element/popover.zig");
 const EventManagerBase = @import("EventManagerBase.zig");
+const truncateUtf8 = @import("../string.zig").truncateUtf8;
+
+/// Longest accessible name serialized in JSON output. Matching in
+/// `findInteractiveElements` still runs against the full `name`.
+pub const max_name_bytes = 120;
 
 const Allocator = std.mem.Allocator;
 
@@ -87,7 +92,7 @@ pub const InteractiveElement = struct {
         try jw.write(self.role);
 
         try jw.objectField("name");
-        try jw.write(self.name);
+        try jw.write(if (self.name) |n| truncateUtf8(n, max_name_bytes) else null);
 
         try jw.objectField("type");
         try jw.write(@tagName(self.interactivity_type));
@@ -1064,4 +1069,25 @@ test "browser.interactive: a control in a dialog is in an overlay" {
     for (elements) |el| {
         try testing.expect(!el.overlay.fixed);
     }
+}
+
+test "browser.interactive: jsonStringify caps long names on a UTF-8 boundary while search uses full text" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const doc = frame.window._document;
+    const div = try doc.createElement("div", null, frame);
+    // 119 ASCII bytes + 2-byte 'é' splits at max_name_bytes (120), followed by a token past the cap.
+    const prefix: [max_name_bytes - 1]u8 = @splat('a');
+    const html = "<button>" ++ &prefix ++ "é needle</button>";
+    try Frame.parse.htmlAsChildren(frame, div.asNode(), html);
+
+    const found = try findInteractiveElements(div.asNode(), frame.call_arena, frame, .{ .name = .{ .substring = "needle" } });
+    try testing.expectEqual(1, found.len);
+    try testing.expectEqual(&prefix ++ "é needle", found[0].name.?);
+
+    const json = try std.json.Stringify.valueAlloc(frame.call_arena, found, .{});
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, frame.call_arena, json, .{});
+    const name_json = parsed.array.items[0].object.get("name").?.string;
+    try testing.expect(std.unicode.utf8ValidateSlice(name_json));
+    try testing.expectEqual(&prefix, name_json);
 }
