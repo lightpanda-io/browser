@@ -81,6 +81,18 @@ const default_system_prompt = browser_tools.driver_guidance ++
     \\
 ++ lp.skill.semantics_note;
 
+const save_capture_note =
+    \\
+    \\- Recording a reusable script (--save): when the task asks for data,
+    \\  before you answer, call `extract` with CSS selectors for the requested
+    \\  data and confirm it returns the data.
+;
+
+fn baseSystemPrompt(opts: Config.Agent) []const u8 {
+    return opts.system_prompt orelse
+        if (opts.save != null) default_system_prompt ++ save_capture_note else default_system_prompt;
+}
+
 /// Without today's date the model guesses "now" from its training data and
 /// misreads relative dates.
 fn withCurrentDate(allocator: std.mem.Allocator, prompt: []const u8, tm: lp.datetime.LibcTm, locale: []const u8) ![]u8 {
@@ -345,9 +357,10 @@ pub fn init(allocator: std.mem.Allocator, app: *App, opts: Config.Agent) !*Agent
         std.debug.print("\n", .{});
     }
 
+    const base_prompt = baseSystemPrompt(opts);
     const system_prompt = try withCurrentDate(
         allocator,
-        opts.system_prompt orelse default_system_prompt,
+        base_prompt,
         try lp.datetime.localTime(@intCast(lp.datetime.timestamp(.real))),
         opts.locale,
     );
@@ -2755,4 +2768,18 @@ test "readsOnly: scripts that act on a page are not replayed" {
     ));
     try std.testing.expect(!readsOnly("page.fill(\"#q\", \"x\");\npage.click(\"button\");"));
     try std.testing.expect(!readsOnly("return page.evaluate(\"document.title\");"));
+}
+
+test "baseSystemPrompt: --save appends note on a new line and yields to --system-prompt" {
+    const plain = baseSystemPrompt(.{});
+    try std.testing.expectEqualStrings(default_system_prompt, plain);
+    try std.testing.expect(std.mem.find(u8, plain, "Recording a reusable script") == null);
+
+    const saved = baseSystemPrompt(.{ .save = "out.js" });
+    try std.testing.expect(std.mem.startsWith(u8, saved, default_system_prompt));
+    try std.testing.expect(std.mem.startsWith(u8, saved[default_system_prompt.len..], "\n- Recording a reusable script (--save):"));
+    try std.testing.expect(!std.mem.endsWith(u8, saved, "\n"));
+
+    const custom = baseSystemPrompt(.{ .save = "out.js", .system_prompt = "custom" });
+    try std.testing.expectEqualStrings("custom", custom);
 }

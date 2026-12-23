@@ -238,7 +238,7 @@ const prose_head =
     \\
     \\- `Page` is the only global. `new Page()` makes a page and `await page.goto(url)` navigates it; every other primitive is a **method on that page**: `const page = new Page(); await page.goto(url); page.extract({...}); page.click(sel);`.
     \\- No `window`, `document`, DOM, `localStorage` — read pages with `page.extract(...)`, run page-side JS only via `page.evaluate("...")`.
-    \\- No `require`, `process`, `fs`, npm. Standard ECMAScript built-ins only (`JSON`, `Map`, template literals, …).
+    \\- No `require`, `process`, `fs`, `URL`, `URLSearchParams`, `fetch`, `setTimeout`, npm. Standard ECMAScript built-ins only (`JSON`, `Map`, `RegExp`, template literals, …).
     \\- `page.goto(...)` and `page.evaluate(...)` are **async — always `await` them**. The other page methods are **synchronous**: `const data = page.extract({...})`, never `await page.extract(...)`. The script body runs as an async function, so top-level `await` is allowed.
     \\- **Re-navigating reuses the same page**: `await page.goto(url2)` keeps `page` valid and points it at the new URL, discarding the old page — read it before navigating away. Independent URLs don't share a page: make a `new Page()` for each and load them in parallel (fan-out, best practice 2).
     \\- Page `evaluate("...")` cannot see script variables — interpolate values into the string. Script code cannot see page variables.
@@ -333,6 +333,7 @@ const prose_tail =
     \\| `document is not defined` | DOM API in script context → use `page.extract` or `page.evaluate` |
     \\| `[object Promise]` where an evaluate result should be | `page.evaluate` is async → `await page.evaluate(...)` |
     \\| `require is not defined` | Not Node.js |
+    \\| `URL is not defined` | `URL` and `URLSearchParams` are not in the script context → parse URLs with string/RegExp operations, or inside `await page.evaluate(...)` |
     \\| `no page loaded - run page.goto(url) first` | Page method before navigation |
     \\| `invalid arguments` | Wrong arity/shape, non-JSON value, or a field set both positionally and in options |
     \\| `extract: no schema selector matched any element` | All schema fields missed → fix selectors |
@@ -364,6 +365,8 @@ test "skill: golden fragments track the schemas" {
     try testing.expect(std.mem.find(u8, body, "{ url, timeout, save }") != null);
     // backendNodeId has no script form.
     try testing.expect(std.mem.find(u8, body, "backendNodeId }") == null);
+    // URL / URLSearchParams aren't installed in the bare script V8 context.
+    try testing.expect(std.mem.find(u8, body, "`URL is not defined`") != null);
 }
 
 test "skill: write emits frontmatter" {
