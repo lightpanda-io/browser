@@ -72,15 +72,24 @@ const suffixes = [_]struct { []const u8, Unit }{
     .{ "pt", .pt },
     .{ "pc", .pc },
     // With no retractable browser chrome, the small, large and dynamic
-    // viewports are all the default one.
+    // viewports are all the default one. Block and inline (vb, vi) are its
+    // height and width: text runs left to right, top to bottom.
     .{ "svh", .vh },
     .{ "lvh", .vh },
     .{ "dvh", .vh },
     .{ "svw", .vw },
     .{ "lvw", .vw },
     .{ "dvw", .vw },
+    .{ "svb", .vh },
+    .{ "lvb", .vh },
+    .{ "dvb", .vh },
+    .{ "svi", .vw },
+    .{ "lvi", .vw },
+    .{ "dvi", .vw },
     .{ "vh", .vh },
     .{ "vw", .vw },
+    .{ "vb", .vh },
+    .{ "vi", .vw },
 };
 
 /// The unit a suffix names (`px`, `rem`, `%`...), any case.
@@ -162,6 +171,11 @@ test "css units: parse" {
     try testing.expectEqual(Parsed{ .value = 50, .unit = .vh }, try parse("50lvh"));
     try testing.expectEqual(Parsed{ .value = 25, .unit = .vw }, try parse("25svw"));
     try testing.expectEqual(Parsed{ .value = 25, .unit = .vw }, try parse("25lvw"));
+    try testing.expectEqual(Parsed{ .value = 100, .unit = .vh }, try parse("100vb"));
+    try testing.expectEqual(Parsed{ .value = 100, .unit = .vh }, try parse("100dvb"));
+    try testing.expectEqual(Parsed{ .value = 50, .unit = .vh }, try parse("50svb"));
+    try testing.expectEqual(Parsed{ .value = 50, .unit = .vw }, try parse("50vi"));
+    try testing.expectEqual(Parsed{ .value = 50, .unit = .vw }, try parse("50lvi"));
 
     // surrounding whitespace, and the historical leniency between number
     // and suffix, are both accepted

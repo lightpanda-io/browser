@@ -519,6 +519,20 @@
 }
 </script>
 
+<script id="viewportBlockInline">
+{
+  // vb and vi, and their small, large and dynamic forms, are the viewport's
+  // height and width
+  const wrap = document.createElement('div');
+  document.body.appendChild(wrap);
+  wrap.innerHTML = '<div id="vbi-a" style="min-height: 100dvb"></div><div id="vbi-b" style="height: 50vb; width: 50svi"></div>';
+  testing.expectEqual(innerHeight, $('#vbi-a').getBoundingClientRect().height);
+  testing.expectEqual(innerHeight / 2, $('#vbi-b').getBoundingClientRect().height);
+  testing.expectEqual(innerWidth / 2, $('#vbi-b').getBoundingClientRect().width);
+  wrap.remove();
+}
+</script>
+
 <script id="hitTest">
 {
   // A box that is all padding takes a click
