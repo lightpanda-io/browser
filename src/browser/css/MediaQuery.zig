@@ -446,6 +446,8 @@ fn lengthPx(token: Tokenizer.Token, viewport: Viewport) ?f64 {
                 .em, .rem => v * 16,
                 .vw => v * @as(f64, @floatFromInt(viewport.width)) / 100,
                 .vh => v * @as(f64, @floatFromInt(viewport.height)) / 100,
+                .vmin => v * @as(f64, @floatFromInt(@min(viewport.width, viewport.height))) / 100,
+                .vmax => v * @as(f64, @floatFromInt(@max(viewport.width, viewport.height))) / 100,
                 else => v * (units.absoluteLengthFactor(unit) orelse return null),
             };
         },

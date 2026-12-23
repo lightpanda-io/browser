@@ -201,6 +201,8 @@ fn dimensionPx(value: f32, unit: []const u8, ctx: anytype) ?f64 {
         .rem => ctx.rem(),
         .vw => ctx.vw(),
         .vh => ctx.vh(),
+        .vmin => @min(ctx.vw(), ctx.vh()),
+        .vmax => @max(ctx.vw(), ctx.vh()),
         else => return null,
     };
     return @as(f64, value) * factor;
