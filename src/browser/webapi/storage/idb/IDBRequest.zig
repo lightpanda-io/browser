@@ -280,6 +280,10 @@ pub fn fireSuccess(self: *IDBRequest, exec: *Execution) !void {
 
     self._ready_state = .done;
 
+    if (!exec.hasDirectListeners(self.asEventTarget(), "success")) {
+        return;
+    }
+
     const event = try Event.initTrusted(comptime .wrap("success"), null, exec.page);
     event.acquireRef();
     defer event.releaseRef(exec.page.group);

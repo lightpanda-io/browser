@@ -764,10 +764,18 @@ fn deliverBatch(self: *IDBTransaction, exec: *Execution) void {
             self.abortWith(exec, reason) catch {};
             return;
         }
-        request.execute(exec) catch |err| {
-            log.debug(.storage, "idb request execute", .{ .err = err });
-            request.setError(err);
-        };
+        {
+            var hs: js.HandleScope = undefined;
+            hs.init(exec.js.isolate);
+            defer hs.deinit();
+            request.execute(exec) catch |err| {
+                log.debug(.storage, "idb request execute", .{ .err = err });
+                request.setError(err);
+            };
+        }
+        if (exec.js.call_depth == 0) {
+            exec.js.env.resetLocalArena();
+        }
         request.deliver(exec) catch |err| {
             log.debug(.storage, "idb request deliver", .{ .err = err });
         };
