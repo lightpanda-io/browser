@@ -722,10 +722,6 @@ pub fn getDir(self: *const Element) ?[]const u8 {
     return self.getAttributeInterned("dir");
 }
 
-pub fn setDir(self: *Element, value: []const u8, frame: *Frame) !void {
-    return self.setAttributeSafe(comptime .wrap("dir"), .wrap(value), frame);
-}
-
 pub fn getClassName(self: *const Element) ?[]const u8 {
     return self.getAttributeInterned("class");
 }
@@ -3199,11 +3195,6 @@ pub const JsApi = struct {
     pub const ariaValueMin = ariaAccessor("aria-valuemin");
     pub const ariaValueNow = ariaAccessor("aria-valuenow");
     pub const ariaValueText = ariaAccessor("aria-valuetext");
-    pub const dir = bridge.accessor(struct {
-        fn wrap(self: *const Element) []const u8 {
-            return self.getDir() orelse "";
-        }
-    }.wrap, Element.setDir, .{ .ce_reactions = true });
     pub const className = bridge.accessor(struct {
         fn wrap(self: *const Element) []const u8 {
             return self.getClassName() orelse "";
@@ -3211,10 +3202,6 @@ pub const JsApi = struct {
     }.wrap, Element.setClassName, .{ .ce_reactions = true });
     pub const classList = bridge.accessor(Element.getClassList, Element.setClassList, .{ .ce_reactions = true });
     pub const part = bridge.accessor(Element.getPartList, Element.setPartList, .{ .ce_reactions = true });
-    // HTMLElement and SVGElement define their own; this one stands in for
-    // MathMLElement, which we don't have.
-    pub const dataset = bridge.accessor(Element.getDataset, null, .{});
-    pub const style = bridge.accessor(Element.getOrCreateStyle, Element.setStyle, .{ .ce_reactions = true });
     pub const attributes = bridge.accessor(Element.getAttributeNamedNodeMap, null, .{});
     pub const hasAttribute = bridge.function(Element.hasAttribute, .{});
     pub const hasAttributeNS = bridge.function(Element.hasAttributeNS, .{});
@@ -3297,11 +3284,6 @@ pub const JsApi = struct {
     pub const scrollLeft = bridge.accessor(Element.getScrollLeft, Element.setScrollLeft, .{});
     pub const scrollHeight = bridge.accessor(Element.getScrollHeight, null, .{});
     pub const scrollWidth = bridge.accessor(Element.getScrollWidth, null, .{});
-    pub const offsetTop = bridge.accessor(Element.getOffsetTop, null, .{});
-    pub const offsetLeft = bridge.accessor(Element.getOffsetLeft, null, .{});
-    pub const offsetWidth = bridge.accessor(Element.getOffsetWidth, null, .{});
-    pub const offsetHeight = bridge.accessor(Element.getOffsetHeight, null, .{});
-    pub const offsetParent = bridge.accessor(Element.getOffsetParent, null, .{});
     pub const getClientRects = bridge.function(struct {
         fn wrap(self: *Element, frame: *Frame) ![]js.NoIdentity(DOMRect) {
             if (!self.isVisible(frame)) {
@@ -3321,11 +3303,9 @@ pub const JsApi = struct {
     pub const getElementsByTagNameNS = bridge.function(Element.getElementsByTagNameNS, .{});
     pub const getElementsByClassName = bridge.function(Element.getElementsByClassName, .{});
     pub const children = bridge.accessor(Element.getChildren, null, .{ .cache = .{ .private = "children" } });
-    pub const focus = bridge.function(Element.focus, .{});
     pub const setPointerCapture = bridge.function(Element.setPointerCapture, .{});
     pub const releasePointerCapture = bridge.function(Element.releasePointerCapture, .{});
     pub const hasPointerCapture = bridge.function(Element.hasPointerCapture, .{});
-    pub const blur = bridge.function(Element.blur, .{});
     pub const scrollIntoView = bridge.function(Element.scrollIntoView, .{});
     pub const scrollIntoViewIfNeeded = bridge.function(Element.scrollIntoViewIfNeeded, .{});
     pub const scroll = bridge.function(Element.scrollTo, .{});

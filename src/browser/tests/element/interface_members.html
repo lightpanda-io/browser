@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<body></body>
+<script src="../testing.js"></script>
+
+<script id=placement>
+{
+  const own = (iface, name) => Object.getOwnPropertyDescriptor(iface.prototype, name);
+  const type = (iface, name) => {
+    const desc = own(iface, name);
+    if (!desc) return 'none';
+    return desc.value ? 'method' : desc.set ? 'read-write' : 'readonly';
+  };
+
+  // HTMLOrSVGElement and ElementCSSInlineStyle
+  for (const [name, expected] of [['style', 'read-write'], ['dataset', 'readonly'], ['focus', 'method'], ['blur', 'method']]) {
+    testing.expectEqual('none', type(Element, name));
+    testing.expectEqual(expected, type(HTMLElement, name));
+    testing.expectEqual(expected, type(SVGElement, name));
+  }
+
+  // HTMLElement only
+  for (const [name, expected] of [
+    ['dir', 'read-write'], ['offsetParent', 'readonly'], ['offsetTop', 'readonly'],
+    ['offsetLeft', 'readonly'], ['offsetWidth', 'readonly'], ['offsetHeight', 'readonly'],
+  ]) {
+    testing.expectEqual('none', type(Element, name));
+    testing.expectEqual(expected, type(HTMLElement, name));
+    testing.expectEqual('none', type(SVGElement, name));
+  }
+}
+</script>
+
+<script id=svg>
+{
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('tabindex', '0');
+  document.body.append(svg);
+
+  svg.style = 'color: red';
+  testing.expectEqual('red', svg.style.color);
+  svg.style.color = 'blue';
+  testing.expectEqual('color: blue;', svg.getAttribute('style'));
+
+  svg.focus();
+  testing.expectEqual(svg, document.activeElement);
+  svg.blur();
+  testing.expectEqual(document.body, document.activeElement);
+
+  // the common "is it visible" checks see undefined on an SVG element
+  testing.expectEqual(undefined, svg.offsetParent);
+  testing.expectEqual(undefined, svg.offsetWidth);
+  testing.expectEqual(undefined, svg.dir);
+  svg.remove();
+}
+</script>
+
+<script id=mathml>
+{
+  const math = document.createElementNS('http://www.w3.org/1998/Math/MathML', 'math');
+  math.setAttribute('tabindex', '0');
+  document.body.append(math);
+
+  math.style.color = 'red';
+  testing.expectEqual('color: red;', math.getAttribute('style'));
+  math.dataset.a = 'b';
+  testing.expectEqual('b', math.getAttribute('data-a'));
+  math.focus();
+  testing.expectEqual(math, document.activeElement);
+  math.blur();
+  testing.expectEqual(document.body, document.activeElement);
+  math.remove();
+}
+</script>
+
+<script id=receiver>
+{
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const style = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'style').get;
+  testing.expectError('TypeError', () => style.call(svg));
+  testing.expectError('TypeError', () => HTMLElement.prototype.focus.call(svg));
+}
+</script>

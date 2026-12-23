@@ -21,25 +21,28 @@ const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
 const Frame = @import("../../Frame.zig");
+const Factory = @import("../../Factory.zig");
 
 const Node = @import("../Node.zig");
 const Element = @import("../Element.zig");
-const DOMStringMap = @import("DOMStringMap.zig");
-const HtmlElement = @import("Html.zig");
-const Factory = @import("../../Factory.zig");
 const AnimatedString = @import("../svg/AnimatedString.zig");
+const CSSStyleProperties = @import("../css/CSSStyleProperties.zig");
+
+pub const Stop = @import("svg/Stop.zig");
+pub const Mask = @import("svg/Mask.zig");
+pub const View = @import("svg/View.zig");
+pub const Desc = @import("svg/Desc.zig");
+pub const Title = @import("svg/Title.zig");
+pub const Marker = @import("svg/Marker.zig");
+pub const Pattern = @import("svg/Pattern.zig");
 pub const Generic = @import("svg/Generic.zig");
 pub const Graphics = @import("svg/Graphics.zig");
-pub const View = @import("svg/View.zig");
-pub const Title = @import("svg/Title.zig");
-pub const Desc = @import("svg/Desc.zig");
 pub const Metadata = @import("svg/Metadata.zig");
-pub const GradientElement = @import("svg/GradientElement.zig");
 pub const ClipPath = @import("svg/ClipPath.zig");
-pub const Marker = @import("svg/Marker.zig");
-pub const Mask = @import("svg/Mask.zig");
-pub const Pattern = @import("svg/Pattern.zig");
-pub const Stop = @import("svg/Stop.zig");
+pub const GradientElement = @import("svg/GradientElement.zig");
+
+const HtmlElement = @import("Html.zig");
+const DOMStringMap = @import("DOMStringMap.zig");
 
 const String = lp.String;
 
@@ -220,6 +223,24 @@ pub const JsApi = struct {
     pub const dataset = bridge.accessor(_dataset, null, .{});
     fn _dataset(self: *Svg, frame: *Frame) !*DOMStringMap {
         return self.asElement().getDataset(frame);
+    }
+
+    pub const style = bridge.accessor(_style, _setStyle, .{ .ce_reactions = true });
+    fn _style(self: *Svg, frame: *Frame) !*CSSStyleProperties {
+        return self.asElement().getOrCreateStyle(frame);
+    }
+    fn _setStyle(self: *Svg, value: []const u8, frame: *Frame) !void {
+        return self.asElement().setStyle(value, frame);
+    }
+
+    pub const focus = bridge.function(_focus, .{});
+    fn _focus(self: *Svg, frame: *Frame) !void {
+        return self.asElement().focus(frame);
+    }
+
+    pub const blur = bridge.function(_blur, .{});
+    fn _blur(self: *Svg, frame: *Frame) !void {
+        return self.asElement().blur(frame);
     }
 
     pub const nonce = bridge.accessor(_nonce, _setNonce, .{ .ce_reactions = true });

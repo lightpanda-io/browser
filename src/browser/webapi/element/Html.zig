@@ -28,13 +28,15 @@ const text_measure = @import("../../text_measure.zig");
 const Node = @import("../Node.zig");
 const Window = @import("../Window.zig");
 const Element = @import("../Element.zig");
-const DOMStringMap = @import("DOMStringMap.zig");
 const EventTarget = @import("../EventTarget.zig");
 const ElementInternals = @import("../ElementInternals.zig");
+const CSSStyleProperties = @import("../css/CSSStyleProperties.zig");
 const global_event_handlers = @import("../global_event_handlers.zig");
 
-const reflection = @import("reflection.zig");
 const popover = @import("popover.zig");
+const reflection = @import("reflection.zig");
+const DOMStringMap = @import("DOMStringMap.zig");
+
 pub const Anchor = @import("html/Anchor.zig");
 pub const Area = @import("html/Area.zig");
 pub const Base = @import("html/Base.zig");
@@ -1385,6 +1387,49 @@ pub const JsApi = struct {
     pub const dataset = bridge.accessor(_dataset, null, .{});
     fn _dataset(self: *HtmlElement, frame: *Frame) !*DOMStringMap {
         return self.asElement().getDataset(frame);
+    }
+
+    pub const style = bridge.accessor(_style, _setStyle, .{ .ce_reactions = true });
+    fn _style(self: *HtmlElement, frame: *Frame) !*CSSStyleProperties {
+        return self.asElement().getOrCreateStyle(frame);
+    }
+    fn _setStyle(self: *HtmlElement, value: []const u8, frame: *Frame) !void {
+        return self.asElement().setStyle(value, frame);
+    }
+
+    pub const focus = bridge.function(_focus, .{});
+    fn _focus(self: *HtmlElement, frame: *Frame) !void {
+        return self.asElement().focus(frame);
+    }
+
+    pub const blur = bridge.function(_blur, .{});
+    fn _blur(self: *HtmlElement, frame: *Frame) !void {
+        return self.asElement().blur(frame);
+    }
+
+    pub const offsetParent = bridge.accessor(_offsetParent, null, .{});
+    fn _offsetParent(self: *HtmlElement, frame: *Frame) ?*Element {
+        return self.asElement().getOffsetParent(frame);
+    }
+
+    pub const offsetTop = bridge.accessor(_offsetTop, null, .{});
+    fn _offsetTop(self: *HtmlElement, frame: *Frame) f64 {
+        return self.asElement().getOffsetTop(frame);
+    }
+
+    pub const offsetLeft = bridge.accessor(_offsetLeft, null, .{});
+    fn _offsetLeft(self: *HtmlElement, frame: *Frame) f64 {
+        return self.asElement().getOffsetLeft(frame);
+    }
+
+    pub const offsetWidth = bridge.accessor(_offsetWidth, null, .{});
+    fn _offsetWidth(self: *HtmlElement, frame: *Frame) f64 {
+        return self.asElement().getOffsetWidth(frame);
+    }
+
+    pub const offsetHeight = bridge.accessor(_offsetHeight, null, .{});
+    fn _offsetHeight(self: *HtmlElement, frame: *Frame) f64 {
+        return self.asElement().getOffsetHeight(frame);
     }
 
     pub const innerText = bridge.accessor(_innerText, _setInnerText, .{ .ce_reactions = true });
