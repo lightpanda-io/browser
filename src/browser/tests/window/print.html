@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- Before the page has loaded, print() waits for it, and only prints once. -->
+<script id=during_load>
+  (async () => {
+    const state = await testing.async();
+    const events = [];
+    for (const type of ['load', 'pageshow', 'beforeprint']) {
+      window.addEventListener(type, (e) => events.push(type + (e.isTrusted ? '' : ' untrusted')));
+    }
+    window.addEventListener('load', () => {
+      window.print();
+      events.push('load printed');
+    });
+    const printed = new Promise((r) => window.addEventListener('beforeprint', r, { once: true }));
+
+    window.print();
+    const returned = window.print();
+    const before = events.length;
+    await printed;
+    // a second print would come synchronously after the first
+    await new Promise((r) => setTimeout(r));
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual(undefined, returned);
+      testing.expectEqual(0, before);
+      testing.expectEqual(['load', 'load printed', 'pageshow', 'beforeprint'], events);
+    });
+  })();
+</script>
+
+<!-- Headless Chrome doesn't finish a print, so there's no afterprint there. -->
+<script id=after_load type=module>
+  const state = await testing.async();
+  const frame = document.createElement('iframe');
+  await new Promise((r) => {
+    frame.onload = r;
+    document.body.append(frame);
+  });
+
+  const w = frame.contentWindow;
+  const events = [];
+  w.onbeforeprint = () => {
+    events.push('beforeprint');
+    w.print(); // ignored, already printing
+  };
+  w.onafterprint = () => events.push('afterprint');
+  w.print();
+  events.push('returned');
+
+  state.resolve();
+  await state.done(() => {
+    testing.diverges("Headless Chrome doesn't finish a print", () => {
+      testing.expectEqual(['beforeprint', 'afterprint', 'returned'], events);
+    });
+  });
+</script>
+
+<!-- A handler can remove the frame that is printing. -->
+<script id=removed_frame type=module>
+  const state = await testing.async();
+  const frame = document.createElement('iframe');
+  await new Promise((r) => {
+    frame.onload = r;
+    document.body.append(frame);
+  });
+
+  const w = frame.contentWindow;
+  const events = [];
+  w.addEventListener('beforeprint', () => {
+    events.push('beforeprint');
+    frame.remove();
+  });
+  w.addEventListener('afterprint', () => events.push('afterprint'));
+  w.print();
+  frame.remove();
+  w.print();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['beforeprint'], events);
+  });
+</script>
