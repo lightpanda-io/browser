@@ -2783,16 +2783,8 @@ fn execDownload(arena: std.mem.Allocator, session: *lp.Session, arguments: ?std.
     // authenticates with, and attributes the request to the page for CDP.
     const frame = try requireFrame(session);
 
-    const created_dirs = createParentDirs(args.path) catch |err| {
-        return writeError(arena, args.path, err);
-    };
-    var saved = false;
-    // Registered before `af` so LIFO defers unlink the temp file first,
-    // leaving any directories we created empty for deleteDir.
-    defer if (!saved) if (created_dirs) |dirs| removeCreatedDirs(dirs);
-
     // Replaces `path` only on success, so a failed download leaves it as it was.
-    var af = std.Io.Dir.cwd().createFileAtomic(lp.io, args.path, .{ .replace = true }) catch |err| {
+    var af = std.Io.Dir.cwd().createFileAtomic(lp.io, args.path, .{ .replace = true, .make_path = true }) catch |err| {
         return writeError(arena, args.path, err);
     };
     defer af.deinit(lp.io);
@@ -2838,7 +2830,6 @@ fn execDownload(arena: std.mem.Allocator, session: *lp.Session, arguments: ?std.
 
     file_writer.flush() catch |err| return writeError(arena, args.path, err);
     af.replace(lp.io) catch |err| return writeError(arena, args.path, err);
-    saved = true;
 
     return .{
         .text = arena.print("saved {d} bytes ({s}) to {s}", .{
@@ -2847,48 +2838,6 @@ fn execDownload(arena: std.mem.Allocator, session: *lp.Session, arguments: ?std.
             absolutePath(arena, args.path),
         }) catch return ToolError.OutOfMemory,
     };
-}
-
-const CreatedDirs = struct {
-    first: []const u8,
-    last: []const u8,
-};
-
-fn createParentDirs(path: []const u8) !?CreatedDirs {
-    const dir = std.fs.path.dirname(path) orelse return null;
-    const cwd = std.Io.Dir.cwd();
-    var created: ?CreatedDirs = null;
-    errdefer if (created) |dirs| removeCreatedDirs(dirs);
-
-    const seps = if (std.fs.path.sep == '\\') "/\\" else "/";
-    var it = std.mem.tokenizeAny(u8, dir, seps);
-    while (it.next()) |seg| {
-        if (std.mem.eql(u8, seg, ".")) continue;
-        const end = @intFromPtr(seg.ptr) - @intFromPtr(dir.ptr) + seg.len;
-        const prefix = dir[0..end];
-        cwd.createDir(lp.io, prefix, .default_dir) catch |err| switch (err) {
-            error.PathAlreadyExists => continue,
-            else => return err,
-        };
-        if (created) |*dirs| {
-            dirs.last = prefix;
-        } else {
-            created = .{ .first = prefix, .last = prefix };
-        }
-    }
-    return created;
-}
-
-fn removeCreatedDirs(created: CreatedDirs) void {
-    const cwd = std.Io.Dir.cwd();
-    var cur: []const u8 = created.last;
-    while (cur.len >= created.first.len) {
-        if (!std.mem.eql(u8, std.fs.path.basename(cur), ".")) {
-            cwd.deleteDir(lp.io, cur) catch break;
-        }
-        if (cur.len == created.first.len) break;
-        cur = std.fs.path.dirname(cur) orelse break;
-    }
 }
 
 fn writeError(arena: std.mem.Allocator, path: []const u8, err: anyerror) ToolError!ToolResult {
@@ -4350,29 +4299,6 @@ test "download: missing parent directories are created" {
 
     const body = try std.Io.Dir.cwd().readFileAlloc(lp.io, path, testing.arena_allocator, .limited(8192));
     try std.testing.expect(std.mem.find(u8, body, "Lightpanda/") != null);
-}
-
-test "download: a failed download cleans up newly created parent directories" {
-    var registry: NodeRegistry = .init(std.testing.allocator);
-    defer registry.deinit();
-
-    var page = try testing.pageTest("mcp_actions.html", .{});
-    defer page.close();
-
-    var tmp = std.testing.tmpDir(.{ .iterate = true });
-    defer tmp.cleanup();
-    try tmp.dir.createDir(lp.io, "existing", .default_dir);
-    const path = try testing.tmpPath(&tmp, "existing/new_a/new_b/missing.html");
-
-    const r = try testDownload(&registry, "http://127.0.0.1:9582/download_tool/missing", path);
-    try std.testing.expect(r.is_error);
-    try std.testing.expectEqualStrings("HTTP 404 Not Found; nothing saved", r.text);
-
-    // Newly created directories were removed, while `existing` was preserved.
-    var existing = try tmp.dir.openDir(lp.io, "existing", .{ .iterate = true });
-    defer existing.close(lp.io);
-    var it = existing.iterate();
-    try std.testing.expectEqual(null, try it.next(lp.io));
 }
 
 test "fill: a password is not typed where it would leave in the clear" {
