@@ -2824,7 +2824,7 @@ fn execDownload(arena: std.mem.Allocator, session: *lp.Session, arguments: ?std.
     const frame = try requireFrame(session);
 
     // Replaces `path` only on success, so a failed download leaves it as it was.
-    var af = std.Io.Dir.cwd().createFileAtomic(lp.io, args.path, .{ .replace = true }) catch |err| {
+    var af = std.Io.Dir.cwd().createFileAtomic(lp.io, args.path, .{ .replace = true, .make_path = true }) catch |err| {
         return writeError(arena, args.path, err);
     };
     defer af.deinit(lp.io);
@@ -4392,6 +4392,27 @@ test "download: a 204 keeps the file already at path" {
     var count: usize = 0;
     while (try it.next(lp.io)) |_| count += 1;
     try std.testing.expectEqual(1, count);
+}
+
+test "download: missing parent directories are created" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    defer testing.test_session.cookie_jar.clearRetainingCapacity();
+
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try testing.tmpPath(&tmp, "downloads/nested/redirected.txt");
+
+    const r = try testDownload(&registry, "http://127.0.0.1:9582/download_tool/redirect", path);
+    try std.testing.expect(!r.is_error);
+    try std.testing.expect(std.mem.startsWith(u8, r.text, "saved "));
+
+    const body = try std.Io.Dir.cwd().readFileAlloc(lp.io, path, testing.arena_allocator, .limited(8192));
+    try std.testing.expect(std.mem.find(u8, body, "Lightpanda/") != null);
 }
 
 test "fill: a password is not typed where it would leave in the clear" {
