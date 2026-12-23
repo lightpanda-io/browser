@@ -542,17 +542,18 @@ pub fn setHeightReadsWidth(self: *LayoutMemo, el: *Element) void {
 }
 
 /// el is a wrapping flex row whose items' offsets are being cached (see
-/// Entry.wraps_items).
-pub fn setWrapsItems(self: *LayoutMemo, el: *Element) void {
+/// Entry.wraps_items). Returns walksThrough: every walk of the row asks both.
+pub fn setWrapsItems(self: *LayoutMemo, el: *Element) bool {
     if (self.fresh() == false) {
-        return;
+        return false;
     }
-    if (self.layoutEntry(el)) |entry| {
-        entry.heights.wraps_items = true;
-    } else {
+    const entry = self.layoutEntry(el) orelse {
         // Can't be remembered: the next change drops everything
         self.unscoped_sizing = true;
-    }
+        return false;
+    };
+    entry.heights.wraps_items = true;
+    return entry.marks.walks_through;
 }
 
 /// A width being cached reads el's content, or its children (see

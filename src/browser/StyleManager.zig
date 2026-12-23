@@ -5128,6 +5128,22 @@ pub fn flexWraps(self: *StyleManager, el: *Element) bool {
     return row.display == .flex and !row.flex_column and row.flex_wrap;
 }
 
+/// The wrapping flex row that puts el's children on its lines: el itself, or
+/// the box parent of a display: contents el.
+pub fn wrappingRow(self: *StyleManager, el: *Element) ?*Element {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return null;
+    const props = self.visibilityProps(el);
+    if (props.display == .flex) {
+        return if (!props.flex_column and props.flex_wrap) el else null;
+    }
+    if (boxGenerated(el, props)) {
+        return null;
+    }
+    const row = self.boxParent(el) orelse return null;
+    return if (self.flexWraps(row)) row else null;
+}
+
 /// A flex item's flex-basis: its size on the main axis before it flexes.
 pub const FlexBasis = union(enum) {
     // Its width or height
@@ -5669,12 +5685,11 @@ pub inline fn childFlow(self: *StyleManager, el: *Element) ChildFlow {
     };
 }
 
-// A display: contents element's ChildFlow, from its box parent's. A wrapping
-// row's line is walked from the row's own children
+// A display: contents element's ChildFlow, from its box parent's
 noinline fn contentsFlow(self: *StyleManager, el: *Element) ChildFlow {
     const parent = self.boxParent(el) orelse return .block;
     const vis = self.visibilityProps(parent);
-    if (vis.display == .flex and vis.flex_column == false and vis.flex_wrap == false) {
+    if (vis.display == .flex and vis.flex_column == false) {
         return .row;
     }
     return .block;
@@ -15479,6 +15494,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.row { display: flex } .on.row { flex-direction: column } .same { flex: 0 0 30%; min-width: 0 }
         \\.wide { width: 200px; flex-basis: 120px } .on { flex: 1 } .ib { width: 70px; height: 12px } .same.row { flex-wrap: wrap }
         \\.abs { position: absolute } .hid { display: none } .on + .tall { flex: none } .wide > .ib { flex-basis: content }
+        ,
+        // Wrapping rows whose items are in display: contents boxes
+        \\.blk { height: 10px; width: 60px } .tall { height: 30px; width: 90px; align-self: center } .box { width: 260px; padding-left: 10px }
+        \\.row { display: flex; flex-wrap: wrap; gap: 3px 5px } .same { display: contents } .ib { display: contents }
+        \\.wide { width: 200px; margin-top: 4px } .on { flex: 1 1 40px } .abs { position: absolute } .hid { display: none }
+        \\.box > .row { justify-content: center } .same > .same { display: block; width: 45px }
         ,
         // The UA's margins and paddings (see ua_tags), and declarations that
         // beat them
