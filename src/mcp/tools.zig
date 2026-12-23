@@ -2625,6 +2625,75 @@ test "MCP - hover moves the pointer between elements" {
     try testing.expect(result.isTrue());
 }
 
+test "MCP - click and hover accept a text node's backendNodeId and reject document/comment nodes" {
+    const aa = testing.arena_allocator;
+
+    var out: std.Io.Writer.Allocating = .init(aa);
+    const server = try testLoadPage("http://localhost:9582/src/browser/tests/mcp_actions.html", &out.writer);
+    defer server.deinit();
+
+    const ids = blk: {
+        server.active_session.enterIsolate();
+        defer server.active_session.exitIsolate();
+        const doc = server.active_session.session.pages.items[0].frame.document;
+        const registry = &server.active_session.registry;
+        const btn_text = doc.getElementById("btn").?.asNode().firstChild().?;
+        const hover_text = doc.getElementById("hoverTarget").?.asNode().firstChild().?;
+        const disabled_text = doc.getElementById("btnDisabled").?.asNode().firstChild().?;
+        const comment = try doc.createComment("not clickable");
+        _ = try doc.getBody().?.asNode().appendChild(comment, &server.active_session.session.pages.items[0].frame);
+        break :blk .{
+            .btn_text = (try registry.register(btn_text)).id,
+            .hover_text = (try registry.register(hover_text)).id,
+            .disabled_text = (try registry.register(disabled_text)).id,
+            .comment = (try registry.register(comment)).id,
+            .document = (try registry.register(doc.asNode())).id,
+        };
+    };
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa, try std.fmt.allocPrint(aa,
+        \\{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"click","arguments":{{"backendNodeId":{d}}}}}}}
+    , .{ids.btn_text}));
+    try testing.expect(std.mem.find(u8, out.written(), "Clicked element") != null);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa, try std.fmt.allocPrint(aa,
+        \\{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"hover","arguments":{{"backendNodeId":{d}}}}}}}
+    , .{ids.hover_text}));
+    try testing.expect(std.mem.find(u8, out.written(), "Hovered element") != null);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa, try std.fmt.allocPrint(aa,
+        \\{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"click","arguments":{{"backendNodeId":{d}}}}}}}
+    , .{ids.disabled_text}));
+    try testing.expect(std.mem.find(u8, out.written(), "it is disabled") != null);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa, try std.fmt.allocPrint(aa,
+        \\{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"click","arguments":{{"backendNodeId":{d}}}}}}}
+    , .{ids.comment}));
+    try expectToolError(out.written(), 4, error.InvalidNodeType);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa, try std.fmt.allocPrint(aa,
+        \\{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"hover","arguments":{{"backendNodeId":{d}}}}}}}
+    , .{ids.document}));
+    try expectToolError(out.written(), 5, error.InvalidNodeType);
+
+    server.active_session.enterIsolate();
+    defer server.active_session.exitIsolate();
+    const page = server.active_session.session.pages.items[0];
+    var ls: js.Local.Scope = undefined;
+    page.frame.js.localScope(&ls);
+    defer ls.deinit();
+    var try_catch: js.TryCatch = undefined;
+    try_catch.init(&ls.local);
+    defer try_catch.deinit();
+    const result = try ls.local.exec("window.clicked === true && window.hovered === true", null);
+    try testing.expect(result.isTrue());
+}
+
 test "MCP - findElement" {
     const aa = testing.arena_allocator;
 

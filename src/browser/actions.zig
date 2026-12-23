@@ -37,8 +37,16 @@ fn dispatchTrusted(el: *Element, comptime typ: []const u8, frame: *Frame) !void 
     };
 }
 
+/// An element itself, or the element containing a text node (as `tree` emits
+/// text-node ids that a pointer action still hits).
+pub fn pointerTarget(node: *DOMNode) ?*Element {
+    if (node.is(Element)) |el| return el;
+    if (node.is(DOMNode.CData.Text) != null) return node.parentElement();
+    return null;
+}
+
 pub fn click(node: *DOMNode, frame: *Frame) !void {
-    const el = node.is(Element) orelse return error.InvalidNodeType;
+    const el = pointerTarget(node) orelse return error.InvalidNodeType;
 
     Frame.user_input.triggerClick(frame, el, .{}) catch |err| {
         lp.log.debug(.app, "click failed", .{ .err = err });
@@ -47,7 +55,7 @@ pub fn click(node: *DOMNode, frame: *Frame) !void {
 }
 
 pub fn hover(node: *DOMNode, frame: *Frame) !void {
-    const el = node.is(Element) orelse return error.InvalidNodeType;
+    const el = pointerTarget(node) orelse return error.InvalidNodeType;
 
     const point = Frame.user_input.gesturePoint(frame, el);
     // The point is in the owner frame's viewport, as updateHoverTarget expects.
