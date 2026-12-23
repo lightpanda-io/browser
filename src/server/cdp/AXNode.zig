@@ -1580,7 +1580,11 @@ fn writeLabelName(
     }
 
     if (Label.findWrappingLabel(el)) |wrap_label| {
-        if (try writeLabelInnerText(temp_arena, wrap_label, frame, w)) return .label_wrap;
+        if (wrap_label.is(Label)) |label| {
+            if (label.getControl() == el) {
+                if (try writeLabelInnerText(temp_arena, wrap_label, frame, w)) return .label_wrap;
+            }
+        }
     }
 
     return null;
@@ -2860,4 +2864,37 @@ test "AXNode: writer walks the flat tree" {
             break;
         }
     } else return error.HostNotFound;
+}
+
+test "AXNode: wrapping <label> only names its labeled control" {
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    {
+        var ls: @import("../../browser/js/js.zig").Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.compileAndRun(
+            \\document.body.innerHTML =
+            \\  '<label for="phone">Phone <input id="phone"> <button id="fr">France</button> <button id="es">Spain</button></label>' +
+            \\  '<label>Name <input id="name"> <button id="clear">Clear</button></label>';
+        , null);
+    }
+    const doc = frame.window._document;
+    var labels: Label.LabelByForIndex = .{};
+
+    const cases = [_]struct { id: []const u8, expected: []const u8 }{
+        .{ .id = "phone", .expected = "Phone France Spain" },
+        .{ .id = "fr", .expected = "France" },
+        .{ .id = "es", .expected = "Spain" },
+        .{ .id = "name", .expected = "Name Clear" },
+        .{ .id = "clear", .expected = "Clear" },
+    };
+    for (cases) |c| {
+        const el = doc.getElementById(c.id).?;
+        const axn = AXNode.fromNode(el.asNode());
+        const name = try axn.getName(frame, testing.arena_allocator, &labels);
+        try testing.expectEqual(c.expected, name.?);
+    }
 }
