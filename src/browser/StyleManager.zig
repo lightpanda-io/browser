@@ -20,6 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const Frame = @import("Frame.zig");
+const LayoutMemo = @import("LayoutMemo.zig");
 const text_measure = @import("text_measure.zig");
 
 const image = @import("css/image.zig");
@@ -99,21 +100,9 @@ oracle: if (lp.IS_DEBUG) Oracle else void = if (lp.IS_DEBUG) .{} else {},
 // Skips rules whose ancestor classes, ids or tags el's ancestors lack, see AncestorFilter
 ancestors: AncestorFilter = .{},
 
-// Where Element.horizontalPosition stopped on a line, see LineResume
-line_resume: ?LineResume = null,
-// The last wrapping row's line layout.zig measured whole, see WrapLine
-wrap_line: ?WrapLine = null,
-// Where layout.zig's last walk of a block flow stopped beside a float
-flow_resume: ?FlowResume = null,
-origin_memo: ?OriginMemo = null,
-
-// Dropped with the escapes (see LayoutMemo.Entry.forgetEscapes)
-bottom_margin: ?BottomMargin = null,
-shift_memo: ?ShiftMemo = null,
-reach_memo: ?ReachMemo = null,
-
 // Inline writes the memos take without a bump: a top only drops the
-// element's geometry, a height can stop at a declared one (see heightWritten).
+// element's geometry, a height can stop at a declared one (see
+// LayoutMemo.heightWritten).
 inline_bumps: usize = 0,
 
 // Inline writes that move a box no memo holds, like a transform (see
@@ -123,10 +112,6 @@ origin_bumps: usize = 0,
 // Element scrolls: they move the boxes inside, not the layout (see
 // layout.scrollShift), so they only reach what a hit reads.
 scroll_bumps: usize = 0,
-
-// A box that sizes others by its content couldn't be flagged (see
-// setSizesOthers), in the layout memo's current version.
-unscoped_sizing: bool = false,
 
 // The rules declaring each custom property and `content`, by property id,
 // pruning to what is (hopefully) one or few rules. Nothing memoizes `content`:
@@ -288,7 +273,7 @@ parser_fills: usize = 0,
 // treeChanged's visited elements, our tests want to count work, not time
 walked: if (lp.IS_TEST) usize else void = if (lp.IS_TEST) 0 else {},
 
-// setCacheOffset calls, likewise
+// LayoutMemo.setCacheOffset calls, likewise
 offsets_placed: if (lp.IS_TEST) usize else void = if (lp.IS_TEST) 0 else {},
 // Document.hitTest calls that walked the tree
 hit_walks: if (lp.IS_TEST) usize else void = if (lp.IS_TEST) 0 else {},
@@ -346,7 +331,7 @@ pub fn init(frame: *Frame) !StyleManager {
 }
 
 // el's index into every StyleManager's records
-fn claimSlot(self: *StyleManager, el: *Element) ?u32 {
+pub fn claimSlot(self: *StyleManager, el: *Element) ?u32 {
     if (el._style_slot != 0) {
         return el._style_slot;
     }
@@ -408,7 +393,7 @@ pub fn ancestorTokensChanged(self: *StyleManager, el: *Element, name: String, ol
 
 /// The values for one group, by Element._style_slot. Chunked in groups of 256
 /// so we can grow without copying into the arena.
-fn Records(comptime T: type) type {
+pub fn Records(comptime T: type) type {
     return struct {
         generation: u32 = 1, // An entry is valid so long as its stamp == generation
         len: u32 = 0, // valid entries
@@ -438,7 +423,7 @@ fn Records(comptime T: type) type {
             return if (e.stamp == self.generation) e.value else null;
         }
 
-        fn getPtr(self: *const Self, el: *const Element) ?*T {
+        pub fn getPtr(self: *const Self, el: *const Element) ?*T {
             const e = self.entry(el) orelse return null;
             return if (e.stamp == self.generation) &e.value else null;
         }
@@ -452,7 +437,7 @@ fn Records(comptime T: type) type {
         }
 
         // Whether it held a valid entry
-        fn remove(self: *Self, el: *const Element) bool {
+        pub fn remove(self: *Self, el: *const Element) bool {
             const e = self.entry(el) orelse return false;
             if (e.stamp != self.generation) {
                 return false;
@@ -471,7 +456,7 @@ fn Records(comptime T: type) type {
         }
 
         // `index` is el's, from claimSlot
-        fn put(self: *Self, allocator: Allocator, index: u32, value: T) !void {
+        pub fn put(self: *Self, allocator: Allocator, index: u32, value: T) !void {
             const i = index >> chunk_shift;
             if (i >= self.chunks.items.len) {
                 try self.chunks.appendNTimes(allocator, null, i + 1 - self.chunks.items.len);
@@ -491,7 +476,7 @@ fn Records(comptime T: type) type {
             e.* = .{ .stamp = self.generation, .value = value };
         }
 
-        fn clear(self: *Self) void {
+        pub fn clear(self: *Self) void {
             self.len = 0;
             self.generation +%= 1;
             if (self.generation == 0) {
@@ -1236,14 +1221,6 @@ pub const Oracle = struct {
         memo_versions: [group_fields.len]usize,
         fills: [group_fields.len]usize,
         detached: [group_fields.len]bool,
-        line_resume: ?LineResume,
-        wrap_line: ?WrapLine,
-        flow_resume: ?FlowResume,
-        origin_memo: ?OriginMemo,
-        bottom_margin: ?BottomMargin,
-        shift_memo: ?ShiftMemo,
-        reach_memo: ?ReachMemo,
-        unscoped_sizing: bool,
         counters: if (lp.IS_TEST) Counters else void,
     };
 
@@ -1314,14 +1291,6 @@ pub const Oracle = struct {
             .memo_versions = undefined,
             .fills = undefined,
             .detached = undefined,
-            .line_resume = sm.line_resume,
-            .wrap_line = sm.wrap_line,
-            .flow_resume = sm.flow_resume,
-            .origin_memo = sm.origin_memo,
-            .bottom_margin = sm.bottom_margin,
-            .shift_memo = sm.shift_memo,
-            .reach_memo = sm.reach_memo,
-            .unscoped_sizing = sm.unscoped_sizing,
             .counters = if (lp.IS_TEST) .{
                 .walked = sm.walked,
                 .offsets_placed = sm.offsets_placed,
@@ -1346,20 +1315,11 @@ pub const Oracle = struct {
             group.detached = false;
         }
         self.layout_memo.map.clear();
-        self.layout_memo.version = 0;
-        self.layout_memo.detached = false;
+        self.layout_memo = .{ .map = self.layout_memo.map };
         std.mem.swap(LayoutMemo, &sm.layout_memo, &self.layout_memo);
         self.hit_bands.map.clear();
         self.hit_bands = .{ .map = self.hit_bands.map };
         std.mem.swap(HitBands, &sm.hit_bands, &self.hit_bands);
-        sm.line_resume = null;
-        sm.wrap_line = null;
-        sm.flow_resume = null;
-        sm.origin_memo = null;
-        sm.bottom_margin = null;
-        sm.shift_memo = null;
-        sm.reach_memo = null;
-        sm.unscoped_sizing = false;
         return kept;
     }
 
@@ -1377,14 +1337,6 @@ pub const Oracle = struct {
         }
         std.mem.swap(LayoutMemo, &sm.layout_memo, &self.layout_memo);
         std.mem.swap(HitBands, &sm.hit_bands, &self.hit_bands);
-        sm.line_resume = kept.line_resume;
-        sm.wrap_line = kept.wrap_line;
-        sm.flow_resume = kept.flow_resume;
-        sm.origin_memo = kept.origin_memo;
-        sm.bottom_margin = kept.bottom_margin;
-        sm.shift_memo = kept.shift_memo;
-        sm.reach_memo = kept.reach_memo;
-        sm.unscoped_sizing = kept.unscoped_sizing;
         if (comptime lp.IS_TEST) {
             sm.walked = kept.counters.walked;
             sm.offsets_placed = kept.counters.offsets_placed;
@@ -1936,13 +1888,7 @@ const HasKeys = struct {
 /// all this can ever invalidate are caches within that tree.
 pub fn detachedChanged(self: *StyleManager, node: *Node) bool {
     // Nothing here bumps a version it could be checked against
-    self.line_resume = null;
-    self.wrap_line = null;
-    self.flow_resume = null;
-    self.origin_memo = null;
-    self.bottom_margin = null;
-    self.shift_memo = null;
-    self.reach_memo = null;
+    self.layout_memo.forgetLast();
     self.markQueriesStale();
     if (self.rulesPending()) {
         return true;
@@ -1957,7 +1903,7 @@ pub fn detachedChanged(self: *StyleManager, node: *Node) bool {
         }
     }
     // A detached element's box sizes to its tree: the layout memo too
-    if (self.layout_memo.detached and self.layoutMemoLive()) {
+    if (self.layout_memo.detached and self.layout_memo.live()) {
         memos.insert(.layout);
         budget += self.layout_memo.map.count();
     }
@@ -2858,8 +2804,8 @@ fn applyMove(self: *StyleManager, moved: *const Moved, drop: *Drop) bool {
 
 // The memos a change drops from, and the boxes it moves when the layout memo
 // can keep the rest: a restyled element's entries then go with its styles.
-// Once it can't (see boxesMoved), the whole layout memo goes, as it does
-// when a caller returns false for a full style change.
+// Once it can't (see LayoutMemo.boxesMoved), the whole layout memo goes, as it
+// does when a caller returns false for a full style change.
 const Drop = struct {
     style_manager: *StyleManager,
     memos: Memos,
@@ -2889,7 +2835,7 @@ const Drop = struct {
     // The change moves boxes
     fn includeBoxes(self: *Drop) void {
         const sm = self.style_manager;
-        if (sm.layoutMemoLive() and sm.unscoped_sizing == false) {
+        if (sm.layout_memo.live() and sm.layout_memo.unscoped_sizing == false) {
             self.scoped = true;
             self.memos.insert(.layout);
             self.budget += sm.layout_memo.map.count();
@@ -2932,12 +2878,12 @@ const Drop = struct {
         // but can make its parent taller.
         var index: ?u32 = 0;
         if (previousElement(moved.previous)) |before| {
-            const last = sm.lastInFlow(el, before.as(Element)) orelse return self.giveUp();
+            const last = sm.layout_memo.lastInFlow(el, before.as(Element)) orelse return self.giveUp();
             const entry = sm.layout_memo.map.getPtr(last);
             // Not placed: nothing after it is either
             index = if (entry) |e| (if (e.get(.offset) != null) e.position + 1 else null) else null;
         }
-        if (sm.boxesMoved(el, index, moved.next, null) == false) {
+        if (sm.layout_memo.boxesMoved(el, index, moved.next, null) == false) {
             self.giveUp();
         }
     }
@@ -2953,212 +2899,16 @@ const Drop = struct {
         const parent = node.flatTreeParentElement(sm.frame) orelse return self.giveUp();
         const entry = sm.layout_memo.map.getPtr(el);
         const index: ?u32 = if (entry) |e| (if (e.get(.offset) != null) e.position else null) else null;
-        if (sm.boxesMoved(parent, index, node, node) == false) {
+        if (sm.layout_memo.boxesMoved(parent, index, node, node) == false) {
             self.giveUp();
         }
     }
 };
 
-// The element placed last in `parent`'s flow of `before` and what's under
-// it: past a display: contents one that layout walked through, whose
-// children took the positions after it (see nextInFlow), the last of those.
-// Null where the flat tree isn't the DOM's.
-fn lastInFlow(self: *StyleManager, parent: *Element, before: *Element) ?*Element {
-    const entry = self.layout_memo.map.getPtr(parent) orelse return before;
-    if (entry.marks.walks_through == false) {
-        return before;
-    }
-    var last = before;
-    while (self.flowsThrough(last)) {
-        if (last._flags.shadow_host or last.is(Element.Html.Slot) != null) {
-            return null;
-        }
-        const child = previousElement(last.asNode().lastChild()) orelse break;
-        last = child.as(Element);
-    }
-    return last;
-}
-
-// The node placed after `node` among `parent`'s children.
-fn nextInFlow(self: *StyleManager, node: *Node, parent: *Element) ?*Node {
-    const entry = self.layout_memo.map.getPtr(parent) orelse return node.flatNextSibling(self.frame);
-    if (entry.marks.walks_through == false) {
-        return node.flatNextSibling(self.frame);
-    }
-    return self.nextThrough(node, parent, null);
-}
-
-// Never through `restyled` (see forgetOffsetsFrom)
-fn nextThrough(self: *StyleManager, node: *Node, parent: *Element, restyled: ?*Node) ?*Node {
-    // A none (a hidden slot can have a contents box) has no children placed:
-    // going through it only drops what isn't there
-    const through = if (node.is(Element)) |el| node != restyled and self.generatesBox(el) == false else false;
-    return @import("layout.zig").flowNext(node, parent, through, self.frame);
-}
-
-// `parent`'s children from `index` on, `next` being the first of them, are
-// no longer placed. Their offsets go with it: an element inserted before
-// one moves it to another index, and `placed` growing back over its old
-// one would make a stale offset valid again. So no child past `placed`
-// ever holds an offset, and every cut of `placed` comes through here.
-// `restyled` lost its styles: see boxesMoved.
-fn forgetOffsetsFrom(self: *StyleManager, parent: *Element, index: u32, next: ?*Node, restyled: ?*Node) void {
-    const memo = &self.layout_memo;
-    const entry = memo.map.getPtr(parent) orelse return;
-    if (entry.placed <= index) {
-        return;
-    }
-    var stale = entry.placed - index;
-    entry.placed = index;
-    if (self.flow_resume) |saved| {
-        // Its state came from the siblings before it: a walk caching its
-        // offset again doesn't always save a new one
-        if (saved.state.parent == parent and saved.state.position >= index) {
-            self.flow_resume = null;
-        }
-    }
-    // Each of the `stale` positions was an element's that layout has seen. They
-    // include a display: contents child's children, where layout walked through
-    // one (see nextInFlow). Not a restyled one's: whether layout went through
-    // it was its old style's call, and its subtree's entries, which hold
-    // positions in its own box if it had one, are about to go. Counting
-    // those could stop before a placed sibling after it.
-    const walks_through = entry.marks.walks_through;
-    var sibling = next;
-    while (sibling) |s| : (sibling = if (walks_through) self.nextThrough(s, parent, restyled) else s.flatNextSibling(self.frame)) {
-        const el = s.is(Element) orelse continue;
-        const e = memo.map.getPtr(el) orelse continue;
-        e.drop(.offset);
-        stale -= 1;
-        if (stale == 0) {
-            return;
-        }
-    }
-}
-
-// Like heightWritten, for a change that can be anything: `parent`'s children
-// from `index` on (null: none that is placed) changed, appeared or left.
-// Their later siblings move, `parent` and its auto-height ancestors grow or
-// shrink, and so on up. Widths flow the other way, so only the ancestors'
-// content widths can change: unless one of them sizes other boxes by its
-// content (see Entry.Marks.sizes_others). Then every width under the topmost one
-// that does goes, and with them the heights there (text wraps at them) and
-// the offsets those place. `restyled`, a child of `parent` whose subtree
-// loses its entries next, may have changed whether layout goes through it.
-fn boxesMoved(self: *StyleManager, parent: *Element, index: ?u32, at: ?*Node, restyled: ?*Node) bool {
-    self.bottom_margin = null;
-    const memo = &self.layout_memo;
-    var el = parent;
-    var from = index;
-    // The child at `from`, or the first node after where it would be
-    var first = at;
-    var heights = true;
-    // Whether the change can reach el's first in-flow child, whose top margin
-    // can be outside el: el moves then, and what's around it grows or shrinks
-    var tops = self.startsFlow(parent, if (at) |node| node.previousSibling() else parent.asNode().lastChild());
-    var sizing: ?*Element = null;
-    while (true) {
-        var entry_: ?*LayoutMemo.Entry = null;
-        if (memo.map.getPtr(el)) |entry| {
-            if (entry.marks.sizes_others) {
-                sizing = el;
-            }
-            if (from) |i| {
-                self.forgetOffsetsFrom(el, i, first, restyled);
-            }
-            inline for (.{ .content_width, .full_content_width, .min_content_width, .scrollable_content_width }) |kind| {
-                entry.drop(kind);
-            }
-            if (heights) {
-                entry.drop(.content_height);
-            }
-            if (tops and entry.marks.top_margin == .never) {
-                tops = false;
-            }
-            entry.forgetEscapes();
-            entry_ = entry;
-        }
-        if (heights) {
-            if (entry_) |entry| {
-                if (entry.heights.sizes_items) {
-                    self.itemsResized(el);
-                }
-            }
-        }
-        // A declared height doesn't grow: nothing above it moves, nor does
-        // one that doesn't follow its content (see heightWritten). html and
-        // body take the document's height, so they never stop it.
-        if (heights and el.isRootContainer() == false) {
-            const fixed = if (entry_) |entry| entry.fixedHeight() else false;
-            if (fixed or self.memoizedHeightDeclared(el)) {
-                heights = false;
-            }
-        }
-        from = null;
-        if (heights) {
-            if (entry_) |entry| {
-                self.boxHeightChanged(el, entry);
-                // el stays put, the siblings after it don't
-                if (entry.get(.offset) != null) {
-                    from = entry.position + 1;
-                    first = if (el.asNode().flatTreeParentElement(self.frame)) |up| self.nextInFlow(el.asNode(), up) else null;
-                }
-            }
-        }
-        const up = el.asNode().flatTreeParentElement(self.frame) orelse break;
-        if (self.flow_resume) |saved| {
-            // It holds the floats before it, whose widths can change whatever
-            // their heights
-            const before = if (entry_) |entry| entry.get(.offset) == null or entry.position < saved.state.position else true;
-            if (saved.state.parent == up and before) {
-                self.flow_resume = null;
-            }
-        }
-        if (memo.map.getPtr(up)) |row| {
-            if (row.heights.wraps_items) {
-                // In a wrapping row an item's line follows its width, and the
-                // row's height its lines: el moves too, and the row can grow
-                // or shrink, whatever el's own height
-                if (entry_) |entry| {
-                    if (entry.get(.offset) != null) {
-                        from = entry.position;
-                        first = el.asNode();
-                    }
-                }
-                heights = true;
-            }
-        }
-        if (tops) {
-            if (entry_) |entry| {
-                if (entry.get(.offset) != null) {
-                    from = entry.position;
-                    first = el.asNode();
-                }
-            }
-            heights = true;
-            tops = self.startsFlow(up, el.asNode().previousSibling());
-        }
-        el = up;
-    }
-    if (sizing) |root| {
-        const rewraps = self.heightsReadWidths(root.asNode());
-        if (rewraps) {
-            // Its own height can change too: what's after it moves, and its
-            // ancestors grow or shrink. Before its subtree goes, which takes
-            // the placed counts this reads.
-            self.heightWritten(root);
-        }
-        self.dropLayout(root.asNode(), .{ .widths = true, .heights = rewraps });
-    }
-    // Document.extent reads the root's children
-    self.extent_bumps += 1;
-    return true;
-}
-
 // Whether no box before a change in `parent` is known to be in its flow,
 // `previous` being the node before it. As far as the memo knows, like
 // memoizedHeightDeclared: a box it doesn't hold doesn't count.
-fn startsFlow(self: *StyleManager, parent: *Element, previous: ?*Node) bool {
+pub fn startsFlow(self: *StyleManager, parent: *Element, previous: ?*Node) bool {
     const group = &self.visibility;
     if (group.fresh(self.frame) == false or parent._flags.shadow_host or parent.is(Element.Html.Slot) != null) {
         return true;
@@ -3180,123 +2930,9 @@ fn startsFlow(self: *StyleManager, parent: *Element, previous: ?*Node) bool {
     return true;
 }
 
-// el's height, or whether it's definite, changed: so can the heights of
-// the boxes under it that took theirs from it (Entry.heights.from_above),
-// and the offsets they place, and so on down from those. The rest of el's
-// subtree keeps its layout.
-fn dropReaders(self: *StyleManager, el: *Element) void {
-    self.bottom_margin = null;
-    const memo = &self.layout_memo;
-    const entry = memo.map.getPtr(el) orelse return;
-    entry.drop(.content_height);
-    entry.forgetEscapes();
-    entry.heights.read = false;
-    var moved = false;
-    var children: TreeWalker.FlatChildren = .init(el.asNode(), .{ .frame = self.frame });
-    while (children.next()) |node| {
-        const child = node.is(Element) orelse continue;
-        const reader = memo.map.getPtr(child) orelse continue;
-        if (reader.heights.from_above == false) {
-            continue;
-        }
-        moved = true;
-        reader.forgetEscapes();
-        reader.drop(.box_height);
-        reader.heights.from_above = false;
-        reader.heights.definite = .unknown;
-        // The boxes under it that took theirs from it, or (an inline box
-        // between) from el
-        self.dropReaders(child);
-    }
-    if (moved) {
-        self.forgetOffsetsFrom(el, 0, el.asNode().flatFirstChild(self.frame), null);
-    }
-}
-
-const Dropped = struct { widths: bool, heights: bool };
-
-// Drops the widths of `root`'s flat subtree, and with them what made a
-// change under it reach this far: no cached width reads another box's
-// content anymore, until layout.zig caches one again. So a batch of changes
-// under the same row walks it once. With `heights` (text wraps at the
-// widths, or a height above flows down to them), its heights too.
-fn dropLayout(self: *StyleManager, root: *Node, dropped: Dropped) void {
-    self.bottom_margin = null;
-    var tw = TreeWalker.Full.Elements.init(root, .{});
-    while (tw.next()) |el| {
-        if (comptime lp.IS_TEST) {
-            self.walked += 1;
-        }
-        if (self.layout_memo.map.getPtr(el)) |entry| {
-            if (dropped.widths) {
-                inline for (.{ .box_width, .content_width, .full_content_width, .min_content_width, .scrollable_content_width, .row_fit }) |kind| {
-                    entry.drop(kind);
-                }
-                entry.marks.sizes_others = false;
-            }
-            if (dropped.heights) {
-                // The heights go, and the offsets they place, with the
-                // counts (see forgetOffsetsFrom). root's own offset stays,
-                // its parent placed it.
-                entry.drop(.content_height);
-                entry.drop(.box_height);
-                if (el.asNode() != root) {
-                    entry.drop(.offset);
-                }
-                entry.placed = 0;
-                entry.forgetEscapes();
-                entry.marks.height_reads_width = false;
-                entry.forgetHeights();
-            }
-        }
-        if (el.hostedShadowRoot(self.frame)) |shadow| {
-            self.dropLayout(shadow.asNode(), dropped);
-        }
-        if (el.is(Element.Html.Slot)) |slot| {
-            for (slot._assigned.items) |assigned| {
-                // The slot placed it, and the slot is under root
-                if (dropped.heights) {
-                    if (assigned.is(Element)) |a| {
-                        if (self.layout_memo.map.getPtr(a)) |entry| {
-                            entry.drop(.offset);
-                        }
-                    }
-                }
-                self.dropLayout(assigned, dropped);
-            }
-        }
-    }
-}
-
-// Whether a cached height under root wrapped text at a computed width
-// (Entry.Marks.height_reads_width): dropping the widths there drops it too.
-fn heightsReadWidths(self: *StyleManager, root: *Node) bool {
-    var tw = TreeWalker.Full.Elements.init(root, .{});
-    while (tw.next()) |el| {
-        if (self.layout_memo.map.getPtr(el)) |entry| {
-            if (entry.marks.height_reads_width) {
-                return true;
-            }
-        }
-        if (el.hostedShadowRoot(self.frame)) |shadow| {
-            if (self.heightsReadWidths(shadow.asNode())) {
-                return true;
-            }
-        }
-        if (el.is(Element.Html.Slot)) |slot| {
-            for (slot._assigned.items) |assigned| {
-                if (self.heightsReadWidths(assigned)) {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
 // Whether el's height is declared, as far as the memo knows: a tree change
 // doesn't cascade to find out. Not knowing, the walk goes on.
-fn memoizedHeightDeclared(self: *StyleManager, el: *Element) bool {
+pub fn memoizedHeightDeclared(self: *StyleManager, el: *Element) bool {
     const group = &self.geometry;
     if (group.fresh(self.frame) == false) {
         return false;
@@ -3305,6 +2941,10 @@ fn memoizedHeightDeclared(self: *StyleManager, el: *Element) bool {
     const own = @TypeOf(group.*).load(stored.*);
     // A sized flex-basis replaces it in a column, no shorter than the content
     return own.height.resolves() and own.flex_sized_basis == false;
+}
+
+pub fn hasSizedBasis(self: *StyleManager, el: *Element) bool {
+    return self.geometry.ownProp(self.arena.allocator(), el, "flex_sized_basis", self.frame);
 }
 
 // Whether `child` entering or leaving between `previous` and `next` can
@@ -3345,7 +2985,7 @@ fn nextElement(from: ?*Node) ?*Node {
     return null;
 }
 
-fn previousElement(from: ?*Node) ?*Node {
+pub fn previousElement(from: ?*Node) ?*Node {
     var sibling = from;
     while (sibling) |s| : (sibling = s.previousSibling()) {
         if (s._type == .element) {
@@ -3420,7 +3060,7 @@ pub fn memoEntries(self: *StyleManager) usize {
             entries += group.memo.count();
         }
     }
-    if (self.layoutMemoLive()) {
+    if (self.layout_memo.live()) {
         entries += self.layout_memo.map.count();
     }
     return entries;
@@ -3660,7 +3300,7 @@ pub fn inlineStyleWritten(self: *StyleManager, el: *Element, id: properties.Id) 
         self.markQueriesStaleUnder(el);
     }
     if (reach.eql(.initOne(.transform)) and self.movedAcross(el, translated)) {
-        self.origin_memo = null;
+        self.layout_memo.origin_memo = null;
         self.origin_bumps += 1;
         return true;
     }
@@ -3754,7 +3394,7 @@ fn customChanged(self: *StyleManager, el: *Element, reach: Memos) bool {
     }
     const moves: BoxReach = .ofMemos(reach);
     if (moves != .none) {
-        self.origin_memo = null;
+        self.layout_memo.origin_memo = null;
     }
     return self.apply(.{
         .groups = reach.intersectWith(all_groups),
@@ -3831,14 +3471,14 @@ fn boxWritten(self: *StyleManager, el: *Element, reach: Memos, moves_box: bool) 
         if (reach.count() != 0) {
             self.inline_bumps += 1;
         }
-        self.origin_memo = null;
+        self.layout_memo.origin_memo = null;
         self.origin_bumps += 1;
     }
     if (reach.contains(.layout)) {
         self.layout_bumps += 1;
     }
     if (reach.contains(.heights)) {
-        self.heightWritten(el);
+        self.layout_memo.heightWritten(el);
     }
 }
 
@@ -3938,7 +3578,7 @@ fn mediaFlipped(self: *const StyleManager) bool {
 
 const query_affecting_memos: Memos = .initMany(&.{ .layout, .heights, .geometry, .container });
 
-inline fn bumpLayout(self: *StyleManager) void {
+pub inline fn bumpLayout(self: *StyleManager) void {
     self.layout_bumps += 1;
     self.markQueriesStale();
 }
@@ -4084,147 +3724,6 @@ pub fn layoutVersion(self: *const StyleManager) usize {
 /// that changed the root's content height.
 pub fn extentVersion(self: *const StyleManager) usize {
     return self.layoutVersion() + self.extent_bumps;
-}
-
-// Part of the optimization: invalidate only the layout a height change can
-// move. Take this tree:
-//
-//  A
-//   B
-//    C
-//     D
-//     E
-//    F
-//     G
-//    H
-//   I
-//
-// If F's height changes, nothing before or inside it moves: not D or E in C,
-// not G in F, not C in B, not B in A. Only the siblings after F (H) move, so
-// their offsets get invalidated.
-//
-// If B's height is auto, it grows with F, so B's height goes too, and the
-// siblings after B (I) move. And so on up, until a parent with a declared
-// height (it doesn't grow) or the root (the document's height changes).
-//
-// Each entry keeps `placed`: how many of its first children have a correct
-// offset. Each child keeps its `position` among them. Here B.placed becomes
-// F.position + 1 = 2 (C and F are still correct, H isn't), and if B is auto,
-// A.placed becomes B.position + 1 = 1 (B is correct, I isn't). The next read
-// of H sees its position isn't under B.placed and re-stacks B's children.
-//
-// A height can also flow down (layout.definiteHeight): a percentage of it, a
-// flex row's stretched items, a flex column's items, and whether any of these
-// is definite at all. Those boxes mark the one they read (Entry.heights.read),
-// and a height that changes there drops what's under it. A height that
-// doesn't follow its content (a declared one, a percentage, a stretched or
-// flexed item's) stops the walk as a declared one does, and a flex column
-// the walk reaches sizes its items again.
-fn heightWritten(self: *StyleManager, el: *Element) void {
-    self.bottom_margin = null;
-    const memo = &self.layout_memo;
-    if (memo.version != self.layoutVersion()) {
-        // stale: the next read resets it
-        return;
-    }
-    if (self.unscoped_sizing) {
-        // A box under it may have read a height without marking it
-        self.bumpLayout();
-        return;
-    }
-    if (memo.map.getPtr(el)) |entry| {
-        // Whether it's definite can change with it
-        entry.heights.definite = .unknown;
-        entry.forgetEscapes();
-        entry.drop(.box_height);
-        if (entry.heights.read) {
-            self.dropReaders(el);
-        }
-    }
-    if (self.visibilityProps(el).display == .flex) {
-        // Its items found out whether its height is definite without
-        // marking it (layout.definiteFor)
-        self.itemsRedefined(el);
-    }
-    // Takes no room in its parent's flow (see layout.Flow.advance)
-    if (self.hasDisplayNone(el) or self.isOutOfFlow(el)) {
-        return;
-    }
-
-    var child = el;
-    while (child.asNode().flatTreeParentElement(self.frame)) |parent| : (child = parent) {
-        // Not placed: nothing after it is either
-        const index: ?u32 = if (memo.map.getPtr(child)) |c| (if (c.get(.offset) != null) c.position else null) else null;
-        const entry = self.layoutEntry(parent) orelse {
-            self.bumpLayout();
-            return;
-        };
-        if (index) |i| {
-            self.forgetOffsetsFrom(parent, i + 1, self.nextInFlow(child.asNode(), parent), null);
-        }
-        entry.drop(.content_height);
-        entry.forgetEscapes();
-        if (entry.heights.sizes_items) {
-            self.itemsResized(parent);
-        }
-        // html and body take the document's height, so they never stop it,
-        // nor does a display: contents parent: its children are its box
-        // parent's (see layout.throughBox)
-        if (parent.isRootContainer() == false and self.generatesBox(parent) and (entry.fixedHeight() or (parent.getElementAxis(self.frame, .height).explicit and self.hasSizedBasis(parent) == false))) {
-            return;
-        }
-        self.boxHeightChanged(parent, entry);
-    }
-    self.extent_bumps += 1;
-}
-
-fn hasSizedBasis(self: *StyleManager, el: *Element) bool {
-    return self.geometry.ownProp(self.arena.allocator(), el, "flex_sized_basis", self.frame);
-}
-
-// el's height can change: a definite one's descendants may have taken
-// theirs from it. One that isn't definite gave them nothing but that.
-fn boxHeightChanged(self: *StyleManager, el: *Element, entry: *LayoutMemo.Entry) void {
-    entry.drop(.box_height);
-    if (entry.heights.read and entry.heights.definite == .yes) {
-        self.dropReaders(el);
-    }
-}
-
-// A flex container's height was written: whether it's definite can
-// change, and with it its items' heights.
-fn itemsRedefined(self: *StyleManager, container: *Element) void {
-    const memo = &self.layout_memo;
-    if (memo.map.getPtr(container)) |entry| {
-        entry.heights.sizes_items = false;
-    }
-    self.forgetOffsetsFrom(container, 0, container.asNode().flatFirstChild(self.frame), null);
-    var children: TreeWalker.FlatChildren = .init(container.asNode(), .{ .frame = self.frame });
-    while (children.next()) |node| {
-        const el = node.is(Element) orelse continue;
-        const item = memo.map.getPtr(el) orelse continue;
-        item.drop(.box_height);
-        item.heights.definite = .unknown;
-        if (item.heights.read) {
-            self.dropReaders(el);
-        }
-    }
-}
-
-// A flex column's items size each other (layout.sizeColumn): one changed,
-// so all of their heights can, and the offsets they place.
-fn itemsResized(self: *StyleManager, column: *Element) void {
-    const memo = &self.layout_memo;
-    const entry = memo.map.getPtr(column) orelse return;
-    entry.heights.sizes_items = false;
-    self.forgetOffsetsFrom(column, 0, column.asNode().flatFirstChild(self.frame), null);
-    var children: TreeWalker.FlatChildren = .init(column.asNode(), .{ .frame = self.frame });
-    while (children.next()) |node| {
-        const el = node.is(Element) orelse continue;
-        if (memo.map.getPtr(el)) |item| {
-            self.boxHeightChanged(el, item);
-        }
-    }
 }
 
 /// Each known property's memos: the ones that read it. A property not listed
@@ -4589,7 +4088,7 @@ fn storeHasLayer(store: *const RuleStore, depth: u8) bool {
 
 /// Rebuilds the rule list from all document stylesheets.
 /// Called lazily when dirty flag is set and rules are needed.
-fn rebuildIfDirty(self: *StyleManager) !void {
+pub fn rebuildIfDirty(self: *StyleManager) !void {
     if (!self.unsynced) {
         return;
     }
@@ -4657,13 +4156,6 @@ fn rebuild(self: *StyleManager) !void {
         self.oracle.reset();
     }
     self.ancestors = .{};
-    self.line_resume = null;
-    self.wrap_line = null;
-    self.flow_resume = null;
-    self.origin_memo = null;
-    self.bottom_margin = null;
-    self.shift_memo = null;
-    self.reach_memo = null;
 
     self.next_doc_order = 1;
     self.rule_layers = .empty;
@@ -4997,22 +4489,6 @@ pub noinline fn flowsThrough(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
     return self.generatesBox(el) == false;
-}
-
-/// Whether parent's block flow went through a display: contents child (see
-/// Entry.Marks.walks_through)
-pub fn walksThrough(self: *StyleManager, parent: *Element) bool {
-    const memo = self.freshLayoutMemo() orelse return false;
-    const entry = memo.map.getPtr(parent) orelse return false;
-    return entry.marks.walks_through;
-}
-
-/// parent's block flow went through a display: contents child (see
-/// Entry.Marks.walks_through)
-pub fn setWalksThrough(self: *StyleManager, parent: *Element) void {
-    _ = self.freshLayoutMemo() orelse return;
-    const entry = self.layoutEntry(parent) orelse return;
-    entry.marks.walks_through = true;
 }
 
 /// Own property, not inherited; honors the UA hidden-element rules.
@@ -6075,7 +5551,7 @@ pub fn boxParent(self: *StyleManager, el: *Element) ?*Element {
     return null;
 }
 
-fn generatesBox(self: *StyleManager, el: *Element) bool {
+pub fn generatesBox(self: *StyleManager, el: *Element) bool {
     return boxGenerated(el, self.visibilityProps(el));
 }
 
@@ -6790,181 +6266,6 @@ fn widthLimit(self: *StyleManager, el: *Element, length: Length) ?BoxLength {
     return .{ .px = length.resolve(self, el) orelse return null };
 }
 
-// row_fit is how a flex row's items fit it (layout.rowFit), not a width.
-// Offsets aren't a kind: see getCachedOffset.
-pub const LayoutKind = enum { box_width, content_width, full_content_width, min_content_width, scrollable_content_width, row_fit, box_height, content_height };
-
-/// Element's computed layout (see layout.zig), valid for one layout version.
-const LayoutMemo = struct {
-    version: usize = 0,
-    // Whether the map holds a detached element (see detachedChanged)
-    detached: bool = false,
-    map: Records(Entry) = .{},
-
-    // One per element read. (A call to Document.extent essentially reads element)
-    const Entry = struct {
-        // rather than storing a bunch of optional f64 (box_width: ?f64)
-        // we use a bitmap to track nullability.
-        cached: std.EnumSet(Measure) = .empty,
-        values: std.EnumArray(Measure, f64) = .initUndefined(),
-
-        // offset is valid while position (among the parent's element
-        // children) is under the parent's placed: how many of its first
-        // children have theirs (see heightWritten).
-        position: u32 = 0,
-        placed: u32 = 0,
-        // In a wrapping grid, the column the offset's row puts it at
-        column: u16 = 0,
-
-        marks: Marks = .{},
-        // How its height flows down to the boxes under it (see heightWritten)
-        heights: Heights = .{},
-        // What its box parent makes of its height (see flexHeight): what it
-        // depends on moves or restyles the element, which drops the entry
-        flex: FlexHeight = .unknown,
-
-        // One byte: the entry is at its size budget
-        const Marks = packed struct(u8) {
-            // A width cached on another element reads this one's content or
-            // children: a box sized by its content sizes the boxes inside it,
-            // a flex row's items size each other. A change under it can't
-            // keep the widths (see boxesMoved).
-            sizes_others: bool = false,
-            // Its content height wraps text at its computed width: dropping
-            // that width drops the heights too (see dropLayout)
-            height_reads_width: bool = false,
-            // Its block flow went through a display: contents child to that
-            // one's children, which take positions after it (see nextInFlow)
-            walks_through: bool = false,
-            // Whether a margin of its children can be outside it (see
-            // layout.escapingChild), until a change under it
-            top_margin: Escape = .unknown,
-            bottom_margin: Escape = .unknown,
-            _: u1 = 0,
-        };
-
-        const Heights = packed struct(u8) {
-            // A wrapping flex row whose items' offsets layout.zig placed on
-            // lines: a change under one moves it and the items after it (see
-            // boxesMoved)
-            wraps_items: bool = false,
-            // A box under it took its height from this one's, or found
-            // whether this one's is definite (see layout.definiteHeight)
-            read: bool = false,
-            // It's that box, or an inline box between it and the one it read
-            // (a percentage's containing block skips those)
-            from_above: bool = false,
-            // The cached box height doesn't follow its content: a write
-            // under it stops there, as at a declared height
-            fixed: bool = false,
-            // A flex column whose items size each other (layout.sizeColumn)
-            sizes_items: bool = false,
-            // A flex column sizing its items: their heights aren't known yet,
-            // so they aren't definite
-            sizing_items: bool = false,
-            // Whether its height is definite: unknown until layout asks
-            definite: enum(u2) { unknown, yes, no } = .unknown,
-        };
-
-        fn fixedHeight(self: *const Entry) bool {
-            return self.heights.fixed and self.cached.contains(.box_height);
-        }
-
-        // Its heights went (see dropLayout): what they flowed down goes with
-        // them, until layout.zig caches them again
-        fn forgetHeights(self: *Entry) void {
-            self.heights = .{ .wraps_items = self.heights.wraps_items };
-        }
-
-        // What margins go out of it can change. Not what its style settles:
-        // a restyle drops the entry.
-        fn forgetEscapes(self: *Entry) void {
-            if (self.marks.top_margin != .never) self.marks.top_margin = .unknown;
-            if (self.marks.bottom_margin != .never) self.marks.bottom_margin = .unknown;
-        }
-
-        fn get(self: *const Entry, slot: Measure) ?f64 {
-            return if (self.cached.contains(slot)) self.values.get(slot) else null;
-        }
-
-        fn put(self: *Entry, slot: Measure, value: f64) void {
-            self.values.set(slot, value);
-            self.cached.insert(slot);
-        }
-
-        fn drop(self: *Entry, slot: Measure) void {
-            self.cached.remove(slot);
-        }
-    };
-
-    // The LayoutKinds, plus the box's top from its parent's top (offset).
-    const Measure = blk: {
-        const names = @typeInfo(LayoutKind).@"enum".field_names ++ .{"offset"};
-        var values: [names.len]u8 = undefined;
-        for (&values, 0..) |*value, i| {
-            value.* = i;
-        }
-        break :blk @Enum(u8, .exhaustive, names, &values);
-    };
-
-    comptime {
-        std.debug.assert(@sizeOf(Entry) <= 96);
-    }
-};
-
-pub fn getCachedLayout(self: *StyleManager, el: *Element, comptime kind: LayoutKind) ?f64 {
-    const memo = self.freshLayoutMemo() orelse return null;
-    const entry = memo.map.getPtr(el) orelse return null;
-    return entry.get(@field(LayoutMemo.Measure, @tagName(kind)));
-}
-
-pub fn setCacheLayout(self: *StyleManager, el: *Element, comptime kind: LayoutKind, value: f64) void {
-    _ = self.freshLayoutMemo() orelse return;
-    const entry = self.layoutEntry(el) orelse return;
-    entry.put(@field(LayoutMemo.Measure, @tagName(kind)), value);
-}
-
-/// Whether a margin of a box's children goes out of it
-pub const Escape = enum(u2) {
-    unknown,
-    none, // now, but a change under it can make one
-    never, // its own style keeps them in
-    some,
-};
-
-/// Whether el's children's margins go out of it, as setMarginEscape saved it
-pub fn marginEscape(self: *StyleManager, el: *Element, comptime edge: Edge) Escape {
-    const memo = self.freshLayoutMemo() orelse return .unknown;
-    const entry = memo.map.getPtr(el) orelse return .unknown;
-    return @field(entry.marks, @tagName(edge) ++ "_margin");
-}
-
-pub fn setMarginEscape(self: *StyleManager, el: *Element, comptime edge: Edge, escape: Escape) void {
-    _ = self.freshLayoutMemo() orelse return;
-    const entry = self.layoutEntry(el) orelse return;
-    @field(entry.marks, @tagName(edge) ++ "_margin") = escape;
-}
-
-pub const Edge = enum { top, bottom };
-
-// The last bottom margin layout.outerMargin found, its positive and negative
-// parts. Measuring nested boxes asks for each one's right after its last
-// child's, so one is enough not to walk the chain below at every level.
-const BottomMargin = struct {
-    version: usize, // layoutVersion
-    el: *Element,
-    margin: [2]f64,
-};
-
-pub fn bottomMargin(self: *StyleManager, el: *Element) ?[2]f64 {
-    const saved = self.bottom_margin orelse return null;
-    return if (saved.el == el and saved.version == self.layoutVersion()) saved.margin else null;
-}
-
-pub fn setBottomMargin(self: *StyleManager, el: *Element, parts: [2]f64) void {
-    self.bottom_margin = .{ .version = self.layoutVersion(), .el = el, .margin = parts };
-}
-
 /// Whether el is a block in a block flow that makes no block formatting
 /// context: its first and last child's margins can go out of it (CSS 2
 /// §8.3.1), unless enclosesMargin.
@@ -6988,7 +6289,7 @@ pub fn makesMarginFlow(self: *StyleManager, el: *Element) bool {
 
 /// Whether the rest of el's style keeps a margin on that edge in: a padding,
 /// containment or columns. A border does too, but none is read yet.
-pub fn enclosesMargin(self: *StyleManager, el: *Element, comptime edge: Edge) bool {
+pub fn enclosesMargin(self: *StyleManager, el: *Element, comptime edge: LayoutMemo.Edge) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return true;
     const allocator = self.arena.allocator();
@@ -7002,264 +6303,6 @@ pub fn enclosesMargin(self: *StyleManager, el: *Element, comptime edge: Edge) bo
         }
     }
     return self.sizeContainment(el) != .normal;
-}
-
-pub const CachedHeights = struct {
-    box: ?f64 = null,
-    content: ?f64 = null,
-    flex: FlexHeight = .unknown,
-};
-
-/// getCachedLayout of box_height and content_height, in one read, with what
-/// setFlexHeight saved
-pub fn getCachedHeights(self: *StyleManager, el: *Element) CachedHeights {
-    const memo = self.freshLayoutMemo() orelse return .{};
-    const entry = memo.map.getPtr(el) orelse return .{};
-    return .{ .box = entry.get(.box_height), .content = entry.get(.content_height), .flex = entry.flex };
-}
-
-/// Whether el's cached height doesn't follow its content (see
-/// setCacheBoxHeight)
-pub fn heightIsFixed(self: *StyleManager, el: *Element) bool {
-    const memo = self.freshLayoutMemo() orelse return false;
-    const entry = memo.map.getPtr(el) orelse return false;
-    return entry.fixedHeight();
-}
-
-/// What flexHeight found for el
-pub fn setFlexHeight(self: *StyleManager, el: *Element, flex: FlexHeight) void {
-    _ = self.freshLayoutMemo() orelse return;
-    const entry = self.layoutEntry(el) orelse return;
-    entry.flex = flex;
-}
-
-/// setCacheLayout of content_height and box_height, in one write
-pub fn setCacheHeights(self: *StyleManager, el: *Element, content: f64, box: f64) void {
-    _ = self.freshLayoutMemo() orelse return;
-    const entry = self.layoutEntry(el) orelse return;
-    entry.put(.content_height, content);
-    entry.put(.box_height, box);
-    entry.heights.fixed = false;
-}
-
-/// setCacheLayout of box_height, and whether it follows el's content: one
-/// that doesn't (`fixed`) stops a height change under el (see heightWritten)
-pub fn setCacheBoxHeight(self: *StyleManager, el: *Element, height: f64, fixed: bool) void {
-    _ = self.freshLayoutMemo() orelse return;
-    const entry = self.layoutEntry(el) orelse return;
-    entry.put(.box_height, height);
-    entry.heights.fixed = fixed;
-}
-
-/// Whether el's height is definite, as layout.definiteHeight last found
-pub fn getCachedDefinite(self: *StyleManager, el: *Element) ?bool {
-    const memo = self.freshLayoutMemo() orelse return null;
-    const entry = memo.map.getPtr(el) orelse return null;
-    return switch (entry.heights.definite) {
-        .unknown => null,
-        .yes => true,
-        .no => false,
-    };
-}
-
-pub fn setCachedDefinite(self: *StyleManager, el: *Element, definite: bool) void {
-    _ = self.freshLayoutMemo() orelse return;
-    const entry = self.layoutEntry(el) orelse return;
-    entry.heights.definite = if (definite) .yes else .no;
-}
-
-/// `reader` takes its height from `container`'s, an ancestor, or found
-/// whether that one's is definite (see Entry.heights): a change to
-/// container's height drops reader's (see dropReaders).
-pub fn setHeightFrom(self: *StyleManager, reader: *Element, container: *Element) void {
-    _ = self.freshLayoutMemo() orelse return;
-    var el = reader;
-    while (el != container) {
-        const entry = self.layoutEntry(el) orelse {
-            // Can't be remembered: the next change drops everything
-            self.unscoped_sizing = true;
-            return;
-        };
-        entry.heights.from_above = true;
-        el = el.asNode().flatTreeParentElement(self.frame) orelse break;
-    }
-    if (self.layoutEntry(container)) |entry| {
-        entry.heights.read = true;
-    } else {
-        self.unscoped_sizing = true;
-    }
-}
-
-/// Starts sizing a flex column's items (layout.sizeColumn); false when that
-/// can't be remembered, which leaves them at their own heights.
-pub fn beginSizingItems(self: *StyleManager, column: *Element) bool {
-    const memo = self.freshLayoutMemo() orelse return false;
-    const entry = self.layoutEntry(column) orelse return false;
-    entry.heights.sizing_items = true;
-    // Until they're sized, their heights aren't definite: a box under one
-    // asking finds out from the column (layout.definiteHeight)
-    var children: TreeWalker.FlatChildren = .init(column.asNode(), .{ .frame = self.frame });
-    while (children.next()) |node| {
-        const el = node.is(Element) orelse continue;
-        if (memo.map.getPtr(el)) |item| {
-            item.heights.definite = .unknown;
-            self.forgetDefiniteReaders(el);
-        }
-    }
-    return true;
-}
-
-// Forgets whether the boxes under el that found theirs from above
-// (Entry.heights.from_above) are definite, and so on down from those: it
-// may have followed el's.
-fn forgetDefiniteReaders(self: *StyleManager, el: *Element) void {
-    const memo = &self.layout_memo;
-    var children: TreeWalker.FlatChildren = .init(el.asNode(), .{ .frame = self.frame });
-    while (children.next()) |node| {
-        const child = node.is(Element) orelse continue;
-        const reader = memo.map.getPtr(child) orelse continue;
-        if (reader.heights.from_above == false) {
-            continue;
-        }
-        reader.heights.definite = .unknown;
-        self.forgetDefiniteReaders(child);
-    }
-}
-
-/// The items are sized: their heights are cached, and one changing changes
-/// the others (see itemsResized).
-pub fn endSizingItems(self: *StyleManager, column: *Element) void {
-    const memo = self.freshLayoutMemo() orelse return;
-    const entry = memo.map.getPtr(column) orelse return;
-    entry.heights.sizing_items = false;
-    entry.heights.sizes_items = true;
-}
-
-/// Whether the column is sizing its items, so their heights aren't known
-pub fn sizingItems(self: *StyleManager, column: *Element) bool {
-    const memo = self.freshLayoutMemo() orelse return false;
-    const entry = memo.map.getPtr(column) orelse return false;
-    return entry.heights.sizing_items;
-}
-
-/// A flex column sized el, its item. `content`: the column's sizing read
-/// el's content height (its base or its minimum), so a change in it sizes
-/// the column's items again (see Entry.heights.fixed). Measuring that content
-/// found el's height not yet definite: what was cached under it then goes,
-/// now that it is.
-pub fn setCacheItemHeight(self: *StyleManager, el: *Element, height: f64, content: bool) void {
-    _ = self.freshLayoutMemo() orelse return;
-    const entry = self.layoutEntry(el) orelse return;
-    if (content and entry.heights.read) {
-        self.dropReaders(el);
-    }
-    entry.put(.box_height, height);
-    entry.heights.fixed = content == false;
-    entry.heights.definite = .yes;
-}
-
-/// el's content height wraps text at its computed width (see
-/// Entry.Marks.height_reads_width).
-pub fn setHeightReadsWidth(self: *StyleManager, el: *Element) void {
-    _ = self.freshLayoutMemo() orelse return;
-    if (self.layoutEntry(el)) |entry| {
-        entry.marks.height_reads_width = true;
-    } else {
-        // Can't be remembered: the next change drops everything
-        self.unscoped_sizing = true;
-    }
-}
-
-/// el is a wrapping flex row whose items' offsets are being cached (see
-/// Entry.wraps_items).
-pub fn setWrapsItems(self: *StyleManager, el: *Element) void {
-    _ = self.freshLayoutMemo() orelse return;
-    if (self.layoutEntry(el)) |entry| {
-        entry.heights.wraps_items = true;
-    } else {
-        // Can't be remembered: the next change drops everything
-        self.unscoped_sizing = true;
-    }
-}
-
-/// A width being cached reads el's content, or its children (see
-/// Entry.Marks.sizes_others).
-pub fn setSizesOthers(self: *StyleManager, el: *Element) void {
-    _ = self.freshLayoutMemo() orelse return;
-    if (self.layoutEntry(el)) |entry| {
-        entry.marks.sizes_others = true;
-    } else {
-        // Can't be remembered: the next change drops everything
-        self.unscoped_sizing = true;
-    }
-}
-
-/// el's top, from parent's top. parent is el's flat-tree parent.
-pub fn getCachedOffset(self: *StyleManager, el: *Element, parent: *Element) ?f64 {
-    const placement = self.getCachedPlacement(el, parent) orelse return null;
-    return placement.offset;
-}
-
-pub const CachedOffset = struct {
-    offset: f64,
-    // el's index among parent's element children
-    position: u32,
-    // its column, when parent is a wrapping grid
-    column: u16,
-};
-
-/// Like getCachedOffset, with where el sits among its siblings.
-pub fn getCachedPlacement(self: *StyleManager, el: *Element, parent: *Element) ?CachedOffset {
-    const memo = self.freshLayoutMemo() orelse return null;
-    const entry = memo.map.getPtr(el) orelse return null;
-    const offset = entry.get(.offset) orelse return null;
-    const placed = if (memo.map.getPtr(parent)) |p| p.placed else 0;
-    return if (entry.position < placed) .{ .offset = offset, .position = entry.position, .column = entry.column } else null;
-}
-
-/// How many of parent's first element children have their offset cached.
-pub fn getCachedPlaced(self: *StyleManager, parent: *Element) u32 {
-    const memo = self.freshLayoutMemo() orelse return 0;
-    const entry = memo.map.getPtr(parent) orelse return 0;
-    return entry.placed;
-}
-
-/// Caches el's offset, el being its parent's index-th element child. Only
-/// valid once setCachePlaced covers index.
-pub fn setCacheOffset(self: *StyleManager, el: *Element, index: u32, offset: f64, column: u16) bool {
-    _ = self.freshLayoutMemo() orelse return false;
-    const entry = self.layoutEntry(el) orelse return false;
-    if (comptime lp.IS_TEST) {
-        self.offsets_placed += 1;
-    }
-    entry.put(.offset, offset);
-    entry.position = index;
-    entry.column = column;
-    return true;
-}
-
-/// The first `count` of parent's element children have their offsets cached.
-pub fn setCachePlaced(self: *StyleManager, parent: *Element, count: u32) void {
-    _ = self.freshLayoutMemo() orelse return;
-    const entry = self.layoutEntry(parent) orelse return;
-    entry.placed = @max(entry.placed, count);
-}
-
-// el's entry in the (fresh) layout memo, added empty if it has none
-fn layoutEntry(self: *StyleManager, el: *Element) ?*LayoutMemo.Entry {
-    const memo = &self.layout_memo;
-    if (memo.map.getPtr(el)) |entry| {
-        return entry;
-    }
-    const index = self.claimSlot(el) orelse return null;
-    memo.map.put(self.arena.allocator(), index, .{}) catch |err| {
-        log.warn(.browser, "StyleManager layout memo", .{ .err = err });
-        return null;
-    };
-    if (memo.detached == false and el.asNode().isConnected() == false) {
-        memo.detached = true;
-    }
-    return memo.map.getPtr(el).?;
 }
 
 /// The vertical span holding every box of an element's subtree (its own, and
@@ -7315,7 +6358,7 @@ const HitBands = struct {
 // Every change that can move a box bumps one of these. A scoped tree, class
 // or focus change does through Drop: extent_bumps when the layout memo
 // kept the rest, layout_bumps when it couldn't.
-fn hitVersion(self: *const StyleManager) usize {
+pub fn hitVersion(self: *const StyleManager) usize {
     return self.extentVersion() + self.inline_bumps + self.scroll_bumps;
 }
 
@@ -7328,159 +6371,6 @@ pub fn elementScrolled(self: *StyleManager) void {
 /// included: hitVersion, which a hit reads alongside what it doesn't track.
 pub fn geometryVersion(self: *const StyleManager) usize {
     return self.hitVersion() + self.origin_bumps;
-}
-
-/// The cursor of the last line Element.horizontalPosition walked, left at the
-/// child it was asked for. Reading the left of every child of one parent in
-/// order then measures each sibling once, where a cursor per read measures
-/// every earlier one again. One line only: nothing is stored per element.
-const LineResume = struct {
-    version: usize, // hitVersion: no box moved, no text changed
-    parent: *Node,
-    cursor: Element.LineCursor,
-};
-
-/// The height of the last line of a wrapping flex row that layout.zig
-/// measured to its end: its stretched items, read in order, share it. Like
-/// LineResume, one line only.
-const WrapLine = struct {
-    version: usize, // hitVersion: no box moved, no text changed
-    row: *Element,
-    // The line's children, by index among the row's element children
-    first: u32,
-    end: u32,
-    height: f64,
-};
-
-/// The height of the line row's index-th element child is on, when it's the
-/// line last measured and no box moved since.
-pub fn wrapLineHeight(self: *StyleManager, row: *Element, index: u32) ?f64 {
-    const saved = self.wrap_line orelse return null;
-    if (saved.row != row or index < saved.first or index >= saved.end or saved.version != self.hitVersion()) {
-        return null;
-    }
-    return saved.height;
-}
-
-pub fn setWrapLine(self: *StyleManager, row: *Element, first: u32, end: u32, height: f64) void {
-    self.wrap_line = .{ .version = self.hitVersion(), .row = row, .first = first, .end = end, .height = height };
-}
-
-const FlowResume = struct {
-    // layoutVersion: the offsets it was saved with are the cached ones, as
-    // far as the parent's placed count reaches
-    version: usize,
-    state: @import("layout.zig").FlowResume,
-};
-
-/// The state layout.zig's walk of parent's children saved, when the element
-/// it stopped at keeps its cached offset: nothing before it moved since (see
-/// forgetOffsetsFrom).
-pub fn flowResume(self: *StyleManager, parent: *Element) ?*const @import("layout.zig").FlowResume {
-    const saved = if (self.flow_resume) |*saved| saved else return null;
-    if (saved.state.parent != parent or saved.version != self.layoutVersion()) {
-        return null;
-    }
-    const placement = self.getCachedPlacement(saved.state.el, parent) orelse return null;
-    if (placement.position != saved.state.position) {
-        return null;
-    }
-    return &saved.state;
-}
-
-pub fn setFlowResume(self: *StyleManager, state: @import("layout.zig").FlowResume) void {
-    self.flow_resume = .{ .version = self.layoutVersion(), .state = state };
-}
-
-/// The document origin of the last parent layout.boxOrigin walked up from:
-/// reading every child of one parent then walks its ancestors once. Like
-/// LineResume, one parent only.
-const OriginMemo = struct {
-    version: usize, // hitVersion: no box moved, no transform written
-    // A fixed box among the ancestors moves with the scroll
-    scroll_x: u32,
-    scroll_y: u32,
-    el: *Element,
-    origin: @import("layout.zig").Origin,
-    moved: @import("layout.zig").Origin, // how much of it transforms put in
-};
-
-/// el's document origin as layout.boxOrigin last computed it; null when it
-/// wasn't el's, or a box moved or the window scrolled since.
-pub fn originMemo(self: *StyleManager, el: *Element) ?OriginMemo {
-    self.rebuildIfDirty() catch return null;
-    const saved = self.origin_memo orelse return null;
-    if (saved.el != el or saved.version != self.hitVersion()) {
-        return null;
-    }
-    const window = self.frame.window;
-    if (saved.scroll_x != window.getScrollX() or saved.scroll_y != window.getScrollY()) {
-        return null;
-    }
-    return saved;
-}
-
-pub fn setOriginMemo(self: *StyleManager, el: *Element, origin: @import("layout.zig").Origin, moved: @import("layout.zig").Origin) void {
-    const window = self.frame.window;
-    self.origin_memo = .{ .version = self.hitVersion(), .scroll_x = window.getScrollX(), .scroll_y = window.getScrollY(), .el = el, .origin = origin, .moved = moved };
-}
-
-/// The scroll shift of the content of the last box layout.scrollShift
-/// walked up from, like OriginMemo. The window's scroll doesn't move it.
-const ShiftMemo = struct {
-    version: usize, // hitVersion: no box moved, nothing scrolled
-    el: *Element,
-    x: f64,
-    y: f64,
-};
-
-pub fn shiftMemo(self: *StyleManager, el: *Element) ?struct { x: f64, y: f64 } {
-    self.rebuildIfDirty() catch return null;
-    const saved = self.shift_memo orelse return null;
-    if (saved.el != el or saved.version != self.hitVersion()) {
-        return null;
-    }
-    return .{ .x = saved.x, .y = saved.y };
-}
-
-pub fn setShiftMemo(self: *StyleManager, el: *Element, x: f64, y: f64) void {
-    self.shift_memo = .{ .version = self.hitVersion(), .el = el, .x = x, .y = y };
-}
-
-const ReachMemo = struct {
-    version: usize, // geometryVersion without scrolls: no box moved
-    el: *Element,
-    x: f64,
-    y: f64,
-};
-
-/// What layout.positionedReach found for el, kept for the last scroller read:
-/// a scroll moves no box, so the scroll writes clamped by it keep it.
-pub fn reachMemo(self: *StyleManager, el: *Element) ?struct { x: f64, y: f64 } {
-    self.rebuildIfDirty() catch return null;
-    const saved = self.reach_memo orelse return null;
-    if (saved.el != el or saved.version != self.geometryVersion() - self.scroll_bumps) {
-        return null;
-    }
-    return .{ .x = saved.x, .y = saved.y };
-}
-
-pub fn setReachMemo(self: *StyleManager, el: *Element, x: f64, y: f64) void {
-    self.reach_memo = .{ .version = self.geometryVersion() - self.scroll_bumps, .el = el, .x = x, .y = y };
-}
-
-/// Null when the last line walked wasn't `parent`'s, or a box moved since.
-pub fn lineResume(self: *StyleManager, parent: *Node) ?*Element.LineCursor {
-    self.rebuildIfDirty() catch return null;
-    const saved = &(self.line_resume orelse return null);
-    if (saved.parent != parent or saved.version != self.hitVersion()) {
-        return null;
-    }
-    return &saved.cursor;
-}
-
-pub fn setLineResume(self: *StyleManager, parent: *Node, cursor: *const Element.LineCursor) void {
-    self.line_resume = .{ .version = self.hitVersion(), .parent = parent, .cursor = cursor.* };
 }
 
 /// Whether a walk recorded the bands and no box moved since. When not, they
@@ -7549,28 +6439,8 @@ pub fn hitBandsRecorded(self: *StyleManager) void {
     bands.complete = bands.failed == false and bands.version == self.hitVersion();
 }
 
-// Whether the layout memo holds entries the next read keeps
-fn layoutMemoLive(self: *StyleManager) bool {
-    const memo = &self.layout_memo;
-    return memo.map.count() != 0 and memo.version == self.layoutVersion();
-}
-
-// Rebuilding resets the arena the memo lives in, so it runs first.
-fn freshLayoutMemo(self: *StyleManager) ?*LayoutMemo {
-    self.rebuildIfDirty() catch return null;
-    const memo = &self.layout_memo;
-    const version = self.layoutVersion();
-    if (memo.version != version) {
-        self.unscoped_sizing = false;
-        memo.detached = false;
-        memo.map.clear();
-        memo.version = version;
-    }
-    return memo;
-}
-
 /// Callers must have run rebuildIfDirty, which resets the memo.
-noinline fn visibilityProps(self: *StyleManager, el: *Element) Visibility.Computed {
+pub noinline fn visibilityProps(self: *StyleManager, el: *Element) Visibility.Computed {
     return self.visibility.inheritedProps(self.arena.allocator(), el, self.frame);
 }
 
@@ -13405,21 +12275,21 @@ test "StyleManager: memo: a custom property reaches the memos that read it throu
     const fills = sm.geometry.fills;
 
     // Only a colour reads --c, and no memo reads a colour
-    sm.setCacheLayout(p, .box_width, 100);
+    sm.layout_memo.setCacheLayout(p, .box_width, 100);
     try style.setProperty("--c", "blue", null, frame);
     try testing.expect(sm.geometry.memo.contains(p));
-    try testing.expectEqual(@as(?f64, 100), sm.getCachedLayout(p, .box_width));
+    try testing.expectEqual(@as(?f64, 100), sm.layout_memo.getCachedLayout(p, .box_width));
     _ = try sheet.insertRule("div { --c: green; --unread: 1px }", 3, frame);
     try testing.expectEqual(false, sm.dirty);
     try testing.expect(sm.geometry.memo.contains(p));
-    try testing.expectEqual(@as(?f64, 100), sm.getCachedLayout(p, .box_width));
+    try testing.expectEqual(@as(?f64, 100), sm.layout_memo.getCachedLayout(p, .box_width));
     try testing.expectEqual(version, frame.page_group.style_version);
 
     // A width reads --w: what's under the element it changed on
     try style.setProperty("--w", "20px", null, frame);
     try testing.expectEqual(false, sm.geometry.memo.contains(p));
     try testing.expect(sm.geometry.memo.contains(other));
-    try testing.expectEqual(null, sm.getCachedLayout(p, .box_width));
+    try testing.expectEqual(null, sm.layout_memo.getCachedLayout(p, .box_width));
     try testing.expectEqual(20, sm.declaredSize(p, .width));
     try testing.expectEqual(10, sm.declaredSize(other, .width));
     try testing.expectEqual(fills + 1, sm.geometry.fills);
@@ -14586,7 +13456,7 @@ test "StyleManager: memo: a change under a flex row drops its widths only" {
     // Everything read: the two items shrink to share the row
     _ = try doc.hitTestVertical(0, frame);
     try testing.expectEqual(50, layout.boxWidth(first, frame));
-    try testing.expect(sm.getCachedLayout(u, .box_height) != null);
+    try testing.expect(sm.layout_memo.getCachedLayout(u, .box_height) != null);
     const version = sm.layoutVersion();
 
     var walked: [2]usize = undefined;
@@ -14604,7 +13474,7 @@ test "StyleManager: memo: a change under a flex row drops its widths only" {
     // The memo is kept, without the widths a fourth item changes
     try testing.expectEqual(version, sm.layoutVersion());
     try testing.expectEqual(version, sm.layout_memo.version);
-    try testing.expect(sm.getCachedLayout(u, .box_height) != null);
+    try testing.expect(sm.layout_memo.getCachedLayout(u, .box_height) != null);
     try testing.expectEqual(25, layout.boxWidth(first, frame));
 }
 
@@ -15034,13 +13904,13 @@ test "StyleManager: memo: a class change keeps what its values didn't change" {
     try testing.expectEqual(layout_bumps, sm.layout_bumps);
     try testing.expectEqual(version, sm.hitVersion());
     try testing.expectEqual(entries, sm.layout_memo.map.count());
-    try testing.expectEqual(@as(?f64, width), sm.getCachedLayout(div, .box_width));
-    try testing.expectEqual(@as(?f64, 50), sm.getCachedLayout(div, .box_height));
+    try testing.expectEqual(@as(?f64, width), sm.layout_memo.getCachedLayout(div, .box_width));
+    try testing.expectEqual(@as(?f64, 50), sm.layout_memo.getCachedLayout(div, .box_height));
 
     // A height: the widths stay, what follows moves
     try div.setAttribute(class, comptime .wrap("c"), frame);
     try testing.expectEqual(layout_bumps, sm.layout_bumps);
-    try testing.expectEqual(@as(?f64, width), sm.getCachedLayout(div, .box_width));
+    try testing.expectEqual(@as(?f64, width), sm.layout_memo.getCachedLayout(div, .box_width));
     try testing.expectEqual(60, layout.boxHeight(div, frame));
     try testing.expectEqual(60, layout.boxTop(p, frame));
 
@@ -15179,7 +14049,7 @@ test "StyleManager: a box pinned on both sides follows its inline insets" {
     const shrunk = layout.boxWidth(box, frame);
     try testing.expect(shrunk < 300);
     try style.setProperty("left", "50px", null, frame);
-    try testing.expectEqual(@as(?f64, shrunk), sm.getCachedLayout(box, .box_width));
+    try testing.expectEqual(@as(?f64, shrunk), sm.layout_memo.getCachedLayout(box, .box_width));
     try testing.expectEqual(shrunk, layout.boxWidth(box, frame));
 }
 
@@ -15448,7 +14318,7 @@ test "StyleManager: memo: changes in a detached tree keep it" {
     try testing.expectEqual(false, sm.hasVisibilityHiddenInherited(p));
     const version = frame.page_group.style_version;
     const layout_version = sm.layoutVersion();
-    sm.setCacheLayout(p, .box_width, 10);
+    sm.layout_memo.setCacheLayout(p, .box_width, 10);
 
     // A component built off-DOM: attributes, children, text, inline style,
     // innerHTML
@@ -15469,15 +14339,15 @@ test "StyleManager: memo: changes in a detached tree keep it" {
     // tree's entries, and only those
     try testing.expectEqual(true, sm.hasVisibilityHiddenInherited(i));
     try testing.expectEqual(true, sm.visibility.memo.contains(i));
-    sm.setCacheLayout(i, .box_width, 50);
+    sm.layout_memo.setCacheLayout(i, .box_width, 50);
     try card.removeAttribute(comptime .wrap("class"), frame);
     try testing.expectEqual(version, frame.page_group.style_version);
     try testing.expectEqual(layout_version, sm.layoutVersion());
     try testing.expectEqual(false, sm.visibility.memo.contains(i));
     try testing.expectEqual(false, sm.visibility.memo.contains(card));
     try testing.expectEqual(true, sm.visibility.memo.contains(p));
-    try testing.expectEqual(null, sm.getCachedLayout(i, .box_width));
-    try testing.expectEqual(@as(?f64, 10), sm.getCachedLayout(p, .box_width));
+    try testing.expectEqual(null, sm.layout_memo.getCachedLayout(i, .box_width));
+    try testing.expectEqual(@as(?f64, 10), sm.layout_memo.getCachedLayout(p, .box_width));
     try testing.expectEqual(false, sm.hasVisibilityHiddenInherited(i));
 
     // Taken out of its detached tree, it no longer inherits from it
@@ -15781,43 +14651,43 @@ test "StyleManager: memo: an inline write drops only the memos that read it" {
     const version = frame.page_group.style_version;
 
     // A fading slide: its visibility, inherited below it, but no width
-    sm.setCacheLayout(div, .box_width, 100);
+    sm.layout_memo.setCacheLayout(div, .box_width, 100);
     try testing.expectEqual(false, sm.isHidden(p, .{ .check_opacity = true }));
     try style.setProperty("opacity", "0", null, frame);
     try testing.expectEqual(true, sm.isHidden(p, .{ .check_opacity = true }));
-    try testing.expectEqual(@as(?f64, 100), sm.getCachedLayout(div, .box_width));
+    try testing.expectEqual(@as(?f64, 100), sm.layout_memo.getCachedLayout(div, .box_width));
 
     // display reaches both
     try style.setProperty("display", "none", null, frame);
     try testing.expectEqual(true, sm.hasDisplayNone(div));
-    try testing.expectEqual(null, sm.getCachedLayout(div, .box_width));
+    try testing.expectEqual(null, sm.layout_memo.getCachedLayout(div, .box_width));
 
     // A shorthand reaches what its longhands do: overflow-x clips the width
-    sm.setCacheLayout(div, .box_width, 100);
+    sm.layout_memo.setCacheLayout(div, .box_width, 100);
     try testing.expectEqual(false, sm.clipsOverflowX(div));
     try testing.expectEqual(false, sm.clipsOverflowX(p));
     try style.setProperty("overflow", "hidden", null, frame);
     try testing.expectEqual(true, sm.clipsOverflowX(div));
-    try testing.expectEqual(null, sm.getCachedLayout(div, .box_width));
+    try testing.expectEqual(null, sm.layout_memo.getCachedLayout(div, .box_width));
     try testing.expectEqual(true, sm.visibility.memo.contains(div));
     // geometry isn't inherited: only the written element's entry goes
     try testing.expect(sm.geometry.memo.contains(p));
     try testing.expectEqual(false, sm.clipsOverflowX(p));
 
     // A vertical inset only moves a positioned box, applied on every read
-    sm.setCacheLayout(div, .box_width, 100);
+    sm.layout_memo.setCacheLayout(div, .box_width, 100);
     try style.setProperty("top", "4px", null, frame);
-    try testing.expectEqual(@as(?f64, 100), sm.getCachedLayout(div, .box_width));
+    try testing.expectEqual(@as(?f64, 100), sm.layout_memo.getCachedLayout(div, .box_width));
 
     // So does a horizontal one, the other side auto
     try style.setProperty("left", "4px", null, frame);
-    try testing.expectEqual(@as(?f64, 100), sm.getCachedLayout(div, .box_width));
+    try testing.expectEqual(@as(?f64, 100), sm.layout_memo.getCachedLayout(div, .box_width));
 
     // No memo reads a custom property
-    sm.setCacheLayout(div, .box_width, 100);
+    sm.layout_memo.setCacheLayout(div, .box_width, 100);
     try style.setProperty("--offset", "4px", null, frame);
     try testing.expectString("4px", sm.customPropertyValue(testing.arena_allocator, p, sm.customPropertyId(p, "--offset").?).?);
-    try testing.expectEqual(@as(?f64, 100), sm.getCachedLayout(div, .box_width));
+    try testing.expectEqual(@as(?f64, 100), sm.layout_memo.getCachedLayout(div, .box_width));
 
     // None of it touched another frame's memos
     try testing.expectEqual(version, frame.page_group.style_version);
@@ -15986,7 +14856,7 @@ test "StyleManager: records: a removed element's slot goes to the next one" {
     const p = body.lastChild().?.as(Element);
     try testing.expectEqual(true, sm.hasVisibilityHiddenInherited(b));
     try testing.expectEqual(false, sm.hasVisibilityHiddenInherited(p));
-    sm.setCacheLayout(b, .box_width, 50);
+    sm.layout_memo.setCacheLayout(b, .box_width, 50);
     const div_slot = div._style_slot;
     const b_slot = b._style_slot;
     try testing.expect(div_slot != 0 and b_slot != 0 and p._style_slot != 0);
@@ -16002,10 +14872,10 @@ test "StyleManager: records: a removed element's slot goes to the next one" {
     // The next elements read take them, with nothing of the old ones
     const span = try doc.createElement("span", null, frame);
     _ = try body.appendChild(span.asNode(), frame);
-    try testing.expectEqual(null, sm.getCachedLayout(span, .box_width));
+    try testing.expectEqual(null, sm.layout_memo.getCachedLayout(span, .box_width));
     try testing.expectEqual(false, sm.hasVisibilityHiddenInherited(span));
     try testing.expect(span._style_slot == div_slot or span._style_slot == b_slot);
-    try testing.expectEqual(null, sm.getCachedLayout(span, .box_width));
+    try testing.expectEqual(null, sm.layout_memo.getCachedLayout(span, .box_width));
     try testing.expectEqual(next, frame.page_group.next_style_slot);
 
     // Read while detached, the removed ones claim new slots
@@ -16149,20 +15019,20 @@ test "StyleManager: records: the layout memo keeps each kind apart" {
     const sm = &frame._style_manager;
 
     const div = try frame.window._document.createElement("div", null, frame);
-    try testing.expectEqual(null, sm.getCachedLayout(div, .box_width));
-    sm.setCacheLayout(div, .box_width, 120);
-    sm.setCacheLayout(div, .row_fit, 0.5);
-    try testing.expectEqual(120, sm.getCachedLayout(div, .box_width));
-    try testing.expectEqual(0.5, sm.getCachedLayout(div, .row_fit));
-    try testing.expectEqual(null, sm.getCachedLayout(div, .content_width));
+    try testing.expectEqual(null, sm.layout_memo.getCachedLayout(div, .box_width));
+    sm.layout_memo.setCacheLayout(div, .box_width, 120);
+    sm.layout_memo.setCacheLayout(div, .row_fit, 0.5);
+    try testing.expectEqual(120, sm.layout_memo.getCachedLayout(div, .box_width));
+    try testing.expectEqual(0.5, sm.layout_memo.getCachedLayout(div, .row_fit));
+    try testing.expectEqual(null, sm.layout_memo.getCachedLayout(div, .content_width));
     try testing.expectEqual(1, sm.layout_memo.map.count());
 
     // A layout change clears them all at once
     sm.layout_bumps += 1;
-    try testing.expectEqual(null, sm.getCachedLayout(div, .box_width));
-    sm.setCacheLayout(div, .content_width, 80);
-    try testing.expectEqual(80, sm.getCachedLayout(div, .content_width));
-    try testing.expectEqual(null, sm.getCachedLayout(div, .row_fit));
+    try testing.expectEqual(null, sm.layout_memo.getCachedLayout(div, .box_width));
+    sm.layout_memo.setCacheLayout(div, .content_width, 80);
+    try testing.expectEqual(80, sm.layout_memo.getCachedLayout(div, .content_width));
+    try testing.expectEqual(null, sm.layout_memo.getCachedLayout(div, .row_fit));
 }
 
 test "StyleManager: records: the generation wraps" {
@@ -16276,7 +15146,7 @@ test "StyleManager: memo: a height read stops at layout's depth" {
     _ = layout.boxHeight(deep, frame);
     try testing.expectEqual(0, sm.height_depth);
     try testing.expectEqual(false, sm.height_cut);
-    try testing.expectEqual(null, sm.getCachedHeights(deep).box);
+    try testing.expectEqual(null, sm.layout_memo.getCachedHeights(deep).box);
 
     // The next read is whole
     try testing.expectEqual(20, layout.boxHeight(doc.getElementById("flat").?, frame));
@@ -16954,16 +15824,16 @@ test "StyleManager: memo: a height write moves only what's stacked below it" {
     const c_style = (try c.getOrCreateStyle(frame)).asCSSStyleDeclaration();
     try c_style.setProperty("height", "100px", null, frame);
     for ([_]*Element{ b, c, d, e, g }) |el| {
-        try testing.expect(sm.getCachedOffset(el, el.asNode().parentElement().?) != null);
+        try testing.expect(sm.layout_memo.getCachedOffset(el, el.asNode().parentElement().?) != null);
     }
     for ([_]*Element{ f, h, i }) |el| {
-        try testing.expectEqual(null, sm.getCachedOffset(el, el.asNode().parentElement().?));
+        try testing.expectEqual(null, sm.layout_memo.getCachedOffset(el, el.asNode().parentElement().?));
     }
     for ([_]*Element{ d, e, f, g, h, i }) |el| {
-        try testing.expect(sm.getCachedLayout(el, .box_height) != null);
+        try testing.expect(sm.layout_memo.getCachedLayout(el, .box_height) != null);
     }
     for ([_]*Element{ a, b, c }) |el| {
-        try testing.expectEqual(null, sm.getCachedLayout(el, .box_height));
+        try testing.expectEqual(null, sm.layout_memo.getCachedLayout(el, .box_height));
     }
     try testing.expectEqual([_]f64{ 0, 0, 0, 0, 10, 100, 100, 130, 170 }, tops(&els, frame));
     try testing.expectEqual(220, doc.extent().height);
@@ -16974,9 +15844,9 @@ test "StyleManager: memo: a height write moves only what's stacked below it" {
     try testing.expectEqual([_]f64{ 0, 0, 0, 0, 10, 100, 100, 130, 200 }, tops(&els, frame));
     try testing.expectEqual(250, doc.extent().height);
     _ = try c_style.removeProperty("height", frame);
-    try testing.expectEqual(null, sm.getCachedOffset(f, b));
-    try testing.expect(sm.getCachedOffset(i, a) != null);
-    try testing.expect(sm.getCachedLayout(a, .box_height) != null);
+    try testing.expectEqual(null, sm.layout_memo.getCachedOffset(f, b));
+    try testing.expect(sm.layout_memo.getCachedOffset(i, a) != null);
+    try testing.expect(sm.layout_memo.getCachedLayout(a, .box_height) != null);
     try testing.expectEqual([_]f64{ 0, 0, 0, 0, 10, 30, 30, 60, 200 }, tops(&els, frame));
     try testing.expectEqual(250, doc.extent().height);
 
@@ -16986,8 +15856,8 @@ test "StyleManager: memo: a height write moves only what's stacked below it" {
     try testing.expectEqual(0, layout.contentHeight(i, frame));
     const k_style = (try k.getOrCreateStyle(frame)).asCSSStyleDeclaration();
     try k_style.setProperty("height", "30px", null, frame);
-    try testing.expect(sm.getCachedOffset(k, i) != null);
-    try testing.expect(sm.getCachedLayout(i, .content_height) != null);
+    try testing.expect(sm.layout_memo.getCachedOffset(k, i) != null);
+    try testing.expect(sm.layout_memo.getCachedLayout(i, .content_height) != null);
     try testing.expectEqual(30, layout.boxHeight(k, frame));
 
     // None of it dropped the whole layout memo
