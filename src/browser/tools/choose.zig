@@ -55,8 +55,8 @@ const none_description = "Nothing on this page does that";
 const max_options = 50;
 
 /// Longest accessible name worth sending: the model reads the whole of it in
-/// the state anyway.
-const max_name_bytes = 120;
+/// the state anyway. Shared with `interactive.InteractiveElement.jsonStringify`.
+const max_name_bytes = interactive.max_name_bytes;
 
 /// Longest `href` worth sending to the model. A tracking URL is several
 /// hundred bytes of detail unrelated to the decision.
