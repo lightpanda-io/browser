@@ -465,6 +465,15 @@ test "cdp.accessibility: getChildAXNodes lists an li's ListMarker first" {
     try testing.expectEqual(li_id, marker.get("parentId").?.string);
     try testing.expectEqual("StaticText", axRole(nodes[1].object));
     const marker_id = marker.get("nodeId").?.string;
+    const marker_backend_id: u32 = @intCast(marker.get("backendDOMNodeId").?.integer);
+    const li_backend_id = try std.fmt.parseInt(u32, li_id, 10);
+    try testing.expectEqual(try std.fmt.parseInt(u32, marker_id, 10), marker_backend_id);
+    try testing.expect(marker_backend_id != li_backend_id);
+
+    // The marker's backendDOMNodeId resolves via DOM.resolveNode.
+    try ctx.processMessage(.{ .id = 10, .method = "DOM.resolveNode", .params = .{ .backendNodeId = marker_backend_id } });
+    const resolved = (try testing.sentResult(&ctx, 10)).get("object").?.object;
+    try testing.expectEqual("HTMLLIElement", resolved.get("className").?.string);
 
     // The li lists the marker, and its id doesn't change.
     try ctx.processMessage(.{ .id = 5, .method = "Accessibility.getAXNodeAndAncestors", .params = .{ .nodeId = try std.fmt.parseInt(u32, li_id, 10) } });
@@ -489,6 +498,8 @@ test "cdp.accessibility: getChildAXNodes lists an li's ListMarker first" {
     _ = try testing.sentResult(&ctx, 8);
     try ctx.processMessage(.{ .id = 9, .method = "Accessibility.getChildAXNodes", .params = .{ .id = marker_id } });
     try ctx.expectSentError(-31998, "NodeNotFound", .{ .id = 9 });
+    try ctx.processMessage(.{ .id = 11, .method = "DOM.resolveNode", .params = .{ .backendNodeId = marker_backend_id } });
+    try ctx.expectSentError(-31998, "UnknownNode", .{ .id = 11 });
 
     // The frame must own the node.
     try ctx.processMessage(.{ .id = 4, .method = "Accessibility.getChildAXNodes", .params = .{

@@ -358,13 +358,17 @@ pub const Writer = struct {
         const list_type = parent.as(DOMNode.Element).getTag();
 
         const li = try self.registry.register(li_node);
+        const marker_id = try self.registry.listMarkerId(li);
 
-        // Write the ListMarker node. It has no DOM node, so no
-        // backendDOMNodeId.
+        // Write the ListMarker node with its own backendDOMNodeId, distinct
+        // from its <li>'s (like Chrome's ::marker pseudo-element).
         try w.beginObject();
 
         try w.objectField("nodeId");
-        try writeIdString(try self.registry.listMarkerId(li), w);
+        try writeIdString(marker_id, w);
+
+        try w.objectField("backendDOMNodeId");
+        try w.write(marker_id);
 
         try w.objectField("role");
         try self.writeAXValue(.{ .role = "ListMarker" }, w);

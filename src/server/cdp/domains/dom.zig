@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const id = @import("../id.zig");
 const CDP = @import("../CDP.zig");
+const AXNode = @import("../AXNode.zig");
 const NodeRegistry = @import("../../../NodeRegistry.zig");
 
 const dump = @import("../../../browser/dump.zig");
@@ -349,7 +350,7 @@ fn resolveNode(cmd: *CDP.Command) !void {
     const root = target.mainFrame() orelse return error.FrameNotLoaded;
 
     const input_node_id = params.nodeId orelse params.backendNodeId orelse return error.InvalidParam;
-    const node = target.node_registry.lookup_by_id.get(input_node_id) orelse return error.UnknownNode;
+    const node = lookupNode(&target.node_registry, input_node_id) orelse return error.UnknownNode;
 
     // Chrome resolves into the named context, else into the main world of the
     // node's own document's frame. Drivers adopt a handle found in a child's
@@ -518,12 +519,20 @@ fn scrollIntoViewIfNeeded(cmd: *CDP.Command) !void {
     return cmd.sendResult(null, .{});
 }
 
+fn lookupNode(registry: *const NodeRegistry, node_id: NodeRegistry.Id) ?*NodeRegistry.Node {
+    if (registry.lookup_by_id.get(node_id)) |node| return node;
+    if (registry.listMarkerOwner(node_id)) |li| {
+        if (AXNode.hasListMarker(li.dom)) return li;
+    }
+    return null;
+}
+
 /// `session_id` belongs to the command; a remote object id only resolves on
 /// the inspector session that minted it.
 pub fn getNode(arena: Allocator, target: *CDP.Target, session_id: ?[]const u8, node_id: ?NodeRegistry.Id, backend_node_id: ?NodeRegistry.Id, object_id: ?[]const u8) !*NodeRegistry.Node {
     const input_node_id = node_id orelse backend_node_id;
     if (input_node_id) |input_node_id_| {
-        return target.node_registry.lookup_by_id.get(input_node_id_) orelse return error.NodeNotFound;
+        return lookupNode(&target.node_registry, input_node_id_) orelse return error.NodeNotFound;
     }
     if (object_id) |object_id_| {
         const frame = target.mainFrame() orelse return error.FrameNotLoaded;
