@@ -103,6 +103,18 @@
 }
 </script>
 
+<!-- Only a fully active document takes the URL. -->
+<script id=removed_frame_keeps_url>
+{
+  const frame = addFrame();
+  const doc = frame.contentDocument;
+  frame.remove();
+  doc.open();
+  doc.close();
+  testing.expectEqual('about:blank', doc.URL);
+}
+</script>
+
 <script id=open_srcdoc type=module>
 {
   const state = await testing.async();

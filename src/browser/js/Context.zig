@@ -385,13 +385,13 @@ pub fn getIncumbent(self: *Context) ?*Frame {
 
 // The frame whose script or callback the engine entered, however many same-origin
 // functions of other frames it went through since. This is the spec's "entry"
-// settings object.
-pub fn getEntered(self: *Context) ?*Frame {
+// settings object. Null when a worker was entered.
+pub fn getEnteredFrame(self: *Context) ?*Frame {
     const v8_entered = v8.v8__Isolate__GetEnteredOrMicrotaskContext(self.env.isolate.handle) orelse return null;
     const ctx = fromC(v8_entered) orelse return null;
     return switch (ctx.global) {
         .frame => |frame| frame,
-        .worker => unreachable,
+        .worker => null,
     };
 }
 

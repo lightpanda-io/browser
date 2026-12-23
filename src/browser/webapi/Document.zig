@@ -1958,7 +1958,12 @@ pub fn open(self: *Document, call_frame: *Frame) !*Document {
 // it keeps its own when the opener's is about:blank or about:srcdoc, and this
 // isn't reported over CDP as a navigation.
 fn adoptEntryURL(frame: *Frame) !void {
-    const entry = frame.js.getEntered() orelse return;
+    if (frame.window._closed) {
+        // Not fully active, e.g. its <iframe> was removed.
+        return;
+    }
+
+    const entry = frame.js.getEnteredFrame() orelse return;
     if (entry == frame or std.mem.startsWith(u8, entry.url, "about:") or !Frame.sameOrigin(entry, frame)) {
         return;
     }
