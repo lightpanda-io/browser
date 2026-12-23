@@ -1186,6 +1186,11 @@ fn pipeline(self: *Client, transfer: *Transfer, from: SubmitFrom) !void {
             if (transfer.req.internal == false) {
                 try setOriginHeader(transfer);
                 try setFetchMetadataHeaders(transfer, transfer.destination());
+                try setClientHintHeaders(transfer);
+                try setPriorityHeader(transfer);
+                if (transfer.req.request_mode == .navigate) {
+                    try transfer.setHeader("Upgrade-Insecure-Requests", "1", .{});
+                }
             }
 
             if (self.obey_cors and !transfer.req.internal) {
@@ -1295,16 +1300,7 @@ pub fn setFetchMetadataHeaders(transfer: *Transfer, dest: []const u8) !void {
     transfer._fetch_site = site;
 
     if (URL.isPotentiallyTrustworthy(req.url) == false) {
-        var i: usize = 0;
-        while (i < transfer.req_headers.items.len) {
-            const hdr = transfer.req_headers.items[i];
-            if (hdr.source == .user_agent and std.ascii.startsWithIgnoreCase(hdr.name, "sec-fetch-")) {
-                _ = transfer.req_headers.orderedRemove(i);
-            } else {
-                i += 1;
-            }
-        }
-        return;
+        return transfer.removeOwnHeaders("sec-fetch-");
     }
 
     try transfer.setHeader("Sec-Fetch-Site", @tagName(site), .{});
@@ -1320,6 +1316,27 @@ pub fn setFetchMetadataHeaders(transfer: *Transfer, dest: []const u8) !void {
         try transfer.setHeader("Sec-Fetch-User", "?1", .{});
     }
     try transfer.setHeader("Sec-Fetch-Dest", dest, .{});
+}
+
+// Not in the baseline because a WebSocket upgrade and a CORS preflight don't
+// have them.
+fn setClientHintHeaders(transfer: *Transfer) !void {
+    if (URL.isPotentiallyTrustworthy(transfer.req.url) == false) {
+        transfer.removeOwnHeaders("sec-ch-ua-mobile");
+        transfer.removeOwnHeaders("sec-ch-ua-platform");
+        return;
+    }
+    try transfer.setHeader("Sec-Ch-Ua-Mobile", "?0", .{});
+    try transfer.setHeader("Sec-Ch-Ua-Platform", lp.Config.HttpHeaders.sec_ch_ua_platform, .{});
+}
+
+pub fn setPriorityHeader(transfer: *Transfer) !void {
+    const value = if (URL.isSecure(transfer.req.url)) transfer.priority() else null;
+    if (value) |v| {
+        try transfer.setHeader("Priority", v, .{});
+    } else {
+        transfer.removeOwnHeaders("priority");
+    }
 }
 
 // RobotsGate resumption.
@@ -2366,7 +2383,12 @@ pub const Request = struct {
     // Whether this request should (possibly) be throttled based on the RateLimiter
     throttle: bool = false,
 
-    // Set by syncRequest; only used to label the http_requests metric.
+    // A classic script which doesn't block the parser (async, defer or
+    // inserted by a script). Only used for the Priority header.
+    deferred_script: bool = false,
+
+    // Set by syncRequest. Labels the http_requests metric and raises the
+    // Priority header.
     sync: bool = false,
 
     // When false, the caller does not guarantee that the body outlives the
@@ -2954,6 +2976,24 @@ pub const Transfer = struct {
             return @fromBackingInt(@max(@backingInt(self), @backingInt(forRequest(req))));
         }
     };
+
+    // The Priority header's value. null for no header.
+    fn priority(self: *const Transfer) ?[]const u8 {
+        const req = &self.req;
+        return switch (req.resource_type) {
+            .document => "u=0, i",
+            .stylesheet => "u=0",
+            .script => if (req.deferred_script) null else "u=1",
+            .image => "u=2, i",
+            .xhr => if (req.sync) "u=0, i" else "u=1, i",
+            .fetch, .eventsource => "u=1, i",
+            // sync is importScripts
+            .worker => if (req.sync) "u=0, i" else "u=4, i",
+            .beacon => "u=4, i",
+            .audio, .video, .text_track => "i",
+            .download => null,
+        };
+    }
 
     // Fetch's request destination, as Sec-Fetch-Dest spells it.
     pub fn destination(self: *const Transfer) []const u8 {
@@ -4464,6 +4504,19 @@ pub const Transfer = struct {
                 continue;
             }
             i += 1;
+        }
+    }
+
+    // Removes the headers we added ourselves whose name starts with prefix.
+    fn removeOwnHeaders(self: *Transfer, prefix: []const u8) void {
+        var i: usize = 0;
+        while (i < self.req_headers.items.len) {
+            const hdr = self.req_headers.items[i];
+            if (hdr.source == .user_agent and std.ascii.startsWithIgnoreCase(hdr.name, prefix)) {
+                _ = self.req_headers.orderedRemove(i);
+            } else {
+                i += 1;
+            }
         }
     }
 
@@ -6733,6 +6786,56 @@ test "HttpClient: fetch metadata headers" {
         try setFetchMetadataHeaders(&transfer, transfer.destination());
         try testing.expectEqual("cross-site", transfer.findRequestHeader("sec-fetch-site").?);
     }
+}
+
+test "HttpClient: client hint and priority headers" {
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
+
+    const arena = try factory.acquire("test");
+    defer arena.release();
+
+    var transfer = testTransfer(arena);
+    transfer.req.url = "https://a.test/";
+
+    const Case = struct { type: Request.ResourceType, sync: bool = false, deferred: bool = false, expected: ?[]const u8 };
+    for ([_]Case{
+        .{ .type = .document, .expected = "u=0, i" },
+        .{ .type = .stylesheet, .expected = "u=0" },
+        .{ .type = .script, .expected = "u=1" },
+        // also drops the previous value
+        .{ .type = .script, .deferred = true, .expected = null },
+        .{ .type = .xhr, .expected = "u=1, i" },
+        .{ .type = .xhr, .sync = true, .expected = "u=0, i" },
+        .{ .type = .worker, .expected = "u=4, i" },
+        .{ .type = .image, .expected = "u=2, i" },
+    }) |case| {
+        transfer.req.resource_type = case.type;
+        transfer.req.sync = case.sync;
+        transfer.req.deferred_script = case.deferred;
+        try setPriorityHeader(&transfer);
+        try testing.expectEqual(case.expected orelse "none", transfer.findRequestHeader("priority") orelse "none");
+    }
+
+    try setClientHintHeaders(&transfer);
+    try testing.expectEqual("?0", transfer.findRequestHeader("sec-ch-ua-mobile").?);
+    try testing.expectEqual(lp.Config.HttpHeaders.sec_ch_ua_platform, transfer.findRequestHeader("sec-ch-ua-platform").?);
+
+    // a redirect to an insecure URL drops them
+    transfer.req.url = "http://a.test/";
+    try setPriorityHeader(&transfer);
+    try setClientHintHeaders(&transfer);
+    try testing.expectEqual(null, transfer.findRequestHeader("priority"));
+    try testing.expectEqual(null, transfer.findRequestHeader("sec-ch-ua-mobile"));
+    try testing.expectEqual(null, transfer.findRequestHeader("sec-ch-ua-platform"));
+
+    // the page's own wins, and stays
+    try transfer.setHeader("Priority", "u=5", .{ .source = .author });
+    try setPriorityHeader(&transfer);
+    try testing.expectEqual("u=5", transfer.findRequestHeader("priority").?);
+    transfer.req.url = "https://a.test/";
+    try setPriorityHeader(&transfer);
+    try testing.expectEqual("u=5", transfer.findRequestHeader("priority").?);
 }
 
 test "HttpClient: fulfillIntercepted follows a 3xx redirect" {

@@ -410,6 +410,7 @@ pub const PrescanResource = enum(u32) {
     module = 1,
     base = 2,
     stylesheet = 3,
+    script_deferred = 4,
     _,
 };
 
