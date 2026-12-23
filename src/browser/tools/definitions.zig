@@ -475,7 +475,7 @@ pub fn of(tool: Tool) Definition {
             ),
         },
         .consoleLogs => .{
-            .description = "Get buffered console.log/warn/error messages from the current page. Returns all messages since last call and clears the buffer.",
+            .description = "Get buffered console.log/warn/error messages from all pages in this session since the last call, grouped by page URL, and clear the buffer.",
             .summary = "Read buffered console messages",
             .input_schema = minify(
                 \\{ "type": "object", "properties": {} }
