@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <meta charset="UTF-8">
+<meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 
 <!--
@@ -66,7 +67,7 @@
 </script>
 
 <!--
-  A document whose frame navigated away is inactive: write() is a no-op. Its
+  write() to a document whose frame navigated away is a no-op for us. Its
   <iframe> outlives the (torn down) child frame, so removing it must not crash.
 -->
 <script id=write_to_navigated_away_document type=module>
@@ -75,10 +76,11 @@
 
   const iframe = document.createElement('iframe');
   let old_doc = null;
+  let nested = null;
   iframe.onload = () => {
     if (old_doc === null) {
       old_doc = iframe.contentDocument;
-      old_doc.body.appendChild(old_doc.createElement('iframe'));
+      nested = old_doc.body.appendChild(old_doc.createElement('iframe'));
       iframe.src = 'support/sub2.html';
       return;
     }
@@ -89,8 +91,10 @@
   document.documentElement.appendChild(iframe);
 
   await state.done(() => {
-    testing.expectEqual('IFRAME', old_doc.body.lastChild.tagName);
-    old_doc.body.lastChild.remove();
+    testing.diverges('write() to an inactive document is ignored (Chrome, spec: replaces its content)', () => {
+      testing.expectEqual(true, nested.isConnected);
+    });
+    nested.remove();
     testing.expectEqual(null, old_doc.querySelector('iframe'));
     testing.expectEqual('sub2 div1', iframe.contentDocument.getElementById('div-1').textContent);
   });
@@ -120,7 +124,9 @@
   document.documentElement.appendChild(iframe);
 
   await state.done(() => {
-    testing.expectEqual('', inner_doc.body.innerHTML);
+    testing.diverges('write() to an inactive document is ignored (Chrome, spec: replaces its content)', () => {
+      testing.expectEqual('', inner_doc.body.innerHTML);
+    });
   });
 }
 </script>
