@@ -52,6 +52,12 @@ pub fn detachContext(self: *Manager, ctx: *anyopaque) void {
     }
 }
 
+// Deletes the origin's databases, if it has any.
+pub fn clearOrigin(self: *Manager, origin: []const u8) !void {
+    const engine = self.engines.get(origin) orelse return;
+    return engine.deleteAllDatabases();
+}
+
 // Gets or creates the engine for the given origin.
 pub fn engineForOrigin(self: *Manager, origin: []const u8) !*Engine {
     const gop = try self.engines.getOrPut(self.allocator, origin);
