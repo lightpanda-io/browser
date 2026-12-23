@@ -136,7 +136,7 @@ fn corsSettings(element: ?*Element, is_module: bool) CorsSettings {
 // Returns true when a fetch was started: the link's load/error event fires
 // when the fetch settles. false (duplicate hint) = no event will fire.
 // element is null when the hint came from the prescan rather than a <link>.
-pub fn preloadScript(self: *ScriptManager, element: ?*Element.Html, url: []const u8) !bool {
+pub fn preloadScript(self: *ScriptManager, element: ?*Element.Html, url: []const u8, opts: struct { deferred: bool = false }) !bool {
     if (self.preloaded_scripts.contains(url)) {
         return false;
     }
@@ -177,6 +177,7 @@ pub fn preloadScript(self: *ScriptManager, element: ?*Element.Html, url: []const
         .resource_type = .script,
         .request_mode = settings.request_mode,
         .credentials_mode = settings.credentials_mode,
+        .deferred_script = opts.deferred,
         .start_callback = if (log.enabled(.http, .debug)) Script.startCallback else null,
         .header_callback = Script.headerCallback,
         .done_callback = PreloadedScript.doneCallback,
@@ -468,6 +469,7 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
             .resource_type = .script,
             .request_mode = settings.request_mode,
             .credentials_mode = settings.credentials_mode,
+            .deferred_script = kind != .module,
             .start_callback = if (log.enabled(.http, .debug)) Script.startCallback else null,
             .header_callback = Script.headerCallback,
             .done_callback = Script.doneCallback,
@@ -822,7 +824,7 @@ test "ScriptManager: preload whose submit fails synchronously releases its arena
 
     const url = "http://127.0.0.1:9582/fails-at-submit.js";
     // A fetch was started (and failed), so the hint's error event fires.
-    try testing.expectEqual(true, try sm.preloadScript(null, url));
+    try testing.expectEqual(true, try sm.preloadScript(null, url, .{}));
     // The failed entry stays for a <script> to consume; reset() frees it.
     try testing.expect(sm.preloaded_scripts.getPtr(url).?.state == .failed);
 }

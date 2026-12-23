@@ -48,7 +48,7 @@ pub fn scriptHint(frame: *Frame, element: ?*Element.Html, href: []const u8) bool
     if (!URL.isRemoteScheme(resolved)) {
         return false;
     }
-    return frame._script_manager.preloadScript(element, resolved) catch false;
+    return frame._script_manager.preloadScript(element, resolved, .{}) catch false;
 }
 
 // start prefetching <link rel="modulepreload" href=...>. element is the hint
@@ -106,7 +106,7 @@ const Prescan = struct {
             .base => {
                 self.base = URL.resolve(self.arena, self.base, href, .{ .encoding = frame.charset }) catch return;
             },
-            .script => {
+            .script, .script_deferred => {
                 if (hasNonRemoteScheme(href)) {
                     return;
                 }
@@ -114,7 +114,7 @@ const Prescan = struct {
                 if (URL.isRemoteScheme(resolved) == false) {
                     return;
                 }
-                _ = frame._script_manager.preloadScript(null, resolved) catch {};
+                _ = frame._script_manager.preloadScript(null, resolved, .{ .deferred = kind == .script_deferred }) catch {};
             },
             .module => {
                 if (hasNonRemoteScheme(href)) {

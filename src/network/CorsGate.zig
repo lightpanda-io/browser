@@ -629,9 +629,10 @@ fn fetchThenResume(self: *CorsGate, transfer: *Transfer, authored_headers: []con
         try fetch_transfer.setHeader("Referer", r, .{});
     }
 
-    // internal requests skip this step, so we do it manually here
+    // internal requests skip these steps, so we do them manually here
     fetch_transfer._fetch_site = transfer._fetch_site;
     try HttpClient.setFetchMetadataHeaders(fetch_transfer, transfer.destination());
+    try HttpClient.setPriorityHeader(fetch_transfer);
 
     // Access-Control-Allow-Methods
     try fetch_transfer.setHeader(

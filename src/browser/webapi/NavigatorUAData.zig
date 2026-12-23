@@ -93,13 +93,7 @@ fn brandList() []const Brand {
 }
 
 fn uaPlatform() []const u8 {
-    return switch (builtin.target.os.tag) {
-        .macos => "macOS",
-        .windows => "Windows",
-        .linux => "Linux",
-        .freebsd => "FreeBSD",
-        else => "Unknown",
-    };
+    return Config.HttpHeaders.platform;
 }
 
 fn uaArchitecture() []const u8 {
