@@ -119,7 +119,11 @@ pub const String = extern struct {
         const len = self.len;
         if (len > 12) {
             const p: [*]const u8 = @ptrFromInt(self.suffix.ptr);
-            allocator.free(p[0..@intCast(len)]);
+            const owned = p[0..@intCast(len)];
+            // init didn't allocate an interned value, it points to a literal
+            if (intern(owned) == null) {
+                allocator.free(owned);
+            }
         }
     }
 
@@ -662,6 +666,15 @@ test "String" {
 
         try testing.expectEqual(false, str.eql(other_long));
         try testing.expectEqual(false, str.eqlSlice(repeat("other_long", 100)));
+    }
+}
+
+test "String: deinit interned" {
+    // > 12 bytes, so not inlined, but not allocated either
+    inline for (.{ "aria-expanded", "text-transform", "contenteditable", "background-color" }) |input| {
+        const str = try String.init(testing.allocator, input, .{});
+        defer str.deinit(testing.allocator);
+        try testing.expectEqual(input, str.str());
     }
 }
 
