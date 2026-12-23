@@ -460,6 +460,9 @@ pub const ToolResult = struct {
     /// The engine that answered a `search`, or the last one that failed: with
     /// `.auto`, which keys are set doesn't say which one it was.
     search_engine: ?[]const u8 = null,
+    /// Set when a JSON result was capped (e.g. `detectForms` `maxBytes`) so
+    /// MCP can send a notice beside the valid JSON block.
+    truncated_note: ?[]const u8 = null,
     /// What an in-band failure was, when something names it. Implies
     /// `is_error`; without it a client sees `tool_error`.
     failure: ?ErrorCode = null,
@@ -873,7 +876,7 @@ fn dispatch(
         .nodeDetails => .{ .text = try execNodeDetails(arena, session, registry, substituted) },
         .interactiveElements => .{ .text = try execInteractiveElements(arena, session, registry, substituted) },
         .structuredData => .{ .text = try execStructuredData(arena, session, registry, substituted) },
-        .detectForms => .{ .text = try execDetectForms(arena, session, registry, substituted) },
+        .detectForms => try execDetectForms(arena, session, registry, substituted),
         .click => .{ .text = try execClick(arena, session, registry, substituted) },
         .fill => execFill(arena, session, registry, substituted),
         .scroll => .{ .text = try execScroll(arena, session, registry, substituted) },
@@ -1489,20 +1492,34 @@ fn execStructuredData(arena: std.mem.Allocator, session: *lp.Session, registry: 
     return renderJson(arena, data, .{});
 }
 
-fn execDetectForms(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError![]const u8 {
+const default_detect_forms_max_bytes: u32 = 64 * 1024;
+
+fn execDetectForms(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError!ToolResult {
     const Params = struct {
         url: ?[:0]const u8 = null,
         timeout: ?u32 = null,
         includeValidation: bool = false,
+        maxBytes: ?u32 = null,
     };
     const args = try parseArgsOrDefault(Params, arena, arguments);
     const page = try ensurePage(arena, session, registry, args.url, args.timeout);
+    const max_bytes = args.maxBytes orelse default_detect_forms_max_bytes;
 
-    const forms_data = lp.forms.collectForms(arena, page.document.asNode(), page, args.includeValidation) catch
-        return ToolError.InternalError;
-    lp.forms.registerNodes(forms_data, registry) catch
-        return ToolError.InternalError;
-    return renderJson(arena, forms_data, .{});
+    const forms_data = lp.forms.collectForms(arena, page.document.asNode(), page, args.includeValidation) catch |err|
+        return if (err == error.OutOfMemory) ToolError.OutOfMemory else ToolError.InternalError;
+    const bounded = lp.forms.renderJsonBounded(arena, forms_data, registry, max_bytes) catch |err|
+        return if (err == error.OutOfMemory) ToolError.OutOfMemory else ToolError.InternalError;
+    const note: ?[]const u8 = if (bounded.truncated)
+        arena.print("[truncated: maxBytes={d} reached; returned {d}/{d} forms and {d}/{d} fields. Pass a larger maxBytes to see more.]", .{
+            max_bytes,
+            bounded.emitted_forms,
+            bounded.total_forms,
+            bounded.emitted_fields,
+            bounded.total_fields,
+        }) catch return ToolError.OutOfMemory
+    else
+        null;
+    return .{ .text = bounded.text, .truncated_note = note };
 }
 
 const EvaluateParams = struct {
