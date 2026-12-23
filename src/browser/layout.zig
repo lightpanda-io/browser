@@ -2108,10 +2108,18 @@ pub const Anchor = struct {
         else
             containingSize(base, axis, owner) - resolveInset(end.?, base, axis, owner) - boxSize(el, axis, owner);
         if (axis == .vertical) {
-            // Its margin box is what the inset places. An auto margin is 0:
-            // it doesn't centre between both insets.
+            // Its margin box is what the inset places
             const top, const bottom = blockMargins(el, owner);
-            offset += if (start == null) -bottom else top;
+            if (start == null) {
+                offset -= bottom;
+            } else if (end != null and style_manager.margin(el, .top) == .auto) {
+                // Pinned on both sides: an auto margin takes what its height
+                // leaves between them, as on the horizontal axis
+                const free = containingSize(base, axis, owner) - offset - resolveInset(end.?, base, axis, owner) - boxSize(el, axis, owner);
+                offset += if (style_manager.margin(el, .bottom) == .auto) @max(0, free) / 2 else @max(0, free - bottom);
+            } else {
+                offset += top;
+            }
         } else {
             // Its margin box is what the inset places
             if (start == null) {
