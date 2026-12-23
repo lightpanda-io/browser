@@ -64,6 +64,10 @@ _callbacks: CallbackHashMap = .{},
 // a short timeout (often of 0ms).
 _nesting_level: u8 = 0,
 
+// Consecutive requestAnimationFrame depth (spans runMicrotasks; separate from
+// _in_animation_frame so microtasks don't cut settled attribution).
+_raf_depth: u8 = 0,
+
 _in_animation_frame: bool = false,
 
 const Key = u32;
@@ -122,7 +126,11 @@ pub fn schedule(
     self._timer_id = timer_id;
 
     const nesting = @min(self._nesting_level + 1, BLOCKING_NESTING + 1);
-    const delay = if (opts.mode == .animation_frame and nesting > BLOCKING_NESTING)
+    const raf_depth: u8 = if (opts.mode == .animation_frame)
+        @min(self._raf_depth + 1, BLOCKING_NESTING + 1)
+    else
+        0;
+    const delay = if (raf_depth > BLOCKING_NESTING)
         @max(delay_ms, RAF_THROTTLE_MS)
     else if (nesting > CLAMP_NESTING and delay_ms < CLAMP_MS)
         CLAMP_MS
@@ -150,6 +158,7 @@ pub fn schedule(
         .mode = opts.mode,
         .name = opts.name,
         .nesting = nesting,
+        .raf_depth = raf_depth,
         .timer_id = timer_id,
         .params = persisted_params,
         .repeat_ms = if (opts.repeat) if (delay == 0) 1 else delay else null,
@@ -236,6 +245,7 @@ const ScheduleCallback = struct {
     // The nesting of this task. When it executes, this nesting will become
     // the Timer's _nesting_level so that any new timers will become nesting + 1
     nesting: u8,
+    raf_depth: u8,
 
     cb: js.Function.Global,
 
@@ -298,6 +308,10 @@ const ScheduleCallback = struct {
         const prev_nesting = timers._nesting_level;
         timers._nesting_level = self.nesting;
         defer timers._nesting_level = prev_nesting;
+
+        const prev_raf_depth = timers._raf_depth;
+        timers._raf_depth = self.raf_depth;
+        defer timers._raf_depth = prev_raf_depth;
 
         switch (self.mode) {
             .idle => {
@@ -439,4 +453,27 @@ test "Timers: deeply nested worker requestAnimationFrame loop is throttled" {
     const wgs = frame.workers.items[0]._worker_scope.?._proto;
     const worker_run_at = wgs.js.scheduler.nextTimedRunAt() orelse return error.MissingWorkerRaf;
     try testing.expect(worker_run_at >= before + RAF_THROTTLE_MS);
+}
+
+test "Timers: setTimeout resets consecutive requestAnimationFrame throttle depth" {
+    var page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var runner = page.session.runner(.{});
+
+    try evalTest(frame, void,
+        \\window._raf_scheduled = false;
+        \\function tick(n) {
+        \\  if (n === 0) {
+        \\    requestAnimationFrame(() => {});
+        \\    window._raf_scheduled = true;
+        \\    return;
+        \\  }
+        \\  setTimeout(() => tick(n - 1), 0);
+        \\}
+        \\tick(12);
+    );
+    try runner.waitForScript(frame._frame_id, "window._raf_scheduled === true", 2000);
+    const delay_ms = frame.js.scheduler.msToNext() orelse return error.MissingRaf;
+    try testing.expect(delay_ms < RAF_THROTTLE_MS);
 }
