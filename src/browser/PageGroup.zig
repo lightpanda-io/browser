@@ -44,6 +44,7 @@ const AnimatedLength = @import("webapi/svg/AnimatedLength.zig");
 const AnimatedNumber = @import("webapi/svg/AnimatedNumber.zig");
 const AnimatedString = @import("webapi/svg/AnimatedString.zig");
 const WorkerGlobalScope = @import("webapi/WorkerGlobalScope.zig");
+const HTMLCollection = @import("webapi/collections/HTMLCollection.zig");
 const AnimatedEnumeration = @import("webapi/svg/AnimatedEnumeration.zig");
 const AnimatedTransformList = @import("webapi/svg/AnimatedTransformList.zig");
 const AnimatedPreserveAspectRatio = @import("webapi/svg/AnimatedPreserveAspectRatio.zig");
@@ -177,6 +178,9 @@ svg_animated_strings: AnimatedString.Lookup = .empty,
 svg_animated_transform_lists: AnimatedTransformList.Lookup = .empty,
 _svg_point_lists: PointList.Lookup = .empty,
 _svg_string_lists: StringList.Lookup = .empty,
+
+// The collections getElementsByTagName returned that JS still holds.
+tag_name_collections: HTMLCollection.TagNameLookup = .empty,
 
 // Same as above, but for Nodes (slot assigments apply to both Element AND
 // Text nodes)

@@ -2385,8 +2385,8 @@ pub const LineCursor = struct {
     }
 };
 
-pub fn getElementsByTagName(self: *Element, tag_name: []const u8, frame: *Frame) !Node.GetElementsByTagNameResult {
-    return self.asNode().getElementsByTagName(tag_name, frame);
+pub fn getElementsByTagName(self: *Element, tag_name: []const u8, frame: *Frame) !*collections.HTMLCollection {
+    return self.asNode().getTagNameCollection(tag_name, frame);
 }
 
 pub fn getElementsByTagNameNS(self: *Element, namespace: ?[]const u8, local_name: []const u8, frame: *Frame) !collections.NodeLive(.tag_name_ns) {
@@ -3074,6 +3074,18 @@ pub const Tag = enum {
         };
     }
 };
+
+// Node.getTagNameCollection keeps these names in a map key without copying
+// them, so they have to fit inline in a String.
+comptime {
+    @setEvalBranchQuota(100_000);
+    for (std.enums.values(Tag)) |tag| {
+        const name = @tagName(tag);
+        if (name.len > 12 and Tag.parseForMatch(name) != null) {
+            @compileError("Tag '" ++ name ++ "' doesn't fit inline in a String, see Node.getTagNameCollection");
+        }
+    }
+}
 
 pub const JsApi = struct {
     pub const bridge = js.Bridge(Element);
