@@ -27,6 +27,8 @@ const Allocator = std.mem.Allocator;
 
 const Certificates = @This();
 
+const bundled_ca = @embedFile("cacert.pem");
+
 store: *crypto.X509_STORE,
 
 pub fn init(allocator: Allocator, config: *const Config) !Certificates {
@@ -116,7 +118,32 @@ fn storeFromSystemCA(allocator: Allocator) !*crypto.X509_STORE {
         },
     }
 
+    // A fresh Windows profile exposes only a small subset of the public roots.
+    // Add the bundled Mozilla set so sites verify consistently across
+    // platforms while still honoring certificates installed locally.
+    count += addBundledCA(store);
+
     return store;
+}
+
+fn addBundledCA(store: *crypto.X509_STORE) usize {
+    const bio = crypto.BIO_new_mem_buf(@ptrCast(bundled_ca.ptr), @intCast(bundled_ca.len)) orelse {
+        log.warn(.app, "Failed to open bundled CA certificates", .{});
+        return 0;
+    };
+    defer _ = crypto.BIO_free(bio);
+
+    var count: usize = 0;
+    while (crypto.PEM_read_bio_X509(bio, null, null, null)) |x509| {
+        defer crypto.X509_free(x509);
+        if (crypto.X509_STORE_add_cert(store, x509) != 1) {
+            log.warn(.app, "Failed to add bundled CA certificate", .{});
+            continue;
+        }
+        count += 1;
+    }
+    crypto.ERR_clear_error();
+    return count;
 }
 
 fn loadFromDirectory(allocator: Allocator, store: *crypto.X509_STORE, cwd: std.Io.Dir, dir_path: []const u8) !usize {
@@ -136,4 +163,12 @@ fn loadFromDirectory(allocator: Allocator, store: *crypto.X509_STORE, cwd: std.I
         }
     }
     return count;
+}
+
+test "Certificates: bundled Mozilla CA bundle loads" {
+    const store = crypto.X509_STORE_new() orelse return error.FailedToCreateX509Store;
+    defer crypto.X509_STORE_free(store);
+
+    const count = addBundledCA(store);
+    try std.testing.expect(count > 100);
 }

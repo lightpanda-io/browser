@@ -300,6 +300,14 @@ pub const X509 = struct_x509_st;
 pub extern fn X509_free(x509: ?*X509) void;
 pub extern fn d2i_X509(out: [*c]?*X509, inp: *[*]const u8, len: c_long) ?*X509;
 
+const struct_bio_st = opaque {};
+pub const BIO = struct_bio_st;
+
+pub const PemPasswordCb = *const fn ([*]u8, c_int, c_int, ?*anyopaque) callconv(.c) c_int;
+pub extern fn BIO_new_mem_buf(buf: ?*const anyopaque, len: isize) ?*BIO;
+pub extern fn BIO_free(bio: ?*BIO) c_int;
+pub extern fn PEM_read_bio_X509(bio: ?*BIO, out: ?*?*X509, cb: ?PemPasswordCb, userdata: ?*anyopaque) ?*X509;
+
 const struct_x509_store_st = opaque {};
 pub const X509_STORE = struct_x509_store_st;
 
