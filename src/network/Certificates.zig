@@ -128,7 +128,7 @@ fn storeFromSystemCA(allocator: Allocator) !*crypto.X509_STORE {
 
 fn addBundledCA(store: *crypto.X509_STORE) usize {
     const bio = crypto.BIO_new_mem_buf(@ptrCast(bundled_ca.ptr), @intCast(bundled_ca.len)) orelse {
-        log.warn(.app, "Failed to open bundled CA certificates", .{});
+        log.warn(.app, "Failed to load bundled CA", .{});
         return 0;
     };
     defer _ = crypto.BIO_free(bio);
@@ -137,7 +137,7 @@ fn addBundledCA(store: *crypto.X509_STORE) usize {
     while (crypto.PEM_read_bio_X509(bio, null, null, null)) |x509| {
         defer crypto.X509_free(x509);
         if (crypto.X509_STORE_add_cert(store, x509) != 1) {
-            log.warn(.app, "Failed to add bundled CA certificate", .{});
+            log.warn(.app, "Failed to add bundled CA", .{});
             continue;
         }
         count += 1;
