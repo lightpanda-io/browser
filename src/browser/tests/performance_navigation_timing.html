@@ -28,9 +28,7 @@
     testing.expectEqual(true, e.domainLookupEnd <= e.connectStart);
     testing.expectEqual(true, e.connectEnd <= e.requestStart);
     testing.expectEqual(true, e.requestStart <= e.responseStart);
-    testing.expectEqual(true, e.responseStart <= e.responseEnd);
     testing.expectEqual(true, e.responseEnd <= performance.now());
-    testing.expectEqual(true, e.decodedBodySize > 0);
 
     // The document is still parsing and hasn't loaded.
     testing.expectEqual(0, e.domInteractive);
@@ -82,6 +80,10 @@
       testing.expectEqual(true, e.domContentLoadedEventEnd <= e.domComplete);
       testing.expectEqual(true, e.domComplete <= e.loadEventStart);
       testing.expectEqual(true, e.loadEventStart <= e.loadEventEnd);
+      // Chrome sets these once the whole body has arrived, which can be after
+      // the parser runs the first inline script.
+      testing.expectEqual(true, e.responseStart <= e.responseEnd);
+      testing.expectEqual(true, e.decodedBodySize > 0);
       testing.expectEqual(true, e.responseEnd <= e.domInteractive);
       testing.expectEqual(e.loadEventEnd, e.duration);
 
