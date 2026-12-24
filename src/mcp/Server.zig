@@ -168,12 +168,24 @@ pub fn isDefault(id: []const u8) bool {
     return std.mem.eql(u8, id, default_session_id);
 }
 
-/// Clear a pending termination request (watchdog stall or JS heap limit) while
-/// the isolate is entered, so later MCP calls can run JavaScript again.
-pub fn clearTerminated(entry: *lp.ToolSession) bool {
-    if (!entry.browser.env.terminatePending()) return false;
-    entry.browser.env.cancelTerminate();
-    return true;
+pub const Termination = enum {
+    none,
+    /// Cleared so later MCP calls can run JavaScript again.
+    watchdog,
+    /// The isolate hit the JS heap limit, so termination stays armed instead
+    /// of resetting and risking a crash on the exhausted heap.
+    heap_limit,
+};
+
+/// Clear a pending watchdog termination while the isolate is entered, so later
+/// MCP calls can run JavaScript again. Leaves termination armed when
+/// `onNearHeapLimit` fired.
+pub fn clearTerminated(entry: *lp.ToolSession) Termination {
+    const env = &entry.browser.env;
+    if (env.heapLimitReached()) return .heap_limit;
+    if (!env.terminatePending()) return .none;
+    env.cancelTerminate();
+    return .watchdog;
 }
 
 /// Pump the session's pending transfers and return how long the

@@ -268,24 +268,21 @@ fn dispatchBrowserTool(
     };
 
     const active = server.active_session;
+    if (Server.clearTerminated(active) == .heap_limit) {
+        return sendToolResult(server, id, terminatedResult(.heap_limit));
+    }
     var result = browser_tools.call(arena, active.session, &active.registry, name, arguments, .{ .inline_image = true, .nav_note = true, .page_tools_seen = &active.page_tools_seen, .tree_seen = &active.tree_seen, .source = .mcp }) catch |err| {
-        if (Server.clearTerminated(active)) {
-            return sendToolResult(server, id, .{
-                .text = terminated_message,
-                .is_error = true,
-                .failure = .timeout,
-            });
+        switch (Server.clearTerminated(active)) {
+            .none => {},
+            else => |kind| return sendToolResult(server, id, terminatedResult(kind)),
         }
         // Bad arguments too: the spec asks for them in-band, so the model can
         // correct the call.
         return sendToolResult(server, id, .{ .text = browser_tools.errorMessage(err), .is_error = true, .failure = browser_tools.errorCode(err) });
     };
-    if (Server.clearTerminated(active)) {
-        return sendToolResult(server, id, .{
-            .text = terminated_message,
-            .is_error = true,
-            .failure = .timeout,
-        });
+    switch (Server.clearTerminated(active)) {
+        .none => {},
+        else => |kind| return sendToolResult(server, id, terminatedResult(kind)),
     }
 
     // Here and not in the tool: scripts and the agent read the status
@@ -302,7 +299,16 @@ fn dispatchBrowserTool(
     try sendToolResult(server, id, result);
 }
 
-const terminated_message = "Script execution was terminated (watchdog or JS heap limit). JavaScript has been reset for subsequent calls.";
+const watchdog_terminated_message = "Script execution was terminated by the watchdog. JavaScript has been reset for subsequent calls.";
+const heap_limit_terminated_message = "Script execution was terminated because the JS heap limit was reached. Restart the MCP server to continue running JavaScript.";
+
+fn terminatedResult(kind: Server.Termination) browser_tools.ToolResult {
+    return switch (kind) {
+        .watchdog => .{ .text = watchdog_terminated_message, .is_error = true, .failure = .timeout },
+        .heap_limit => .{ .text = heap_limit_terminated_message, .is_error = true },
+        .none => unreachable,
+    };
+}
 
 fn sendToolResult(server: *Server, id: std.json.Value, result: browser_tools.ToolResult) !void {
     const error_code: ?[]const u8 = if (result.errorCode()) |code| @tagName(code) else null;
@@ -2750,6 +2756,40 @@ test "MCP - recovers JS execution after watchdog termination" {
         \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"evaluate","arguments":{"script":"price.textContent"}}}
     );
     try testing.expectEqual("Price: 42 EUR", try testToolText(aa, out.written()));
+}
+
+test "MCP - does not reset isolate after JS heap limit termination" {
+    const aa = testing.arena_allocator;
+
+    var out: std.Io.Writer.Allocating = .init(aa);
+    const server = try testLoadPage("about:blank", &out.writer);
+    defer server.deinit();
+
+    const env = &server.active_session.browser.env;
+    env.heap_limit_reached.store(true, .release);
+    env.requestTerminate();
+    defer {
+        env.heap_limit_reached.store(false, .release);
+        env.cancelTerminate();
+    }
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa,
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"evaluate","arguments":{"script":"1 + 1"}}}
+    );
+    try testing.expect(std.mem.find(u8, out.written(), "\"isError\":true") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "JS heap limit") != null);
+    try testing.expect(env.terminatePending());
+    try testing.expect(env.heapLimitReached());
+
+    // Subsequent calls stay stopped instead of clearing and risking a crash.
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa,
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"evaluate","arguments":{"script":"1 + 1"}}}
+    );
+    try testing.expect(std.mem.find(u8, out.written(), "\"isError\":true") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "JS heap limit") != null);
+    try testing.expect(env.terminatePending());
 }
 
 test "MCP - findElement" {
