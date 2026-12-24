@@ -1103,7 +1103,7 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
                 },
                 else => {
                     if (hover.sizes) switch (pseudo) {
-                        .focus => try self.focus_sizing.addStateKey(allocator, compound, hover.enclosing),
+                        .focus, .focus_visible => try self.focus_sizing.addStateKey(allocator, compound, hover.enclosing),
                         .focus_within => try self.focus_within_sizing.addStateKey(allocator, compound, hover.enclosing),
                         else => {},
                     };
@@ -2200,7 +2200,8 @@ fn collectCompoundClassReach(self: *StyleManager, compound: Selector.Compound, r
                 },
                 // tests the host, the element this compound tests
                 .host_matching => |argument| try self.collectCompoundClassReach(argument, reach, own, rule_subject, effect),
-                .focus => self.focus_reach = if (self.focus_reach) |current| current.widest(reach) else reach,
+                // :focus-visible changes only with focus, or for the focused element
+                .focus, .focus_visible => self.focus_reach = if (self.focus_reach) |current| current.widest(reach) else reach,
                 .focus_within => self.focus_within_reach = if (self.focus_within_reach) |current| current.widest(reach) else reach,
                 else => {},
             },
@@ -13290,7 +13291,7 @@ test "StyleManager: a selector no element can match isn't tracked" {
     try style_el.asNode().setTextContent(
         \\.menu:active .item { display: none }
         \\[data-open]:active > .item { display: none }
-        \\:is(.menu:active, .menu:focus-visible) ~ p { display: none }
+        \\:is(.menu:active, .menu:visited) ~ p { display: none }
         \\.live:not(:active) .y { display: none }
     , frame);
     _ = try body.appendChild(style_el.asNode(), frame);

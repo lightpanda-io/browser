@@ -1640,6 +1640,7 @@ pub fn outermostEditingHost(target: *Element) ?*Element {
 /// Mousedown default action. A mousedown outside any focusable element moves
 /// focus to the body.
 fn focusForMouseDown(frame: *Frame, target: *Element, g: Gesture) !void {
+    frame.document._mouse_focus = true;
     if (outermostEditingHost(target)) |host| {
         try host.focusWith(.none, frame);
         try caretForMouseDown(frame, host, target, g.modifiers.shift);
@@ -1996,6 +1997,7 @@ pub fn pressKey(frame: *Frame, target: *Element, keydown: *KeyboardEvent, text: 
             .type = frame._type,
         });
     }
+    keyboardModality(frame, keydown);
     const event = keydown.asEvent();
     const t = text orelse return frame._event_manager.dispatchCancelable(target.asEventTarget(), event);
 
@@ -2015,6 +2017,15 @@ pub fn pressKey(frame: *Frame, target: *Element, keydown: *KeyboardEvent, text: 
 /// The text a key press produces, following Chrome's WebKeyboardEvent.text: the
 /// key itself when printable, "\r" for Enter, nothing when ctrl/meta turn the
 /// press into a shortcut.
+/// A key after a mouse press shows the focus ring again (:focus-visible), as
+/// in Chrome: not a shortcut with Ctrl, Alt or Meta.
+fn keyboardModality(frame: *Frame, keydown: *const KeyboardEvent) void {
+    const doc = frame.document;
+    if (doc._mouse_focus == false or keydown._ctrl_key or keydown._alt_key or keydown._meta_key) return;
+    doc._mouse_focus = false;
+    if (doc._active_element) |active| Frame.change.focusChanged(active, active, frame);
+}
+
 pub fn textForKey(keyboard_event: *const KeyboardEvent) ?[]const u8 {
     if (keyboard_event.getCtrlKey() or keyboard_event.getMetaKey()) {
         return null;
@@ -5211,6 +5222,36 @@ test "user_input: Shift+click in an editing host extends the selection" {
         \\const s = getSelection();
         \\s.anchorNode.data === 'abc' && s.anchorOffset === 1 && s.focusNode.data === 'defgh' && s.focusOffset === 5
     , null)).isTrue());
+}
+
+test "user_input: a mouse press focuses without :focus-visible, except a text field; a key brings it back" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    var tc: js.TryCatch = undefined;
+    tc.init(&ls.local);
+    defer tc.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.insertAdjacentHTML('afterbegin', '<button id="fv-b">b</button><input id="fv-t"><input id="fv-c" type="checkbox">');
+        \\var fvb = document.getElementById('fv-b'), fvt = document.getElementById('fv-t'), fvc = document.getElementById('fv-c');
+    , null);
+    const button = frame.document.getElementById("fv-b").?;
+    const text = frame.document.getElementById("fv-t").?;
+    try triggerClick(frame, button, .{});
+    try testing.expect((try ls.local.compileAndRun("document.activeElement === fvb && fvb.matches(':focus') && !fvb.matches(':focus-visible')", null)).isTrue());
+    // A script focus after a mouse press doesn't show it either
+    try testing.expect((try ls.local.compileAndRun("fvc.focus(); fvc.matches(':focus') && !fvc.matches(':focus-visible')", null)).isTrue());
+    try triggerClick(frame, text, .{});
+    try testing.expect((try ls.local.compileAndRun("fvt.matches(':focus-visible')", null)).isTrue());
+    try triggerClick(frame, button, .{});
+    try testEditingKey(frame, .{ .key = "c", .ctrlKey = true });
+    try testing.expect((try ls.local.compileAndRun("!fvb.matches(':focus-visible')", null)).isTrue());
+    try testEditingKey(frame, .{ .key = "Shift", .shiftKey = true });
+    try testing.expect((try ls.local.compileAndRun("fvb.matches(':focus-visible') && !fvt.matches(':focus-visible')", null)).isTrue());
 }
 
 test "user_input: dispatchTouchEvent a non-passive listener makes touchstart cancelable" {

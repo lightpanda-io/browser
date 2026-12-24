@@ -92,6 +92,9 @@ _current_script: ?*Element.Html.Script = null,
 _current_script_is_module: bool = false,
 _ids: IdMap,
 _active_element: ?*Element = null,
+// Whether focus last came from a mouse press, and no key since: the focused
+// element then matches :focus-visible only if it takes text, as in Chrome.
+_mouse_focus: bool = false,
 _style_sheets: ?*StyleSheetList = null,
 _implementation: ?*DOMImplementation = null,
 _fonts: ?*FontFaceSet = null,

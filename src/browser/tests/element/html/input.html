@@ -748,3 +748,29 @@
     testing.expectEqual('éX|1|1', state());
   }
 </script>
+
+<script id="focus_visible_type_change">
+  {
+    // A script focus with no mouse press matches :focus-visible, and an input
+    // keeps focus and :focus-visible through a type change, as in Chrome.
+    const states = [];
+    for (const [from, to] of [['button', 'text'], ['text', 'checkbox'], ['range', 'text']]) {
+      const input = document.createElement('input');
+      input.type = from;
+      document.body.appendChild(input);
+      let events = 0;
+      input.addEventListener('focus', () => events++);
+      input.addEventListener('blur', () => events++);
+      input.focus();
+      const before = input.matches(':focus-visible');
+      input.type = to;
+      states.push(`${from}>${to}:${before},${document.activeElement === input},${input.matches(':focus-visible')},${events}`);
+      input.blur();
+      states.push(`${input.matches(':focus')},${input.matches(':focus-visible')}`);
+      input.remove();
+    }
+    testing.expectEqual('button>text:true,true,true,1|false,false|text>checkbox:true,true,true,1|false,false|range>text:true,true,true,1|false,false', states.join('|'));
+    // A detached element or nothing focused never matches
+    testing.expectEqual(0, document.querySelectorAll(':focus-visible').length);
+  }
+</script>
