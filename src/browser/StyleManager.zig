@@ -10831,8 +10831,30 @@ const Var = struct {
     const Out = struct {
         buf: *Buffer,
         len: usize = 0,
+        // For a property the cascade parses: a var() is a token of its own,
+        // a space keeps it from its neighbours (var(--w)solid). Off for a
+        // custom property's own value, which keeps its tokens as written.
+        separate: bool = true,
+        // In a custom property's value: a var() ended in an ident. What
+        // comes next gets an empty comment before it if it would run into
+        // it, as Chrome serializes them (foo/**/bar): known only once
+        // something's written, a var() after it may be empty.
+        pending_comment: bool = false,
+
+        fn last(self: *const Out) ?u8 {
+            return if (self.len == 0) null else self.buf[self.len - 1];
+        }
 
         fn append(self: *Out, text: []const u8) bool {
+            if (text.len == 0) {
+                return true;
+            }
+            if (self.pending_comment) {
+                self.pending_comment = false;
+                if (glues(text) and self.append("/**/") == false) {
+                    return false;
+                }
+            }
             if (text.len > self.buf.len - self.len) {
                 return false;
             }
@@ -10840,7 +10862,42 @@ const Var = struct {
             self.len += text.len;
             return true;
         }
+
+        // What an ident before it would run into: an ident or a number, a
+        // %, a function's arguments
+        fn glues(text: []const u8) bool {
+            return switch (text[0]) {
+                '%', '(' => true,
+                '.' => text.len > 1 and std.ascii.isDigit(text[1]),
+                else => isIdent(text[0]),
+            };
+        }
     };
+
+    // What starts a token a var() before it would run into: an ident, a
+    // number or a hash, a %, a function's arguments, a string, an escape.
+    // A - or + only when it isn't an operator: calc(var(--a)- 20px), with
+    // no space before the -, stays invalid.
+    fn startsToken(rest: []const u8) bool {
+        const c = rest[0];
+        return switch (c) {
+            '-', '+' => rest.len > 1 and std.ascii.isWhitespace(rest[1]) == false,
+            '_', '#', '.', '%', '(', '"', '\'', '\\' => true,
+            else => std.ascii.isAlphanumeric(c) or c >= 0x80,
+        };
+    }
+
+    // What ends a token a var() after it would run into
+    fn endsToken(c: u8) bool {
+        return switch (c) {
+            ')', '%', '"', '\'', ']' => true,
+            else => false,
+        };
+    }
+
+    fn isIdent(c: u8) bool {
+        return std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c >= 0x80;
+    }
 
     /// The element a block is cascaded for.
     const Resolver = struct {
@@ -11612,7 +11669,7 @@ pub fn customPropertyValue(self: *StyleManager, allocator: Allocator, el: *Eleme
             return winner.value;
         }
         var buf: Var.Buffer = undefined;
-        var out: Var.Out = .{ .buf = &buf };
+        var out: Var.Out = .{ .buf = &buf, .separate = false };
         if (self.expandVars(elem, .empty, winner.value, &out, 0) == false) {
             return null;
         }
@@ -11636,15 +11693,34 @@ fn expandVars(self: *StyleManager, el: *Element, reach: Memos, value: []const u8
         if (out.append(rest[0..start]) == false) {
             return false;
         }
+        // Minified, glued to what's before: rgb(1,2,3)var(--w), 10%var(--g)
+        if (out.separate and start > 0 and Var.endsToken(rest[start - 1])) {
+            if (out.append(" ") == false) {
+                return false;
+            }
+        }
         const mark = out.len;
+        const pending = out.pending_comment;
         if (self.expandVar(el, reach, name, out, depth) == false) {
             out.len = mark;
+            out.pending_comment = pending;
             const fallback = args[(comma orelse return false) + 1 ..];
             if (self.expandVars(el, reach, std.mem.trim(u8, fallback, &std.ascii.whitespace), out, depth) == false) {
                 return false;
             }
         }
         rest = rest[end + 1 ..];
+        // A var() ends a token: var(--w)solid is a width, then solid. In a
+        // custom property's value, see Out.pending_comment.
+        if (out.separate == false) {
+            if (out.last()) |c| {
+                if (Var.isIdent(c)) out.pending_comment = true;
+            }
+        } else if (rest.len > 0 and Var.startsToken(rest)) {
+            if (out.append(" ") == false) {
+                return false;
+            }
+        }
     }
     return out.append(rest);
 }
@@ -12406,6 +12482,17 @@ test "StyleManager: Var: expansion" {
         // another function's name
         .{ "foovar(--a)", "foovar(--a)" },
         .{ "min(var(--a), 1px)", "min(2px, 1px)" },
+        // a var() is a token of its own, glued or not
+        .{ "var(--a)solid", "2px solid" },
+        .{ "var(--a)-5px", "2px -5px" },
+        .{ "var(--a)+5px", "2px +5px" },
+        .{ "var(--a)%", "2px %" },
+        .{ "var(--a)\"Arial\"", "2px \"Arial\"" },
+        .{ "rgb(1,2,3)var(--a) solid", "rgb(1,2,3) 2px solid" },
+        .{ "10%var(--a)", "10% 2px" },
+        // an operator stays where it is: no whitespace before the -, invalid
+        .{ "calc(var(--a)- 1px)", "calc(2px- 1px)" },
+        .{ "calc(var(--a) - 1px)", "calc(2px - 1px)" },
     };
     const resolver: Var.Resolver = .{ .style_manager = sm, .el = p };
     for (cases) |case| {
