@@ -33,7 +33,6 @@ _stmt_add: ?Sqlite.Statement = null,
 _stmt_put_insert: ?Sqlite.Statement = null,
 _stmt_put_update: ?Sqlite.Statement = null,
 _stmt_add_index: ?Sqlite.Statement = null,
-_stmt_del_index_for_index_key: ?Sqlite.Statement = null,
 _stmt_del_index_for_key: ?Sqlite.Statement = null,
 _stmt_savepoint: ?Sqlite.Statement = null,
 _stmt_release_savepoint: ?Sqlite.Statement = null,
@@ -188,7 +187,6 @@ pub fn close(self: *Engine) void {
         "_stmt_put_insert",
         "_stmt_put_update",
         "_stmt_add_index",
-        "_stmt_del_index_for_index_key",
         "_stmt_del_index_for_key",
         "_stmt_savepoint",
         "_stmt_release_savepoint",
@@ -513,14 +511,6 @@ pub fn addIndexRecord(self: *Engine, index_id: i64, key: []const u8, primary_key
         &self._stmt_add_index,
         "insert into idb_index_records (index_id, key, primary_key, is_unique) values (?1, ?2, ?3, ?4)",
         .{ index_id, key, primary_key, unique },
-    );
-}
-
-pub fn deleteIndexRecordsForIndexKey(self: *Engine, index_id: i64, primary_key: []const u8) !void {
-    return self.execCached(
-        &self._stmt_del_index_for_index_key,
-        "delete from idb_index_records indexed by idb_index_records_pk where index_id = ?1 and primary_key = ?2",
-        .{ index_id, primary_key },
     );
 }
 

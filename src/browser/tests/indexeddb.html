@@ -1011,6 +1011,62 @@
 }
 </script>
 
+<!-- Extracting an index key reads the property off the stored clone, which can
+     run a getter on Object.prototype. Its calls into the browser, or another put,
+     must not corrupt the key being written. -->
+<script id="index_key_prototype_getter" type=module>
+{
+    const state = await testing.async();
+    let store = null;
+    let nested = false;
+    const pollute = () => {
+        Object.defineProperty(Object.prototype, "idbProtoKey", {
+            configurable: true,
+            get() {
+                for (let i = 0; i < 20; i++) document.title;
+                if (nested === false) {
+                    nested = true;
+                    store.put({ b: "nested" });
+                }
+                return "g";
+            },
+        });
+    };
+    const open = indexedDB.open("idx-proto-getter-db", 1);
+    open.onupgradeneeded = (e) => {
+        store = e.target.result.createObjectStore("items", { autoIncrement: true });
+        store.createIndex("a", "idbProtoKey");
+        store.createIndex("b", "b");
+        pollute();
+        store.put({ b: "upgrade" });
+        delete Object.prototype.idbProtoKey;
+    };
+    open.onsuccess = (e) => {
+        const db = e.target.result;
+        const tx = db.transaction("items", "readwrite");
+        store = tx.objectStore("items");
+        nested = false;
+        pollute();
+        const put = store.put({ b: "readwrite" });
+        tx.oncomplete = () => {
+            delete Object.prototype.idbProtoKey;
+            const idx = db.transaction("items").objectStore("items").index("b");
+            const up = idx.getKey("upgrade");
+            const rw = idx.getKey("readwrite");
+            rw.onsuccess = () => state.resolve({ up: up.result, rw: rw.result, put: put.result });
+        };
+        tx.onabort = () => state.resolve({ error: String(tx.error) });
+    };
+    open.onerror = () => state.resolve({ error: String(open.error) });
+    await state.done((r) => {
+        delete Object.prototype.idbProtoKey;
+        testing.expectEqual(undefined, r.error);
+        testing.expectEqual(1, r.up);
+        testing.expectEqual(r.put, r.rw);
+    });
+}
+</script>
+
 <!-- deleteDatabase removes index data too: re-creating a unique index after a
      delete must not collide with orphaned index records (sqlite reuses ids). -->
 <script id="index_delete_db_isolation" type=module>

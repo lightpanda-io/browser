@@ -103,7 +103,7 @@ pub fn get(self: *IDBObjectStore, query: js.Value, exec: *Execution) !*IDBReques
 }
 
 pub fn runGet(self: *IDBObjectStore, request: *IDBRequest, bounds: Engine.Bounds, exec: *Execution) !void {
-    const arena = exec.call_arena;
+    const arena = self._txn._request_arena.allocator();
     const bytes = self._engine.getRange(arena, self._store_id, bounds) catch |err| {
         log.warn(.storage, "idb get", .{ .err = err, .sqlite = self._engine.lastError() });
         request.setError(err);
@@ -232,7 +232,7 @@ fn collectAll(self: *IDBObjectStore, exec: *Execution, args: IDBKeyRange.GetAllA
         const key = row.get([]const u8, 0);
         const out: js.Value = switch (mode) {
             .value => try js.Value.deserialize(local, row.get([]const u8, 1)),
-            .key => try Key.decodeToJs(exec.call_arena, local, key),
+            .key => try Key.decodeToJs(self._txn._request_arena.allocator(), local, key),
             .record => try IDBRecord.initValue(self._txn, local, key, key, row.get([]const u8, 1)),
         };
         _ = try arr.set(i, out, .{});
@@ -251,7 +251,7 @@ pub fn getKey(self: *IDBObjectStore, query: js.Value, exec: *Execution) !*IDBReq
 }
 
 pub fn runGetKey(self: *IDBObjectStore, request: *IDBRequest, bounds: Engine.Bounds, exec: *Execution) !void {
-    const arena = exec.call_arena;
+    const arena = self._txn._request_arena.allocator();
     const found = self._engine.getKeyRange(arena, self._store_id, bounds) catch |err| {
         log.warn(.storage, "idb getKey", .{ .err = err, .sqlite = self._engine.lastError() });
         request.setError(err);
@@ -408,6 +408,7 @@ pub fn runWrite(self: *IDBObjectStore, request: *IDBRequest, kind: WriteKind, cl
 
 fn writeInner(self: *IDBObjectStore, request: *IDBRequest, kind: WriteKind, stored: []const u8, prepared: PreparedKey, exec: *Execution) !void {
     const local = exec.js.local.?;
+    const arena = self._txn._request_arena.allocator();
 
     // The bytes that hit the record, and the deserialized clone when one was
     // needed to inject a generated key (reindex otherwise deserializes lazily,
@@ -426,7 +427,7 @@ fn writeInner(self: *IDBObjectStore, request: *IDBRequest, kind: WriteKind, stor
         },
         .generate_out_of_line => blk: {
             const n = try self._engine.nextGeneratedKey(self._store_id);
-            break :blk try Key.encodeValue(exec.local_arena, try local.newNumber(@floatFromInt(n)));
+            break :blk try Key.encodeValue(arena, try local.newNumber(@floatFromInt(n)));
         },
         .generate_in_line => blk: {
             const n = try self._engine.nextGeneratedKey(self._store_id);
@@ -436,9 +437,9 @@ fn writeInner(self: *IDBObjectStore, request: *IDBRequest, kind: WriteKind, stor
             try Key.injectKey(local, v, self._key_path.?.string, k);
             const reserialized = try v.serialize();
             defer reserialized.deinit();
-            bytes = try exec.local_arena.dupe(u8, reserialized.bytes());
+            bytes = try arena.dupe(u8, reserialized.bytes());
             clone = v;
-            break :blk try Key.encodeValue(exec.local_arena, k);
+            break :blk try Key.encodeValue(arena, k);
         },
     };
 
@@ -467,7 +468,7 @@ fn writeInner(self: *IDBObjectStore, request: *IDBRequest, kind: WriteKind, stor
     }
 
     // The request result is the record's key (decoded back from the encoded bytes).
-    try request.setValue(try Key.decodeToJs(exec.local_arena, local, encoded));
+    try request.setValue(try Key.decodeToJs(arena, local, encoded));
 }
 
 fn getIndexes(self: *IDBObjectStore) ![]Engine.IndexInfo {
@@ -511,7 +512,7 @@ pub fn deleteAt(self: *IDBObjectStore, key: []const u8) !void {
 // Index keys are extracted from the stored clone (`bytes`), which the caller
 // passes already-deserialized as `clone` when it has it.
 fn reindex(self: *IDBObjectStore, bytes: []const u8, clone: ?js.Value, primary_key: []const u8, is_overwrite: bool, indexes: []Engine.IndexInfo, exec: *Execution) !void {
-    const arena = exec.local_arena;
+    const arena = self._txn._request_arena.allocator();
     if (indexes.len == 0) {
         return;
     }
@@ -519,9 +520,7 @@ fn reindex(self: *IDBObjectStore, bytes: []const u8, clone: ?js.Value, primary_k
 
     var seen: std.ArrayList([]const u8) = .empty;
     if (is_overwrite) {
-        for (indexes) |idx| {
-            try self._engine.deleteIndexRecordsForIndexKey(idx.id, primary_key);
-        }
+        try self._engine.deleteIndexRecordsForKey(self._store_id, primary_key);
     }
     for (indexes) |idx| {
         try self.addIndexEntries(exec.js.local.?, arena, &seen, idx.id, idx.unique, idx.multi_entry, idx.key_path, value, primary_key);

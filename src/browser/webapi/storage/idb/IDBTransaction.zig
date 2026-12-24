@@ -37,6 +37,8 @@ const Execution = js.Execution;
 
 const IDBTransaction = @This();
 
+const REQUEST_ARENA_RETAIN = 4096;
+
 pub const Proto = EventTarget;
 
 _proto: *EventTarget,
@@ -59,6 +61,12 @@ _durability: Durability = .default,
 // ever held while a drain task exists).
 _rc: lp.RC = .{},
 _arena: *lp.Arena,
+
+// Scratch memory for executing a request, reset once it has executed. Neither
+// call_arena nor local_arena works for this: extracting an index key can run a
+// page's getter, and any call it makes into Zig can reset both.
+_request_arena: *lp.Arena,
+_request_depth: usize = 0,
 
 // v8 handles owned by the transaction, swept (reset) in deinit. Slots are
 // arena-allocated so an early release and the sweep hit the same instance —
@@ -135,6 +143,8 @@ pub fn init(db: *IDBDatabase, mode: Mode, durability: Durability, exec: *Executi
 
     const self = blk: {
         errdefer arena.release();
+        const request_arena = try exec.getArena("IDBTransaction.request");
+        errdefer request_arena.release();
         const s = try exec._factory.eventTargetWithAllocator(arena.allocator(), IDBTransaction{
             ._proto = undefined,
             ._exec = exec.handle(),
@@ -142,6 +152,7 @@ pub fn init(db: *IDBDatabase, mode: Mode, durability: Durability, exec: *Executi
             ._engine = db._engine,
             ._mode = mode,
             ._arena = arena,
+            ._request_arena = request_arena,
             ._durability = durability,
             ._active_turn = exec.js.scheduler.generation,
             ._queue = undefined,
@@ -162,6 +173,8 @@ pub fn init(db: *IDBDatabase, mode: Mode, durability: Durability, exec: *Executi
 pub fn initVersionChange(db: *IDBDatabase, exec: *Execution) !*IDBTransaction {
     const arena = try exec.getArena("IDBTransaction");
     errdefer arena.release();
+    const request_arena = try exec.getArena("IDBTransaction.request");
+    errdefer request_arena.release();
 
     const self = try exec._factory.eventTargetWithAllocator(arena.allocator(), IDBTransaction{
         ._proto = undefined,
@@ -170,6 +183,7 @@ pub fn initVersionChange(db: *IDBDatabase, exec: *Execution) !*IDBTransaction {
         ._engine = db._engine,
         ._mode = .versionchange,
         ._arena = arena,
+        ._request_arena = request_arena,
         ._begun = true,
         ._active_turn = exec.js.scheduler.generation,
         ._queue = undefined,
@@ -198,6 +212,7 @@ pub fn deinit(self: *IDBTransaction, group: *PageGroup) void {
         group.removeTarget(request.asEventTarget());
     }
     group.removeTarget(self.asEventTarget());
+    self._request_arena.release();
     self._arena.release();
 }
 
@@ -492,16 +507,24 @@ pub fn assertActive(self: *const IDBTransaction) !void {
     }
 }
 
-pub fn ensureBegun(self: *IDBTransaction) !void {
+pub fn beginRequest(self: *IDBTransaction) !void {
     if (self._settled) {
         return error.TransactionInactiveError;
     }
-
-    if (self._begun) {
-        return;
+    if (self._begun == false) {
+        try self._engine.begin();
+        self._begun = true;
     }
-    try self._engine.begin();
-    self._begun = true;
+    self._request_depth += 1;
+}
+
+pub fn endRequest(self: *IDBTransaction) void {
+    self._request_depth -= 1;
+    // During an upgrade, requests execute as they're made, so a getter run by
+    // one request can execute another. The outer one still needs its memory.
+    if (self._request_depth == 0) {
+        self._request_arena.reset(REQUEST_ARENA_RETAIN);
+    }
 }
 
 pub fn newRequest(self: *IDBTransaction) !*IDBRequest {
@@ -772,9 +795,6 @@ fn deliverBatch(self: *IDBTransaction, exec: *Execution) void {
                 log.debug(.storage, "idb request execute", .{ .err = err });
                 request.setError(err);
             };
-        }
-        if (exec.js.call_depth == 0) {
-            exec.js.env.resetLocalArena();
         }
         request.deliver(exec) catch |err| {
             log.debug(.storage, "idb request deliver", .{ .err = err });
