@@ -97,3 +97,66 @@
     target.remove();
   }
 </script>
+
+<script id=element_animations>
+  {
+    const outer = document.documentElement.appendChild(document.createElement('div'));
+    const inner = outer.appendChild(document.createElement('div'));
+    const shadow = outer.attachShadow({ mode: 'open' });
+    const shadowed = shadow.appendChild(document.createElement('div'));
+
+    const a = inner.animate(null, { duration: 100 });
+    const b = outer.animate(null, { duration: 100 });
+    const c = shadowed.animate(null, { duration: 100 });
+
+    const check = (expected, actual) => {
+      testing.expectEqual(expected.length, actual.length);
+      testing.expectTrue(expected.every((animation, i) => animation === actual[i]));
+    };
+
+    check([b], outer.getAnimations());
+    check([b], outer.getAnimations({ subtree: false }));
+    check([a, b], outer.getAnimations({ subtree: true }));
+    check([a], inner.getAnimations());
+
+    // a shadow tree isn't part of its host's subtree, or of the document's
+    check([c], shadowed.getAnimations());
+    check([a, b], document.getAnimations());
+
+    a.pause();
+    check([a], inner.getAnimations());
+    a.cancel();
+    check([], inner.getAnimations());
+    b.finish();
+    check([], outer.getAnimations({ subtree: true }));
+    b.play();
+    check([b], outer.getAnimations());
+
+    // only while the target is connected
+    outer.remove();
+    check([], outer.getAnimations());
+    check([], shadowed.getAnimations());
+    check([], document.getAnimations());
+    document.documentElement.appendChild(outer);
+    check([b], outer.getAnimations());
+    outer.remove();
+  }
+</script>
+
+<script id=other_document_animations>
+  {
+    const doc = document.implementation.createHTMLDocument('');
+    const el = doc.body.appendChild(doc.createElement('div'));
+    const a = el.animate(null, { duration: 100 });
+    testing.expectTrue(doc.getAnimations()[0] === a);
+    testing.expectTrue(el.getAnimations()[0] === a);
+    testing.expectEqual(0, document.getAnimations().length);
+
+    // the animation stays on the timeline of the document it was created in
+    document.documentElement.appendChild(el);
+    testing.expectEqual(0, doc.getAnimations().length);
+    testing.expectEqual(0, document.getAnimations().length);
+    testing.expectEqual(0, el.getAnimations().length);
+    el.remove();
+  }
+</script>
