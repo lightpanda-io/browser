@@ -173,6 +173,7 @@ pub const dispatchChangeIfEdited = entry.dispatchChangeIfEdited;
 pub const CaretMove = entry.CaretMove;
 pub const getSelectionDirection = entry.getSelectionDirection;
 pub const setSelectionStart = entry.setSelectionStart;
+pub const setSelectionDirection = entry.setSelectionDirection;
 pub const setSelectionEnd = entry.setSelectionEnd;
 pub const setSelectionRange = entry.setSelectionRange;
 pub const setRangeText = entry.setRangeText;
@@ -364,7 +365,7 @@ pub const JsApi = struct {
 
     pub const selectionStart = bridge.accessor(TextArea.getSelectionStart, TextArea.setSelectionStart, .{});
     pub const selectionEnd = bridge.accessor(TextArea.getSelectionEnd, TextArea.setSelectionEnd, .{});
-    pub const selectionDirection = bridge.accessor(TextArea.getSelectionDirection, null, .{});
+    pub const selectionDirection = bridge.accessor(TextArea.getSelectionDirection, TextArea.setSelectionDirection, .{});
     pub const setSelectionRange = bridge.function(TextArea.setSelectionRange, .{});
     pub const setRangeText = bridge.function(TextArea.setRangeText, .{});
 };

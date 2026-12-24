@@ -264,6 +264,43 @@
   }
 </script>
 
+<script id="select_event_on_change" type=module>
+  // A select event when the selection APIs change the selection, not when
+  // they leave it as it is or a value is set (Chrome's)
+  const state = await testing.async();
+  // Chrome fires it after a frame
+  const tick = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve))));
+  const fired = [];
+  for (const el of [document.createElement('input'), document.createElement('textarea')]) {
+    el.value = 'foobar';
+    let count = 0;
+    el.addEventListener('select', () => count++);
+    const step = async (name, action) => {
+      action();
+      await tick();
+      fired.push(name + ':' + count);
+      count = 0;
+    };
+    await step('value', () => el.value = 'abcdef');
+    await step('select', () => el.select());
+    await step('select again', () => el.select());
+    await step('direction', () => el.selectionDirection = 'backward');
+    await step('direction again', () => el.selectionDirection = 'backward');
+    await step('range', () => el.setSelectionRange(1, 1));
+    await step('range again', () => el.setSelectionRange(1, 1));
+    await step('start', () => el.selectionStart = 2);
+    await step('end', () => el.selectionEnd = 1000);
+    await step('rangeText, same selection', () => el.setRangeText('x', el.value.length, el.value.length));
+    await step('rangeText', () => el.setRangeText('y', 0, 1, 'select'));
+    await step('two changes', () => { el.selectionStart = 1; el.selectionEnd = 3; });
+  }
+  state.resolve(fired.join(','));
+  await state.done((result) => {
+    const one = 'value:0,select:1,select again:0,direction:1,direction again:0,range:1,range again:0,start:1,end:1,rangeText, same selection:0,rangeText:1,two changes:2';
+    testing.expectEqual(one + ',' + one, result);
+  });
+</script>
+
 <script id="defaultChecked">
   testing.expectEqual(true, $('#check1').defaultChecked)
   testing.expectEqual(false, $('#check2').defaultChecked)
