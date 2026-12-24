@@ -267,7 +267,9 @@ fn createTarget(cmd: *CDP.Command) !void {
         try doAttachtoTarget(cmd.cdp, target, &cmd.cdp.link);
     }
 
-    if (URL.isAboutBlank(params.url) == false) {
+    // The new page is already at about:blank. Navigate for any other URL,
+    // including about:blank with a query or a fragment.
+    if (std.mem.eql(u8, "about:blank", params.url) == false) {
         const encoded_url = try URL.resolveNavigation(frame.call_arena, params.url, .{});
         try frame.navigate(
             encoded_url,
@@ -1847,6 +1849,16 @@ test "cdp.target: a frame id of another target is rejected" {
     try ctx.processMessage(.{ .id = 4, .method = "Page.createIsolatedWorld", .sessionId = a.session_id.?, .params = .{ .frameId = a_frame_id, .worldName = "utility" } });
     try testing.expect(try sentResult(&ctx, 4) != null);
     try testing.expectEqual(1, a.isolated_worlds.items.len);
+}
+
+test "cdp.target: createTarget keeps the about:blank query and fragment" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Target.createTarget", .params = .{ .url = "about:blank?a#b" } });
+    const bc = &ctx.cdp().browser_context.?;
+    const frame = (try testing.firstTarget(bc)).mainFrame().?;
+    try testing.expectEqualSlices(u8, "about:blank?a#b", frame.url);
 }
 
 test "cdp.target: createTarget is capped" {
