@@ -64,6 +64,10 @@ const table = [_]Shorthand{
     .{ .name = .flex, .longhands = &.{ .@"flex-grow", .@"flex-shrink", .@"flex-basis" } },
     .{ .name = .@"flex-flow", .longhands = &.{ .@"flex-direction", .@"flex-wrap" } },
     .{ .name = .gap, .longhands = &.{ .@"row-gap", .@"column-gap" } },
+    .{ .name = .@"padding-inline", .longhands = &.{ .@"padding-inline-start", .@"padding-inline-end" } },
+    .{ .name = .@"padding-block", .longhands = &.{ .@"padding-block-start", .@"padding-block-end" } },
+    .{ .name = .@"margin-inline", .longhands = &.{ .@"margin-inline-start", .@"margin-inline-end" } },
+    .{ .name = .@"margin-block", .longhands = &.{ .@"margin-block-start", .@"margin-block-end" } },
     .{ .name = .border, .longhands = &border_longhands },
     .{ .name = .@"border-top", .longhands = &.{ .@"border-top-width", .@"border-top-style", .@"border-top-color" } },
     .{ .name = .@"border-right", .longhands = &.{ .@"border-right-width", .@"border-right-style", .@"border-right-color" } },
@@ -166,6 +170,7 @@ pub fn longhand(shorthand: Id, id: Id, value: []const u8) ?[]const u8 {
         .flex => flex(id, trimmed),
         .@"flex-flow" => flexFlow(id, trimmed),
         .gap => gap(id, trimmed),
+        .@"padding-inline", .@"padding-block", .@"margin-inline", .@"margin-block" => sidePair(shorthand, id, trimmed),
         .border, .@"border-top", .@"border-right", .@"border-bottom", .@"border-left" => border(id, trimmed, &border_styles),
         .outline => border(id, trimmed, &outline_styles),
         .background, .@"background-position" => unreachable,
@@ -423,6 +428,23 @@ fn gap(id: Id, value: []const u8) ?[]const u8 {
         .@"column-gap" => column.text,
         else => null,
     };
+}
+
+// `<start> <end>?`, the end the start when it's left out
+fn sidePair(shorthand: Id, id: Id, value: []const u8) ?[]const u8 {
+    const longhands = find(shorthand).?.longhands;
+    var it: grammar.Components = .init(value);
+    const start = it.next() orelse return null;
+    const end = it.next() orelse start;
+    if (it.next() != null) {
+        return null;
+    }
+    if (grammar.accepts(longhands[0], start.text, .standards) == false or grammar.accepts(longhands[1], end.text, .standards) == false) {
+        return null;
+    }
+    if (id == longhands[0]) return start.text;
+    if (id == longhands[1]) return end.text;
+    return null;
 }
 
 const line_styles = [_][]const u8{ "none", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset" };

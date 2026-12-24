@@ -160,6 +160,9 @@ pub const Declared = struct {
     // The url its sheet resolves a relative url() against: an index + 1 in
     // StyleManager.sheet_bases, 0 for the document's.
     base: u16 = 0,
+    // The property it was declared as, when that's the other name of the same
+    // side (padding-inline-start for padding-left)
+    as: ?properties.Id = null,
 };
 
 // Rules by the id, class or tag their subject must have: an element only
@@ -314,7 +317,7 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
     const winner = self.sheetWinner(el, id, style_manager);
     if (el.inlineStyle(frame)) |style| {
         const entries = style.asCSSStyleDeclaration().declarationBlock().entries();
-        const wanted: Wanted = .init(id, frame);
+        const wanted: Wanted = .init(id, sideAlias(el, id, style_manager), frame);
         if (wanted.find(entries)) |first| {
             if (pick(entries[first..], wanted, INLINE_PRIORITY, INLINE_IMPORTANT_PRIORITY, winner.priority)) |inline_winner| {
                 return inline_winner.declared;
@@ -340,7 +343,7 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *
         .cascade = self,
         .style_manager = style_manager,
         .el = el,
-        .wanted = .init(id, style_manager.frame),
+        .wanted = .init(id, sideAlias(el, id, style_manager), style_manager.frame),
         .nth = style_manager.nthCache(),
         .trees = style_manager.elementTrees(el),
     };
@@ -441,24 +444,45 @@ const Lookup = struct {
 
 // The property read, then the shorthands that set it.
 const Wanted = struct {
-    ids: [1 + shorthands.max_covering]properties.Id,
+    // The property and the shorthands that set it, then its alias and the
+    // alias's shorthands
+    ids: [2 * (1 + shorthands.max_covering)]properties.Id,
     len: u8,
+    // Where the alias's ids start; len without one
+    alias_at: u8,
     bits: u64, // idBit of each
     mode: grammar.Mode,
 
-    fn init(id: properties.Id, frame: *Frame) Wanted {
-        const covering = shorthands.covering(id);
-        var ids: [1 + shorthands.max_covering]properties.Id = @splat(id);
-        @memcpy(ids[1..][0..covering.len], covering);
-        var bits = idBit(id);
-        for (covering) |shorthand| {
-            bits |= idBit(shorthand);
+    fn init(id: properties.Id, alias: ?properties.Id, frame: *Frame) Wanted {
+        var ids: [2 * (1 + shorthands.max_covering)]properties.Id = @splat(id);
+        var len: u8 = 0;
+        var bits: u64 = 0;
+        var alias_at: u8 = 0;
+        for ([_]?properties.Id{ id, alias }) |maybe| {
+            const named = maybe orelse break;
+            alias_at = len;
+            for ([_]properties.Id{named}) |one| {
+                ids[len] = one;
+                len += 1;
+                bits |= idBit(one);
+            }
+            for (shorthands.covering(named)) |shorthand| {
+                ids[len] = shorthand;
+                len += 1;
+                bits |= idBit(shorthand);
+            }
         }
-        return .{ .ids = ids, .len = @intCast(1 + covering.len), .bits = bits, .mode = grammarMode(id, frame) };
+        if (alias == null) {
+            alias_at = len;
+        }
+        return .{ .ids = ids, .len = len, .alias_at = alias_at, .bits = bits, .mode = grammarMode(id, frame) };
     }
 
-    fn matches(self: Wanted, entry_id: properties.Id) bool {
-        return std.mem.findScalar(properties.Id, self.ids[0..self.len], entry_id) != null;
+    // The id a declaration of entry_id reads as: the property's, or its
+    // alias's. Null when it sets neither.
+    fn readAs(self: Wanted, entry_id: properties.Id) ?properties.Id {
+        const at = std.mem.findScalar(properties.Id, self.ids[0..self.len], entry_id) orelse return null;
+        return if (at < self.alias_at) self.ids[0] else self.ids[self.alias_at];
     }
 
     // Of the first declaration it wants
@@ -482,6 +506,44 @@ const Wanted = struct {
         return null;
     }
 };
+
+/// The other name of the side `id` sets, in a horizontal writing mode: the
+/// logical padding-inline-start for padding-left (padding-inline-end right
+/// to left), and back. Whichever of the two comes last in the cascade wins.
+fn sideAlias(el: *Element, id: properties.Id, style_manager: *StyleManager) ?properties.Id {
+    const P = properties.Id;
+    const inline_sides = [_][3]P{
+        .{ .@"padding-left", .@"padding-inline-start", .@"padding-inline-end" },
+        .{ .@"padding-right", .@"padding-inline-end", .@"padding-inline-start" },
+        .{ .@"margin-left", .@"margin-inline-start", .@"margin-inline-end" },
+        .{ .@"margin-right", .@"margin-inline-end", .@"margin-inline-start" },
+    };
+    switch (id) {
+        .@"padding-top" => return .@"padding-block-start",
+        .@"padding-bottom" => return .@"padding-block-end",
+        .@"margin-top" => return .@"margin-block-start",
+        .@"margin-bottom" => return .@"margin-block-end",
+        .@"padding-block-start" => return .@"padding-top",
+        .@"padding-block-end" => return .@"padding-bottom",
+        .@"margin-block-start" => return .@"margin-top",
+        .@"margin-block-end" => return .@"margin-bottom",
+        .@"padding-left", .@"padding-right", .@"margin-left", .@"margin-right" => {
+            const rtl = style_manager.isRtl(el);
+            for (inline_sides) |side| {
+                if (side[0] == id) return if (rtl) side[2] else side[1];
+            }
+            unreachable;
+        },
+        .@"padding-inline-start", .@"padding-inline-end", .@"margin-inline-start", .@"margin-inline-end" => {
+            const rtl = style_manager.isRtl(el);
+            for (inline_sides) |side| {
+                if ((if (rtl) side[2] else side[1]) == id) return side[0];
+            }
+            unreachable;
+        },
+        else => return null,
+    }
+}
 
 /// The mode `id`'s grammar is checked in.
 pub fn grammarMode(id: properties.Id, frame: *Frame) grammar.Mode {
@@ -520,10 +582,8 @@ fn pick(entries: []const DeclarationBlock.Entry, wanted: Wanted, normal: u64, im
     }
     var best: ?Winner = null;
     for (entries) |*entry| {
-        if (wanted.matches(entry._id) == false) {
-            continue;
-        }
-        const shorthand: ?properties.Id = if (entry._id == id) null else entry._id;
+        const as = wanted.readAs(entry._id) orelse continue;
+        const shorthand: ?properties.Id = if (entry._id == as) null else entry._id;
         const priority = if (entry._important) important else normal;
         if (priority <= floor) {
             continue;
@@ -533,7 +593,10 @@ fn pick(entries: []const DeclarationBlock.Entry, wanted: Wanted, normal: u64, im
                 continue;
             }
         }
-        const value = readable(id, shorthand, entry.value(), wanted.mode) orelse continue;
+        var value = readable(as, shorthand, entry.value(), wanted.mode) orelse continue;
+        if (as != id) {
+            value.as = as;
+        }
         best = .{ .declared = value, .priority = priority };
     }
     return best;
