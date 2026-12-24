@@ -1765,4 +1765,174 @@
     });
 }
 </script>
+
+<script id="zz_put_extracts_key_from_clone" type=module>
+{
+    const state = await testing.async();
+    const o = indexedDB.open("zz-put-clone", 1);
+    o.onupgradeneeded = () => { o.result.createObjectStore("s", { keyPath: "id" }); };
+    o.onsuccess = () => {
+        const db = o.result;
+        const tx = db.transaction("s", "readwrite");
+        const s = tx.objectStore("s");
+        // 1. Getter with side effect must run once (during structured clone), not twice
+        let calls = 0;
+        const obj = { get id() { return ++calls; }, tag: "v" };
+        let putKey = null;
+        s.put(obj).onsuccess = (e) => { putKey = e.target.result; };
+        // 2. Prototype property is not cloned -> must throw DataError like Chromium
+        let protoErr = null;
+        try {
+            s.put(Object.create({ id: 99 }));
+        } catch (err) {
+            protoErr = err.name;
+        }
+        // 3. IDBCursor.update() must also extract key from clone (getter runs once)
+        let updateCalls = 0;
+        s.openCursor().onsuccess = (e) => {
+            const c = e.target.result;
+            if (!c) return;
+            c.update({ get id() { return ++updateCalls; }, tag: "updated" });
+        };
+        tx.oncomplete = () => {
+            const r = db.transaction("s").objectStore("s").getAll();
+            r.onsuccess = () => state.resolve({ calls, updateCalls, putKey, protoErr, stored: r.result });
+        };
+    };
+    await state.done((r) => {
+        testing.expectEqual(1, r.calls);
+        testing.expectEqual(1, r.updateCalls);
+        testing.expectEqual(1, r.putKey);
+        testing.expectEqual("DataError", r.protoErr);
+        testing.expectEqual([{ id: 1, tag: "updated" }], r.stored);
+    });
+}
+</script>
+
+<script id="zz_upgrade_cursor_and_reentrant_continue" type=module>
+{
+    const state = await testing.async();
+    const o = indexedDB.open("zz-upgrade-cursor", 1);
+    o.onupgradeneeded = () => {
+        const s = o.result.createObjectStore("s");
+        s.put("a", 1);
+        s.put("b", 2);
+        s.put("c", 3);
+        const beforeAfter = [];
+        let savedCursor = null;
+        let exhaustedCheck = null;
+        const req = s.openCursor();
+        req.onsuccess = (e) => {
+            const c = e.target.result;
+            if (!c) {
+                exhaustedCheck = {
+                    targetResult: e.target.result,
+                    savedKey: savedCursor.key,
+                    savedValue: savedCursor.value,
+                };
+                o._res = { beforeAfter, exhaustedCheck };
+                return;
+            }
+            savedCursor = c;
+            const k1 = c.key, v1 = c.value;
+            c.continue();
+            // After continue() returns, cursor must still show the current record
+            // and req.result must remain the cursor until the next onsuccess fires.
+            beforeAfter.push([k1, v1, c.key, c.value, req.result === c]);
+        };
+    };
+    o.onsuccess = () => {
+        const db = o.result;
+        // 1. Re-entrant cursor.continue(key) moving the cursor during key conversion throws InvalidStateError
+        const tx = db.transaction("s", "readonly");
+        let reentrantErr = null;
+        const req = tx.objectStore("s").openCursor();
+        req.onsuccess = (e) => {
+            const c = e.target.result;
+            if (!c) return;
+            if (c.key === 1) {
+                const tricky = [];
+                Object.defineProperty(tricky, "0", {
+                    enumerable: true,
+                    get() { c.continue(); return 2; }
+                });
+                try {
+                    c.continue(tricky);
+                } catch (err) {
+                    reentrantErr = err.name;
+                }
+            }
+        };
+        tx.oncomplete = () => {
+            // 2. Re-entrant tx.abort() inside key getter must throw TransactionInactiveError (not submit onto aborted tx)
+            const tx2 = db.transaction("s", "readonly");
+            let abortGetterErr = null;
+            const req2 = tx2.objectStore("s").openCursor();
+            req2.onsuccess = (e) => {
+                const c = e.target.result;
+                if (!c) return;
+                const abortingKey = [];
+                Object.defineProperty(abortingKey, "0", {
+                    enumerable: true,
+                    get() { tx2.abort(); return 2; }
+                });
+                try {
+                    c.continue(abortingKey);
+                } catch (err) {
+                    abortGetterErr = err.name;
+                }
+            };
+            tx2.onabort = () => {
+                // 3. Re-entrant db.deleteObjectStore() inside key getter during versionchange must throw InvalidStateError
+                db.close();
+                const o2 = indexedDB.open("zz-upgrade-cursor", 2);
+                let deleteGetterErr = null;
+                o2.onupgradeneeded = () => {
+                    const db2 = o2.result;
+                    const s2 = o2.transaction.objectStore("s");
+                    const req3 = s2.openCursor();
+                    req3.onsuccess = (e) => {
+                        const c = e.target.result;
+                        if (!c) return;
+                        const deletingKey = [];
+                        Object.defineProperty(deletingKey, "0", {
+                            enumerable: true,
+                            get() { db2.deleteObjectStore("s"); return 2; }
+                        });
+                        try {
+                            c.continue(deletingKey);
+                        } catch (err) {
+                            deleteGetterErr = err.name;
+                        }
+                    };
+                };
+                o2.onsuccess = () => {
+                    o2.result.close();
+                    state.resolve({
+                        upgrade: o._res,
+                        reentrantErr,
+                        abortGetterErr,
+                        deleteGetterErr,
+                    });
+                };
+            };
+        };
+    };
+    await state.done((r) => {
+        testing.expectEqual([
+            [1, "a", 1, "a", true],
+            [2, "b", 2, "b", true],
+            [3, "c", 3, "c", true],
+        ], r.upgrade.beforeAfter);
+        testing.expectEqual({
+            targetResult: null,
+            savedKey: undefined,
+            savedValue: undefined,
+        }, r.upgrade.exhaustedCheck);
+        testing.expectEqual("InvalidStateError", r.reentrantErr);
+        testing.expectEqual("TransactionInactiveError", r.abortGetterErr);
+        testing.expectEqual("InvalidStateError", r.deleteGetterErr);
+    });
+}
+</script>
 </body>

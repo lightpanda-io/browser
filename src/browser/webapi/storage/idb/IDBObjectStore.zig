@@ -350,12 +350,13 @@ fn write(self: *IDBObjectStore, value: js.Value, key_or_undefined: ?js.Value, ki
     const clone = try txn.holdClone(serialized);
     errdefer txn.releaseClone(clone);
 
-    // Resolve (and validate) the key now, so DataError / a throwing key getter
-    // throws synchronously. Encoded key bytes are captured on the transaction's
-    // arena to outlive this call.
+    // Resolve (and validate) the key now from the structured clone (W3C IDB
+    // §4.2: extract/validate in-line keys on the cloned value, not the live input,
+    // so getters run once and inherited prototype properties aren't read as keys).
     const prepared: PreparedKey = blk: {
         if (self._key_path) |kp| {
-            if (try Key.extractKeyPath(exec.js.local.?, value, kp)) |extracted| {
+            const cloned = try js.Value.deserialize(exec.js.local.?, txn.cloneBytes(clone));
+            if (try Key.extractKeyPath(exec.js.local.?, cloned, kp)) |extracted| {
                 break :blk .{ .explicit = .{
                     .encoded = try Key.encodeValue(txn._arena.allocator(), extracted),
                     .bump = if (self._auto_increment and extracted.isNumber()) try extracted.toF64() else null,
@@ -367,7 +368,7 @@ fn write(self: *IDBObjectStore, value: js.Value, key_or_undefined: ?js.Value, ki
             }
             // A compound or empty key path can't carry a generated key, so
             // auto_increment implies a non-empty single-property path here.
-            if (Key.canInjectKey(value, kp.string) == false) {
+            if (Key.canInjectKey(cloned, kp.string) == false) {
                 return error.DataError;
             }
             break :blk .generate_in_line;
