@@ -565,6 +565,29 @@
   // and follows a change to the parent's
   $('#bm-inherit').parentElement.parentElement.classList.remove('bmBorderBox');
   testing.expectEqual(324, rect('bm-inherit').width);
+  $('#bm-inherit').parentElement.parentElement.style.boxSizing = 'border-box';
+  testing.expectEqual(300, rect('bm-inherit').width);
+  $('#bm-inherit').parentElement.parentElement.style.boxSizing = '';
+  testing.expectEqual(324, rect('bm-inherit').width);
+
+  // one that only an ancestor's sibling position changed too
+  wrap.innerHTML = '<style>.bmFirst:first-child { box-sizing: border-box }</style>' +
+    '<div><div class="bmFirst"><div id="bm-inherit-first" style="box-sizing: inherit; width: 100px; padding: 10px"></div></div></div>';
+  testing.expectEqual(100, rect('bm-inherit-first').width);
+  $('.bmFirst').before(document.createElement('p'));
+  testing.expectEqual(120, rect('bm-inherit-first').width);
+
+  // Through more boxes than a recursion has stack for
+  wrap.innerHTML = '';
+  wrap.style.boxSizing = 'border-box';
+  let deep = wrap;
+  for (let i = 0; i < 1000; i++) {
+    deep = deep.appendChild(document.createElement('div'));
+    deep.style.boxSizing = 'inherit';
+  }
+  deep.style.width = '100px';
+  deep.style.padding = '10px';
+  testing.expectEqual(100, deep.offsetWidth);
 
   wrap.remove();
 }
