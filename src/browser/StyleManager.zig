@@ -7699,7 +7699,7 @@ const AncestorFilter = struct {
 /// The tag a tag selector matches el by. An element without a dedicated Tag
 /// (another namespace's dir or li, an XML item) matches by its name
 /// (matchesPart), so it's filed under the tag of that name.
-fn selectorTag(el: *Element) ?Tag {
+pub fn selectorTag(el: *Element) ?Tag {
     const tag = el.getTag();
     if (tag != .unknown) {
         return tag;

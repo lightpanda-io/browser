@@ -53,6 +53,7 @@
   #foreign ol > li { display: flex; }
   #foreign menu li { display: grid; }
   #foreign ul > * { display: inline-flex; }
+  #foreign ol { list-style-type: upper-roman; text-align: center; }
 </style>
 
 <div class=later id=later></div>
@@ -332,6 +333,9 @@
   const ul_child = make('x', make('ul', root));
   testing.expectEqual('table', getComputedStyle(dir).display);
   testing.expectEqual('flex', getComputedStyle(ol_li).display);
+  // a property getComputedStyle reads from the sheets alone
+  testing.expectEqual('upper-roman', getComputedStyle(ol_li.parentNode).listStyleType);
+  testing.expectEqual('center', getComputedStyle(ol_li.parentNode).textAlign);
   testing.expectEqual('grid', getComputedStyle(menu_li).display);
   testing.expectEqual('inline-flex', getComputedStyle(ul_child).display);
   // and still not by another name
