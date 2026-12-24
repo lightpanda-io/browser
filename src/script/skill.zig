@@ -202,7 +202,7 @@ fn positionalOptional(s: *const Schema, p: []const u8) bool {
 /// makes an explicit choice; non-scriptable tools have no script form.
 fn note(tool: browser_tools.Tool) []const u8 {
     return switch (tool) {
-        .goto => "Navigates the page (re-navigating reuses the same object). Waits for `load`. Rejects on navigation failure or timeout. Default timeout 10000 ms.",
+        .goto => "Navigates the page (re-navigating reuses the same object); a relative url resolves against this page's URL. Waits for `load`. Rejects on navigation failure or timeout, not on a 4xx/5xx: check `page.status`. Default timeout 10000 ms.",
         .evaluate => "Page-side JS escape hatch; resolves to text (JSON for objects/arrays). Several under one `Promise.all` wait on their page-side fetches and timers at the same time. A returned page promise rejects if it is still pending after `timeout` ms (default 30000).",
         .extract => "The only primitive returning a real JS value (object/array). The schema is its only argument. See schema below.",
         .classify => "Classifies page state or candidate elements via a decision model (Gemini Decisions or TypeSafe Jev): an array of categories, or an object of presets and questions. Replay calls the model live and needs " ++ lp.App.decision_env_hint ++ ".",
