@@ -6674,8 +6674,10 @@ fn Group(comptime Spec: type) type {
                 }
 
                 count(.probes);
-                if (self.tag.get(keyed.getTag())) |rules| {
-                    checkRules(&rules, p, priorities, el, has, ctx, frame);
+                if (selectorTag(keyed)) |tag| {
+                    if (self.tag.get(tag)) |rules| {
+                        checkRules(&rules, p, priorities, el, has, ctx, frame);
+                    }
                 }
             }
         };
@@ -7560,17 +7562,7 @@ const AncestorFilter = struct {
     // el's own tokens, as a filter of its descendants sees them
     fn own(self: *const AncestorFilter, el: *Element) Bits {
         var b: Bits = 0;
-        const tag = el.getTag();
-        if (tag == .unknown) {
-            // A tag selector matches it by name (matchesPart)
-            var buf: [32]u8 = undefined;
-            const name = el.getLocalName();
-            if (name.len <= buf.len) {
-                if (std.meta.stringToEnum(Tag, std.ascii.lowerString(&buf, name))) |named| {
-                    b |= self.add(tagHash(named));
-                }
-            }
-        } else {
+        if (selectorTag(el)) |tag| {
             b |= self.add(tagHash(tag));
         }
         if (el.getAttributeInterned("id")) |id| {
@@ -7703,6 +7695,22 @@ const AncestorFilter = struct {
         }
     }
 };
+
+/// The tag a tag selector matches el by. An element without a dedicated Tag
+/// (another namespace's dir or li, an XML item) matches by its name
+/// (matchesPart), so it's filed under the tag of that name.
+fn selectorTag(el: *Element) ?Tag {
+    const tag = el.getTag();
+    if (tag != .unknown) {
+        return tag;
+    }
+    var buf: [32]u8 = undefined;
+    const name = el.getLocalName();
+    if (name.len > buf.len) {
+        return null;
+    }
+    return std.meta.stringToEnum(Tag, std.ascii.lowerString(&buf, name));
+}
 
 /// A tag, id or class as one of 64 bits: an element's set holds every bit a
 /// compound's tags, ids and classes need, or the compound can't match it.
