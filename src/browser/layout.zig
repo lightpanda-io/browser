@@ -3010,7 +3010,9 @@ fn ownHeight(self: *Element, flex: StyleManager.FlexHeight, cached_content: ?f64
             return basisHeight(self, edges.outer(basis.px), edges, cached_content, owner);
         }
     }
-    if (own.explicit) {
+    // A replaced box's can be its natural size (an iframe's 150, a video's),
+    // which a percentage below overrides
+    if (own.explicit and self.getTag().isReplacedOrControl() == false) {
         return .{ .height = clampHeight(self, edges.outer(own.value), edges, owner), .source = .fixed };
     }
     if (style_manager.heightPercent(self)) |percent| {
@@ -3024,6 +3026,9 @@ fn ownHeight(self: *Element, flex: StyleManager.FlexHeight, cached_content: ?f64
             const space = containingSize(style_manager.containingBlock(self), .vertical, owner);
             return .{ .height = clampHeight(self, edges.outer(@max(0, percent.of(space))), edges, owner), .source = .insets };
         }
+    }
+    if (own.explicit) {
+        return .{ .height = clampHeight(self, edges.outer(own.value), edges, owner), .source = .fixed };
     }
     if (insetHeight(self, edges, owner)) |height| {
         return .{ .height = height, .source = .insets };
