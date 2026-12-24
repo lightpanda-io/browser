@@ -333,7 +333,7 @@ const Walk = struct {
 
                 // A void element's children (appended by a script) aren't
                 // serialized: <br>, not <br><a></a>
-                if (isVoidElement(el)) {
+                if (serializesAsVoid(node, frame)) {
                     return;
                 }
                 const end_tag: ?[]const u8 = el.getTagNameDump();
@@ -412,7 +412,7 @@ const Walk = struct {
 
 // Element.getHTML / ShadowRoot.getHTML
 pub fn getHTML(node: *Node, declarative: Opts.Shadow.Declarative, writer: *std.Io.Writer, frame: *Frame) Error!void {
-    if (servesAsVoid(node)) {
+    if (serializesAsVoid(node, frame)) {
         return;
     }
     var walk: Walk = .init(.{ .shadow = .{ .declarative = declarative } }, writer, frame);
@@ -432,7 +432,7 @@ pub fn getHTML(node: *Node, declarative: Opts.Shadow.Declarative, writer: *std.I
 
 pub fn children(parent: *Node, opts: Opts, writer: *std.Io.Writer, frame: *Frame) Error!void {
     // A void element's innerHTML is empty, whatever its children
-    if (servesAsVoid(parent)) {
+    if (serializesAsVoid(parent, frame)) {
         return;
     }
     var walk: Walk = .init(opts, writer, frame);
@@ -495,9 +495,13 @@ fn shouldSerializeShadow(shadow: *const Node.ShadowRoot, declarative: Opts.Shado
     return false;
 }
 
-fn servesAsVoid(node: *Node) bool {
+fn serializesAsVoid(node: *Node, frame: *const Frame) bool {
     const el = node.is(Node.Element) orelse return false;
-    return isVoidElement(el);
+    if (!isVoidElement(el)) {
+        return false;
+    }
+    // In an XML document, a void element's children are serialized
+    return node.firstChild() == null or node.getDocument(frame)._type != .xml;
 }
 
 pub fn isVoidElement(el: *Node.Element) bool {

@@ -73,3 +73,22 @@
   testing.expectEqual('<br><g></g></br>', svg.outerHTML);
 }
 </script>
+
+<script id=void_children_xml>
+{
+  // In an XML document, a void element's children are serialized
+  const source = '<br xmlns="http://www.w3.org/1999/xhtml">x</br>';
+  for (const type of ['application/xhtml+xml', 'text/xml']) {
+    const br = new DOMParser().parseFromString(source, type).documentElement;
+    testing.expectEqual(source, br.outerHTML);
+    testing.expectEqual('x', br.innerHTML);
+    testing.expectEqual('x', br.getHTML());
+
+    // Moved to an HTML document, it's void again
+    document.adoptNode(br);
+    testing.expectEqual('<br xmlns="http://www.w3.org/1999/xhtml">', br.outerHTML);
+    testing.expectEqual('', br.innerHTML);
+    testing.expectEqual('', br.getHTML());
+  }
+}
+</script>
