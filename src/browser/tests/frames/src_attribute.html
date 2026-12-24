@@ -124,3 +124,15 @@
     });
   }
 </script>
+
+<iframe src="about:blank" id=about_blank_plain></iframe>
+<iframe src="ABOUT:blank" id=about_blank_uppercase></iframe>
+<iframe src="about:blank#a b" id=about_blank_space></iframe>
+<script id=about_blank_is_normalized>
+  {
+    // The URL parser lowercases the scheme and encodes the fragment
+    testing.expectEqual('about:blank', $('#about_blank_plain').contentDocument.URL);
+    testing.expectEqual('about:blank', $('#about_blank_uppercase').contentDocument.URL);
+    testing.expectEqual('about:blank#a%20b', $('#about_blank_space').contentDocument.URL);
+  }
+</script>

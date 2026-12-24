@@ -784,13 +784,14 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
             }
         }
 
-        // about:blank keeps its query and fragment, as in about:blank?foo#bar
+        // about:blank keeps its query and fragment, but normalized:
+        // ABOUT:blank?foo#a b becomes about:blank?foo#a%20b
         self.url = if (is_srcdoc)
             "about:srcdoc"
         else if (std.mem.eql(u8, request_url, "about:blank"))
             "about:blank"
         else
-            try self.page_arena.dupeSentinel(u8, request_url, 0);
+            try URL.resolve(self.page_arena, "", request_url, .{});
         self._requested_url = self.url;
 
         // even though about:blank navigations may share the same _data_, we
@@ -1056,7 +1057,7 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
 
         if (URL.isAboutBlank(request_url)) {
             // navigate will handle this special case
-            break :blk .{ try arena.dupeSentinel(u8, request_url, 0), true };
+            break :blk .{ try URL.resolve(arena.allocator(), "", request_url, .{}), true };
         }
 
         if (std.mem.eql(u8, request_url, "about:srcdoc")) {
@@ -2457,7 +2458,7 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
     const url = blk: {
         if (URL.isAboutBlank(src)) {
             // navigate will handle this special case
-            break :blk try self.call_arena.dupeSentinel(u8, src, 0);
+            break :blk try URL.resolve(self.call_arena, "", src, .{});
         }
         if (std.mem.eql(u8, src, "about:srcdoc")) {
             break :blk "about:srcdoc"; // navigate will handle this special case
@@ -2555,7 +2556,7 @@ pub fn openPopup(self: *Frame, opts: OpenPopupOpts) !*Frame {
             break :blk "about:blank";
         }
         if (URL.isAboutBlank(opts.url)) {
-            break :blk try self.call_arena.dupeSentinel(u8, opts.url, 0);
+            break :blk try URL.resolve(self.call_arena, "", opts.url, .{});
         }
         const frame_base = base_blk: {
             var frame = self;
