@@ -96,6 +96,13 @@ pub const GlobalScope = union(enum) {
         };
     }
 
+    pub fn isClosed(self: GlobalScope) bool {
+        return switch (self) {
+            .frame => false,
+            .worker => |w| w.isClosed(),
+        };
+    }
+
     pub fn frameId(self: GlobalScope) u32 {
         return switch (self) {
             inline else => |g| g._frame_id,

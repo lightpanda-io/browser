@@ -145,6 +145,10 @@ pub fn isSecureContext(self: *const Execution) bool {
     return self.js.global.isSecureContext();
 }
 
+pub fn isClosed(self: *const Execution) bool {
+    return self.js.global.isClosed();
+}
+
 pub fn frameId(self: *const Execution) u32 {
     return self.js.global.frameId();
 }

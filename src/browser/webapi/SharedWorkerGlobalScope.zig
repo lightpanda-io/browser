@@ -154,6 +154,9 @@ fn unregister(self: *SharedWorkerGlobalScope) void {
 // port pair and queues the connect event. Returns the client's end.
 pub fn connect(self: *SharedWorkerGlobalScope, client_exec: *js.Execution) !*MessagePort {
     const client_port = try MessagePort.init(client_exec);
+    if (self._closed) {
+        return client_port;
+    }
     const worker_port = try MessagePort.init(&self._proto.js.execution);
     MessagePort.entangle(client_port, worker_port);
 
@@ -173,10 +176,11 @@ pub fn getName(self: *const SharedWorkerGlobalScope) []const u8 {
 pub fn close(self: *SharedWorkerGlobalScope) void {
     // Once closed, new SharedWorker(url, name) must create a fresh instance.
     self.unregister();
-    // TODO: we should also stop new tasks from being scheduled
+    self._closed = true;
+    self._pending_connects.clearRetainingCapacity();
     self._proto._session.idb.detachContext(self._proto.js);
     self._proto.js.scheduler.reset();
-    self._closed = true;
+    self._proto._timers.close();
 }
 
 fn httpHeaderCallback(transfer: *Transfer) !Transfer.HeaderResult {
@@ -299,6 +303,10 @@ fn releaseScriptArena(self: *SharedWorkerGlobalScope) void {
 }
 
 fn drainPendingConnects(self: *SharedWorkerGlobalScope) void {
+    if (self._closed) {
+        self._pending_connects.clearRetainingCapacity();
+        return;
+    }
     for (self._pending_connects.items) |port| {
         self.scheduleConnect(port) catch |err| {
             log.debug(.browser, "shared worker drain failed", .{ .err = err });
@@ -346,6 +354,9 @@ const ConnectCallback = struct {
         defer self.deinit();
 
         const worker_scope = self.worker_scope;
+        if (worker_scope._closed) {
+            return null;
+        }
         const wgs = worker_scope._proto;
         const target = wgs.asEventTarget();
 

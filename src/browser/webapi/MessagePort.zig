@@ -98,6 +98,11 @@ pub fn postMessage(self: *MessagePort, message: js.Value, transfer: ?js.Value, e
         doomed = true;
         break :blk exec;
     };
+    if (other != null and target.isClosed()) {
+        // Receiver belongs to a closed worker global scope: still clone so
+        // transferred ports detach and bad data throws, then drop.
+        doomed = true;
+    }
     const cloned = try cloneMessage(message, ports, target);
     if (doomed) {
         cloned.release();
@@ -300,6 +305,15 @@ pub fn start(self: *MessagePort) void {
     if (self._closed or self._enabled) {
         return;
     }
+    if (self._exec.get()) |exec| {
+        if (exec.isClosed()) {
+            for (self._pending.items) |message| {
+                message.release();
+            }
+            self._pending.clearRetainingCapacity();
+            return;
+        }
+    }
     self._enabled = true;
 
     for (self._pending.items) |message| {
@@ -390,7 +404,8 @@ const DeliverCallback = struct {
         // teardown; on any path where we don't hand it over, release it here so
         // it doesn't leak.
         const live = if (port._closed) null else port._exec.get();
-        const exec = live orelse {
+        const exec = if (live) |e| (if (e.isClosed()) null else e) else null;
+        const active_exec = exec orelse {
             if (message.data) |d| {
                 d.release();
             }
@@ -399,22 +414,22 @@ const DeliverCallback = struct {
 
         const target = port.asEventTarget();
         const data = message.data orelse {
-            if (exec.hasDirectListeners(target, "messageerror")) {
+            if (active_exec.hasDirectListeners(target, "messageerror")) {
                 const event = (MessageEvent.initTrusted(comptime .wrap("messageerror"), .{
                     .origin = "",
                     .ports = message.ports,
-                }, exec.page) catch |err| {
+                }, active_exec.page) catch |err| {
                     log.debug(.dom, "MessagePort.postMessage", .{ .err = err });
                     return null;
                 }).asEvent();
-                exec.dispatch(target, event, .{ .context = "MessagePort messageerror" }) catch |err| {
+                active_exec.dispatch(target, event, .{ .context = "MessagePort messageerror" }) catch |err| {
                     log.debug(.dom, "MessagePort.postMessage", .{ .err = err });
                 };
             }
             return null;
         };
 
-        if (!exec.hasDirectListeners(target, "message")) {
+        if (!active_exec.hasDirectListeners(target, "message")) {
             data.release();
             return null;
         }
@@ -424,13 +439,13 @@ const DeliverCallback = struct {
             .origin = "",
             .source = null,
             .ports = message.ports,
-        }, exec.page) catch |err| {
+        }, active_exec.page) catch |err| {
             data.release();
             log.debug(.dom, "MessagePort.postMessage", .{ .err = err });
             return null;
         }).asEvent();
 
-        exec.dispatch(target, event, .{ .context = "MessagePort message" }) catch |err| {
+        active_exec.dispatch(target, event, .{ .context = "MessagePort message" }) catch |err| {
             log.debug(.dom, "MessagePort.postMessage", .{ .err = err });
         };
 

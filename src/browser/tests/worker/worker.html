@@ -679,3 +679,117 @@
     });
   }
 </script>
+
+<script id="worker_close_timers" type=module>
+  {
+    const state = await testing.async();
+    const worker = new Worker('./close-worker.js');
+    const messages = [];
+    worker.onmessage = (e) => {
+      messages.push(e.data);
+      if (messages.length === 1) {
+        setTimeout(() => state.resolve(messages), 60);
+      }
+    };
+    await state.done((result) => {
+      testing.expectEqual(['closing', 'closed'], result);
+    });
+  }
+</script>
+
+<script id="worker_terminate_stops_timers_and_messages" type=module>
+  {
+    const state = await testing.async();
+    const blobUrl = URL.createObjectURL(new Blob([`
+      postMessage('ready');
+      setInterval(() => postMessage('tick'), 10);
+      onmessage = (e) => postMessage('echo:' + e.data);
+    `], { type: 'text/javascript' }));
+    const worker = new Worker(blobUrl);
+    const seen = [];
+    worker.onmessage = (e) => {
+      seen.push(e.data);
+      if (e.data === 'ready') {
+        worker.terminate();
+        worker.postMessage('after-terminate');
+        setTimeout(() => state.resolve(seen), 80);
+      }
+    };
+    await state.done((result) => {
+      testing.expectEqual(['ready'], result);
+      URL.revokeObjectURL(blobUrl);
+    });
+  }
+</script>
+
+<script id="worker_terminate_drops_queued_and_during_load" type=module>
+  {
+    const state = await testing.async();
+    // 1. In-flight second message already queued in ReceiveMessageCallback must be dropped on terminate().
+    const burstUrl = URL.createObjectURL(new Blob([`
+      postMessage('first');
+      postMessage('second');
+    `], { type: 'text/javascript' }));
+    const burst = new Worker(burstUrl);
+    const burstSeen = [];
+    burst.onmessage = (e) => {
+      burstSeen.push(e.data);
+      if (e.data === 'first') {
+        burst.terminate();
+        burst.terminate(); // idempotent double terminate
+      }
+    };
+
+    // 2. Terminating while script is still loading releases _pending_messages and drops delivery.
+    const earlyUrl = URL.createObjectURL(new Blob([`
+      onmessage = (e) => postMessage('early:' + e.data);
+      postMessage('early-ready');
+    `], { type: 'text/javascript' }));
+    const early = new Worker(earlyUrl);
+    const earlySeen = [];
+    early.onmessage = (e) => earlySeen.push(e.data);
+    early.postMessage('queued-before-load');
+    early.terminate();
+    early.terminate();
+
+    // 3. Closing inside a setInterval callback stops repeating without panic.
+    const intervalUrl = URL.createObjectURL(new Blob([`
+      let count = 0;
+      setInterval(() => {
+        count++;
+        postMessage('tick-' + count);
+        if (count === 1) self.close();
+      }, 5);
+    `], { type: 'text/javascript' }));
+    const intervalWorker = new Worker(intervalUrl);
+    const intervalSeen = [];
+    intervalWorker.onmessage = (e) => intervalSeen.push(e.data);
+
+    // 4. Calling self.close() during initial eval drops _pending_messages in drainPendingMessages().
+    const evalCloseUrl = URL.createObjectURL(new Blob([`
+      onmessage = (e) => postMessage('eval-echo:' + e.data);
+      self.close();
+    `], { type: 'text/javascript' }));
+    const evalClose = new Worker(evalCloseUrl);
+    const evalCloseSeen = [];
+    evalClose.onmessage = (e) => evalCloseSeen.push(e.data);
+    evalClose.postMessage('dropped-pending');
+
+    setTimeout(() => {
+      URL.revokeObjectURL(burstUrl);
+      URL.revokeObjectURL(earlyUrl);
+      URL.revokeObjectURL(intervalUrl);
+      URL.revokeObjectURL(evalCloseUrl);
+      state.resolve({ burstSeen, earlySeen, intervalSeen, evalCloseSeen });
+    }, 80);
+
+    await state.done((got) => {
+      testing.expectEqual({
+        burstSeen: ['first'],
+        earlySeen: [],
+        intervalSeen: ['tick-1'],
+        evalCloseSeen: [],
+      }, got);
+    });
+  }
+</script>

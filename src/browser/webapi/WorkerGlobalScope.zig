@@ -267,6 +267,14 @@ pub fn isSameOrigin(self: *const WorkerGlobalScope, url: [:0]const u8) bool {
     return URL.isSameOrigin(url, current_origin);
 }
 
+pub fn isClosed(self: *const WorkerGlobalScope) bool {
+    return switch (self._type) {
+        .dedicated => |d| d._closed,
+        .shared => |s| s._closed,
+        .service => false,
+    };
+}
+
 pub fn makeRequest(self: *WorkerGlobalScope, req: HttpClient.Request) !void {
     const transfer = try self._session.browser.http_client.newRequest(req, &self._http_owner);
     {

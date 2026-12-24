@@ -160,3 +160,37 @@
     });
   }
 </script>
+
+<script id="shared_worker_close_timers" type=module>
+  {
+    const state = await testing.async();
+    const worker = new SharedWorker('./close-worker.js');
+    const messages = [];
+    worker.port.onmessage = (event) => {
+      messages.push(event.data);
+      if (event.data === 'closed') {
+        // Incoming messages sent after self.close() must not be delivered.
+        worker.port.postMessage('after-close');
+        setTimeout(() => state.resolve(messages), 60);
+      }
+    };
+    await state.done((result) => {
+      testing.expectEqual(['closing', 'closed'], result);
+    });
+  }
+</script>
+
+<script id="shared_worker_close_during_eval_drops_connect" type=module>
+  {
+    const state = await testing.async();
+    const worker = new SharedWorker('./close-early-worker.js');
+    const messages = [];
+    worker.port.onmessage = (event) => {
+      messages.push(event.data);
+    };
+    setTimeout(() => state.resolve(messages), 60);
+    await state.done((result) => {
+      testing.expectEqual([], result);
+    });
+  }
+</script>
