@@ -301,6 +301,12 @@ fn attachToTarget(cmd: *CDP.Command) !void {
         flatten: bool = true,
     })) orelse return error.InvalidParams;
 
+    // Puppeteer attaches to the discovered browser by targetId, rather than
+    // using Target.attachToBrowserTarget as Playwright does.
+    if (std.mem.eql(u8, params.targetId, browser_target_id)) {
+        return attachToBrowserTarget(cmd);
+    }
+
     const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
     const target = try resolveTarget(bc, params.targetId);
 
@@ -343,14 +349,7 @@ fn attachToBrowserTarget(cmd: *CDP.Command) !void {
 
     try cmd.sendEvent("Target.attachedToTarget", AttachToTarget{
         .sessionId = session_id,
-        .targetInfo = TargetInfo{
-            .targetId = "browser",
-            .title = "",
-            .url = "",
-            .type = "browser",
-            // Chrome doesn't send a browserContextId in this case.
-            .browserContextId = null,
-        },
+        .targetInfo = browserTargetInfo(),
     }, .{ .link = cmd.link });
 
     return cmd.sendResult(.{ .sessionId = session_id }, .{});
@@ -519,6 +518,14 @@ fn setDiscoverTargets(cmd: *CDP.Command) !void {
     })) orelse return error.InvalidParams;
 
     cmd.cdp.target_discover = params.discover and filterIncludesPage(params.filter);
+    // The default CDP filter excludes browser targets. An explicit filter
+    // such as Puppeteer's [{}] can opt in to the browser, even before a
+    // context exists.
+    const discover_browser = params.discover and if (params.filter) |filter| filterIncludes(filter, "browser") else false;
+    if (discover_browser and !cmd.cdp.browser_target_discover) {
+        try cmd.sendEvent("Target.targetCreated", .{ .targetInfo = browserTargetInfo() }, .{ .session_id = cmd.input.session_id, .link = cmd.link });
+    }
+    cmd.cdp.browser_target_discover = discover_browser;
     return cmd.sendResult(null, .{});
 }
 
@@ -534,9 +541,13 @@ const TargetFilter = struct {
 /// Entries are checked in order: the first entry matching the
 /// target type decides; an absent type matches any type.
 fn filterIncludesPage(filter: ?[]const TargetFilter) bool {
-    for (filter orelse return true) |f| {
+    return filterIncludes(filter orelse return true, "page");
+}
+
+fn filterIncludes(filter: []const TargetFilter, target_type: []const u8) bool {
+    for (filter) |f| {
         const t = f.type orelse return !f.exclude;
-        if (std.mem.eql(u8, t, "page")) return !f.exclude;
+        if (std.mem.eql(u8, t, target_type)) return !f.exclude;
     }
     return false;
 }
@@ -648,6 +659,17 @@ const AttachToTarget = struct {
     targetInfo: TargetInfo,
     waitingForDebugger: bool = false,
 };
+
+const browser_target_id = "browser";
+
+fn browserTargetInfo() TargetInfo {
+    return .{
+        .targetId = browser_target_id,
+        .title = "",
+        .url = "",
+        .type = "browser",
+    };
+}
 
 const TargetInfo = struct {
     url: []const u8,
@@ -941,6 +963,57 @@ test "cdp.target: navigation.currentEntry on freshly created blank target doesn'
         .expression = "navigation.currentEntry.url",
     } });
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "about:blank" } }, .{ .id = 43 });
+}
+
+test "cdp.target: discover browser target respects filters and does not repeat" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    // The CDP default filter excludes browser targets.
+    try ctx.processMessage(.{ .id = 1, .method = "Target.setDiscoverTargets", .params = .{ .discover = true } });
+    try ctx.expectSentResult(null, .{ .id = 1, .index = 0 });
+
+    try ctx.processMessage(.{ .id = 2, .method = "Target.setDiscoverTargets", .params = .{
+        .discover = true,
+        .filter = [_]TargetFilter{ .{ .type = "browser", .exclude = true }, .{} },
+    } });
+    try ctx.expectSentResult(null, .{ .id = 2, .index = 1 });
+
+    // Puppeteer opts into every target type with filter: [{}].
+    const all = [_]TargetFilter{.{}};
+    const info = .{ .targetId = "browser", .type = "browser", .title = "", .url = "", .attached = true, .canAccessOpener = false };
+    try ctx.processMessage(.{ .id = 3, .method = "Target.setDiscoverTargets", .params = .{ .discover = true, .filter = all } });
+    try ctx.expectSentEvent("Target.targetCreated", .{ .targetInfo = info }, .{ .index = 2 });
+    try ctx.expectSentResult(null, .{ .id = 3, .index = 3 });
+
+    try ctx.processMessage(.{ .id = 4, .method = "Target.setDiscoverTargets", .params = .{ .discover = true, .filter = all } });
+    try ctx.expectSentResult(null, .{ .id = 4, .index = 4 });
+
+    try ctx.processMessage(.{ .id = 5, .method = "Target.setDiscoverTargets", .params = .{ .discover = false } });
+    try ctx.expectSentResult(null, .{ .id = 5, .index = 5 });
+    try ctx.processMessage(.{ .id = 6, .method = "Target.setDiscoverTargets", .params = .{ .discover = true, .filter = all } });
+    try ctx.expectSentResult(null, .{ .id = 6, .index = 7 });
+    const recreated = (try ctx.getSentMessage(6)).?;
+    try testing.expectEqualSlices(u8, "Target.targetCreated", recreated.object.get("method").?.string);
+}
+
+test "cdp.target: attach to discovered browser target before creating context" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Target.attachToTarget", .params = .{ .targetId = "browser", .flatten = true } });
+    try ctx.expectSentEvent("Target.attachedToTarget", .{ .sessionId = "BSID-1", .targetInfo = .{ .targetId = "browser", .type = "browser" } }, .{});
+    try ctx.expectSentResult(.{ .sessionId = "BSID-1" }, .{ .id = 1 });
+    try testing.expectEqual(null, ctx.cdp().browser_context);
+
+    try ctx.processMessage(.{ .id = 2, .method = "Target.attachToBrowserTarget" });
+    try ctx.expectSentResult(.{ .sessionId = "BSID-2" }, .{ .id = 2 });
+    try ctx.processMessage(.{ .id = 3, .method = "Browser.getVersion", .sessionId = "BSID-1" });
+    try ctx.expectSentResult(.{ .protocolVersion = "1.3" }, .{ .id = 3, .session_id = "BSID-1" });
+    try ctx.processMessage(.{ .id = 4, .method = "Target.detachFromTarget", .params = .{ .sessionId = "BSID-1" } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try ctx.processMessage(.{ .id = 5, .method = "Browser.getVersion", .sessionId = "BSID-2" });
+    try ctx.expectSentResult(.{ .protocolVersion = "1.3" }, .{ .id = 5, .session_id = "BSID-2" });
 }
 
 // A browser-target session (Target.attachToBrowserTarget) is distinct from
