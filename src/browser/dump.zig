@@ -336,7 +336,7 @@ const Walk = struct {
                 if (serializesAsVoid(node, frame)) {
                     return;
                 }
-                const end_tag: ?[]const u8 = el.getTagNameDump();
+                const end_tag = el.getTagNameDump();
 
                 const shadow = switch (opts.shadow) {
                     .skip => null,
@@ -353,10 +353,7 @@ const Walk = struct {
                         return self.open(end_tag, .{ .siblings = first });
                     }
                     // No children: skip the stack
-                    if (end_tag) |name| {
-                        try self.writeEndTag(name);
-                    }
-                    return;
+                    return self.writeEndTag(end_tag);
                 };
 
                 switch (opts.shadow) {
