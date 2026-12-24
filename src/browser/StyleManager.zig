@@ -4984,7 +4984,7 @@ pub fn declaredSize(self: *StyleManager, el: *Element, comptime axis: Element.Ax
     if (length.unit == .auto and ratio.isNone() == false) {
         const geometry = self.geometryProps(el);
         const height = @max(0, geometry.height.resolve(self, el) orelse return null);
-        if (geometry.border_box == false or geometry.aspect_ratio_auto == false) {
+        if (geometry.aspect_ratio_auto == false or self.borderBox(el) == false) {
             // Both sizes are of the box the ratio is
             return ratio.widthOf(height);
         }
@@ -5012,8 +5012,23 @@ pub fn aspectRatio(self: *StyleManager, el: *Element) ?UsedAspectRatio {
     if (ratio.isNone()) {
         return null;
     }
-    const border_box, const auto = self.geometry.ownPair(self.arena.allocator(), el, "border_box", "aspect_ratio_auto", self.frame);
-    return .{ .ratio = ratio, .border_box = border_box and auto == false };
+    const auto = self.geometry.ownProp(self.arena.allocator(), el, "aspect_ratio_auto", self.frame);
+    return .{ .ratio = ratio, .border_box = auto == false and self.borderBox(el) };
+}
+
+// Whether el's sizes are its border box's. An inherited box-sizing is found
+// on each read, not kept in el's entry: a write to an ancestor drops that
+// one's entry only. A loop: scripts nest boxes deeper than the stack.
+// Out of line: boxEdges is hot, and only calls it for `inherit`.
+noinline fn borderBox(self: *StyleManager, el: *Element) bool {
+    var current = el;
+    while (true) {
+        const box_sizing = self.geometry.ownProp(self.arena.allocator(), current, "box_sizing", self.frame);
+        if (box_sizing != .inherit) {
+            return box_sizing == .border_box;
+        }
+        current = current.asNode().flatTreeParentElement(self.frame) orelse return false;
+    }
 }
 
 /// Whether a replaced element's undeclared size on `axis` is its natural
@@ -5241,7 +5256,7 @@ pub fn boxEdges(self: *StyleManager, el: *Element, comptime axis: Element.Axis) 
         // box-sizing only matters to a box with padding
         return .{};
     }
-    var edges: BoxEdges = .{ .border_box = geometry.border_box };
+    var edges: BoxEdges = .{ .border_box = if (geometry.box_sizing == .inherit) self.borderBox(el) else geometry.box_sizing == .border_box };
     for ([_]Length{ start, end }) |length| {
         if (length.percentage()) |percent| {
             // A negative padding is invalid, a calc() below 0 is 0: the
@@ -9324,7 +9339,7 @@ const Geometry = struct {
         overscroll_x_contains: ?bool = null,
         overscroll_y_contains: ?bool = null,
         z_index: ?ZIndex = null,
-        border_box: ?bool = null,
+        box_sizing: ?BoxSizing = null,
         width: ?Length = null,
         height: ?Length = null,
         min_width: ?Length = null,
@@ -9497,7 +9512,13 @@ const Geometry = struct {
                     self.padding_left = Length.parseEdge(value);
                 },
                 .@"box-sizing" => {
-                    self.border_box = std.ascii.eqlIgnoreCase(value, "border-box");
+                    const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+                    self.box_sizing = if (std.ascii.eqlIgnoreCase(trimmed, "border-box"))
+                        .border_box
+                    else if (std.ascii.eqlIgnoreCase(trimmed, "inherit"))
+                        .inherit
+                    else
+                        .content_box;
                 },
                 .@"aspect-ratio" => {
                     const parsed = AspectRatio.parse(value) orelse return;
@@ -9813,7 +9834,10 @@ const Geometry = struct {
         return .{ .value = value, .unit = if (percent) .percent else .px };
     }
 
-    const Computed = packed struct(u760) {
+    // One field, not two bools: every matching rule pays for each field
+    const BoxSizing = enum(u2) { content_box, border_box, inherit };
+
+    const Computed = packed struct(u761) {
         overflow_x_scrolls: bool = false,
         overflow_x_clips: bool = false,
         overflow_y_clips: bool = false,
@@ -9827,8 +9851,8 @@ const Geometry = struct {
         overscroll_x_contains: bool = false,
         overscroll_y_contains: bool = false,
         z_index: ZIndex = .auto,
-        // box-sizing: width and height are the border box's
-        border_box: bool = false,
+        // Which box width and height are of (see StyleManager.borderBox)
+        box_sizing: BoxSizing = .content_box,
         width: Length = .{},
         height: Length = .{},
         // auto, none and the intrinsic keywords don't limit
@@ -9881,11 +9905,11 @@ const Geometry = struct {
         const names = @typeInfo(Computed).@"struct".field_names;
         const types = @typeInfo(Computed).@"struct".field_types;
         const length_count = std.mem.count(type, types, &.{Length});
-        const Flags = u16;
+        const Flags = u32;
 
         comptime {
             std.debug.assert(@bitSizeOf(Length.Unit) == 4);
-            std.debug.assert(names.len - length_count - 2 <= @bitSizeOf(Flags));
+            std.debug.assert(names.len - length_count - 1 <= @bitSizeOf(Flags));
         }
 
         fn pack(computed: Computed) Stored {
@@ -9898,6 +9922,9 @@ const Geometry = struct {
                     stored.values[length] = value.value;
                     stored.units[length / 2] |= @as(u8, @backingInt(value.unit)) << (length % 2 * 4);
                     length += 1;
+                } else if (T == BoxSizing) {
+                    stored.flags |= @as(Flags, @backingInt(value)) << flag;
+                    flag += 2;
                 } else if (T != ZIndex and T != Ratio) {
                     stored.flags |= @as(Flags, @intFromBool(value)) << flag;
                     flag += 1;
@@ -9915,6 +9942,9 @@ const Geometry = struct {
                     const unit: std.meta.Tag(Length.Unit) = @truncate(self.units[length / 2] >> (length % 2 * 4));
                     @field(computed, name) = .{ .value = self.values[length], .unit = @fromBackingInt(unit) };
                     length += 1;
+                } else if (T == BoxSizing) {
+                    @field(computed, name) = @fromBackingInt(@as(u2, @truncate(self.flags >> flag)));
+                    flag += 2;
                 } else if (T != ZIndex and T != Ratio) {
                     @field(computed, name) = (self.flags >> flag) & 1 == 1;
                     flag += 1;
@@ -14934,7 +14964,7 @@ test "StyleManager: records: a group allocates the chunks it reaches" {
 }
 
 test "StyleManager: records: geometry packs its lengths' units with the flags" {
-    try testing.expectEqual(100, @sizeOf(Records(Geometry.Stored).Entry));
+    try testing.expectEqual(104, @sizeOf(Records(Geometry.Stored).Entry));
 
     // Each field apart from its neighbours
     const names = Geometry.Stored.names;
@@ -14947,6 +14977,8 @@ test "StyleManager: records: geometry packs its lengths' units with the flags" {
             @field(computed, name) = .of(-@as(i64, n));
         } else if (T == Ratio) {
             @field(computed, name) = .{ .width = @floatFromInt(n + 1), .height = 3 };
+        } else if (T == Geometry.BoxSizing) {
+            @field(computed, name) = .inherit;
         } else {
             @field(computed, name) = true;
         }
@@ -14963,6 +14995,8 @@ test "StyleManager: records: geometry packs its lengths' units with the flags" {
             @field(computed, name) = .of(n);
         } else if (T == Ratio) {
             @field(computed, name) = .{ .width = @as(f32, @floatFromInt(n)) / 7, .height = 2 };
+        } else if (T == Geometry.BoxSizing) {
+            @field(computed, name) = .border_box;
         } else {
             @field(computed, name) = n % 2 == 0;
         }
