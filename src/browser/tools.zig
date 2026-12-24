@@ -494,6 +494,7 @@ const GotoParams = struct {
     url: [:0]const u8,
     timeout: ?u32 = null,
     waitUntil: lp.Config.WaitUntil = default_nav_wait,
+    waitSelector: ?[:0]const u8 = null,
 };
 
 const UrlParams = struct {
@@ -861,7 +862,7 @@ fn dispatch(
     opts: CallOpts,
 ) ToolError!ToolResult {
     return switch (tool) {
-        .goto => .{ .text = try execGoto(arena, session, registry, substituted) },
+        .goto => try execGoto(arena, session, registry, substituted),
         .search => search.exec(arena, session, substituted),
         .markdown => .{ .text = try execMarkdown(arena, session, registry, substituted) },
         .html => .{ .text = try execHtml(arena, session, registry, substituted) },
@@ -1131,17 +1132,60 @@ fn navErrorNote(arena: std.mem.Allocator, frame: *const lp.Frame) !?[]const u8 {
     };
 }
 
-fn execGoto(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError![]const u8 {
+fn parseGotoSelector(arena: std.mem.Allocator, raw: [:0]const u8) ToolError!lp.Session.Runner.WaitSelector {
+    return lp.Session.Runner.parseWaitSelector(arena, raw) catch |err| switch (err) {
+        error.OutOfMemory => ToolError.OutOfMemory,
+        else => ToolError.InvalidSelector,
+    };
+}
+
+fn execGoto(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value) ToolError!ToolResult {
     const args = try parseArgs(GotoParams, arena, arguments);
+    const wait_selector = if (args.waitSelector) |raw| try parseGotoSelector(arena, raw) else null;
     const current = session.currentFrame();
     const url = try resolveNavigationUrl(arena, current, args.url);
-    if (current) |frame| if (try navigateFragment(frame, url)) return "Navigated within the page.";
-    const result = (try performGoto(session, registry, url, .{ .timeout = args.timeout, .wait_until = args.waitUntil })).result;
+    if (current) |frame| if (try navigateFragment(frame, url)) {
+        if (wait_selector) |sel| {
+            var runner = session.runner(.{});
+            var conditions = [_]lp.Session.Runner.WaitCondition{.{
+                .frame_id = frame._frame_id,
+                .until = args.waitUntil,
+                .selector = sel,
+            }};
+            const result = runner.waitResult(args.timeout orelse default_nav_timeout_ms, &conditions) catch |err| {
+                return if (err == error.Cancelled) ToolError.Cancelled else ToolError.NavigationFailed;
+            };
+            const status = navStatus(arena, frame);
+            return switch (result) {
+                .completed => .{
+                    .text = arena.print("Navigated within the page (matched waitSelector {f}). HTTP {s}.", .{ std.json.fmt(args.waitSelector.?, .{}), status }) catch return ToolError.InternalError,
+                },
+                .timeout => .{
+                    .text = arena.print("Navigated within the page (HTTP {s}) but waitSelector {f} did not match before the timeout.", .{ status, std.json.fmt(args.waitSelector.?, .{}) }) catch return ToolError.InternalError,
+                    .is_error = true,
+                    .failure = .timeout,
+                },
+            };
+        }
+        return .{ .text = "Navigated within the page." };
+    };
+    const result = (try performGoto(session, registry, url, .{ .timeout = args.timeout, .wait_until = args.waitUntil, .wait_selector = wait_selector })).result;
     const status = if (session.currentFrame()) |frame| navStatus(arena, frame) else "unknown";
     return switch (result) {
-        .completed => arena.print("Navigated. HTTP {s}.", .{status}),
-        .timeout => arena.print("Navigation started (HTTP {s}) but the page did not finish loading before the timeout.", .{status}),
-    } catch ToolError.InternalError;
+        .completed => .{
+            .text = (if (args.waitSelector) |sel|
+                arena.print("Navigated (matched waitSelector {f}). HTTP {s}.", .{ std.json.fmt(sel, .{}), status })
+            else
+                arena.print("Navigated. HTTP {s}.", .{status})) catch return ToolError.InternalError,
+        },
+        .timeout => if (args.waitSelector) |sel| .{
+            .text = arena.print("Navigation started (HTTP {s}) but waitSelector {f} did not match before the timeout.", .{ status, std.json.fmt(sel, .{}) }) catch return ToolError.InternalError,
+            .is_error = true,
+            .failure = .timeout,
+        } else .{
+            .text = arena.print("Navigation started (HTTP {s}) but the page did not finish loading before the timeout.", .{status}) catch return ToolError.InternalError,
+        },
+    };
 }
 
 /// Duped out of the client before `deinit` takes it; otherwise the model sees
@@ -3011,6 +3055,7 @@ pub const StartedGoto = union(enum) {
         frame_id: u32,
         timeout_ms: u32,
         until: lp.Config.WaitUntil,
+        wait_selector: ?[:0]const u8 = null,
     },
     /// What is wrong with the arguments; nothing was navigated.
     invalid: []const u8,
@@ -3139,6 +3184,12 @@ pub fn startGoto(
         .invalid => |result| return .{ .invalid = result.text },
         .ok => |args| args,
     };
+    if (args.waitSelector) |raw| {
+        _ = parseGotoSelector(arena, raw) catch |err| switch (err) {
+            ToolError.InvalidSelector => return .{ .invalid = errorMessage(ToolError.InvalidSelector) },
+            else => return err,
+        };
+    }
     // Only the page this `Page` object already shows: a fresh one has no url
     // of its own, even when another page is loaded.
     const base: ?*lp.Frame = liveFrame(session, receiver_frame_id);
@@ -3147,6 +3198,7 @@ pub fn startGoto(
         .frame_id = frame._frame_id,
         .timeout_ms = args.timeout orelse default_nav_timeout_ms,
         .until = args.waitUntil,
+        .wait_selector = args.waitSelector,
     } };
     if (receiver_frame_id) |fid| closePage(session, registry, fid);
     const page = try openPage(session, url);
@@ -3154,6 +3206,7 @@ pub fn startGoto(
         .frame_id = page.frame_id,
         .timeout_ms = args.timeout orelse default_nav_timeout_ms,
         .until = args.waitUntil,
+        .wait_selector = args.waitSelector,
     } };
 }
 
@@ -3161,6 +3214,7 @@ const PerformGotoOpts = struct {
     timeout: ?u32 = null,
     wait_until: lp.Config.WaitUntil = default_nav_wait,
     close: ReplacePage = .primary,
+    wait_selector: ?lp.Session.Runner.WaitSelector = null,
 };
 
 const PerformGotoResult = struct {
@@ -3180,7 +3234,7 @@ fn performGoto(session: *lp.Session, registry: *NodeRegistry, url: [:0]const u8,
     errdefer if (opts.close == .frame) closePage(session, registry, page.frame_id);
 
     var runner = session.runner(.{});
-    const condition = lp.Session.Runner.WaitCondition{ .frame_id = page.frame_id, .until = opts.wait_until };
+    const condition = lp.Session.Runner.WaitCondition{ .frame_id = page.frame_id, .until = opts.wait_until, .selector = opts.wait_selector };
     var conditions = [_]lp.Session.Runner.WaitCondition{condition};
     const result = runner.waitResult(opts.timeout orelse default_nav_timeout_ms, &conditions) catch |err| {
         return if (err == error.Cancelled) ToolError.Cancelled else ToolError.NavigationFailed;

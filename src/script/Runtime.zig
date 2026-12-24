@@ -98,8 +98,13 @@ const PendingGoto = struct {
     until: lp.Config.WaitUntil,
     /// `datetime.milliTimestamp(.awake)` at start, for telemetry.
     started_ms: u64,
+    selector_arena: ?std.heap.ArenaAllocator = null,
+    selector: ?lp.Session.Runner.WaitSelector = null,
 
     fn reset(self: *PendingGoto) void {
+        if (self.selector_arena) |*sa| sa.deinit();
+        self.selector_arena = null;
+        self.selector = null;
         v8.v8__Global__Reset(&self.resolver);
         v8.v8__Global__Reset(&self.receiver);
     }
@@ -760,12 +765,37 @@ fn invokeGoto(
     const this = v8.v8__FunctionCallbackInfo__This(info) orelse
         return self.rejectResolver(context, resolver, "navigation failed");
 
+    const started_ms = lp.datetime.milliTimestamp(.awake);
+    // Pre-parse waitSelector before startGoto closes the current page or opens
+    // a new one, so an OOM or invalid selector never leaves an orphan page.
+    var selector_arena: ?std.heap.ArenaAllocator = null;
+    var keep_selector_arena = false;
+    defer if (!keep_selector_arena) {
+        if (selector_arena) |*sa| sa.deinit();
+    };
+    var selector: ?lp.Session.Runner.WaitSelector = null;
+    if (args) |a| if (a == .object) if (a.object.get("waitSelector")) |ws| if (ws == .string) {
+        selector_arena = .init(self.allocator);
+        const sa = selector_arena.?.allocator();
+        // parseWaitSelector borrows slices from its input; dupe into `selector_arena`
+        // so the selector outlives `invoke`'s per-call arena.
+        const owned = sa.dupe(u8, ws.string) catch {
+            self.recordGoto(browser_tools.errorOutcome(error.OutOfMemory), started_ms);
+            return self.rejectResolver(context, resolver, "out of memory");
+        };
+        selector = lp.Session.Runner.parseWaitSelector(sa, owned) catch |err| {
+            const mapped: browser_tools.ToolError = if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidSelector;
+            const message = if (mapped == error.OutOfMemory) "out of memory" else browser_tools.errorMessage(error.InvalidSelector);
+            self.recordGoto(browser_tools.errorOutcome(mapped), started_ms);
+            return self.rejectResolver(context, resolver, message);
+        };
+    };
+
     // Non-null on a re-goto: startGoto replaces only that page, not its siblings.
     const receiver_frame_id = self.receiverFrameId(context, info);
     // startGoto is browser-side work; run it under the browser's isolate.
     // Settle the resolver only after the block: a `return` inside it runs
     // script-isolate work before the deferred exit.
-    const started_ms = lp.datetime.milliTimestamp(.awake);
     const maybe_started: browser_tools.ToolError!browser_tools.StartedGoto = blk: {
         self.session.browser.env.isolate.enter();
         defer self.session.browser.env.isolate.exit();
@@ -789,13 +819,17 @@ fn invokeGoto(
         .deadline_ms = self.elapsedMs() + started.timeout_ms,
         .until = started.until,
         .started_ms = started_ms,
+        .selector_arena = selector_arena,
+        .selector = selector,
     };
     v8.v8__Global__New(self.env.isolate.handle, resolver, &pending.resolver);
     v8.v8__Global__New(self.env.isolate.handle, this, &pending.receiver);
     self.pending_gotos.append(self.allocator, pending) catch {
         pending.reset();
+        keep_selector_arena = true; // reset() already released selector_arena
         return self.rejectResolver(context, resolver, "out of memory");
     };
+    keep_selector_arena = true;
 }
 
 /// Run the receiver Page's `evaluate` and return a Promise of its result. Page
@@ -989,7 +1023,7 @@ fn driveAsync(self: *Runtime, context: *const v8.Context, try_catch: *const v8.T
         };
         var soonest: u64 = std.math.maxInt(u64);
         for (self.pending_gotos.items, conditions[0..goto_count]) |pending, *condition| {
-            condition.* = .{ .frame_id = pending.frame_id, .until = pending.until };
+            condition.* = .{ .frame_id = pending.frame_id, .until = pending.until, .selector = pending.selector };
             soonest = @min(soonest, pending.deadline_ms);
         }
         for (self.pending_evaluates.items, conditions[goto_count..]) |pending, *condition| {
@@ -1032,10 +1066,10 @@ fn driveAsync(self: *Runtime, context: *const v8.Context, try_catch: *const v8.T
         const settled_evaluate = self.settleEvaluates(context);
         self.env.performIsolateMicrotasks();
 
-        // Only page promises left, and none moved: the tick returns at once
-        // when the page has nothing due, so wait here rather than spin, as
-        // `Runner.waitUntil` does.
-        if (!settled_evaluate and goto_count == 0 and self.pending_evaluates.items.len > 0) {
+        // When nothing settled and the tick returned a wait hint (for example
+        // an idle page waiting on a `waitSelector` timer or page promise),
+        // sleep here rather than spinning CPU.
+        if (!settled_evaluate and self.pending_gotos.items.len == goto_count and (goto_count > 0 or self.pending_evaluates.items.len > 0)) {
             const sleep_ms: u32 = @intCast(@min(until_soonest_ms, idle_ms));
             if (sleep_ms > 0) lp.io.sleep(.fromMilliseconds(sleep_ms), .awake) catch {};
         }
@@ -1086,6 +1120,7 @@ fn settlePending(self: *Runtime, context: *const v8.Context, pending: *PendingGo
         .failed => .navigation_failed,
         .timed_out => .navigation_timeout,
     };
+    const timeout_msg = if (pending.selector != null) "navigation timed out waiting for selector" else "navigation timed out";
     switch (outcome) {
         .loaded, .timed_out => done: {
             const frame = self.session.findFrameByFrameId(pending.frame_id);
@@ -1100,7 +1135,7 @@ fn settlePending(self: *Runtime, context: *const v8.Context, pending: *PendingGo
                     self.rejectResolver(context, resolver, "navigation failed");
                     result = .navigation_failed;
                 } else {
-                    self.rejectResolver(context, resolver, "navigation timed out");
+                    self.rejectResolver(context, resolver, timeout_msg);
                 }
                 break :done;
             }
@@ -1114,7 +1149,7 @@ fn settlePending(self: *Runtime, context: *const v8.Context, pending: *PendingGo
             if (outcome == .loaded) {
                 self.resolveResolver(context, resolver, @ptrCast(this));
             } else {
-                self.rejectResolver(context, resolver, "navigation timed out");
+                self.rejectResolver(context, resolver, timeout_msg);
             }
         },
         .failed => {
@@ -3102,5 +3137,44 @@ test "agent script runtime: page.evaluate with url navigates and rebinds the han
         \\  envErr = String(e);
         \\}
         \\if (!envErr.includes("page is not navigated")) throw new Error("empty env url bypassed check: " + envErr);
+    );
+}
+
+test "agent script runtime: page.goto waitSelector returns before hanging load and rejects on timeout or invalid selector" {
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\const url = "http://localhost:9582/src/browser/tests/mcp_wait_selector.html";
+        \\
+        \\// /xhr/hang takes 2000 ms; completing under timeout 1200 proves waitSelector skips `load`.
+        \\await page.goto({ url, waitSelector: "#ready", timeout: 1200 });
+        \\if (page.extract({ ready: "#ready" }).ready !== "Ready") throw new Error("missing #ready");
+        \\
+        \\// Delayed element added by a timer matches before the hanging script finishes.
+        \\await page.goto({ url, waitSelector: "#late", timeout: 1200 });
+        \\if (page.extract({ late: "#late" }).late !== "Late") throw new Error("missing #late");
+        \\
+        \\// Unmatched selector rejects with a timeout message.
+        \\const timeoutErr = await page.goto({ url, waitSelector: "#missing", timeout: 150 }).then(
+        \\  () => "",
+        \\  (e) => String(e),
+        \\);
+        \\if (!timeoutErr.includes("waiting for selector")) throw new Error("unexpected timeout error: " + timeoutErr);
+        \\
+        \\// Invalid selectors reject immediately.
+        \\for (const bad of [":::", "::before", "", "   "]) {
+        \\  const badErr = await page.goto({ url, waitSelector: bad, timeout: 1200 }).then(
+        \\    () => "",
+        \\    (e) => String(e),
+        \\  );
+        \\  if (!badErr.includes("InvalidSelector")) throw new Error("unexpected error for " + JSON.stringify(bad) + ": " + badErr);
+        \\}
     );
 }
