@@ -143,43 +143,49 @@ pub const Writer = struct {
 
     pub fn jsonStringify(self: *const Writer, w: anytype) error{WriteFailed}!void {
         if (self.exclude_root) {
-            _ = self.writeChildren(self.root, 1, w) catch |err| {
+            const child_depth = if (self.depth > 0) self.depth - 1 else self.depth;
+            _ = self.writeChildren(self.root, child_depth, w) catch |err| {
                 log.err(.cdp, "node writeChildren", .{ .err = err });
                 return error.WriteFailed;
             };
         } else {
-            self.toJSON(self.root, 0, w) catch |err| {
+            self.writeNode(self.root, self.depth, w) catch |err| {
                 // The only error our jsonStringify method can return is
                 // @TypeOf(w).Error. In other words, our code can't return its own
                 // error, we can only return a writer error. Kinda sucks.
-                log.err(.cdp, "node toJSON stringify", .{ .err = err });
+                log.err(.cdp, "node writeNode stringify", .{ .err = err });
                 return error.WriteFailed;
             };
         }
     }
 
-    fn toJSON(self: *const Writer, node: *const NodeRegistry.Node, depth: usize, w: anytype) !void {
-        try w.beginObject();
-        try self.writeCommon(node, false, w);
-        try self.writeShadowRoots(node, self.pierce, depth, w);
+    fn writeNode(self: *const Writer, node: *const NodeRegistry.Node, remaining_depth: i32, w: anytype) anyerror!void {
+        const expand = remaining_depth != 0;
+        const child_depth = if (remaining_depth > 0) remaining_depth - 1 else remaining_depth;
 
-        try w.objectField("children");
-        const child_count = try self.writeChildren(node, depth, w);
-        try w.objectField("childNodeCount");
-        try w.write(child_count);
+        try w.beginObject();
+        try self.writeCommon(node, !expand, w);
+        try self.writeShadowRoots(node, self.pierce and expand, child_depth, w);
+
+        if (expand) {
+            try w.objectField("children");
+            const child_count = try self.writeChildren(node, child_depth, w);
+            try w.objectField("childNodeCount");
+            try w.write(child_count);
+        }
 
         try w.endObject();
     }
 
-    fn writeShadowRoots(self: *const Writer, node: *const NodeRegistry.Node, pierce: bool, depth: usize, w: anytype) anyerror!void {
+    fn writeShadowRoots(self: *const Writer, node: *const NodeRegistry.Node, pierce: bool, remaining_depth: i32, w: anytype) anyerror!void {
         const el = node.dom.is(DOMNode.Element) orelse return;
         const shadow = el.hostedShadowRoot(self.frame) orelse return;
         const shadow_node = try self.registry.register(shadow.asNode());
 
         try w.objectField("shadowRoots");
         try w.beginArray();
-        if (pierce and self.isFull(depth)) {
-            try self.toJSON(shadow_node, depth + 1, w);
+        if (pierce) {
+            try self.writeNode(shadow_node, remaining_depth, w);
         } else {
             try w.beginObject();
             try self.writeCommon(shadow_node, true, w);
@@ -188,28 +194,16 @@ pub const Writer = struct {
         try w.endArray();
     }
 
-    fn isFull(self: *const Writer, depth: usize) bool {
-        return self.depth < 0 or self.depth < depth;
-    }
-
-    fn writeChildren(self: *const Writer, node: *const NodeRegistry.Node, depth: usize, w: anytype) anyerror!usize {
+    fn writeChildren(self: *const Writer, node: *const NodeRegistry.Node, remaining_depth: i32, w: anytype) anyerror!usize {
         var count: usize = 0;
         var it = node.dom.childrenIterator();
 
         var registry = self.registry;
-        const full_child = self.isFull(depth);
 
         try w.beginArray();
         while (it.next()) |dom_child| {
             const child_node = try registry.register(dom_child);
-            if (full_child) {
-                try self.toJSON(child_node, depth + 1, w);
-            } else {
-                try w.beginObject();
-                try self.writeCommon(child_node, true, w);
-                try self.writeShadowRoots(child_node, false, depth + 1, w);
-                try w.endObject();
-            }
+            try self.writeNode(child_node, remaining_depth, w);
             count += 1;
         }
         try w.endArray();
@@ -389,10 +383,40 @@ test "cdp Node: Writer" {
     var doc = frame.window._document;
 
     {
+        // depth=0 omits children (matches Chrome DOM.getDocument / DOM.describeNode)
         const node = try registry.register(doc.asNode());
         const json = try std.json.Stringify.valueAlloc(testing.allocator, Writer{
             .root = node,
             .depth = 0,
+            .exclude_root = false,
+            .registry = &registry,
+            .frame = frame,
+        }, .{});
+        defer testing.allocator.free(json);
+
+        try testing.expect(std.mem.find(u8, json, "\"children\"") == null);
+        try testing.expectJson(.{
+            .nodeId = 1,
+            .backendNodeId = 1,
+            .nodeType = 9,
+            .nodeName = "#document",
+            .localName = "",
+            .nodeValue = "",
+            .documentURL = null,
+            .baseURL = null,
+            .xmlVersion = "",
+            .isScrollable = false,
+            .compatibilityMode = "NoQuirksMode",
+            .childNodeCount = 1,
+        }, json);
+    }
+
+    {
+        // depth=1 includes direct children as stubs without grandchildren
+        const node = registry.lookup_by_id.get(1).?;
+        const json = try std.json.Stringify.valueAlloc(testing.allocator, Writer{
+            .root = node,
+            .depth = 1,
             .exclude_root = false,
             .registry = &registry,
             .frame = frame,
@@ -427,9 +451,11 @@ test "cdp Node: Writer" {
                 .isScrollable = false,
             }},
         }, json);
+        try testing.expect(std.mem.find(u8, json, "\"HEAD\"") == null);
     }
 
     {
+        // depth=1 on <html> includes HEAD and BODY as stubs without BODY's children
         const node = registry.lookup_by_id.get(2).?;
         const json = try std.json.Stringify.valueAlloc(testing.allocator, Writer{
             .root = node,
@@ -440,6 +466,7 @@ test "cdp Node: Writer" {
         }, .{});
         defer testing.allocator.free(json);
 
+        try testing.expect(std.mem.find(u8, json, "\"a1\"") == null);
         try testing.expectJson(.{
             .nodeId = 2,
             .backendNodeId = 2,
@@ -483,6 +510,22 @@ test "cdp Node: Writer" {
                 .parentId = 2,
             } },
         }, json);
+    }
+
+    {
+        // depth=2 on <html> includes HEAD, BODY, and BODY's children, but NOT div's child #a2
+        const node = registry.lookup_by_id.get(2).?;
+        const json = try std.json.Stringify.valueAlloc(testing.allocator, Writer{
+            .root = node,
+            .depth = 2,
+            .exclude_root = false,
+            .registry = &registry,
+            .frame = frame,
+        }, .{});
+        defer testing.allocator.free(json);
+
+        try testing.expect(std.mem.find(u8, json, "\"a1\"") != null);
+        try testing.expect(std.mem.find(u8, json, "\"a2\"") == null);
     }
 
     {
@@ -535,15 +578,15 @@ test "cdp Node: Writer" {
                 .childNodeCount = 1,
                 .parentId = 4,
                 .children = &.{.{
-                    .nodeId = 7,
+                    .nodeId = 8,
                     .localName = "a",
                     .childNodeCount = 0,
                     .parentId = 6,
                     .attributes = &.{ "id", "a2" },
                 }},
             }, .{
-                .nodeId = 8,
-                .backendNodeId = 8,
+                .nodeId = 7,
+                .backendNodeId = 7,
                 .nodeName = "#text",
                 .localName = "",
                 .childNodeCount = 0,
