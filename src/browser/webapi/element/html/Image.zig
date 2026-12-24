@@ -393,30 +393,16 @@ fn sourceSize(sizes: ?[]const u8, viewport: Viewport) f64 {
     const full: f64 = @floatFromInt(viewport.width);
     var rest = sizes orelse return full;
     while (rest.len > 0) {
-        // Entries are split at commas outside parentheses
-        var depth: usize = 0;
-        var end: usize = 0;
-        while (end < rest.len) : (end += 1) {
-            switch (rest[end]) {
-                '(' => depth += 1,
-                ')' => depth -|= 1,
-                ',' => if (depth == 0) break,
-                else => {},
-            }
-        }
-        const entry = std.mem.trim(u8, rest[0..end], &std.ascii.whitespace);
+        const end = entryEnd(rest);
+        const entry = MediaQuery.trimWsAndComments(rest[0..end]);
         rest = if (end < rest.len) rest[end + 1 ..] else "";
 
         // The length is the entry's last component value; what comes before
-        // it is the media condition
+        // it is a <media-condition>
         const split = lastComponentStart(entry);
         const px = lengthPx(entry[split..], viewport) orelse continue;
-
-        // Technically, MeciaQuery.matches isn't exactly what we want. It accepts
-        // `screen 300px`, from here, should be rejected. But that would require
-        // page having an invalid sizes value, which I'm not too fuss about.
-        const condition = std.mem.trim(u8, entry[0..split], &std.ascii.whitespace);
-        if (condition.len > 0 and MediaQuery.matches(condition, viewport) == false) {
+        const condition = MediaQuery.trimWsAndComments(entry[0..split]);
+        if (condition.len > 0 and (MediaQuery.matchesCondition(condition, viewport) orelse false) == false) {
             continue;
         }
         return px;
@@ -424,35 +410,79 @@ fn sourceSize(sizes: ?[]const u8, viewport: Viewport) f64 {
     return full;
 }
 
-fn lastComponentStart(entry: []const u8) usize {
-    var i = entry.len;
-    if (i == 0 or entry[i - 1] != ')') {
-        // A token: back to whitespace or the condition's `)`
-        while (i > 0 and !std.ascii.isWhitespace(entry[i - 1]) and entry[i - 1] != ')') : (i -= 1) {}
-        return i;
-    }
-    // A block or a function, calc(...): back to its `(`, then its name
+// Entries are split at commas outside blocks, comments, strings and escapes
+fn entryEnd(s: []const u8) usize {
     var depth: usize = 0;
-    while (i > 0) {
-        i -= 1;
-        switch (entry[i]) {
-            ')' => depth += 1,
-            '(' => {
-                depth -= 1;
-                if (depth == 0) break;
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        switch (s[i]) {
+            '\\' => i += 1,
+            '/' => if (i + 1 < s.len and s[i + 1] == '*') {
+                i = (std.mem.findPos(u8, s, i + 2, "*/") orelse return s.len) + 1;
             },
+            '"', '\'' => |quote| {
+                i += 1;
+                while (i < s.len and s[i] != quote) : (i += 1) {
+                    if (s[i] == '\\') i += 1;
+                }
+            },
+            '(', '[', '{' => depth += 1,
+            ')', ']', '}' => depth -|= 1,
+            ',' => if (depth == 0) return i,
             else => {},
         }
     }
-    while (i > 0 and (std.ascii.isAlphanumeric(entry[i - 1]) or entry[i - 1] == '-')) : (i -= 1) {}
-    return i;
+    return s.len;
+}
+
+// Where the entry's last component value starts: a run of characters, with
+// any block or function it opens (to its end, or the entry's when unclosed)
+fn lastComponentStart(entry: []const u8) usize {
+    var last: usize = 0;
+    var i: usize = 0;
+    while (i < entry.len) {
+        if (std.ascii.isWhitespace(entry[i])) {
+            i += 1;
+            continue;
+        }
+        if (std.mem.startsWith(u8, entry[i..], "/*")) {
+            i = if (std.mem.findPos(u8, entry, i + 2, "*/")) |close| close + 2 else entry.len;
+            continue;
+        }
+        last = i;
+        var depth: usize = 0;
+        while (i < entry.len) {
+            const c = entry[i];
+            if (c == '\\') {
+                i += 2;
+                continue;
+            }
+            if (depth == 0 and (std.ascii.isWhitespace(c) or std.mem.startsWith(u8, entry[i..], "/*"))) {
+                break;
+            }
+            i += 1;
+            switch (c) {
+                '(', '[', '{' => depth += 1,
+                ')', ']', '}' => {
+                    if (depth <= 1) break;
+                    depth -= 1;
+                },
+                else => {},
+            }
+        }
+    }
+    return @min(last, entry.len);
 }
 
 // `auto`, a percentage, a negative length and the units we don't size (ex,
 // ch...) are invalid, which skips the entry
-fn lengthPx(value: []const u8, viewport: Viewport) ?f64 {
+fn lengthPx(raw: []const u8, viewport: Viewport) ?f64 {
     const width: f64 = @floatFromInt(viewport.width);
     const height: f64 = @floatFromInt(viewport.height);
+    // Escapes read as the characters they stand for (`1\\p\\x`), and the
+    // functions left open at the end close there (`calc(1px`)
+    var buf: [128]u8 = undefined;
+    const value = unescaped(raw, &buf) orelse return null;
     if (std.ascii.startsWithIgnoreCase(value, "calc(")) {
         var parser: Calc.Parser = .{ .tokenizer = .{ .input = value } };
         const calc = parser.calc() orelse return null;
@@ -468,7 +498,17 @@ fn lengthPx(value: []const u8, viewport: Viewport) ?f64 {
         return if (std.math.isFinite(size)) @max(size, 0) else null;
     }
 
+    for ([_]struct { []const u8, f64 }{ .{ "ch", 8 }, .{ "q", 96.0 / 101.6 } }) |unit| {
+        // The font-relative ones at the initial font's, 0.5em
+        if (value.len > unit[0].len and std.ascii.endsWithIgnoreCase(value, unit[0])) {
+            const number = std.fmt.parseFloat(f64, value[0 .. value.len - unit[0].len]) catch continue;
+            return if (number < 0) null else number * unit[1];
+        }
+    }
     const parsed = units.parse(value) catch return null;
+    if (parsed.unit == .ex) {
+        return if (parsed.value < 0) null else parsed.value * 8;
+    }
     const viewport_size = switch (parsed.unit) {
         // A bare number is only a length when it's 0
         .none => return if (parsed.value == 0) 0 else null,
@@ -479,6 +519,31 @@ fn lengthPx(value: []const u8, viewport: Viewport) ?f64 {
         else => return image_dimensions.length(value),
     };
     return if (parsed.value < 0) null else parsed.value * viewport_size / 100;
+}
+
+// raw without its escapes and with its open functions closed, in buf; null
+// when that doesn't fit
+fn unescaped(raw: []const u8, buf: []u8) ?[]const u8 {
+    var len: usize = 0;
+    var depth: usize = 0;
+    var i: usize = 0;
+    while (i < raw.len) : (i += 1) {
+        var c = raw[i];
+        if (c == '\\' and i + 1 < raw.len and std.ascii.isHex(raw[i + 1]) == false) {
+            i += 1;
+            c = raw[i];
+        } else if (c == '(') {
+            depth += 1;
+        } else if (c == ')') {
+            depth -|= 1;
+        }
+        if (len == buf.len) return null;
+        buf[len] = c;
+        len += 1;
+    }
+    if (len + depth > buf.len) return null;
+    @memset(buf[len..][0..depth], ')');
+    return buf[0 .. len + depth];
 }
 
 const Candidate = struct {

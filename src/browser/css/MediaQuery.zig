@@ -50,6 +50,7 @@ const Viewport = @import("../Viewport.zig");
 const units = @import("units.zig");
 
 const range = @import("range.zig");
+const Calc = @import("../StyleManager.zig").Calc;
 const Tokenizer = @import("Tokenizer.zig");
 
 /// Returns true if `query` matches the given viewport. Comma-separated
@@ -133,7 +134,7 @@ fn skipWsAndComments(s: []const u8, start: usize) usize {
 
 /// Strip leading and trailing whitespace and `/* ... */` comments from `s`.
 /// Interior trivia is preserved; token-by-token scanners skip it as they go.
-fn trimWsAndComments(s: []const u8) []const u8 {
+pub fn trimWsAndComments(s: []const u8) []const u8 {
     var start: usize = 0;
     var end: usize = s.len;
     while (start < end) {
@@ -193,80 +194,197 @@ fn nextTopLevelComma(s: []const u8) usize {
     return s.len;
 }
 
-const MediaType = enum { all, screen, print, speech, tv };
-
-fn parseMediaType(word: []const u8) ?MediaType {
-    if (std.mem.eql(u8, word, "all")) return .all;
-    if (std.mem.eql(u8, word, "screen")) return .screen;
-    if (std.mem.eql(u8, word, "print")) return .print;
-    if (std.mem.eql(u8, word, "speech")) return .speech;
-    if (std.mem.eql(u8, word, "tv")) return .tv;
-    return null;
+fn matchesSingle(query: []const u8, viewport: Viewport) bool {
+    var parser: Parser = .{ .s = query, .viewport = viewport };
+    return parser.mediaQuery() == .true;
 }
 
-fn matchesSingle(query: []const u8, viewport: Viewport) bool {
-    var negate = false;
-    var type_set: ?MediaType = null;
-    var features_match = true;
-    var saw_token = false;
+/// Whether `condition`, a `<media-condition>` (no media type), matches: null
+/// when it isn't one. For `<img sizes>`, whose entries are skipped then.
+pub fn matchesCondition(condition: []const u8, viewport: Viewport) ?bool {
+    if (hasUnterminatedComment(condition)) {
+        return null;
+    }
+    var parser: Parser = .{ .s = condition, .viewport = viewport };
+    const result = parser.condition(true) orelse return null;
+    if (parser.atEnd() == false) {
+        return null;
+    }
+    return result == .true;
+}
 
-    var i: usize = 0;
-    while (i < query.len) {
-        i = skipWsAndComments(query, i);
-        if (i >= query.len) break;
+/// Media Queries 4's three values: an unknown feature or a value it doesn't
+/// take is neither true nor false, and a query that ends up unknown is false.
+const Kleene = enum {
+    false,
+    true,
+    unknown,
 
-        if (query[i] == '(') {
-            const end = findClosingParen(query, i) orelse return false;
-            const inner = query[i + 1 .. end];
-            if (!evalFeature(inner, viewport)) features_match = false;
-            saw_token = true;
-            i = end + 1;
-            continue;
+    fn of(value: bool) Kleene {
+        return if (value) .true else .false;
+    }
+
+    fn not(self: Kleene) Kleene {
+        return switch (self) {
+            .true => .false,
+            .false => .true,
+            .unknown => .unknown,
+        };
+    }
+
+    fn @"and"(a: Kleene, b: Kleene) Kleene {
+        if (a == .false or b == .false) return .false;
+        if (a == .unknown or b == .unknown) return .unknown;
+        return .true;
+    }
+
+    fn @"or"(a: Kleene, b: Kleene) Kleene {
+        if (a == .true or b == .true) return .true;
+        if (a == .unknown or b == .unknown) return .unknown;
+        return .false;
+    }
+};
+
+// The grammar of Media Queries 4 §3: a null result is a query that doesn't
+// match it (`not all`).
+const Parser = struct {
+    s: []const u8,
+    i: usize = 0,
+    viewport: Viewport,
+
+    fn atEnd(self: *Parser) bool {
+        self.i = skipWsAndComments(self.s, self.i);
+        return self.i >= self.s.len;
+    }
+
+    // The ident at the cursor, not consumed
+    fn peekWord(self: *Parser) ?[]const u8 {
+        self.i = skipWsAndComments(self.s, self.i);
+        var end = self.i;
+        while (end < self.s.len and isIdentChar(self.s[end])) {
+            end += 1;
         }
-
-        const start = i;
-        while (i < query.len and isIdentChar(query[i])) {
-            i += 1;
+        if (end == self.i or (end < self.s.len and self.s[end] == '(')) {
+            return null;
         }
+        return self.s[self.i..end];
+    }
 
-        const len = i - start;
-        if (len < 2 or len > 16) {
-            return false;
+    // `<media-condition>`, or `[not | only]? <media-type> [and
+    // <media-condition-without-or>]?`
+    fn mediaQuery(self: *Parser) ?Kleene {
+        if (self.atEnd()) return null;
+        const start = self.i;
+        if (self.condition(true)) |result| {
+            if (self.atEnd()) return result;
         }
+        self.i = start;
 
-        var word_buf: [16]u8 = undefined;
-        const word = std.ascii.lowerString(&word_buf, query[start..i]);
+        var negate = false;
+        var word = self.peekWord() orelse return null;
+        if (std.ascii.eqlIgnoreCase(word, "not") or std.ascii.eqlIgnoreCase(word, "only")) {
+            negate = std.ascii.eqlIgnoreCase(word, "not");
+            self.i += word.len;
+            word = self.peekWord() orelse return null;
+        }
+        for ([_][]const u8{ "not", "only", "and", "or", "layer" }) |reserved| {
+            if (std.ascii.eqlIgnoreCase(word, reserved)) return null;
+        }
+        self.i += word.len;
+        // An unknown media type is valid and matches nothing
+        var result: Kleene = .of(isScreen(word));
+        if (self.atEnd() == false) {
+            const joint = self.peekWord() orelse return null;
+            if (std.ascii.eqlIgnoreCase(joint, "and") == false) return null;
+            self.i += joint.len;
+            result = result.@"and"(self.condition(false) orelse return null);
+            if (self.atEnd() == false) return null;
+        }
+        return if (negate) result.not() else result;
+    }
 
-        saw_token = true;
-        if (std.mem.eql(u8, word, "not")) {
-            negate = true;
-        } else if (std.mem.eql(u8, word, "only")) {
-            // 'only' is a hint to legacy parsers — treat as a no-op qualifier.
-        } else if (std.mem.eql(u8, word, "and")) {
-            // separator between media-type and feature, or between features.
-        } else if (parseMediaType(word)) |t| {
-            type_set = t;
-        } else {
-            // Unknown ident in media-type position: per spec the whole query
-            // is treated as a non-matching type.
-            return false;
+    // `not <media-in-parens>`, or `<media-in-parens>` joined by all `and`s or
+    // all `or`s (`or` only where `allow_or`)
+    fn condition(self: *Parser, allow_or: bool) ?Kleene {
+        if (self.peekWord()) |word| {
+            if (std.ascii.eqlIgnoreCase(word, "not") == false) return null;
+            self.i += word.len;
+            return (self.inParens() orelse return null).not();
+        }
+        var result = self.inParens() orelse return null;
+        var joint: ?bool = null; // true for `or`
+        while (true) {
+            const before = self.i;
+            const word = self.peekWord() orelse {
+                self.i = before;
+                return result;
+            };
+            const is_or = std.ascii.eqlIgnoreCase(word, "or");
+            if (is_or == false and std.ascii.eqlIgnoreCase(word, "and") == false) {
+                self.i = before;
+                return result;
+            }
+            if (is_or and allow_or == false) return null;
+            if (joint) |j| {
+                if (j != is_or) return null;
+            }
+            joint = is_or;
+            self.i += word.len;
+            const next = self.inParens() orelse return null;
+            result = if (is_or) result.@"or"(next) else result.@"and"(next);
         }
     }
 
-    if (!saw_token) {
-        return false;
-    }
-
-    const type_matches = if (type_set) |t|
-        switch (t) {
-            .all, .screen => true,
-            .print, .speech, .tv => false,
+    // `( <media-condition> )`, `( <media-feature> )`, or a
+    // `<general-enclosed>` (unknown): any other block or function
+    fn inParens(self: *Parser) ?Kleene {
+        self.i = skipWsAndComments(self.s, self.i);
+        if (self.i >= self.s.len) return null;
+        const s = self.s;
+        if (s[self.i] == '(') {
+            const end = findClosingParen(s, self.i) orelse return null;
+            const inner = s[self.i + 1 .. end];
+            self.i = end + 1;
+            var nested: Parser = .{ .s = inner, .viewport = self.viewport };
+            if (nested.condition(true)) |result| {
+                if (nested.atEnd()) return result;
+            }
+            if (hasUnmatchedClose(inner)) {
+                // Not even a <general-enclosed>: its <any-value> can't
+                return null;
+            }
+            return evalFeature(inner, self.viewport);
         }
-    else
-        true;
+        var end = self.i;
+        while (end < s.len and isIdentChar(s[end])) {
+            end += 1;
+        }
+        if (end > self.i and end < s.len and s[end] == '(') {
+            self.i = (findClosingParen(s, end) orelse return null) + 1;
+            return .unknown;
+        }
+        return null;
+    }
+};
 
-    const result = type_matches and features_match;
-    return if (negate) !result else result;
+// A `]` or `}` that closes nothing (`(])`)
+fn hasUnmatchedClose(s: []const u8) bool {
+    var square: usize = 0;
+    var curly: usize = 0;
+    for (s) |c| {
+        switch (c) {
+            '[' => square += 1,
+            '{' => curly += 1,
+            ']' => square = std.math.sub(usize, square, 1) catch return true,
+            '}' => curly = std.math.sub(usize, curly, 1) catch return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+fn isScreen(media_type: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(media_type, "all") or std.ascii.eqlIgnoreCase(media_type, "screen");
 }
 
 fn findClosingParen(s: []const u8, open: usize) ?usize {
@@ -294,52 +412,87 @@ fn isIdentChar(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '-' or c == '_';
 }
 
-fn evalFeature(text: []const u8, viewport: Viewport) bool {
+// A feature we don't evaluate is false when it's one of the spec's (as when
+// it has no value here), unknown when it's no feature at all
+fn evalFeature(text: []const u8, viewport: Viewport) Kleene {
     const trimmed = trimWsAndComments(text);
-    if (trimmed.len == 0) return false;
+    if (trimmed.len == 0) return .unknown;
 
     if (indexOfScalarSkippingComments(trimmed, ':')) |colon| {
         const name = trimWsAndComments(trimmed[0..colon]);
         const value = trimWsAndComments(trimmed[colon + 1 ..]);
-        return evalNameValue(name, value, viewport);
+        if (features.get(name) == null) {
+            return if (isUnevaluatedFeature(name)) .false else .unknown;
+        }
+        return if (evalNameValue(name, value, viewport)) |matched| .of(matched) else .unknown;
     }
 
     for (trimmed) |c| {
         if (!isIdentChar(c)) {
-            return evalRange(trimmed, viewport);
+            return if (evalRange(trimmed, viewport)) |matched| .of(matched) else .unknown;
         }
     }
-    return evalBoolean(trimmed, viewport);
+    if (features.get(trimmed) == null) {
+        return if (isUnevaluatedFeature(trimmed)) .false else .unknown;
+    }
+    return .of(evalBoolean(trimmed, viewport));
+}
+
+// Media Queries 4 and 5's other features, and the prefixed ones pages use
+const unevaluated_features = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+    .{"any-hover"},         .{"any-pointer"},                  .{"aspect-ratio"},                 .{"color"},
+    .{"color-gamut"},       .{"color-index"},                  .{"device-aspect-ratio"},          .{"device-posture"},
+    .{"display-mode"},      .{"dynamic-range"},                .{"environment-blending"},         .{"forced-colors"},
+    .{"grid"},              .{"horizontal-viewport-segments"}, .{"hover"},                        .{"inverted-colors"},
+    .{"monochrome"},        .{"navigation-controls"},          .{"overflow-block"},               .{"overflow-inline"},
+    .{"pointer"},           .{"prefers-reduced-data"},         .{"prefers-reduced-transparency"}, .{"resolution"},
+    .{"scan"},              .{"scripting"},                    .{"update"},                       .{"vertical-viewport-segments"},
+    .{"video-color-gamut"}, .{"video-dynamic-range"},
+});
+
+fn isUnevaluatedFeature(name: []const u8) bool {
+    if (name.len > 1 and name[0] == '-' and name[1] != '-') {
+        // -webkit-device-pixel-ratio and the like
+        return true;
+    }
+    var bare = name;
+    for ([_][]const u8{ "min-", "max-" }) |prefix| {
+        if (std.ascii.startsWithIgnoreCase(bare, prefix)) {
+            bare = bare[prefix.len..];
+            break;
+        }
+    }
+    return unevaluated_features.has(bare);
 }
 
 /// The range form of Media Queries 4: `(width >= 600px)`, `(600px < width)`
 /// or `(400px <= width < 800px)`. Tailwind 4 emits its breakpoints this way.
-fn evalRange(text: []const u8, viewport: Viewport) bool {
+fn evalRange(text: []const u8, viewport: Viewport) ?bool {
     var tokenizer: Tokenizer = .{ .input = text };
-    const first = range.nextSignificant(&tokenizer) orelse return false;
+    const first = range.nextSignificant(&tokenizer) orelse return null;
     if (first == .ident) {
-        const size = viewportSize(first.ident, viewport) orelse return false;
-        const op = range.operator(&tokenizer) orelse return false;
-        const px = lengthPx(range.nextSignificant(&tokenizer) orelse return false, viewport) orelse return false;
-        if (range.nextSignificant(&tokenizer) != null) return false;
+        const size = viewportSize(first.ident, viewport) orelse return null;
+        const op = range.operator(&tokenizer) orelse return null;
+        const px = lengthPx(range.nextSignificant(&tokenizer) orelse return null, viewport) orelse return null;
+        if (range.nextSignificant(&tokenizer) != null) return null;
         return op.compare(size, px);
     }
 
-    const left_px = lengthPx(first, viewport) orelse return false;
-    const left_op = range.operator(&tokenizer) orelse return false;
-    const name = range.nextSignificant(&tokenizer) orelse return false;
-    if (name != .ident) return false;
-    const size = viewportSize(name.ident, viewport) orelse return false;
+    const left_px = lengthPx(first, viewport) orelse return null;
+    const left_op = range.operator(&tokenizer) orelse return null;
+    const name = range.nextSignificant(&tokenizer) orelse return null;
+    if (name != .ident) return null;
+    const size = viewportSize(name.ident, viewport) orelse return null;
     const left = left_op.flip().compare(size, left_px);
     var probe = tokenizer;
     if (range.nextSignificant(&probe) == null) {
         return left;
     }
 
-    const right_op = range.operator(&tokenizer) orelse return false;
-    if (left_op.chains(right_op) == false) return false;
-    const right_px = lengthPx(range.nextSignificant(&tokenizer) orelse return false, viewport) orelse return false;
-    if (range.nextSignificant(&tokenizer) != null) return false;
+    const right_op = range.operator(&tokenizer) orelse return null;
+    if (left_op.chains(right_op) == false) return null;
+    const right_px = lengthPx(range.nextSignificant(&tokenizer) orelse return null, viewport) orelse return null;
+    if (range.nextSignificant(&tokenizer) != null) return null;
     return left and right_op.compare(size, right_px);
 }
 
@@ -389,24 +542,34 @@ const features = std.StaticStringMapWithEql(Feature, std.static_string_map.eqlAs
 
 // User preferences report the values of a browser whose user has set none,
 // as Chrome does by default.
-fn evalNameValue(name: []const u8, value: []const u8, viewport: Viewport) bool {
+fn evalNameValue(name: []const u8, value: []const u8, viewport: Viewport) ?bool {
     const width: f64 = @floatFromInt(viewport.width);
     const height: f64 = @floatFromInt(viewport.height);
-    return switch (features.get(name) orelse return false) {
-        .width => width == (parseLengthPx(value, viewport) orelse return false),
-        .min_width => width >= (parseLengthPx(value, viewport) orelse return false),
-        .max_width => width <= (parseLengthPx(value, viewport) orelse return false),
-        .height => height == (parseLengthPx(value, viewport) orelse return false),
-        .min_height => height >= (parseLengthPx(value, viewport) orelse return false),
-        .max_height => height <= (parseLengthPx(value, viewport) orelse return false),
+    return switch (features.get(name) orelse return null) {
+        .width => width == (parseLengthPx(value, viewport) orelse return null),
+        .min_width => width >= (parseLengthPx(value, viewport) orelse return null),
+        .max_width => width <= (parseLengthPx(value, viewport) orelse return null),
+        .height => height == (parseLengthPx(value, viewport) orelse return null),
+        .min_height => height >= (parseLengthPx(value, viewport) orelse return null),
+        .max_height => height <= (parseLengthPx(value, viewport) orelse return null),
         .orientation => {
             if (std.ascii.eqlIgnoreCase(value, "landscape")) return viewport.width >= viewport.height;
             if (std.ascii.eqlIgnoreCase(value, "portrait")) return viewport.height > viewport.width;
-            return false;
+            return null;
         },
-        .prefers_color_scheme => std.ascii.eqlIgnoreCase(value, "light"),
-        .prefers_reduced_motion, .prefers_contrast => std.ascii.eqlIgnoreCase(value, "no-preference"),
+        .prefers_color_scheme => keyword(value, &.{ "light", "dark" }) orelse null,
+        .prefers_reduced_motion => keyword(value, &.{ "no-preference", "reduce" }) orelse null,
+        .prefers_contrast => keyword(value, &.{ "no-preference", "more", "less", "custom" }) orelse null,
     };
+}
+
+// Whether value is the first of a feature's keywords (the one it has here),
+// null when it's none of them
+fn keyword(value: []const u8, keywords: []const []const u8) ?bool {
+    for (keywords, 0..) |k, i| {
+        if (std.ascii.eqlIgnoreCase(value, k)) return i == 0;
+    }
+    return null;
 }
 
 fn evalBoolean(name: []const u8, viewport: Viewport) bool {
@@ -422,15 +585,33 @@ fn evalBoolean(name: []const u8, viewport: Viewport) bool {
     };
 }
 
-/// Parse a `<length>`: a single dimension or zero number token. Negative lengths are rejected per
-/// the Media Queries spec (`<length>` in media features may not be negative).
+/// Parse a `<length>`: a single dimension or zero number token, or calc().
+/// A negative one is valid, as in Chrome: `(min-width: -1px)` matches.
 /// Returns null on any other form.
 fn parseLengthPx(value: []const u8, viewport: Viewport) ?f64 {
     const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+    if (std.ascii.startsWithIgnoreCase(trimmed, "calc(")) {
+        return calcPx(trimmed, viewport);
+    }
     var tokenizer: Tokenizer = .{ .input = trimmed };
     const px = lengthPx(tokenizer.next() orelse return null, viewport) orelse return null;
     if (tokenizer.next() != null) return null;
     return px;
+}
+
+// A calc() of lengths; percentages have nothing to resolve against
+fn calcPx(value: []const u8, viewport: Viewport) ?f64 {
+    var parser: Calc.Parser = .{ .tokenizer = .{ .input = value } };
+    const calc = parser.calc() orelse return null;
+    if (parser.nextToken() != null) return null;
+    const t = calc.terms;
+    if (t[@backingInt(Calc.Term.percent)] != 0) return null;
+    const px = t[@backingInt(Calc.Term.px)] +
+        t[@backingInt(Calc.Term.vw)] * @as(f64, @floatFromInt(viewport.width)) / 100 +
+        t[@backingInt(Calc.Term.vh)] * @as(f64, @floatFromInt(viewport.height)) / 100 +
+        (t[@backingInt(Calc.Term.em)] + t[@backingInt(Calc.Term.rem)]) * 16;
+    if (calc.number and px != 0) return null;
+    return if (std.math.isFinite(px)) px else null;
 }
 
 // Viewport units resolve against the viewport (Media Queries 4 §1.3),
@@ -439,7 +620,6 @@ fn lengthPx(token: Tokenizer.Token, viewport: Viewport) ?f64 {
     return switch (token) {
         .number => |n| if (n.value == 0) 0 else null,
         .dimension => |d| {
-            if (d.value < 0) return null;
             const v: f64 = d.value;
             const unit = units.lookup(d.unit) orelse return null;
             return switch (unit) {
@@ -548,7 +728,8 @@ test "MediaQuery: device-width / device-height" {
     // same unit and malformed-value handling as the non-device features
     try testing.expect(matches("(min-device-width: 120em)", v)); // 1920px
     try testing.expect(!matches("(min-device-width: 121em)", v));
-    try testing.expect(!matches("(min-device-width: -1999px)", v));
+    // a negative length is valid, as in Chrome
+    try testing.expect(matches("(min-device-width: -1999px)", v));
     try testing.expect(!matches("(min-device-width: foo)", v));
     try testing.expect(matches("(min-device-width: 0)", v));
 
@@ -655,7 +836,6 @@ test "MediaQuery: malformed value is false" {
     const v = Viewport.default;
     try testing.expect(!matches("(min-width: foo)", v));
     try testing.expect(!matches("(min-width:)", v));
-    try testing.expect(!matches("(min-width: -100px)", v));
     try testing.expect(!matches("(min-width: 100xx)", v));
 }
 
@@ -826,7 +1006,8 @@ test "MediaQuery: malformed numbers fail closed" {
     try testing.expect(!matches("(min-width: 1e)", v));
     try testing.expect(!matches("(min-width: 1e+px)", v));
     try testing.expect(!matches("(min-width: e2px)", v));
-    try testing.expect(!matches("(min-width: -1e2px)", v));
+    // -100px, valid (see "conditions are true, false or unknown")
+    try testing.expect(matches("(min-width: -1e2px)", v));
     // A number, whitespace, then an ident: not a dimension.
     try testing.expect(!matches("(min-width: 600.5 px)", v));
 }
@@ -894,13 +1075,14 @@ test "MediaQuery: not all is always false" {
     try testing.expect(!matches("not all", Viewport.default));
 }
 
-test "MediaQuery: not applies to the whole query" {
+test "MediaQuery: not takes one condition" {
     const v = Viewport.default;
-    // For 1920×1080: (min-width:3000px)=false, (orientation:landscape)=true.
-    // Combined feature match is false; `not` flips it to true.
-    try testing.expect(matches("not (min-width: 3000px) and (orientation: landscape)", v));
-    // Both branches true → combined true → `not` flips to false.
+    // `not (a) and (b)` doesn't match the grammar: `not all`, as in Chrome
+    try testing.expect(!matches("not (min-width: 3000px) and (orientation: landscape)", v));
     try testing.expect(!matches("not (min-width: 1px) and (orientation: landscape)", v));
+    // what it meant
+    try testing.expect(matches("not ((min-width: 3000px) and (orientation: landscape))", v));
+    try testing.expect(!matches("not ((min-width: 1px) and (orientation: landscape))", v));
 }
 
 test "MediaQuery: multibyte UTF-8 tokens fail closed" {
@@ -921,4 +1103,51 @@ test "MediaQuery: trailing unterminated comment fails closed" {
     try testing.expect(!matches("(min-width: 600px) /* unterminated", v));
     // Terminated then unterminated.
     try testing.expect(!matches("screen /* a */ /* b", v));
+}
+
+test "MediaQuery: conditions are true, false or unknown" {
+    const v = Viewport.default;
+    // a negative length is valid, as in Chrome
+    try testing.expect(matches("(min-width: -100px)", v));
+    try testing.expect(!matches("not (min-width: -1px)", v));
+    try testing.expect(matches("(min-width: calc(0))", v));
+    try testing.expect(matches("(min-width: calc(10em + 1px))", v));
+
+    try testing.expect(matches("(min-width: 0) or (unknown-mf-name)", v));
+    try testing.expect(matches("(max-width: 0) or (min-width: 0)", v));
+    try testing.expect(!matches("(min-width: 0) and (unknown-mf-name)", v));
+    // not unknown is unknown, which is false
+    try testing.expect(!matches("not (unknown-mf-name)", v));
+    try testing.expect(!matches("not (min-width: unknown-mf-value)", v));
+    try testing.expect(!matches("not (123)", v));
+    try testing.expect(!matches("not unknown(foo)", v));
+    try testing.expect(!matches("not ((min-width: 0) or (unknown \"x\"))", v));
+    try testing.expect(matches("((min-width: 0) or (unknown \"x\"))", v));
+    try testing.expect(matches("not ((max-width: 0) and (unknown-mf-name))", v));
+    // a feature of the spec we don't evaluate is false, not unknown
+    try testing.expect(matches("not (monochrome)", v));
+    try testing.expect(matches("not (hover: none)", v));
+    try testing.expect(matches("not (-webkit-min-device-pixel-ratio: 2)", v));
+
+    // and and or don't mix, and or doesn't follow a media type
+    try testing.expect(!matches("(min-width: 0) and (min-width: 0) or (min-width: 0)", v));
+    try testing.expect(!matches("screen and (min-width: 0) or (min-width: 0)", v));
+    try testing.expect(matches("screen and ((min-width: 0) or (max-width: 0))", v));
+    try testing.expect(!matches("not screen and (unknown-mf-name)", v));
+    try testing.expect(!matches("and", v));
+    // a `]` that closes nothing isn't even unknown
+    try testing.expect(!matches("(min-width: 0) or (])", v));
+    try testing.expectEqual(null, matchesCondition("(min-width: 0) or (])", v));
+}
+
+test "MediaQuery: matchesCondition" {
+    const v = Viewport.default;
+    try testing.expectEqual(true, matchesCondition("(min-width: 0)", v));
+    try testing.expectEqual(false, matchesCondition("not (min-width: 0)", v));
+    try testing.expectEqual(false, matchesCondition("(min-width: 0) and (unknown)", v));
+    // not a <media-condition>: a media type
+    try testing.expectEqual(null, matchesCondition("all", v));
+    try testing.expectEqual(null, matchesCondition("not print", v));
+    try testing.expectEqual(null, matchesCondition("all and (min-width: 0)", v));
+    try testing.expectEqual(null, matchesCondition("(min-width: 0", v));
 }
