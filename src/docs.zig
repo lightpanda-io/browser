@@ -436,7 +436,10 @@ test "docs: pandascript-builtins lists exactly the scriptable tools" {
     for (std.enums.values(Tool)) |t| {
         var buf: [64]u8 = undefined;
         const call = try std.mem.print(&buf, "page.{s}(", .{@tagName(t)});
-        try testing.expectEqual(@intFromBool(t.isScriptable()), std.mem.count(u8, out, call));
+        const is_page_method = for (lp.Runtime.page_methods) |m| {
+            if (std.mem.eql(u8, m.name, @tagName(t))) break true;
+        } else false;
+        try testing.expectEqual(@intFromBool(t.isScriptable() or is_page_method), std.mem.count(u8, out, call));
         try testing.expectEqual(t.isScriptable(), Schema.scriptReturns(t) != null);
     }
     try testing.expect(std.mem.find(u8, out, "`page.extract(schema)`") != null);
