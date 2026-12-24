@@ -38,17 +38,6 @@ content: std.Io.Writer.Allocating,
 buf: std.Io.Writer.Allocating,
 /// Reset per write — backs short-lived scrub allocations.
 arena: std.heap.ArenaAllocator,
-/// The just-emitted `goto` line stays rewritable for exactly one step: a
-/// readiness wait recorded next (`Tool.waitsForReadiness`) swaps it for its
-/// `waitUntil: "domcontentloaded"` variant; anything else closes the window.
-pending_goto: ?PendingGoto,
-
-const PendingGoto = struct {
-    /// `content` length just before the emitted goto line.
-    start: usize,
-    /// Scrubbed replacement line; null when the call carried an explicit waitUntil.
-    downgraded: ?[]u8,
-};
 
 pub fn init(allocator: std.mem.Allocator) Recorder {
     return .{
@@ -58,25 +47,20 @@ pub fn init(allocator: std.mem.Allocator) Recorder {
         .content = .init(allocator),
         .buf = .init(allocator),
         .arena = .init(allocator),
-        .pending_goto = null,
     };
 }
 
 pub fn deinit(self: *Recorder) void {
-    self.freePendingGoto();
     self.content.deinit();
     self.buf.deinit();
     self.arena.deinit();
 }
 
 pub fn bytes(self: *Recorder) []const u8 {
-    // A snapshot may be persisted verbatim — its goto line must not change afterwards.
-    self.freePendingGoto();
     return self.content.written();
 }
 
 pub fn reset(self: *Recorder) void {
-    self.freePendingGoto();
     self.lines = 0;
     self.page_declared = false;
     self.content.clearRetainingCapacity();
@@ -115,12 +99,6 @@ pub fn record(self: *Recorder, cmd: Command, moved: bool) !void {
 }
 
 fn append(self: *Recorder, cmd: Command) !void {
-    const tool = cmd.tool_call.tool;
-    if (self.pending_goto) |pending| {
-        if (tool.waitsForReadiness()) try self.downgradePendingGoto(pending);
-        self.freePendingGoto();
-    }
-
     // The page is born once, up front; every recorded call is then a method
     // on it — `goto` async, the rest sync.
     if (!self.page_declared) {
@@ -132,24 +110,16 @@ fn append(self: *Recorder, cmd: Command) !void {
     self.buf.clearRetainingCapacity();
     _ = self.arena.reset(.retain_capacity);
     try self.renderCall(cmd, &self.buf.writer);
-
-    const start = self.content.written().len;
     try self.appendScrubbed();
-
-    if (tool == .goto) {
-        self.pending_goto = .{ .start = start, .downgraded = try self.renderDowngradedGoto(cmd) };
-    }
 }
 
 pub fn recordComment(self: *Recorder, comment: []const u8) !void {
-    self.freePendingGoto();
     self.buf.clearRetainingCapacity();
     try writeCommentLines(&self.buf.writer, comment);
     try self.appendScrubbed();
 }
 
 pub fn recordRaw(self: *Recorder, line: []const u8) !void {
-    self.freePendingGoto();
     self.buf.clearRetainingCapacity();
     try self.buf.writer.writeAll(line);
     try self.buf.writer.writeByte('\n');
@@ -161,37 +131,6 @@ fn renderCall(self: *Recorder, cmd: Command, w: *std.Io.Writer) !void {
     try w.writeAll("page.");
     try cmd.formatJs(self.arena.allocator(), w);
     try w.writeByte('\n');
-}
-
-/// Rendered and scrubbed up front — the command's args die with the caller.
-/// Null when there's nothing to downgrade (explicit waitUntil, non-object args).
-fn renderDowngradedGoto(self: *Recorder, cmd: Command) !?[]u8 {
-    // `isRecorded` guaranteed the required `url` arg.
-    const args = cmd.tool_call.args.?;
-    if (args != .object) return null;
-    if (args.object.get("waitUntil") != null) return null;
-
-    const aa = self.arena.allocator();
-    var cloned = try args.object.clone(aa);
-    try cloned.put(aa, "waitUntil", .{ .string = @tagName(lp.Config.WaitUntil.domcontentloaded) });
-
-    self.buf.clearRetainingCapacity();
-    try self.renderCall(.fromToolCall(.goto, .{ .object = cloned }), &self.buf.writer);
-    const scrubbed = try lp.tools.reverseSubstituteEnvVars(aa, self.buf.written());
-    return try self.allocator.dupe(u8, scrubbed);
-}
-
-fn downgradePendingGoto(self: *Recorder, pending: PendingGoto) !void {
-    const line = pending.downgraded orelse return;
-    // Both variants are exactly one line, so `lines` needs no adjustment.
-    self.content.shrinkRetainingCapacity(pending.start);
-    try self.content.writer.writeAll(line);
-}
-
-fn freePendingGoto(self: *Recorder) void {
-    const pending = self.pending_goto orelse return;
-    if (pending.downgraded) |d| self.allocator.free(d);
-    self.pending_goto = null;
 }
 
 fn appendScrubbed(self: *Recorder) !void {
@@ -370,7 +309,7 @@ test "recordComment scrubs literal LP_* values back to placeholders" {
     );
 }
 
-test "record downgrades goto before waitForSelector to domcontentloaded" {
+test "record keeps the load wait when goto is followed by a readiness wait" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const aa = arena.allocator();
@@ -378,13 +317,21 @@ test "record downgrades goto before waitForSelector to domcontentloaded" {
     var recorder: Recorder = .init(std.testing.allocator);
     defer recorder.deinit();
 
-    try recorder.record(parseLine(aa, "/goto https://example.com"), true);
-    try recorder.record(parseLine(aa, "/waitForSelector .story"), false);
-
-    try std.testing.expectEqualStrings(
-        "const page = new Page();\nawait page.goto({ url: \"https://example.com\", waitUntil: \"domcontentloaded\" });\npage.waitForSelector(\".story\");\n",
-        recorder.bytes(),
-    );
+    const cases = [_]struct { cmd: []const u8, expected: []const u8 }{
+        .{ .cmd = "/waitForSelector .story", .expected = "page.waitForSelector(\".story\");\n" },
+        .{ .cmd = "/waitForScript 'true'", .expected = "page.waitForScript(\"true\");\n" },
+        .{ .cmd = "/waitForState networkidle", .expected = "page.waitForState(\"networkidle\");\n" },
+    };
+    for (cases) |c| {
+        recorder.reset();
+        try recorder.record(parseLine(aa, "/goto https://example.com"), true);
+        try recorder.record(parseLine(aa, c.cmd), false);
+        const expected = try std.mem.concat(aa, u8, &.{
+            "const page = new Page();\nawait page.goto(\"https://example.com\");\n",
+            c.expected,
+        });
+        try std.testing.expectEqualStrings(expected, recorder.bytes());
+    }
 }
 
 test "record keeps the load wait when goto is followed by extract" {
