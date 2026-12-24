@@ -331,7 +331,12 @@ const Walk = struct {
                     }
                 }
 
-                const end_tag: ?[]const u8 = if (isVoidElement(el)) null else el.getTagNameDump();
+                // A void element's children (appended by a script) aren't
+                // serialized: <br>, not <br><a></a>
+                if (isVoidElement(el)) {
+                    return;
+                }
+                const end_tag: ?[]const u8 = el.getTagNameDump();
 
                 const shadow = switch (opts.shadow) {
                     .skip => null,
@@ -407,6 +412,9 @@ const Walk = struct {
 
 // Element.getHTML / ShadowRoot.getHTML
 pub fn getHTML(node: *Node, declarative: Opts.Shadow.Declarative, writer: *std.Io.Writer, frame: *Frame) Error!void {
+    if (servesAsVoid(node)) {
+        return;
+    }
     var walk: Walk = .init(.{ .shadow = .{ .declarative = declarative } }, writer, frame);
     defer walk.deinit();
 
@@ -423,6 +431,10 @@ pub fn getHTML(node: *Node, declarative: Opts.Shadow.Declarative, writer: *std.I
 }
 
 pub fn children(parent: *Node, opts: Opts, writer: *std.Io.Writer, frame: *Frame) Error!void {
+    // A void element's innerHTML is empty, whatever its children
+    if (servesAsVoid(parent)) {
+        return;
+    }
     var walk: Walk = .init(opts, writer, frame);
     defer walk.deinit();
     try walk.open(null, .{ .siblings = parent.firstChild() });
@@ -483,6 +495,11 @@ fn shouldSerializeShadow(shadow: *const Node.ShadowRoot, declarative: Opts.Shado
     return false;
 }
 
+fn servesAsVoid(node: *Node) bool {
+    const el = node.is(Node.Element) orelse return false;
+    return isVoidElement(el);
+}
+
 pub fn isVoidElement(el: *Node.Element) bool {
     if (el._namespace != .html) {
         // only html has void tags
@@ -491,6 +508,12 @@ pub fn isVoidElement(el: *Node.Element) bool {
 
     return switch (el.getTag()) {
         .area, .base, .basefont, .br, .col, .embed, .frame, .hr, .img, .input, .link, .meta, .param, .source, .track, .wbr => true,
+        // Obsolete, without an element type of their own, but void to the
+        // serializer too
+        .unknown => blk: {
+            const name = el.getTagNameDump();
+            break :blk std.mem.eql(u8, name, "bgsound") or std.mem.eql(u8, name, "keygen");
+        },
         else => false,
     };
 }

@@ -52,3 +52,24 @@
   testing.expectEqual('<frameset><frame name="nav"><frame name="main"></frameset>', frameset.outerHTML);
 }
 </script>
+
+<script id=void_children>
+{
+  // A void element's children, appended by a script, aren't serialized
+  const tags = ['area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame', 'hr', 'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr'];
+  for (const tag of tags) {
+    const el = document.createElement(tag);
+    el.appendChild(document.createElement('a')).textContent = 'x';
+    const span = document.createElement('span');
+    span.append('a', el, 'b');
+    testing.expectEqual('', el.innerHTML);
+    testing.expectEqual(`<${tag}>`, el.outerHTML);
+    testing.expectEqual(`a<${tag}>b`, span.innerHTML);
+    testing.expectEqual('', el.getHTML());
+  }
+  // Not an HTML element: its children are
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'br');
+  svg.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'g'));
+  testing.expectEqual('<br><g></g></br>', svg.outerHTML);
+}
+</script>
