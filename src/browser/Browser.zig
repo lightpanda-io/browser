@@ -185,7 +185,6 @@ pub fn deinit(self: *Browser) void {
     if (self.renderer) |r| r.deinit();
     self.clearPermissions();
     self.permissions.deinit(allocator);
-    allocator.free(self.clipboard);
     self.selector_cache.deinit();
 }
 
@@ -231,6 +230,11 @@ pub fn setClipboard(self: *Browser, text: []const u8) !void {
     const copy = try self.allocator.dupe(u8, text);
     self.allocator.free(self.clipboard);
     self.clipboard = copy;
+}
+
+pub fn clearClipboard(self: *Browser) void {
+    self.allocator.free(self.clipboard);
+    self.clipboard = "";
 }
 
 // Clear all stored permissions, freeing the keys. Used by CDP
@@ -296,6 +300,7 @@ pub fn closeSession(self: *Browser) void {
         self.viewport_override = null;
         self.geolocation_override = null;
     }
+    self.clearClipboard();
     self.clearTimezoneOverride();
     self.flushArenaMemory();
 }
