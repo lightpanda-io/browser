@@ -17,6 +17,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zenai = @import("zenai");
 const lp = @import("lightpanda");
 
@@ -1184,6 +1185,16 @@ pub const HttpHeaders = struct {
     pub const brands = [_]Brand{
         .{ .brand = "Lightpanda", .version = "1", .full_version = lp.build_config.version },
     };
+
+    pub const platform: [:0]const u8 = switch (builtin.target.os.tag) {
+        .macos => "macOS",
+        .windows => "Windows",
+        .linux => "Linux",
+        .freebsd => "FreeBSD",
+        else => "Unknown",
+    };
+
+    pub const sec_ch_ua_platform: [:0]const u8 = "\"" ++ platform ++ "\"";
 
     pub const sec_ch_ua: [:0]const u8 = blk: {
         var out: [:0]const u8 = "";

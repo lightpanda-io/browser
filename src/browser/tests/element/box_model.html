@@ -422,6 +422,29 @@
   testing.expectEqual(250, left('bm-a-abs'));
   testing.expectEqual(470, left('bm-a-abs-left'));
 
+  // and between its top and bottom insets
+  wrap.innerHTML = '<div id="bm-a-cb" style="position: relative; height: 200px">' +
+    '<div id="bm-a-mid" style="position: absolute; inset: 0; width: 100px; height: 50px; margin: auto"></div>' +
+    '<div id="bm-a-top" style="position: absolute; top: 20px; bottom: 30px; height: 50px; margin-top: auto"></div>' +
+    '<div id="bm-a-bottom" style="position: absolute; top: 0; bottom: 0; height: 50px; margin: auto 0 10px"></div>' +
+    '<div id="bm-a-one" style="position: absolute; top: 10px; height: 50px; margin: auto"></div>' +
+    '<div id="bm-a-tall" style="position: absolute; top: 0; bottom: 0; margin: auto"></div></div>';
+  const top = (id) => rect(id).top - rect('bm-a-cb').top;
+  testing.expectEqual(75, top('bm-a-mid'));
+  testing.expectEqual(250, left('bm-a-mid'));
+  testing.expectEqual(120, top('bm-a-top'));
+  testing.expectEqual(140, top('bm-a-bottom'));
+  testing.expectEqual(10, top('bm-a-one'));
+  testing.expectEqual(0, top('bm-a-tall'));
+  testing.expectEqual(200, rect('bm-a-tall').height);
+
+  // One taller than the room hangs out of both ends, unlike a wider one
+  wrap.innerHTML = '<div id="bm-a-cb" style="position: relative; height: 100px">' +
+    '<div id="bm-a-over" style="position: absolute; inset: 0; width: 100px; height: 250px; margin: auto"></div>' +
+    '<div id="bm-a-over-top" style="position: absolute; inset: 0; width: 100px; height: 250px; margin: auto 0 30px"></div></div>';
+  testing.expectEqual(-75, top('bm-a-over'));
+  testing.expectEqual(-180, top('bm-a-over-top'));
+
   // A write centres it, and puts it back
   wrap.innerHTML = '<div id="bm-a-write" style="width: 100px; height: 10px"></div>';
   testing.expectEqual(0, left('bm-a-write'));
@@ -543,6 +566,52 @@
   testing.expectEqual(small / 10, $('#vm-a').getBoundingClientRect().width);
   testing.expectEqual(large / 20, $('#vm-a').getBoundingClientRect().height);
   testing.expectEqual(small / 2, $('#vm-b').getBoundingClientRect().width);
+  wrap.remove();
+}
+</script>
+
+<script id="boxSizingInherit">
+{
+  const wrap = document.createElement('div');
+  wrap.style.width = '300px';
+  document.body.appendChild(wrap);
+  const rect = (id) => $('#' + id).getBoundingClientRect();
+
+  // `inherit` takes the parent's box-sizing, through any depth
+  wrap.innerHTML = '<div class="bmBorderBox"><div style="box-sizing: inherit"><a id="bm-inherit" style="box-sizing: inherit; display: flex; width: 100%; padding: 12px"></a></div></div>' +
+    '<div><a id="bm-inherit-content" style="box-sizing: inherit; display: flex; width: 100%; padding: 12px"></a></div>' +
+    '<a id="bm-inherit-root" style="box-sizing: inherit; display: block; width: 100px; padding: 0 5px"></a>';
+  testing.expectEqual(300, rect('bm-inherit').width);
+  testing.expectEqual(324, rect('bm-inherit-content').width);
+  testing.expectEqual(110, rect('bm-inherit-root').width);
+
+  // and follows a change to the parent's
+  $('#bm-inherit').parentElement.parentElement.classList.remove('bmBorderBox');
+  testing.expectEqual(324, rect('bm-inherit').width);
+  $('#bm-inherit').parentElement.parentElement.style.boxSizing = 'border-box';
+  testing.expectEqual(300, rect('bm-inherit').width);
+  $('#bm-inherit').parentElement.parentElement.style.boxSizing = '';
+  testing.expectEqual(324, rect('bm-inherit').width);
+
+  // one that only an ancestor's sibling position changed too
+  wrap.innerHTML = '<style>.bmFirst:first-child { box-sizing: border-box }</style>' +
+    '<div><div class="bmFirst"><div id="bm-inherit-first" style="box-sizing: inherit; width: 100px; padding: 10px"></div></div></div>';
+  testing.expectEqual(100, rect('bm-inherit-first').width);
+  $('.bmFirst').before(document.createElement('p'));
+  testing.expectEqual(120, rect('bm-inherit-first').width);
+
+  // Through more boxes than a recursion has stack for
+  wrap.innerHTML = '';
+  wrap.style.boxSizing = 'border-box';
+  let deep = wrap;
+  for (let i = 0; i < 1000; i++) {
+    deep = deep.appendChild(document.createElement('div'));
+    deep.style.boxSizing = 'inherit';
+  }
+  deep.style.width = '100px';
+  deep.style.padding = '10px';
+  testing.expectEqual(100, deep.offsetWidth);
+
   wrap.remove();
 }
 </script>

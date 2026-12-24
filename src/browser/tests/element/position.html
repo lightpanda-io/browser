@@ -2216,6 +2216,33 @@
   testing.expectEqual(80, rect('mh-dyn').height);
   testing.expectEqual(rect('mh-dyn').top + 80, rect('mh-next').top);
 
+  // A percentage of a definite height limits: an in-flow box's of its
+  // parent's, an absolutely positioned one's of its containing block (what
+  // it holds at its bottom is at the bottom of that)
+  wrap.innerHTML = `<div id="mh-cb" style="height: 200px; position: relative"><div id="mh-pct-min" style="min-height: 50%"></div><div id="mh-pct-max" style="max-height: 25%">${block}</div><div id="mh-abs" style="position: absolute; top: 0; width: 10px; min-height: 100%"><div id="mh-abs-end" style="position: absolute; bottom: 0; height: 30px"></div></div></div>`;
+  testing.expectEqual(100, rect('mh-pct-min').height);
+  testing.expectEqual(50, rect('mh-pct-max').height);
+  testing.expectEqual(200, rect('mh-abs').height);
+  testing.expectEqual(rect('mh-cb').top + 170, rect('mh-abs-end').top);
+
+  // An absolutely positioned box's is also of a height that follows its
+  // content, and follows it as it changes
+  wrap.innerHTML = `<div style="position: relative"><div id="mh-grow" style="height: 120px"></div><div id="mh-over" style="position: absolute; top: 0; width: 10px; min-height: 100%"></div><div id="mh-cut" style="position: absolute; top: 0; width: 10px; max-height: 25%">${block}</div></div>`;
+  testing.expectEqual(120, rect('mh-over').height);
+  testing.expectEqual(30, rect('mh-cut').height);
+  $('#mh-grow').style.height = '240px';
+  testing.expectEqual(240, rect('mh-over').height);
+  testing.expectEqual(60, rect('mh-cut').height);
+
+  // A 0 one is declared too: the item shrinks below its content
+  wrap.innerHTML = `<div style="display: flex; flex-direction: column; height: 60px"><div id="mh-zero" style="min-height: 0">${block}</div></div>`;
+  testing.expectEqual(60, rect('mh-zero').height);
+
+  // One that doesn't resolve is still a declared minimum: the content's
+  // isn't one (CSS Sizing 4 §5.1)
+  wrap.innerHTML = `<div><div id="mh-ratio" style="width: 50px; aspect-ratio: 1; min-height: 50%"><div style="height: 90px"></div></div></div>`;
+  testing.expectEqual(50, rect('mh-ratio').height);
+
   wrap.remove();
 }
 </script>

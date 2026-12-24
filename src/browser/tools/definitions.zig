@@ -475,7 +475,7 @@ pub fn of(tool: Tool) Definition {
             ),
         },
         .consoleLogs => .{
-            .description = "Get buffered console.log/warn/error messages from the current page. Returns all messages since last call and clears the buffer.",
+            .description = "Get buffered console.log/warn/error messages from all pages in this session since the last call, grouped by page URL, and clear the buffer.",
             .summary = "Read buffered console messages",
             .input_schema = minify(
                 \\{ "type": "object", "properties": {} }
@@ -529,6 +529,13 @@ pub fn of(tool: Tool) Definition {
                 \\  },
                 \\  "required": ["cookies"]
                 \\}
+            ),
+        },
+        .getClipboard => .{
+            .description = "Text currently in the browser's in-memory clipboard (isolated from the host OS clipboard; e.g. written by a page's Copy button via `navigator.clipboard.writeText` or `document.execCommand('copy')`). Empty string when nothing has been copied.",
+            .summary = "Read the browser clipboard",
+            .input_schema = minify(
+                \\{ "type": "object", "properties": {} }
             ),
         },
         .getEnv => .{

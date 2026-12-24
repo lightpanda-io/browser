@@ -175,8 +175,8 @@ pub fn releaseRef(self: *IDBCursor, group: *PageGroup) void {
 }
 
 // Run the deferred seek, staging the positioned cursor (or null) on the request.
-pub fn runIterate(self: *IDBCursor, seek: Seek, offset: u32, exec: *Execution) !void {
-    self.iterate(seek, offset, exec) catch |err| {
+pub fn runIterate(self: *IDBCursor, seek: Seek, offset: u32) !void {
+    self.iterate(seek, offset) catch |err| {
         log.warn(.storage, "idb cursor iterate", .{ .err = err, .sqlite = self._engine.lastError() });
         self._request.setError(err);
     };
@@ -291,7 +291,7 @@ pub fn runUpdate(self: *IDBCursor, request: *IDBRequest, key: []const u8, clone:
         request.setError(err);
         return;
     };
-    try request.setValue(try Key.decodeToJs(exec.call_arena, exec.js.local.?, key));
+    try request.setValue(try Key.decodeToJs(self._txn._request_arena.allocator(), exec.js.local.?, key));
 }
 
 pub fn delete(self: *IDBCursor, exec: *Execution) !*IDBRequest {
@@ -331,11 +331,11 @@ fn getSource(self: *const IDBCursor) Source {
 }
 
 // Seek the next record and stage it as the request result. The engine dupes
-// the row onto the per-call scratch arena; position() then copies it into the
+// the row onto the request arena; position() then copies it into the
 // cursor's reused buffers (which must survive across event-loop turns).
-fn iterate(self: *IDBCursor, seek: Seek, offset: u32, exec: *Execution) !void {
+fn iterate(self: *IDBCursor, seek: Seek, offset: u32) !void {
     const reverse = self._direction.reverse();
-    const arena = exec.call_arena;
+    const arena = self._txn._request_arena.allocator();
     const store_id = self._store._store_id;
 
     if (self._index_id) |index_id| {

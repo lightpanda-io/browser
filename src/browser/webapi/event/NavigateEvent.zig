@@ -261,7 +261,7 @@ fn scroll(self: *NavigateEvent, frame: *Frame) Thrown {
         false;
     if (!committed) {
         return .{ .exception = local.newException(
-            DOMException.init("scroll() may only be called once the navigation has committed", "InvalidStateError"),
+            DOMException.init("scroll() may not be called before commit.", "InvalidStateError"),
         ) };
     }
 

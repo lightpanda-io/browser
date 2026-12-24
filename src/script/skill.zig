@@ -219,6 +219,7 @@ fn note(tool: browser_tools.Tool) []const u8 {
         .callPageTool => "Runs a tool the page registered through WebMCP; returns its text result.",
         .getCookies => "Returns an array of cookie objects for the page's host, HttpOnly ones included; `[]` when none match.",
         .setCookies => "Takes the array `getCookies` returns, so `page.setCookies({ cookies: saved })` restores a login, HttpOnly cookies included. Not recorded: cookie values stay out of saved scripts.",
+        .getClipboard => "Returns the text currently in the browser's clipboard (e.g. after clicking a Copy button), or `\"\"` when empty.",
         .search, .markdown, .html, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .consoleLogs, .getUrl, .getEnv, .popups, .pageTools => "",
     };
 }
@@ -329,7 +330,7 @@ const prose_tail =
     \\| `extract is not defined` (or click/fill/…) | These are methods on the page object, not globals → `const page = new Page(); await page.goto(url); page.extract(...)` |
     \\| `Page must be called with new` | `Page(...)` called without `new` → `const page = new Page();` |
     \\| `page is not navigated or has been closed` | A method on a fresh `new Page()` (or a closed page) → `await page.goto(url)` first |
-    \\| `page handle is no longer valid` | A `goto` on the **same** page closed it and has not succeeded: still in flight (not awaited), failed, or timed out → `await page.goto(...)` before using it (a successful `goto` rebinds the handle). Sibling pages from other `new Page()` calls stay valid. |
+    \\| `page handle is no longer valid` | A `goto` on the **same** page closed it and has not succeeded: still in flight (not awaited), failed, or timed out before the document started loading → `await page.goto(...)` before using it (a successful `goto`, or one that times out after parsing started, binds the handle). Sibling pages from other `new Page()` calls stay valid. |
     \\| `document is not defined` | DOM API in script context → use `page.extract` or `page.evaluate` |
     \\| `[object Promise]` where an evaluate result should be | `page.evaluate` is async → `await page.evaluate(...)` |
     \\| `require is not defined` | Not Node.js |

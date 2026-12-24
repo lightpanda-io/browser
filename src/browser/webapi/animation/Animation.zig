@@ -16,6 +16,9 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+const std = @import("std");
+const Element = @import("../Element.zig");
+const Document = @import("../Document.zig");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
@@ -46,6 +49,8 @@ _arena: *lp.Arena,
 
 _effect: ?js.Object.Global = null,
 _timeline: ?*DocumentTimeline,
+_target: *Element,
+_document: *Document,
 _ready_resolver: ?js.PromiseResolver.Global = null,
 _finished_resolver: ?js.PromiseResolver.Global = null,
 _startTime: ?f64 = null,
@@ -56,19 +61,30 @@ _playState: PlayState = .idle,
 // .running => .finished after 10ms when update() is callback.
 //
 // TODO add support for effect; the timeline is stored but drives nothing
-pub fn init(timeline: ?*DocumentTimeline, frame: *Frame) !*Animation {
+pub fn init(target: *Element, timeline: *DocumentTimeline, frame: *Frame) !*Animation {
     const arena = try frame.getArena("Animation");
     errdefer arena.release();
 
-    return frame._factory.eventTargetWithAllocator(arena.allocator(), Animation{
+    const document = timeline._document;
+    try document._animations.ensureUnusedCapacity(frame.page_arena, 1);
+    const animation = try frame._factory.eventTargetWithAllocator(arena.allocator(), Animation{
         ._proto = undefined,
         ._frame = frame.handle(),
         ._arena = arena,
         ._timeline = timeline,
+        ._target = target,
+        ._document = document,
     });
+    document._animations.appendAssumeCapacity(animation);
+    return animation;
 }
 
 pub fn deinit(self: *Animation, group: *PageGroup) void {
+    // The document index borrows the animation. The scheduler and JS own its lifetime.
+    const animations = &self._document._animations;
+    if (std.mem.findScalar(*Animation, animations.items, self)) |i| {
+        _ = animations.orderedRemove(i);
+    }
     group.event_listeners.removeTarget(self.asEventTarget());
     self._arena.release();
 }

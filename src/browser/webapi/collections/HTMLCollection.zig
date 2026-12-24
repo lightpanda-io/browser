@@ -20,11 +20,16 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../js/js.zig");
-const PageGroup = @import("../../PageGroup.zig");
-const Factory = @import("../../Factory.zig");
 const Frame = @import("../../Frame.zig");
+const Factory = @import("../../Factory.zig");
+const PageGroup = @import("../../PageGroup.zig");
+
+const Node = @import("../Node.zig");
 const Element = @import("../Element.zig");
+
 const NodeLive = @import("node_live.zig").NodeLive;
+
+const String = lp.String;
 
 const Mode = enum {
     tag,
@@ -50,6 +55,25 @@ const HTMLCollection = @This();
 
 pub const _prototype_root = true;
 
+// Finds the collection getElementsByTagName already returned for a root and
+// name. The name is as the caller wrote it: 'P' and 'p' are two collections.
+pub const TagNameLookup = std.HashMapUnmanaged(TagNameKey, *HTMLCollection, TagNameContext, std.hash_map.default_max_load_percentage);
+
+const TagNameKey = struct {
+    root: *Node,
+    name: String,
+};
+
+const TagNameContext = struct {
+    pub fn hash(_: TagNameContext, key: TagNameKey) u64 {
+        return std.hash.Wyhash.hash(@intFromPtr(key.root), key.name.str());
+    }
+
+    pub fn eql(_: TagNameContext, a: TagNameKey, b: TagNameKey) bool {
+        return a.root == b.root and a.name.eql(b.name);
+    }
+};
+
 _data: union(Mode) {
     tag: NodeLive(.tag),
     tag_name: NodeLive(.tag_name),
@@ -74,8 +98,14 @@ _rc: lp.RC = .{},
 // last release can dispatch deinit through either pointer. The root must
 // know its allocation shape to destroy the right thing.
 _chained: enum(u8) { standalone, form_controls, options } = .standalone,
+// Our entry in PageGroup.tag_name_collections, if we have one.
+_tag_name_key: ?TagNameKey = null,
 
 pub fn deinit(self: *HTMLCollection, group: *PageGroup) void {
+    if (self._tag_name_key) |key| {
+        // before the filter's arena goes, it can own key.name
+        _ = group.tag_name_collections.remove(key);
+    }
     switch (self._data) {
         .empty => {},
         inline else => |*impl| impl.deinit(),

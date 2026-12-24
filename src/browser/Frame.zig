@@ -259,6 +259,9 @@ _ongoing_navigate: ?OngoingNavigation = null,
 // for the very common case where we're sure there isn't any.
 _maybe_meta_refresh: bool = false,
 
+// See Window.print
+_print_state: enum { idle, requested, printing } = .idle,
+
 // The URL of the current frame
 url: [:0]const u8 = "about:blank",
 
@@ -1807,6 +1810,11 @@ fn _documentIsComplete(self: *Frame) !void {
     }
 
     self.notifyParentLoadComplete();
+
+    // Last: an afterprint handler often removes the frame or closes the window.
+    if (self._print_state == .requested) {
+        try Window.firePrintEvents(self);
+    }
 }
 
 fn notifyParentLoadComplete(self: *Frame) void {

@@ -34,6 +34,11 @@
     testing.expectEqual('', navigator.vendor);
   });
   testing.expectEqual('Gecko', navigator.product);
+  testing.expectEqual('20030107', navigator.productSub);
+  testing.expectEqual('', navigator.vendorSub);
+  testing.diverges('We have no PDF viewer, and plugins is empty to match', () => {
+    testing.expectEqual(false, navigator.pdfViewerEnabled);
+  });
   testing.expectEqual(false, navigator.javaEnabled());
   testing.diverges('Chrome reports webdriver while automated; we never do', () => {
     testing.expectEqual(false, navigator.webdriver);
@@ -61,6 +66,7 @@
     'userAgent', 'appName', 'appCodeName', 'appVersion', 'platform',
     'language', 'languages', 'onLine', 'cookieEnabled', 'hardwareConcurrency',
     'deviceMemory', 'maxTouchPoints', 'vendor', 'product', 'webdriver',
+    'productSub', 'vendorSub', 'pdfViewerEnabled',
     'plugins', 'mimeTypes', 'doNotTrack',
   ]) {
     expectNativeAccessor(name);
