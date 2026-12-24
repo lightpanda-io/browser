@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../../testing.js"></script>
+</head>
+
+<!-- An SVG element has the GlobalEventHandlers an HTML element has, and its
+     onclick="..." attributes run -->
+<svg id=icon width=20 height=20><g id=parsed onclick="window.parsedRan = (window.parsedRan || 0) + 1"><rect width=20 height=20 /></g></svg>
+
+<script id=svg_event_handlers>
+{
+  const SVG = 'http://www.w3.org/2000/svg';
+  const g = document.createElementNS(SVG, 'g');
+  const got = [
+    SVGElement.prototype.hasOwnProperty('onclick'),
+    SVGElement.prototype.hasOwnProperty('onpointerdown'),
+    'onclick' in Element.prototype,
+    g.onclick,
+    g.onwheel,
+  ];
+
+  // a property
+  let clicks = 0;
+  g.onclick = () => clicks++;
+  g.dispatchEvent(new Event('click'));
+  got.push(clicks);
+
+  // a content attribute, compiled into the property
+  g.setAttribute('onmousedown', 'window.downRan = true');
+  got.push(typeof g.onmousedown);
+  g.dispatchEvent(new Event('mousedown'));
+  got.push(window.downRan === true);
+  g.removeAttribute('onmousedown');
+  got.push(g.onmousedown);
+
+  // one the parser set
+  document.getElementById('parsed').dispatchEvent(new Event('click', { bubbles: true }));
+  got.push(window.parsedRan);
+
+  // the prefixed animation events, whose types are camel case
+  const div = document.createElement('div');
+  let ended = 0;
+  div.onwebkitanimationend = () => ended++;
+  div.dispatchEvent(new Event('webkitAnimationEnd'));
+  div.dispatchEvent(new Event('webkitanimationend'));
+  g.setAttribute('onwebkittransitionend', 'window.transitionRan = true');
+  g.dispatchEvent(new Event('webkitTransitionEnd'));
+  got.push(ended, window.transitionRan === true, document.onwebkitanimationstart, window.onwebkitanimationiteration);
+
+  const want = 'true,true,false,null,null,1,function,true,null,1,1,true,null,null';
+  testing.expectEqual(want, got.map(String).join(','));
+  window.svgHandlersGot = got.map(String).join(',');
+}
+</script>

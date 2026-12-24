@@ -42,6 +42,8 @@ pub const ClipPath = @import("svg/ClipPath.zig");
 pub const GradientElement = @import("svg/GradientElement.zig");
 
 const HtmlElement = @import("Html.zig");
+const EventTarget = @import("../EventTarget.zig");
+const global_event_handlers = @import("../global_event_handlers.zig");
 const DOMStringMap = @import("DOMStringMap.zig");
 
 const String = lp.String;
@@ -157,6 +159,19 @@ pub fn asElement(self: *Svg) *Element {
 pub fn asNode(self: *Svg) *Node {
     return self.asElement().asNode();
 }
+pub fn asEventTarget(self: *Svg) *EventTarget {
+    return self.asElement().asEventTarget();
+}
+
+// An event handler content attribute (onclick="...") sets the handler to its
+// uncompiled source, as on an HTML element; `value` is the stored attribute
+// value.
+pub fn eventHandlerAttributeChanged(self: *Svg, name: []const u8, value: ?[]const u8, frame: *Frame) !void {
+    if (global_event_handlers.isEventHandler(name) == false) {
+        return;
+    }
+    return frame._event_manager.setHandlerSource(self.asEventTarget(), global_event_handlers.eventType(name), value);
+}
 
 // The nearest ancestor <svg> element, null when this is the outermost svg.
 fn getOwnerSvgElement(self: *Svg) ?*Graphics.Svg {
@@ -213,6 +228,108 @@ pub const JsApi = struct {
         pub const name = "SVGElement";
         pub var class_id: bridge.ClassId = undefined;
     };
+
+    // GlobalEventHandlers and DocumentAndElementEventHandlers, as on HTMLElement
+    pub const onabort = EventTarget.handlerAccessor(Svg, "abort");
+    pub const onanimationcancel = EventTarget.handlerAccessor(Svg, "animationcancel");
+    pub const onanimationend = EventTarget.handlerAccessor(Svg, "animationend");
+    pub const onanimationiteration = EventTarget.handlerAccessor(Svg, "animationiteration");
+    pub const onanimationstart = EventTarget.handlerAccessor(Svg, "animationstart");
+    pub const onauxclick = EventTarget.handlerAccessor(Svg, "auxclick");
+    pub const onbeforeinput = EventTarget.handlerAccessor(Svg, "beforeinput");
+    pub const onbeforematch = EventTarget.handlerAccessor(Svg, "beforematch");
+    pub const onbeforetoggle = EventTarget.handlerAccessor(Svg, "beforetoggle");
+    pub const onblur = EventTarget.handlerAccessor(Svg, "blur");
+    pub const oncancel = EventTarget.handlerAccessor(Svg, "cancel");
+    pub const oncanplay = EventTarget.handlerAccessor(Svg, "canplay");
+    pub const oncanplaythrough = EventTarget.handlerAccessor(Svg, "canplaythrough");
+    pub const onchange = EventTarget.handlerAccessor(Svg, "change");
+    pub const onclick = EventTarget.handlerAccessor(Svg, "click");
+    pub const onclose = EventTarget.handlerAccessor(Svg, "close");
+    pub const oncommand = EventTarget.handlerAccessor(Svg, "command");
+    pub const oncontentvisibilityautostatechange = EventTarget.handlerAccessor(Svg, "contentvisibilityautostatechange");
+    pub const oncontextlost = EventTarget.handlerAccessor(Svg, "contextlost");
+    pub const oncontextmenu = EventTarget.handlerAccessor(Svg, "contextmenu");
+    pub const oncontextrestored = EventTarget.handlerAccessor(Svg, "contextrestored");
+    pub const oncopy = EventTarget.handlerAccessor(Svg, "copy");
+    pub const oncuechange = EventTarget.handlerAccessor(Svg, "cuechange");
+    pub const oncut = EventTarget.handlerAccessor(Svg, "cut");
+    pub const ondblclick = EventTarget.handlerAccessor(Svg, "dblclick");
+    pub const ondrag = EventTarget.handlerAccessor(Svg, "drag");
+    pub const ondragend = EventTarget.handlerAccessor(Svg, "dragend");
+    pub const ondragenter = EventTarget.handlerAccessor(Svg, "dragenter");
+    pub const ondragleave = EventTarget.handlerAccessor(Svg, "dragleave");
+    pub const ondragover = EventTarget.handlerAccessor(Svg, "dragover");
+    pub const ondragstart = EventTarget.handlerAccessor(Svg, "dragstart");
+    pub const ondrop = EventTarget.handlerAccessor(Svg, "drop");
+    pub const ondurationchange = EventTarget.handlerAccessor(Svg, "durationchange");
+    pub const onemptied = EventTarget.handlerAccessor(Svg, "emptied");
+    pub const onended = EventTarget.handlerAccessor(Svg, "ended");
+    pub const onerror = EventTarget.handlerAccessor(Svg, "error");
+    pub const onfocus = EventTarget.handlerAccessor(Svg, "focus");
+    pub const onformdata = EventTarget.handlerAccessor(Svg, "formdata");
+    pub const onfullscreenchange = EventTarget.handlerAccessor(Svg, "fullscreenchange");
+    pub const onfullscreenerror = EventTarget.handlerAccessor(Svg, "fullscreenerror");
+    pub const ongotpointercapture = EventTarget.handlerAccessor(Svg, "gotpointercapture");
+    pub const oninput = EventTarget.handlerAccessor(Svg, "input");
+    pub const oninvalid = EventTarget.handlerAccessor(Svg, "invalid");
+    pub const onkeydown = EventTarget.handlerAccessor(Svg, "keydown");
+    pub const onkeypress = EventTarget.handlerAccessor(Svg, "keypress");
+    pub const onkeyup = EventTarget.handlerAccessor(Svg, "keyup");
+    pub const onload = EventTarget.handlerAccessor(Svg, "load");
+    pub const onloadeddata = EventTarget.handlerAccessor(Svg, "loadeddata");
+    pub const onloadedmetadata = EventTarget.handlerAccessor(Svg, "loadedmetadata");
+    pub const onloadstart = EventTarget.handlerAccessor(Svg, "loadstart");
+    pub const onlostpointercapture = EventTarget.handlerAccessor(Svg, "lostpointercapture");
+    pub const onmousedown = EventTarget.handlerAccessor(Svg, "mousedown");
+    pub const onmouseenter = EventTarget.handlerAccessor(Svg, "mouseenter");
+    pub const onmouseleave = EventTarget.handlerAccessor(Svg, "mouseleave");
+    pub const onmousemove = EventTarget.handlerAccessor(Svg, "mousemove");
+    pub const onmouseout = EventTarget.handlerAccessor(Svg, "mouseout");
+    pub const onmouseover = EventTarget.handlerAccessor(Svg, "mouseover");
+    pub const onmouseup = EventTarget.handlerAccessor(Svg, "mouseup");
+    pub const onpaste = EventTarget.handlerAccessor(Svg, "paste");
+    pub const onpause = EventTarget.handlerAccessor(Svg, "pause");
+    pub const onplay = EventTarget.handlerAccessor(Svg, "play");
+    pub const onplaying = EventTarget.handlerAccessor(Svg, "playing");
+    pub const onpointercancel = EventTarget.handlerAccessor(Svg, "pointercancel");
+    pub const onpointerdown = EventTarget.handlerAccessor(Svg, "pointerdown");
+    pub const onpointerenter = EventTarget.handlerAccessor(Svg, "pointerenter");
+    pub const onpointerleave = EventTarget.handlerAccessor(Svg, "pointerleave");
+    pub const onpointermove = EventTarget.handlerAccessor(Svg, "pointermove");
+    pub const onpointerout = EventTarget.handlerAccessor(Svg, "pointerout");
+    pub const onpointerover = EventTarget.handlerAccessor(Svg, "pointerover");
+    pub const onpointerrawupdate = EventTarget.handlerAccessor(Svg, "pointerrawupdate");
+    pub const onpointerup = EventTarget.handlerAccessor(Svg, "pointerup");
+    pub const onprogress = EventTarget.handlerAccessor(Svg, "progress");
+    pub const onratechange = EventTarget.handlerAccessor(Svg, "ratechange");
+    pub const onreset = EventTarget.handlerAccessor(Svg, "reset");
+    pub const onresize = EventTarget.handlerAccessor(Svg, "resize");
+    pub const onscroll = EventTarget.handlerAccessor(Svg, "scroll");
+    pub const onscrollend = EventTarget.handlerAccessor(Svg, "scrollend");
+    pub const onsecuritypolicyviolation = EventTarget.handlerAccessor(Svg, "securitypolicyviolation");
+    pub const onseeked = EventTarget.handlerAccessor(Svg, "seeked");
+    pub const onseeking = EventTarget.handlerAccessor(Svg, "seeking");
+    pub const onselect = EventTarget.handlerAccessor(Svg, "select");
+    pub const onselectionchange = EventTarget.handlerAccessor(Svg, "selectionchange");
+    pub const onselectstart = EventTarget.handlerAccessor(Svg, "selectstart");
+    pub const onslotchange = EventTarget.handlerAccessor(Svg, "slotchange");
+    pub const onstalled = EventTarget.handlerAccessor(Svg, "stalled");
+    pub const onsubmit = EventTarget.handlerAccessor(Svg, "submit");
+    pub const onsuspend = EventTarget.handlerAccessor(Svg, "suspend");
+    pub const ontimeupdate = EventTarget.handlerAccessor(Svg, "timeupdate");
+    pub const ontoggle = EventTarget.handlerAccessor(Svg, "toggle");
+    pub const ontransitioncancel = EventTarget.handlerAccessor(Svg, "transitioncancel");
+    pub const ontransitionend = EventTarget.handlerAccessor(Svg, "transitionend");
+    pub const ontransitionrun = EventTarget.handlerAccessor(Svg, "transitionrun");
+    pub const ontransitionstart = EventTarget.handlerAccessor(Svg, "transitionstart");
+    pub const onvolumechange = EventTarget.handlerAccessor(Svg, "volumechange");
+    pub const onwaiting = EventTarget.handlerAccessor(Svg, "waiting");
+    pub const onwebkitanimationend = EventTarget.handlerAccessor(Svg, "webkitAnimationEnd");
+    pub const onwebkitanimationiteration = EventTarget.handlerAccessor(Svg, "webkitAnimationIteration");
+    pub const onwebkitanimationstart = EventTarget.handlerAccessor(Svg, "webkitAnimationStart");
+    pub const onwebkittransitionend = EventTarget.handlerAccessor(Svg, "webkitTransitionEnd");
+    pub const onwheel = EventTarget.handlerAccessor(Svg, "wheel");
 
     //  Overrides el.className to return a readonly AnimatedString
     pub const className = bridge.accessor(_className, null, .{});
