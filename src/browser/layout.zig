@@ -2114,9 +2114,10 @@ pub const Anchor = struct {
                 offset -= bottom;
             } else if (end != null and style_manager.margin(el, .top) == .auto) {
                 // Pinned on both sides: an auto margin takes what its height
-                // leaves between them, as on the horizontal axis
+                // leaves between them, below 0 when it's taller (unlike the
+                // horizontal axis, CSS 2 §10.6.4)
                 const free = containingSize(base, axis, owner) - offset - resolveInset(end.?, base, axis, owner) - boxSize(el, axis, owner);
-                offset += if (style_manager.margin(el, .bottom) == .auto) @max(0, free) / 2 else @max(0, free - bottom);
+                offset += if (style_manager.margin(el, .bottom) == .auto) free / 2 else free - bottom;
             } else {
                 offset += top;
             }

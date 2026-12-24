@@ -438,6 +438,13 @@
   testing.expectEqual(0, top('bm-a-tall'));
   testing.expectEqual(200, rect('bm-a-tall').height);
 
+  // One taller than the room hangs out of both ends, unlike a wider one
+  wrap.innerHTML = '<div id="bm-a-cb" style="position: relative; height: 100px">' +
+    '<div id="bm-a-over" style="position: absolute; inset: 0; width: 100px; height: 250px; margin: auto"></div>' +
+    '<div id="bm-a-over-top" style="position: absolute; inset: 0; width: 100px; height: 250px; margin: auto 0 30px"></div></div>';
+  testing.expectEqual(-75, top('bm-a-over'));
+  testing.expectEqual(-180, top('bm-a-over-top'));
+
   // A write centres it, and puts it back
   wrap.innerHTML = '<div id="bm-a-write" style="width: 100px; height: 10px"></div>';
   testing.expectEqual(0, left('bm-a-write'));
