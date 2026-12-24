@@ -59,7 +59,9 @@
   .style-then-font { font-style: italic; font: 12px serif; }
   .font-important { font-style: oblique !important; font: 12px serif; }
   .font-var { --f: 13px/20px Arial; font: var(--f); }
-  .glued-var { --w: 3px; border-left: var(--w)solid red; --s: "hi"; --i: foo; --glued-string: var(--s)bar; --glued-hash: var(--w)#fff; --glued-dot: var(--w).5px; --glued-ident: var(--i)bar; }
+  .glued-var { --w: 3px; border-left: var(--w)solid red; --s: "hi"; --i: foo; --glued-string: var(--s)bar; --glued-hash: var(--w)#fff; --glued-dot: var(--w)0.5px; --glued-ident: var(--i)bar;
+    --h: #fff; --t1: a; --t2: b; --v: 5; --fn: f; --glued-empty: var(--i)var(--missing,); --glued-vars: var(--i)var(--s); --glued-vars-hash: var(--w)var(--h);
+    --glued-between-empty: var(--t1)var(--missing,)var(--t2); --glued-percent: var(--v)%; --glued-args: var(--fn)(1, 2, 3); }
   .glued-calc { --w: 100px; width: calc(var(--w)- 20px); }
   .font-broken { font: var(--missing); }
   .flex-two { flex: 2; }
@@ -220,6 +222,14 @@
   // .5px is kept as 0.5px: without the comment it would read as 3px0
   testing.expectEqual('3px/**/0.5px', glued.getPropertyValue('--glued-dot'));
   testing.expectEqual('foo/**/bar', glued.getPropertyValue('--glued-ident'));
+  // Two var()s: what the second expands to decides, an empty one leaves
+  // nothing to separate
+  testing.expectEqual('foo', glued.getPropertyValue('--glued-empty'));
+  testing.expectEqual('foo"hi"', glued.getPropertyValue('--glued-vars'));
+  testing.expectEqual('3px#fff', glued.getPropertyValue('--glued-vars-hash'));
+  testing.expectEqual('a/**/b', glued.getPropertyValue('--glued-between-empty'));
+  testing.expectEqual('5/**/%', glued.getPropertyValue('--glued-percent'));
+  testing.expectEqual('f/**/(1, 2, 3)', glued.getPropertyValue('--glued-args'));
   // calc() with no space before its -: invalid, so auto (not 80px)
   testing.expectEqual(200, $('#glued-calc').getBoundingClientRect().width);
 

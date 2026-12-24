@@ -11829,18 +11829,42 @@ const Var = struct {
         // a space keeps it from its neighbours (var(--w)solid). Off for a
         // custom property's own value, which keeps its tokens as written.
         separate: bool = true,
+        // In a custom property's value: a var() ended in an ident. What
+        // comes next gets an empty comment before it if it would run into
+        // it, as Chrome serializes them (foo/**/bar): known only once
+        // something's written, a var() after it may be empty.
+        pending_comment: bool = false,
 
         fn last(self: *const Out) ?u8 {
             return if (self.len == 0) null else self.buf[self.len - 1];
         }
 
         fn append(self: *Out, text: []const u8) bool {
+            if (text.len == 0) {
+                return true;
+            }
+            if (self.pending_comment) {
+                self.pending_comment = false;
+                if (glues(text) and self.append("/**/") == false) {
+                    return false;
+                }
+            }
             if (text.len > self.buf.len - self.len) {
                 return false;
             }
             @memcpy(self.buf[self.len..][0..text.len], text);
             self.len += text.len;
             return true;
+        }
+
+        // What an ident before it would run into: an ident or a number, a
+        // %, a function's arguments
+        fn glues(text: []const u8) bool {
+            return switch (text[0]) {
+                '%', '(' => true,
+                '.' => text.len > 1 and std.ascii.isDigit(text[1]),
+                else => isIdent(text[0]),
+            };
         }
     };
 
@@ -12670,8 +12694,10 @@ fn expandVars(self: *StyleManager, el: *Element, reach: Memos, value: []const u8
             }
         }
         const mark = out.len;
+        const pending = out.pending_comment;
         if (self.expandVar(el, reach, name, out, depth) == false) {
             out.len = mark;
+            out.pending_comment = pending;
             const fallback = args[(comma orelse return false) + 1 ..];
             if (self.expandVars(el, reach, std.mem.trim(u8, fallback, &std.ascii.whitespace), out, depth) == false) {
                 return false;
@@ -12679,13 +12705,13 @@ fn expandVars(self: *StyleManager, el: *Element, reach: Memos, value: []const u8
         }
         rest = rest[end + 1 ..];
         // A var() ends a token: var(--w)solid is a width, then solid. In a
-        // custom property's value, two idents meeting get an empty comment
-        // between them, as Chrome serializes them (foo/**/bar).
-        if (rest.len > 0) {
-            const space: []const u8 = if (out.separate)
-                (if (Var.startsToken(rest)) " " else "")
-            else if (out.last()) |c| (if (Var.isIdent(c) and Var.isIdent(rest[0])) "/**/" else "") else "";
-            if (out.append(space) == false) {
+        // custom property's value, see Out.pending_comment.
+        if (out.separate == false) {
+            if (out.last()) |c| {
+                if (Var.isIdent(c)) out.pending_comment = true;
+            }
+        } else if (rest.len > 0 and Var.startsToken(rest)) {
+            if (out.append(" ") == false) {
                 return false;
             }
         }
