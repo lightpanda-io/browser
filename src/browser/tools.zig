@@ -1531,7 +1531,7 @@ const ValueEncoding = enum {
 };
 
 fn execEvaluate(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, arguments: ?std.json.Value, encoding: ValueEncoding) ToolError!ToolResult {
-    return (try beginEvaluate(arena, session, registry, try parseArgs(EvaluateParams, arena, arguments), .wait, encoding)).done;
+    return (try beginEvaluate(arena, session, registry, try parseArgs(EvaluateParams, arena, arguments), .wait, encoding, .primary)).state.done;
 }
 
 /// A page promise `startEvaluate` left pending, for `pollEvaluate`.
@@ -1545,25 +1545,32 @@ pub const EvaluateHandle = struct {
     timeout_ms: u32,
 };
 
-pub const StartedEvaluate = union(enum) {
-    done: ToolResult,
-    pending: EvaluateHandle,
+pub const StartedEvaluate = struct {
+    /// The frame `evaluate` ran in (may differ from the receiver after `url` navigates;
+    /// null when argument validation failed on an unnavigated receiver).
+    frame_id: ?u32,
+    state: union(enum) {
+        done: ToolResult,
+        pending: EvaluateHandle,
+    },
 };
 
 /// Run an `evaluate` without waiting on the promise it may return, so the
 /// agent script Runtime can keep several in flight. `arena` must outlive the
-/// pending handle.
+/// pending handle. `receiver_frame_id` scopes `url` navigation to that `Page`
+/// handle (null opens a fresh page without closing siblings).
 pub fn startEvaluate(
     arena: std.mem.Allocator,
     session: *lp.Session,
     registry: *NodeRegistry,
     arguments: ?std.json.Value,
+    receiver_frame_id: ?u32,
 ) ToolError!StartedEvaluate {
     const args = switch (try parsePreparedArgs(EvaluateParams, arena, .evaluate, arguments)) {
-        .invalid => |result| return .{ .done = result },
+        .invalid => |result| return .{ .frame_id = receiver_frame_id, .state = .{ .done = result } },
         .ok => |args| args,
     };
-    return beginEvaluate(arena, session, registry, args, .hand_back, .text);
+    return beginEvaluate(arena, session, registry, args, .hand_back, .text, .{ .frame = receiver_frame_id });
 }
 
 /// The result once the promise settled or its document went away, null while
@@ -1610,8 +1617,12 @@ fn beginEvaluate(
     args: EvaluateParams,
     on_pending: enum { wait, hand_back },
     encoding: ValueEncoding,
+    replace: ReplacePage,
 ) ToolError!StartedEvaluate {
-    const page = try ensurePage(arena, session, registry, args.url, args.timeout);
+    const page = try ensurePageInner(arena, session, registry, args.url, args.timeout, replace);
+    const prev_override = session._tool_frame_override;
+    if (replace == .frame) session.setToolFrameOverride(page._frame_id);
+    defer if (replace == .frame) session.setToolFrameOverride(prev_override);
 
     const prelude = bridgePrelude(arena, &session.bridge_store) catch return ToolError.OutOfMemory;
     _ = try runEval(arena, page, prelude, null, .default, .text);
@@ -1633,8 +1644,8 @@ fn beginEvaluate(
     var promise: ?lp.js.Promise.Global = null;
     const promise_wait: PromiseWait = if (on_pending == .hand_back) .{ .hand_back = &promise } else .{ .wait_ms = promise_timeout_ms };
     const result = try runEval(arena, page, block_script, iife_script, promise_wait, encoding);
-    if (promise) |p| return .{ .pending = .{ .frame_id = page._frame_id, .loader_id = page._loader_id, .promise = p, .save = args.save, .timeout_ms = promise_timeout_ms } };
-    return .{ .done = try finishEvaluate(arena, session, registry, page, args.save, result) };
+    if (promise) |p| return .{ .frame_id = page._frame_id, .state = .{ .pending = .{ .frame_id = page._frame_id, .loader_id = page._loader_id, .promise = p, .save = args.save, .timeout_ms = promise_timeout_ms } } };
+    return .{ .frame_id = page._frame_id, .state = .{ .done = try finishEvaluate(arena, session, registry, page, args.save, result) } };
 }
 
 /// What follows the script's own result: the `lp` bridge, `save=`, and any
@@ -2909,16 +2920,31 @@ pub fn renderJson(arena: std.mem.Allocator, value: anytype, options: std.json.St
     return std.json.Stringify.valueAlloc(arena, value, options) catch ToolError.InternalError;
 }
 
+const ReplacePage = union(enum) {
+    /// MCP / single-page tools: replace the session's primary page.
+    primary,
+    /// PandaScript `Page` handle: replace only that frame (null opens a fresh page).
+    frame: ?u32,
+};
+
 fn ensurePage(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, url: ?[:0]const u8, timeout: ?u32) ToolError!*lp.Frame {
+    return ensurePageInner(arena, session, registry, url, timeout, .primary);
+}
+
+fn ensurePageInner(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, url: ?[:0]const u8, timeout: ?u32, replace: ReplacePage) ToolError!*lp.Frame {
+    const base: ?*lp.Frame = switch (replace) {
+        .primary => session.currentFrame(),
+        .frame => |fid| if (fid) |id| if (session.livePage(id)) |p| &p.frame else null else null,
+    };
     if (url) |raw| {
-        const u = try resolveNavigationUrl(arena, session.currentFrame(), raw);
-        if (session.currentFrame()) |frame| {
+        const u = try resolveNavigationUrl(arena, base, raw);
+        if (base) |frame| {
             if (isHere(frame, u)) return frame;
             if (try navigateFragment(frame, u)) return frame;
         }
-        _ = try performGoto(session, registry, u, .{ .timeout = timeout });
+        return (try performGotoPage(session, registry, u, .{ .timeout = timeout, .close = replace })).frame;
     }
-    return session.currentFrame() orelse ToolError.FrameNotLoaded;
+    return base orelse ToolError.FrameNotLoaded;
 }
 
 /// Navigations wait only for `load` — the fast snapshot. Content rendered by
@@ -3086,14 +3112,28 @@ pub fn startGoto(
 const PerformGotoOpts = struct {
     timeout: ?u32 = null,
     wait_until: lp.Config.WaitUntil = default_nav_wait,
+    close: ReplacePage = .primary,
+};
+
+const PerformGotoResult = struct {
+    result: lp.Session.Runner.WaitResult,
+    frame: *lp.Frame,
 };
 
 fn performGoto(session: *lp.Session, registry: *NodeRegistry, url: [:0]const u8, opts: PerformGotoOpts) ToolError!lp.Session.Runner.WaitResult {
-    if (session.primaryPage()) |old_page| {
-        registry.reset();
-        old_page.close();
+    return (try performGotoPage(session, registry, url, opts)).result;
+}
+
+fn performGotoPage(session: *lp.Session, registry: *NodeRegistry, url: [:0]const u8, opts: PerformGotoOpts) ToolError!PerformGotoResult {
+    switch (opts.close) {
+        .primary => if (session.primaryPage()) |old_page| {
+            registry.reset();
+            old_page.close();
+        },
+        .frame => |fid| if (fid) |id| closePage(session, registry, id),
     }
     const page = try openPage(session, url);
+    errdefer if (opts.close == .frame) closePage(session, registry, page.frame_id);
 
     var runner = session.runner(.{});
     const condition = lp.Session.Runner.WaitCondition{ .frame_id = page.frame_id, .until = opts.wait_until };
@@ -3106,7 +3146,7 @@ fn performGoto(session: *lp.Session, registry: *NodeRegistry, url: [:0]const u8,
     const frame = page.frame() orelse return ToolError.NavigationFailed;
     if (frame._last_navigate_error != null) return ToolError.NavigationFailed;
     if (result == .timeout and frame._parse_state == .pre) return ToolError.NavigationTimeout;
-    return result;
+    return .{ .result = result, .frame = frame };
 }
 
 fn resolveNodeAndPage(session: *lp.Session, registry: *NodeRegistry, node_id: NodeRegistry.Id) ToolError!NodeAndPage {
