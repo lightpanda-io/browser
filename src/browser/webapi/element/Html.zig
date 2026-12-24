@@ -715,7 +715,7 @@ pub fn eventHandlerAttributeChanged(self: *HtmlElement, name: []const u8, value:
     if (global_event_handlers.isEventHandler(name) == false) {
         return;
     }
-    return frame._event_manager.setHandlerSource(element.asEventTarget(), name[2..], value);
+    return frame._event_manager.setHandlerSource(element.asEventTarget(), global_event_handlers.eventType(name), value);
 }
 
 // HTML "rules for parsing integers", for callers that want an i32 (tabindex);
@@ -1564,6 +1564,10 @@ pub const JsApi = struct {
     pub const ontransitionstart = EventTarget.handlerAccessor(HtmlElement, "transitionstart");
     pub const onvolumechange = EventTarget.handlerAccessor(HtmlElement, "volumechange");
     pub const onwaiting = EventTarget.handlerAccessor(HtmlElement, "waiting");
+    pub const onwebkitanimationend = EventTarget.handlerAccessor(HtmlElement, "webkitAnimationEnd");
+    pub const onwebkitanimationiteration = EventTarget.handlerAccessor(HtmlElement, "webkitAnimationIteration");
+    pub const onwebkitanimationstart = EventTarget.handlerAccessor(HtmlElement, "webkitAnimationStart");
+    pub const onwebkittransitionend = EventTarget.handlerAccessor(HtmlElement, "webkitTransitionEnd");
     pub const onwheel = EventTarget.handlerAccessor(HtmlElement, "wheel");
 };
 

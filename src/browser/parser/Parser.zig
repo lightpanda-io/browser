@@ -737,9 +737,7 @@ fn _addAttrsIfMissingCallback(self: *Parser, node: *Node, attributes: h5e.Attrib
             if (std.mem.eql(u8, name, "id") and node.isConnected()) {
                 try frame.addElementId(node._parent.?, element, element.getId().?);
             }
-            if (element.is(Element.Html)) |html| {
-                try html.eventHandlerAttributeChanged(name, element.getAttributeSafe(.wrap(name)), frame);
-            }
+            try element.eventHandlerAttributeChanged(name, element.getAttributeSafe(.wrap(name)), frame);
         }
     }
     element.noteStyleAttribute();
