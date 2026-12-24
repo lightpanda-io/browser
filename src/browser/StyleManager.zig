@@ -287,6 +287,10 @@ line_steps: if (lp.IS_TEST) usize else void = if (lp.IS_TEST) 0 else {},
 height_depth: u16 = 0,
 height_cut: bool = false,
 
+// Whether an element read so far has a percentage min-height or max-height
+// (see heightLimitPercents): most pages have none
+has_percent_height_limit: bool = false,
+
 // The sheet that emitted the highest document order. A rule appended to it,
 // or to a later sheet, stays last in cascade order.
 last_rule_sheet: ?*CSSStyleSheet = null,
@@ -6262,20 +6266,26 @@ pub fn widthLimits(self: *StyleManager, el: *Element) struct { min: ?BoxLength, 
     return .{ .min = self.widthLimit(el, min), .max = self.widthLimit(el, max) };
 }
 
-/// min-height and max-height: px, or a percentage of the containing block's
-/// height (layout.heightLimits resolves it). Null if there's no limit (aka auto).
-pub fn heightLimits(self: *StyleManager, el: *Element) struct { min: ?BoxLength, max: ?BoxLength } {
+/// min-height and max-height in px. Null if there's no limit (aka auto), and
+/// for a percentage: see heightLimitPercents.
+pub fn heightLimits(self: *StyleManager, el: *Element) struct { min: ?f64, max: ?f64 } {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .{ .min = null, .max = null };
     const min, const max = self.geometry.ownPair(self.arena.allocator(), el, "min_height", "max_height", self.frame);
     return .{ .min = self.heightLimit(el, min), .max = self.heightLimit(el, max) };
 }
 
-fn heightLimit(self: *StyleManager, el: *Element, length: Length) ?BoxLength {
-    if (length.percentage()) |percent| {
-        return .{ .percent = percent };
-    }
-    return .{ .px = @max(0, length.resolve(self, el) orelse return null) };
+fn heightLimit(self: *StyleManager, el: *Element, length: Length) ?f64 {
+    return @max(0, length.resolve(self, el) orelse return null);
+}
+
+/// min-height and max-height, where they're a percentage of the containing
+/// block's height. None is while has_percent_height_limit is false.
+pub fn heightLimitPercents(self: *StyleManager, el: *Element) struct { min: ?Percent, max: ?Percent } {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .{ .min = null, .max = null };
+    const min, const max = self.geometry.ownPair(self.arena.allocator(), el, "min_height", "max_height", self.frame);
+    return .{ .min = min.percentage(), .max = max.percentage() };
 }
 
 fn widthLimit(self: *StyleManager, el: *Element, length: Length) ?BoxLength {
@@ -9705,6 +9715,9 @@ const Geometry = struct {
     // attributes: author-level hints. Any declaration beats both, `height:
     // auto` included.
     pub fn finish(p: *Computed, el: *Element, frame: *Frame, priorities: *const Priorities(Declared)) void {
+        if (p.min_height.percentage() != null or p.max_height.percentage() != null) {
+            frame._style_manager.has_percent_height_limit = true;
+        }
         if (uaEdges(el, frame)) |ua| {
             inline for (.{ "top", "right", "bottom", "left" }, 0..) |side, i| {
                 if (priorities.get(@field(Field, "margin_" ++ side)) == 0) {
