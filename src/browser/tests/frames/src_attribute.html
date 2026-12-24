@@ -94,3 +94,45 @@
     testing.expectEqual(null, f.contentWindow);
   }
 </script>
+
+<!-- https://html.spec.whatwg.org/multipage/urls-and-fetching.html#matches-about:blank -->
+<script id=about_blank_with_query_and_fragment type=module>
+  {
+    const state = await testing.async();
+
+    const f = document.createElement('iframe');
+    f.src = 'about:blank?foo#bar';
+    let loads = 0;
+    f.onload = () => {
+      loads += 1;
+      if (loads === 1) {
+        testing.expectEqual('about:blank?foo#bar', f.contentWindow.location.href);
+        testing.expectEqual('?foo', f.contentWindow.location.search);
+        testing.expectEqual('#bar', f.contentWindow.location.hash);
+        // about:blank inherits its creator's origin
+        testing.expectEqual(window.origin, f.contentWindow.origin);
+        f.contentWindow.location.href = 'about:blank?second';
+        return;
+      }
+      state.resolve(f);
+    };
+    document.body.appendChild(f);
+
+    await state.done((f) => {
+      testing.expectEqual('about:blank?second', f.contentWindow.location.href);
+      testing.expectEqual('about:blank?second', f.contentDocument.URL);
+    });
+  }
+</script>
+
+<iframe src="about:blank" id=about_blank_plain></iframe>
+<iframe src="ABOUT:blank" id=about_blank_uppercase></iframe>
+<iframe src="about:blank#a b" id=about_blank_space></iframe>
+<script id=about_blank_is_normalized>
+  {
+    // The URL parser lowercases the scheme and encodes the fragment
+    testing.expectEqual('about:blank', $('#about_blank_plain').contentDocument.URL);
+    testing.expectEqual('about:blank', $('#about_blank_uppercase').contentDocument.URL);
+    testing.expectEqual('about:blank#a%20b', $('#about_blank_space').contentDocument.URL);
+  }
+</script>
