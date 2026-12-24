@@ -38,6 +38,7 @@ const FontFaceSet = @import("css/FontFaceSet.zig");
 const CSSStyleSheet = @import("css/CSSStyleSheet.zig");
 const StyleSheetList = @import("css/StyleSheetList.zig");
 const AdoptedStyleSheets = @import("css/AdoptedStyleSheets.zig");
+const Animation = @import("animation/Animation.zig");
 const DocumentTimeline = @import("animation/DocumentTimeline.zig");
 
 const Node = @import("Node.zig");
@@ -96,6 +97,7 @@ _style_sheets: ?*StyleSheetList = null,
 _implementation: ?*DOMImplementation = null,
 _fonts: ?*FontFaceSet = null,
 _timeline: ?*DocumentTimeline = null,
+_animations: std.ArrayList(*Animation) = .empty,
 _script_created_parser: ?Parser.Streaming = null,
 _close_requested: bool = false,
 // an execCommand is running: a nested one is refused
@@ -646,6 +648,31 @@ fn getImplementation(self: *Document, frame: *Frame) !*DOMImplementation {
     const impl = try frame._factory.create(DOMImplementation{ ._document = self });
     self._implementation = impl;
     return impl;
+}
+
+fn getAnimations(self: *Document, frame: *Frame) ![]*Animation {
+    return self.animationsIn(self.asNode(), true, frame);
+}
+
+// The running and paused animations that target `root` or, with `subtree`, a
+// node below it in the same tree (a shadow tree is a different one).
+pub fn animationsIn(self: *const Document, root: *const Node, subtree: bool, frame: *Frame) ![]*Animation {
+    if (self._animations.items.len == 0 or root.isConnected() == false) {
+        return &.{};
+    }
+
+    var result: std.ArrayList(*Animation) = .empty;
+    for (self._animations.items) |animation| {
+        switch (animation._playState) {
+            .running, .paused => {},
+            .idle, .finished => continue,
+        }
+        const target = animation._target.asNode();
+        if (target == root or (subtree and root.contains(target))) {
+            try result.append(frame.call_arena, animation);
+        }
+    }
+    return result.items;
 }
 
 pub fn getTimeline(self: *Document, frame: *Frame) !*DocumentTimeline {
@@ -2461,6 +2488,7 @@ pub const JsApi = struct {
     pub const activeElement = bridge.accessor(Document.getActiveElement, null, .{});
     pub const styleSheets = bridge.accessor(Document.getStyleSheets, null, .{});
     pub const fonts = bridge.accessor(Document.getFonts, null, .{});
+    pub const getAnimations = bridge.function(Document.getAnimations, .{});
     pub const timeline = bridge.accessor(Document.getTimeline, null, .{});
     pub const modelContext = bridge.accessor(Document.getModelContext, null, .{});
     pub const contentType = bridge.accessor(Document.getContentType, null, .{});

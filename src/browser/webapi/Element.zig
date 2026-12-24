@@ -1613,13 +1613,18 @@ pub fn querySelectorAll(self: *Element, input: []const u8, frame: *Frame) !*Sele
     return Selector.querySelectorAll(self.asNode(), input, frame) catch |err| Selector.mapErrorToDOM(err);
 }
 
-pub fn getAnimations(_: *const Element) []*Animation {
-    return &.{};
+const GetAnimationsOpts = struct {
+    subtree: bool = false,
+};
+fn getAnimations(self: *Element, opts_: ?GetAnimationsOpts, frame: *Frame) ![]*Animation {
+    const opts = opts_ orelse GetAnimationsOpts{};
+    const node = self.asNode();
+    return node.getDocument(frame).animationsIn(node, opts.subtree, frame);
 }
 
 pub fn animate(self: *Element, _: ?js.Object, _: ?js.Object, frame: *Frame) !*Animation {
     const timeline = try self.asNode().getDocument(frame).getTimeline(frame);
-    const animation = try Animation.init(timeline, frame);
+    const animation = try Animation.init(self, timeline, frame);
     try animation.play(frame);
     return animation;
 }
