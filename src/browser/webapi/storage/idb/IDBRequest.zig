@@ -280,6 +280,10 @@ pub fn fireSuccess(self: *IDBRequest, exec: *Execution) !void {
 
     self._ready_state = .done;
 
+    if (!exec.hasDirectListeners(self.asEventTarget(), "success")) {
+        return;
+    }
+
     const event = try Event.initTrusted(comptime .wrap("success"), null, exec.page);
     event.acquireRef();
     defer event.releaseRef(exec.page.group);
@@ -481,9 +485,13 @@ pub fn execute(self: *IDBRequest, exec: *Execution) !void {
 
     self._op = .none;
     switch (self._txn) {
-        .owned => |txn| try txn.ensureBegun(),
+        .owned => |txn| try txn.beginRequest(),
         .none, .borrowed => {},
     }
+    defer switch (self._txn) {
+        .owned => |txn| txn.endRequest(),
+        .none, .borrowed => {},
+    };
     switch (op) {
         .none => unreachable,
         .store_get => |o| try o.store.runGet(self, o.bounds, exec),
@@ -497,7 +505,7 @@ pub fn execute(self: *IDBRequest, exec: *Execution) !void {
         .index_get_key => |o| try o.index.runGetKey(self, o.bounds, exec),
         .index_get_all => |o| try o.index.runGetAll(self, o.args, o.mode, exec),
         .index_count => |o| try o.index.runCount(self, o.bounds, exec),
-        .cursor_iterate => |o| try o.cursor.runIterate(o.seek, o.offset, exec),
+        .cursor_iterate => |o| try o.cursor.runIterate(o.seek, o.offset),
         .cursor_update => |o| try o.cursor.runUpdate(self, o.key, o.value, exec),
         .cursor_delete => |o| try o.cursor.runDelete(self, o.key),
     }

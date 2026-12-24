@@ -29,6 +29,14 @@ const Engine = @This();
 
 conn: Sqlite.Conn,
 
+_stmt_add: ?Sqlite.Statement = null,
+_stmt_put_insert: ?Sqlite.Statement = null,
+_stmt_put_update: ?Sqlite.Statement = null,
+_stmt_add_index: ?Sqlite.Statement = null,
+_stmt_del_index_for_key: ?Sqlite.Statement = null,
+_stmt_savepoint: ?Sqlite.Statement = null,
+_stmt_release_savepoint: ?Sqlite.Statement = null,
+
 // A single sqlite connection backs every database of an origin, so only one
 // transaction (or open/delete) may hold it in a `begin`/`commit` bracket at a
 // time. `_gate_owner` is whoever currently holds it; contenders park their
@@ -167,12 +175,44 @@ pub fn open(path: [:0]const u8) !Engine {
         \\ ) without rowid;
         \\ create unique index if not exists idb_index_unique
         \\   on idb_index_records(index_id, key) where is_unique = 1;
+        \\ create index if not exists idb_index_records_pk
+        \\   on idb_index_records(index_id, primary_key);
     , .{});
     return .{ .conn = conn };
 }
 
 pub fn close(self: *Engine) void {
+    inline for (.{
+        "_stmt_add",
+        "_stmt_put_insert",
+        "_stmt_put_update",
+        "_stmt_add_index",
+        "_stmt_del_index_for_key",
+        "_stmt_savepoint",
+        "_stmt_release_savepoint",
+    }) |field| {
+        if (@field(self, field)) |stmt| {
+            stmt.deinit();
+            @field(self, field) = null;
+        }
+    }
     self.conn.close();
+}
+
+fn execCached(self: *Engine, slot: *?Sqlite.Statement, sql: []const u8, values: anytype) !void {
+    const stmt = slot.* orelse blk: {
+        const prepared = try self.conn.prepare(sql);
+        slot.* = prepared;
+        break :blk prepared;
+    };
+    defer {
+        stmt.reset() catch {};
+        stmt.clearBindings() catch {};
+    }
+    if (values.len > 0) {
+        try stmt.bind(values);
+    }
+    try stmt.stepToCompletion();
 }
 
 pub fn lastError(self: *const Engine) [:0]const u8 {
@@ -337,17 +377,29 @@ pub fn deleteObjectStore(self: *Engine, database_id: i64, name: []const u8) !voi
 }
 
 pub fn add(self: *Engine, object_store_id: i64, key: []const u8, value: []const u8) !void {
-    return self.conn.exec(
+    return self.execCached(
+        &self._stmt_add,
         "insert into idb_records (object_store_id, key, value) values (?1, ?2, ?3)",
         .{ object_store_id, key, value },
     );
 }
 
-pub fn put(self: *Engine, object_store_id: i64, key: []const u8, value: []const u8) !void {
-    return self.conn.exec(
-        \\ insert into idb_records (object_store_id, key, value) values (?1, ?2, ?3)
-        \\ on conflict(object_store_id, key) do update set value = ?3
-    , .{ object_store_id, key, value });
+// Returns true if an existing record was overwritten, false if freshly inserted.
+pub fn put(self: *Engine, object_store_id: i64, key: []const u8, value: []const u8) !bool {
+    try self.execCached(
+        &self._stmt_put_insert,
+        "insert into idb_records (object_store_id, key, value) values (?1, ?2, ?3) on conflict(object_store_id, key) do nothing",
+        .{ object_store_id, key, value },
+    );
+    if (self.conn.changes() > 0) {
+        return false;
+    }
+    try self.execCached(
+        &self._stmt_put_update,
+        "update idb_records set value = ?3 where object_store_id = ?1 and key = ?2",
+        .{ object_store_id, key, value },
+    );
+    return true;
 }
 
 pub fn get(self: *const Engine, allocator: Allocator, object_store_id: i64, key: []const u8) !?[]u8 {
@@ -455,19 +507,23 @@ pub fn objectStoreNames(self: *const Engine, arena: Allocator, database_id: i64)
 }
 
 pub fn addIndexRecord(self: *Engine, index_id: i64, key: []const u8, primary_key: []const u8, unique: bool) !void {
-    return self.conn.exec(
+    return self.execCached(
+        &self._stmt_add_index,
         "insert into idb_index_records (index_id, key, primary_key, is_unique) values (?1, ?2, ?3, ?4)",
         .{ index_id, key, primary_key, unique },
     );
 }
 
 pub fn deleteIndexRecordsForKey(self: *Engine, object_store_id: i64, primary_key: []const u8) !void {
-    return self.conn.exec(
-        \\ delete from idb_index_records
+    return self.execCached(
+        &self._stmt_del_index_for_key,
+        \\ delete from idb_index_records indexed by idb_index_records_pk
         \\ where primary_key = ?2 and index_id in (
         \\   select id from idb_indexes where object_store_id = ?1
         \\ )
-    , .{ object_store_id, primary_key });
+    ,
+        .{ object_store_id, primary_key },
+    );
 }
 
 pub fn clearIndexRecordsForStore(self: *Engine, object_store_id: i64) !void {
@@ -480,9 +536,9 @@ pub fn clearIndexRecordsForStore(self: *Engine, object_store_id: i64) !void {
 // Drop index entries for every record about to be deleted by a ranged delete.
 pub fn deleteIndexRecordsForRange(self: *Engine, object_store_id: i64, b: Bounds) !void {
     const ops = rangeOps(b);
-    var buf: [400]u8 = undefined;
+    var buf: [440]u8 = undefined;
     const sql = try std.mem.printSentinel(&buf,
-        \\ delete from idb_index_records where index_id in (
+        \\ delete from idb_index_records indexed by idb_index_records_pk where index_id in (
         \\   select id from idb_indexes where object_store_id = ?1
         \\ ) and primary_key in (
         \\   select key from idb_records where object_store_id = ?1 and key {s} ?2 and key {s} ?3
@@ -493,11 +549,11 @@ pub fn deleteIndexRecordsForRange(self: *Engine, object_store_id: i64, b: Bounds
 }
 
 pub fn savepoint(self: *Engine) !void {
-    return self.conn.exec("savepoint idb_op", .{});
+    return self.execCached(&self._stmt_savepoint, "savepoint idb_op", .{});
 }
 
 pub fn releaseSavepoint(self: *Engine) !void {
-    return self.conn.exec("release idb_op", .{});
+    return self.execCached(&self._stmt_release_savepoint, "release idb_op", .{});
 }
 
 pub fn rollbackSavepoint(self: *Engine) void {
@@ -989,7 +1045,7 @@ test "IDB - Engine: add rejects duplicate key, put overwrites" {
     try engine.add(store_id, "k", "v1");
     try testing.expectError(error.Constraint, engine.add(store_id, "k", "v2"));
 
-    try engine.put(store_id, "k", "v2");
+    _ = try engine.put(store_id, "k", "v2");
     const got = (try engine.get(testing.allocator, store_id, "k")).?;
     defer testing.allocator.free(got);
     try testing.expectEqualSlices(u8, "v2", got);

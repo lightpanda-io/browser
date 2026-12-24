@@ -97,7 +97,7 @@ pub fn get(self: *IDBIndex, query: js.Value, exec: *Execution) !*IDBRequest {
 }
 
 pub fn runGet(self: *IDBIndex, request: *IDBRequest, bounds: Engine.Bounds, exec: *Execution) !void {
-    const arena = exec.call_arena;
+    const arena = self._store._txn._request_arena.allocator();
     const bytes = self._engine.indexGetRange(arena, self._store._store_id, self._index_id, bounds) catch |err| {
         log.warn(.storage, "idb index get", .{ .err = err, .sqlite = self._engine.lastError() });
         request.setError(err);
@@ -115,7 +115,7 @@ pub fn getKey(self: *IDBIndex, query: js.Value, exec: *Execution) !*IDBRequest {
 }
 
 pub fn runGetKey(self: *IDBIndex, request: *IDBRequest, bounds: Engine.Bounds, exec: *Execution) !void {
-    const arena = exec.call_arena;
+    const arena = self._store._txn._request_arena.allocator();
     const bytes = self._engine.indexGetKeyRange(arena, self._index_id, bounds) catch |err| {
         log.warn(.storage, "idb index getKey", .{ .err = err, .sqlite = self._engine.lastError() });
         request.setError(err);
@@ -179,7 +179,7 @@ fn rowToValue(self: *IDBIndex, mode: IDBObjectStore.GetAllMode, key: []const u8,
     const local = exec.js.local.?;
     return switch (mode) {
         .value => js.Value.deserialize(local, value),
-        .key => Key.decodeToJs(exec.call_arena, local, primary_key),
+        .key => Key.decodeToJs(self._store._txn._request_arena.allocator(), local, primary_key),
         .record => IDBRecord.initValue(self._store._txn, local, key, primary_key, value),
     };
 }

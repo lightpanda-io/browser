@@ -958,6 +958,115 @@
 }
 </script>
 
+<!-- multiEntry deduplicates duplicate keys within one record's array (even on a
+     unique index), and overwriting a record via put() replaces stale index
+     entries cleanly across bulk writes without per-request listeners. -->
+<script id="index_multientry_dedup_and_overwrite" type=module>
+{
+    const state = await testing.async();
+    const open = indexedDB.open("idxc-dedup-db", 1);
+    open.onupgradeneeded = (e) => {
+        const s = e.target.result.createObjectStore("items", { keyPath: "id" });
+        s.createIndex("tags", "tags", { multiEntry: true, unique: true });
+        s.createIndex("group", "group");
+    };
+    open.onsuccess = (e) => {
+        const db = e.target.result;
+        const tx = db.transaction("items", "readwrite");
+        const s = tx.objectStore("items");
+        // Duplicate elements inside one record must be deduplicated, not fail unique.
+        s.put({ id: 1, group: "g1", tags: ["dup", "dup", "x", "dup"] });
+        // Bulk insert without per-request onsuccess listeners.
+        for (let i = 2; i <= 200; i++) {
+            s.put({ id: i, group: "g" + (i % 5), tags: ["t" + i, "t" + i] });
+        }
+        // Overwrite record 1 and verify old index entries ("dup", "x", "g1") are dropped.
+        s.put({ id: 1, group: "g2", tags: ["fresh", "fresh"] });
+        tx.oncomplete = () => {
+            const rtx = db.transaction("items");
+            const rs = rtx.objectStore("items");
+            const tagsIdx = rs.index("tags");
+            const groupIdx = rs.index("group");
+            const res = {};
+            tagsIdx.getAll("dup").onsuccess = (ev) => { res.oldDup = ev.target.result.length; };
+            tagsIdx.getAll("x").onsuccess = (ev) => { res.oldX = ev.target.result.length; };
+            tagsIdx.getAll("fresh").onsuccess = (ev) => { res.freshIds = ev.target.result.map((v) => v.id); };
+            tagsIdx.getAll("t200").onsuccess = (ev) => { res.lastIds = ev.target.result.map((v) => v.id); };
+            groupIdx.count("g1").onsuccess = (ev) => { res.g1Count = ev.target.result; };
+            groupIdx.count("g2").onsuccess = (ev) => { res.g2Count = ev.target.result; };
+            rtx.oncomplete = () => state.resolve(res);
+        };
+        tx.onerror = () => state.resolve({ error: String(tx.error) });
+    };
+    await state.done((r) => {
+        testing.expectEqual(undefined, r.error);
+        testing.expectEqual(0, r.oldDup);
+        testing.expectEqual(0, r.oldX);
+        testing.expectEqual([1], r.freshIds);
+        testing.expectEqual([200], r.lastIds);
+        // i=2..200 has 39 numbers %5==1 (6,11,...,196), and 40 numbers %5==2 (2,7,...,197) + id=1 => 41
+        testing.expectEqual(39, r.g1Count);
+        testing.expectEqual(41, r.g2Count);
+    });
+}
+</script>
+
+<!-- Extracting an index key reads the property off the stored clone, which can
+     run a getter on Object.prototype. Its calls into the browser, or another put,
+     must not corrupt the key being written. -->
+<script id="index_key_prototype_getter" type=module>
+{
+    const state = await testing.async();
+    let store = null;
+    let nested = false;
+    const pollute = () => {
+        Object.defineProperty(Object.prototype, "idbProtoKey", {
+            configurable: true,
+            get() {
+                for (let i = 0; i < 20; i++) document.title;
+                if (nested === false) {
+                    nested = true;
+                    store.put({ b: "nested" });
+                }
+                return "g";
+            },
+        });
+    };
+    const open = indexedDB.open("idx-proto-getter-db", 1);
+    open.onupgradeneeded = (e) => {
+        store = e.target.result.createObjectStore("items", { autoIncrement: true });
+        store.createIndex("a", "idbProtoKey");
+        store.createIndex("b", "b");
+        pollute();
+        store.put({ b: "upgrade" });
+        delete Object.prototype.idbProtoKey;
+    };
+    open.onsuccess = (e) => {
+        const db = e.target.result;
+        const tx = db.transaction("items", "readwrite");
+        store = tx.objectStore("items");
+        nested = false;
+        pollute();
+        const put = store.put({ b: "readwrite" });
+        tx.oncomplete = () => {
+            delete Object.prototype.idbProtoKey;
+            const idx = db.transaction("items").objectStore("items").index("b");
+            const up = idx.getKey("upgrade");
+            const rw = idx.getKey("readwrite");
+            rw.onsuccess = () => state.resolve({ up: up.result, rw: rw.result, put: put.result });
+        };
+        tx.onabort = () => state.resolve({ error: String(tx.error) });
+    };
+    open.onerror = () => state.resolve({ error: String(open.error) });
+    await state.done((r) => {
+        delete Object.prototype.idbProtoKey;
+        testing.expectEqual(undefined, r.error);
+        testing.expectEqual(1, r.up);
+        testing.expectEqual(r.put, r.rw);
+    });
+}
+</script>
+
 <!-- deleteDatabase removes index data too: re-creating a unique index after a
      delete must not collide with orphaned index records (sqlite reuses ids). -->
 <script id="index_delete_db_isolation" type=module>
