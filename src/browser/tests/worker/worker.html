@@ -679,3 +679,45 @@
     });
   }
 </script>
+
+<script id="worker_close_timers" type=module>
+  {
+    const state = await testing.async();
+    const worker = new Worker('./close-worker.js');
+    const messages = [];
+    worker.onmessage = (e) => {
+      messages.push(e.data);
+      if (messages.length === 1) {
+        setTimeout(() => state.resolve(messages), 60);
+      }
+    };
+    await state.done((result) => {
+      testing.expectEqual(['closing', 'closed'], result);
+    });
+  }
+</script>
+
+<script id="worker_terminate_stops_timers_and_messages" type=module>
+  {
+    const state = await testing.async();
+    const blobUrl = URL.createObjectURL(new Blob([`
+      postMessage('ready');
+      setInterval(() => postMessage('tick'), 10);
+      onmessage = (e) => postMessage('echo:' + e.data);
+    `], { type: 'text/javascript' }));
+    const worker = new Worker(blobUrl);
+    const seen = [];
+    worker.onmessage = (e) => {
+      seen.push(e.data);
+      if (e.data === 'ready') {
+        worker.terminate();
+        worker.postMessage('after-terminate');
+        setTimeout(() => state.resolve(seen), 80);
+      }
+    };
+    await state.done((result) => {
+      testing.expectEqual(['ready'], result);
+      URL.revokeObjectURL(blobUrl);
+    });
+  }
+</script>

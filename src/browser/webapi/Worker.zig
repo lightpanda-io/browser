@@ -59,6 +59,7 @@ _worker_scope: ?*DedicatedWorkerGlobalScope,
 _url: [:0]const u8,
 _type: WorkerType = .classic,
 _script_loaded: bool = false,
+_terminated: bool = false,
 _script_arena: ?*lp.Arena = null,
 _http_transfer: ?*Transfer = null,
 
@@ -345,10 +346,18 @@ fn _fireErrorEvent(self: *Worker, message: []const u8, error_value: ?js.Value.Gl
 }
 
 pub fn terminate(self: *Worker) void {
+    self._terminated = true;
     // Abort any pending script fetch
     if (self._http_transfer) |resp| {
         resp.cancel();
         self._http_transfer = null;
+    }
+    if (self._worker_scope) |scope| {
+        scope.close();
+        for (scope._pending_messages.items) |message| {
+            message.release();
+        }
+        scope._pending_messages.clearRetainingCapacity();
     }
 }
 
@@ -367,6 +376,7 @@ pub fn postMessage(self: *Worker, data: js.Value, transfer: ?js.Value, exec: *js
 
 // Called internally by DedicatedWorkerGlobalScope when it wants to post a message to us
 pub fn receiveMessage(self: *Worker, data: js.Value, transfer: []const *MessagePort) !void {
+    if (self._terminated) return;
     // The worker doesn't run past the frame that created it.
     const frame = self._frame.get() orelse return;
 
@@ -413,6 +423,12 @@ const ReceiveMessageCallback = struct {
         defer self.message.releasePorts();
 
         const worker = self.worker;
+        if (worker._terminated) {
+            if (self.message.data) |d| {
+                d.release();
+            }
+            return null;
+        }
         const target = worker.asEventTarget();
         const frame = worker._frame.get() orelse {
             if (self.message.data) |d| {
