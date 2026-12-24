@@ -46,6 +46,65 @@
   }
 </script>
 
+<!-- getElementsByTagName returns the same collection for the same root and name -->
+<script id=tag_name>
+  {
+    const d = document.getElementById('d');
+    for (const name of ['p', 'P', '*', 'x-unknown', 'x-longer-than-twelve', '']) {
+      testing.expectEqual(true, document.getElementsByTagName(name) === document.getElementsByTagName(name));
+      testing.expectEqual(true, d.getElementsByTagName(name) === d.getElementsByTagName(name));
+      testing.expectEqual(false, d.getElementsByTagName(name) === document.getElementsByTagName(name));
+    }
+
+    // the name is compared as written
+    testing.expectEqual(false, document.getElementsByTagName('P') === document.getElementsByTagName('p'));
+    testing.expectEqual(false, document.getElementsByTagName('X-UNKNOWN') === document.getElementsByTagName('x-unknown'));
+    testing.expectEqual(false, document.getElementsByTagName('*') === document.all);
+
+    document.getElementsByTagName('p').expando = 1;
+    testing.expectEqual(1, document.getElementsByTagName('p').expando);
+  }
+</script>
+
+<script id=tag_name_after_changes>
+  {
+    const root = document.createElement('div');
+    const list = root.getElementsByTagName('b');
+    testing.expectEqual(0, list.length);
+    root.appendChild(document.createElement('b'));
+    testing.expectEqual(true, list === root.getElementsByTagName('b'));
+    testing.expectEqual(1, list.length);
+
+    // moving to another HTML document keeps it
+    document.implementation.createHTMLDocument('').body.appendChild(root);
+    testing.expectEqual(true, list === root.getElementsByTagName('b'));
+    testing.expectEqual(1, list.length);
+  }
+</script>
+
+<!-- two loops sharing one collection don't disturb each other -->
+<script id=tag_name_nested_loops>
+  {
+    const root = document.createElement('div');
+    for (let i = 0; i < 4; i++) {
+      root.appendChild(document.createElement('i')).id = 'n' + i;
+    }
+    let seen = '';
+    for (let i = 0; i < root.getElementsByTagName('i').length; i++) {
+      for (let j = root.getElementsByTagName('i').length - 1; j >= 0; j--) {
+        seen += root.getElementsByTagName('i')[i].id + root.getElementsByTagName('i')[j].id + ' ';
+      }
+    }
+    let expected = '';
+    for (let i = 0; i < 4; i++) {
+      for (let j = 3; j >= 0; j--) {
+        expected += 'n' + i + 'n' + j + ' ';
+      }
+    }
+    testing.expectEqual(expected, seen);
+  }
+</script>
+
 <script id=forms>
   {
     const f = document.getElementById('f');

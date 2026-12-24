@@ -722,10 +722,6 @@ pub fn getDir(self: *const Element) ?[]const u8 {
     return self.getAttributeInterned("dir");
 }
 
-pub fn setDir(self: *Element, value: []const u8, frame: *Frame) !void {
-    return self.setAttributeSafe(comptime .wrap("dir"), .wrap(value), frame);
-}
-
 pub fn getClassName(self: *const Element) ?[]const u8 {
     return self.getAttributeInterned("class");
 }
@@ -2235,10 +2231,10 @@ pub const LineCursor = struct {
     }
 
     /// offsetOf, going on from the last read of this line when `node` is a
-    /// little further along it (see StyleManager.LineResume).
+    /// little further along it (see LayoutMemo.LineResume).
     pub fn resumed(parent: *Node, mode: Mode, node: *Node, owner: *Frame, frame: *Frame) f64 {
         const style_manager = &owner._style_manager;
-        if (style_manager.lineResume(parent)) |saved| {
+        if (style_manager.layout_memo.lineResume(parent)) |saved| {
             if (saved.mode == mode and saved.reaches(node, frame)) {
                 saved.frame = frame;
                 return saved.offsetOf(node, owner);
@@ -2246,7 +2242,7 @@ pub const LineCursor = struct {
         }
         var cursor: LineCursor = .init(parent, mode, frame);
         const x = cursor.offsetOf(node, owner);
-        style_manager.setLineResume(parent, &cursor);
+        style_manager.layout_memo.setLineResume(parent, &cursor);
         return x;
     }
 
@@ -2270,9 +2266,9 @@ pub const LineCursor = struct {
         const style_manager = &owner._style_manager;
         if (self.mode == .row) {
             if (self.text) |t| {
-                if (style_manager.flexWraps(t.parent)) {
+                if (style_manager.wrappingRow(t.parent)) |row| {
                     if (node.is(Element)) |el| {
-                        if (layout.wrappedLeft(el, t.parent, owner)) |x| {
+                        if (layout.wrappedLeft(el, row, owner)) |x| {
                             return x;
                         }
                     }
@@ -2285,7 +2281,8 @@ pub const LineCursor = struct {
             break :blk space;
         };
         if (self.mode == .row and self.gap == null) {
-            self.gap = if (self.text) |t| style_manager.gap(t.parent, .width) else 0;
+            // A display: contents parent's children are its box parent's items
+            self.gap = if (self.text) |t| style_manager.gap(style_manager.boxElement(t.parent) orelse t.parent, .width) else 0;
         }
         while (self.next) |s| : (self.next = s.flatNextSibling(self.frame)) {
             if (s == node) break;
@@ -2385,8 +2382,8 @@ pub const LineCursor = struct {
     }
 };
 
-pub fn getElementsByTagName(self: *Element, tag_name: []const u8, frame: *Frame) !Node.GetElementsByTagNameResult {
-    return self.asNode().getElementsByTagName(tag_name, frame);
+pub fn getElementsByTagName(self: *Element, tag_name: []const u8, frame: *Frame) !*collections.HTMLCollection {
+    return self.asNode().getTagNameCollection(tag_name, frame);
 }
 
 pub fn getElementsByTagNameNS(self: *Element, namespace: ?[]const u8, local_name: []const u8, frame: *Frame) !collections.NodeLive(.tag_name_ns) {
@@ -3075,6 +3072,18 @@ pub const Tag = enum {
     }
 };
 
+// Node.getTagNameCollection keeps these names in a map key without copying
+// them, so they have to fit inline in a String.
+comptime {
+    @setEvalBranchQuota(100_000);
+    for (std.enums.values(Tag)) |tag| {
+        const name = @tagName(tag);
+        if (name.len > 12 and Tag.parseForMatch(name) != null) {
+            @compileError("Tag '" ++ name ++ "' doesn't fit inline in a String, see Node.getTagNameCollection");
+        }
+    }
+}
+
 pub const JsApi = struct {
     pub const bridge = js.Bridge(Element);
 
@@ -3199,11 +3208,6 @@ pub const JsApi = struct {
     pub const ariaValueMin = ariaAccessor("aria-valuemin");
     pub const ariaValueNow = ariaAccessor("aria-valuenow");
     pub const ariaValueText = ariaAccessor("aria-valuetext");
-    pub const dir = bridge.accessor(struct {
-        fn wrap(self: *const Element) []const u8 {
-            return self.getDir() orelse "";
-        }
-    }.wrap, Element.setDir, .{ .ce_reactions = true });
     pub const className = bridge.accessor(struct {
         fn wrap(self: *const Element) []const u8 {
             return self.getClassName() orelse "";
@@ -3211,10 +3215,6 @@ pub const JsApi = struct {
     }.wrap, Element.setClassName, .{ .ce_reactions = true });
     pub const classList = bridge.accessor(Element.getClassList, Element.setClassList, .{ .ce_reactions = true });
     pub const part = bridge.accessor(Element.getPartList, Element.setPartList, .{ .ce_reactions = true });
-    // HTMLElement and SVGElement define their own; this one stands in for
-    // MathMLElement, which we don't have.
-    pub const dataset = bridge.accessor(Element.getDataset, null, .{});
-    pub const style = bridge.accessor(Element.getOrCreateStyle, Element.setStyle, .{ .ce_reactions = true });
     pub const attributes = bridge.accessor(Element.getAttributeNamedNodeMap, null, .{});
     pub const hasAttribute = bridge.function(Element.hasAttribute, .{});
     pub const hasAttributeNS = bridge.function(Element.hasAttributeNS, .{});
@@ -3297,11 +3297,6 @@ pub const JsApi = struct {
     pub const scrollLeft = bridge.accessor(Element.getScrollLeft, Element.setScrollLeft, .{});
     pub const scrollHeight = bridge.accessor(Element.getScrollHeight, null, .{});
     pub const scrollWidth = bridge.accessor(Element.getScrollWidth, null, .{});
-    pub const offsetTop = bridge.accessor(Element.getOffsetTop, null, .{});
-    pub const offsetLeft = bridge.accessor(Element.getOffsetLeft, null, .{});
-    pub const offsetWidth = bridge.accessor(Element.getOffsetWidth, null, .{});
-    pub const offsetHeight = bridge.accessor(Element.getOffsetHeight, null, .{});
-    pub const offsetParent = bridge.accessor(Element.getOffsetParent, null, .{});
     pub const getClientRects = bridge.function(struct {
         fn wrap(self: *Element, frame: *Frame) ![]js.NoIdentity(DOMRect) {
             if (!self.isVisible(frame)) {
@@ -3321,11 +3316,9 @@ pub const JsApi = struct {
     pub const getElementsByTagNameNS = bridge.function(Element.getElementsByTagNameNS, .{});
     pub const getElementsByClassName = bridge.function(Element.getElementsByClassName, .{});
     pub const children = bridge.accessor(Element.getChildren, null, .{ .cache = .{ .private = "children" } });
-    pub const focus = bridge.function(Element.focus, .{});
     pub const setPointerCapture = bridge.function(Element.setPointerCapture, .{});
     pub const releasePointerCapture = bridge.function(Element.releasePointerCapture, .{});
     pub const hasPointerCapture = bridge.function(Element.hasPointerCapture, .{});
-    pub const blur = bridge.function(Element.blur, .{});
     pub const scrollIntoView = bridge.function(Element.scrollIntoView, .{});
     pub const scrollIntoViewIfNeeded = bridge.function(Element.scrollIntoViewIfNeeded, .{});
     pub const scroll = bridge.function(Element.scrollTo, .{});

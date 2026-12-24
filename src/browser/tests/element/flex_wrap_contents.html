@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .row { display: flex; flex-wrap: wrap; align-items: flex-start; width: 400px }
+  .row div { height: 10px }
+  .row .c { display: contents }
+</style>
+<body>
+<div id=root></div>
+
+<script id=children_are_the_rows_items>
+  const root = document.getElementById('root');
+  const item = (style) => `<div class=i style="${style}"></div>`;
+  const wrap = (...items) => `<div class=c>${items.join('')}</div>`;
+  // Each item's [left, top, width]
+  const boxes = (row, ...items) => {
+    root.innerHTML = `<div class=row style="${row}">${items.join('')}</div>`;
+    return Array.from(root.querySelectorAll('.i'), (el) => {
+      const rect = el.getBoundingClientRect();
+      return [rect.left, rect.top, rect.width];
+    });
+  };
+  const w = item('width: 150px');
+
+  testing.expectEqual([[0, 0, 150], [150, 0, 150], [0, 10, 150]], boxes('', wrap(w, w, w)));
+  testing.expectEqual(20, root.firstChild.offsetHeight);
+  // Its items share lines with those around it
+  testing.expectEqual([[0, 0, 150], [150, 0, 150], [0, 10, 150], [150, 10, 150]], boxes('', w, wrap(w, w), w));
+  testing.expectEqual([[0, 0, 150], [160, 0, 150], [0, 14, 150], [160, 14, 150]], boxes('gap: 4px 10px', wrap(w), wrap(w), wrap(w), wrap(w)));
+  testing.expectEqual([[0, 0, 150], [150, 0, 150], [0, 10, 150]], boxes('', wrap(w, wrap(wrap(w))), wrap(), wrap(w)));
+  testing.expectEqual([[50, 0, 150], [200, 0, 150], [125, 10, 150]], boxes('justify-content: center', wrap(w, w), wrap(w)));
+  testing.expectEqual([[0, 0, 150], [250, 0, 150]], boxes('', wrap(w, item('width: 150px; margin-left: auto'))));
+  testing.expectEqual([[0, 0, 200], [200, 0, 200], [0, 10, 400]], boxes('', wrap(item('flex: 1 1 150px'), item('flex: 1 1 150px')), item('flex: 1 1 150px')));
+  // Its own box properties do nothing
+  root.innerHTML = `<div class=row><div class=c style="width: 50px; height: 90px; margin: 9px; padding: 7px">${w}${w}</div>${w}</div>`;
+  testing.expectEqual([0, 150, 0], Array.from(root.querySelectorAll('.i'), (el) => el.getBoundingClientRect().left));
+  testing.expectEqual(20, root.firstChild.offsetHeight);
+</script>
+
+<script id=sizes_the_row>
+  const width = (row, ...items) => {
+    boxes(row, ...items);
+    return root.firstChild.offsetWidth;
+  };
+  testing.expectEqual(310, width('display: inline-flex; width: auto; gap: 10px', wrap(w, w)));
+  testing.expectEqual(470, width('display: inline-flex; width: auto; gap: 10px', wrap(w), wrap(w, w)));
+  // At its least, as wide as its widest item
+  root.innerHTML = `<div style="display: flex; width: 100px"><div class=row style="width: auto">${wrap(w, item('width: 120px'))}</div></div>`;
+  testing.expectEqual(150, root.querySelector('.row').offsetWidth);
+</script>
+
+<script id=cross_axis>
+  const tops = (row, ...items) => {
+    boxes(row, ...items);
+    return Array.from(root.querySelectorAll('.i'), (el) => [el.offsetTop, el.offsetHeight]);
+  };
+  const tall = item('width: 150px; height: 30px');
+  testing.expectEqual([[0, 30], [10, 10], [40, 10], [30, 30]], tops('align-items: center', wrap(tall, w), wrap(w), tall));
+  testing.expectEqual([[0, 30], [0, 30]], tops('align-items: stretch', wrap(tall, item('width: 150px; height: auto'))));
+</script>
+
+<script id=follows_changes>
+  boxes('', w, wrap(w, w), w);
+  const row = root.firstChild;
+  const at = () => Array.from(row.querySelectorAll('.i'), (el) => [el.offsetLeft, el.offsetTop]);
+  const wrapper = row.children[1];
+  const [first, second, third, last] = row.querySelectorAll('.i');
+  testing.expectEqual([[0, 0], [150, 0], [0, 10], [150, 10]], at());
+  second.style.height = '25px';
+  testing.expectEqual([[0, 0], [150, 0], [0, 25], [150, 25]], at());
+  second.style.width = '300px';
+  testing.expectEqual([[0, 0], [0, 10], [0, 35], [150, 35]], at());
+  third.remove();
+  testing.expectEqual([[0, 0], [0, 10], [0, 35]], at());
+  wrapper.prepend(third);
+  testing.expectEqual([[0, 0], [150, 0], [0, 10], [0, 35]], at());
+  // With a box, it's an item itself
+  wrapper.style.display = 'block';
+  wrapper.style.width = '200px';
+  testing.expectEqual([200, 0], [wrapper.offsetWidth, first.offsetTop]);
+  testing.expectEqual([0, 10], [last.offsetLeft, last.offsetTop]);
+  wrapper.style.display = '';
+  testing.expectEqual([[0, 0], [150, 0], [0, 10], [0, 35]], at());
+  testing.expectEqual(45, row.offsetHeight);
+</script>
+
+<script id=hit_test>
+  boxes('', w, wrap(w, w), w);
+  const items = [...root.querySelectorAll('.i')];
+  for (const el of items) {
+    const rect = el.getBoundingClientRect();
+    testing.expectEqual(true, document.elementFromPoint(rect.left + 5, rect.top + 5) === el);
+  }
+</script>
+</body>

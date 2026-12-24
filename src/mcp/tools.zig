@@ -37,7 +37,7 @@ const read_only: protocol.ToolAnnotations = .{ .readOnlyHint = true, .destructiv
 /// storage, and waiting lets page scripts run, so neither qualifies.
 fn annotations(tool: BrowserTool) protocol.ToolAnnotations {
     return switch (tool) {
-        .nodeDetails, .findElement, .getUrl, .getCookies, .getEnv, .extract => read_only,
+        .nodeDetails, .findElement, .getUrl, .getCookies, .getClipboard, .getEnv, .extract => read_only,
         // Changes nothing on the page, but a third-party model answers it:
         // not closed-world, and not the same twice.
         .classify => .{ .readOnlyHint = true, .destructiveHint = false },
@@ -2625,6 +2625,75 @@ test "MCP - hover moves the pointer between elements" {
     try testing.expect(result.isTrue());
 }
 
+test "MCP - click and hover accept a text node's backendNodeId and reject document/comment nodes" {
+    const aa = testing.arena_allocator;
+
+    var out: std.Io.Writer.Allocating = .init(aa);
+    const server = try testLoadPage("http://localhost:9582/src/browser/tests/mcp_actions.html", &out.writer);
+    defer server.deinit();
+
+    const ids = blk: {
+        server.active_session.enterIsolate();
+        defer server.active_session.exitIsolate();
+        const doc = server.active_session.session.pages.items[0].frame.document;
+        const registry = &server.active_session.registry;
+        const btn_text = doc.getElementById("btn").?.asNode().firstChild().?;
+        const hover_text = doc.getElementById("hoverTarget").?.asNode().firstChild().?;
+        const disabled_text = doc.getElementById("btnDisabled").?.asNode().firstChild().?;
+        const comment = try doc.createComment("not clickable");
+        _ = try doc.getBody().?.asNode().appendChild(comment, &server.active_session.session.pages.items[0].frame);
+        break :blk .{
+            .btn_text = (try registry.register(btn_text)).id,
+            .hover_text = (try registry.register(hover_text)).id,
+            .disabled_text = (try registry.register(disabled_text)).id,
+            .comment = (try registry.register(comment)).id,
+            .document = (try registry.register(doc.asNode())).id,
+        };
+    };
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa, try std.fmt.allocPrint(aa,
+        \\{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"click","arguments":{{"backendNodeId":{d}}}}}}}
+    , .{ids.btn_text}));
+    try testing.expect(std.mem.find(u8, out.written(), "Clicked element") != null);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa, try std.fmt.allocPrint(aa,
+        \\{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"hover","arguments":{{"backendNodeId":{d}}}}}}}
+    , .{ids.hover_text}));
+    try testing.expect(std.mem.find(u8, out.written(), "Hovered element") != null);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa, try std.fmt.allocPrint(aa,
+        \\{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"click","arguments":{{"backendNodeId":{d}}}}}}}
+    , .{ids.disabled_text}));
+    try testing.expect(std.mem.find(u8, out.written(), "it is disabled") != null);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa, try std.fmt.allocPrint(aa,
+        \\{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"click","arguments":{{"backendNodeId":{d}}}}}}}
+    , .{ids.comment}));
+    try expectToolError(out.written(), 4, error.InvalidNodeType);
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa, try std.fmt.allocPrint(aa,
+        \\{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"hover","arguments":{{"backendNodeId":{d}}}}}}}
+    , .{ids.document}));
+    try expectToolError(out.written(), 5, error.InvalidNodeType);
+
+    server.active_session.enterIsolate();
+    defer server.active_session.exitIsolate();
+    const page = server.active_session.session.pages.items[0];
+    var ls: js.Local.Scope = undefined;
+    page.frame.js.localScope(&ls);
+    defer ls.deinit();
+    var try_catch: js.TryCatch = undefined;
+    try_catch.init(&ls.local);
+    defer try_catch.deinit();
+    const result = try ls.local.exec("window.clicked === true && window.hovered === true", null);
+    try testing.expect(result.isTrue());
+}
+
 test "MCP - findElement" {
     const aa = testing.arena_allocator;
 
@@ -3083,6 +3152,23 @@ test "MCP - sessions: refused without a directory (stdio)" {
     try testing.expect(std.mem.find(u8, out.written(), "require the HTTP transport") != null);
 }
 
+test "MCP - getClipboard reads clipboard with no page loaded, navigator.clipboard, and execCommand copy" {
+    const aa = testing.arena_allocator;
+    var out: std.Io.Writer.Allocating = .init(aa);
+    var server = try Server.init(testing.allocator, testing.test_app, &out.writer);
+    defer server.deinit();
+
+    // Works before any page is loaded.
+    try testing.expectEqual("", try testCallTool(server, aa, &out, "getClipboard", null));
+    _ = try testCallTool(server, aa, &out, "goto", .{ .url = "http://localhost:9582/src/browser/tests/mcp_actions.html" });
+    _ = try testCallTool(server, aa, &out, "evaluate", .{ .script = "navigator.clipboard.writeText('copied-token')" });
+    try testing.expectEqual("copied-token", try testCallTool(server, aa, &out, "getClipboard", null));
+    try testing.expectEqual("true", try testCallTool(server, aa, &out, "evaluate", .{
+        .script = "(() => { const el = document.getElementById('inp'); el.value = 'exec-copied'; el.focus(); el.select(); return document.execCommand('copy'); })()",
+    }));
+    try testing.expectEqual("exec-copied", try testCallTool(server, aa, &out, "getClipboard", null));
+}
+
 /// The text of the tools/call result ending `output`, after any
 /// notifications; tools like findElement fill it with JSON.
 fn expectToolError(written: []const u8, id: i64, err: browser_tools.ToolError) !void {
@@ -3091,6 +3177,27 @@ fn expectToolError(written: []const u8, id: i64, err: browser_tools.ToolError) !
         .isError = true,
         ._meta = .{ .@"io.lightpanda/errorCode" = @tagName(browser_tools.errorCode(err)) },
     } }, written);
+}
+
+fn testCallTool(server: *Server, arena: std.mem.Allocator, out: *std.Io.Writer.Allocating, name: []const u8, args: anytype) ![]const u8 {
+    out.clearRetainingCapacity();
+    const msg = if (@TypeOf(args) == @TypeOf(null))
+        try std.json.Stringify.valueAlloc(arena, .{
+            .jsonrpc = "2.0",
+            .id = 1,
+            .method = "tools/call",
+            .params = .{ .name = name },
+        }, .{})
+    else
+        try std.json.Stringify.valueAlloc(arena, .{
+            .jsonrpc = "2.0",
+            .id = 1,
+            .method = "tools/call",
+            .params = .{ .name = name, .arguments = args },
+        }, .{});
+    try router.handleMessage(server, arena, msg);
+    try testing.expect(std.mem.find(u8, out.written(), "\"isError\":true") == null);
+    return testToolText(arena, out.written());
 }
 
 fn testToolText(arena: std.mem.Allocator, output: []const u8) ![]const u8 {

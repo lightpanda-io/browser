@@ -39,6 +39,7 @@ const KIND_SCRIPT: u32 = 0;
 const KIND_MODULE: u32 = 1;
 const KIND_BASE: u32 = 2;
 const KIND_STYLESHEET: u32 = 3;
+const KIND_SCRIPT_DEFERRED: u32 = 4;
 
 pub type PrescanCallback =
     extern "C" fn(ctx: *mut c_void, kind: u32, url: *const c_uchar, url_len: usize);
@@ -122,7 +123,12 @@ impl PrescanSink {
                 }
             }
         };
-        self.emit(kind, &src.value);
+        // An async or defer classic script doesn't block the parser. Modules
+        // never do, and Chrome doesn't tell them apart.
+        let deferred = kind == KIND_SCRIPT
+            && (Self::attr(tag, &local_name!("async")).is_some()
+                || Self::attr(tag, &local_name!("defer")).is_some());
+        self.emit(if deferred { KIND_SCRIPT_DEFERRED } else { kind }, &src.value);
     }
 
     fn scan_link(&self, tag: &Tag) {

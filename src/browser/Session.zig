@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const lp = @import("lightpanda");
+const truncateUtf8 = @import("../string.zig").truncateUtf8;
 
 const App = @import("../App.zig");
 const Config = @import("../Config.zig");
@@ -124,6 +125,8 @@ loader_id_gen: u32 = 0,
 // leaving the listener off keeps the buffer at zero bytes.
 _console_messages: std.Io.Writer.Allocating,
 _console_capture: bool = false,
+_console_last_url_start: usize = 0,
+_console_last_url_len: usize = 0,
 
 // configured external resources (images, stylesheet, worker, iframe) to load
 load_resources: Config.LoadResources,
@@ -176,6 +179,7 @@ pub fn isCancelled(self: *const Session) bool {
 }
 
 const max_console_bytes = 64 * 1024;
+const max_console_url_bytes = 512;
 
 pub fn init(self: *Session, browser: *Browser, notification: *Notification) !void {
     const allocator = browser.app.allocator;
@@ -260,15 +264,38 @@ fn onConsoleMessage(ctx: *anyopaque, msg: *const Notification.ConsoleMessage) !v
     const start = aw.written().len;
     if (start >= max_console_bytes) return;
 
+    const raw_url = if (self.findFrameByFrameId(msg.frame_id)) |frame|
+        if (frame.page.frame.url.len > 0) frame.page.frame.url else "about:blank"
+    else
+        "unknown";
+    const page_url = truncateUtf8(raw_url, max_console_url_bytes);
+    const last_url: ?[]const u8 = if (self._console_last_url_len > 0)
+        aw.written()[self._console_last_url_start .. self._console_last_url_start + self._console_last_url_len]
+    else
+        null;
+    const need_header = last_url == null or !std.mem.eql(u8, last_url.?, page_url);
+
     // Format into a scratch buffer sized to the remaining budget so a single
     // 10 MB `console.log` can't bust the cap before the post-hoc check fires.
     const remaining = max_console_bytes - start;
     var scratch_buf: [max_console_bytes]u8 = undefined;
     var scratch: std.Io.Writer = .fixed(scratch_buf[0..remaining]);
+    if (need_header) {
+        scratch.print("--- {s} ---\n", .{page_url}) catch return;
+    }
+    const header_end = scratch.buffered().len;
     appendConsoleMessageInner(&scratch, msg) catch {};
+    // Don't emit a page header with zero message bytes after it.
+    if (need_header and scratch.buffered().len == header_end) return;
+
     aw.writer.writeAll(scratch.buffered()) catch {
         aw.shrinkRetainingCapacity(start);
+        return;
     };
+    if (need_header) {
+        self._console_last_url_start = start + 4;
+        self._console_last_url_len = page_url.len;
+    }
 }
 
 fn appendConsoleMessageInner(w: *std.Io.Writer, msg: *const Notification.ConsoleMessage) !void {
@@ -286,6 +313,8 @@ fn appendConsoleMessageInner(w: *std.Io.Writer, msg: *const Notification.Console
 pub fn drainConsoleMessages(self: *Session) []const u8 {
     const text = self._console_messages.written();
     self._console_messages.clearRetainingCapacity();
+    self._console_last_url_start = 0;
+    self._console_last_url_len = 0;
     return text;
 }
 
@@ -1514,7 +1543,7 @@ test "Session: console capture runs no page JS" {
     defer {
         session.notification.unregister(.console_message, session);
         session._console_capture = false;
-        session._console_messages.clearRetainingCapacity();
+        _ = session.drainConsoleMessages();
     }
 
     const frame = try testing.createFrame();
@@ -1529,9 +1558,76 @@ test "Session: console capture runs no page JS" {
         \\console.log('head', probe, 10n, Symbol('s'));
     , null);
 
-    try testing.expectEqualSlices(u8, "[log] head [object Object] 10n Symbol(s)\n", session.drainConsoleMessages());
+    try testing.expectEqualSlices(u8, "--- about:blank ---\n[log] head [object Object] 10n Symbol(s)\n", session.drainConsoleMessages());
     const probed = try ls.local.exec("globalThis.probed", null);
     try testing.expectEqual(0, try probed.toF64());
+}
+
+test "Session: console capture groups messages by page URL" {
+    const js = @import("js/js.zig");
+
+    const session = testing.test_session;
+    try session.enableConsoleCapture();
+    defer {
+        session.notification.unregister(.console_message, session);
+        session._console_capture = false;
+        _ = session.drainConsoleMessages();
+    }
+
+    const handle_a = try session.createPage();
+    defer session.closeAllPages();
+    try session.initiateRootNavigation(handle_a.frame_id, "http://127.0.0.1:9582/src/browser/tests/hi.html", .{});
+    var r = session.runner(.{});
+    try r.waitForFrame(handle_a.frame_id, 2000, .{ .until = .done });
+
+    const frame_a = handle_a.frame().?;
+    const frame_b = (try session.createPage()).frame().?;
+
+    var ls_a: js.Local.Scope = undefined;
+    frame_a.js.localScope(&ls_a);
+    defer ls_a.deinit();
+    _ = try ls_a.local.exec("console.log('a1');", null);
+    _ = try ls_a.local.exec("console.log('a2');", null);
+
+    var ls_b: js.Local.Scope = undefined;
+    frame_b.js.localScope(&ls_b);
+    defer ls_b.deinit();
+    _ = try ls_b.local.exec("console.log('b1');", null);
+
+    _ = try ls_a.local.exec("console.log('a3');", null);
+
+    try testing.expectEqualSlices(
+        u8,
+        "--- http://127.0.0.1:9582/src/browser/tests/hi.html ---\n" ++
+            "[log] a1\n" ++
+            "[log] a2\n" ++
+            "--- about:blank ---\n" ++
+            "[log] b1\n" ++
+            "--- http://127.0.0.1:9582/src/browser/tests/hi.html ---\n" ++
+            "[log] a3\n",
+        session.drainConsoleMessages(),
+    );
+
+    // After draining, the next batch starts with its page header again.
+    _ = try ls_a.local.exec("console.log('after');", null);
+    try testing.expectEqualSlices(
+        u8,
+        "--- http://127.0.0.1:9582/src/browser/tests/hi.html ---\n[log] after\n",
+        session.drainConsoleMessages(),
+    );
+
+    // Long URLs (such as data: documents) are capped in the header without dropping the message.
+    const old_url = frame_b.url;
+    const long_body: [600]u8 = @splat('x');
+    const long_url = "data:text/html," ++ long_body;
+    frame_b.url = long_url;
+    defer frame_b.url = old_url;
+    _ = try ls_b.local.exec("console.log('from-long');", null);
+    try testing.expectEqualSlices(
+        u8,
+        "--- " ++ long_url[0..max_console_url_bytes] ++ " ---\n[log] from-long\n",
+        session.drainConsoleMessages(),
+    );
 }
 
 test "Session: a popup is a Page of its opener's group, a noopener one isn't" {

@@ -125,6 +125,20 @@ pub fn getProduct(_: *const Navigator) []const u8 {
     return "Gecko";
 }
 
+fn getProductSub(_: *const Navigator) []const u8 {
+    return "20030107";
+}
+
+fn getVendorSub(_: *const Navigator) []const u8 {
+    return "";
+}
+
+// Must agree with plugins and mimeTypes, which per spec are empty exactly when
+// this is false.
+fn getPdfViewerEnabled(_: *const Navigator) bool {
+    return false;
+}
+
 fn getWebdriver(_: *const Navigator) bool {
     return false;
 }
@@ -362,6 +376,9 @@ pub const JsApi = struct {
     pub const maxTouchPoints = bridge.accessor(Navigator.getMaxTouchPoints, null, .{});
     pub const vendor = bridge.accessor(Navigator.getVendor, null, .{});
     pub const product = bridge.accessor(Navigator.getProduct, null, .{});
+    pub const productSub = bridge.accessor(Navigator.getProductSub, null, .{});
+    pub const vendorSub = bridge.accessor(Navigator.getVendorSub, null, .{});
+    pub const pdfViewerEnabled = bridge.accessor(Navigator.getPdfViewerEnabled, null, .{});
     pub const webdriver = bridge.accessor(Navigator.getWebdriver, null, .{});
     pub const doNotTrack = bridge.accessor(Navigator.getDoNotTrack, null, .{});
     pub const globalPrivacyControl = bridge.accessor(Navigator.getGlobalPrivacyControl, null, .{});

@@ -1445,6 +1445,34 @@ pub fn getElementsByTagName(self: *Node, tag_name: []const u8, frame: *Frame) !G
     }, frame) };
 }
 
+// getElementsByTagName which gets the same collection back for as long as it
+// hasn't been freed.
+pub fn getTagNameCollection(self: *Node, tag_name: []const u8, frame: *Frame) !*collections.HTMLCollection {
+    const group = frame.page.group;
+    if (group.tag_name_collections.get(.{ .root = self, .name = .wrap(tag_name) })) |collection| {
+        return collection;
+    }
+
+    const result = try self.getElementsByTagName(tag_name, frame);
+    errdefer result.deinit();
+
+    // The key outlives tag_name, so its name has to be inline or owned by the
+    // collection. Known tags always fit inline, see the check after Element.Tag.
+    const name: String = switch (result) {
+        .tag_name => |*list| list._filter.name,
+        .tag, .all_elements => .wrap(tag_name),
+    };
+
+    const collection = try frame._factory.create(switch (result) {
+        inline else => |list| list.htmlCollectionValue(),
+    });
+    errdefer frame._factory.destroyStandalone(collection);
+
+    try group.tag_name_collections.putNoClobber(group.arena, .{ .root = self, .name = name }, collection);
+    collection._tag_name_key = .{ .root = self, .name = name };
+    return collection;
+}
+
 // Not exposed in the WebAPI, but used by both Element and Document
 pub fn getElementsByTagNameNS(self: *Node, namespace: ?[]const u8, local_name: []const u8, frame: *Frame) !collections.NodeLive(.tag_name_ns) {
     if (local_name.len > 256) {

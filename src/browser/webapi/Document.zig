@@ -481,8 +481,8 @@ pub fn getElementById(self: *Document, id: []const u8) ?*Element {
     return self._ids.get(self.asNode(), id);
 }
 
-pub fn getElementsByTagName(self: *Document, tag_name: []const u8, frame: *Frame) !Node.GetElementsByTagNameResult {
-    return self.asNode().getElementsByTagName(tag_name, frame);
+pub fn getElementsByTagName(self: *Document, tag_name: []const u8, frame: *Frame) !*collections.HTMLCollection {
+    return self.asNode().getTagNameCollection(tag_name, frame);
 }
 
 pub fn getElementsByTagNameNS(self: *Document, namespace: ?[]const u8, local_name: []const u8, frame: *Frame) !collections.NodeLive(.tag_name_ns) {

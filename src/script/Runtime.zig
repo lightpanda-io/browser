@@ -1007,23 +1007,40 @@ fn settlePending(self: *Runtime, context: *const v8.Context, pending: *PendingGo
         .timed_out => .navigation_timeout,
     };
     switch (outcome) {
-        .loaded => done: {
+        .loaded, .timed_out => done: {
             const frame = self.session.findFrameByFrameId(pending.frame_id);
-            if (frame == null or frame.?._last_navigate_error != null) {
-                self.rejectResolver(context, resolver, "navigation failed");
-                result = .navigation_failed;
+            // Match MCP goto and Playwright: keep the handle bound when the
+            // document started parsing before the deadline; still reject so the
+            // caller knows the load did not finish.
+            const has_document = frame != null and frame.?._last_navigate_error == null and
+                (outcome == .loaded or frame.?._parse_state != .pre);
+            if (!has_document) {
+                self.closeUnboundGotoPage(pending.frame_id);
+                if (outcome == .loaded) {
+                    self.rejectResolver(context, resolver, "navigation failed");
+                    result = .navigation_failed;
+                } else {
+                    self.rejectResolver(context, resolver, "navigation timed out");
+                }
                 break :done;
             }
             const this: *const v8.Object = @ptrCast(v8.v8__Global__Get(&pending.receiver, self.env.isolate.handle));
             self.bindFrameId(context, this, pending.frame_id) catch {
+                self.closeUnboundGotoPage(pending.frame_id);
                 self.rejectResolver(context, resolver, "internal: page bind failed");
                 result = .internal;
                 break :done;
             };
-            self.resolveResolver(context, resolver, @ptrCast(this));
+            if (outcome == .loaded) {
+                self.resolveResolver(context, resolver, @ptrCast(this));
+            } else {
+                self.rejectResolver(context, resolver, "navigation timed out");
+            }
         },
-        .failed => self.rejectResolver(context, resolver, "navigation failed"),
-        .timed_out => self.rejectResolver(context, resolver, "navigation timed out"),
+        .failed => {
+            self.closeUnboundGotoPage(pending.frame_id);
+            self.rejectResolver(context, resolver, "navigation failed");
+        },
     }
     self.recordGoto(result, pending.started_ms);
     // Async gotos settle here, outside `browser_tools.call`.
@@ -1032,6 +1049,14 @@ fn settlePending(self: *Runtime, context: *const v8.Context, pending: *PendingGo
         observer.onCall(observer.context, "goto", null, &reported, lp.datetime.milliTimestamp(.awake) -| pending.started_ms, self.session.findFrameByFrameId(pending.frame_id));
     }
     pending.reset();
+}
+
+fn closeUnboundGotoPage(self: *Runtime, frame_id: u32) void {
+    self.session.browser.env.isolate.enter();
+    defer self.session.browser.env.isolate.exit();
+    if (self.session.livePage(frame_id) != null) {
+        browser_tools.closePage(self.session, self.registry, frame_id);
+    }
 }
 
 fn recordGoto(self: *Runtime, outcome: TelemetryOutcome, started_ms: u64) void {
@@ -2083,8 +2108,9 @@ test "agent script runtime: goto timeout bounds a navigation blocked on a slow p
     try runTestScript(runtime,
         \\const t0 = Date.now();
         \\let caught = "";
+        \\const page = new Page();
         \\try {
-        \\  await new Page().goto("http://localhost:9582/goto_timeout/page.html?delay_ms=3000", { timeout: 300 });
+        \\  await page.goto("http://localhost:9582/goto_timeout/page.html?delay_ms=3000", { timeout: 300 });
         \\} catch (e) {
         \\  caught = String(e);
         \\}
@@ -2092,7 +2118,64 @@ test "agent script runtime: goto timeout bounds a navigation blocked on a slow p
         \\if (!caught.toLowerCase().includes("timed out")) throw new Error("expected a timeout rejection, got: " + caught);
         \\if (elapsed < 250) throw new Error("goto rejected too early: " + elapsed + "ms");
         \\if (elapsed > 2000) throw new Error("goto deadline not honored, rejected at " + elapsed + "ms");
+        \\// The document started parsing before the timeout, so it stays readable.
+        \\const first = page.extract({ status: "#status" });
+        \\if (first.status !== "pending") throw new Error("expected partial page status 'pending', got: " + JSON.stringify(first));
     );
+}
+
+test "agent script runtime: re-goto timeout keeps the new partial page" {
+    testing.silenceLog(&.{ .frame, .http });
+
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\let caught = "";
+        \\try {
+        \\  await page.goto("http://localhost:9582/goto_timeout/page.html?delay_ms=3000", { timeout: 300 });
+        \\} catch (e) {
+        \\  caught = String(e);
+        \\}
+        \\if (!caught.toLowerCase().includes("timed out")) throw new Error("expected timeout, got: " + caught);
+        \\const data = page.extract({ status: "#status" });
+        \\if (data.status !== "pending") throw new Error("expected new partial page after re-goto timeout, got: " + JSON.stringify(data));
+    );
+}
+
+test "agent script runtime: failed goto leaves handle unbound and no orphan page" {
+    testing.silenceLog(&.{ .frame, .http });
+
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:65534/", { timeout: 1000 }).then(
+        \\  () => { throw new Error("expected goto to fail"); },
+        \\  () => {},
+        \\);
+        \\let err = "";
+        \\try {
+        \\  page.extract({ body: "body" });
+        \\} catch (e) {
+        \\  err = String(e);
+        \\}
+        \\if (!err.includes("page is not navigated")) throw new Error("expected unbound handle after failed goto, got: " + err);
+    );
+    try testing.expectEqual(@as(usize, 0), testing.test_session.pages.items.len);
 }
 
 test "agent script runtime: goto resolves when the load completes within the timeout" {
@@ -2676,4 +2759,44 @@ test "agent script runtime: page.status follows the page, not the last goto" {
         \\page.close();
         \\expect("after close", page.status, undefined);
     );
+}
+
+test "agent script runtime: page.getClipboard reads clipboard under read_only" {
+    defer testing.test_session.browser.clearClipboard();
+    defer testing.test_session.closeAllPages();
+    testing.test_session.browser.clearClipboard();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    // Empty clipboard is readable under read_only.
+    runtime.read_only = true;
+    try runTestScript(runtime,
+        \\globalThis.clipPage = new Page();
+        \\await clipPage.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\if (clipPage.getClipboard() !== "") throw new Error("expected empty clipboard");
+    );
+    try testing.expectEqual(null, runtime.refused);
+
+    // Populate clipboard from the page, then read it back under read_only.
+    runtime.read_only = false;
+    try runTestScript(runtime,
+        \\await clipPage.evaluate("navigator.clipboard.writeText('copied-from-page')");
+    );
+
+    runtime.read_only = true;
+    try runTestScript(runtime,
+        \\const text = clipPage.getClipboard();
+        \\if (text !== "copied-from-page") throw new Error("unexpected clipboard: " + text);
+    );
+    try testing.expectEqual(null, runtime.refused);
+
+    // Passing a positional argument is rejected.
+    const message = (try runtime.runSource(
+        \\clipPage.getClipboard("extra");
+    , "agent-runtime-clipboard-arity.js")).?;
+    try testing.expect(std.mem.find(u8, message, "invalid arguments") != null);
 }

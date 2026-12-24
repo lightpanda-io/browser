@@ -527,7 +527,7 @@ fn matchesFeaturelessHost(el: *Node.Element, compound: Selector.Compound, ctx: C
 }
 
 /// As this changes, we need to review Parser.neverMatches to make sure it's still in sync.
-fn matchesPart(el: *Node.Element, part: *const Part, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
+pub fn matchesPart(el: *Node.Element, part: *const Part, ctx: Context, nth: ?*NthCache, frame: *Frame) bool {
     switch (part.*) {
         .id => |id| {
             const element_id = el.getAttributeInterned("id") orelse return false;

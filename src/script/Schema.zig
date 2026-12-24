@@ -147,6 +147,7 @@ pub fn scriptReturns(tool: BrowserTool) ?[]const u8 {
         .callPageTool => "The tool's result as a string: the text of an MCP-style `content` array, otherwise the value as text, JSON-encoded when it is an object or array. When the tool navigates, a last line `(Navigated to <url>, HTTP <status>, title: <title>)` follows",
         .getCookies => "An array of cookie objects (`name`, `value`, `domain`, `path`, `expires`, `secure`, `httpOnly`, `sameSite`), empty when none match",
         .setCookies => "A status line `Set <n> of <total> cookies.`, then a `Refused <name> for <domain>: <reason>` line for each cookie not set",
+        .getClipboard => "The text currently in the browser's clipboard, or empty string when nothing has been copied",
         .search, .markdown, .html, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getEnv, .popups, .pageTools => null,
     };
 }
@@ -157,7 +158,7 @@ pub fn takesPrompt(tool: BrowserTool) bool {
         .click, .fill, .hover, .selectOption, .setChecked, .extract, .evaluate => true,
         // A wait targets what is not on the page yet, so a prompt leaves the model nothing to pick from.
         .waitForSelector, .waitForScript, .waitForState => false,
-        .goto, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .scroll, .press, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
+        .goto, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .scroll, .press, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getClipboard, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
     };
 }
 
