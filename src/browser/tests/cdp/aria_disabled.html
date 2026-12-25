@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html>
+<head><title>aria-disabled</title></head>
+<body>
+    <button id="ariaBtn" aria-disabled="true" onclick="document.title = 'clicked'">Aria Disabled</button>
+    <div id="customBtn" role="button" tabindex="0" aria-disabled="TRUE">Custom Disabled</div>
+    <div id="group" aria-disabled="true">
+        <h1 id="disabledHeading">Disabled Section</h1>
+        <p id="disabledPara">Disabled Paragraph</p>
+        <ul><li id="disabledLi">Disabled Item</li></ul>
+        <img id="disabledImg" alt="Disabled Image" src="x.png">
+        <button id="nestedBtn" onclick="document.title = 'nested-clicked'">Nested Disabled</button>
+        <button id="nestedEmpty" aria-disabled="">Nested Empty</button>
+        <button id="nestedFalse" aria-disabled="false" onclick="document.title = 'false-clicked'">Nested False</button>
+        <div id="resetGroup" aria-disabled="false">
+            <button id="resetBtn">Reset Enabled</button>
+            <div id="reDisabledGroup" aria-disabled="true">
+                <button id="reDisabledBtn">Re-Disabled</button>
+            </div>
+            <button id="afterReDisabledBtn">After Re-Disabled</button>
+        </div>
+        <button id="afterResetBtn">After Reset</button>
+        <label id="promotedLabel"><input id="hiddenCheck" type="checkbox" style="display:none">Toggle</label>
+    </div>
+    <button id="enabledBtn" aria-disabled="false">Explicitly Enabled</button>
+    <input id="ariaInput" type="text" aria-label="Aria Input" aria-disabled="true">
+    <input id="enabledInput" type="text" aria-label="Enabled Input">
+    <textarea id="ariaTextarea" aria-label="Aria Textarea" aria-disabled="true"></textarea>
+    <input id="ariaRange" type="range" aria-label="Aria Range" aria-disabled="true">
+    <select id="optSelect" aria-label="Options">
+        <option id="ariaOpt" aria-disabled="true">Aria Option</option>
+        <option id="nativeDisabledOpt" disabled>Native Disabled Option</option>
+        <option id="enabledOpt">Enabled Option</option>
+    </select>
+    <select id="ariaSelect" aria-label="Aria Select" aria-disabled="true">
+        <option id="inheritedOpt">Inherited Option</option>
+    </select>
+    <div id="shadowHost" aria-disabled="true"></div>
+    <script>
+        const root = document.getElementById('shadowHost').attachShadow({ mode: 'open' });
+        root.innerHTML = '<button id="shadowBtn">Shadow Disabled</button><button id="shadowFalse" aria-disabled="false">Shadow False</button><p id="shadowPara">Shadow Paragraph</p>';
+    </script>
+</body>
+</html>

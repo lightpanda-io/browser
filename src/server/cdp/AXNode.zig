@@ -260,15 +260,26 @@ pub const Writer = struct {
     // Write `dom`, a node in the AX tree, without its descendants.
     fn writeSingle(self: *const Writer, dom: *DOMNode, ignore_cache: *IgnoreCache, w: anytype) !Written {
         const node = try self.registry.register(dom);
-        return self.writeNode(node.id, .fromNode(dom), hiddenState(dom, self.frame), ignore_cache, w);
+        return self.writeNode(node.id, .fromNode(dom), hiddenState(dom, self.frame), dom.isAriaDisabled(self.frame), ignore_cache, w);
     }
 
     // `start`, a node in the AX tree, then each ancestor up to its frame's
-    // document.
+    // document. Two-pointer upward scan keeps aria-disabled O(depth).
     fn writeAncestors(self: *const Writer, start: *DOMNode, ignore_cache: *IgnoreCache, w: anytype) !void {
+        var ad = if (start.is(DOMNode.Element)) |el|
+            if (el.ariaDisabledState()) |state| AriaDisabledAncestor{ .node = start, .state = state } else ariaDisabledAncestor(start, self.frame)
+        else
+            ariaDisabledAncestor(start, self.frame);
+
         var current: ?*DOMNode = start;
         while (current) |node| : (current = node.flatParent(self.frame)) {
-            _ = try self.writeSingle(node, ignore_cache, w);
+            const reg = try self.registry.register(node);
+            _ = try self.writeNode(reg.id, .fromNode(node), hiddenState(node, self.frame), if (ad) |a| a.state else false, ignore_cache, w);
+            if (ad) |a| {
+                if (node == a.node) {
+                    ad = ariaDisabledAncestor(node, self.frame);
+                }
+            }
         }
     }
 
@@ -276,7 +287,7 @@ pub const Writer = struct {
     // children, like Chrome's getChildAXNodes. `parent` must be in the AX
     // tree and show its children.
     fn writeChildren(self: *const Writer, parent: *DOMNode, ignore_cache: *IgnoreCache, w: anytype) !void {
-        var walker: Walker = .init(parent, self.frame);
+        var walker: Walker(true) = .init(parent, self.frame);
         return self.writeDescendants(&walker, .ignored, ignore_cache, w);
     }
 
@@ -307,8 +318,8 @@ pub const Writer = struct {
 
     fn writeTree(self: *const Writer, ignore_cache: *IgnoreCache, w: anytype) !void {
         const root = self.root.dom;
-        var walker: Walker = .init(root, self.frame);
-        const written = try self.writeNode(self.root.id, .fromNode(root), walker.hidden(root), ignore_cache, w);
+        var walker: Walker(true) = .init(root, self.frame);
+        const written = try self.writeNode(self.root.id, .fromNode(root), walker.hidden(root), walker.isAriaDisabled(), ignore_cache, w);
         if (written.children) {
             try self.writeDescendants(&walker, .all, ignore_cache, w);
         }
@@ -321,7 +332,7 @@ pub const Writer = struct {
     // Write the AX nodes under the walker's root, which shows its children,
     // in pre-order: its ListMarker first, then each node, followed by its
     // marker and the nodes `follow` enters.
-    fn writeDescendants(self: *const Writer, walker: *Walker, follow: Follow, ignore_cache: *IgnoreCache, w: anytype) !void {
+    fn writeDescendants(self: *const Writer, walker: *Walker(true), follow: Follow, ignore_cache: *IgnoreCache, w: anytype) !void {
         try self.writeListMarker(walker.root, w);
         var descend = true;
         while (walker.next(descend)) |dom_node| {
@@ -338,7 +349,7 @@ pub const Writer = struct {
                 continue;
             }
             const node = try self.registry.register(dom_node);
-            const written = try self.writeNode(node.id, .fromNode(dom_node), hidden, ignore_cache, w);
+            const written = try self.writeNode(node.id, .fromNode(dom_node), hidden, walker.isAriaDisabled(), ignore_cache, w);
             descend = written.children and (follow == .all or written.ignored);
             // The marker is a child: drop it with the others at the depth
             // cut-off.
@@ -525,6 +536,7 @@ pub const Writer = struct {
 
     const RoleStates = struct {
         expanded: bool = false,
+        disabled: bool = false,
         // Only tri-state roles keep aria-checked="mixed"; the rest read it as false.
         checked: ?enum { binary, tri_state } = null,
         // Options and tree items are only checkable once aria-checked is set.
@@ -536,27 +548,44 @@ pub const Writer = struct {
         if (role.len > max_len) return .{};
         var buf: [max_len]u8 = undefined;
         const roles = std.StaticStringMap(RoleStates).initComptime(.{
-            .{ "application", RoleStates{ .expanded = true } },
-            .{ "button", RoleStates{ .expanded = true } },
-            .{ "checkbox", RoleStates{ .expanded = true, .checked = .tri_state } },
-            .{ "columnheader", RoleStates{ .expanded = true } },
-            .{ "combobox", RoleStates{ .expanded = true } },
-            .{ "gridcell", RoleStates{ .expanded = true } },
-            .{ "link", RoleStates{ .expanded = true } },
-            .{ "listbox", RoleStates{ .expanded = true } },
+            .{ "application", RoleStates{ .expanded = true, .disabled = true } },
+            .{ "button", RoleStates{ .expanded = true, .disabled = true } },
+            .{ "checkbox", RoleStates{ .expanded = true, .disabled = true, .checked = .tri_state } },
+            .{ "columnheader", RoleStates{ .expanded = true, .disabled = true } },
+            .{ "combobox", RoleStates{ .expanded = true, .disabled = true } },
+            .{ "grid", RoleStates{ .disabled = true } },
+            .{ "gridcell", RoleStates{ .expanded = true, .disabled = true } },
+            .{ "link", RoleStates{ .expanded = true, .disabled = true } },
+            .{ "listbox", RoleStates{ .expanded = true, .disabled = true } },
             .{ "listitem", RoleStates{ .expanded = true } },
-            .{ "menuitem", RoleStates{ .expanded = true } },
-            .{ "menuitemcheckbox", RoleStates{ .expanded = true, .checked = .tri_state } },
-            .{ "menuitemradio", RoleStates{ .expanded = true, .checked = .binary } },
-            .{ "option", RoleStates{ .checked = .tri_state, .checked_needs_attr = true } },
-            .{ "radio", RoleStates{ .checked = .binary } },
-            .{ "row", RoleStates{ .expanded = true } },
-            .{ "rowheader", RoleStates{ .expanded = true } },
-            .{ "switch", RoleStates{ .expanded = true, .checked = .binary } },
-            .{ "tab", RoleStates{ .expanded = true } },
-            .{ "treeitem", RoleStates{ .expanded = true, .checked = .tri_state, .checked_needs_attr = true } },
+            .{ "menu", RoleStates{ .disabled = true } },
+            .{ "menubar", RoleStates{ .disabled = true } },
+            .{ "menuitem", RoleStates{ .expanded = true, .disabled = true } },
+            .{ "menuitemcheckbox", RoleStates{ .expanded = true, .disabled = true, .checked = .tri_state } },
+            .{ "menuitemradio", RoleStates{ .expanded = true, .disabled = true, .checked = .binary } },
+            .{ "option", RoleStates{ .disabled = true, .checked = .tri_state, .checked_needs_attr = true } },
+            .{ "radio", RoleStates{ .disabled = true, .checked = .binary } },
+            .{ "radiogroup", RoleStates{ .disabled = true } },
+            .{ "row", RoleStates{ .expanded = true, .disabled = true } },
+            .{ "rowheader", RoleStates{ .expanded = true, .disabled = true } },
+            .{ "scrollbar", RoleStates{ .disabled = true } },
+            .{ "searchbox", RoleStates{ .disabled = true } },
+            .{ "slider", RoleStates{ .disabled = true } },
+            .{ "spinbutton", RoleStates{ .disabled = true } },
+            .{ "switch", RoleStates{ .expanded = true, .disabled = true, .checked = .binary } },
+            .{ "tab", RoleStates{ .expanded = true, .disabled = true } },
+            .{ "tablist", RoleStates{ .disabled = true } },
+            .{ "textbox", RoleStates{ .disabled = true } },
+            .{ "toolbar", RoleStates{ .disabled = true } },
+            .{ "tree", RoleStates{ .disabled = true } },
+            .{ "treegrid", RoleStates{ .disabled = true } },
+            .{ "treeitem", RoleStates{ .expanded = true, .disabled = true, .checked = .tri_state, .checked_needs_attr = true } },
         });
         return roles.get(std.ascii.lowerString(&buf, role)) orelse .{};
+    }
+
+    pub fn supportsAriaDisabled(role: []const u8) bool {
+        return roleStates(role).disabled;
     }
 
     // Native input checked state remains owned by the input serializer.
@@ -566,7 +595,10 @@ pub const Writer = struct {
     };
 
     pub fn ariaProperties(el: *DOMNode.Element, role: []const u8) AriaProperties {
-        const states = roleStates(role);
+        return ariaPropertiesForStates(el, roleStates(role));
+    }
+
+    fn ariaPropertiesForStates(el: *DOMNode.Element, states: RoleStates) AriaProperties {
         var props: AriaProperties = .{};
         if (states.expanded and el.getTag() != .select) {
             const raw = el.getAttributeInterned("aria-expanded") orelse "";
@@ -615,7 +647,7 @@ pub const Writer = struct {
         return std.fmt.parseInt(i32, s[0..end], 10) catch null;
     }
 
-    fn writeAXProperties(self: *const Writer, axnode: AXNode, w: anytype) !void {
+    fn writeAXProperties(self: *const Writer, axnode: AXNode, aria_disabled: bool, w: anytype) !void {
         const frame = self.frame;
         const dom_node = axnode.dom;
 
@@ -652,9 +684,10 @@ pub const Writer = struct {
                     .input => {
                         const input = el.as(DOMNode.Element.Html.Input);
                         const is_disabled = el.isDisabled();
+                        const disabled = is_disabled or aria_disabled;
                         const is_readonly = el.hasAttributeInterned("readonly");
 
-                        if (is_disabled) {
+                        if (disabled) {
                             try self.writeAXProperty(.{ .name = .disabled, .value = .{ .boolean = true } }, w);
                         }
                         try self.writeAXProperty(.{ .name = .invalid, .value = .{ .token = "false" } }, w);
@@ -665,7 +698,7 @@ pub const Writer = struct {
                         switch (input._input_type) {
                             .text, .email, .tel, .url, .password => {
                                 try self.writeAXProperty(.{ .name = .editable, .value = .{ .token = "plaintext" } }, w);
-                                if (!is_disabled and !is_readonly) {
+                                if (!disabled and !is_readonly) {
                                     try self.writeAXProperty(.{ .name = .settable, .value = .{ .booleanOrUndefined = true } }, w);
                                 }
                                 try self.writeAXProperty(.{ .name = .multiline, .value = .{ .boolean = false } }, w);
@@ -679,13 +712,13 @@ pub const Writer = struct {
                             },
                             .search => {
                                 try self.writeAXProperty(.{ .name = .editable, .value = .{ .token = "plaintext" } }, w);
-                                if (!is_disabled and !is_readonly) {
+                                if (!disabled and !is_readonly) {
                                     try self.writeAXProperty(.{ .name = .settable, .value = .{ .booleanOrUndefined = true } }, w);
                                 }
                             },
                             .number => {
                                 try self.writeAXProperty(.{ .name = .editable, .value = .{ .token = "plaintext" } }, w);
-                                if (!is_disabled and !is_readonly) {
+                                if (!disabled and !is_readonly) {
                                     try self.writeAXProperty(.{ .name = .settable, .value = .{ .booleanOrUndefined = true } }, w);
                                 }
                                 try self.writeAXProperty(.{ .name = .required, .value = .{ .boolean = el.hasAttributeInterned("required") } }, w);
@@ -694,7 +727,7 @@ pub const Writer = struct {
                                 try self.writeAXProperty(.{ .name = .checked, .value = .{ .token = if (input._checked) "true" else "false" } }, w);
                             },
                             .range, .color, .date, .time, .@"datetime-local", .month, .week => {
-                                if (!is_disabled) {
+                                if (!disabled) {
                                     try self.writeAXProperty(.{ .name = .settable, .value = .{ .booleanOrUndefined = true } }, w);
                                 }
                             },
@@ -703,9 +736,10 @@ pub const Writer = struct {
                     },
                     .textarea => {
                         const is_disabled = el.isDisabled();
+                        const disabled = is_disabled or aria_disabled;
                         const is_readonly = el.hasAttributeInterned("readonly");
 
-                        if (is_disabled) {
+                        if (disabled) {
                             try self.writeAXProperty(.{ .name = .disabled, .value = .{ .boolean = true } }, w);
                         }
                         try self.writeAXProperty(.{ .name = .invalid, .value = .{ .token = "false" } }, w);
@@ -713,7 +747,7 @@ pub const Writer = struct {
                             try self.writeAXProperty(.{ .name = .focusable, .value = .{ .booleanOrUndefined = true } }, w);
                         }
                         try self.writeAXProperty(.{ .name = .editable, .value = .{ .token = "plaintext" } }, w);
-                        if (!is_disabled and !is_readonly) {
+                        if (!disabled and !is_readonly) {
                             try self.writeAXProperty(.{ .name = .settable, .value = .{ .booleanOrUndefined = true } }, w);
                         }
                         try self.writeAXProperty(.{ .name = .multiline, .value = .{ .boolean = true } }, w);
@@ -723,7 +757,7 @@ pub const Writer = struct {
                     .select => {
                         const is_disabled = el.isDisabled();
 
-                        if (is_disabled) {
+                        if (is_disabled or aria_disabled) {
                             try self.writeAXProperty(.{ .name = .disabled, .value = .{ .boolean = true } }, w);
                         }
                         try self.writeAXProperty(.{ .name = .invalid, .value = .{ .token = "false" } }, w);
@@ -735,15 +769,20 @@ pub const Writer = struct {
                     },
                     .option => {
                         const option = el.as(DOMNode.Element.Html.Option);
-                        try self.writeAXProperty(.{ .name = .focusable, .value = .{ .booleanOrUndefined = true } }, w);
-
+                        const is_disabled = el.isDisabled();
+                        if (is_disabled or aria_disabled) {
+                            try self.writeAXProperty(.{ .name = .disabled, .value = .{ .boolean = true } }, w);
+                        }
+                        if (!is_disabled) {
+                            try self.writeAXProperty(.{ .name = .focusable, .value = .{ .booleanOrUndefined = true } }, w);
+                        }
                         if (option.getSelected()) {
                             try self.writeAXProperty(.{ .name = .selected, .value = .{ .booleanOrUndefined = true } }, w);
                         }
                     },
                     .button => {
                         const is_disabled = el.isDisabled();
-                        if (is_disabled) {
+                        if (is_disabled or aria_disabled) {
                             try self.writeAXProperty(.{ .name = .disabled, .value = .{ .boolean = true } }, w);
                         }
                         try self.writeAXProperty(.{ .name = .invalid, .value = .{ .token = "false" } }, w);
@@ -778,7 +817,14 @@ pub const Writer = struct {
                 }
 
                 // Resolved roles gate states. Native select/input states are handled above.
-                const aria = ariaProperties(el, role);
+                const states = roleStates(role);
+                const aria = ariaPropertiesForStates(el, states);
+                if (aria_disabled and states.disabled) {
+                    switch (el.getTag()) {
+                        .input, .textarea, .select, .button, .option => {},
+                        else => try self.writeAXProperty(.{ .name = .disabled, .value = .{ .boolean = true } }, w),
+                    }
+                }
                 if (aria.expanded) |expanded| {
                     try self.writeAXProperty(.{ .name = .expanded, .value = .{ .booleanOrUndefined = expanded } }, w);
                 }
@@ -810,7 +856,7 @@ pub const Writer = struct {
         try w.endObject();
     }
 
-    fn writeNode(self: *const Writer, id: u32, axn: AXNode, hidden: Hidden, ignore_cache: *IgnoreCache, w: anytype) !Written {
+    fn writeNode(self: *const Writer, id: u32, axn: AXNode, hidden: Hidden, aria_disabled: bool, ignore_cache: *IgnoreCache, w: anytype) !Written {
         try w.beginObject();
 
         try w.objectField("nodeId");
@@ -850,11 +896,11 @@ pub const Writer = struct {
             // Properties
             try w.objectField("properties");
             try w.beginArray();
-            try self.writeAXProperties(axn, w);
+            try self.writeAXProperties(axn, aria_disabled, w);
             if (promoted_input) |input| {
                 const input_el = input.asElement();
                 const is_disabled = input_el.isDisabled();
-                if (is_disabled) {
+                if (is_disabled or input_el.asNode().isAriaDisabled(self.frame)) {
                     try self.writeAXProperty(.{ .name = .disabled, .value = .{ .boolean = true } }, w);
                 }
                 try self.writeAXProperty(.{ .name = .invalid, .value = .{ .token = "false" } }, w);
@@ -948,7 +994,7 @@ pub const Writer = struct {
     // ones, per the queryAXTree spec) and defers emission to emitMatch.
     fn walkQuery(self: *const Writer, ignore_cache: *IgnoreCache, w: anytype) !void {
         const root = self.root.dom;
-        var walker: Walker = .init(root, self.frame);
+        var walker: Walker(false) = .init(root, self.frame);
         const root_axn: AXNode = .fromNode(root);
         try self.emitMatch(root_axn, walker.hidden(root), ignore_cache, w);
         // <head>, <script>, <style> never expose AX content — skip their children.
@@ -1443,55 +1489,103 @@ fn writeAccessibleNameFallback(node: *DOMNode, writer: *std.Io.Writer, frame: *c
     }
 }
 
-/// Pre-order walk tracking the outermost aria-hidden or inert ancestor, since
+const AriaDisabledAncestor = struct {
+    node: *DOMNode,
+    state: bool,
+};
+
+/// Pre-order walk tracking the outermost aria-hidden or inert ancestor and the
+/// nearest ancestor bearing a non-empty `aria-disabled` attribute, since
 /// TreeWalker leaves subtrees without saying so. CSS needs no tracking: the
 /// StyleManager resolves it through flat-tree ancestors. Walks the flat tree,
 /// like Chrome's AX tree: shadow content under its host, slotted nodes under
 /// their slot, unslotted light children skipped.
-const Walker = struct {
-    root: *DOMNode,
-    current: *DOMNode,
-    frame: *Frame,
-    hiding_ancestor: ?*DOMNode,
-    depth: i32 = 0,
+fn Walker(comptime track_aria_disabled: bool) type {
+    return struct {
+        const Self = @This();
 
-    fn init(root: *DOMNode, frame: *Frame) Walker {
-        return .{ .root = root, .current = root, .frame = frame, .hiding_ancestor = hidingAncestor(root, frame) };
-    }
+        root: *DOMNode,
+        current: *DOMNode,
+        frame: *Frame,
+        hiding_ancestor: ?*DOMNode,
+        aria_disabled: ?AriaDisabledAncestor = null,
+        // Current node's own aria-disabled state, cached once per visited node
+        // so `isAriaDisabled` and descending `next` don't scan attributes twice.
+        current_aria_disabled: ?bool = null,
+        depth: i32 = 0,
 
-    /// `descend` false skips the current node's children.
-    fn next(self: *Walker, descend: bool) ?*DOMNode {
-        if (descend) {
-            if (self.current.flatFirstChild(self.frame)) |child| {
-                if (self.hiding_ancestor == null and hidesSubtree(self.current)) {
-                    self.hiding_ancestor = self.current;
+        fn init(root: *DOMNode, frame: *Frame) Self {
+            return .{
+                .root = root,
+                .current = root,
+                .frame = frame,
+                .hiding_ancestor = hidingAncestor(root, frame),
+                .aria_disabled = if (comptime track_aria_disabled) ariaDisabledAncestor(root, frame) else null,
+                .current_aria_disabled = if (comptime track_aria_disabled) ownAriaDisabled(root) else null,
+            };
+        }
+
+        /// `descend` false skips the current node's children.
+        fn next(self: *Self, descend: bool) ?*DOMNode {
+            if (descend) {
+                if (self.current.flatFirstChild(self.frame)) |child| {
+                    if (self.hiding_ancestor == null and hidesSubtree(self.current)) {
+                        self.hiding_ancestor = self.current;
+                    }
+                    if (comptime track_aria_disabled) {
+                        if (self.current_aria_disabled) |state| {
+                            self.aria_disabled = .{ .node = self.current, .state = state };
+                        }
+                        self.current_aria_disabled = ownAriaDisabled(child);
+                    }
+                    self.current = child;
+                    self.depth += 1;
+                    return child;
                 }
-                self.current = child;
-                self.depth += 1;
-                return child;
             }
+
+            var node = self.current;
+            while (node != self.root) {
+                if (node.flatNextSibling(self.frame)) |sibling| {
+                    self.current = sibling;
+                    if (comptime track_aria_disabled) {
+                        self.current_aria_disabled = ownAriaDisabled(sibling);
+                    }
+                    return sibling;
+                }
+                node = node.flatParent(self.frame).?;
+                self.depth -= 1;
+                if (node == self.hiding_ancestor) {
+                    self.hiding_ancestor = null;
+                }
+                if (comptime track_aria_disabled) {
+                    if (self.aria_disabled) |ad| {
+                        if (node == ad.node) {
+                            self.aria_disabled = ariaDisabledAncestor(node, self.frame);
+                        }
+                    }
+                }
+            }
+            return null;
         }
 
-        var node = self.current;
-        while (node != self.root) {
-            if (node.flatNextSibling(self.frame)) |sibling| {
-                self.current = sibling;
-                return sibling;
-            }
-            node = node.flatParent(self.frame).?;
-            self.depth -= 1;
-            if (node == self.hiding_ancestor) {
-                self.hiding_ancestor = null;
-            }
+        /// Only valid for the node `next` just returned, or the root.
+        fn hidden(self: *const Self, node: *DOMNode) Hidden {
+            return if (self.hiding_ancestor != null) .pruned else hiddenState(node, self.frame);
         }
-        return null;
-    }
 
-    /// Only valid for the node `next` just returned, or the root.
-    fn hidden(self: *const Walker, node: *DOMNode) Hidden {
-        return if (self.hiding_ancestor != null) .pruned else hiddenState(node, self.frame);
-    }
-};
+        /// Only valid for the node `next` just returned, or the root.
+        fn isAriaDisabled(self: *const Self) bool {
+            comptime std.debug.assert(track_aria_disabled);
+            return self.current_aria_disabled orelse if (self.aria_disabled) |ad| ad.state else false;
+        }
+    };
+}
+
+fn ownAriaDisabled(node: *DOMNode) ?bool {
+    const el = node.is(DOMNode.Element) orelse return null;
+    return el.ariaDisabledState();
+}
 
 fn isLabellableTag(tag: DOMNode.Element.Tag) bool {
     return switch (tag) {
@@ -1749,6 +1843,18 @@ fn hidingAncestor(node: *DOMNode, frame: *Frame) ?*DOMNode {
     while (current) |ancestor| : (current = ancestor.flatTreeParent(frame)) {
         if (hidesSubtree(ancestor)) {
             return ancestor;
+        }
+    }
+    return null;
+}
+
+/// The nearest flat-tree ancestor of `node` with a non-empty `aria-disabled`
+/// attribute and its parsed boolean state.
+fn ariaDisabledAncestor(node: *DOMNode, frame: *Frame) ?AriaDisabledAncestor {
+    var current = node.flatTreeParent(frame);
+    while (current) |ancestor| : (current = ancestor.flatTreeParent(frame)) {
+        if (ownAriaDisabled(ancestor)) |state| {
+            return .{ .node = ancestor, .state = state };
         }
     }
     return null;
@@ -2744,8 +2850,7 @@ test "AXNode: custom ARIA states and tabindex focusability" {
     defer parsed.deinit();
     const nodes = parsed.value.array.items;
 
-    const Case = struct { role: ?[]const u8, name: []const u8, property: []const u8, value: ?std.json.Value };
-    const cases = [_]Case{
+    const cases = [_]PropCase{
         .{ .role = "button", .name = "Expanded details", .property = "expanded", .value = .{ .bool = true } },
         .{ .role = "button", .name = "Collapsed details", .property = "expanded", .value = .{ .bool = false } },
         .{ .role = "button", .name = "Invalid details", .property = "expanded", .value = .{ .bool = true } },
@@ -2795,30 +2900,11 @@ test "AXNode: custom ARIA states and tabindex focusability" {
         .{ .role = "button", .name = "Custom anchor", .property = "focusable", .value = .{ .bool = true } },
         .{ .role = "link", .name = "Plain link", .property = "focusable", .value = .{ .bool = true } },
     };
-    for (cases) |case| {
-        const ax_node = findNode(nodes, case.role, case.name) orelse return error.NodeNotFound;
-        const actual = if (nodeProperty(ax_node, case.property)) |property| property.get("value").? else null;
-        const expected = case.value orelse {
-            try testing.expect(actual == null);
-            continue;
-        };
-        const value = actual orelse return error.PropertyNotFound;
-        switch (expected) {
-            .bool => |b| try testing.expectEqual(b, value.bool),
-            .string => |s| try testing.expectEqual(s, value.string),
-            else => unreachable,
-        }
-    }
+    try expectNodeProperties(nodes, &cases);
 
     // Native input serialization already includes checked; do not emit it twice.
     const native = findNode(nodes, "checkbox", "Native terms") orelse return error.NativeCheckboxNotFound;
-    var checked_count: usize = 0;
-    for (native.get("properties").?.array.items) |property| {
-        if (std.mem.eql(u8, property.object.get("name").?.string, "checked")) {
-            checked_count += 1;
-        }
-    }
-    try testing.expectEqual(1, checked_count);
+    try testing.expectEqual(@as(usize, 1), countProperty(native, "checked"));
 
     try testing.expect(findNode(nodes, "checkbox", "Inert terms") == null);
     try testing.expect(findNode(nodes, "checkbox", "Hidden terms") == null);
@@ -2900,5 +2986,171 @@ test "AXNode: wrapping <label> only names its labeled control" {
         const axn = AXNode.fromNode(el.asNode());
         const name = try axn.getName(frame, testing.arena_allocator, &labels);
         try testing.expectEqual(c.expected, name.?);
+    }
+}
+
+const PropCase = struct {
+    role: ?[]const u8,
+    name: []const u8,
+    property: []const u8,
+    value: ?std.json.Value,
+};
+
+fn expectNodeProperties(nodes: []const std.json.Value, cases: []const PropCase) !void {
+    for (cases) |case| {
+        const ax_node = findNode(nodes, case.role, case.name) orelse return error.NodeNotFound;
+        const actual = if (nodeProperty(ax_node, case.property)) |property| property.get("value").? else null;
+        const expected = case.value orelse {
+            try testing.expect(actual == null);
+            continue;
+        };
+        const value = actual orelse return error.PropertyNotFound;
+        switch (expected) {
+            .bool => |b| try testing.expectEqual(b, value.bool),
+            .string => |s| try testing.expectEqual(s, value.string),
+            else => unreachable,
+        }
+    }
+}
+
+fn countProperty(node: std.json.ObjectMap, name: []const u8) usize {
+    var count: usize = 0;
+    for ((node.get("properties") orelse return 0).array.items) |prop| {
+        if (std.mem.eql(u8, prop.object.get("name").?.string, name)) count += 1;
+    }
+    return count;
+}
+
+test "AXNode: aria-disabled propagation, overrides, role gating, settable, option, promoted label, shadow DOM" {
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("cdp/aria_disabled.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    const doc = frame.window._document;
+
+    var label_index: Label.LabelByForIndex = .{};
+    const temp_arena = try frame.getArena("AXNode");
+    defer temp_arena.release();
+    const json = try std.json.Stringify.valueAlloc(testing.arena_allocator, Writer{
+        .root = try registry.register(doc.asNode()),
+        .registry = &registry,
+        .frame = frame,
+        .label_index = &label_index,
+        .temp_arena = temp_arena,
+    }, .{});
+    const nodes = (try std.json.parseFromSliceLeaky(std.json.Value, testing.arena_allocator, json, .{})).array.items;
+
+    try expectNodeProperties(nodes, &.{
+        // Direct and custom widget roles.
+        .{ .role = "button", .name = "Aria Disabled", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "button", .name = "Aria Disabled", .property = "focusable", .value = .{ .bool = true } },
+        .{ .role = "button", .name = "Custom Disabled", .property = "disabled", .value = .{ .bool = true } },
+        // Ancestor propagation, empty string inheritance, overrides, and sibling unwinding.
+        .{ .role = "button", .name = "Nested Disabled", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "button", .name = "Nested Empty", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "button", .name = "Nested False", .property = "disabled", .value = null },
+        .{ .role = "button", .name = "Reset Enabled", .property = "disabled", .value = null },
+        .{ .role = "button", .name = "Re-Disabled", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "button", .name = "After Re-Disabled", .property = "disabled", .value = null },
+        .{ .role = "button", .name = "After Reset", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "button", .name = "Explicitly Enabled", .property = "disabled", .value = null },
+        // Non-widget roles inside <div aria-disabled="true"> do not emit disabled.
+        .{ .role = "heading", .name = "Disabled Section", .property = "disabled", .value = null },
+        .{ .role = "image", .name = "Disabled Image", .property = "disabled", .value = null },
+        // Inputs & textareas: aria-disabled suppresses settable while keeping editable & focusable.
+        .{ .role = "textbox", .name = "Aria Input", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "textbox", .name = "Aria Input", .property = "focusable", .value = .{ .bool = true } },
+        .{ .role = "textbox", .name = "Aria Input", .property = "editable", .value = .{ .string = "plaintext" } },
+        .{ .role = "textbox", .name = "Aria Input", .property = "settable", .value = null },
+        .{ .role = "textbox", .name = "Enabled Input", .property = "disabled", .value = null },
+        .{ .role = "textbox", .name = "Enabled Input", .property = "settable", .value = .{ .bool = true } },
+        .{ .role = "textbox", .name = "Aria Textarea", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "textbox", .name = "Aria Textarea", .property = "focusable", .value = .{ .bool = true } },
+        .{ .role = "textbox", .name = "Aria Textarea", .property = "editable", .value = .{ .string = "plaintext" } },
+        .{ .role = "textbox", .name = "Aria Textarea", .property = "settable", .value = null },
+        .{ .role = "slider", .name = "Aria Range", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "slider", .name = "Aria Range", .property = "focusable", .value = .{ .bool = true } },
+        .{ .role = "slider", .name = "Aria Range", .property = "settable", .value = null },
+        // <option>: aria-disabled keeps focusable, native disabled suppresses focusable.
+        .{ .role = "option", .name = "Aria Option", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "option", .name = "Aria Option", .property = "focusable", .value = .{ .bool = true } },
+        .{ .role = "option", .name = "Native Disabled Option", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "option", .name = "Native Disabled Option", .property = "focusable", .value = null },
+        .{ .role = "option", .name = "Enabled Option", .property = "disabled", .value = null },
+        .{ .role = "option", .name = "Enabled Option", .property = "focusable", .value = .{ .bool = true } },
+        .{ .role = "option", .name = "Inherited Option", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "option", .name = "Inherited Option", .property = "focusable", .value = .{ .bool = true } },
+        // Shadow DOM: host aria-disabled propagates and respects shadow overrides.
+        .{ .role = "button", .name = "Shadow Disabled", .property = "disabled", .value = .{ .bool = true } },
+        .{ .role = "button", .name = "Shadow False", .property = "disabled", .value = null },
+    });
+
+    // Promoted <label> emits disabled exactly once (no duplicate property).
+    const promoted_cb = findNode(nodes, "checkbox", "Toggle") orelse return error.PromotedCbNotFound;
+    try testing.expectEqual(@as(usize, 1), countProperty(promoted_cb, "disabled"));
+    try testing.expectEqual(true, nodeProperty(promoted_cb, "disabled").?.get("value").?.bool);
+
+    // Unnamed non-widget elements (including inside shadow DOM) do not emit disabled.
+    const findByBackendId = struct {
+        fn call(all_nodes: []const std.json.Value, id: u32) ?std.json.ObjectMap {
+            for (all_nodes) |node_val| {
+                const obj = node_val.object;
+                const bid = obj.get("backendDOMNodeId") orelse continue;
+                if (bid == .integer and bid.integer == @as(i64, @intCast(id))) return obj;
+            }
+            return null;
+        }
+    }.call;
+
+    const shadow_host = doc.getElementById("shadowHost") orelse return error.ShadowHostNotFound;
+    const shadow_root = shadow_host.hostedShadowRoot(frame) orelse return error.ShadowRootNotFound;
+    for ([_]*DOMNode.Element{
+        doc.getElementById("group") orelse return error.ElementNotFound,
+        doc.getElementById("disabledPara") orelse return error.ElementNotFound,
+        doc.getElementById("disabledLi") orelse return error.ElementNotFound,
+        shadow_root.getElementById("shadowPara") orelse return error.ShadowParaNotFound,
+    }) |el| {
+        const reg = try registry.register(el.asNode());
+        const ax = findByBackendId(nodes, reg.id) orelse return error.NodeNotFound;
+        try testing.expectEqual(null, nodeProperty(ax, "disabled"));
+    }
+}
+
+test "AXNode: an ancestors walk follows each node's own aria-disabled ancestor" {
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("cdp/aria_disabled_ancestors.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    const doc = frame.window._document;
+
+    var label_index: Label.LabelByForIndex = .{};
+    const temp_arena = try frame.getArena("AXNode");
+    defer temp_arena.release();
+
+    const cases = [_]struct { id: []const u8, disabled: []const bool }{
+        // The button, then each enclosing group, innermost first.
+        .{ .id = "inherits", .disabled = &.{ true, true, false, true } },
+        .{ .id = "overrides", .disabled = &.{ false, true, false, true } },
+    };
+    for (cases) |case| {
+        const el = doc.getElementById(case.id) orelse return error.ElementNotFound;
+        const json = try std.json.Stringify.valueAlloc(testing.arena_allocator, Writer{
+            .root = try registry.register(el.asNode()),
+            .registry = &registry,
+            .frame = frame,
+            .label_index = &label_index,
+            .temp_arena = temp_arena,
+            .scope = .ancestors,
+        }, .{});
+        const nodes = (try std.json.parseFromSliceLeaky(std.json.Value, testing.arena_allocator, json, .{})).array.items;
+        for (case.disabled, nodes[0..case.disabled.len]) |expected, node| {
+            try testing.expectEqual(expected, nodeProperty(node.object, "disabled") != null);
+        }
     }
 }

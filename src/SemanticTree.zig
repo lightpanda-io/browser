@@ -485,6 +485,7 @@ const Open = struct {
     name: ?NameRange, // The children's parent_name
     names_len: usize,
     invisible: bool, // visibility:hidden, so its text children are too
+    aria_disabled: bool, // effective aria-disabled state inherited by descendants
     controls_only: bool, // Walk.controls from it or an ancestor
     xpath_len: usize,
     children_xpath: ChildrenXPath,
@@ -517,7 +518,8 @@ fn walk(self: @This(), ctx: *WalkContext, visitor: anytype) !void {
     var stack: std.ArrayList(Open) = .empty;
     defer stack.deinit(self.arena);
 
-    try self.visitNode(ctx, &stack, self.dom_node, null, false, false, visitor, 1);
+    const parent_aria_disabled = if (self.dom_node.flatTreeParent(self.frame)) |p| p.isAriaDisabled(self.frame) else false;
+    try self.visitNode(ctx, &stack, self.dom_node, null, false, parent_aria_disabled, false, visitor, 1);
     while (stack.items.len > 0) {
         // Everything read from `top` is read before visitNode, which can grow (move) the stack.
         const top = &stack.items[stack.items.len - 1];
@@ -542,7 +544,7 @@ fn walk(self: @This(), ctx: *WalkContext, visitor: anytype) !void {
                 },
             };
 
-            try self.visitNode(ctx, &stack, child, top.name, top.invisible, top.controls_only, visitor, index);
+            try self.visitNode(ctx, &stack, child, top.name, top.invisible, top.aria_disabled, top.controls_only, visitor, index);
             continue;
         }
 
@@ -563,6 +565,7 @@ fn visitNode(
     node: *Node,
     parent_name_range: ?NameRange,
     parent_invisible: bool,
+    parent_aria_disabled: bool,
     controls_only: bool,
     visitor: anytype,
     // Its xpath index, null when it has no xpath.
@@ -610,6 +613,10 @@ fn visitNode(
 
     var is_interactive = false;
     var is_disabled = false;
+    const aria_disabled = if (node.is(Element)) |el|
+        el.ariaDisabledState() orelse parent_aria_disabled
+    else
+        parent_aria_disabled;
     var value: ?[]const u8 = null;
     var options: ?[]OptionData = null;
     var checked: ?bool = null;
@@ -645,7 +652,7 @@ fn visitNode(
             }
         }
 
-        is_disabled = el.isDisabled();
+        is_disabled = isElementDisabled(el, aria_disabled, is_interactive, role);
     } else if (node._type == .document or node._type == .document_fragment) {
         tag_name = "root";
     }
@@ -757,11 +764,16 @@ fn visitNode(
         .name = name_range,
         .names_len = names_len,
         .invisible = invisible,
+        .aria_disabled = aria_disabled,
         .controls_only = children == .controls or (controls_only and !nameless_control),
         .xpath_len = initial_xpath_len,
         .children_xpath = childrenXPath(node, index != null, self.frame),
         .opened = opened,
     });
+}
+
+fn isElementDisabled(el: *const Element, aria_disabled: bool, is_interactive: bool, role: []const u8) bool {
+    return el.isDisabled() or (aria_disabled and (is_interactive or AXNode.Writer.supportsAriaDisabled(role)));
 }
 
 fn extractSelectOptions(node: *Node, frame: *Frame, arena: std.mem.Allocator) ![]OptionData {
@@ -1279,7 +1291,6 @@ pub fn nodeDetails(self: Self) !NodeDetails {
 
     if (node.is(Element)) |el| {
         tag_name = el.getTagNameLower();
-        is_disabled = el.isDisabled();
         id_attr = el.getId();
         class_attr = el.getClassName();
         selector = try SelectorPath.init(arena, frame).build(el);
@@ -1314,6 +1325,8 @@ pub fn nodeDetails(self: Self) !NodeDetails {
                 is_interactive = true;
             }
         }
+
+        is_disabled = el.isDisabled() or ((is_interactive or AXNode.Writer.supportsAriaDisabled(role)) and el.asNode().isAriaDisabled(frame));
     }
 
     return .{
@@ -1784,4 +1797,112 @@ test "SemanticTree: maxBytes ranks headings first and navigation last" {
     try testing.expect(std.mem.find(u8, out, "'$3,879.00'") != null);
     try testing.expect(std.mem.find(u8, out, "Category 1'") == null);
     try testing.expect(std.mem.find(u8, out, "Footer link 1'") == null);
+}
+
+test "SemanticTree: aria-disabled marks interactive descendants, respects overrides, and gates non-widgets" {
+    var registry: NodeRegistry = .init(testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("cdp/aria_disabled.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const st: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .persisted = &registry }, frame, .{});
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try st.textStringify(&aw.writer);
+    const out = aw.written();
+
+    for ([_][]const u8{
+        "[i:disabled] button 'Aria Disabled'",
+        "[i:disabled] button 'Custom Disabled'",
+        "[i:disabled] button 'Nested Disabled'",
+        "[i:disabled] button 'Nested Empty'",
+        // Child aria-disabled="false" overrides ancestor aria-disabled="true".
+        "[i] button 'Nested False'",
+        "[i] button 'Reset Enabled'",
+        "[i:disabled] button 'Re-Disabled'",
+        "[i] button 'After Re-Disabled'",
+        "[i:disabled] button 'After Reset'",
+        "[i] button 'Explicitly Enabled'",
+        // Shadow DOM host propagates aria-disabled and respects shadow overrides.
+        "[i:disabled] button 'Shadow Disabled'",
+        "[i] button 'Shadow False'",
+    }) |needle| {
+        try testing.expect(std.mem.find(u8, out, needle) != null);
+    }
+    // Non-widget elements inside <div aria-disabled="true"> are not marked disabled.
+    for ([_][]const u8{
+        ":disabled] heading 'Disabled Section'",
+        ":disabled] paragraph",
+        ":disabled] listitem",
+        ":disabled] image 'Disabled Image'",
+    }) |needle| {
+        try testing.expect(std.mem.find(u8, out, needle) == null);
+    }
+
+    // Scoped subtree still inherits aria-disabled from its ancestor.
+    const nested = frame.document.getElementById("nestedBtn").?;
+    const scoped: Self = try .init(testing.arena_allocator, nested.asNode(), .{ .persisted = &registry }, frame, .{});
+    var scoped_aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer scoped_aw.deinit();
+    try scoped.textStringify(&scoped_aw.writer);
+    try testing.expect(std.mem.find(u8, scoped_aw.written(), "[i:disabled] button 'Nested Disabled'") != null);
+
+    // JsonVisitor: "isDisabled": true on disabled controls, absent on non-widgets and overrides.
+    const st_unpruned: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .persisted = &registry }, frame, .{ .prune = false });
+    const json_str = try std.json.Stringify.valueAlloc(testing.allocator, st_unpruned, .{});
+    defer testing.allocator.free(json_str);
+    const json_root = try std.json.parseFromSliceLeaky(std.json.Value, testing.arena_allocator, json_str, .{});
+
+    const findJsonById = struct {
+        fn call(val: std.json.Value, target_id: []const u8) ?std.json.ObjectMap {
+            const obj = val.object;
+            if (obj.get("attributes")) |attrs| {
+                if (attrs.object.get("id")) |id_val| {
+                    if (std.mem.eql(u8, id_val.string, target_id)) return obj;
+                }
+            }
+            if (obj.get("children")) |children| {
+                for (children.array.items) |child| {
+                    if (call(child, target_id)) |hit| return hit;
+                }
+            }
+            return null;
+        }
+    }.call;
+
+    for ([_]struct { []const u8, ?bool }{
+        .{ "ariaBtn", true },
+        .{ "nestedBtn", true },
+        .{ "nestedFalse", null },
+        .{ "shadowBtn", true },
+        .{ "shadowFalse", null },
+        .{ "group", null },
+        .{ "disabledHeading", null },
+        .{ "disabledPara", null },
+        .{ "disabledLi", null },
+        .{ "disabledImg", null },
+        .{ "shadowPara", null },
+    }) |case| {
+        const id, const expected = case;
+        const node_obj = findJsonById(json_root, id) orelse return error.JsonNodeNotFound;
+        if (expected) |b| {
+            try testing.expectEqual(b, node_obj.get("isDisabled").?.bool);
+        } else {
+            try testing.expectEqual(null, node_obj.get("isDisabled"));
+        }
+    }
+
+    // nodeDetails: disabled on controls, false on non-widgets and overrides.
+    for ([_]struct { []const u8, bool }{
+        .{ "nestedBtn", true },
+        .{ "nestedFalse", false },
+        .{ "disabledPara", false },
+    }) |case| {
+        const id, const expected = case;
+        const el = frame.document.getElementById(id).?;
+        const details = try (try Self.init(testing.arena_allocator, el.asNode(), .{ .persisted = &registry }, frame, .{})).nodeDetails();
+        try testing.expectEqual(expected, details.disabled);
+    }
 }
