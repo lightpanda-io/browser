@@ -2289,6 +2289,7 @@ pub const LineCursor = struct {
             // A display: contents parent's children are its box parent's items
             self.gap = if (self.text) |t| style_manager.gap(style_manager.boxElement(t.parent) orelse t.parent, .width) else 0;
         }
+        var line_avail: ?f64 = null;
         while (self.next) |s| : (self.next = s.flatNextSibling(self.frame)) {
             if (s == node) break;
             const sibling = s.is(Element) orelse {
@@ -2348,7 +2349,23 @@ pub const LineCursor = struct {
                 }
                 continue;
             }
-            self.x += width + layout.inlineMargins(sibling, owner);
+            const item_w = width + layout.inlineMargins(sibling, owner);
+            if (style_manager.isAtomicInline(sibling)) {
+                const avail = line_avail orelse blk: {
+                    const w: f64 = if (self.text) |t|
+                        if (style_manager.whiteSpace(t.parent).wrap) layout.innerWidth(t.parent, owner) else 0
+                    else
+                        0;
+                    line_avail = w;
+                    break :blk w;
+                };
+                const cur_x = self.x + if (self.text) |*t| t.widthBefore() else 0;
+                if (cur_x > 0 and avail > 0 and cur_x + item_w > avail + 1e-6) {
+                    self.x = 0;
+                    if (self.text) |*t| _ = t.end();
+                }
+            }
+            self.x += item_w;
         }
         if (self.mode == .row) {
             self.addTextItem();
@@ -2364,7 +2381,28 @@ pub const LineCursor = struct {
             }
             return x + placed.lead + placed.between * self.items + placed.auto * autos;
         }
-        return self.x + if (self.text) |*t| t.widthBefore() else 0;
+        const cur_x = self.x + if (self.text) |*t| t.widthBefore() else 0;
+        if (cur_x > 0) {
+            if (node.is(Element)) |el| {
+                if (style_manager.isAtomicInline(el)) {
+                    const avail = line_avail orelse blk: {
+                        const w: f64 = if (self.text) |t|
+                            if (style_manager.whiteSpace(t.parent).wrap) layout.innerWidth(t.parent, owner) else 0
+                        else
+                            0;
+                        line_avail = w;
+                        break :blk w;
+                    };
+                    if (avail > 0) {
+                        const node_w = layout.boxWidth(el, owner) + layout.inlineMargins(el, owner);
+                        if (cur_x + node_w > avail + 1e-6) {
+                            return 0;
+                        }
+                    }
+                }
+            }
+        }
+        return cur_x;
     }
 
     // A row's next item, a gap after the one before it

@@ -293,3 +293,31 @@
   row.remove();
 }
 </script>
+
+<script id="zeroWidthFlexGapAndInlineWrap">
+{
+  // A zero-width flex item still contributes a gap before the next item
+  const row = document.createElement('div');
+  row.style.cssText = 'display: inline-flex; gap: 10px';
+  row.innerHTML = '<span style="width: 0; height: 10px"></span><span style="width: 50px; height: 10px"></span>';
+  document.body.appendChild(row);
+  testing.expectEqual(60, row.getBoundingClientRect().width);
+  row.remove();
+
+  // Wrapping inline-flex boxes inside a block container: scrollWidth does not
+  // exceed the container and the second box wraps to the next line.
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'width: 200px';
+  wrap.innerHTML = '<span id="iw1" style="display:inline-flex;width:120px;height:20px"></span><span id="iw2" style="display:inline-flex;width:120px;height:20px"></span>';
+  document.body.appendChild(wrap);
+  const wRect = wrap.getBoundingClientRect();
+  const r1 = $('#iw1').getBoundingClientRect();
+  const r2 = $('#iw2').getBoundingClientRect();
+  testing.expectEqual(200, wrap.scrollWidth);
+  testing.expectEqual(wRect.left, r1.left);
+  testing.expectEqual(wRect.left, r2.left);
+  testing.expectEqual(20, r2.top - r1.top);
+  testing.expectEqual(40, wRect.height);
+  wrap.remove();
+}
+</script>
