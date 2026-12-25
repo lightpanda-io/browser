@@ -40,6 +40,9 @@ _force_async: bool = true,
 // Created by the document parser and not yet prepared (the spec's "parser
 // document"): setting src doesn't prepare it, the parser will.
 _parser_inserted: bool = false,
+// Parsed inside an inline document.write() fragment so connecting it still
+// prepares it as parser-inserted (preserving `defer` and parser order).
+_document_write_inserted: bool = false,
 // Where the document parser found the script's text.
 _text_position: js.Local.SourcePosition = .{},
 
@@ -151,6 +154,9 @@ pub const Build = struct {
         const self = node.as(Script);
         self._parser_inserted = false;
         self._force_async = self.asElement().getAttributeInterned("async") == null;
+        if (frame._parse_mode == .document_write and node.getDocument(frame)._frame != null) {
+            self._document_write_inserted = true;
+        }
     }
 
     pub fn attributeChange(element: *Element, name: String, _: String, frame: *Frame) !void {

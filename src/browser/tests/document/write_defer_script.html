@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<head>
+  <title>document.write parser-inserted scripts</title>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+<body>
+<script>
+  window.order = [];
+  window.asyncRan = false;
+  document.addEventListener('DOMContentLoaded', () => {
+    window.order.push('dcl');
+  });
+  document.write(
+    '<script>window.order.push("dw-inline");<\/script>' +
+    '<script data-name="dw_plain" src="write_defer_script_plain.js"><\/script>' +
+    '<script data-name="dw_async" async src="write_defer_script_async.js"><\/script>' +
+    '<script data-name="dw_defer_a" defer src="write_defer_script_a.js"><\/script>' +
+    '<script data-name="dw_defer_b" defer src="write_defer_script_b.js"><\/script>' +
+    '<script data-name="dw_empty"><\/script>' +
+    '<template id="dw_tpl"><script data-name="dw_tpl_defer" defer src="write_defer_script_a.js"><\/script></template>'
+  );
+  window.order.push('inline-1');
+</script>
+<script>
+  window.order.push('inline-2');
+</script>
+<script id=document_write_defer_order>
+  testing.onload(() => {
+    const plain = document.querySelector('script[data-name="dw_plain"]');
+    const asyncEl = document.querySelector('script[data-name="dw_async"]');
+    const a = document.querySelector('script[data-name="dw_defer_a"]');
+    const b = document.querySelector('script[data-name="dw_defer_b"]');
+    const empty = document.querySelector('script[data-name="dw_empty"]');
+    const tplScript = document.getElementById('dw_tpl').content.querySelector('script');
+
+    testing.expectEqual(false, plain.async);
+    testing.expectEqual(false, plain.defer);
+    testing.expectEqual(true, asyncEl.async);
+    testing.expectEqual(true, window.asyncRan);
+    testing.expectEqual(false, a.async);
+    testing.expectEqual(false, b.async);
+    testing.expectEqual(true, a.defer);
+    testing.expectEqual(true, b.defer);
+    // Empty document.write script was not prepared, so force-async stays true
+    // and _document_write_inserted was cleared (setting textContent later runs as dynamic).
+    testing.expectEqual(true, empty.async);
+    empty.textContent = 'window.emptyLaterRan = true;';
+    testing.expectEqual(true, empty.async);
+    // Inert template script must not lose force-async or inherit _document_write_inserted.
+    testing.expectEqual(true, tplScript.async);
+    document.body.appendChild(tplScript);
+    testing.expectEqual(true, tplScript.async);
+
+    testing.expectEqual(['dw-inline', 'plain', 'inline-1', 'inline-2', 'defer-a', 'defer-b', 'dcl'], window.order);
+  });
+</script>
+</body>

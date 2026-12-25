@@ -3970,6 +3970,10 @@ fn nodeIsReady(self: *Frame, comptime from_parser: bool, node: *Node) !void {
     }
 
     if (node.is(Element.Html.Script)) |script| {
+        const from_document_write = (comptime from_parser == false) and script._document_write_inserted;
+        if (from_document_write) {
+            script._document_write_inserted = false;
+        }
         if ((comptime from_parser == false) and script._src == null) {
             // Script was added via JavaScript without a src attribute.
             // Only skip if it has no inline content either — scripts with
@@ -3980,10 +3984,17 @@ fn nodeIsReady(self: *Frame, comptime from_parser: bool, node: *Node) !void {
         }
 
         const frame = if (comptime from_parser) self else (node.ownerFrame(self) orelse return);
-        frame.scriptAddedCallback(from_parser, script) catch |err| {
-            log.debug(.frame, "frame.nodeIsReady", .{ .err = err, .element = "script", .type = frame._type, .url = frame.url });
-            return err;
-        };
+        if (from_document_write) {
+            frame.scriptAddedCallback(true, script) catch |err| {
+                log.debug(.frame, "frame.nodeIsReady", .{ .err = err, .element = "script", .type = frame._type, .url = frame.url });
+                return err;
+            };
+        } else {
+            frame.scriptAddedCallback(from_parser, script) catch |err| {
+                log.debug(.frame, "frame.nodeIsReady", .{ .err = err, .element = "script", .type = frame._type, .url = frame.url });
+                return err;
+            };
+        }
     } else if (node.is(IFrame)) |iframe| {
         const frame = if (comptime from_parser) self else (node.ownerFrame(self) orelse return);
         frame.iframeAddedCallback(iframe) catch |err| {

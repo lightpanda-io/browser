@@ -1866,6 +1866,7 @@ fn writeInternal(self: *Document, text: []const []const u8, append_newline: bool
 
     var parser = Parser.init(arena.allocator(), fragment_node, frame, .{ .allow_declarative_shadow = true });
     parser.parseFragment(html);
+    defer clearDocumentWriteScripts(fragment_node, frame);
 
     // Extract children from wrapper HTML element (html5ever wraps fragments)
     // https://github.com/servo/html5ever/issues/583
@@ -1873,6 +1874,9 @@ fn writeInternal(self: *Document, text: []const []const u8, append_newline: bool
 
     // Collect all children to insert (to avoid iterator invalidation)
     var children_to_insert: std.ArrayList(*Node) = .empty;
+    defer for (children_to_insert.items) |child| {
+        clearDocumentWriteScripts(child, frame);
+    };
 
     const container = if (first.is(Element.Html.Html) == null) fragment_node else first;
     var it = container.childrenIterator();
@@ -1902,6 +1906,18 @@ fn writeInternal(self: *Document, text: []const []const u8, append_newline: bool
 
         // always append, JS run earlier might have deatched the previous node
         try frame.appendNode(parent, child, .{});
+    }
+}
+
+fn clearDocumentWriteScripts(root: *Node, frame: *Frame) void {
+    var tw = TreeWalker.Full.Elements.init(root, .{});
+    while (tw.next()) |el| {
+        if (el.is(Element.Html.Script)) |s| {
+            s._document_write_inserted = false;
+        }
+        if (el.hostedShadowRoot(frame)) |sr| {
+            clearDocumentWriteScripts(sr.asNode(), frame);
+        }
     }
 }
 
