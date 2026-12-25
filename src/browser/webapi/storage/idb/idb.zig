@@ -137,3 +137,114 @@ test "WebApi: IndexedDB pending request keeps its JS object alive" {
     const fired = try ls.local.exec("fired.sort().join(',')", null);
     try testing.expectEqual("delete,open,put", try fired.toStringSlice());
 }
+
+test "WebApi: IndexedDB multi-turn cursor scan stays blocking and drains without timer delay" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    try frame.navigate("http://localhost:9582/", .{});
+    try testing.waitForFrame();
+
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\{
+            \\  globalThis.scanned = 0;
+            \\  globalThis.completed = false;
+            \\  const req = indexedDB.open('cursor_drain_speed', 1);
+            \\  req.onupgradeneeded = () => req.result.createObjectStore('s');
+            \\  req.onsuccess = () => {
+            \\    const db = req.result;
+            \\    const w = db.transaction('s', 'readwrite');
+            \\    const store = w.objectStore('s');
+            \\    for (let i = 0; i < 400; i++) store.put('v' + i, i);
+            \\    w.oncomplete = () => {
+            \\      const tx = db.transaction('s', 'readonly');
+            \\      tx.oncomplete = () => { globalThis.completed = true; };
+            \\      const r = tx.objectStore('s').openCursor();
+            \\      r.onsuccess = () => {
+            \\        const c = r.result;
+            \\        if (c) { globalThis.scanned++; c.continue(); }
+            \\      };
+            \\    };
+            \\  };
+            \\}
+        , null);
+    }
+    try testing.waitForFrame();
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    try testing.expectEqual(@as(u32, 400), try (try ls.local.exec("scanned", null)).toZig(u32));
+    try testing.expectEqual(true, (try ls.local.exec("completed", null)).toBool());
+}
+
+test "WebApi: IndexedDB multi-turn cursor scan cleans up when iframe is removed mid-drain" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    try frame.navigate("http://localhost:9582/", .{});
+    try testing.waitForFrame();
+
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\{
+            \\  globalThis.followupOk = false;
+            \\  const iframe = document.createElement('iframe');
+            \\  document.body.appendChild(iframe);
+            \\  iframe.contentDocument.open();
+            \\  iframe.contentDocument.write(`<!DOCTYPE html><script>
+            \\    const req = indexedDB.open('cursor_mid_teardown', 1);
+            \\    req.onupgradeneeded = () => req.result.createObjectStore('s');
+            \\    req.onsuccess = () => {
+            \\      const db = req.result;
+            \\      const w = db.transaction('s', 'readwrite');
+            \\      const store = w.objectStore('s');
+            \\      for (let i = 0; i < 50; i++) store.put('v' + i, i);
+            \\      w.oncomplete = () => {
+            \\        let n = 0;
+            \\        const r = db.transaction('s', 'readonly').objectStore('s').openCursor();
+            \\        r.onsuccess = () => {
+            \\          const c = r.result;
+            \\          if (!c) return;
+            \\          n++;
+            \\          c.continue();
+            \\          if (n === 5) window.frameElement.remove();
+            \\        };
+            \\      };
+            \\    };
+            \\  <\/script>`);
+            \\  iframe.contentDocument.close();
+            \\}
+        , null);
+    }
+    try testing.waitForFrame();
+
+    {
+        var ls: js.Local.Scope = undefined;
+        frame.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec(
+            \\{
+            \\  const req = indexedDB.open('cursor_mid_teardown', 1);
+            \\  req.onsuccess = () => {
+            \\    const db = req.result;
+            \\    const g = db.transaction('s', 'readonly').objectStore('s').get(49);
+            \\    g.onsuccess = () => { globalThis.followupOk = (g.result === 'v49'); };
+            \\  };
+            \\}
+        , null);
+    }
+    try testing.waitForFrame();
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    try testing.expectEqual(true, (try ls.local.exec("followupOk", null)).toBool());
+}
