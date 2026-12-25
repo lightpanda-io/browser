@@ -1765,4 +1765,82 @@
     });
 }
 </script>
+
+<script id="zz_iframe_removed_during_upgradeneeded" type=module>
+{
+    const state = await testing.async();
+    try {
+        const removed = new Promise((resolve) => {
+            window.__onIdbIframeRemoving = resolve;
+        });
+        const iframe = document.createElement("iframe");
+        document.body.appendChild(iframe);
+        iframe.contentDocument.open();
+        iframe.contentDocument.write(`<!DOCTYPE html><script>
+          const req = indexedDB.open("zz-iframe-remove-upgrade", 1);
+          req.onupgradeneeded = () => {
+            req.result.createObjectStore("s");
+            parent.__onIdbIframeRemoving();
+            window.frameElement.remove();
+          };
+        <\/script>`);
+        iframe.contentDocument.close();
+
+        await removed;
+        delete window.__onIdbIframeRemoving;
+        // Let the current turn finish tearing down the removed iframe, then verify
+        // both gate liveness (followup DB) and SQLite rollback (re-opening the same DB).
+        await new Promise((r) => setTimeout(r, 0));
+
+        const followup = await new Promise((resolve, reject) => {
+            const req = indexedDB.open("zz-iframe-remove-followup", 1);
+            req.onupgradeneeded = () => {
+                req.result.createObjectStore("ok").put("yes", 1);
+            };
+            req.onsuccess = () => {
+                const db = req.result;
+                const tx = db.transaction("ok", "readonly");
+                const g = tx.objectStore("ok").get(1);
+                g.onsuccess = () => {
+                    const val = g.result;
+                    db.close();
+                    resolve(val);
+                };
+                tx.onerror = () => reject(tx.error);
+            };
+            req.onerror = () => reject(req.error);
+        });
+
+        const reopened = await new Promise((resolve, reject) => {
+            let upgradeOldVersion = -1;
+            let hadStoreBeforeCreate = true;
+            const req = indexedDB.open("zz-iframe-remove-upgrade", 1);
+            req.onupgradeneeded = (e) => {
+                upgradeOldVersion = e.oldVersion;
+                hadStoreBeforeCreate = req.result.objectStoreNames.contains("s");
+                req.result.createObjectStore("s");
+            };
+            req.onsuccess = () => {
+                const db = req.result;
+                const stores = [...db.objectStoreNames];
+                db.close();
+                resolve({ upgradeOldVersion, hadStoreBeforeCreate, stores });
+            };
+            req.onerror = () => reject(req.error);
+        });
+
+        state.resolve({ followup, ...reopened });
+    } catch (err) {
+        state.resolve({ error: String(err) });
+    }
+    await state.done((got) => {
+        testing.expectEqual({
+            followup: "yes",
+            upgradeOldVersion: 0,
+            hadStoreBeforeCreate: false,
+            stores: ["s"],
+        }, got);
+    });
+}
+</script>
 </body>
