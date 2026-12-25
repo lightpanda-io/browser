@@ -968,6 +968,7 @@ const WrapWalk = struct {
         // child: from there on, those before the next line's are on it
         first: u32 = 0,
         width: f64 = 0, // its items' outer widths, and the gaps between them
+        breaks_at: f64 = 0, // the same, from their widths before they shrink or grow
         height: f64 = 0, // its tallest item's outer height
         count: f64 = 0,
         autos: f64 = 0, // its items' auto inline margins
@@ -1097,28 +1098,33 @@ const WrapWalk = struct {
         if (width <= 0) {
             return null;
         }
-        return self.place(null, width, textLineHeight(self.text.parent, owner), 0);
+        return self.place(null, width, width, textLineHeight(self.text.parent, owner), 0);
     }
 
     fn placeElement(self: *WrapWalk, el: *Element, owner: *Frame) Step {
         const style_manager = &owner._style_manager;
-        const width = boxWidth(el, owner) + flexItemMargins(el, self.available, style_manager);
+        const margins = flexItemMargins(el, self.available, style_manager);
+        const width = boxWidth(el, owner) + margins;
+        // Lines break on the width before the row shrinks or grows it, as
+        // GrowLine.add's: an item shrunk to the line's width still fills it
+        const breaks_at = flexBase(el, self.available, owner).base + margins;
         const above, const below = blockMargins(el, owner);
         // Not boxHeight: a stretched item takes its height from its line
         const outer_height = above + naturalBoxHeight(el, owner) + below;
         self.position += 1;
-        var placed = self.place(el, width, outer_height, @floatFromInt(style_manager.autoMargins(el)));
+        var placed = self.place(el, width, breaks_at, outer_height, @floatFromInt(style_manager.autoMargins(el)));
         placed.position = self.position - 1;
         return placed;
     }
 
-    fn place(self: *WrapWalk, el: ?*Element, width: f64, outer_height: f64, autos: f64) Step {
+    // `breaks_at`: the width it takes on the line when the line breaks
+    fn place(self: *WrapWalk, el: ?*Element, width: f64, breaks_at: f64, outer_height: f64, autos: f64) Step {
         // position is past el already: placeElement counted it
         const index = if (el != null) self.position - 1 else self.position;
         var starts_line = self.line.count == 0;
-        // The same lines as GrowLine.add, from the widths after they grew:
-        // that fills a line, and never past its end
-        if (starts_line == false and pastLine(self.line.width + self.gap + width, self.available)) {
+        // The same lines as GrowLine.add: from the widths before the row
+        // shrinks or grows them
+        if (starts_line == false and pastLine(self.line.breaks_at + self.gap + breaks_at, self.available)) {
             self.top += self.line.height + self.row_gap;
             self.ended = self.line;
             self.line = .{ .first = index };
@@ -1129,6 +1135,7 @@ const WrapWalk = struct {
         self.line = .{
             .first = self.line.first,
             .width = left + width,
+            .breaks_at = (if (starts_line) 0 else self.line.breaks_at + self.gap) + breaks_at,
             .height = @max(self.line.height, outer_height),
             .count = self.line.count + 1,
             .autos = self.line.autos + autos,
