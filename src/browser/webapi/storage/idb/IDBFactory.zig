@@ -91,8 +91,15 @@ const OpenContext = struct {
         // teardown, which would have already called Engine.detach(js_ctx).
         const self: *OpenContext = @ptrCast(@alignCast(ctx));
         if (self._upgrade) |txn| {
+            if (txn._begun) {
+                txn._engine.rollback();
+                txn._begun = false;
+            }
+            txn._settled = true;
+            self._upgrade = null;
             self.request._txn = .none;
             txn._db._txn = null;
+            _ = txn._engine.releaseGate(&self._gate_waiter);
             txn.releaseRef(self.exec.page.group);
         }
         self.exec._factory.destroy(self);
@@ -138,7 +145,11 @@ const OpenContext = struct {
             return null; // not destroyed
         }
 
-        const upgrading = self.runOpen(engine) catch |err| blk: {
+        const start_resets = self.exec.js.scheduler.resets;
+        const upgrading = self.runOpen(engine, start_resets) catch |err| blk: {
+            if (self.exec.js.scheduler.resets != start_resets or self.exec.page.destroying) {
+                break :blk false;
+            }
             log.warn(.storage, "idb open", .{ .err = err, .name = self.name, .sqlite = engine.lastError() });
             self.request.setError(err);
             self.request.deliver(self.exec) catch {};
@@ -160,7 +171,13 @@ const OpenContext = struct {
     // deliver the open request's outcome and clean up.
     fn drainUpgrade(self: *OpenContext) !?u32 {
         const txn = self._upgrade.?;
-        if (txn.settleStep(self.exec) or txn.abortDeliveryPending()) {
+        const start_resets = self.exec.js.scheduler.resets;
+        const more = txn.settleStep(self.exec) or txn.abortDeliveryPending();
+        if (self.exec.js.scheduler.resets != start_resets or self.exec.page.destroying) {
+            cancelled(self);
+            return null;
+        }
+        if (more) {
             // either settle succeeded, and we have more batches to deliver, or
             // abortDeliveryPending succeeded and we have an abort event.
             self._state = .scheduled;
@@ -222,7 +239,7 @@ const OpenContext = struct {
     // Returns true when an upgrade drain is now pending: the versionchange
     // transaction has queued requests, the gate stays held and drainUpgrade
     // takes over on the next turns.
-    fn runOpen(self: *OpenContext, engine: *Engine) !bool {
+    fn runOpen(self: *OpenContext, engine: *Engine, start_resets: u32) !bool {
         const exec = self.exec;
         const existing = try engine.databaseVersion(self.name);
 
@@ -252,8 +269,8 @@ const OpenContext = struct {
         // queue stays empty.
         try engine.begin();
 
-        var closed = false;
-        errdefer if (closed == false) {
+        var txn_owns_begin = false;
+        errdefer if (!txn_owns_begin) {
             engine.rollback();
         };
 
@@ -262,13 +279,24 @@ const OpenContext = struct {
         self.request.setDatabaseResult(db);
 
         const txn = try IDBTransaction.initVersionChange(db, exec);
+        txn_owns_begin = true;
+        errdefer if (txn._begun) {
+            engine.rollback();
+            txn._begun = false;
+        };
         txn._old_version = existing orelse 0;
         txn.acquireRef();
 
+        // Expose `_upgrade` BEFORE firing `upgradeneeded` so if user JS tears
+        // down this browsing context (e.g. removing its hosting <iframe>)
+        // during the handler, `Engine.detach` -> `cancelParked` rolls back
+        // SQLite cleanly before releasing the connection gate to other frames.
+        self._upgrade = txn;
         {
             // The wiring below outlives this call on the drain path; on an
             // error it must be severed here, with our pin.
             errdefer {
+                self._upgrade = null;
                 self.request._txn = .none;
                 db._txn = null;
                 txn.releaseRef(exec.page.group);
@@ -279,9 +307,35 @@ const OpenContext = struct {
             try self.request.fireUpgradeNeeded(exec, old_version, @intCast(requested));
         }
 
+        if (exec.js.scheduler.resets != start_resets or exec.page.destroying) {
+            if (txn._begun) {
+                engine.rollback();
+                txn._begun = false;
+            }
+            txn._settled = true;
+            self._upgrade = null;
+            self.request._txn = .none;
+            db._txn = null;
+            txn.releaseRef(exec.page.group);
+            return false;
+        }
+
         if (!txn.aborted() and txn._queue.items.len == 0) {
             // Nothing queued, settle synchronously
             txn.settle(exec);
+        }
+
+        if (exec.js.scheduler.resets != start_resets or exec.page.destroying) {
+            if (txn._begun) {
+                engine.rollback();
+                txn._begun = false;
+            }
+            txn._settled = true;
+            self._upgrade = null;
+            self.request._txn = .none;
+            db._txn = null;
+            txn.releaseRef(exec.page.group);
+            return false;
         }
 
         if (txn.aborted() or txn._queue.items.len > 0) {
@@ -289,12 +343,10 @@ const OpenContext = struct {
             // Deliver their events one batch per scheduler turn — never
             // synchronously — so timer tasks can interleave and observe the
             // transaction as inactive. The drain owns the sqlite txn's fate now.
-            closed = true;
-            self._upgrade = txn;
             return true;
         }
 
-        closed = true;
+        self._upgrade = null;
         try self.finishUpgrade(txn);
         return false;
     }
