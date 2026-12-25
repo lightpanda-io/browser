@@ -1765,4 +1765,87 @@
     });
 }
 </script>
+
+<script id="zz_cursor_prefetch_invalidation_and_large_scan" type=module>
+{
+    const state = await testing.async();
+    const db = await new Promise((resolve, reject) => {
+        const req = indexedDB.open("zz-cursor-prefetch", 1);
+        req.onupgradeneeded = () => {
+            const s = req.result.createObjectStore("items", { keyPath: "id" });
+            s.createIndex("by_group", "g");
+            for (let i = 0; i < 200; i++) {
+                s.put({ id: i, g: i % 5, v: i * 10 });
+            }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+
+    // 1) Full scan across multiple LIMIT-64 prefetch batches (200 items)
+    const fullCount = await new Promise((resolve, reject) => {
+        const tx = db.transaction("items", "readonly");
+        const req = tx.objectStore("items").openCursor();
+        let sum = 0, count = 0;
+        req.onsuccess = (e) => {
+            const c = e.target.result;
+            if (!c) return resolve({ count, sum });
+            // Repeated .value reads on the same position must return identical object
+            const v1 = c.value;
+            const v2 = c.value;
+            if (v1 !== v2) return reject(new Error("cursor.value identity mismatch"));
+            count += 1;
+            sum += v1.v;
+            c.continue();
+        };
+        tx.onerror = () => reject(tx.error);
+    });
+
+    // 2) Mid-scan put() & delete() must invalidate prefetched batch immediately
+    const mutatedKeys = await new Promise((resolve, reject) => {
+        const tx = db.transaction("items", "readwrite");
+        const store = tx.objectStore("items");
+        const req = store.openCursor(IDBKeyRange.bound(0, 10));
+        const seen = [];
+        req.onsuccess = (e) => {
+            const c = e.target.result;
+            if (!c) return resolve(seen);
+            seen.push([c.key, c.value.v]);
+            if (c.key === 1) {
+                // Modify key 2 (already inside first 64-row prefetch) and delete key 3
+                store.put({ id: 2, g: 2, v: 9999 });
+                store.delete(3);
+            }
+            c.continue();
+        };
+        tx.onerror = () => reject(tx.error);
+    });
+
+    // 3) Index cursor scan across multiple prefetch batches
+    const idxCount = await new Promise((resolve, reject) => {
+        const tx = db.transaction("items", "readonly");
+        const req = tx.objectStore("items").index("by_group").openCursor(IDBKeyRange.only(0));
+        let n = 0;
+        req.onsuccess = (e) => {
+            const c = e.target.result;
+            if (!c) return resolve(n);
+            n += 1;
+            c.continue();
+        };
+        tx.onerror = () => reject(tx.error);
+    });
+
+    state.resolve({ fullCount, mutatedKeys, idxCount });
+    await state.done((r) => {
+        testing.expectEqual(200, r.fullCount.count);
+        testing.expectEqual(199000, r.fullCount.sum);
+        // Key 2 must reflect the updated value 9999 and key 3 must be absent
+        const k2 = r.mutatedKeys.find(([k]) => k === 2);
+        const k3 = r.mutatedKeys.find(([k]) => k === 3);
+        testing.expectEqual(9999, k2[1]);
+        testing.expectEqual(undefined, k3);
+        testing.expectEqual(40, r.idxCount);
+    });
+}
+</script>
 </body>

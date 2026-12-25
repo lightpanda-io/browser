@@ -108,6 +108,9 @@ _active_turn: u64 = 0,
 // run during the clone must see the transaction as inactive (spec: the clone
 // happens with the transaction's active flag cleared).
 _cloning: bool = false,
+// Monotonic counter bumped on every store/cursor mutation in this transaction
+// so open cursors invalidate any prefetched rows immediately.
+_write_seq: u64 = 0,
 
 // The transaction can be freed when v8 doesn't reference it (or any child,
 // e.g. an IDBRequest), when we have no scheduled drain AND when we aren't
@@ -218,6 +221,10 @@ pub fn deinit(self: *IDBTransaction, group: *PageGroup) void {
 
 pub fn acquireRef(self: *IDBTransaction) void {
     self._rc.acquire();
+}
+
+pub fn bumpWriteSeq(self: *IDBTransaction) void {
+    self._write_seq +%= 1;
 }
 
 pub fn releaseRef(self: *IDBTransaction, group: *PageGroup) void {

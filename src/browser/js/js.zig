@@ -82,6 +82,11 @@ pub const GlobalSlot = struct {
         v8.v8__Global__Reset(&self.handle);
     }
 
+    pub fn resetTo(self: *GlobalSlot, value: Value) void {
+        self.reset();
+        v8.v8__Global__New(value.local.ctx.isolate.handle, value.handle, &self.handle);
+    }
+
     // Eager free: reset the handle and, if page-tracked, drop the slot from the
     // tracker and return it to the pool. Idempotent for bare slots.
     pub fn release(self: *GlobalSlot) void {
