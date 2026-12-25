@@ -268,7 +268,9 @@ fn dispatchBrowserTool(
     };
 
     const active = server.active_session;
-    var result = browser_tools.call(arena, active.session, &active.registry, name, arguments, .{ .inline_image = true, .nav_note = true, .page_tools_seen = &active.page_tools_seen, .tree_seen = &active.tree_seen, .source = .mcp }) catch |err| {
+    // The note tells the model to use callPageTool, which --tools may leave out.
+    const page_tools_seen = if (server.enabled_tools.isSet(comptime indexOf(@tagName(BrowserTool.callPageTool)).?)) &active.page_tools_seen else null;
+    var result = browser_tools.call(arena, active.session, &active.registry, name, arguments, .{ .inline_image = true, .nav_note = true, .page_tools_seen = page_tools_seen, .tree_seen = &active.tree_seen, .source = .mcp }) catch |err| {
         // Bad arguments too: the spec asks for them in-band, so the model can
         // correct the call.
         return sendToolResult(server, id, .{ .text = browser_tools.errorMessage(err), .is_error = true, .failure = browser_tools.errorCode(err) });
@@ -534,6 +536,26 @@ test "MCP - --tools exposes only the tools it names" {
         try testing.expect(std.mem.find(u8, out.written(), "--tools") != null);
         out.clearRetainingCapacity();
     }
+}
+
+test "MCP - --tools without callPageTool leaves the page's WebMCP tools out" {
+    var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    const server = try testLoadPage("about:blank", &out.writer);
+    defer server.deinit();
+
+    const goto =
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"goto","arguments":{"url":"http://localhost:9582/src/browser/tests/webmcp/page_tools.html"}}}
+    ;
+
+    server.enabled_tools = try parseEnabled("goto,markdown,pageTools");
+    try router.handleMessage(server, testing.arena_allocator, goto);
+    try testing.expectJson(.{ .id = 1, .result = .{ .isError = false } }, out.written());
+    try testing.expectEqual(null, std.mem.find(u8, out.written(), "WebMCP tools"));
+    out.clearRetainingCapacity();
+
+    server.enabled_tools = try parseEnabled("goto,callPageTool");
+    try router.handleMessage(server, testing.arena_allocator, goto);
+    try testing.expect(std.mem.find(u8, out.written(), "callPageTool runs one") != null);
 }
 
 test "MCP - --tools rejects a name that is not a tool" {
