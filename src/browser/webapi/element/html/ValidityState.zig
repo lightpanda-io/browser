@@ -31,6 +31,11 @@ const Button = @import("Button.zig");
 const Custom = @import("Custom.zig");
 const TextArea = @import("TextArea.zig");
 
+const DataList = @import("DataList.zig");
+const FieldSet = @import("FieldSet.zig");
+const Object = @import("Object.zig");
+const Output = @import("Output.zig");
+
 const ValidityState = @This();
 
 // The form control whose validity flags this object reflects. Stored as a
@@ -105,6 +110,9 @@ fn getCustomError(self: *const ValidityState) bool {
     if (self._owner.is(Select)) |select| return select.hasCustomValidity();
     if (self._owner.is(TextArea)) |textarea| return textarea.hasCustomValidity();
     if (self._owner.is(Button)) |button| return button.hasCustomValidity();
+    if (self._owner.is(FieldSet)) |fieldset| return fieldset._custom_validity != null;
+    if (self._owner.is(Output)) |output| return output._custom_validity != null;
+    if (self._owner.is(Object)) |object| return object._custom_validity != null;
     return false;
 }
 
@@ -143,6 +151,46 @@ pub fn isValid(element: *Element, frame: *Frame) ?bool {
     }
     const validity: ValidityState = .{ ._owner = element };
     return validity.getValid(frame);
+}
+
+// The constraint validation API of fieldset, output and object, which are
+// always barred from constraint validation: only their custom error shows,
+// in validity.customError, and they're always valid.
+pub fn Barred(comptime T: type) type {
+    return struct {
+        pub fn getWillValidate(_: *const T) bool {
+            return false;
+        }
+
+        pub fn getValidity(self: *T, frame: *Frame) !*ValidityState {
+            if (self._validity) |v| return v;
+            const v = try frame._factory.create(ValidityState{ ._owner = self.asElement() });
+            self._validity = v;
+            return v;
+        }
+
+        pub fn getValidationMessage(_: *const T) []const u8 {
+            return "";
+        }
+
+        pub fn checkValidity(_: *T) bool {
+            return true;
+        }
+
+        pub fn setCustomValidity(self: *T, message: []const u8, frame: *Frame) !void {
+            self._custom_validity = if (message.len == 0) null else try frame.dupeString(message);
+        }
+    };
+}
+
+// An element with a datalist ancestor is barred from constraint validation.
+pub fn hasDatalistAncestor(element: *const Element) bool {
+    var node = element.asConstNode().parentElement();
+    while (node) |parent| {
+        if (parent.is(DataList) != null) return true;
+        node = parent.asConstNode().parentElement();
+    }
+    return false;
 }
 
 // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#check-validity-steps
