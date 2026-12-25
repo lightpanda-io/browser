@@ -686,7 +686,8 @@ pub fn open(self: *Window, url_: ?[]const u8, target_: ?[]const u8, features_: ?
     const target = target_ orelse "";
     const features = features_ orelse "";
 
-    const no_opener = hasFeatureToken(features, "noopener") or hasFeatureToken(features, "noreferrer");
+    const no_referrer = hasFeatureToken(features, "noreferrer");
+    const no_opener = hasFeatureToken(features, "noopener") or no_referrer;
 
     if (raw_url.len > 0) {
         // Per spec, we should validate the url
@@ -710,6 +711,7 @@ pub fn open(self: *Window, url_: ?[]const u8, target_: ?[]const u8, features_: ?
         try frame.scheduleNavigation(nav_url, .{
             .reason = .script,
             .kind = .{ .push = null },
+            .referrer_policy = if (no_referrer) .no_referrer else null,
         }, .{ .script = nav_target });
 
         if (no_opener) {
@@ -729,6 +731,7 @@ pub fn open(self: *Window, url_: ?[]const u8, target_: ?[]const u8, features_: ?
                 try frame.scheduleNavigation(raw_url, .{
                     .reason = .script,
                     .kind = .{ .push = null },
+                    .referrer_policy = if (no_referrer) .no_referrer else null,
                 }, .{ .script = existing });
             }
             if (no_opener) {
@@ -742,6 +745,7 @@ pub fn open(self: *Window, url_: ?[]const u8, target_: ?[]const u8, features_: ?
         .url = raw_url,
         .name = target,
         .opener = if (no_opener) null else self,
+        .no_referrer = no_referrer,
     });
 
     if (no_opener) {

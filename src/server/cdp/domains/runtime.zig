@@ -54,7 +54,7 @@ pub fn processMessage(cmd: *CDP.Command) !void {
     }, cmd.input.action) orelse return error.UnknownMethod;
 
     switch (action) {
-        .runIfWaitingForDebugger => return cmd.sendResult(null, .{}),
+        .runIfWaitingForDebugger => return runIfWaitingForDebugger(cmd),
         .enable => return enable(cmd),
         .disable => return disable(cmd),
         // Bookkeeping that can neither observe nor change the page's global.
@@ -64,6 +64,19 @@ pub fn processMessage(cmd: *CDP.Command) !void {
             target.main_world_touched = true;
             return sendInspector(cmd);
         },
+    }
+}
+
+fn runIfWaitingForDebugger(cmd: *CDP.Command) !void {
+    try cmd.sendResult(null, .{});
+    const target = cmd.target() catch return;
+    if (target.pending_popup_nav) |pending| {
+        target.pending_popup_nav = null;
+        if (target.mainFrame()) |popup| {
+            popup.navigate(pending.url, pending.opts) catch |err| {
+                lp.log.debug(.frame, "deferred popup nav failed", .{ .url = pending.url, .err = err });
+            };
+        }
     }
 }
 

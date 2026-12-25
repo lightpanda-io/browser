@@ -1268,8 +1268,9 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
     const referrer_source = originator.referrerSource();
     if (std.mem.startsWith(u8, referrer_source, "http")) {
         if (nav_opts.referer == null) {
-            nav_opts.referer = try referrer.compute(arena.allocator(), originator.referrer_policy, referrer_source, resolved_url);
-            nav_opts.referrer_policy = originator.referrer_policy;
+            const policy = nav_opts.referrer_policy orelse originator.referrer_policy;
+            nav_opts.referer = try referrer.compute(arena.allocator(), policy, referrer_source, resolved_url);
+            nav_opts.referrer_policy = policy;
         }
     }
     // A subframe navigation's SameSite initiator is the frame's whole ancestor
@@ -2546,6 +2547,8 @@ const OpenPopupOpts = struct {
     url: []const u8,
     name: []const u8,
     opener: ?*Window,
+    no_referrer: bool = false,
+    referrer_policy: ?referrer.Policy = null,
 };
 
 // Opens a new top-level browsing context: a Page of its own (see
@@ -2571,10 +2574,30 @@ pub fn openPopup(self: *Frame, opts: OpenPopupOpts) !*Frame {
         break :blk try URL.resolve(self.call_arena, frame_base, opts.url, .{ .encoding = self.charset });
     };
 
+    const effective_policy: referrer.Policy = if (opts.no_referrer)
+        .no_referrer
+    else
+        opts.referrer_policy orelse self.referrer_policy;
+
+    const referrer_source = self.referrerSource();
+    var computed_referer: ?[]const u8 = null;
+    var computed_policy: ?referrer.Policy = null;
+    var initiator_url: ?Cookie.SiteForCookies = null;
+    if (std.mem.startsWith(u8, referrer_source, "http")) {
+        if (!opts.no_referrer) {
+            computed_referer = try referrer.compute(self.call_arena, effective_policy, referrer_source, resolved_url);
+            computed_policy = effective_policy;
+        }
+        initiator_url = .{ .url = referrer_source };
+    }
+
     const popup = try self._session.openPopup(self, .{
         .url = resolved_url,
         .name = opts.name,
         .opener = opts.opener,
+        .referer = computed_referer,
+        .referrer_policy = computed_policy,
+        .initiator_url = initiator_url,
         .initiator_origin = self.origin,
     });
 
@@ -4274,12 +4297,20 @@ pub fn elementTarget(self: *Frame, element: *Element) ?[]const u8 {
     return base_element.getAttributeInterned("target");
 }
 
-/// Per spec the opener is withheld unless the element has rel=opener.
+/// Per spec the opener is withheld unless the element has rel=opener (and
+/// rel=noreferrer always implies noopener and suppresses Referer).
 pub fn openBlankTarget(self: *Frame, element: *Element, url: []const u8) !*Frame {
+    const no_referrer = hasRelToken(element, "noreferrer");
+    const policy = if (element.getAttributeInterned("referrerpolicy")) |val|
+        referrer.parse(val)
+    else
+        null;
     return self.openPopup(.{
         .url = url,
         .name = "",
-        .opener = if (hasRelToken(element, "opener")) self.window else null,
+        .opener = if (!no_referrer and hasRelToken(element, "opener")) self.window else null,
+        .no_referrer = no_referrer,
+        .referrer_policy = policy,
     });
 }
 
