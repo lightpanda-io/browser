@@ -1027,3 +1027,39 @@
   third.remove();
 }
 </script>
+
+<style>
+  .fw-light { font-weight: 300 }
+  .fw-var { --w: 600; font-weight: var(--w) }
+  .fw-font { font: bold 12px serif }
+  .fw-inherit { font-weight: inherit }
+</style>
+<script id=font_weight>
+{
+  // The weight text is set in, as a number: the UA's for <b>, <strong> and
+  // headings, bold, and bolder and lighter of the parent's
+  const wrap = document.createElement('div');
+  document.body.appendChild(wrap);
+  wrap.innerHTML = '<p>a <b id=fw-b>b</b> <strong id=fw-s>s</strong></p><h1 id=fw-h>h <span id=fw-hs>s</span></h1>' +
+    '<div class=fw-light><b id=fw-c>c</b><span id=fw-l style="font-weight: lighter">l</span></div>' +
+    '<span id=fw-x style="font-weight: bold">x</span><span id=fw-n>n</span>' +
+    '<div class=fw-var><span id=fw-v>v</span></div><div class=fw-font><b id=fw-fb>f</b></div>' +
+    '<div style="font-weight: 900"><b class=fw-inherit id=fw-i>i</b><b style="font-weight: revert" id=fw-r>r</b></div>' +
+    '<b><b><b><b id=fw-deep>d</b></b></b></b>';
+  const weight = (id) => getComputedStyle($('#' + id)).fontWeight;
+  testing.expectEqual('700', weight('fw-b'));
+  testing.expectEqual('700', weight('fw-s'));
+  testing.expectEqual('700', weight('fw-h'));
+  testing.expectEqual('700', weight('fw-hs'));
+  testing.expectEqual('400', weight('fw-c'));
+  testing.expectEqual('100', weight('fw-l'));
+  testing.expectEqual('700', weight('fw-x'));
+  testing.expectEqual('400', weight('fw-n'));
+  testing.expectEqual('600', weight('fw-v'));
+  testing.expectEqual('900', weight('fw-fb'));
+  testing.expectEqual('900', weight('fw-i'));
+  testing.expectEqual('900', weight('fw-r'));
+  testing.expectEqual('900', weight('fw-deep'));
+  wrap.remove();
+}
+</script>

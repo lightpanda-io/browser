@@ -12244,6 +12244,94 @@ fn computedFontSizeAt(self: *StyleManager, source: anytype, element: ?*Element, 
     return DEFAULT_FONT_SIZE;
 }
 
+/// el's computed font-weight, the number its text is set in: what the sheets
+/// and its style declare (the font shorthand too), bolder and lighter of its
+/// parent's, and the UA style sheet's bold elements.
+pub fn computedFontWeight(self: *StyleManager, allocator: Allocator, element: *Element) u16 {
+    self.assertOwns(element);
+    // Up to the nearest number, keeping the bolder and lighter on the way,
+    // then back down through them. Past the first few they change nothing:
+    // three bolder or lighter take any weight to 900 or 100.
+    var relative: [16]FontWeight = undefined;
+    var count: usize = 0;
+    var weight: u16 = FontWeight.normal;
+    var current: ?*Element = element;
+    while (current) |el| : (current = el.asNode().flatTreeParentElement(self.frame)) {
+        const own = self.ownFontWeight(allocator, el);
+        switch (own) {
+            .inherit => {},
+            .absolute => |value| {
+                weight = value;
+                break;
+            },
+            .bolder, .lighter => if (count < relative.len) {
+                relative[count] = own;
+                count += 1;
+            },
+        }
+    }
+    while (count > 0) {
+        count -= 1;
+        weight = relative[count].resolve(weight);
+    }
+    return weight;
+}
+
+fn ownFontWeight(self: *StyleManager, allocator: Allocator, el: *Element) FontWeight {
+    if (self.cascadedValue(allocator, el, .@"font-weight")) |raw| {
+        if (FontWeight.parse(raw)) |weight| {
+            return weight;
+        }
+        const value = std.mem.trim(u8, raw, &std.ascii.whitespace);
+        if (!std.ascii.eqlIgnoreCase(value, "revert") and !std.ascii.eqlIgnoreCase(value, "revert-layer")) {
+            // inherit, unset, or invalid once its var()s are substituted
+            return .inherit;
+        }
+    }
+    return FontWeight.uaDefault(el.getTag());
+}
+
+pub const FontWeight = union(enum) {
+    inherit,
+    absolute: u16,
+    bolder,
+    lighter,
+
+    const normal = 400;
+
+    // Null for a keyword parse doesn't settle (inherit, unset, revert) and an
+    // invalid value
+    fn parse(raw: []const u8) ?FontWeight {
+        const value = std.mem.trim(u8, raw, &std.ascii.whitespace);
+        if (std.ascii.eqlIgnoreCase(value, "normal") or std.ascii.eqlIgnoreCase(value, "initial")) return .{ .absolute = normal };
+        if (std.ascii.eqlIgnoreCase(value, "bold")) return .{ .absolute = 700 };
+        if (std.ascii.eqlIgnoreCase(value, "bolder")) return .bolder;
+        if (std.ascii.eqlIgnoreCase(value, "lighter")) return .lighter;
+        const number = std.fmt.parseFloat(f64, value) catch return null;
+        if (!(number >= 1 and number <= 1000)) return null;
+        return .{ .absolute = @intFromFloat(@round(number)) };
+    }
+
+    // The UA style sheet's: b and strong are bolder than their parent
+    fn uaDefault(tag: Tag) FontWeight {
+        return switch (tag) {
+            .b, .strong => .bolder,
+            .h1, .h2, .h3, .h4, .h5, .h6, .th => .{ .absolute = 700 },
+            else => .inherit,
+        };
+    }
+
+    // CSS Fonts 4 §2.2's table
+    fn resolve(self: FontWeight, parent: u16) u16 {
+        return switch (self) {
+            .inherit => parent,
+            .absolute => |value| value,
+            .bolder => if (parent < 350) 400 else if (parent < 550) 700 else 900,
+            .lighter => if (parent < 550) 100 else if (parent < 750) 400 else 700,
+        };
+    }
+};
+
 /// `inherit`, or `unset` on an inherited property.
 fn inheritsKeyword(value: []const u8) bool {
     return std.ascii.eqlIgnoreCase(value, "inherit") or std.ascii.eqlIgnoreCase(value, "unset");

@@ -285,6 +285,8 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
             buf.writer.writeAll("px") catch return "16px";
             return buf.written();
         },
+        // As a number: bold, bolder, lighter and a <b>'s or a heading's resolved
+        .@"font-weight" => return frame.local_arena.print("{d}", .{style_manager.computedFontWeight(frame.local_arena, element)}) catch "400",
         else => {},
     }
 
