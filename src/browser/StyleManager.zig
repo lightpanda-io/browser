@@ -69,6 +69,7 @@ arena: *lp.Arena,
 
 visibility: Group(Visibility) = .{},
 geometry: Group(Geometry) = .{},
+border: Group(Border) = .{},
 touch_action: Group(TouchAction) = .{},
 text: Group(Text) = .{},
 text_wrap: Group(TextWrap) = .{},
@@ -2333,6 +2334,7 @@ fn ownValuesChanged(self: *StyleManager, el: *Element, groups: Memos) ?OwnChange
             const new = switch (comptime @field(Memo, field)) {
                 .visibility => self.visibilityProps(el),
                 .geometry => self.geometryProps(el),
+                .border => self.border.ownProps(self.arena.allocator(), el, frame),
                 .touch_action => self.touchActionProps(el),
                 .text => self.text.ownProps(self.arena.allocator(), el, frame),
                 .text_wrap => self.textWrapProps(el),
@@ -3253,7 +3255,7 @@ fn dropSubtree(self: *StyleManager, root: *Node, memos: Memos, budget: *usize) b
 
 /// The memos an inline write can invalidate on its own, one per Group. Plus
 /// the layout memos comes from several groups.
-const Memo = enum { visibility, geometry, touch_action, text, text_wrap, grid, container, transform, enclosure, layout, heights };
+const Memo = enum { visibility, geometry, border, touch_action, text, text_wrap, grid, container, transform, enclosure, layout, heights };
 const Memos = std.EnumSet(Memo);
 
 const all_groups: Memos = blk: {
@@ -5241,11 +5243,12 @@ fn inlineSum(self: *StyleManager, el: *Element, left: Length, right: Length, con
 }
 
 /// What separates el's content box from its border box on an axis: the
-/// padding on its two sides together (borders aren't modelled), and which of
-/// the two boxes a declared size is. A percentage is of the containing
-/// block's width, on both axes.
+/// padding and author borders on its two sides together, and which of the
+/// two boxes a declared size is. A percentage is of the containing block's
+/// width, on both axes.
 pub const BoxEdges = struct {
     padding: Percent = .{ .fraction = 0 },
+    border: f64 = 0,
     border_box: bool = false,
 };
 
@@ -5257,11 +5260,26 @@ pub fn boxEdges(self: *StyleManager, el: *Element, comptime axis: Element.Axis) 
         .width => .{ geometry.padding_left, geometry.padding_right },
         .height => .{ geometry.padding_top, geometry.padding_bottom },
     };
-    if (start.isNone() and end.isNone()) {
-        // box-sizing only matters to a box with padding
+    const border: f64 = if (self.border.has_rules or el.inlineStyle(self.frame) != null) blk: {
+        const b = self.border.ownProps(self.arena.allocator(), el, self.frame);
+        const b_start: f64 = switch (axis) {
+            .width => self.borderPxFrom(el, b.left_styled, b.left_width),
+            .height => self.borderPxFrom(el, b.top_styled, b.top_width),
+        };
+        const b_end: f64 = switch (axis) {
+            .width => self.borderPxFrom(el, b.right_styled, b.right_width),
+            .height => self.borderPxFrom(el, b.bottom_styled, b.bottom_width),
+        };
+        break :blk b_start + b_end;
+    } else 0;
+    if (start.isNone() and end.isNone() and border == 0) {
+        // box-sizing only matters to a box with padding or border
         return .{};
     }
-    var edges: BoxEdges = .{ .border_box = if (geometry.box_sizing == .inherit) self.borderBox(el) else geometry.box_sizing == .border_box };
+    var edges: BoxEdges = .{
+        .border = border,
+        .border_box = if (geometry.box_sizing == .inherit) self.borderBox(el) else geometry.box_sizing == .border_box,
+    };
     for ([_]Length{ start, end }) |length| {
         if (length.percentage()) |percent| {
             // A negative padding is invalid, a calc() below 0 is 0: the
@@ -5273,6 +5291,38 @@ pub fn boxEdges(self: *StyleManager, el: *Element, comptime axis: Element.Axis) 
         }
     }
     return edges;
+}
+
+fn borderPxFrom(self: *StyleManager, el: *Element, styled: bool, width: Length) f64 {
+    if (styled == false) {
+        return 0;
+    }
+    return @max(0, width.resolve(self, el) orelse 0);
+}
+
+/// Author border width on `side` in px (0 when border-style is none/hidden).
+pub fn borderSide(self: *StyleManager, el: *Element, comptime side: Side) f64 {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return 0;
+    if (self.border.has_rules == false and el.inlineStyle(self.frame) == null) {
+        return 0;
+    }
+    const styled, const width = self.border.ownPair(
+        self.arena.allocator(),
+        el,
+        @tagName(side) ++ "_styled",
+        @tagName(side) ++ "_width",
+        self.frame,
+    );
+    return self.borderPxFrom(el, styled, width);
+}
+
+/// Author border width on an axis's start side (`left` for `.width`, `top` for `.height`).
+pub fn borderStart(self: *StyleManager, el: *Element, comptime axis: Element.Axis) f64 {
+    return self.borderSide(el, switch (axis) {
+        .width => .left,
+        .height => .top,
+    });
 }
 
 /// el's padding on an axis's start side (left, top): how far its content box
@@ -10064,6 +10114,230 @@ const Geometry = struct {
     };
 };
 
+/// Author CSS border widths and styles, kept in a separate group so elements
+/// without borders don't bloat `Geometry.Stored`.
+const Border = struct {
+    const Declared = struct {
+        const names = [_][]const u8{
+            "border",              "border-width",        "border-style",
+            "border-top",          "border-right",        "border-bottom",
+            "border-left",         "border-top-width",    "border-right-width",
+            "border-bottom-width", "border-left-width",   "border-top-style",
+            "border-right-style",  "border-bottom-style", "border-left-style",
+        };
+        const reaches = [_]Reach.Field{};
+
+        top_width: ?Length = null,
+        right_width: ?Length = null,
+        bottom_width: ?Length = null,
+        left_width: ?Length = null,
+        top_styled: ?bool = null,
+        right_styled: ?bool = null,
+        bottom_styled: ?bool = null,
+        left_styled: ?bool = null,
+
+        fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
+            switch (id) {
+                .border => {
+                    const b = parseBorderShorthand(value) orelse return;
+                    self.top_width = b.width;
+                    self.right_width = b.width;
+                    self.bottom_width = b.width;
+                    self.left_width = b.width;
+                    self.top_styled = b.styled;
+                    self.right_styled = b.styled;
+                    self.bottom_styled = b.styled;
+                    self.left_styled = b.styled;
+                },
+                .@"border-top" => {
+                    const b = parseBorderShorthand(value) orelse return;
+                    self.top_width = b.width;
+                    self.top_styled = b.styled;
+                },
+                .@"border-right" => {
+                    const b = parseBorderShorthand(value) orelse return;
+                    self.right_width = b.width;
+                    self.right_styled = b.styled;
+                },
+                .@"border-bottom" => {
+                    const b = parseBorderShorthand(value) orelse return;
+                    self.bottom_width = b.width;
+                    self.bottom_styled = b.styled;
+                },
+                .@"border-left" => {
+                    const b = parseBorderShorthand(value) orelse return;
+                    self.left_width = b.width;
+                    self.left_styled = b.styled;
+                },
+                .@"border-width" => {
+                    const sides = boxBorderWidths(value) orelse return;
+                    self.top_width = sides[0];
+                    self.right_width = sides[1];
+                    self.bottom_width = sides[2];
+                    self.left_width = sides[3];
+                },
+                .@"border-style" => {
+                    const sides = boxBorderStyles(value) orelse return;
+                    self.top_styled = sides[0];
+                    self.right_styled = sides[1];
+                    self.bottom_styled = sides[2];
+                    self.left_styled = sides[3];
+                },
+                .@"border-top-width" => if (parseBorderWidth(value)) |w| {
+                    self.top_width = w;
+                },
+                .@"border-right-width" => if (parseBorderWidth(value)) |w| {
+                    self.right_width = w;
+                },
+                .@"border-bottom-width" => if (parseBorderWidth(value)) |w| {
+                    self.bottom_width = w;
+                },
+                .@"border-left-width" => if (parseBorderWidth(value)) |w| {
+                    self.left_width = w;
+                },
+                .@"border-top-style" => if (parseBorderStyle(value)) |s| {
+                    self.top_styled = s;
+                },
+                .@"border-right-style" => if (parseBorderStyle(value)) |s| {
+                    self.right_styled = s;
+                },
+                .@"border-bottom-style" => if (parseBorderStyle(value)) |s| {
+                    self.bottom_styled = s;
+                },
+                .@"border-left-style" => if (parseBorderStyle(value)) |s| {
+                    self.left_styled = s;
+                },
+                else => {},
+            }
+        }
+
+        const BorderShorthand = struct {
+            width: Length = .{ .value = 3, .unit = .px },
+            styled: bool = false,
+        };
+
+        fn parseBorderWidth(value: []const u8) ?Length {
+            const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+            if (trimmed.len == 0) return null;
+            if (std.ascii.eqlIgnoreCase(trimmed, "thin")) return .{ .value = 1, .unit = .px };
+            if (std.ascii.eqlIgnoreCase(trimmed, "medium") or std.ascii.eqlIgnoreCase(trimmed, "initial") or std.ascii.eqlIgnoreCase(trimmed, "unset") or std.ascii.eqlIgnoreCase(trimmed, "revert")) {
+                return .{ .value = 3, .unit = .px };
+            }
+            if (std.ascii.eqlIgnoreCase(trimmed, "thick")) return .{ .value = 5, .unit = .px };
+            if (Calc.isCalc(trimmed)) {
+                return Length.parseEdge(trimmed);
+            }
+            const parsed = units.parse(trimmed) catch return null;
+            if (parsed.value < 0) return null;
+            return switch (parsed.unit) {
+                .none => if (parsed.value == 0) .{ .value = 0, .unit = .px } else null,
+                .percentage, .deg, .grad, .rad, .turn => null,
+                else => Length.fromParsed(parsed),
+            };
+        }
+
+        fn parseBorderStyle(value: []const u8) ?bool {
+            const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+            if (std.ascii.eqlIgnoreCase(trimmed, "none") or
+                std.ascii.eqlIgnoreCase(trimmed, "hidden") or
+                std.ascii.eqlIgnoreCase(trimmed, "initial") or
+                std.ascii.eqlIgnoreCase(trimmed, "unset") or
+                std.ascii.eqlIgnoreCase(trimmed, "revert"))
+            {
+                return false;
+            }
+            for ([_][]const u8{ "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset" }) |kw| {
+                if (std.ascii.eqlIgnoreCase(trimmed, kw)) return true;
+            }
+            return null;
+        }
+
+        fn parseBorderShorthand(value: []const u8) ?BorderShorthand {
+            const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+            if (trimmed.len == 0) return null;
+            if (std.ascii.eqlIgnoreCase(trimmed, "none") or
+                std.ascii.eqlIgnoreCase(trimmed, "initial") or
+                std.ascii.eqlIgnoreCase(trimmed, "unset") or
+                std.ascii.eqlIgnoreCase(trimmed, "revert") or
+                std.mem.eql(u8, trimmed, "0"))
+            {
+                return .{};
+            }
+            var result: BorderShorthand = .{};
+            var got_width = false;
+            var got_style = false;
+            var count: usize = 0;
+            var it: Geometry.Declared.Components = .{ .value = trimmed };
+            while (it.next()) |token| {
+                count += 1;
+                if (count > 3) return null;
+                if (!got_style) {
+                    if (parseBorderStyle(token)) |s| {
+                        result.styled = s;
+                        got_style = true;
+                        continue;
+                    }
+                }
+                if (!got_width) {
+                    if (parseBorderWidth(token)) |w| {
+                        result.width = w;
+                        got_width = true;
+                        continue;
+                    }
+                }
+            }
+            return if (count > 0) result else null;
+        }
+
+        fn boxBorderWidths(value: []const u8) ?[4]Length {
+            var count: usize = 0;
+            var tokens: [4]Length = undefined;
+            var it: Geometry.Declared.Components = .{ .value = value };
+            while (it.next()) |token| : (count += 1) {
+                if (count == 4) return null;
+                tokens[count] = parseBorderWidth(token) orelse return null;
+            }
+            if (count == 0) return null;
+            const right = tokens[@min(count - 1, 1)];
+            return .{
+                tokens[0],
+                right,
+                tokens[if (count >= 3) 2 else 0],
+                if (count == 4) tokens[3] else right,
+            };
+        }
+
+        fn boxBorderStyles(value: []const u8) ?[4]bool {
+            var count: usize = 0;
+            var tokens: [4]bool = undefined;
+            var it: Geometry.Declared.Components = .{ .value = value };
+            while (it.next()) |token| : (count += 1) {
+                if (count == 4) return null;
+                tokens[count] = parseBorderStyle(token) orelse return null;
+            }
+            if (count == 0) return null;
+            const right = tokens[@min(count - 1, 1)];
+            return .{
+                tokens[0],
+                right,
+                tokens[if (count >= 3) 2 else 0],
+                if (count == 4) tokens[3] else right,
+            };
+        }
+    };
+
+    const Computed = packed struct(u148) {
+        top_width: Length = .{ .value = 3, .unit = .px },
+        right_width: Length = .{ .value = 3, .unit = .px },
+        bottom_width: Length = .{ .value = 3, .unit = .px },
+        left_width: Length = .{ .value = 3, .unit = .px },
+        top_styled: bool = false,
+        right_styled: bool = false,
+        bottom_styled: bool = false,
+        left_styled: bool = false,
+    };
+};
+
 /// The axes a touch may not pan along: touch-action, intersected with the
 /// ancestors' (an ancestor's `none` stops the pan too).
 const TouchAction = struct {
@@ -11086,7 +11360,7 @@ const Declarations = struct {
     // Once each: two groups can read the same property (`flex`)
     const names = blk: {
         @setEvalBranchQuota(100_000);
-        const all = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Grid.Declared.names ++ Container.Declared.names ++ Transform.Declared.names ++ Enclosure.Declared.names;
+        const all = Visibility.Declared.names ++ Geometry.Declared.names ++ Border.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Grid.Declared.names ++ Container.Declared.names ++ Transform.Declared.names ++ Enclosure.Declared.names;
         var unique: [all.len][]const u8 = undefined;
         var len: usize = 0;
         next: for (all) |name| {
@@ -11103,6 +11377,7 @@ const Declarations = struct {
 
     visibility: Visibility.Declared = .{},
     geometry: Geometry.Declared = .{},
+    border: Border.Declared = .{},
     touch_action: TouchAction.Declared = .{},
     text: Text.Declared = .{},
     text_wrap: TextWrap.Declared = .{},
@@ -11481,8 +11756,25 @@ fn Slots(comptime Declared: type) type {
         // longhands: the sides a four-side shorthand was written after
         // (`margin-left: 5px; margin: 0`) would win over it.
         fn dropSides(self: *Self, id: properties.Id, important: bool) void {
-            const shorthand = properties.boxShorthand(id) orelse return;
-            for (shorthand.sides) |side| {
+            if (properties.boxShorthand(id)) |shorthand| {
+                for (shorthand.sides) |side| {
+                    const slot = slot_of[@backingInt(side)];
+                    if (slot != untracked and self.set.isSet(slot) and (important or self.slots[slot].important == false)) {
+                        self.set.unset(slot);
+                    }
+                }
+            }
+            const extra: []const properties.Id = switch (id) {
+                .border => &.{ .@"border-width", .@"border-style", .@"border-top", .@"border-right", .@"border-bottom", .@"border-left", .@"border-top-width", .@"border-right-width", .@"border-bottom-width", .@"border-left-width", .@"border-top-style", .@"border-right-style", .@"border-bottom-style", .@"border-left-style" },
+                .@"border-width" => &.{ .@"border-top-width", .@"border-right-width", .@"border-bottom-width", .@"border-left-width" },
+                .@"border-style" => &.{ .@"border-top-style", .@"border-right-style", .@"border-bottom-style", .@"border-left-style" },
+                .@"border-top" => &.{ .@"border-top-width", .@"border-top-style" },
+                .@"border-right" => &.{ .@"border-right-width", .@"border-right-style" },
+                .@"border-bottom" => &.{ .@"border-bottom-width", .@"border-bottom-style" },
+                .@"border-left" => &.{ .@"border-left-width", .@"border-left-style" },
+                else => &.{},
+            };
+            for (extra) |side| {
                 const slot = slot_of[@backingInt(side)];
                 if (slot != untracked and self.set.isSet(slot) and (important or self.slots[slot].important == false)) {
                     self.set.unset(slot);
