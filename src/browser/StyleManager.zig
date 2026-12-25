@@ -16713,8 +16713,8 @@ test "StyleManager: memo: an offset cut from the placed ones doesn't come back" 
     const middle = first.nextSibling().?;
     const last = middle.nextSibling().?.as(Element);
 
-    // An empty box is 5px tall
-    try testing.expectEqual(15, layout.boxTop(last, frame));
+    // An empty box has no height
+    try testing.expectEqual(10, layout.boxTop(last, frame));
     // Text makes the middle one taller: the last is no longer placed
     _ = try middle.appendChild(try doc.createTextNode("text"), frame);
     // An element before them takes index 0, and the middle one is placed
@@ -16728,8 +16728,8 @@ test "StyleManager: memo: an offset cut from the placed ones doesn't come back" 
     const style = (try middle.as(Element).getOrCreateStyle(frame)).asCSSStyleDeclaration();
     try style.setProperty("height", "50px", null, frame);
     _ = try box.insertBefore((try doc.createElement("div", null, frame)).asNode(), first, frame);
-    try testing.expectEqual(20, layout.boxTop(middle.as(Element), frame));
-    try testing.expectEqual(70, layout.boxTop(last, frame));
+    try testing.expectEqual(10, layout.boxTop(middle.as(Element), frame));
+    try testing.expectEqual(60, layout.boxTop(last, frame));
 }
 
 // Random tree and class changes with reads in between: what the layout memo
@@ -17184,6 +17184,7 @@ test "StyleManager: memo: a change after a display: contents child drops the pla
     // An element before child takes position 1, which its read places:
     // child, now at 2, mustn't hold the offset it had at 1
     const line = try doc.createElement("b", null, frame);
+    _ = try line.asNode().appendChild(try doc.createTextNode("x"), frame);
     _ = try wrap.asNode().insertBefore(line.asNode(), child.asNode(), frame);
     _ = layout.boxTop(line, frame);
     const kept = layout.boxTop(child, frame);

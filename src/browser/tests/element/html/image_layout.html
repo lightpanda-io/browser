@@ -76,9 +76,7 @@
   state.resolve();
   await state.done(() => {
     testing.expectEqual(300, before);
-    testing.diverges('an empty replaced box keeps a 5px placeholder height', () => {
-      // Chrome: 0. Stale, it would still be 300
-      testing.expectEqual(5, after);
-    });
+    // As Chrome's. Stale, it would still be 300
+    testing.expectEqual(0, after);
   });
 </script>
