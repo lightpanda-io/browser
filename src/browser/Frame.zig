@@ -3980,10 +3980,18 @@ fn nodeIsReady(self: *Frame, comptime from_parser: bool, node: *Node) !void {
         }
 
         const frame = if (comptime from_parser) self else (node.ownerFrame(self) orelse return);
-        frame.scriptAddedCallback(from_parser, script) catch |err| {
-            log.debug(.frame, "frame.nodeIsReady", .{ .err = err, .element = "script", .type = frame._type, .url = frame.url });
-            return err;
-        };
+        if ((comptime from_parser == false) and script._document_write_inserted) {
+            script._document_write_inserted = false;
+            frame.scriptAddedCallback(true, script) catch |err| {
+                log.debug(.frame, "frame.nodeIsReady", .{ .err = err, .element = "script", .type = frame._type, .url = frame.url });
+                return err;
+            };
+        } else {
+            frame.scriptAddedCallback(from_parser, script) catch |err| {
+                log.debug(.frame, "frame.nodeIsReady", .{ .err = err, .element = "script", .type = frame._type, .url = frame.url });
+                return err;
+            };
+        }
     } else if (node.is(IFrame)) |iframe| {
         const frame = if (comptime from_parser) self else (node.ownerFrame(self) orelse return);
         frame.iframeAddedCallback(iframe) catch |err| {
