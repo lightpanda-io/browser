@@ -20,3 +20,31 @@
     testing.expectEqual("Window", window[Symbol.toStringTag]);
 </script>
 
+
+<script id=global_members_are_own>
+    // Web IDL [Global]: Window's attributes and operations are the global's
+    // own properties; Window.prototype has only its constructor.
+    testing.expectEqual(false, 'setTimeout' in Window.prototype);
+    testing.expectEqual(false, 'document' in Window.prototype);
+    testing.expectEqual(false, 'onload' in Window.prototype);
+    testing.expectEqual(true, Object.prototype.hasOwnProperty.call(Window.prototype, 'constructor'));
+
+    const op = Object.getOwnPropertyDescriptor(window, 'setTimeout');
+    testing.expectEqual(true, op.writable && op.enumerable && op.configurable);
+    const attr = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+    testing.expectEqual('function', typeof attr.get);
+    testing.expectEqual(true, attr.enumerable && attr.configurable);
+
+    // [LegacyUnforgeable]: not configurable
+    for (const name of ['window', 'document', 'location', 'top']) {
+        testing.expectEqual(false, Object.getOwnPropertyDescriptor(window, name).configurable);
+    }
+</script>
+
+<script id=event_target_members_inherited>
+    // EventTarget isn't [Global]: its operations are inherited, not own.
+    for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent']) {
+        testing.expectEqual(undefined, Object.getOwnPropertyDescriptor(window, name));
+        testing.expectEqual(true, window[name] === EventTarget.prototype[name]);
+    }
+</script>

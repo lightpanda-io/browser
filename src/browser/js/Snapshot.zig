@@ -294,6 +294,9 @@ fn createSnapshotContext(
     // templates, so that all of these getters/functions which are already defined
     // on their prototype will now be defined directly on the object.
     inline for (comptime globalScopeChain(GlobalScopeApi)) |ScopeApi| {
+        // On a window, only Window's members are the global's own: EventTarget's
+        // stay on EventTarget.prototype (window.addEventListener is inherited).
+        if (comptime isGlobalInterface(GlobalScopeApi) and !isGlobalInterface(ScopeApi)) continue;
         // ScopeApi is going to be Window, EventTarget
         // Or WorkerGlobalState, EventTarget
         comptime {
@@ -987,6 +990,11 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
     const decl_names = @typeInfo(JsApi).@"struct".decl_names;
     var has_named_index_getter = false;
 
+    // Web IDL: a [Global] interface's regular attributes and operations are on
+    // the global object itself, not its interface prototype object (Window.prototype
+    // has only constructor). The flattening pass below puts them there.
+    const global_members_elsewhere = comptime !flatten and isGlobalInterface(JsApi);
+
     const wpt_extensions_enabled = lp.build_config.wpt_extensions;
 
     inline for (decl_names) |name| {
@@ -1002,13 +1010,23 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
             }
         }
 
+        // But console: the global's own is V8's, which is deleted below for
+        // ours (createSnapshotContext), so ours stays on the prototype.
+        if (comptime global_members_elsewhere and !std.mem.eql(u8, name, "console")) {
+            switch (definition) {
+                bridge.Accessor, bridge.Function => if (!value.static) continue,
+                bridge.FastAccessor => continue,
+                else => {},
+            }
+        }
+
         switch (definition) {
             bridge.Accessor => {
                 if (value.wpt_only and wpt_extensions_enabled == false) {
                     continue;
                 }
 
-                if (comptime value.unforgeable) {
+                if (comptime value.unforgeable and !flatten) {
                     // this accessor will be handled in the unforgeables loop
                     // later in this function.
                     continue;
@@ -1024,7 +1042,10 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
                 }
 
                 if (comptime value.unforgeable and !value.static) {
-                    // handled in the unforgeables loop later in this function.
+                    if (comptime flatten) {
+                        attachFunctionProperty(name, value, isolate, signature, define_on.?, v8.ReadOnly + v8.DontDelete);
+                    }
+                    // else handled in the unforgeables loop later in this function.
                     continue;
                 }
                 if (value.static and !own_properties) {
@@ -1115,7 +1136,8 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
 
     if (comptime flatten == false) {
         inline for (unforgeables) |u| {
-            if (comptime bridge.inheritsOrIs(JsApi, u.Owner)) {
+            // A [Global] interface's own are put on the global when flattening.
+            if (comptime bridge.inheritsOrIs(JsApi, u.Owner) and !(global_members_elsewhere and u.Owner == JsApi)) {
                 // unforgeables attributes aren't only applied directly on the
                 // instance, they're also applied directly on every child instance
                 switch (u.member) {
@@ -1168,6 +1190,13 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
 
 // The chain of interface types reachable from a [Global] interface via WebIDL
 // inheritance, e.g. Window -> [Window.JsApi, EventTarget.JsApi].
+// The [Global] interface whose members are only on the global, not on its
+// interface prototype object: Window. (The worker global scopes are [Global]
+// too, but still have theirs on both.)
+fn isGlobalInterface(comptime JsApi: type) bool {
+    return @hasDecl(JsApi, "Meta") and @hasDecl(JsApi.Meta, "name") and std.mem.eql(u8, JsApi.Meta.name, "Window");
+}
+
 fn globalScopeChain(comptime GlobalScopeApi: type) []const type {
     comptime {
         var chain: []const type = &[_]type{};
