@@ -1508,6 +1508,10 @@ pub fn handle(req: *std.http.Server.Request) !void {
         return req.respond("", .{ .status = .no_content });
     }
 
+    if (std.mem.eql(u8, path, "/status/205")) {
+        return req.respond("", .{ .status = .reset_content });
+    }
+
     if (std.mem.eql(u8, path, "/download_tool/redirect")) {
         return req.respond("", .{
             .status = .found,
