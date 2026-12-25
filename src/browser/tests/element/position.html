@@ -10,7 +10,7 @@
 {
   const test1 = $('#test1');
 
-  // clientWidth/Height - default is 5px in dummy layout
+  // clientWidth/Height
   testing.expectEqual('number', typeof test1.clientWidth);
   testing.expectEqual('number', typeof test1.clientHeight);
   testing.expectTrue(test1.clientWidth >= 0);
@@ -58,11 +58,13 @@
   const box = document.createElement('div');
   box.style.display = 'inline-block';
   document.body.appendChild(box);
-  box.appendChild(document.createElement('span'));
+  // Each child 5px wide (an empty one has no size)
+  const sized = () => { const s = document.createElement('span'); s.style.cssText = 'display: inline-block; width: 5px'; return s; };
+  box.appendChild(sized());
   const oneChild = box.scrollWidth;
   testing.expectTrue(oneChild >= box.clientWidth);
 
-  box.appendChild(document.createElement('span'));
+  box.appendChild(sized());
   testing.expectTrue(box.scrollWidth > oneChild);
   testing.expectEqual(box.scrollWidth, box.clientWidth);
 
@@ -104,7 +106,9 @@
   // hidden: its content still overflows it.
   const zeroWidth = document.createElement('div');
   zeroWidth.style.width = '0';
-  zeroWidth.appendChild(document.createElement('span'));
+  const content = document.createElement('span');
+  content.style.cssText = 'display: inline-block; width: 5px';
+  zeroWidth.appendChild(content);
   document.body.appendChild(zeroWidth);
   testing.expectEqual(0, zeroWidth.clientWidth);
   testing.expectTrue(zeroWidth.scrollWidth > 0);
@@ -159,12 +163,13 @@
   // clientWidth of the wrap has to respond to the insertion, while the
   // container — whose direct child is the wrap, not the items — must not
   // grow in lockstep or the loop still never terminates. The container is
-  // narrow so the guard stays small: an item without text measures 5px.
+  // narrow so the guard stays small: an item is 5px wide.
   const container = document.createElement('div');
   container.style.width = '100px';
   const wrap = document.createElement('div');
   wrap.style.display = 'inline-block';
   const item = document.createElement('span');
+  item.style.cssText = 'display: inline-block; width: 5px';
   wrap.appendChild(item);
   container.appendChild(wrap);
   document.body.appendChild(container);
@@ -468,6 +473,7 @@
   const wrap = document.createElement('div');
   wrap.style.display = 'inline-block';
   const item = document.createElement('span');
+  item.style.cssText = 'display: inline-block; width: 5px';
   wrap.appendChild(item);
   container.appendChild(wrap);
   document.body.appendChild(container);
@@ -582,7 +588,7 @@
   // Custom elements are inline by default; a declared display: block fills
   const custom = document.createElement('my-widget');
   section.appendChild(custom);
-  testing.expectEqual(5, custom.offsetWidth);
+  testing.expectEqual(0, custom.offsetWidth);
   custom.style.display = 'block';
   testing.expectEqual(700, custom.offsetWidth);
   section.remove();
@@ -934,7 +940,7 @@
   const fixedItem = document.createElement('div');
   fixedItem.appendChild(document.createElement('span'));
   row.appendChild(fixedItem);
-  testing.expectEqual(5, fixedItem.offsetWidth);
+  testing.expectEqual(0, fixedItem.offsetWidth);
   row.remove();
 
   // A growing item keeps its content's width when there's no space left to
@@ -1525,11 +1531,12 @@
 {
   const grows = (setup) => {
     const box = document.createElement('div');
-    box.appendChild(document.createElement('span'));
+    const sized = () => { const s = document.createElement('span'); s.style.cssText = 'display: inline-block; width: 5px'; return s; };
+    box.appendChild(sized());
     (setup(box) ?? document.body).appendChild(box);
     const before = box.clientWidth;
-    box.appendChild(document.createElement('span'));
-    box.appendChild(document.createElement('span'));
+    box.appendChild(sized());
+    box.appendChild(sized());
     return box.clientWidth > before;
   };
 
@@ -1559,11 +1566,13 @@
   // Children stack, so each one strictly increases scrollHeight.
   const box = document.createElement('div');
   document.body.appendChild(box);
-  box.appendChild(document.createElement('div'));
+  // Each child 5px tall (an empty one has no size)
+  const tall = () => { const d = document.createElement('div'); d.style.height = '5px'; return d; };
+  box.appendChild(tall());
   const oneChild = box.scrollHeight;
   testing.expectTrue(oneChild >= box.clientHeight);
 
-  box.appendChild(document.createElement('div'));
+  box.appendChild(tall());
   testing.expectTrue(box.scrollHeight > oneChild);
   // An unsized box shrink-wraps: clientHeight tracks the same content sum.
   testing.expectEqual(box.scrollHeight, box.clientHeight);
@@ -1600,8 +1609,7 @@
   // not hidden; its content is still measured.
   const panel = document.createElement('div');
   panel.style.height = '0';
-  panel.appendChild(document.createElement('div'));
-  panel.appendChild(document.createElement('div'));
+  for (let i = 0; i < 2; i++) panel.appendChild(document.createElement('div')).style.height = '5px';
   document.body.appendChild(panel);
   testing.expectEqual(0, panel.clientHeight);
   testing.expectTrue(panel.scrollHeight > 0);
@@ -1993,7 +2001,7 @@
   // Text after an inline shares its line
   testing.expectEqual(20, $('#lineInline').scrollHeight);
   // Whitespace adds nothing
-  testing.expectEqual(5, $('#lineBlank').scrollHeight);
+  testing.expectEqual(0, $('#lineBlank').scrollHeight);
 }
 </script>
 
