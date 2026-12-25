@@ -436,7 +436,7 @@ fn validationMessage(self: *Input, frame: *Frame, redact_custom: bool) []const u
     if (self._custom_validity) |msg| return if (redact_custom) "Please enter a valid value." else msg;
     if (self.suffersValueMissing()) return "Please fill out this field.";
     if (self.suffersTypeMismatch()) return switch (self._input_type) {
-        .email => "Please enter an email address.",
+        .email => self.emailValidationMessage(frame),
         .url => "Please enter a URL.",
         else => "Please enter a valid value.",
     };
@@ -734,6 +734,59 @@ fn sanitizeEmailList(value: []const u8, frame: *Frame) ![]const u8 {
         len += trimmed.len;
     }
     return result[0..len];
+}
+
+fn emailValidationMessage(self: *const Input, frame: *Frame) []const u8 {
+    const fallback = "Please enter an email address.";
+    const value = self._value orelse return fallback;
+    const address = if (self.asConstElement().getAttributeInterned("multiple") != null) blk: {
+        var addresses = std.mem.splitScalar(u8, value, ',');
+        while (addresses.next()) |addr| {
+            if (!isValidEmail(addr)) break :blk addr;
+        }
+        return fallback;
+    } else value;
+
+    if (address.len == 0) {
+        return "Please enter a non-empty email address.";
+    }
+
+    const at = std.mem.findScalar(u8, address, '@') orelse {
+        return frame.local_arena.print("Please include an '@' in the email address. '{s}' is missing an '@'.", .{address}) catch fallback;
+    };
+    if (at == 0) {
+        return frame.local_arena.print("Please enter a part followed by '@'. '{s}' is incomplete.", .{address}) catch fallback;
+    }
+    if (at == address.len - 1) {
+        return frame.local_arena.print("Please enter a part following '@'. '{s}' is incomplete.", .{address}) catch fallback;
+    }
+
+    const local = address[0..at];
+    for (local, 0..) |c, i| {
+        if (!isEmailLocalChar(c)) {
+            const sym = utf8CharSlice(local, i);
+            return frame.local_arena.print("A part followed by '@' should not contain the symbol '{s}'.", .{sym}) catch fallback;
+        }
+    }
+
+    const domain = address[at + 1 ..];
+    for (domain, 0..) |c, i| {
+        if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '.') {
+            const sym = utf8CharSlice(domain, i);
+            return frame.local_arena.print("A part following '@' should not contain the symbol '{s}'.", .{sym}) catch fallback;
+        }
+    }
+
+    if (domain[0] == '.' or domain[domain.len - 1] == '.' or std.mem.indexOf(u8, domain, "..") != null) {
+        return frame.local_arena.print("'.' is used at a wrong position in '{s}'.", .{domain}) catch fallback;
+    }
+
+    return fallback;
+}
+
+fn utf8CharSlice(slice: []const u8, index: usize) []const u8 {
+    const len = std.unicode.utf8ByteSequenceLength(slice[index]) catch 1;
+    return slice[index..@min(index + len, slice.len)];
 }
 
 /// HTML "valid e-mail address": local part, "@", then one or more dot-separated
