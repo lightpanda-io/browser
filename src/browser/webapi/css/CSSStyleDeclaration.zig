@@ -57,8 +57,8 @@ pub const Owner = union(enum) {
     // el.style: writes sync the element's style attribute
     inline_style: *Element,
 
-    // getComputedStyle(el): read-only
-    computed: *Element,
+    // getComputedStyle(el, pseudo?): read-only
+    computed: Element.ComputedStyleKey,
 
     // rule.style: the declarations are the rule's
     rule: *CSSStyleRule,
@@ -111,10 +111,14 @@ pub fn getPropertyValue(self: *const CSSStyleDeclaration, property_name: []const
 
     // A custom name the page hasn't numbered yet can still be declared in a
     // sheet not yet rebuilt or a style attribute not yet parsed.
-    const element = self._owner.computed;
+    const key = self._owner.computed;
+    const element = key.element;
     const owner = element.ownerFrame(frame) orelse return "";
     const style_manager = &owner._style_manager;
     const id = style_manager.customPropertyId(element, normalized) orelse return "";
+    if (key.pseudo == .before or key.pseudo == .after) {
+        return std.mem.trim(u8, pseudoCustomPropertyValue(frame.local_arena, style_manager, element, key.pseudo, id), &std.ascii.whitespace);
+    }
     return std.mem.trim(u8, style_manager.customPropertyValue(frame.local_arena, element, id) orelse "", &std.ascii.whitespace);
 }
 
@@ -142,7 +146,7 @@ pub fn getKnownPropertyValue(self: *const CSSStyleDeclaration, id: properties.Id
     }
 
     if (id == .@"background-image") {
-        const element = self._owner.computed;
+        const element = self._owner.computed.element;
         const owner = element.ownerFrame(frame) orelse frame;
         return image.computed(frame.local_arena, value, owner.base());
     }
@@ -235,7 +239,11 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
     // pointer-events and text-transform, which innerText applies, and
     // position, which offsetParent consults.
     if (self._owner == .computed) computed: {
-        const element = self._owner.computed;
+        const key = self._owner.computed;
+        if (key.pseudo == .before or key.pseudo == .after) {
+            return cascadedPseudo(key.element, key.pseudo, id, frame);
+        }
+        const element = key.element;
         const owner = element.ownerFrame(frame) orelse break :computed;
         const style_manager = &owner._style_manager;
         switch (id) {
@@ -267,7 +275,7 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
     if (self._owner != .computed) {
         return "";
     }
-    const element = self._owner.computed;
+    const element = self._owner.computed.element;
     const owner = element.ownerFrame(frame) orelse {
         return uaDefaultValue(frame.local_arena, element, id, frame) orelse initialValue(id);
     };
@@ -324,6 +332,192 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
     }
     return inherited.value;
 }
+
+fn cascadedPseudo(element: *Element, pseudo: Element.PseudoElement, id: properties.Id, frame: *Frame) []const u8 {
+    const owner = element.ownerFrame(frame) orelse {
+        if (properties.knownName(id) == null) return "";
+        if (id == .content) return "none";
+        return initialValue(id);
+    };
+    const style_manager = &owner._style_manager;
+    const arena = frame.local_arena;
+
+    if (properties.knownName(id) == null) {
+        return pseudoCustomPropertyValue(arena, style_manager, element, pseudo, id);
+    }
+
+    switch (id) {
+        .content => return cascadedPseudoContent(style_manager, element, pseudo, owner, frame),
+        .@"font-size" => {
+            var buf = std.Io.Writer.Allocating.init(arena);
+            lengths.writeNumber(&buf.writer, style_manager.cascadedPseudoFontSize(arena, element, pseudo)) catch return "16px";
+            buf.writer.writeAll("px") catch return "16px";
+            return buf.written();
+        },
+        .display => return cascadedPseudoDisplay(arena, style_manager, element, pseudo, owner),
+        .position => return pseudoResolvedPosition(arena, style_manager, element, pseudo),
+        else => {},
+    }
+
+    const inherited = pseudoDeclaredOrInherited(arena, style_manager, element, pseudo, id, owner);
+    if (lengths.kind(id) != null) {
+        return computedPseudoLength(id, inherited, element, pseudo, style_manager, owner, frame);
+    }
+    return inherited.value;
+}
+
+fn pseudoCustomPropertyValue(arena: Allocator, style_manager: *StyleManager, element: *Element, pseudo: Element.PseudoElement, id: properties.Id) []const u8 {
+    if (style_manager.cascadedPseudoValue(arena, element, pseudo, id)) |raw| {
+        const trimmed = std.mem.trim(u8, raw, &std.ascii.whitespace);
+        if (CssWideKeyword.parse(trimmed)) |kw| {
+            switch (kw) {
+                .initial => return "",
+                .inherit, .unset, .revert => {},
+            }
+        } else {
+            return raw;
+        }
+    }
+    return style_manager.customPropertyValue(arena, element, id) orelse "";
+}
+
+fn cascadedPseudoContent(style_manager: *StyleManager, element: *Element, pseudo: Element.PseudoElement, owner: *Frame, frame: *Frame) []const u8 {
+    const raw = style_manager.cascadedPseudoValue(frame.local_arena, element, pseudo, .content) orelse return "none";
+    const trimmed = std.mem.trim(u8, raw, &std.ascii.whitespace);
+    if (std.ascii.eqlIgnoreCase(trimmed, "normal") or std.ascii.eqlIgnoreCase(trimmed, "none")) {
+        return "none";
+    }
+    if (CssWideKeyword.parse(trimmed)) |kw| {
+        return switch (kw) {
+            .initial, .unset, .revert => "none",
+            .inherit => blk: {
+                const parent_content = cascadedContent(style_manager, element, owner, frame);
+                break :blk if (std.mem.eql(u8, parent_content, "normal")) "none" else parent_content;
+            },
+        };
+    }
+    return computedContent(raw, frame);
+}
+
+fn cascadedPseudoDisplay(arena: Allocator, style_manager: *StyleManager, element: *Element, pseudo: Element.PseudoElement, owner: *Frame) []const u8 {
+    const value: []const u8 = blk: {
+        const raw = style_manager.cascadedPseudoValue(arena, element, pseudo, .display) orelse break :blk "inline";
+        const kw = StyleManager.DisplayKeyword.parse(raw) orelse break :blk "inline";
+        break :blk switch (kw) {
+            .ua => "inline",
+            .inherit => computedDisplay(style_manager, element, owner),
+            else => kw.computed() orelse "inline",
+        };
+    };
+    const pos = pseudoResolvedPosition(arena, style_manager, element, pseudo);
+    if (std.ascii.eqlIgnoreCase(pos, "absolute") or std.ascii.eqlIgnoreCase(pos, "fixed")) {
+        return blockified(value);
+    }
+    return value;
+}
+
+fn pseudoResolvedPosition(arena: Allocator, style_manager: *StyleManager, element: *Element, pseudo: Element.PseudoElement) []const u8 {
+    const raw = style_manager.cascadedPseudoValue(arena, element, pseudo, .position) orelse return "static";
+    const trimmed = std.mem.trim(u8, raw, &std.ascii.whitespace);
+    if (CssWideKeyword.parse(trimmed)) |kw| {
+        return switch (kw) {
+            .inherit => style_manager.position(element).keyword(),
+            .initial, .unset, .revert => "static",
+        };
+    }
+    if (std.ascii.eqlIgnoreCase(trimmed, "-webkit-sticky")) return "sticky";
+    if (std.ascii.eqlIgnoreCase(trimmed, "static")) return "static";
+    if (std.ascii.eqlIgnoreCase(trimmed, "relative")) return "relative";
+    if (std.ascii.eqlIgnoreCase(trimmed, "absolute")) return "absolute";
+    if (std.ascii.eqlIgnoreCase(trimmed, "fixed")) return "fixed";
+    if (std.ascii.eqlIgnoreCase(trimmed, "sticky")) return "sticky";
+    return "static";
+}
+
+const PseudoInherited = struct {
+    value: []const u8,
+    // Null when declared on the pseudo-element itself (or initial); non-null
+    // when inherited from an element whose font sizes an `em`.
+    from: ?*Element,
+};
+
+fn pseudoDeclaredOrInherited(arena: Allocator, style_manager: *StyleManager, element: *Element, pseudo: Element.PseudoElement, id: properties.Id, owner: *Frame) PseudoInherited {
+    const inherited = if (properties.propertyOf(id)) |p| p.inherited else false;
+    const keyword: CssWideKeyword = blk: {
+        const value = style_manager.cascadedPseudoValue(arena, element, pseudo, id) orelse break :blk .revert;
+        break :blk CssWideKeyword.parse(std.mem.trim(u8, value, &std.ascii.whitespace)) orelse return .{ .value = value, .from = null };
+    };
+    switch (keyword) {
+        .initial => return .{ .value = initialValue(id), .from = null },
+        .inherit => {},
+        .unset, .revert => if (inherited == false) return .{ .value = initialValue(id), .from = null },
+    }
+    switch (id) {
+        .@"text-transform" => return .{ .value = style_manager.textTransform(element).keyword(), .from = element },
+        .visibility => if (style_manager.hasVisibilityHiddenInherited(element)) {
+            return .{ .value = "hidden", .from = element };
+        },
+        .@"pointer-events" => if (style_manager.hasPointerEventsNone(element)) {
+            return .{ .value = "none", .from = element };
+        },
+        else => {},
+    }
+    const parent = declaredOrInherited(arena, style_manager, element, id, owner);
+    return .{ .value = parent.value, .from = parent.from };
+}
+
+fn computedPseudoLength(id: properties.Id, inherited: PseudoInherited, element: *Element, pseudo: Element.PseudoElement, style_manager: *StyleManager, owner: *Frame, frame: *Frame) []const u8 {
+    const arena = frame.local_arena;
+    if (lengths.lineStyle(id)) |style_id| {
+        if (lengths.isNoLine(pseudoDeclaredOrInherited(arena, style_manager, element, pseudo, style_id, owner).value)) {
+            return "0px";
+        }
+    }
+    // A line-height number is inherited as it is, then sized by the pseudo-element
+    const is_number = id == .@"line-height" and if (std.fmt.parseFloat(f64, std.mem.trim(u8, inherited.value, &std.ascii.whitespace))) |_| true else |_| false;
+    const ctx: PseudoLengthContext = .{
+        .style_manager = style_manager,
+        .element = element,
+        .pseudo = pseudo,
+        .from = if (is_number) null else inherited.from,
+        .arena = arena,
+        .owner = owner,
+    };
+    return lengths.computed(arena, id, inherited.value, Cascade.grammarMode(id, owner), ctx) catch inherited.value;
+}
+
+const PseudoLengthContext = struct {
+    owner: *Frame,
+    arena: Allocator,
+    element: *Element,
+    pseudo: Element.PseudoElement,
+    from: ?*Element,
+    style_manager: *StyleManager,
+
+    pub fn em(self: PseudoLengthContext) f64 {
+        if (self.from) |el| {
+            return self.style_manager.cascadedFontSize(self.arena, el);
+        }
+        return self.style_manager.cascadedPseudoFontSize(self.arena, self.element, self.pseudo);
+    }
+
+    pub fn rem(self: PseudoLengthContext) f64 {
+        const root = self.owner.document.getDocumentElement() orelse return StyleManager.DEFAULT_FONT_SIZE;
+        return self.style_manager.cascadedFontSize(self.arena, root);
+    }
+
+    pub fn vw(self: PseudoLengthContext) f64 {
+        return self.style_manager.viewportUnit(.width);
+    }
+
+    pub fn vh(self: PseudoLengthContext) f64 {
+        return self.style_manager.viewportUnit(.height);
+    }
+
+    pub fn paddingBase(_: PseudoLengthContext) ?f64 {
+        return null;
+    }
+};
 
 /// A length property's value in px
 fn computedLength(id: properties.Id, inherited: Inherited, element: *Element, style_manager: *StyleManager, owner: *Frame, frame: *Frame) []const u8 {
