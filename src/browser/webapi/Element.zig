@@ -1670,6 +1670,27 @@ pub fn isVisible(self: *Element, frame: *Frame) bool {
     return !owner._style_manager.isHidden(self, .{});
 }
 
+fn inMenuList(self: *Element) bool {
+    switch (self.getTag()) {
+        .option, .optgroup, .hr => {},
+        else => return false,
+    }
+    var parent = self.parentElement() orelse return false;
+    if (parent.getTag() == .optgroup) {
+        parent = parent.parentElement() orelse return false;
+    }
+    const select = parent.is(Html.Select) orelse return false;
+    return select.isMenuList();
+}
+
+/// Whether this element generates a layout box. Unlike `isVisible`, this
+/// excludes `<option>` / `<optgroup>` / `<hr>` inside a closed drop-down
+/// `<select>` (which still appear in `innerText` and the accessibility tree,
+/// but report empty `getClientRects()` and zero `getBoundingClientRect()`).
+pub fn hasLayoutBox(self: *Element, frame: *Frame) bool {
+    return self.isVisible(frame) and !self.inMenuList();
+}
+
 fn computedPosition(self: *Element, frame: *Frame) StyleManager.Position {
     const owner = self.ownerFrame(frame) orelse return .static;
     return owner._style_manager.position(self);
@@ -1822,7 +1843,7 @@ pub fn getClientHeight(self: *Element, frame: *Frame) f64 {
 }
 
 fn clientAxis(self: *Element, frame: *Frame, comptime axis: Axis) f64 {
-    if (!self.isVisible(frame)) {
+    if (!self.hasLayoutBox(frame)) {
         return 0.0;
     }
     return self.viewportAxis(frame, axis) orelse self.boxAxis(frame, axis);
@@ -1887,7 +1908,7 @@ fn shownOrigin(self: *Element, frame: *Frame) layout.Origin {
 // getBoundingClientRect, getClientRects, and IntersectionObserver. A DOMRect is
 // only materialized at the JS boundary.
 pub fn boundingClientRectValues(self: *Element, frame: *Frame) DOMRect.Data {
-    if (!self.isVisible(frame)) {
+    if (!self.hasLayoutBox(frame)) {
         return .{};
     }
     return self.boundingClientRectValuesForVisible(frame);
@@ -1975,7 +1996,7 @@ pub fn containsOverscroll(self: *Element, axes: ScrollAxes, frame: *Frame) bool 
 }
 
 pub fn getScrollHeight(self: *Element, frame: *Frame) f64 {
-    if (!self.isVisible(frame)) {
+    if (!self.hasLayoutBox(frame)) {
         return 0.0;
     }
 
@@ -1996,7 +2017,7 @@ pub fn getScrollHeight(self: *Element, frame: *Frame) f64 {
 }
 
 pub fn getScrollWidth(self: *Element, frame: *Frame) f64 {
-    if (!self.isVisible(frame)) {
+    if (!self.hasLayoutBox(frame)) {
         return 0.0;
     }
 
@@ -2027,14 +2048,14 @@ fn scrollExtent(self: *Element, frame: *Frame, comptime axis: Axis) ?f64 {
 // The offset* values are whole pixels, rounded . Unlike clientHeight,
 // the root's offsetHeight is the document height.
 pub fn getOffsetHeight(self: *Element, frame: *Frame) f64 {
-    if (!self.isVisible(frame)) {
+    if (!self.hasLayoutBox(frame)) {
         return 0.0;
     }
     return @round(self.boxAxis(frame, .height));
 }
 
 pub fn getOffsetWidth(self: *Element, frame: *Frame) f64 {
-    if (!self.isVisible(frame)) {
+    if (!self.hasLayoutBox(frame)) {
         return 0.0;
     }
     return @round(self.boxAxis(frame, .width));
@@ -2051,7 +2072,7 @@ pub fn getOffsetLeft(self: *Element, frame: *Frame) f64 {
 // From the offsetParent's padding edge, or the document's origin when that's
 // body or there's none.
 fn offsetOrigin(self: *Element, frame: *Frame) layout.Origin {
-    if (!self.isVisible(frame) or isRootBody(self)) {
+    if (!self.hasLayoutBox(frame) or isRootBody(self)) {
         return .{};
     }
     const origin = self.documentOrigin(frame);
@@ -2068,7 +2089,7 @@ fn isRootBody(self: *const Element) bool {
 }
 
 pub fn getOffsetParent(self: *Element, frame: *Frame) ?*Element {
-    if (!self.asNode().isConnected() or !self.isVisible(frame)) {
+    if (!self.asNode().isConnected() or !self.hasLayoutBox(frame)) {
         return null;
     }
 
@@ -3304,7 +3325,7 @@ pub const JsApi = struct {
     pub const scrollWidth = bridge.accessor(Element.getScrollWidth, null, .{});
     pub const getClientRects = bridge.function(struct {
         fn wrap(self: *Element, frame: *Frame) ![]js.NoIdentity(DOMRect) {
-            if (!self.isVisible(frame)) {
+            if (!self.hasLayoutBox(frame)) {
                 return &.{};
             }
             const rects = try frame.local_arena.alloc(js.NoIdentity(DOMRect), 1);

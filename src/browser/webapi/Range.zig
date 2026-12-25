@@ -887,7 +887,7 @@ fn clientRects(self: *const Range, frame: *Frame) ![]DOMRect.Data {
             continue;
         }
         covering = node;
-        if (el.isVisible(frame)) {
+        if (el.hasLayoutBox(frame)) {
             try rects.append(frame.local_arena, el.boundingClientRectValuesForVisible(frame));
         }
     }
@@ -937,7 +937,7 @@ fn clientRect(self: *const Range, frame: *Frame) !?DOMRect.Data {
         return measureText(parent, try self.toString(frame), frame);
     }
     const element = self.getContainerElement(frame) orelse return null;
-    if (element.isVisible(frame) == false) {
+    if (element.hasLayoutBox(frame) == false) {
         return null;
     }
     return element.boundingClientRectValuesForVisible(frame);
@@ -977,7 +977,7 @@ fn textParent(self: *const Range) ?*Node.Element {
 // Text inside a `display: contents` element has a box even though the element
 // doesn't.
 fn measureText(parent: *Node.Element, text: []const u8, frame: *Frame) ?DOMRect.Data {
-    if (parent.isVisible(frame) == false) {
+    if (parent.hasLayoutBox(frame) == false) {
         return null;
     }
     const owner = parent.ownerFrame(frame) orelse return null;

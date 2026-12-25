@@ -1179,3 +1179,69 @@
   testing.expectEqual("1:1", r(box.firstChild));
 }
 </script>
+
+<script id="option_bounding_rect_in_closed_select">
+{
+  const sel = document.createElement('select');
+  const grp = document.createElement('optgroup');
+  grp.label = 'Group';
+  const opt = document.createElement('option');
+  opt.textContent = 'Alpha';
+  const hr = document.createElement('hr');
+  grp.appendChild(opt);
+  sel.appendChild(grp);
+  sel.appendChild(hr);
+  document.body.appendChild(sel);
+
+  // Closed drop-down <select>: <option>, <optgroup>, and <hr> have no layout box
+  // (0x0 rect, empty client rects, 0 CSSOM box metrics, null offsetParent) while
+  // innerText still exposes the option text.
+  for (const el of [opt, grp, hr]) {
+    const rect = el.getBoundingClientRect();
+    testing.expectEqual(0, rect.width);
+    testing.expectEqual(0, rect.height);
+    testing.expectEqual(0, el.getClientRects().length);
+    testing.expectEqual(0, el.offsetWidth);
+    testing.expectEqual(0, el.offsetHeight);
+    testing.expectEqual(0, el.clientWidth);
+    testing.expectEqual(0, el.clientHeight);
+    testing.expectEqual(0, el.scrollWidth);
+    testing.expectEqual(0, el.scrollHeight);
+    testing.expectEqual(null, el.offsetParent);
+  }
+  testing.expectTrue(sel.innerText.includes('Alpha'));
+
+  // Range over <option>'s text node also reports 0x0 and empty client rects.
+  const range = document.createRange();
+  range.selectNodeContents(opt);
+  const rRect = range.getBoundingClientRect();
+  testing.expectEqual(0, rRect.width);
+  testing.expectEqual(0, rRect.height);
+  testing.expectEqual(0, range.getClientRects().length);
+
+  // List-box <select multiple> and <select size="2">: <option> DOES have a layout box.
+  const multi = document.createElement('select');
+  multi.multiple = true;
+  const opt2 = document.createElement('option');
+  opt2.textContent = 'Beta';
+  multi.appendChild(opt2);
+  document.body.appendChild(multi);
+  testing.expectTrue(opt2.getBoundingClientRect().width > 0);
+  testing.expectEqual(1, opt2.getClientRects().length);
+  testing.expectTrue(opt2.offsetWidth > 0);
+
+  const sized = document.createElement('select');
+  sized.size = 2;
+  const opt3 = document.createElement('option');
+  opt3.textContent = 'Gamma';
+  sized.appendChild(opt3);
+  document.body.appendChild(sized);
+  testing.expectTrue(opt3.getBoundingClientRect().width > 0);
+  testing.expectEqual(1, opt3.getClientRects().length);
+  testing.expectTrue(opt3.offsetWidth > 0);
+
+  sel.remove();
+  multi.remove();
+  sized.remove();
+}
+</script>

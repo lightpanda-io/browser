@@ -327,7 +327,7 @@ const not_computed: IntersectionData = .{
 fn calculateIntersection(self: *const IntersectionObserver, target: *Element, frame: *Frame) IntersectionData {
     // A display:none target has no box.
     const owner = target.ownerFrame(frame) orelse return not_computed;
-    if (!target.asNode().isConnected() or !target.isVisible(frame)) {
+    if (!target.asNode().isConnected() or !target.hasLayoutBox(frame)) {
         return not_computed;
     }
 
