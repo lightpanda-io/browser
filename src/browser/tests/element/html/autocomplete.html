@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+<form id=f autocomplete=off>
+  <input id=none>
+  <input id=on autocomplete=on>
+  <input id=off autocomplete=OFF>
+  <input id=spaced autocomplete="  NAME ">
+  <input id=full autocomplete="section-Blue shipping work email webauthn">
+  <input id=hint-on-normal autocomplete="work name">
+  <input id=unknown autocomplete="nickname foo">
+  <input id=field-unknown autocomplete="foo">
+  <input id=on-with-more autocomplete="on email">
+  <input id=too-many autocomplete="section-a section-b billing email">
+  <input id=webauthn-only autocomplete="webauthn">
+  <input id=hidden type=hidden autocomplete=on>
+  <input id=hidden-field type=hidden autocomplete="billing email">
+  <select id=select autocomplete="country"></select>
+  <textarea id=textarea autocomplete="shipping street-address"></textarea>
+</form>
+<script id=autocomplete>
+{
+  // The tokens as autofill reads them, lowercased, or "" when they aren't a
+  // valid detail (HTML §4.10.18.7.1); a form's own is on or off
+  const value = (id) => $('#' + id).autocomplete;
+  testing.expectEqual('off', $('#f').autocomplete);
+  testing.expectEqual('', value('none'));
+  testing.expectEqual('on', value('on'));
+  testing.expectEqual('off', value('off'));
+  testing.expectEqual('name', value('spaced'));
+  testing.expectEqual('section-blue shipping work email webauthn', value('full'));
+  testing.expectEqual('', value('hint-on-normal'));
+  testing.expectEqual('', value('unknown'));
+  testing.expectEqual('', value('field-unknown'));
+  testing.expectEqual('', value('on-with-more'));
+  testing.expectEqual('', value('too-many'));
+  testing.expectEqual('webauthn', value('webauthn-only'));
+  testing.expectEqual('', value('hidden'));
+  testing.expectEqual('billing email', value('hidden-field'));
+  testing.expectEqual('country', value('select'));
+  testing.expectEqual('shipping street-address', value('textarea'));
+
+  // Setting it sets the attribute as written
+  const input = $('#none');
+  input.autocomplete = 'Home TEL';
+  testing.expectEqual('Home TEL', input.getAttribute('autocomplete'));
+  testing.expectEqual('home tel', input.autocomplete);
+}
+</script>

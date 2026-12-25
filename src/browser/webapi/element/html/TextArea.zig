@@ -26,6 +26,7 @@ const text_measure = @import("../../../text_measure.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
+const autofill = @import("autofill.zig");
 const Selection = @import("../../Selection.zig");
 
 const HtmlElement = @import("../Html.zig");
@@ -314,6 +315,14 @@ fn dimension(self: *const TextArea, comptime name: []const u8, default: u32) u32
     return @intCast(parsed);
 }
 
+fn getAutocomplete(self: *const TextArea, frame: *Frame) ![]const u8 {
+    return autofill.idlValue(self.asConstElement(), false, frame.local_arena);
+}
+
+fn setAutocomplete(self: *TextArea, value: []const u8, frame: *Frame) !void {
+    try self.asElement().setAttributeSafe(comptime .wrap("autocomplete"), .wrap(value), frame);
+}
+
 pub const JsApi = struct {
     pub const bridge = js.Bridge(TextArea);
 
@@ -328,6 +337,7 @@ pub const JsApi = struct {
     pub const readOnly = reflect.boolean("readonly");
     pub const wrap = reflect.string("wrap");
     pub const placeholder = reflect.string("placeholder");
+    pub const autocomplete = bridge.accessor(TextArea.getAutocomplete, TextArea.setAutocomplete, .{ .ce_reactions = true });
     pub const dirName = reflect.string("dirname");
 
     pub const labels = bridge.accessor(TextArea.getLabels, null, .{});

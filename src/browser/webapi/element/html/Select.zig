@@ -24,6 +24,7 @@ const Frame = @import("../../../Frame.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
+const autofill = @import("autofill.zig");
 const collections = @import("../../collections.zig");
 const TreeWalker = @import("../../TreeWalker.zig");
 
@@ -592,6 +593,14 @@ pub fn getRequired(self: *const Select) bool {
     return self.asConstElement().getAttributeInterned("required") != null;
 }
 
+fn getAutocomplete(self: *const Select, frame: *Frame) ![]const u8 {
+    return autofill.idlValue(self.asConstElement(), false, frame.local_arena);
+}
+
+fn setAutocomplete(self: *Select, value: []const u8, frame: *Frame) !void {
+    try self.asElement().setAttributeSafe(comptime .wrap("autocomplete"), .wrap(value), frame);
+}
+
 pub const JsApi = struct {
     pub const bridge = js.Bridge(Select);
 
@@ -608,6 +617,7 @@ pub const JsApi = struct {
     pub const multiple = reflect.boolean("multiple");
     pub const disabled = reflect.boolean("disabled");
     pub const name = reflect.string("name");
+    pub const autocomplete = bridge.accessor(Select.getAutocomplete, Select.setAutocomplete, .{ .ce_reactions = true });
     pub const required = reflect.boolean("required");
     pub const options = bridge.accessor(Select.getOptions, null, .{ .cache = .{ .internal = 1 } });
     pub const selectedOptions = bridge.accessor(Select.getSelectedOptions, null, .{ .cache = .{ .internal = 2 } });
