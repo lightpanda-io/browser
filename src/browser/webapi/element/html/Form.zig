@@ -269,7 +269,7 @@ pub fn isSubmitButton(element: *Element) bool {
         return input._input_type == .submit or input._input_type == .image;
     }
     if (element.is(Button)) |button| {
-        return std.mem.eql(u8, button.getType(), "submit");
+        return button.isSubmitButton();
     }
     return false;
 }

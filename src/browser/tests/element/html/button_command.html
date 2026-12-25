@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../../testing.js"></script>
+</head>
+
+<!-- A button's command and commandfor: clicking it fires a command event at
+     its target, then shows or hides the popover or the dialog -->
+<div id=pop popover>popover</div>
+<dialog id=dlg><button id=close_btn commandfor=dlg command=close value=done>close</button></dialog>
+<button id=show_btn commandfor=dlg command=show-modal>open</button>
+<button id=toggler commandfor=pop command=toggle-popover>toggle</button>
+<button id=custom commandfor=pop command=--refresh>refresh</button>
+<form id=form onsubmit="event.preventDefault(); window.submits = (window.submits || 0) + 1">
+  <button id=in_form commandfor=pop command=show-popover>in a form</button>
+  <button id=plain>plain</button>
+</form>
+<div id=host><template shadowrootmode=open><button id=shadowed command=show-popover>in a shadow tree</button></template></div>
+
+<script id=button_command>
+{
+  const got = [];
+  const events = [];
+  for (const el of [pop, dlg]) {
+    el.addEventListener('command', (e) => events.push(`${el.id}:${e.command}:${e.source && e.source.id}:${e instanceof CommandEvent}:${e.cancelable}:${e.bubbles}:${e.composed}`));
+  }
+
+  // reflection
+  got.push(show_btn.type, plain.type, show_btn.command, show_btn.commandForElement === dlg);
+  toggler.command = 'ToGgLe-PoPoVeR';
+  got.push(toggler.command, toggler.getAttribute('command'));
+  toggler.command = 'nonsense';
+  got.push(JSON.stringify(toggler.command));
+  toggler.command = 'toggle-popover';
+  got.push(custom.command);
+
+  // toggle-popover, twice
+  toggler.click();
+  got.push(pop.matches(':popover-open'));
+  toggler.click();
+  got.push(pop.matches(':popover-open'));
+
+  // a custom command only fires the event
+  custom.click();
+  got.push(pop.matches(':popover-open'));
+
+  // show-modal, then close with the button's value
+  show_btn.click();
+  got.push(dlg.open, dlg.matches(':modal'));
+  close_btn.click();
+  got.push(dlg.open, dlg.returnValue);
+
+  // a listener that cancels the event stops the command
+  dlg.addEventListener('command', (e) => e.preventDefault(), { once: true });
+  show_btn.click();
+  got.push(dlg.open);
+
+  // request-close, through cancel
+  show_btn.click();
+  close_btn.command = 'request-close';
+  close_btn.value = 'asked';
+  close_btn.click();
+  got.push(dlg.open, dlg.returnValue);
+
+  // dialog.requestClose(), which a cancel listener can refuse
+  dlg.showModal();
+  dlg.addEventListener('cancel', (e) => e.preventDefault(), { once: true });
+  dlg.requestClose('refused');
+  got.push(dlg.open);
+  dlg.requestClose('accepted');
+  got.push(dlg.open, dlg.returnValue);
+
+  // a command button in a form neither submits nor runs its command; a plain one submits
+  in_form.click();
+  got.push(pop.matches(':popover-open'), window.submits || 0);
+  plain.click();
+  got.push(window.submits || 0);
+
+  // a dialog command at a popover isn't valid: no event
+  const before = events.length;
+  show_btn.commandForElement = pop;
+  show_btn.click();
+  got.push(events.length - before, pop.matches(':popover-open'));
+  show_btn.commandForElement = dlg;
+
+  // the source seen outside a shadow tree is its host
+  const shadowed = host.shadowRoot.getElementById('shadowed');
+  shadowed.commandForElement = pop;
+  shadowed.click();
+  got.push(events[events.length - 1], pop.matches(':popover-open'));
+  pop.hidePopover();
+
+  // the constructor
+  const e = new CommandEvent('command', { command: '--x', source: plain, cancelable: true });
+  got.push(e.command, e.source === plain, e.cancelable, new CommandEvent('command').source, JSON.stringify(new CommandEvent('command').command));
+  let threw = false;
+  try { new CommandEvent('command', { source: {} }); } catch (err) { threw = err instanceof TypeError; }
+  got.push(threw);
+
+  const want = 'button|submit|show-modal|true|toggle-popover|ToGgLe-PoPoVeR|""|--refresh|true|false|false|true|true|false|done|false|false|asked|true|false|accepted|false|0|1|0|false|pop:show-popover:host:true:true:false:true|true|--x|true|true|null|""|true || pop:toggle-popover:toggler:true:true:false:true,pop:toggle-popover:toggler:true:true:false:true,pop:--refresh:custom:true:true:false:true,dlg:show-modal:show_btn:true:true:false:true,dlg:close:close_btn:true:true:false:true,dlg:show-modal:show_btn:true:true:false:true,dlg:show-modal:show_btn:true:true:false:true,dlg:request-close:close_btn:true:true:false:true,pop:show-popover:host:true:true:false:true';
+  testing.expectEqual(want, got.map(String).join('|') + ' || ' + events.join(','));
+  window.commandGot = got.map(String).join('|') + ' || ' + events.join(',');
+}
+</script>
