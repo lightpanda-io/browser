@@ -1670,6 +1670,27 @@ pub fn isVisible(self: *Element, frame: *Frame) bool {
     return !owner._style_manager.isHidden(self, .{});
 }
 
+fn inMenuList(self: *Element) bool {
+    switch (self.getTag()) {
+        .option, .optgroup, .hr => {},
+        else => return false,
+    }
+    var parent = self.parentElement() orelse return false;
+    if (parent.getTag() == .optgroup) {
+        parent = parent.parentElement() orelse return false;
+    }
+    const select = parent.is(Html.Select) orelse return false;
+    return select.isMenuList();
+}
+
+/// Whether this element generates a layout box. Unlike `isVisible`, this
+/// excludes `<option>` / `<optgroup>` / `<hr>` inside a closed drop-down
+/// `<select>` (which still appear in `innerText` and the accessibility tree,
+/// but report empty `getClientRects()` and zero `getBoundingClientRect()`).
+pub fn hasLayoutBox(self: *Element, frame: *Frame) bool {
+    return self.isVisible(frame) and !self.inMenuList();
+}
+
 fn computedPosition(self: *Element, frame: *Frame) StyleManager.Position {
     const owner = self.ownerFrame(frame) orelse return .static;
     return owner._style_manager.position(self);
@@ -1887,7 +1908,7 @@ fn shownOrigin(self: *Element, frame: *Frame) layout.Origin {
 // getBoundingClientRect, getClientRects, and IntersectionObserver. A DOMRect is
 // only materialized at the JS boundary.
 pub fn boundingClientRectValues(self: *Element, frame: *Frame) DOMRect.Data {
-    if (!self.isVisible(frame)) {
+    if (!self.hasLayoutBox(frame)) {
         return .{};
     }
     return self.boundingClientRectValuesForVisible(frame);
@@ -3304,7 +3325,7 @@ pub const JsApi = struct {
     pub const scrollWidth = bridge.accessor(Element.getScrollWidth, null, .{});
     pub const getClientRects = bridge.function(struct {
         fn wrap(self: *Element, frame: *Frame) ![]js.NoIdentity(DOMRect) {
-            if (!self.isVisible(frame)) {
+            if (!self.hasLayoutBox(frame)) {
                 return &.{};
             }
             const rects = try frame.local_arena.alloc(js.NoIdentity(DOMRect), 1);
