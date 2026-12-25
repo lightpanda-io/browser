@@ -343,47 +343,56 @@ fn cloneRange(self: *const Range, frame: *Frame) !*Range {
     return clone;
 }
 
+// DOM §5.5 "insert" node into the range, step by step: what's checked before
+// the text is split, and where a collapsed range's end goes.
 fn insertNode(self: *Range, node: *Node, frame: *Frame) !void {
-    // Insert node at the start of the range
-    const container = self._proto._start_container;
+    const start = self._proto._start_container;
     const offset = self._proto._start_offset;
+    const start_text = start.is(Node.CData.Text);
 
-    // Per spec: if range is collapsed, end offset should extend to include
-    // the inserted node. Capture before insertion since live range updates
-    // in the insert path will adjust non-collapsed ranges automatically.
-    const was_collapsed = self._proto.getCollapsed();
-
-    if (container.is(Node.CData)) |_| {
-        // If container is a text node, we need to split it
-        const parent = container.parentNode() orelse return error.InvalidNodeType;
-
-        if (offset == 0) {
-            _ = try parent.insertBefore(node, container, frame);
-        } else {
-            const text_data = container.getData().str();
-            const byte_off = byteOffset(text_data, offset);
-            const text = if (byte_off < text_data.len) container.is(Node.CData.Text) else null;
-            if (text) |t| {
-                // Split the text node in place and insert before the second
-                // half. splitText keeps live ranges updated and produces the
-                // records browsers do (one for the split-off node, one for
-                // the inserted node).
-                const second = try t.splitText(offset, frame);
-                _ = try parent.insertBefore(node, second.asCData().asNode(), frame);
-            } else {
-                _ = try parent.insertBefore(node, container.nextSibling(), frame);
-            }
+    // 1. Not into a comment, a processing instruction, an orphan text, or
+    // the node itself
+    if (start == node) {
+        return error.HierarchyError;
+    }
+    if (start.is(Node.CData)) |_| {
+        if (start_text == null or start.parentNode() == null) {
+            return error.HierarchyError;
         }
-    } else {
-        // Container is an element, insert at offset
-        const ref_child = container.getChildAt(offset);
-        _ = try container.insertBefore(node, ref_child, frame);
     }
 
-    // Per spec step 11: if range was collapsed, extend end to include inserted node.
-    // Non-collapsed ranges are already handled by the live range update in the insert path.
+    // 2-5. Before the text, or the child at the offset
+    var reference: ?*Node = if (start_text != null) start else start.getChildAt(offset);
+    const parent = if (reference) |r| r.parentNode().? else start;
+
+    // 6. Checked before anything changes
+    try Node.ensurePreInsertValidity(parent, node, reference, .insert);
+
+    // 7. A text is split at the offset, even at its start or end
+    if (start_text) |text| {
+        reference = (try text.splitText(offset, frame)).asCData().asNode();
+    }
+
+    // 8. A node inserted before itself goes before what follows it
+    if (reference == node) {
+        reference = node.nextSibling();
+    }
+
+    // 9-11. Where a collapsed range's end goes: past what's inserted, as the
+    // parent's children are once node leaves its own
+    const was_collapsed = self._proto.getCollapsed();
+    if (node.parentNode()) |old_parent| {
+        _ = try old_parent.removeChild(node, frame);
+    }
+    var new_offset = if (reference) |r| parent.getChildIndex(r).? else parent.getLength();
+    new_offset += if (node.is(DocumentFragment) != null) node.getLength() else 1;
+
+    // 12
+    _ = try parent.insertBefore(node, reference, frame);
+
+    // 13
     if (was_collapsed) {
-        self._proto._end_offset = self._proto._start_offset + 1;
+        try self.setEnd(parent, new_offset);
     }
 }
 
@@ -669,11 +678,35 @@ fn extractContentsBetween(frame: *Frame, out: *Node, start_node: *Node, start_of
     }
 }
 
+// DOM §5.5: the order matters, as what's extracted and emptied stays so when
+// inserting throws
 fn surroundContents(self: *Range, new_parent: *Node, frame: *Frame) !void {
-    // Extract contents
+    // 1. A node other than a text only partly in the range can't move into
+    // new_parent whole
+    const common = self.getCommonAncestorContainer();
+    inline for (.{ self._proto._start_container, self._proto._end_container }) |boundary| {
+        var node: ?*Node = boundary;
+        while (node) |n| : (node = n.parentNode()) {
+            if (n == common) break;
+            if (n.is(Node.CData.Text) == null) {
+                return error.InvalidStateError;
+            }
+        }
+    }
+
+    // 2
+    switch (new_parent._type) {
+        .document, .document_type, .document_fragment => return error.InvalidNodeType,
+        else => {},
+    }
+
+    // 3. Extract contents
     const contents = try self.extractContents(frame);
 
-    // Insert the new parent
+    // 4. new_parent's own children go
+    try new_parent.replaceChildren(&.{}, frame);
+
+    // 5. Insert the new parent
     try self.insertNode(new_parent, frame);
 
     // Move contents into new parent

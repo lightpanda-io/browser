@@ -1247,3 +1247,73 @@
   host.remove();
 }
 </script>
+
+<script id=insert_and_surround_spec_steps>
+{
+  // DOM §5.5's insert and surroundContents, in their order: what's checked
+  // first, and what's changed before a later step throws
+  const box = document.createElement('div');
+  document.body.appendChild(box);
+  const markup = () => box.innerHTML;
+  const fresh = () => {
+    box.innerHTML = '<p id=a>abc<b>de</b>f</p><p id=b>xyz</p>';
+    return [box.querySelector('#a'), box.querySelector('#b')];
+  };
+  const at = (node, start, end = start) => {
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    return range;
+  };
+  const thrown = (fn) => {
+    try { fn(); } catch (e) { return e.name; }
+    return 'none';
+  };
+
+  // Its own start node can't be inserted
+  let [a, b] = fresh();
+  testing.expectEqual('HierarchyRequestError', thrown(() => at(a.firstChild, 0).insertNode(a.firstChild)));
+  testing.expectEqual('<p id="a">abc<b>de</b>f</p><p id="b">xyz</p>', markup());
+
+  // Nor into a comment, or a text without a parent
+  const comment = document.createComment('c');
+  a.appendChild(comment);
+  testing.expectEqual('HierarchyRequestError', thrown(() => at(comment, 0).insertNode(document.createElement('i'))));
+  testing.expectEqual('HierarchyRequestError', thrown(() => at(document.createTextNode('t'), 0).insertNode(document.createElement('i'))));
+
+  // A text is split even at its start: an empty text stays before the node
+  [a, b] = fresh();
+  let range = at(a.firstChild, 0);
+  range.insertNode(b);
+  testing.expectEqual(5, a.childNodes.length);
+  testing.expectEqual('', a.firstChild.data);
+  // A collapsed range then ends past what's inserted, in the parent
+  testing.expectEqual(a, range.endContainer);
+  testing.expectEqual(2, range.endOffset);
+
+  // Nothing is split when the insert is invalid
+  [a, b] = fresh();
+  testing.expectEqual('HierarchyRequestError', thrown(() => at(a.firstChild, 1).insertNode(a)));
+  testing.expectEqual(3, a.childNodes.length);
+
+  // surroundContents empties the new parent, then inserts it
+  [a, b] = fresh();
+  at(a.firstChild, 1, 2).surroundContents(b);
+  testing.expectEqual('<p id="a">a<p id="b">b</p>c<b>de</b>f</p>', markup());
+
+  // An ancestor of the range is emptied before inserting it throws
+  [a, b] = fresh();
+  testing.expectEqual('HierarchyRequestError', thrown(() => at(a.firstChild, 0).surroundContents(a)));
+  testing.expectEqual('<p id="a"></p><p id="b">xyz</p>', markup());
+
+  // A node other than a text partly in the range can't be surrounded
+  [a, b] = fresh();
+  const partly = document.createRange();
+  partly.setStart(a.firstChild, 1);
+  partly.setEnd(a.querySelector('b').firstChild, 1);
+  testing.expectEqual('InvalidStateError', thrown(() => partly.surroundContents(document.createElement('i'))));
+  testing.expectEqual('InvalidNodeTypeError', thrown(() => at(a.firstChild, 1, 2).surroundContents(document.createDocumentFragment())));
+  testing.expectEqual('<p id="a">abc<b>de</b>f</p><p id="b">xyz</p>', markup());
+  box.remove();
+}
+</script>
