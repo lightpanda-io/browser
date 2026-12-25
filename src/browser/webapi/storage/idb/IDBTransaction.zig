@@ -678,14 +678,40 @@ fn drainInner(self: *IDBTransaction) ?u32 {
             return null;
         }
 
+        const start_resets = exec.js.scheduler.resets;
         self.deliverBatch(exec);
+        if (exec.js.scheduler.resets != start_resets) {
+            if (self._begun and !self._settled) {
+                self._engine.rollback();
+                self._begun = false;
+            }
+            self._settled = true;
+            _ = self._engine.releaseGate(&self._gate_waiter);
+            return null;
+        }
         if (self._settled) {
             // a handler aborted us mid-delivery; abort() released the gate.
             return null;
         }
         if (self._queue.items.len > 0) {
-            // handlers enqueued more — keep the gate and resume next turn.
-            return 1;
+            // Handlers enqueued more (e.g. cursor.continue() or chained
+            // requests) — keep the gate and schedule the next turn immediately
+            // on the immediate queue instead of returning a 1 ms timer repeat
+            // (which both throttles cursors to <1k/s and drops blocks_done).
+            if (exec.page.destroying) {
+                if (self._begun) {
+                    self._engine.rollback();
+                    self._begun = false;
+                }
+                self._settled = true;
+                _ = self._engine.releaseGate(&self._gate_waiter);
+                return null;
+            }
+            self.scheduleDrain() catch |err| {
+                log.debug(.storage, "idb reschedule drain", .{ .err = err });
+                self.abortWith(exec, err) catch {};
+            };
+            return null;
         }
     }
 
