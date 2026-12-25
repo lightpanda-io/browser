@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("../js/js.zig");
 const dump = @import("../dump.zig");
+const XMLSerializer = @import("XMLSerializer.zig");
 const Frame = @import("../Frame.zig");
 const layout = @import("../layout.zig");
 const Factory = @import("../Factory.zig");
@@ -601,7 +602,9 @@ pub fn requestFullscreen(_: *const Element, frame: *Frame) js.Promise {
 }
 
 pub fn getOuterHTML(self: *Element, writer: *std.Io.Writer, frame: *Frame) !void {
-    return dump.deep(self.asNode(), .{ .shadow = .skip }, writer, frame);
+    const node = self.asNode();
+    if (XMLSerializer.isXml(node, frame)) return XMLSerializer.serialize(node, false, writer, frame);
+    return dump.deep(node, .{ .shadow = .skip }, writer, frame);
 }
 
 pub fn setOuterHTML(self: *Element, html: []const u8, frame: *Frame) !void {
@@ -663,7 +666,9 @@ pub fn setOuterHTML(self: *Element, html: []const u8, frame: *Frame) !void {
 }
 
 pub fn getInnerHTML(self: *Element, writer: *std.Io.Writer, frame: *Frame) !void {
-    return dump.children(self.asNode(), .{ .shadow = .skip }, writer, frame);
+    const node = self.asNode();
+    if (XMLSerializer.isXml(node, frame)) return XMLSerializer.serialize(node, true, writer, frame);
+    return dump.children(node, .{ .shadow = .skip }, writer, frame);
 }
 
 pub fn getHTML(self: *Element, opts: dump.Opts.Shadow.Declarative, writer: *std.Io.Writer, frame: *Frame) !void {

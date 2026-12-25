@@ -43,6 +43,26 @@ fn serializeToString(self: *const XMLSerializer, node: *Node, frame: *Frame) ![]
     return buf.written();
 }
 
+// innerHTML and outerHTML of a node whose document isn't an HTML document
+// (https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#fragment-serializing-algorithm-steps).
+// Like serializeToString, innerHTML's children start with no namespace, so
+// each declares its own (as Chrome does).
+pub fn serialize(node: *Node, children_only: bool, writer: *std.Io.Writer, frame: *Frame) !void {
+    var walk: Walk = .{ .writer = writer, .frame = frame };
+    if (children_only) {
+        const first = if (node.is(Template)) |template| template.getContent().asNode().firstChild() else node.firstChild();
+        try walk.open(null, first, null);
+    } else {
+        try walk.visit(node, null);
+    }
+    try walk.run();
+}
+
+// Whether innerHTML and outerHTML serialize the node as XML.
+pub fn isXml(node: *Node, frame: *Frame) bool {
+    return node.getDocument(frame)._type != .html;
+}
+
 // Very large trees can stackoverflow, hence the iterative walk.
 const Walk = struct {
     writer: *std.Io.Writer,
