@@ -38,7 +38,7 @@ const log = lp.log;
 // depends on the result, so there's no reason to block the parser on it. The
 // request does take a `_pending_loads` slot, so the window load event waits
 // for it the way the HTML spec says it should.
-pub fn image(frame: *Frame, img: *Element.Html.Image, src: []const u8) !void {
+pub fn image(frame: *Frame, img: *Element.Html.Image, src: []const u8, delays_load: bool) !void {
     const session = frame._session;
 
     // Fragment-parsed images (innerHTML, DOMParser, ...) may never be attached,
@@ -56,13 +56,18 @@ pub fn image(frame: *Frame, img: *Element.Html.Image, src: []const u8) !void {
         .frame = frame,
         .image = img,
         .generation = img._generation,
+        .delays_load = delays_load,
     });
     errdefer frame._factory.destroy(load);
 
     img._complete = false;
-    frame._pending_loads += 1;
+    if (delays_load) {
+        frame._pending_loads += 1;
+    }
     errdefer {
-        frame._pending_loads -= 1;
+        if (delays_load) {
+            frame._pending_loads -= 1;
+        }
         img._complete = true;
     }
 
@@ -243,6 +248,7 @@ const ImageLoad = struct {
     frame: *Frame,
     image: *Element.Html.Image,
     generation: u32,
+    delays_load: bool = true,
     status: u16 = 0,
     dimensions: ?image_dimensions.Dimensions = null,
 
@@ -272,6 +278,7 @@ const ImageLoad = struct {
     fn shutdownCallback(ctx: *anyopaque) void {
         const self: *ImageLoad = @ptrCast(@alignCast(ctx));
         const frame = self.frame;
+        const delays_load = self.delays_load;
         self.image._complete = true;
         frame._factory.destroy(self);
 
@@ -279,7 +286,9 @@ const ImageLoad = struct {
         // `pendingLoadCompleted` could reach `documentIsComplete`, and running
         // the load event on a frame that's being dismantled is exactly what
         // we're being told to stop doing.
-        frame._pending_loads -|= 1;
+        if (delays_load) {
+            frame._pending_loads -|= 1;
+        }
     }
 
     // Scheduler task for a failure we knew about before making a request.
@@ -309,12 +318,15 @@ const ImageLoad = struct {
             img.setNaturalSize(if (dimensions) |d| d.width else 0, if (dimensions) |d| d.height else 0, frame);
         }
 
+        const delays_load = self.delays_load;
         // Released before anything below, because everything below can run JS
         // and none of it reads `self` again.
         frame._factory.destroy(self);
 
         if (frame.isGoingAway()) {
-            frame._pending_loads -|= 1;
+            if (delays_load) {
+                frame._pending_loads -|= 1;
+            }
             return;
         }
 
@@ -328,7 +340,9 @@ const ImageLoad = struct {
             };
         }
 
-        frame.pendingLoadCompleted();
+        if (delays_load) {
+            frame.pendingLoadCompleted();
+        }
     }
 };
 

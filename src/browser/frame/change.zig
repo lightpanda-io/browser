@@ -436,6 +436,7 @@ fn renderingChanged(frame: *Frame, cause: Cause) void {
 /// cascaded value, like an inline transform: only the layout observers look.
 fn layoutObserversChanged(frame: *Frame) void {
     observers.layoutChanged(frame, .all);
+    Element.Html.Image.scheduleLazyCheck(frame);
 }
 
 /// Stamps the cascade: any change that can alter a selector match or cascade
