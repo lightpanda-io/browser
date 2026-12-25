@@ -2336,6 +2336,9 @@ fn clickCaveat(resolved: NodeAndPage) []const u8 {
     if (owner._style_manager.isHidden(el, .{ .check_visibility = true })) {
         return " but it is hidden (display: none or visibility: hidden): no user could click it";
     }
+    if (el.asNode().isAriaDisabled(owner)) {
+        return " but it is aria-disabled (disabled in the accessibility tree; the click still fired)";
+    }
     return "";
 }
 
@@ -3203,6 +3206,32 @@ test "click: the result says when the target is disabled or hidden" {
         } else {
             try std.testing.expect(std.mem.find(u8, r.text, " but it is ") == null);
         }
+    }
+}
+
+test "click: aria-disabled target is flagged while the click still fires" {
+    var registry: NodeRegistry = .init(std.testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("cdp/aria_disabled.html", .{});
+    defer page.close();
+
+    const aa = testing.arena_allocator;
+    const caveat = "but it is aria-disabled (disabled in the accessibility tree; the click still fired)";
+    for ([_]struct { []const u8, ?[]const u8, []const u8 }{
+        .{ "{\"selector\":\"#ariaBtn\"}", caveat, "title: clicked" },
+        .{ "{\"selector\":\"#nestedBtn\"}", caveat, "title: nested-clicked" },
+        .{ "{\"selector\":\"#nestedFalse\"}", null, "title: false-clicked" },
+    }) |case| {
+        const json, const expected_caveat, const expected_title = case;
+        const args = try std.json.parseFromSliceLeaky(std.json.Value, aa, json, .{});
+        const r = try call(aa, page.session, &registry, "click", args, .{ .source = .user });
+        if (expected_caveat) |c| {
+            try std.testing.expect(std.mem.find(u8, r.text, c) != null);
+        } else {
+            try std.testing.expect(std.mem.find(u8, r.text, "aria-disabled") == null);
+        }
+        try std.testing.expect(std.mem.find(u8, r.text, expected_title) != null);
     }
 }
 

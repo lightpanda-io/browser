@@ -1829,6 +1829,21 @@ pub fn isInert(self: *Node, frame: *const Frame) bool {
     return false;
 }
 
+/// Effective `aria-disabled` state: the nearest flat-tree ancestor (starting
+/// from `self`) with a non-empty `aria-disabled` attribute decides, so a
+/// descendant `aria-disabled="false"` overrides an ancestor's `"true"`.
+pub fn isAriaDisabled(self: *Node, frame: *const Frame) bool {
+    var current: ?*Node = self;
+    while (current) |node| : (current = node.flatTreeParent(frame)) {
+        if (node.is(Element)) |el| {
+            if (el.ariaDisabledState()) |state| {
+                return state;
+            }
+        }
+    }
+    return false;
+}
+
 /// The parent in the flat tree: an assigned slottable's slot, a shadow root's
 /// host, else the DOM parent.
 pub fn flatTreeParent(self: *Node, frame: *const Frame) ?*Node {
