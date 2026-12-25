@@ -27,6 +27,7 @@ const DOMTokenList = @import("../../collections.zig").DOMTokenList;
 
 const HtmlElement = @import("../Html.zig");
 const Form = @import("Form.zig");
+const ValidityState = @import("ValidityState.zig");
 
 const String = lp.String;
 const Output = @This();
@@ -34,6 +35,8 @@ const Output = @This();
 pub const Proto = HtmlElement;
 
 _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
+_custom_validity: ?[]const u8 = null,
+_validity: ?*ValidityState = null,
 _default_value_override: ?[]const u8 = null,
 
 pub fn asElement(self: *Output) *Element {
@@ -110,6 +113,14 @@ pub const JsApi = struct {
     pub const defaultValue = bridge.accessor(Output.getDefaultValue, Output.setDefaultValue, .{ .ce_reactions = true });
     pub const labels = bridge.accessor(Output.getLabels, null, .{});
     pub const htmlFor = bridge.accessor(Output.getHtmlFor, Output.setHtmlFor, .{ .null_as_undefined = true, .ce_reactions = true });
+
+    const cva = ValidityState.Barred(Output);
+    pub const willValidate = bridge.accessor(cva.getWillValidate, null, .{});
+    pub const validity = bridge.accessor(cva.getValidity, null, .{});
+    pub const validationMessage = bridge.accessor(cva.getValidationMessage, null, .{});
+    pub const checkValidity = bridge.function(cva.checkValidity, .{});
+    pub const reportValidity = bridge.function(cva.checkValidity, .{});
+    pub const setCustomValidity = bridge.function(cva.setCustomValidity, .{});
 };
 
 const testing = @import("../../../../testing.zig");

@@ -308,17 +308,8 @@ pub fn getWillValidate(self: *const Input) bool {
     const element = self.asConstElement();
     return switch (self._input_type) {
         .hidden, .button, .reset => false,
-        else => !element.isDisabled() and !element.hasAttributeInterned("readonly") and !self.hasDatalistAncestor(),
+        else => !element.isDisabled() and !element.hasAttributeInterned("readonly") and !ValidityState.hasDatalistAncestor(element),
     };
-}
-
-fn hasDatalistAncestor(self: *const Input) bool {
-    var node = self.asConstElement().asConstNode().parentElement();
-    while (node) |parent| {
-        if (parent.is(HtmlElement.DataList) != null) return true;
-        node = parent.asConstNode().parentElement();
-    }
-    return false;
 }
 
 // Constraint validation API
@@ -471,13 +462,18 @@ pub fn hasCustomValidity(self: *const Input) bool {
 }
 
 pub fn suffersValueMissing(self: *Input) bool {
-    if (!self.getWillValidate()) return false;
-    if (!self.getRequired()) return false;
     return switch (self._input_type) {
-        .checkbox => !self._checked,
-        .radio => !self.radioGroupHasChecked(),
-        .file => if (self._files) |fl| fl._files.len == 0 else true,
+        // Checkboxes, radios and file inputs are missing whether or not
+        // they're mutable; a radio is missing when any radio of its group is
+        // required and none is checked.
+        .checkbox => self.getRequired() and !self._checked,
+        .radio => self.radioGroupMissing(),
+        .file => self.getRequired() and if (self._files) |fl| fl._files.len == 0 else true,
+        // The text-like types only when mutable: not disabled nor readonly.
         .text, .password, .email, .url, .tel, .search, .number, .date, .time, .@"datetime-local", .month, .week => blk: {
+            if (!self.getRequired()) break :blk false;
+            const element = self.asConstElement();
+            if (element.isDisabled() or element.hasAttributeInterned("readonly")) break :blk false;
             const v = self._value orelse self._default_value orelse "";
             break :blk v.len == 0;
         },
@@ -499,8 +495,8 @@ pub fn suffersTypeMismatch(self: *const Input) bool {
     };
 }
 
+// https://html.spec.whatwg.org/multipage/input.html#the-pattern-attribute
 pub fn suffersPatternMismatch(self: *const Input, frame: *Frame) bool {
-    if (!self.getWillValidate()) return false;
     // Per HTML §4.10.5.3.5, pattern only applies to text-like input types.
     switch (self._input_type) {
         .text, .search, .url, .tel, .email, .password => {},
@@ -511,10 +507,11 @@ pub fn suffersPatternMismatch(self: *const Input, frame: *Frame) bool {
     // An empty pattern is still a pattern: ^(?:)$ matches only "".
     const pattern = self.asConstElement().getAttributeSafe(comptime .wrap("pattern")) orelse return false;
 
-    // Per HTML spec, anchor the pattern with ^(?:...)$ and compile under the
-    // "v" (Unicode sets) flag. An invalid pattern is ignored — V8 throws and
-    // we treat that as "no mismatch". TryCatch absorbs the exception so it
-    // doesn't linger in the isolate.
+    // Per HTML spec, the pattern must compile on its own under the "v"
+    // (Unicode sets) flag, so that "a)(b" can't close the group around it;
+    // then it's anchored with ^(?:...)$. An invalid pattern is ignored — V8
+    // throws and we treat that as "no mismatch". TryCatch absorbs the
+    // exception so it doesn't linger in the isolate.
     var ls: js.Local.Scope = undefined;
     frame.js.localScope(&ls);
     defer ls.deinit();
@@ -523,10 +520,20 @@ pub fn suffersPatternMismatch(self: *const Input, frame: *Frame) bool {
     try_catch.init(&ls.local);
     defer try_catch.deinit();
 
+    const flags: js.RegExp.InitOpts = .{ .flags = js.RegExp.Flag.unicode_sets };
+    _ = js.RegExp.init(&ls.local, pattern, flags) catch return false;
     const wrapped = frame.call_arena.print("^(?:{s})$", .{pattern}) catch return false;
-    const re = js.RegExp.init(&ls.local, wrapped, .{ .flags = js.RegExp.Flag.unicode_sets }) catch return false;
-    const matched = re.match(value) catch return false;
+    const re = js.RegExp.init(&ls.local, wrapped, flags) catch return false;
 
+    // An email input with multiple matches each of its comma-separated values.
+    if (self._input_type == .email and self.asConstElement().getAttributeInterned("multiple") != null) {
+        var it = std.mem.splitScalar(u8, value, ',');
+        while (it.next()) |one| {
+            if (!(re.match(one) catch return false)) return true;
+        }
+        return false;
+    }
+    const matched = re.match(value) catch return false;
     return !matched;
 }
 
@@ -651,16 +658,19 @@ pub fn isInRange(self: *const Input) ?bool {
     return !self.suffersRangeUnderflow() and !self.suffersRangeOverflow();
 }
 
-fn radioGroupHasChecked(self: *Input) bool {
-    if (self._checked) return true;
+// https://html.spec.whatwg.org/multipage/input.html#radio-button-state-(type=radio):suffering-from-being-missing
+fn radioGroupMissing(self: *Input) bool {
+    if (self._checked) return false;
     var iter = self.radioGroupIterator() orelse return false;
     const my_form = self.getForm();
+    var required = self.getRequired();
     while (iter.next()) |other| {
         if (other == self) continue;
-        if (!other._checked) continue;
-        if (sameFormOwner(my_form, other)) return true;
+        if (!sameFormOwner(my_form, other)) continue;
+        if (other._checked) return false;
+        required = required or other.getRequired();
     }
-    return false;
+    return required;
 }
 
 const TreeWalker = @import("../../TreeWalker.zig");

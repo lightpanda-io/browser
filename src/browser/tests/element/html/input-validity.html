@@ -427,3 +427,127 @@
   }
 </script>
 
+
+<script id="pattern_compiles_alone">
+  {
+    // "a)(b" would close the ^(?:...)$ group around it: it's invalid, so
+    // ignored.
+    const el = document.createElement('input');
+    el.pattern = 'a)(b';
+    el.value = 'de';
+    testing.expectEqual(false, el.validity.patternMismatch);
+  }
+</script>
+
+<script id="pattern_while_barred">
+  {
+    // The flags don't depend on being a candidate for validation.
+    const el = document.createElement('input');
+    el.pattern = '[a-z]+';
+    el.value = 'ABC';
+    el.disabled = true;
+    testing.expectEqual(false, el.willValidate);
+    testing.expectEqual(true, el.validity.patternMismatch);
+    testing.expectEqual(false, el.validity.valid);
+    el.disabled = false;
+    el.readOnly = true;
+    testing.expectEqual(true, el.validity.patternMismatch);
+  }
+</script>
+
+<script id="pattern_email_multiple">
+  {
+    const el = document.createElement('input');
+    el.type = 'email';
+    el.multiple = true;
+    el.pattern = '[A-Z]+';
+    el.value = 'ABC,DEF';
+    testing.expectEqual(false, el.validity.patternMismatch);
+    el.value = 'ABC,DEF1';
+    testing.expectEqual(true, el.validity.patternMismatch);
+  }
+</script>
+
+<script id="value_missing_immutable">
+  {
+    // A checkbox or file input is missing even when disabled; a text input
+    // only when mutable.
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.required = true;
+    cb.disabled = true;
+    testing.expectEqual(true, cb.validity.valueMissing);
+
+    const file = document.createElement('input');
+    file.type = 'file';
+    file.required = true;
+    file.disabled = true;
+    testing.expectEqual(true, file.validity.valueMissing);
+
+    const text = document.createElement('input');
+    text.required = true;
+    text.readOnly = true;
+    testing.expectEqual(false, text.validity.valueMissing);
+  }
+</script>
+
+<div id="radios">
+  <input type="radio" name="rg" id="rg-required" required>
+  <input type="radio" name="rg" id="rg-other">
+  <input type="radio" name="" id="rg-unnamed" required>
+</div>
+
+<script id="value_missing_radio_group">
+  {
+    // A required radio makes its whole group missing until one is checked.
+    const req = $('#rg-required');
+    const other = $('#rg-other');
+    testing.expectEqual(true, req.validity.valueMissing);
+    testing.expectEqual(true, other.validity.valueMissing);
+    other.checked = true;
+    testing.expectEqual(false, req.validity.valueMissing);
+    testing.expectEqual(false, other.validity.valueMissing);
+    other.checked = false;
+    req.disabled = true;
+    testing.expectEqual(true, other.validity.valueMissing);
+    // A radio without a name has no group.
+    testing.expectEqual(false, $('#rg-unnamed').validity.valueMissing);
+  }
+</script>
+
+<script id="datalist_bars_controls">
+  {
+    const dl = document.createElement('datalist');
+    for (const tag of ['input', 'button', 'select', 'textarea']) {
+      const el = document.createElement(tag);
+      testing.expectEqual(true, el.willValidate);
+      const div = document.createElement('div');
+      div.appendChild(el);
+      dl.appendChild(div);
+      testing.expectEqual(false, el.willValidate);
+      dl.removeChild(div);
+      testing.expectEqual(true, el.willValidate);
+    }
+  }
+</script>
+
+<script id="barred_listed_elements">
+  {
+    // fieldset, output and object have the constraint validation API, and
+    // are always barred: only their custom error shows.
+    for (const tag of ['fieldset', 'output', 'object']) {
+      const el = document.createElement(tag);
+      testing.expectEqual(false, el.willValidate);
+      testing.expectEqual(true, el.validity.valid);
+      testing.expectEqual(true, el.checkValidity());
+      testing.expectEqual(true, el.reportValidity());
+      el.setCustomValidity('no');
+      testing.expectEqual(true, el.validity.customError);
+      testing.expectEqual(false, el.validity.valid);
+      testing.expectEqual('', el.validationMessage);
+      testing.expectEqual(true, el.checkValidity());
+      el.setCustomValidity('');
+      testing.expectEqual(false, el.validity.customError);
+    }
+  }
+</script>

@@ -25,12 +25,15 @@ const Element = @import("../../Element.zig");
 
 const HtmlElement = @import("../Html.zig");
 const Form = @import("Form.zig");
+const ValidityState = @import("ValidityState.zig");
 
 const Object = @This();
 
 pub const Proto = HtmlElement;
 
 _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
+_custom_validity: ?[]const u8 = null,
+_validity: ?*ValidityState = null,
 
 pub fn asElement(self: *Object) *Element {
     return Factory.protoOf(self).asElement();
@@ -69,4 +72,12 @@ pub const JsApi = struct {
     pub const @"align" = reflect.string("align");
     pub const name = reflect.string("name");
     pub const form = bridge.accessor(Object.getForm, null, .{});
+
+    const cva = ValidityState.Barred(Object);
+    pub const willValidate = bridge.accessor(cva.getWillValidate, null, .{});
+    pub const validity = bridge.accessor(cva.getValidity, null, .{});
+    pub const validationMessage = bridge.accessor(cva.getValidationMessage, null, .{});
+    pub const checkValidity = bridge.function(cva.checkValidity, .{});
+    pub const reportValidity = bridge.function(cva.checkValidity, .{});
+    pub const setCustomValidity = bridge.function(cva.setCustomValidity, .{});
 };
