@@ -387,9 +387,25 @@ const Parser = struct {
                             self.font_needs.em = true;
                             break :blk2 .{ .em, d.value };
                         },
+                        .ex => blk2: {
+                            self.font_needs.em = true;
+                            break :blk2 .{ .em, d.value * 0.5 };
+                        },
+                        .ch => blk2: {
+                            self.font_needs.em = true;
+                            break :blk2 .{ .em, d.value * units.ch_factor };
+                        },
                         .rem => blk2: {
                             self.font_needs.rem = true;
                             break :blk2 .{ .rem, d.value };
+                        },
+                        .rex => blk2: {
+                            self.font_needs.rem = true;
+                            break :blk2 .{ .rem, d.value * 0.5 };
+                        },
+                        .rch => blk2: {
+                            self.font_needs.rem = true;
+                            break :blk2 .{ .rem, d.value * units.ch_factor };
                         },
                         .vw => .{ .vw, d.value },
                         .vh => .{ .vh, d.value },
@@ -481,7 +497,7 @@ const Value = union(enum) {
         return switch (f) {
             .width, .height => switch (self) {
                 .dimension => |d| switch (d.unit) {
-                    .em, .rem, .vw, .vh => true,
+                    .em, .ex, .ch, .rem, .rex, .rch, .vw, .vh => true,
                     else => units.absoluteLengthFactor(d.unit) != null,
                 },
                 // Only 0 is a length without a unit

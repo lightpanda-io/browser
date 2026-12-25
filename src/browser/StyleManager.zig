@@ -8580,6 +8580,10 @@ pub const Length = packed struct(u36) {
     fn fromParsed(parsed: units.Parsed) Length {
         return switch (parsed.unit) {
             inline .vw, .vh, .vmin, .vmax, .em, .rem => |unit| .{ .value = @floatCast(parsed.value), .unit = @field(Unit, @tagName(unit)) },
+            .ex => .{ .value = @floatCast(parsed.value * 0.5), .unit = .em },
+            .ch => .{ .value = @floatCast(parsed.value * units.ch_factor), .unit = .em },
+            .rex => .{ .value = @floatCast(parsed.value * 0.5), .unit = .rem },
+            .rch => .{ .value = @floatCast(parsed.value * units.ch_factor), .unit = .rem },
             .percentage => .{ .value = @floatCast(parsed.value), .unit = .percent },
             else => .{
                 .value = @floatCast(parsed.value * (units.absoluteLengthFactor(parsed.unit) orelse return .{})),
@@ -8844,6 +8848,45 @@ pub const Calc = struct {
         return .{ .coefficient = pair.coefficient, .px = pair.px };
     }
 
+    fn fromLength(length: Length) ?Calc {
+        var calc: Calc = .{};
+        switch (length.unit) {
+            .px => calc.terms[@backingInt(Term.px)] = length.value,
+            .percent => calc.terms[@backingInt(Term.percent)] = length.value,
+            .vw => calc.terms[@backingInt(Term.vw)] = length.value,
+            .vh => calc.terms[@backingInt(Term.vh)] = length.value,
+            .em => calc.terms[@backingInt(Term.em)] = length.value,
+            .rem => calc.terms[@backingInt(Term.rem)] = length.value,
+            .calc_percent => {
+                const p = Calc.unpack(length.value);
+                calc.terms[@backingInt(Term.px)] = p.px;
+                calc.terms[@backingInt(Term.percent)] = p.coefficient;
+            },
+            .calc_vw => {
+                const p = Calc.unpack(length.value);
+                calc.terms[@backingInt(Term.px)] = p.px;
+                calc.terms[@backingInt(Term.vw)] = p.coefficient;
+            },
+            .calc_vh => {
+                const p = Calc.unpack(length.value);
+                calc.terms[@backingInt(Term.px)] = p.px;
+                calc.terms[@backingInt(Term.vh)] = p.coefficient;
+            },
+            .calc_em => {
+                const p = Calc.unpack(length.value);
+                calc.terms[@backingInt(Term.px)] = p.px;
+                calc.terms[@backingInt(Term.em)] = p.coefficient;
+            },
+            .calc_rem => {
+                const p = Calc.unpack(length.value);
+                calc.terms[@backingInt(Term.px)] = p.px;
+                calc.terms[@backingInt(Term.rem)] = p.coefficient;
+            },
+            else => return null,
+        }
+        return calc;
+    }
+
     fn add(self: Calc, other: Calc, sign: f64) ?Calc {
         if (self.number != other.number) {
             return null;
@@ -8939,7 +8982,11 @@ pub const Calc = struct {
                         .vw => result.terms[@backingInt(Term.vw)] = n,
                         .vh => result.terms[@backingInt(Term.vh)] = n,
                         .em => result.terms[@backingInt(Term.em)] = n,
+                        .ex => result.terms[@backingInt(Term.em)] = n * 0.5,
+                        .ch => result.terms[@backingInt(Term.em)] = n * units.ch_factor,
                         .rem => result.terms[@backingInt(Term.rem)] = n,
+                        .rex => result.terms[@backingInt(Term.rem)] = n * 0.5,
+                        .rch => result.terms[@backingInt(Term.rem)] = n * units.ch_factor,
                         else => result.terms[0] = n * (units.absoluteLengthFactor(unit) orelse return null),
                     }
                 },
@@ -10392,8 +10439,21 @@ const Transform = struct {
     fn addLength(a: Length, b: Length) Length {
         if (b.unit == .px and b.value == 0) return a;
         if (a.unit == .px and a.value == 0) return b;
-        if (a.unit != b.unit) return a;
-        return .{ .value = a.value + b.value, .unit = a.unit };
+        if (a.unit == b.unit) {
+            switch (a.unit) {
+                .calc_percent, .calc_vw, .calc_vh, .calc_em, .calc_rem => {},
+                else => return .{ .value = a.value + b.value, .unit = a.unit },
+            }
+        }
+        if (Calc.fromLength(a)) |ca| {
+            if (Calc.fromLength(b)) |cb| {
+                if (ca.add(cb, 1)) |sum| {
+                    const combined = sum.toLength();
+                    if (combined.unit != .auto) return combined;
+                }
+            }
+        }
+        return a;
     }
 
     // A function's arguments, or translate's components: split at
@@ -12321,7 +12381,10 @@ fn parseFontSize(self: *StyleManager, source: anytype, raw: []const u8, parent: 
         .percentage => self.computedFontSizeAt(source, parent, hops) / 100.0,
         .em => self.computedFontSizeAt(source, parent, hops),
         .ex => self.computedFontSizeAt(source, parent, hops) / 2.0,
+        .ch => self.computedFontSizeAt(source, parent, hops) * units.ch_factor,
         .rem => self.rootFontSize(source, parent, hops),
+        .rex => self.rootFontSize(source, parent, hops) / 2.0,
+        .rch => self.rootFontSize(source, parent, hops) * units.ch_factor,
         .vw => self.viewportUnit(.width),
         .vh => self.viewportUnit(.height),
         .vmin => @min(self.viewportUnit(.width), self.viewportUnit(.height)),

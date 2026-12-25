@@ -198,7 +198,10 @@ fn dimensionPx(value: f32, unit: []const u8, ctx: anytype) ?f64 {
     const factor: f64 = units.absoluteLengthFactor(parsed) orelse switch (parsed) {
         .em => ctx.em(),
         .ex => ctx.em() / 2.0,
+        .ch => ctx.em() * units.ch_factor,
         .rem => ctx.rem(),
+        .rex => ctx.rem() / 2.0,
+        .rch => ctx.rem() * units.ch_factor,
         .vw => ctx.vw(),
         .vh => ctx.vh(),
         .vmin => @min(ctx.vw(), ctx.vh()),
