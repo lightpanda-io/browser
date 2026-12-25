@@ -2872,6 +2872,7 @@ pub fn loadExternalStylesheet(self: *Frame, link: *Element.Html.Link, href: []co
     // `document.styleSheets`).
     const sheet = link._sheet orelse blk: {
         const new_sheet = try CSSStyleSheet.initWithOwner(element, self);
+        new_sheet._disabled = link.getDisabled();
         // parser-created, not inserted yet: Link.Build.connected lists it
         if (try StyleSheetList.forNode(element.asNode(), self)) |sheets| {
             try sheets.add(new_sheet, self);

@@ -25,6 +25,7 @@ const Factory = @import("../../../Factory.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
+const CSSStyleSheet = @import("../../css/CSSStyleSheet.zig");
 const StyleSheetList = @import("../../css/StyleSheetList.zig");
 const DOMTokenList = @import("../../collections.zig").DOMTokenList;
 
@@ -40,7 +41,7 @@ _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
 // mutated on a connected link) reuse this sheet via `replaceSync` so the
 // old rules are dropped instead of accumulating in `document.styleSheets`.
 // Mirrors `Style._sheet`.
-_sheet: ?*@import("../../css/CSSStyleSheet.zig") = null,
+_sheet: ?*CSSStyleSheet = null,
 // Bumped each time the link is (re)processed or disconnected. A queued
 // load/error from an earlier pass no longer matches and is dropped.
 _generation: u32 = 0,
@@ -84,6 +85,28 @@ pub fn getMedia(self: *Link) []const u8 {
 
 pub fn setMedia(self: *Link, value: []const u8, frame: *Frame) !void {
     return self.asElement().setAttributeSafe(comptime .wrap("media"), .wrap(value), frame);
+}
+
+pub fn getSheet(self: *Link) ?*CSSStyleSheet {
+    if (!self.asNode().isConnected()) {
+        return null;
+    }
+    return self._sheet;
+}
+
+pub fn getDisabled(self: *const Link) bool {
+    return self.asConstElement().hasAttributeInterned("disabled");
+}
+
+fn setDisabled(self: *Link, disabled: bool, frame: *Frame) !void {
+    if (disabled) {
+        try self.asElement().setAttributeSafe(comptime .wrap("disabled"), .wrap(""), frame);
+    } else {
+        try self.asElement().removeAttribute(comptime .wrap("disabled"), frame);
+    }
+    if (self._sheet) |sheet| {
+        sheet.setDisabled(disabled, frame);
+    }
 }
 
 fn getSizes(self: *Link, frame: *Frame) !?*DOMTokenList {
@@ -208,6 +231,8 @@ pub const JsApi = struct {
     pub const target = reflect.string("target");
     pub const relList = bridge.accessor(Link.getRelList, Link.setRelList, .{ .null_as_undefined = true, .ce_reactions = true });
     pub const sizes = bridge.accessor(Link.getSizes, Link.setSizes, .{ .null_as_undefined = true, .ce_reactions = true });
+    pub const disabled = bridge.accessor(Link.getDisabled, Link.setDisabled, .{ .ce_reactions = true });
+    pub const sheet = bridge.accessor(Link.getSheet, null, .{});
 };
 
 // Parser-created <link> elements are void (no closing tag) so they never
@@ -225,8 +250,23 @@ pub const Build = struct {
             }
             return;
         }
+        if (name.eql(comptime .wrap("disabled"))) {
+            if (link._sheet) |sheet| {
+                sheet.setDisabled(element.hasAttributeInterned("disabled"), frame);
+            }
+            return;
+        }
         const is_rel = name.eql(comptime .wrap("rel"));
         if (!is_rel and !name.eql(comptime .wrap("href"))) return;
+        if (is_rel and !isStylesheet(value.str())) {
+            if (link._sheet) |sheet| {
+                link._sheet = null;
+                if (try StyleSheetList.forNode(element.asNode(), frame)) |sheets| {
+                    sheets.remove(sheet);
+                }
+                sheet.rulesModified(frame);
+            }
+        }
         if (is_rel and std.mem.eql(u8, value.str(), link._processed_rel)) return;
         if (element.asNode().isConnected()) {
             try link.linkAddedCallback(element.ownerFrame(frame) orelse return);

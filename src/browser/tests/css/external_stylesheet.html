@@ -283,4 +283,106 @@
       testing.expectEqual(0, shadowAfterRemove);
     });
   </script>
+
+  <script id="ext_stylesheet_link_sheet_and_disabled" type=module>
+    const state = await testing.async();
+
+    // Parser-created link exposes its sheet and disabled property
+    const ext = document.getElementById('ext');
+    testing.expectTrue(ext.sheet !== null);
+    testing.expectEqual(ext, ext.sheet.ownerNode);
+    testing.expectEqual(false, ext.disabled);
+
+    // Dynamic link with unique rule (`.scheme-hide`) so earlier tests' sheets don't overlap
+    const target = document.createElement('div');
+    target.className = 'scheme-hide';
+    document.body.appendChild(target);
+
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/styles/color-scheme.css';
+    // Detached link has null sheet
+    testing.expectEqual(null, link.sheet);
+
+    await new Promise(resolve => {
+      link.addEventListener('load', () => resolve(), { once: true });
+      document.head.appendChild(link);
+    });
+    const loadedSheet = link.sheet;
+    testing.expectTrue(loadedSheet !== null);
+    testing.expectEqual(link, loadedSheet.ownerNode);
+    testing.expectEqual('none', getComputedStyle(target).display);
+
+    // Disable via IDL property -> reflects attribute & disables sheet
+    link.disabled = true;
+    testing.expectEqual(true, link.disabled);
+    testing.expectEqual(true, link.hasAttribute('disabled'));
+    testing.expectEqual(true, loadedSheet.disabled);
+    testing.expectEqual('block', getComputedStyle(target).display);
+
+    // Re-enable via attribute removal -> sheet re-enabled & rule reapplies
+    link.removeAttribute('disabled');
+    testing.expectEqual(false, link.disabled);
+    testing.expectEqual(false, loadedSheet.disabled);
+    testing.expectEqual('none', getComputedStyle(target).display);
+
+    // Changing rel away from stylesheet detaches the sheet & removes rules from cascade
+    link.rel = 'preload';
+    const afterRelChange = link.sheet;
+    const stillListed = Array.from(document.styleSheets).some(s => s === loadedSheet);
+    const displayAfterRel = getComputedStyle(target).display;
+
+    // Toggling rel back to stylesheet reloads & reapplies rules
+    await new Promise(resolve => {
+      link.addEventListener('load', () => resolve(), { once: true });
+      link.rel = 'stylesheet';
+    });
+    const reattachedSheet = link.sheet;
+    const reattachedListed = Array.from(document.styleSheets).some(s => s === reattachedSheet);
+    const displayAfterReattach = getComputedStyle(target).display;
+
+    // Removing the rel attribute detaches the sheet & removes rules from cascade
+    link.removeAttribute('rel');
+    const afterRemoveRel = link.sheet;
+    const listedAfterRemoveRel = Array.from(document.styleSheets).some(s => s === reattachedSheet);
+    const displayAfterRemoveRel = getComputedStyle(target).display;
+
+    link.remove();
+
+    // Setting disabled before appendChild initializes the loaded sheet as disabled
+    const linkPreDisabled = document.createElement('link');
+    linkPreDisabled.rel = 'stylesheet';
+    linkPreDisabled.href = '/styles/color-scheme.css';
+    linkPreDisabled.disabled = true;
+    await new Promise(resolve => {
+      linkPreDisabled.addEventListener('load', () => resolve(), { once: true });
+      document.head.appendChild(linkPreDisabled);
+    });
+    const preDisabledSheet = linkPreDisabled.sheet;
+    const preDisabledFlag = preDisabledSheet ? preDisabledSheet.disabled : null;
+    const displayWhilePreDisabled = getComputedStyle(target).display;
+
+    linkPreDisabled.disabled = false;
+    const displayAfterPreEnable = getComputedStyle(target).display;
+
+    target.remove();
+    linkPreDisabled.remove();
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual(null, afterRelChange);
+      testing.expectEqual(false, stillListed);
+      testing.expectEqual('block', displayAfterRel);
+      testing.expectTrue(reattachedSheet !== null);
+      testing.expectEqual(true, reattachedListed);
+      testing.expectEqual('none', displayAfterReattach);
+      testing.expectEqual(null, afterRemoveRel);
+      testing.expectEqual(false, listedAfterRemoveRel);
+      testing.expectEqual('block', displayAfterRemoveRel);
+      testing.expectTrue(preDisabledSheet !== null);
+      testing.expectEqual(true, preDisabledFlag);
+      testing.expectEqual('block', displayWhilePreDisabled);
+      testing.expectEqual('none', displayAfterPreEnable);
+    });
+  </script>
 </body>
