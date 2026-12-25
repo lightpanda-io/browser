@@ -5200,6 +5200,22 @@ pub fn itemGrows(self: *StyleManager, el: *Element) bool {
     return self.geometry.ownProp(self.arena.allocator(), el, "flex_grow", self.frame);
 }
 
+/// A flex item's flex-grow: how much of its line's free space it takes
+/// against the other items'.
+pub fn flexGrowFactor(self: *StyleManager, el: *Element) f64 {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return 0;
+    return self.grid.ownProp(self.arena.allocator(), el, "flex_grow", self.frame).value();
+}
+
+/// A flex item's flex-shrink: with its base size, how much of its line's
+/// overflow it gives up against the other items'.
+pub fn flexShrinkFactor(self: *StyleManager, el: *Element) f64 {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return 1;
+    return self.grid.ownProp(self.arena.allocator(), el, "flex_shrink", self.frame).value();
+}
+
 pub fn flexShrinks(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
@@ -9644,23 +9660,25 @@ const Geometry = struct {
             grows: bool,
             shrinks: bool,
             basis: Length,
+            grow: f64,
+            shrink: f64,
 
             // `none | auto | <flex-grow> <flex-shrink>? || <flex-basis>`
             fn parse(value: []const u8) Flex {
                 const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
                 if (std.ascii.eqlIgnoreCase(trimmed, "none")) {
-                    return .{ .grows = false, .shrinks = false, .basis = .{} };
+                    return .{ .grows = false, .shrinks = false, .basis = .{}, .grow = 0, .shrink = 0 };
                 }
                 if (std.ascii.eqlIgnoreCase(trimmed, "auto")) {
-                    return .{ .grows = true, .shrinks = true, .basis = .{} };
+                    return .{ .grows = true, .shrinks = true, .basis = .{}, .grow = 1, .shrink = 1 };
                 }
                 for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
                     if (std.ascii.eqlIgnoreCase(trimmed, keyword)) {
-                        return .{ .grows = false, .shrinks = true, .basis = .{} };
+                        return .{ .grows = false, .shrinks = true, .basis = .{}, .grow = 0, .shrink = 1 };
                     }
                 }
-                var grows: ?bool = null;
-                var shrinks: ?bool = null;
+                var grows: ?f64 = null;
+                var shrinks: ?f64 = null;
                 var basis: ?Length = null;
                 var it: Components = .{ .value = trimmed };
                 while (it.next()) |token| {
@@ -9669,15 +9687,17 @@ const Geometry = struct {
                         continue;
                     };
                     if (grows == null) {
-                        grows = factor > 0;
+                        grows = factor;
                     } else if (shrinks == null) {
-                        shrinks = factor > 0;
+                        shrinks = factor;
                     } else {
                         // A unitless 0 after both factors
                         basis = .{ .unit = .px };
                     }
                 }
-                return .{ .grows = grows orelse true, .shrinks = shrinks orelse true, .basis = basis orelse .{ .unit = .percent } };
+                const grow = grows orelse 1;
+                const shrink = shrinks orelse 1;
+                return .{ .grows = grow > 0, .shrinks = shrink > 0, .basis = basis orelse .{ .unit = .percent }, .grow = grow, .shrink = shrink };
             }
         };
 
@@ -10564,7 +10584,7 @@ pub const Container = struct {
 const Grid = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis" };
+        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis", "flex-grow", "flex-shrink" };
         const reaches = [_]Reach.Field{};
 
         tracks: ?u8 = null,
@@ -10578,11 +10598,24 @@ const Grid = struct {
         justify_items: ?SelfAlignment = null,
         justify_self: ?SelfAlignment = null,
         flex_basis: ?Length = null,
+        flex_grow: ?FlexFactor = null,
+        flex_shrink: ?FlexFactor = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
-                .flex => self.setBasis(Geometry.Declared.Flex.parse(value).basis),
+                .flex => {
+                    const flex: Geometry.Declared.Flex = .parse(value);
+                    self.setBasis(flex.basis);
+                    self.flex_grow = .of(flex.grow);
+                    self.flex_shrink = .of(flex.shrink);
+                },
                 .@"flex-basis" => self.setBasis(.parseBasis(value)),
+                .@"flex-grow" => if (Geometry.Declared.flexFactor(value)) |factor| {
+                    self.flex_grow = .of(factor);
+                },
+                .@"flex-shrink" => if (Geometry.Declared.flexFactor(value)) |factor| {
+                    self.flex_shrink = .of(factor);
+                },
                 .@"justify-items" => self.justify_items = SelfAlignment.parse(value),
                 .@"justify-self" => self.justify_self = SelfAlignment.parse(value),
                 // row [column]
@@ -10785,7 +10818,7 @@ const Grid = struct {
         }
     };
 
-    const Computed = packed struct(u163) {
+    const Computed = packed struct(u191) {
         tracks: u8 = 0,
         fill_px: u16 = 0,
         flow_column: bool = false,
@@ -10800,7 +10833,23 @@ const Grid = struct {
         justify_self: SelfAlignment = .auto,
         // A flex item's: here and not with its width, which every box has
         flex_basis: Length = .{},
+        flex_grow: FlexFactor = .of(0),
+        flex_shrink: FlexFactor = .of(1),
     };
+};
+
+/// A flex-grow or flex-shrink factor in hundredths, up to 163.83: in the
+/// bits Grid.Computed has spare.
+const FlexFactor = enum(u14) {
+    _,
+
+    fn of(factor: f64) FlexFactor {
+        return @fromBackingInt(@intCast(@as(u14, @intFromFloat(std.math.clamp(@round(factor * 100), 0, std.math.maxInt(u14))))));
+    }
+
+    fn value(self: FlexFactor) f64 {
+        return @as(f64, @floatFromInt(@backingInt(self))) / 100;
+    }
 };
 
 /// Every group's share of one declaration block, so a sheet's block is folded
