@@ -65,3 +65,26 @@
     testing.expectEqual(true, true);
   }
 </script>
+
+<script id="main_summary_focusable_and_tabindex">
+  {
+    const sClosed = $('#s_closed');
+    const sFirst = $('#s_first');
+    const sSecond = $('#s_second');
+    const sOrphan = $('#s_orphan');
+
+    testing.expectEqual(0, sClosed.tabIndex);
+    testing.expectEqual(0, sFirst.tabIndex);
+    testing.expectEqual(-1, sSecond.tabIndex);
+    testing.expectEqual(-1, sOrphan.tabIndex);
+
+    sFirst.focus();
+    testing.expectEqual(sFirst, document.activeElement);
+
+    sSecond.focus();
+    testing.expectEqual(sFirst, document.activeElement, 'non-first summary is not natively focusable');
+
+    sOrphan.focus();
+    testing.expectEqual(sFirst, document.activeElement, 'orphan summary is not natively focusable');
+  }
+</script>
