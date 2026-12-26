@@ -289,7 +289,7 @@ fn walkInteractive(
             .name = name,
             .interactivity_type = itype,
             .listener_types = listener_types,
-            .disabled = el.isDisabled() or el.asNode().isAriaDisabled(owner),
+            .disabled = el.isDisabled() or el.isAriaDisabled(owner),
             .tab_index = html_el.getTabIndex(),
             .id = el.getId(),
             .class = el.getClassName(),

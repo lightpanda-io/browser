@@ -690,10 +690,20 @@ test "browser.forms: aria-disabled fields and overrides" {
         \\  <input type="text" name="overridden" aria-disabled="false">
         \\  <select name="sel"><option>A</option></select>
         \\</form>
+        \\<div aria-disabled="true">
+        \\  <form>
+        \\    <input type="text" name="outer_a">
+        \\    <input type="text" name="outer_b">
+        \\    <input type="text" name="outer_override" aria-disabled="false">
+        \\  </form>
+        \\</div>
+        \\<input type="text" name="ext_enabled" form="outside">
+        \\<div aria-disabled="true"><input type="text" name="ext_disabled" form="outside"></div>
+        \\<form id="outside"></form>
     );
     defer testing.test_session.closeAllPages();
 
-    try testing.expectEqual(2, forms.len);
+    try testing.expectEqual(4, forms.len);
     try testing.expectEqual(2, forms[0].fields.len);
     try testing.expect(forms[0].fields[0].disabled);
     try testing.expect(!forms[0].fields[1].disabled);
@@ -702,4 +712,13 @@ test "browser.forms: aria-disabled fields and overrides" {
     try testing.expect(forms[1].fields[0].disabled);
     try testing.expect(!forms[1].fields[1].disabled);
     try testing.expect(forms[1].fields[2].disabled);
+
+    try testing.expectEqual(3, forms[2].fields.len);
+    try testing.expect(forms[2].fields[0].disabled);
+    try testing.expect(forms[2].fields[1].disabled);
+    try testing.expect(!forms[2].fields[2].disabled);
+
+    try testing.expectEqual(2, forms[3].fields.len);
+    try testing.expect(!forms[3].fields[0].disabled);
+    try testing.expect(forms[3].fields[1].disabled);
 }

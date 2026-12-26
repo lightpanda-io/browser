@@ -618,10 +618,8 @@ fn visitNode(
 
     var is_interactive = false;
     var is_disabled = false;
-    const aria_disabled = if (node.is(Element)) |el|
-        el.ariaDisabledState() orelse parent_aria_disabled
-    else
-        parent_aria_disabled;
+    const own_aria_disabled = if (node.is(Element)) |el| el.ariaDisabledState() else null;
+    const aria_disabled = own_aria_disabled orelse parent_aria_disabled;
     var value: ?[]const u8 = null;
     var options: ?[]OptionData = null;
     var checked: ?bool = null;
@@ -657,7 +655,7 @@ fn visitNode(
             }
         }
 
-        is_disabled = isElementDisabled(el, aria_disabled, is_interactive, role);
+        is_disabled = el.isDisabled() or (own_aria_disabled orelse (parent_aria_disabled and (el.focusTabIndex() != null or el.getTag() == .option)));
     } else if (node._type == .document or node._type == .document_fragment) {
         tag_name = "root";
     }
@@ -801,10 +799,6 @@ fn visitNode(
         .children_xpath = childrenXPath(node, index != null, self.frame),
         .opened = opened,
     });
-}
-
-fn isElementDisabled(el: *const Element, aria_disabled: bool, is_interactive: bool, role: []const u8) bool {
-    return el.isDisabled() or (aria_disabled and (is_interactive or AXNode.Writer.supportsAriaDisabled(role)));
 }
 
 fn extractSelectOptions(node: *Node, frame: *Frame, arena: std.mem.Allocator) ![]OptionData {
@@ -1357,7 +1351,7 @@ pub fn nodeDetails(self: Self) !NodeDetails {
             }
         }
 
-        is_disabled = el.isDisabled() or ((is_interactive or AXNode.Writer.supportsAriaDisabled(role)) and el.asNode().isAriaDisabled(frame));
+        is_disabled = el.isDisabled() or el.isAriaDisabled(frame);
     }
 
     return .{
@@ -1906,7 +1900,7 @@ fn framesText(node: *Node, frame: *Frame, opts: Opts) ![]const u8 {
     return aw.written();
 }
 
-test "SemanticTree: aria-disabled marks interactive descendants, respects overrides, and gates non-widgets" {
+test "SemanticTree: aria-disabled marks focusable descendants, own attributes, and overrides" {
     var registry: NodeRegistry = .init(testing.allocator);
     defer registry.deinit();
 
@@ -1941,7 +1935,7 @@ test "SemanticTree: aria-disabled marks interactive descendants, respects overri
     // Non-widget elements inside <div aria-disabled="true"> are not marked disabled.
     for ([_][]const u8{
         ":disabled] heading 'Disabled Section'",
-        ":disabled] paragraph",
+        ":disabled] paragraph 'Disabled Paragraph'",
         ":disabled] listitem",
         ":disabled] image 'Disabled Image'",
     }) |needle| {
@@ -1985,12 +1979,27 @@ test "SemanticTree: aria-disabled marks interactive descendants, respects overri
         .{ "nestedFalse", null },
         .{ "shadowBtn", true },
         .{ "shadowFalse", null },
-        .{ "group", null },
+        // Own aria-disabled="true" disables regardless of role.
+        .{ "group", true },
+        .{ "explicitDisabledPara", true },
+        .{ "headingBtn", true },
+        // Inherited aria-disabled="true" applies only to focusable descendants.
         .{ "disabledHeading", null },
         .{ "disabledPara", null },
         .{ "disabledLi", null },
         .{ "disabledImg", null },
         .{ "shadowPara", null },
+        .{ "inhRoleBtnNoTab", null },
+        .{ "inhRow", null },
+        .{ "inhHeader", null },
+        .{ "inhTabRow", true },
+        .{ "inhTabHeader", true },
+        .{ "inhTabPara", true },
+        // Date, month, color and file inputs honor aria-disabled.
+        .{ "ariaDate", true },
+        .{ "ariaMonth", true },
+        .{ "ariaColor", true },
+        .{ "ariaFile", true },
     }) |case| {
         const id, const expected = case;
         const node_obj = findJsonById(json_root, id) orelse return error.JsonNodeNotFound;
@@ -2001,11 +2010,14 @@ test "SemanticTree: aria-disabled marks interactive descendants, respects overri
         }
     }
 
-    // nodeDetails: disabled on controls, false on non-widgets and overrides.
+    // nodeDetails: own aria-disabled="true" disables unconditionally; inherited requires focusability.
     for ([_]struct { []const u8, bool }{
         .{ "nestedBtn", true },
         .{ "nestedFalse", false },
         .{ "disabledPara", false },
+        .{ "explicitDisabledPara", true },
+        .{ "inhRoleBtnNoTab", false },
+        .{ "inhTabPara", true },
     }) |case| {
         const id, const expected = case;
         const el = frame.document.getElementById(id).?;

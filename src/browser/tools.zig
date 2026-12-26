@@ -2460,7 +2460,7 @@ fn clickCaveat(resolved: NodeAndPage) []const u8 {
     if (owner._style_manager.isHidden(el, .{ .check_visibility = true })) {
         return " but it is hidden (display: none or visibility: hidden): no user could click it";
     }
-    if (el.asNode().isAriaDisabled(owner)) {
+    if (el.isAriaDisabled(owner)) {
         return " but it is aria-disabled (disabled in the accessibility tree; the click still fired)";
     }
     return "";
@@ -3389,6 +3389,8 @@ test "click: aria-disabled target is flagged while the click still fires" {
         .{ "{\"selector\":\"#ariaBtn\"}", caveat, "title: clicked" },
         .{ "{\"selector\":\"#nestedBtn\"}", caveat, "title: nested-clicked" },
         .{ "{\"selector\":\"#nestedFalse\"}", null, "title: false-clicked" },
+        .{ "{\"selector\":\"#clickableDisabledPara\"}", null, "title: para-clicked" },
+        .{ "{\"selector\":\"#ariaDate\"}", caveat, "title: date-clicked" },
     }) |case| {
         const json, const expected_caveat, const expected_title = case;
         const args = try std.json.parseFromSliceLeaky(std.json.Value, aa, json, .{});
