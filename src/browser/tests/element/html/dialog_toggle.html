@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+
+<dialog id=dl>hi</dialog>
+
+<script type=module>
+  const state = await testing.async();
+  let log = [];
+  const ev = (e) => log.push(e.type + '@' + e.target.id + ':' + e.oldState + '>' + e.newState
+    + (e.cancelable ? ' cancelable' : '') + (e.bubbles ? ' bubbles' : '') + (e.isTrusted ? '' : ' untrusted'));
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+  // close and toggle come on tasks of their own, in either order
+  const settle = async () => { await tick(); await tick(); await tick(); };
+  let closes = 0;
+  const take = () => { const l = log.join(',') + (closes ? ' close' + closes : ''); log = []; closes = 0; return l; };
+  const results = [];
+  const dl = $('#dl');
+  const step = (name, got) => results.push([name, got]);
+
+  dl.addEventListener('beforetoggle', ev);
+  dl.addEventListener('toggle', ev);
+  dl.addEventListener('close', () => closes++);
+
+  // beforetoggle fires at once, toggle later
+  dl.show();
+  step('show', take() + ' open=' + dl.open);
+  await settle();
+  step('show later', take());
+
+  // close: beforetoggle can't be canceled; toggle comes before close
+    dl.close();
+  step('close', take() + ' open=' + dl.open);
+  await settle();
+  step('close later', take());
+
+  // A canceled beforetoggle keeps it closed
+  dl.addEventListener('beforetoggle', (e) => { if (e.newState == 'open') e.preventDefault(); }, { once: true });
+  dl.show();
+  await tick();
+  step('canceled', take() + ' open=' + dl.open);
+
+  // Opened and closed in one go: one toggle, closed to closed
+  dl.showModal(); dl.close();
+  await settle();
+  step('modal and close', take());
+
+  // The open attribute alone fires nothing; close() still does
+  const d2 = document.createElement('dialog');
+  d2.id = 'd2';
+  document.body.append(d2);
+  for (const t of ['beforetoggle', 'toggle']) d2.addEventListener(t, ev);
+  d2.addEventListener('close', () => closes++);
+  d2.setAttribute('open', '');
+  await tick();
+  d2.removeAttribute('open');
+  await tick();
+  step('attribute', take());
+  d2.setAttribute('open', '');
+  d2.close();
+  await settle();
+  step('attribute and close', take());
+
+  // Its beforetoggle listener opened it: showModal returns
+  dl.addEventListener('beforetoggle', () => dl.show(), { once: true });
+  let threw = 'no';
+  try { dl.showModal(); } catch (e) { threw = e.name; }
+  await tick();
+  step('opened by listener', take() + ' open=' + dl.open + ' threw=' + threw);
+  dl.close();
+  await settle(); take();
+
+  // Its beforetoggle listener removed it: showModal returns
+  dl.addEventListener('beforetoggle', () => dl.remove(), { once: true });
+  threw = 'no';
+  try { dl.showModal(); } catch (e) { threw = e.name; }
+  step('removed by listener', 'open=' + dl.open + ' threw=' + threw);
+  document.body.append(dl);
+  await tick(); take();
+
+  // A detached dialog fires them too
+  const n = document.createElement('dialog');
+  n.id = 'n';
+  n.addEventListener('beforetoggle', ev);
+  n.addEventListener('toggle', ev);
+  n.show();
+  await tick();
+  n.close();
+  await tick();
+  step('detached', take());
+
+  state.resolve();
+  await state.done(() => {
+    const want = {
+      'show': 'beforetoggle@dl:closed>open cancelable open=true',
+      'show later': 'toggle@dl:closed>open',
+      'close': 'beforetoggle@dl:open>closed open=false',
+      'close later': 'toggle@dl:open>closed close1',
+      'canceled': 'beforetoggle@dl:closed>open cancelable open=false',
+      'modal and close': 'beforetoggle@dl:closed>open cancelable,beforetoggle@dl:open>closed,toggle@dl:closed>closed close1',
+      'attribute': '',
+      'attribute and close': 'beforetoggle@d2:open>closed,toggle@d2:open>closed close1',
+      'opened by listener': 'beforetoggle@dl:closed>open cancelable,beforetoggle@dl:closed>open cancelable,toggle@dl:closed>open open=true threw=no',
+      'removed by listener': 'open=false threw=no',
+      'detached': 'beforetoggle@n:closed>open cancelable,toggle@n:closed>open,beforetoggle@n:open>closed,toggle@n:open>closed',
+    };
+    for (const [name, got] of results) {
+      testing.expectEqual(name + ': ' + want[name], name + ': ' + got);
+    }
+  });
+</script>

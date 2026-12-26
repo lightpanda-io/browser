@@ -28,6 +28,7 @@ const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 const TreeWalker = @import("../../TreeWalker.zig");
 const popover = @import("../popover.zig");
+const ToggleTask = @import("../toggle_task.zig").ToggleTask;
 
 const HtmlElement = @import("../Html.zig");
 
@@ -39,6 +40,7 @@ pub const Proto = HtmlElement;
 // internal state, not reflected to an attribute
 _return_value: []const u8 = "",
 _previously_focused: ?*Element = null,
+_toggle: ToggleTask = .{},
 _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
 
 pub fn asHtml(self: *Dialog) *HtmlElement {
@@ -57,6 +59,7 @@ pub fn asNode(self: *Dialog) *Node {
 /// https://html.spec.whatwg.org/multipage/interactive-elements.html#dom-dialog-show
 pub fn show(self: *Dialog, frame: *Frame) !void {
     if (self.getOpen()) return;
+    if (!try self.beforeOpen(frame)) return;
     try self.asElement().setAttributeSafe(comptime .wrap("open"), .wrap(""), frame);
     try self.focusOnOpen(frame);
 }
@@ -78,12 +81,30 @@ fn showModal(self: *Dialog, frame: *Frame) !void {
         // invalid if disconnected or showing a popover
         return error.InvalidStateError;
     }
+    if (!try self.beforeOpen(frame)) return;
+    // Its beforetoggle listeners may have moved it. Like Chrome, it then
+    // stays closed without an error.
+    if (node.isConnected() == false or popover.isOpen(self.asElement(), frame)) {
+        return;
+    }
     try self.asElement().setAttributeSafe(comptime .wrap("open"), .wrap(""), frame);
     try modal_dialogs.append(frame.page_arena, self);
     // Same close-watcher stack as an auto popover, so whichever was shown
     // last answers Escape.
     try popover.watchClose(self.asElement(), frame);
     try self.focusOnOpen(frame);
+}
+
+/// Fires a cancelable beforetoggle and, when it isn't canceled and its
+/// listeners didn't open the dialog, queues the toggle event. False when
+/// the dialog is not to open.
+fn beforeOpen(self: *Dialog, frame: *Frame) !bool {
+    const el = self.asElement();
+    // true when a listener canceled it
+    if (try popover.fireToggle(el, comptime .wrap("beforetoggle"), "closed", "open", true, frame)) return false;
+    if (self.getOpen()) return false;
+    try self._toggle.queue(el, false, true, frame);
+    return true;
 }
 
 /// https://html.spec.whatwg.org/multipage/interactive-elements.html#dialog-focusing-steps
@@ -156,6 +177,9 @@ fn removeModal(element: *Element, frame: *Frame) void {
 /// returnValue, and queue a `close` event (non-bubbling, non-cancelable).
 pub fn close(self: *Dialog, return_value: ?[]const u8, frame: *Frame) !void {
     if (!self.getOpen()) return;
+    _ = try popover.fireToggle(self.asElement(), comptime .wrap("beforetoggle"), "open", "closed", false, frame);
+    if (!self.getOpen()) return;
+    try self._toggle.queue(self.asElement(), true, false, frame);
     const previous = self._previously_focused;
     self._previously_focused = null;
     const was_modal = self.isModal(frame);
@@ -229,6 +253,10 @@ pub const JsApi = struct {
 const testing = @import("../../../../testing.zig");
 test "WebApi: HTML.Dialog" {
     try testing.htmlRunner("element/html/dialog.html", .{});
+}
+
+test "WebApi: HTML.Dialog toggle events" {
+    try testing.htmlRunner("element/html/dialog_toggle.html", .{});
 }
 
 test "WebApi: HTML.Dialog close request" {
