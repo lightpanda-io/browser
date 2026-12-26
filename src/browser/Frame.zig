@@ -2731,7 +2731,7 @@ pub const QueuedEvent = struct {
     generation: u32 = 0, // Image/Link request generation
     task: ?JS.Attribution.Tag = null,
 
-    pub const Kind = enum { load, @"error", select, selectionchange, close };
+    pub const Kind = enum { load, @"error", select, selectionchange, close, toggle };
 };
 
 pub fn queueLoad(self: *Frame, html: *Element.Html) !void {
@@ -3033,6 +3033,13 @@ fn dispatchQueuedEvents(self: *Frame) !void {
                 try self.fireElementEvent(element, .wrap("selectionchange"), .{ .bubbles = true });
             },
             .close => try self.fireElementEvent(element, comptime .wrap("close"), .{}),
+            .toggle => {
+                if (html_element.is(Element.Html.Details)) |details| {
+                    try details._toggle.fire(element, self);
+                } else if (html_element.is(Element.Html.Dialog)) |dialog| {
+                    try dialog._toggle.fire(element, self);
+                }
+            },
         }
     }
 
@@ -3969,8 +3976,8 @@ pub fn nodeIsReadySubtree(self: *Frame, node: *Node) !void {
 fn hasReadyWork(node: *Node) bool {
     const el = node.is(Element) orelse return false;
     return switch (el.getTag()) {
-        // base, dialog: their Build.connected
-        .script, .iframe, .meta, .link, .style, .base, .dialog => true,
+        // base, dialog and details: their Build.connected
+        .script, .iframe, .meta, .link, .style, .base, .dialog, .details => true,
         else => false,
     };
 }
@@ -3978,7 +3985,7 @@ fn hasReadyWork(node: *Node) bool {
 // A <meta> or <base> has no effect in a shadow tree.
 fn hasShadowReadyWork(el: *Element) bool {
     return switch (el.getTag()) {
-        .script, .iframe, .link, .style, .dialog => true,
+        .script, .iframe, .link, .style, .dialog, .details => true,
         else => false,
     };
 }
