@@ -11632,6 +11632,24 @@ pub fn inlineStyleValue(self: *StyleManager, el: *Element, id: properties.Id) ?[
 /// The value `el` itself declares for `id`, null when nothing does: its
 /// inline style's, like inlineStyleValue, the one that wins the cascade of
 /// every sheet, its var() substituted.
+/// Whether el's inline direction is right to left: its `direction`, or else
+/// its or an ancestor's dir attribute (the UA sheet's [dir] rules).
+pub fn isRtl(self: *StyleManager, el: *Element) bool {
+    var current: ?*Element = el;
+    while (current) |e| : (current = e.asNode().parentElement()) {
+        if (self.cascade.declared(e, .direction, self)) |declared| {
+            const value = std.mem.trim(u8, declared.value, &std.ascii.whitespace);
+            if (std.ascii.eqlIgnoreCase(value, "rtl")) return true;
+            if (std.ascii.eqlIgnoreCase(value, "ltr")) return false;
+        }
+        if (e.getAttributeInterned("dir")) |dir| {
+            if (std.ascii.eqlIgnoreCase(dir, "rtl")) return true;
+            if (std.ascii.eqlIgnoreCase(dir, "ltr")) return false;
+        }
+    }
+    return false;
+}
+
 pub fn cascadedValue(self: *StyleManager, allocator: Allocator, el: *Element, id: properties.Id) ?[]const u8 {
     // A shorthand stored as its longhands is read back from them, which only
     // the inline style does so far.
@@ -11672,9 +11690,10 @@ fn substituted(self: *StyleManager, allocator: Allocator, el: *Element, id: prop
         }
     }
     // Invalid once substituted, the declaration still wins: as `unset`
+    const as = declared.as orelse id;
     const value = if (declared.shorthand) |shorthand|
-        shorthands.longhand(shorthand, id, expanded) orelse return Var.invalid
-    else if (grammar.accepts(id, expanded, Cascade.grammarMode(id, self.frame)))
+        shorthands.longhand(shorthand, as, expanded) orelse return Var.invalid
+    else if (grammar.accepts(as, expanded, Cascade.grammarMode(as, self.frame)))
         expanded
     else
         return Var.invalid;
