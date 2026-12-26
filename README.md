@@ -132,6 +132,62 @@ await browser.disconnect();
 ```
 </details>
 
+<details>
+<summary>Which Puppeteer and Playwright versions have been tested?</summary>
+
+1. Run `lightpanda version` and look for a successful
+   [e2e-test run](https://github.com/lightpanda-io/browser/actions/workflows/e2e-test.yml)
+   for that browser commit.
+2. In a `demo-runner` job, copy the `lightpanda-io/demo` commit SHA printed
+   at the end of the `actions/checkout` step.
+3. Open the demo's `package-lock.json` at that SHA. Check the `version` under
+   `node_modules/puppeteer-core` and `node_modules/playwright-core`. The
+   [workflow](.github/workflows/e2e-test.yml) runs `npm install`, so use
+   `npm ls` as shown below to confirm your installed versions.
+
+**Local check on 2026-12-26.** Both clients from the
+[demo lockfile at df1e33b](https://github.com/lightpanda-io/demo/blob/df1e33b0649021ee922ba73dd98bee1f778a46d4/package-lock.json)
+connected to the [CI build](https://github.com/lightpanda-io/browser/actions/runs/51958189822)
+of [browser ceb666198](https://github.com/lightpanda-io/browser/commit/ceb66619887fe4adc9d061215042108198da1f9e)
+and read the title `Ready` from a local page. This check covers only that build
+and the two versions below.
+
+To repeat the check, start `lightpanda serve` on port 9222. In a second
+terminal, use Node.js 22.12 or later in an empty directory:
+
+```sh
+npm init -y
+npm install --save-exact puppeteer-core@25.13.0 playwright-core@1.64.0
+npm ls puppeteer-core playwright-core
+```
+
+Save the following as `check.mjs` and run `node check.mjs`. It should print
+`Ready` twice.
+
+```js
+import puppeteer from 'puppeteer-core';
+import { chromium } from 'playwright-core';
+
+const endpoint = 'ws://127.0.0.1:9222';
+
+async function check(browser) {
+  const page = await browser.newPage();
+  await page.goto('data:text/html,<title>Ready</title>');
+  console.log(await page.title());
+  await page.close();
+}
+
+const puppeteerBrowser = await puppeteer.connect({ browserWSEndpoint: endpoint });
+await check(puppeteerBrowser);
+await puppeteerBrowser.disconnect();
+
+const playwrightBrowser = await chromium.connectOverCDP(endpoint);
+await check(playwrightBrowser);
+await playwrightBrowser.close();
+```
+
+</details>
+
 #### Start a webdriver Bidi server
 
 Use `--protocol webdriver` to enable Bidi support.
