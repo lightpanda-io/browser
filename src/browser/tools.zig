@@ -1105,7 +1105,7 @@ fn execGoto(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegis
     const current = session.currentFrame();
     const url = try resolveNavigationUrl(arena, current, args.url);
     if (current) |frame| if (try navigateFragment(frame, url)) return "Navigated within the page.";
-    const result = try performGoto(session, registry, url, .{ .timeout = args.timeout, .wait_until = args.waitUntil });
+    const result = (try performGoto(session, registry, url, .{ .timeout = args.timeout, .wait_until = args.waitUntil })).result;
     const status = if (session.currentFrame()) |frame| navStatus(arena, frame) else "unknown";
     return switch (result) {
         .completed => arena.print("Navigated. HTTP {s}.", .{status}),
@@ -1566,10 +1566,18 @@ pub fn startEvaluate(
     arguments: ?std.json.Value,
     receiver_frame_id: ?u32,
 ) ToolError!StartedEvaluate {
-    const args = switch (try parsePreparedArgs(EvaluateParams, arena, .evaluate, arguments)) {
+    var args = switch (try parsePreparedArgs(EvaluateParams, arena, .evaluate, arguments)) {
         .invalid => |result| return .{ .frame_id = receiver_frame_id, .state = .{ .done = result } },
         .ok => |args| args,
     };
+    const has_url = if (args.url) |raw| std.mem.trim(u8, raw, &std.ascii.whitespace).len > 0 else false;
+    if (!has_url) {
+        args.url = null;
+        const fid = receiver_frame_id orelse
+            return .{ .frame_id = null, .state = .{ .done = .{ .text = "page is not navigated or has been closed; call page.goto(url) first", .is_error = true } } };
+        if (session.findFrameByFrameId(fid) == null)
+            return .{ .frame_id = fid, .state = .{ .done = .{ .text = "page handle is no longer valid; the page was closed", .is_error = true } } };
+    }
     return beginEvaluate(arena, session, registry, args, .hand_back, .text, .{ .frame = receiver_frame_id });
 }
 
@@ -1620,6 +1628,12 @@ fn beginEvaluate(
     replace: ReplacePage,
 ) ToolError!StartedEvaluate {
     const page = try ensurePageInner(arena, session, registry, args.url, args.timeout, replace);
+    const prev_frame_id = switch (replace) {
+        .frame => |fid| fid,
+        .primary => null,
+    };
+    errdefer if (replace == .frame and (prev_frame_id == null or page._frame_id != prev_frame_id.?))
+        closePage(session, registry, page._frame_id);
     const prev_override = session._tool_frame_override;
     if (replace == .frame) session.setToolFrameOverride(page._frame_id);
     defer if (replace == .frame) session.setToolFrameOverride(prev_override);
@@ -2927,6 +2941,12 @@ const ReplacePage = union(enum) {
     frame: ?u32,
 };
 
+fn liveFrame(session: *lp.Session, frame_id: ?u32) ?*lp.Frame {
+    const fid = frame_id orelse return null;
+    const p = session.livePage(fid) orelse return null;
+    return &p.frame;
+}
+
 fn ensurePage(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, url: ?[:0]const u8, timeout: ?u32) ToolError!*lp.Frame {
     return ensurePageInner(arena, session, registry, url, timeout, .primary);
 }
@@ -2934,7 +2954,7 @@ fn ensurePage(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeReg
 fn ensurePageInner(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRegistry, url: ?[:0]const u8, timeout: ?u32, replace: ReplacePage) ToolError!*lp.Frame {
     const base: ?*lp.Frame = switch (replace) {
         .primary => session.currentFrame(),
-        .frame => |fid| if (fid) |id| if (session.livePage(id)) |p| &p.frame else null else null,
+        .frame => |fid| liveFrame(session, fid),
     };
     if (url) |raw| {
         const u = try resolveNavigationUrl(arena, base, raw);
@@ -2942,7 +2962,7 @@ fn ensurePageInner(arena: std.mem.Allocator, session: *lp.Session, registry: *No
             if (isHere(frame, u)) return frame;
             if (try navigateFragment(frame, u)) return frame;
         }
-        return (try performGotoPage(session, registry, u, .{ .timeout = timeout, .close = replace })).frame;
+        return (try performGoto(session, registry, u, .{ .timeout = timeout, .close = replace })).frame;
     }
     return base orelse ToolError.FrameNotLoaded;
 }
@@ -3090,10 +3110,7 @@ pub fn startGoto(
     };
     // Only the page this `Page` object already shows: a fresh one has no url
     // of its own, even when another page is loaded.
-    const base: ?*lp.Frame = if (receiver_frame_id) |fid|
-        if (session.livePage(fid)) |p| &p.frame else null
-    else
-        null;
+    const base: ?*lp.Frame = liveFrame(session, receiver_frame_id);
     const url = try resolveNavigationUrl(arena, base, args.url);
     if (base) |frame| if (try navigateFragment(frame, url)) return .{ .started = .{
         .frame_id = frame._frame_id,
@@ -3120,11 +3137,7 @@ const PerformGotoResult = struct {
     frame: *lp.Frame,
 };
 
-fn performGoto(session: *lp.Session, registry: *NodeRegistry, url: [:0]const u8, opts: PerformGotoOpts) ToolError!lp.Session.Runner.WaitResult {
-    return (try performGotoPage(session, registry, url, opts)).result;
-}
-
-fn performGotoPage(session: *lp.Session, registry: *NodeRegistry, url: [:0]const u8, opts: PerformGotoOpts) ToolError!PerformGotoResult {
+fn performGoto(session: *lp.Session, registry: *NodeRegistry, url: [:0]const u8, opts: PerformGotoOpts) ToolError!PerformGotoResult {
     switch (opts.close) {
         .primary => if (session.primaryPage()) |old_page| {
             registry.reset();

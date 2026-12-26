@@ -791,13 +791,6 @@ fn invokeGoto(
     };
 }
 
-fn hasNonEmptyUrl(args: ?std.json.Value) bool {
-    const a = args orelse return false;
-    if (a != .object) return false;
-    const u = a.object.get("url") orelse return false;
-    return u == .string and std.mem.trim(u8, u.string, &std.ascii.whitespace).len > 0;
-}
-
 /// Run the receiver Page's `evaluate` and return a Promise of its result. Page
 /// code that returns a still-pending promise leaves it to `driveAsync`, which
 /// is what lets `Promise.all([page.evaluate(a), page.evaluate(b)])` overlap
@@ -810,10 +803,7 @@ fn invokeEvaluate(self: *Runtime, context: *const v8.Context, info: *const v8.Fu
     const arena = arena_state.allocator();
 
     const args = self.checkedArgs(arena, context, .evaluate, info) catch return;
-    const frame_id: ?u32 = if (hasNonEmptyUrl(args))
-        self.receiverFrameId(context, info)
-    else
-        self.checkedReceiverFrame(context, info) catch return;
+    const frame_id = self.receiverFrameId(context, info);
 
     const resolver = v8.v8__Promise__Resolver__New(context) orelse
         return self.throwError("internal: resolver alloc failed");
@@ -832,16 +822,17 @@ fn invokeEvaluate(self: *Runtime, context: *const v8.Context, info: *const v8.Fu
         return self.settleEvaluate(context, resolver, arena, call, err);
 
     call.frame_id = started.frame_id;
-    if (started.frame_id) |new_frame_id| {
-        if (frame_id == null or new_frame_id != frame_id.?) {
-            const this = v8.v8__FunctionCallbackInfo__This(info) orelse {
-                if (started.state == .pending) self.abandonEvaluate(&started.state.pending);
-                return self.settleEvaluate(context, resolver, arena, call, error.InternalError);
-            };
-            self.bindFrameId(context, this, new_frame_id) catch {
-                if (started.state == .pending) self.abandonEvaluate(&started.state.pending);
-                return self.settleEvaluate(context, resolver, arena, call, error.InternalError);
-            };
+    const frame_changed = started.frame_id != null and started.frame_id != frame_id;
+    if (frame_changed) {
+        const new_frame_id = started.frame_id.?;
+        const bound = if (v8.v8__FunctionCallbackInfo__This(info)) |this|
+            if (self.bindFrameId(context, this, new_frame_id)) |_| true else |_| false
+        else
+            false;
+        if (!bound) {
+            if (started.state == .pending) self.abandonEvaluate(&started.state.pending);
+            self.closeUnboundGotoPage(new_frame_id);
+            return self.settleEvaluate(context, resolver, arena, call, error.InternalError);
         }
     }
 
@@ -2997,5 +2988,32 @@ test "agent script runtime: page.evaluate with url navigates and rebinds the han
         \\  wsErr = String(e);
         \\}
         \\if (!wsErr.includes("page is not navigated")) throw new Error("whitespace url bypassed check: " + wsErr);
+        \\
+        \\// Non-string url is validated as invalid arguments (never skipped by a raw pre-check).
+        \\const numErr = await fresh.evaluate({ script: "1", url: 123 }).then(
+        \\  () => "",
+        \\  (e) => String(e),
+        \\);
+        \\if (!numErr.toLowerCase().includes("url") && !numErr.toLowerCase().includes("invalid")) {
+        \\  throw new Error("expected invalid url error, got: " + numErr);
+        \\}
+        \\
+        \\// Case-insensitive Url key is normalized by parsePreparedArgs and navigates.
+        \\const normPage = new Page();
+        \\const normPath = await normPage.evaluate({ script: "location.pathname", Url: "http://localhost:9582/src/browser/tests/mcp_actions.html" });
+        \\if (normPath !== "/src/browser/tests/mcp_actions.html") throw new Error("Url normalization failed: " + normPath);
+    );
+
+    _ = testing.setenv(@constCast("LP_EVAL_EMPTY"), @constCast(""), 1);
+    defer _ = testing.unsetenv(@constCast("LP_EVAL_EMPTY"));
+    try runTestScript(runtime,
+        \\const envPage = new Page();
+        \\let envErr = "";
+        \\try {
+        \\  await envPage.evaluate({ script: "1", url: "$LP_EVAL_EMPTY" });
+        \\} catch (e) {
+        \\  envErr = String(e);
+        \\}
+        \\if (!envErr.includes("page is not navigated")) throw new Error("empty env url bypassed check: " + envErr);
     );
 }
