@@ -5646,6 +5646,18 @@ pub fn isPlainInline(self: *StyleManager, el: *Element) bool {
     return self.plainInline(el);
 }
 
+/// An atomic inline-level box (`inline-block`, `inline-flex`, `inline-grid`,
+/// `inline-table`, or an inline replaced/control element) in normal flow.
+pub fn isAtomicInline(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    const vis = self.visibilityProps(el);
+    if (vis.position.outOfFlow() or vis.floated or vis.display == .none) {
+        return false;
+    }
+    return vis.box == .atomic_inline or (vis.box == .inline_level and el.getTag().isReplacedOrControl());
+}
+
 fn plainInline(self: *StyleManager, el: *Element) bool {
     const vis = self.visibilityProps(el);
     if (vis.box != .inline_level or el.getTag().isReplacedOrControl()) {
