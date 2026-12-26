@@ -1332,9 +1332,9 @@ pub const JsApi = struct {
     pub const document = bridge.accessor(Window.getDocument, null, .{ .cache = .{ .internal = 1 }, .deletable = false });
     pub const console = bridge.accessor(Window.getConsole, Window.setConsole, .{});
 
-    pub const top = bridge.accessor(Window.getTop, null, .{});
+    pub const top = bridge.accessor(Window.getTop, null, .{ .deletable = false });
     pub const self = bridge.accessor(Window.getWindow, Window.setSelf, .{});
-    pub const window = bridge.accessor(Window.getWindow, null, .{});
+    pub const window = bridge.accessor(Window.getWindow, null, .{ .deletable = false });
     pub const parent = bridge.accessor(Window.getParent, Window.setParent, .{});
     pub const navigator = bridge.accessor(Window.getNavigator, null, .{});
     pub const clientInformation = bridge.accessor(Window.getNavigator, Window.setClientInformation, .{});
