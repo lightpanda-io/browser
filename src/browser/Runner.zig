@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const js = @import("js/js.zig");
 const Frame = @import("Frame.zig");
+const DomGc = @import("DomGc.zig");
 const URL = @import("URL.zig");
 const Browser = @import("Browser.zig");
 const Session = @import("Session.zig");
@@ -251,6 +252,10 @@ fn _tick(self: *Runner, comptime is_cdp: bool, timeout_ms: u32, conditions: []Wa
 
     if (has_runnable_page) {
         try browser.runMacrotasks();
+    }
+
+    for (session.pages.items) |page| {
+        DomGc.idle(&page.frame);
     }
 
     const activity = http_client.activity();

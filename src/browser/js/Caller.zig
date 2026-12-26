@@ -36,6 +36,7 @@ const js = @import("js.zig");
 const bridge = @import("bridge.zig");
 const Local = @import("Local.zig");
 const Context = @import("Context.zig");
+const DomGc = @import("../DomGc.zig");
 const TaggedOpaque = @import("TaggedOpaque.zig");
 
 const v8 = js.v8;
@@ -88,6 +89,7 @@ fn throwError(isolate: *v8.Isolate, message: []const u8) void {
 
 pub fn initWithContext(self: *Caller, ctx: *Context, v8_context: *const v8.Context) void {
     ctx.call_depth += 1;
+    ctx.env.caller_depth += 1;
     self.* = Caller{
         .local = .{
             .ctx = ctx,
@@ -109,6 +111,13 @@ pub fn initFromHandle(self: *Caller, handle: ?*const v8.FunctionCallbackInfo) bo
 
 pub fn deinit(self: *Caller) void {
     const ctx = self.local.ctx;
+    const caller_depth = ctx.env.caller_depth - 1;
+    if (caller_depth == 0) {
+        // Still counted: draining can wrap a node.
+        DomGc.drain(&self.local);
+    }
+    ctx.env.caller_depth = caller_depth;
+
     const call_depth = ctx.call_depth - 1;
     ctx.call_depth = call_depth;
 

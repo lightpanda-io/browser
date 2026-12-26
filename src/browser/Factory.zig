@@ -449,7 +449,7 @@ fn chainTypes(comptime Leaf: type) []const type {
     }
 }
 
-fn inPrototypeChain(comptime Leaf: type, comptime T: type) bool {
+pub fn inPrototypeChain(comptime Leaf: type, comptime T: type) bool {
     comptime {
         var C = Leaf;
         while (C != T) {
