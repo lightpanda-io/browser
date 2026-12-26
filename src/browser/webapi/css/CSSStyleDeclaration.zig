@@ -1674,6 +1674,11 @@ fn isDetailsSummary(element: *const Element) bool {
 fn uaDefaultValue(arena: Allocator, element: *Element, id: properties.Id, frame: *const Frame) ?[]const u8 {
     const margin: bool, const side: usize = switch (id) {
         .display => return getDefaultDisplay(element),
+        // A width or height attribute is an author-level hint, under any rule
+        .width, .height => {
+            const hint = (if (id == .width) StyleManager.dimensionAttribute(element, .width) else StyleManager.dimensionAttribute(element, .height)) orelse return null;
+            return printLength(arena, hint);
+        },
         .color => return getDefaultColor(element),
         .@"margin-top" => .{ true, 0 },
         .@"margin-right" => .{ true, 1 },
@@ -1690,8 +1695,17 @@ fn uaDefaultValue(arena: Allocator, element: *Element, id: properties.Id, frame:
     return switch (edge.unit) {
         .px => if (edge.value == 0) null else arena.print("{d}px", .{edge.value}) catch null,
         .em => arena.print("{d}em", .{edge.value}) catch null,
+        .percent => arena.print("{d}%", .{edge.value}) catch null,
         // A margin's; a padding's is 0
         .auto => if (margin) "auto" else null,
+        else => null,
+    };
+}
+
+fn printLength(arena: Allocator, value: StyleManager.Length) ?[]const u8 {
+    return switch (value.unit) {
+        .px => arena.print("{d}px", .{value.value}) catch null,
+        .percent => arena.print("{d}%", .{value.value}) catch null,
         else => null,
     };
 }
