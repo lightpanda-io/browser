@@ -1952,6 +1952,10 @@ pub fn open(self: *Document, call_frame: *Frame) !*Document {
         }
     }
 
+    if (frame.document == self) {
+        try adoptEntryURL(frame);
+    }
+
     // reset the document
     self._ids.clear();
     self.setActiveElement(null, frame);
@@ -1979,6 +1983,27 @@ pub fn open(self: *Document, call_frame: *Frame) !*Document {
     frame._parse_mode = .document;
 
     return self;
+}
+
+// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#document-open-steps
+// An opened document takes the URL of the document that opened it. Like Chrome,
+// it keeps its own when the opener's is about:blank or about:srcdoc, and this
+// isn't reported over CDP as a navigation.
+fn adoptEntryURL(frame: *Frame) !void {
+    if (frame.window._closed) {
+        // Not fully active, e.g. its <iframe> was removed.
+        return;
+    }
+
+    const entry = frame.js.getEnteredFrame() orelse return;
+    if (entry == frame or std.mem.startsWith(u8, entry.url, "about:") or !Frame.sameOrigin(entry, frame)) {
+        return;
+    }
+
+    const url = try frame.page_arena.dupeSentinel(u8, URL.stripFragment(entry.url), 0);
+    try frame.window._location._url.setHref(url, &frame.js.execution);
+    frame.url = url;
+    frame.inherited_base_url = null;
 }
 
 pub fn close(self: *Document, call_frame: *Frame) !void {

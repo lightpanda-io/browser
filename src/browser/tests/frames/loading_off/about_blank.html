@@ -126,6 +126,37 @@
   }
 </script>
 
+<script id=fragment_navigation_runs_after_open type=module>
+  {
+    // document.open() gives the frame this page's URL. A fragment navigation
+    // still runs, but reloading that URL loads nothing.
+    const state = await testing.async();
+    const f = document.createElement('iframe');
+    document.body.appendChild(f);
+    f.contentDocument.open();
+    f.contentDocument.write('<p>kept</p>');
+    f.contentDocument.close();
+    const w = f.contentWindow;
+    let hashchanges = 0;
+    const hashchanged = new Promise((r) => {
+      w.addEventListener('hashchange', () => {
+        hashchanges += 1;
+        r();
+      });
+    });
+    w.location.hash = 'x';
+    await hashchanged;
+    w.location.reload();
+    await window.settle();
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual(location.href.split('#')[0] + '#x', w.location.href);
+      testing.expectEqual(1, hashchanges);
+      testing.expectEqual('kept', f.contentDocument.querySelector('p').textContent);
+    });
+  }
+</script>
+
 <script id=navigation_not_loaded type=module>
   {
     // Neither the parent setting its location nor setting src to a URL

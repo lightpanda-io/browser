@@ -709,7 +709,7 @@ pub fn isCompletelyLoaded(self: *const Frame) bool {
     return self._load_state == .complete and self._load_event_in_progress == false;
 }
 
-fn sameOrigin(a: *const Frame, b: *const Frame) bool {
+pub fn sameOrigin(a: *const Frame, b: *const Frame) bool {
     const a_origin = a.origin orelse return false;
     const b_origin = b.origin orelse return false;
     return std.mem.eql(u8, a_origin, b_origin);
@@ -1112,11 +1112,25 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
         return;
     }
 
+    // Per the HTML "navigate" steps, this is a fragment navigation only when
+    // there's no document resource (no POST body), url equals the document's
+    // URL excluding fragments and url's fragment is non-null. Anything else
+    // is a real navigation: a form POST to the current URL, or dropping the
+    // fragment (/x#a -> /x), must hit the network.
+    // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
+    const is_fragment_navigation = !opts.force and
+        opts.kind != .reload and
+        opts.method == .GET and
+        opts.body == null and
+        std.mem.findScalar(u8, resolved_url, '#') != null and
+        URL.eqlDocument(target.url, resolved_url);
+
     // A frame that got its about:blank window while iframe loading was off
     // loads nothing else while it stays off; fragment navigations still run.
     if (target.iframe) |iframe| {
         const document_url = resolved_url[0 .. std.mem.indexOfScalar(u8, resolved_url, '#') orelse resolved_url.len];
-        if (iframe._blank_only and !target._session.load_resources.iframe and !URL.isAboutBlank(document_url)) {
+        // document.open() can have given it another URL than about:blank.
+        if (iframe._blank_only and !target._session.load_resources.iframe and !URL.isAboutBlank(document_url) and !is_fragment_navigation) {
             target.page.status.noteSkipped(.iframe);
             // don't defer this, the caller is responsible for freeing it on error
             arena.release();
@@ -1132,19 +1146,6 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
     }
 
     const session = target._session;
-
-    // Per the HTML "navigate" steps, this is a fragment navigation only when
-    // there's no document resource (no POST body), url equals the document's
-    // URL excluding fragments and url's fragment is non-null. Anything else
-    // is a real navigation: a form POST to the current URL, or dropping the
-    // fragment (/x#a -> /x), must hit the network.
-    // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
-    const is_fragment_navigation = !opts.force and
-        opts.kind != .reload and
-        opts.method == .GET and
-        opts.body == null and
-        std.mem.findScalar(u8, resolved_url, '#') != null and
-        URL.eqlDocument(target.url, resolved_url);
 
     if (is_fragment_navigation) {
         // Re-navigating to the exact current URL: since the fragment didn't
