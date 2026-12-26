@@ -193,7 +193,10 @@ pub fn getInnerHTML(self: *DocumentFragment, writer: *std.Io.Writer, frame: *Fra
     // Fragment serialization never includes nested shadow trees — a host
     // inside this fragment (or shadow root) serializes only its light
     // children, exactly like Element.innerHTML.
-    return dump.children(self.asNode(), .{ .shadow = .skip }, writer, frame);
+    const node = self.asNode();
+    const XMLSerializer = @import("XMLSerializer.zig");
+    if (XMLSerializer.isXml(node, frame)) return XMLSerializer.serialize(node, true, writer, frame);
+    return dump.children(node, .{ .shadow = .skip }, writer, frame);
 }
 
 pub fn setInnerHTML(self: *DocumentFragment, html: []const u8, frame: *Frame) !void {

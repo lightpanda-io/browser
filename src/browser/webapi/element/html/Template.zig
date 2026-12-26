@@ -89,7 +89,11 @@ fn setBoolAttribute(self: *Template, name: String, value: bool, frame: *Frame) !
 
 pub fn getOuterHTML(self: *Template, writer: *std.Io.Writer, frame: *Frame) !void {
     const dump = @import("../../../dump.zig");
+    const XMLSerializer = @import("../../XMLSerializer.zig");
     const el = self.asElement();
+    if (XMLSerializer.isXml(el.asNode(), frame)) {
+        return XMLSerializer.serialize(el.asNode(), false, writer, frame);
+    }
 
     try el.format(writer);
     try dump.children(self._content.asNode(), .{ .shadow = .skip }, writer, frame);
@@ -111,7 +115,15 @@ pub const JsApi = struct {
 
     fn _getInnerHTML(self: *Template, frame: *Frame) ![]const u8 {
         var buf = std.Io.Writer.Allocating.init(frame.local_arena);
-        try self._content.getInnerHTML(&buf.writer, frame);
+        // The template's document decides HTML or XML, even when its
+        // content was adopted into another.
+        const XMLSerializer = @import("../../XMLSerializer.zig");
+        if (XMLSerializer.isXml(self.asElement().asNode(), frame)) {
+            try XMLSerializer.serialize(self.asElement().asNode(), true, &buf.writer, frame);
+        } else {
+            const dump = @import("../../../dump.zig");
+            try dump.children(self._content.asNode(), .{ .shadow = .skip }, &buf.writer, frame);
+        }
         return buf.written();
     }
     fn _setInnerHTML(self: *Template, value: js.Value, frame: *Frame) !void {
