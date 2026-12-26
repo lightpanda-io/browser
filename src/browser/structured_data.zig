@@ -260,7 +260,7 @@ pub fn collectStructuredData(
                 tw.skipChildren();
             },
             .meta => collectMeta(el, &open_graph, &twitter_card, &meta, arena) catch {},
-            .title => try collectTitle(node, arena, &meta),
+            .title => if (el.is(Element.Html.Title) != null) try collectTitle(node, arena, &meta),
             .link => try collectLink(el, arena, frame, &links, &alternate),
             // Skip body subtree for non-JSON-LD — all other metadata is in <head>.
             // JSON-LD can appear in <body> so we don't skip the whole body.
@@ -935,14 +935,17 @@ test "structured_data: meta tags" {
         \\<meta name="author" content="Test Author">
         \\<meta name="keywords" content="test, example">
         \\<meta name="robots" content="index, follow">
+        \\<svg><title>Search</title></svg>
     );
     defer testing.test_session.closeAllPages();
 
-    try testing.expectEqual("Page Title", findProperty(data.meta, "title").?);
-    try testing.expectEqual("A test page", findProperty(data.meta, "description").?);
-    try testing.expectEqual("Test Author", findProperty(data.meta, "author").?);
-    try testing.expectEqual("test, example", findProperty(data.meta, "keywords").?);
-    try testing.expectEqual("index, follow", findProperty(data.meta, "robots").?);
+    try testing.expectJson(.{ .meta = .{
+        .title = "Page Title",
+        .description = "A test page",
+        .author = "Test Author",
+        .keywords = "test, example",
+        .robots = "index, follow",
+    } }, data);
 }
 
 test "structured_data: link elements" {

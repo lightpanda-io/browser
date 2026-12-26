@@ -815,6 +815,11 @@ test "dumpContent: structured_data" {
         .meta = .{ .language = "en", .title = "Blue Kettle" },
         .links = .{ .canonical = "http://127.0.0.1:9582/products/blue-kettle" },
     }, aw.written());
+
+    aw.clearRetainingCapacity();
+    try dumpContent(testing.test_app, .structured_data, .{ .dump = .{}, .selector = "svg" }, page.frame().?, false, &aw.writer);
+    const scoped = try std.json.parseFromSliceLeaky(std.json.Value, testing.arena_allocator, aw.written(), .{});
+    try testing.expect(!scoped.object.get("meta").?.object.contains("title"));
 }
 
 test "fetch: resolveWaitUntil" {
