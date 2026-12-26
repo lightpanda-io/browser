@@ -229,6 +229,7 @@ pub const JsApi = struct {
 const testing = @import("../../../../testing.zig");
 test "WebApi: HTML.Dialog" {
     try testing.htmlRunner("element/html/dialog.html", .{});
+    try testing.htmlRunner("element/html/dialog_layout.html", .{});
 }
 
 test "WebApi: HTML.Dialog close request" {

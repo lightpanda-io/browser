@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+<body style="margin: 8px">
+<div style="height: 300px"></div>
+<!-- border: none, as a border isn't part of a box's size yet -->
+<dialog id=modal style="border: none"><div style="width: 200px; height: 50px"></div></dialog>
+<dialog id=modeless style="border: none"><div style="width: 100px; height: 20px"></div></dialog>
+<dialog id=authored style="border: none; position: static; padding: 0; margin: 0" open><div style="width: 100px; height: 20px"></div></dialog>
+
+<script id=dialog_layout>
+{
+  // The UA style sheet's dialog: absolutely positioned between both inline
+  // insets, fixed between all four when modal, as big as its content plus
+  // a 1em padding, centered by its auto margins (HTML §15.3.3)
+  const near = (want, got) => testing.expectEqual(true, Math.abs(want - got) < 1, `want ${want} got ${got}`);
+  const modal = $('#modal');
+  testing.expectEqual('absolute', getComputedStyle(modal).position);
+  testing.expectEqual('16px', getComputedStyle(modal).paddingTop);
+
+  modal.showModal();
+  testing.expectEqual('fixed', getComputedStyle(modal).position);
+  let r = modal.getBoundingClientRect();
+  near(232, r.width);
+  near(82, r.height);
+  near((innerWidth - 232) / 2, r.left);
+  near((innerHeight - 82) / 2, r.top);
+  const inner = modal.firstElementChild.getBoundingClientRect();
+  near(r.left + 16, inner.left);
+  near(r.top + 16, inner.top);
+  modal.close();
+  testing.expectEqual('absolute', getComputedStyle(modal).position);
+
+  // Not modal: where it is in the flow, centered across
+  const modeless = $('#modeless');
+  modeless.show();
+  r = modeless.getBoundingClientRect();
+  near(132, r.width);
+  near(52, r.height);
+  near((document.documentElement.clientWidth - 132) / 2, r.left);
+  near(308, r.top);
+  modeless.close();
+
+  // An author's styles beat them
+  r = $('#authored').getBoundingClientRect();
+  testing.expectEqual('static', getComputedStyle($('#authored')).position);
+  near(8, r.left);
+  near(100, r.width);
+}
+</script>

@@ -6214,6 +6214,10 @@ pub fn heightInsets(self: *StyleManager, el: *Element) ?[2]BoxLength {
     if (self.visibilityProps(el).box == .table) {
         return null;
     }
+    // min-, max- or fit-content: its content's height, not what's between
+    if (self.geometry.ownProps(self.arena.allocator(), el, self.frame).height.unit == .content) {
+        return null;
+    }
     switch (el.getTag()) {
         .input, .select, .textarea, .button => {},
         else => |tag| if (tag.isReplacedOrControl()) {
@@ -9331,6 +9335,10 @@ const Visibility = struct {
         if (priorities.get(.content_hidden) == 0 and el.isHiddenUntilFound()) {
             p.content_hidden = true;
         }
+        // dialog { position: absolute } dialog:modal { position: fixed }
+        if (priorities.get(.position) == 0 and isHtmlDialog(el)) {
+            p.position = if (isModalDialog(el, frame)) .fixed else .absolute;
+        }
         p.caption = p.keyword == .table_caption or (p.keyword == .ua and el.getTag() == .caption);
         p.line_break = el.getTag() == .br;
         // `revert` is the UA's value, as if nothing declared one
@@ -9342,6 +9350,32 @@ const Visibility = struct {
         }
     }
 };
+
+fn isHtmlDialog(el: *Element) bool {
+    return el._type == .html and el.getTag() == .dialog;
+}
+
+fn isModalDialog(el: *Element, frame: *Frame) bool {
+    const dialog = el.is(Element.Html.Dialog) orelse return false;
+    return dialog.isModal(frame);
+}
+
+// HTML Rendering §15.3.3 "Flow content": a dialog is as wide and tall as its
+// content, between both inline insets (both block ones too when modal), its
+// auto margins centering it there.
+//   dialog { inset-inline: 0; width: fit-content; height: fit-content }
+//   dialog:modal { inset-block: 0 }
+fn dialogGeometry(p: anytype, el: *Element, frame: *Frame, priorities: anytype) void {
+    const zero: Length = .{ .unit = .px };
+    if (priorities.get(.width) == 0) p.width = .{ .unit = .content };
+    if (priorities.get(.height) == 0) p.height = .{ .unit = .content };
+    if (priorities.get(.left) == 0) p.left = zero;
+    if (priorities.get(.right) == 0) p.right = zero;
+    if (isModalDialog(el, frame)) {
+        if (priorities.get(.top) == 0) p.top = zero;
+        if (priorities.get(.bottom) == 0) p.bottom = zero;
+    }
+}
 
 /// The margins and paddings the UA stylesheet gives el (Chrome 159's
 /// html.css), top, right, bottom, left; null when they're all 0. Headings
@@ -9386,6 +9420,7 @@ pub fn uaEdges(el: *Element, frame: *const Frame) ?UaEdges {
             .padding = .{ .{ .value = 0.35, .unit = .em }, .{ .value = 0.75, .unit = .em }, .{ .value = 0.625, .unit = .em }, .{ .value = 0.75, .unit = .em } },
         },
         .legend => .{ .padding = .{ .{}, .{ .value = 2, .unit = .px }, .{}, .{ .value = 2, .unit = .px } } },
+        .dialog => .{ .margin = @splat(.{ .unit = .auto }), .padding = @splat(em) },
         // Quirks mode only (HTML Rendering §15.3.3 "Flow content")
         .form => if (el.asNode().getDocument(frame).isQuirksMode()) .{ .margin = .{ zero, zero, em, zero } } else null,
         else => null,
@@ -9840,6 +9875,9 @@ const Geometry = struct {
                     @field(p, "padding_" ++ side) = ua.padding[i];
                 }
             }
+        }
+        if (isHtmlDialog(el)) {
+            dialogGeometry(p, el, frame, priorities);
         }
         switch (el.getTag()) {
             // HTML Rendering §15.3.10 "Tables": td and th ignore a zero
