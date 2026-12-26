@@ -27,12 +27,19 @@
 
 const std = @import("std");
 
+/// CSS Values §6.1.1 fallback when glyph '0' metrics are unavailable (0.5em).
+/// Matches Chromium's sans-serif/monospace 64ch = 512px at 16px.
+pub const ch_factor: f64 = 0.5;
+
 pub const Unit = enum {
     none, // bare number, no suffix
     percentage,
     em,
     rem,
     ex,
+    rex,
+    ch,
+    rch,
     px,
     cm,
     mm,
@@ -74,8 +81,11 @@ const suffixes = [_]struct { []const u8, Unit }{
     .{ "rad", .rad },
     .{ "%", .percentage },
     .{ "rem", .rem },
+    .{ "rex", .rex },
+    .{ "rch", .rch },
     .{ "em", .em },
     .{ "ex", .ex },
+    .{ "ch", .ch },
     .{ "px", .px },
     .{ "cm", .cm },
     .{ "mm", .mm },
@@ -172,6 +182,10 @@ test "css units: parse" {
     try testing.expectEqual(Parsed{ .value = 2.54, .unit = .cm }, try parse("2.54cm"));
     try testing.expectEqual(Parsed{ .value = 1.5, .unit = .em }, try parse("1.5EM"));
     try testing.expectEqual(Parsed{ .value = 2, .unit = .rem }, try parse("2rem"));
+    try testing.expectEqual(Parsed{ .value = 64, .unit = .ch }, try parse("64ch"));
+    try testing.expectEqual(Parsed{ .value = 10, .unit = .rch }, try parse("10rch"));
+    try testing.expectEqual(Parsed{ .value = 4, .unit = .ex }, try parse("4ex"));
+    try testing.expectEqual(Parsed{ .value = 6, .unit = .rex }, try parse("6rex"));
     try testing.expectEqual(Parsed{ .value = 90, .unit = .deg }, try parse("90deg"));
     try testing.expectEqual(Parsed{ .value = 100, .unit = .grad }, try parse("100grad"));
     try testing.expectEqual(Parsed{ .value = 0.5, .unit = .turn }, try parse("0.5turn"));

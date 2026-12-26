@@ -1027,3 +1027,52 @@
   third.remove();
 }
 </script>
+
+<script id="shadow_ch_units_and_mixed_translate">
+{
+  // box-shadow & text-shadow canonical rgb(...) serialization (matches Chromium)
+  const sh = document.createElement('div');
+  sh.style.cssText = 'color: #123456; box-shadow: 0 0 0 3px #1a56db; text-shadow: 1px 2px 3px rgba(0, 0, 0, 0.5);';
+  document.body.appendChild(sh);
+  testing.expectEqual('rgb(26, 86, 219) 0px 0px 0px 3px', getComputedStyle(sh).boxShadow);
+  testing.expectEqual('rgba(0, 0, 0, 0.5) 1px 2px 3px', getComputedStyle(sh).textShadow);
+
+  sh.style.boxShadow = 'inset 0 1px 2px #ff0000, 0 0 0 2px rgb(10, 20, 30)';
+  testing.expectEqual('rgb(255, 0, 0) 0px 1px 2px 0px inset, rgb(10, 20, 30) 0px 0px 0px 2px', getComputedStyle(sh).boxShadow);
+
+  sh.style.boxShadow = '0 2px 4px';
+  testing.expectEqual('rgb(18, 52, 86) 0px 2px 4px 0px', getComputedStyle(sh).boxShadow);
+
+  // ch, rch, ex, rex font-relative units
+  const chBox = document.createElement('div');
+  chBox.style.cssText = 'font-size: 16px; width: 64ch; max-width: 64ch;';
+  document.body.appendChild(chBox);
+  testing.expectEqual('512px', getComputedStyle(chBox).width);
+  testing.expectEqual('512px', getComputedStyle(chBox).maxWidth);
+  testing.expectEqual(512, chBox.getBoundingClientRect().width);
+
+  const sub = document.createElement('div');
+  sub.style.cssText = 'font-size: 20px; width: 10ch; height: 10ex; padding-left: 10rch; padding-top: 10rex;';
+  document.body.appendChild(sub);
+  testing.expectEqual('100px', getComputedStyle(sub).width);
+  testing.expectEqual('100px', getComputedStyle(sub).height);
+  testing.expectEqual('80px', getComputedStyle(sub).paddingLeft);
+  testing.expectEqual('80px', getComputedStyle(sub).paddingTop);
+
+  // Mixed-unit multi-translate() in transform + dynamic Y change (movedAcross)
+  const tr = document.createElement('div');
+  tr.style.cssText = 'position: absolute; left: 0; top: 0; width: 100px; height: 100px; transform: translateX(50%) translateX(10px) translateY(50%) translateY(10px);';
+  document.body.appendChild(tr);
+  const r1 = tr.getBoundingClientRect();
+  testing.expectEqual(60, r1.x);
+  testing.expectEqual(60, r1.y);
+  tr.style.transform = 'translateX(50%) translateX(10px) translateY(50%) translateY(30px)';
+  const r2 = tr.getBoundingClientRect();
+  testing.expectEqual(80, r2.y);
+
+  sh.remove();
+  chBox.remove();
+  sub.remove();
+  tr.remove();
+}
+</script>
