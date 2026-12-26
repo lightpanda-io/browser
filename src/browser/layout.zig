@@ -1306,6 +1306,25 @@ pub fn wrappedLeft(el: *Element, row: *Element, owner: *Frame) ?f64 {
     };
 }
 
+/// Whether a flex row's items have an order other than their source one:
+/// one of them has an order other than 0. False without a lookup on the
+/// pages that declare no order.
+pub fn rowIsOrdered(row: *Element, owner: *Frame) bool {
+    const style_manager = &owner._style_manager;
+    // flexRow first: it brings the rules up to date
+    _ = style_manager.flexRow(row) orelse return false;
+    if (style_manager.mayOrder() == false) {
+        return false;
+    }
+    var items: TreeWalker.FlatChildren = .init(row.asNode(), .{ .frame = owner });
+    while (nextFlexItem(&items, style_manager)) |el| {
+        if (style_manager.flexOrder(el) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The next child of a flex row that is one of its items: rendered and in flow.
 fn nextFlexItem(children: *TreeWalker.FlatChildren, style_manager: *StyleManager) ?*Element {
     while (children.next()) |node| {
