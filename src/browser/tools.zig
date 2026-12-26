@@ -1132,7 +1132,7 @@ fn navErrorNote(arena: std.mem.Allocator, frame: *const lp.Frame) !?[]const u8 {
     };
 }
 
-pub fn parseGotoSelector(arena: std.mem.Allocator, raw: []const u8) ToolError!lp.Session.Runner.WaitSelector {
+fn parseGotoSelector(arena: std.mem.Allocator, raw: []const u8) ToolError!lp.Session.Runner.WaitSelector {
     return lp.Session.Runner.parseWaitSelector(arena, raw) catch |err| switch (err) {
         error.OutOfMemory => ToolError.OutOfMemory,
         else => ToolError.InvalidSelector,
@@ -3072,6 +3072,7 @@ pub const StartedGoto = union(enum) {
         frame_id: u32,
         timeout_ms: u32,
         until: lp.Config.WaitUntil,
+        selector: ?lp.Session.Runner.WaitSelector = null,
     },
     /// What is wrong with the arguments; nothing was navigated.
     invalid: []const u8,
@@ -3191,22 +3192,25 @@ pub fn closePagesOpenedSince(arena: std.mem.Allocator, session: *lp.Session, reg
 /// valid.
 pub fn startGoto(
     arena: std.mem.Allocator,
+    selector_arena: std.mem.Allocator,
     session: *lp.Session,
     registry: *NodeRegistry,
     arguments: ?std.json.Value,
     receiver_frame_id: ?u32,
-    selector_validated: bool,
 ) ToolError!StartedGoto {
     const args = switch (try parsePreparedArgs(GotoParams, arena, .goto, arguments)) {
         .invalid => |result| return .{ .invalid = result.text },
         .ok => |args| args,
     };
-    if (!selector_validated) if (args.waitSelector) |raw| {
-        _ = parseGotoSelector(arena, raw) catch |err| switch (err) {
+    const selector: ?lp.Session.Runner.WaitSelector = if (args.waitSelector) |raw| blk: {
+        // parseWaitSelector borrows slices from its input; dupe into
+        // `selector_arena` so parsed slices outlive the per-call `arena`.
+        const owned = selector_arena.dupe(u8, raw) catch return ToolError.OutOfMemory;
+        break :blk parseGotoSelector(selector_arena, owned) catch |err| switch (err) {
             ToolError.InvalidSelector => return .{ .invalid = errorMessage(ToolError.InvalidSelector) },
             else => return err,
         };
-    };
+    } else null;
     // Only the page this `Page` object already shows: a fresh one has no url
     // of its own, even when another page is loaded.
     const base: ?*lp.Frame = liveFrame(session, receiver_frame_id);
@@ -3215,6 +3219,7 @@ pub fn startGoto(
         .frame_id = frame._frame_id,
         .timeout_ms = args.timeout orelse default_nav_timeout_ms,
         .until = args.waitUntil,
+        .selector = selector,
     } };
     if (receiver_frame_id) |fid| closePage(session, registry, fid);
     const page = try openPage(session, url);
@@ -3222,6 +3227,7 @@ pub fn startGoto(
         .frame_id = page.frame_id,
         .timeout_ms = args.timeout orelse default_nav_timeout_ms,
         .until = args.waitUntil,
+        .selector = selector,
     } };
 }
 
@@ -4415,7 +4421,7 @@ test "startGoto: a navigation that fails to start leaves no page behind" {
     const args = try std.json.parseFromSliceLeaky(std.json.Value, aa,
         \\{"url":"blob:http://localhost:9582/missing"}
     , .{});
-    try std.testing.expectError(ToolError.NavigationFailed, startGoto(aa, session, &registry, args, null, false));
+    try std.testing.expectError(ToolError.NavigationFailed, startGoto(aa, aa, session, &registry, args, null));
     try std.testing.expectEqual(pages, session.pages.items.len);
 }
 

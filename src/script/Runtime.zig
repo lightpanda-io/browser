@@ -753,22 +753,6 @@ fn invoke(self: *Runtime, tool: BrowserTool, info: *const v8.FunctionCallbackInf
     }
 }
 
-fn parsePendingSelector(self: *Runtime, args: ?std.json.Value) browser_tools.ToolError!?PendingSelector {
-    const obj = args orelse return null;
-    if (obj != .object) return null;
-    const ws = obj.object.get("waitSelector") orelse return null;
-    if (ws != .string) return null;
-
-    var arena: std.heap.ArenaAllocator = .init(self.allocator);
-    errdefer arena.deinit();
-    const aa = arena.allocator();
-    // parseWaitSelector borrows slices from its input; dupe into the selector's
-    // arena so it outlives `invoke`'s per-call arena.
-    const owned = aa.dupe(u8, ws.string) catch return error.OutOfMemory;
-    const parsed = try browser_tools.parseGotoSelector(aa, owned);
-    return .{ .arena = arena, .parsed = parsed };
-}
-
 /// Start the receiver Page's navigation and return a *pending* Promise of the
 /// page object; `driveAsync` settles it once the frame loads. This is what lets
 /// `Promise.all([a.goto(x), b.goto(y)])` fetch both in parallel.
@@ -789,14 +773,8 @@ fn invokeGoto(
         return self.rejectResolver(context, resolver, "navigation failed");
 
     const started_ms = lp.datetime.milliTimestamp(.awake);
-    // Pre-parse waitSelector before startGoto closes the current page or opens
-    // a new one, so an OOM or invalid selector never leaves an orphan page.
-    var pending_selector = self.parsePendingSelector(args) catch |err| {
-        const message = if (err == error.OutOfMemory) "out of memory" else browser_tools.errorMessage(error.InvalidSelector);
-        self.recordGoto(browser_tools.errorOutcome(err), started_ms);
-        return self.rejectResolver(context, resolver, message);
-    };
-    defer if (pending_selector) |*ps| ps.deinit();
+    var selector_arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer selector_arena.deinit();
 
     // Non-null on a re-goto: startGoto replaces only that page, not its siblings.
     const receiver_frame_id = self.receiverFrameId(context, info);
@@ -806,11 +784,12 @@ fn invokeGoto(
     const maybe_started: browser_tools.ToolError!browser_tools.StartedGoto = blk: {
         self.session.browser.env.isolate.enter();
         defer self.session.browser.env.isolate.exit();
-        break :blk browser_tools.startGoto(arena, self.session, self.registry, args, receiver_frame_id, pending_selector != null);
+        break :blk browser_tools.startGoto(arena, selector_arena.allocator(), self.session, self.registry, args, receiver_frame_id);
     };
     const started = switch (maybe_started catch |err| {
+        const message = if (err == error.OutOfMemory) "out of memory" else "navigation failed";
         self.recordGoto(browser_tools.errorOutcome(err), started_ms);
-        return self.rejectResolver(context, resolver, "navigation failed");
+        return self.rejectResolver(context, resolver, message);
     }) {
         .started => |started| started,
         .invalid => |message| {
@@ -826,9 +805,9 @@ fn invokeGoto(
         .deadline_ms = self.elapsedMs() + started.timeout_ms,
         .until = started.until,
         .started_ms = started_ms,
-        .selector = pending_selector,
+        .selector = if (started.selector) |parsed| .{ .arena = selector_arena, .parsed = parsed } else null,
     };
-    pending_selector = null;
+    if (pending.selector != null) selector_arena = .init(self.allocator);
     v8.v8__Global__New(self.env.isolate.handle, resolver, &pending.resolver);
     v8.v8__Global__New(self.env.isolate.handle, this, &pending.receiver);
     self.pending_gotos.append(self.allocator, pending) catch {
@@ -3171,6 +3150,10 @@ test "agent script runtime: page.goto waitSelector returns before hanging load a
         \\// Delayed element added by a timer matches before the hanging script finishes.
         \\await page.goto({ url, waitSelector: "#late", timeout: 1200 });
         \\if (page.extract({ late: "#late" }).late !== "Late") throw new Error("missing #late");
+        \\
+        \\// Normalized key casing (WaitSelector) still goes through parsePreparedArgs and populates the wait selector.
+        \\await page.goto({ url, WaitSelector: "#late", timeout: 1200 });
+        \\if (page.extract({ late: "#late" }).late !== "Late") throw new Error("WaitSelector did not wait for #late");
         \\
         \\// Unmatched selector rejects with a timeout message, while keeping the partial page readable (#5418).
         \\const timeoutErr = await page.goto({ url, waitSelector: "#missing", timeout: 150 }).then(
