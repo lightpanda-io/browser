@@ -1197,7 +1197,7 @@ fn writePreLine(s: []const u8, state: *InnerTextState) !void {
 
 // Maps `text` in place. For `capitalize`, `in_word_before` says whether the
 // output before `text` ends inside a word.
-fn applyTextTransform(text: []u8, transform: TextTransform, in_word_before: bool) void {
+pub fn applyTextTransform(text: []u8, transform: TextTransform, in_word_before: bool) void {
     var in_word = in_word_before;
     var i: usize = 0;
     while (i < text.len) {
@@ -1242,7 +1242,7 @@ fn applyTextTransform(text: []u8, transform: TextTransform, in_word_before: bool
 }
 
 // Whether `text` ends inside a word, given whether the output before it did.
-fn endsInWord(text: []const u8, in_word_before: bool) bool {
+pub fn endsInWord(text: []const u8, in_word_before: bool) bool {
     var end = text.len;
     while (end > 0) {
         var start = end - 1;
