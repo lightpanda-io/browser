@@ -50,9 +50,15 @@ pub fn init(session: *Session, _: Opts) Runner {
     };
 }
 
+pub const WaitSelector = []const Selector.Selector;
+
 pub const WaitCondition = struct {
     frame_id: u32,
     until: lp.Config.WaitUntil = .done,
+    /// Optional parsed CSS selector to wait for instead of `until`. Matches as
+    /// soon as an element exists in the document, even while late subresources
+    /// keep `load` pending.
+    selector: ?WaitSelector = null,
     /// Also complete once the page's popup count exceeds this. A
     /// navigation's replacement page starts with no popups, so there `until`
     /// alone bounds the wait.
@@ -316,17 +322,46 @@ fn _tick(self: *Runner, comptime is_cdp: bool, timeout_ms: u32, conditions: []Wa
                 condition.status = .{ .err = err };
             },
             .raw_done => {
-                condition.status = .complete;
+                if (condition.selector != null) {
+                    if (network_idle) {
+                        condition.status = .{ .err = error.NotHtmlDocument };
+                    } else {
+                        want_http_tick = true;
+                    }
+                } else {
+                    condition.status = .complete;
+                }
             },
-            .pre, .raw, .text, .image, .download => {
+            .text, .image, .download => {
+                if (condition.selector != null and network_idle) {
+                    condition.status = .{ .err = error.NotHtmlDocument };
+                } else if (condition.selector == null and network_idle) {
+                    condition.status = .complete;
+                } else {
+                    want_http_tick = true;
+                }
+            },
+            .pre, .raw => {
                 // Includes pending: another client may hold every connection.
-                if (network_idle) {
+                if (condition.selector == null and network_idle) {
                     condition.status = .complete;
                 } else {
                     want_http_tick = true;
                 }
             },
             .html, .complete => {
+                if (condition.selector) |sel| {
+                    const found = matchSelector(sel, frame) catch |err| {
+                        condition.status = .{ .err = err };
+                        continue;
+                    };
+                    if (found != null and frame._queued_navigation == null) {
+                        condition.status = .complete;
+                    } else {
+                        want_http_tick = true;
+                    }
+                    continue;
+                }
                 const no_root_navigation = frame._queued_navigation == null;
                 const page_done = is_done and no_root_navigation;
                 const met = switch (condition.until) {
@@ -421,24 +456,37 @@ pub fn waitUntil(self: *Runner, frame_id: u32, timeout_ms: u32, condition: anyty
     }
 }
 
-pub fn waitForSelector(self: *Runner, frame_id: u32, input: [:0]const u8, timeout_ms: u32) !*Node.Element {
-    if (input.len == 0) {
+/// Parse and validate a CSS selector for waiting. Rejects empty/whitespace-only
+/// input and selector lists that contain only pseudo-elements. The returned
+/// selector may borrow slices from `input`, so `input` must outlive it.
+pub fn parseWaitSelector(allocator: std.mem.Allocator, input: []const u8) !WaitSelector {
+    const trimmed = std.mem.trim(u8, input, &std.ascii.whitespace);
+    if (trimmed.len == 0) {
         return error.SyntaxError;
     }
 
-    const arena = try self.session.getArena("Runner.waitForSelector");
-    defer arena.release();
-
-    const selector = try SelectorParser.parseAll(arena.allocator(), input);
+    const selector = try SelectorParser.parseAll(allocator, trimmed);
     for (selector) |s| {
         if (s.hasPseudoElement() == false) {
             break;
         }
     } else return error.InvalidSelector;
+    return selector;
+}
+
+pub fn waitForSelector(self: *Runner, frame_id: u32, input: [:0]const u8, timeout_ms: u32) !*Node.Element {
+    const arena = try self.session.getArena("Runner.waitForSelector");
+    defer arena.release();
+
+    const selector = try parseWaitSelector(arena.allocator(), input);
 
     var match: SelectorMatch = .{ .session = self.session, .frame_id = frame_id, .selector = selector };
     try self.waitUntil(frame_id, timeout_ms, &match);
     return match.found.?;
+}
+
+fn matchSelector(selector: WaitSelector, frame: *Frame) !?*Node.Element {
+    return Selector.query(selector, frame.document.asNode(), frame);
 }
 
 const SelectorMatch = struct {
@@ -450,7 +498,7 @@ const SelectorMatch = struct {
     fn met(self: *SelectorMatch) !bool {
         const page = self.session.pendingOrLivePage(self.frame_id) orelse return error.FrameNotFound;
         const frame = &page.frame;
-        self.found = try Selector.query(self.selector, frame.document.asNode(), frame);
+        self.found = try matchSelector(self.selector, frame);
         return self.found != null;
     }
 };
