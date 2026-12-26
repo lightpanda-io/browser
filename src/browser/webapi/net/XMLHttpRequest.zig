@@ -1108,6 +1108,7 @@ fn parseMethod(method: []const u8) !http.Method {
     if (std.ascii.eqlIgnoreCase(method, "options")) return .OPTIONS;
     if (std.ascii.eqlIgnoreCase(method, "patch")) return .PATCH;
     if (std.ascii.eqlIgnoreCase(method, "propfind")) return .PROPFIND;
+    if (std.ascii.eqlIgnoreCase(method, "query")) return .QUERY;
     return error.InvalidMethod;
 }
 
@@ -1159,6 +1160,8 @@ test "parseMethod: accepts known methods case-insensitively" {
     try testing.expectEqual(.OPTIONS, try parseMethod("options"));
     try testing.expectEqual(.PATCH, try parseMethod("patch"));
     try testing.expectEqual(.PROPFIND, try parseMethod("propfind"));
+    try testing.expectEqual(.QUERY, try parseMethod("QUERY"));
+    try testing.expectEqual(.QUERY, try parseMethod("query"));
 }
 
 test "WebApi: XHR" {
