@@ -458,8 +458,8 @@ pub const ToolResult = struct {
     /// What an in-band failure was, when something names it. Implies
     /// `is_error`; without it a client sees `tool_error`.
     failure: ?ErrorCode = null,
-    /// Non-fatal diagnostic (e.g. partial `extract` misses) for callers that
-    /// surface warnings out-of-band without altering `text`.
+    /// Non-fatal diagnostic (e.g. partial `extract` misses). Currently only
+    /// `Runtime.zig` reads it; MCP leaves `text` as pure JSON.
     warning: ?[]const u8 = null,
 
     pub fn errorCode(self: *const ToolResult) ?ErrorCode {
@@ -940,10 +940,13 @@ pub fn extract(
     const page = try ensurePage(arena, session, registry, url, timeout);
     var result = try runEval(arena, page, script, null, .default, .text);
     if (!result.is_error) {
+        // JSON.stringify escapes newlines, so a raw '\n' is always our delimiter.
         if (std.mem.findScalar(u8, result.text, '\n')) |nl| {
             const missed_json = result.text[0..nl];
-            result.text = result.text[nl + 1 ..];
-            result.warning = try formatMissedExtractFields(arena, missed_json);
+            if (try formatMissedExtractFields(arena, missed_json)) |warning| {
+                result.text = result.text[nl + 1 ..];
+                result.warning = warning;
+            }
         }
         // Checked here, on the full text: callers cap what they pass on.
         result.no_data = isEmptyJson(arena, result.text);
@@ -955,11 +958,15 @@ fn formatMissedExtractFields(arena: std.mem.Allocator, missed_json: []const u8) 
     const fields = std.json.parseFromSliceLeaky([]const []const u8, arena, missed_json, .{}) catch |err|
         return if (err == error.OutOfMemory) ToolError.OutOfMemory else null;
     if (fields.len == 0) return null;
-    const joined = std.mem.join(arena, ", ", fields) catch return ToolError.OutOfMemory;
-    return arena.print("warning: page.extract: selector matched no element for {s}: {s}", .{
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    aw.writer.print("extract: selector matched no element for {s}: ", .{
         if (fields.len == 1) "field" else "fields",
-        joined,
     }) catch return ToolError.OutOfMemory;
+    for (fields, 0..) |field, i| {
+        if (i > 0) aw.writer.writeAll(", ") catch return ToolError.OutOfMemory;
+        aw.writer.writeAll(field) catch return ToolError.OutOfMemory;
+    }
+    return aw.written();
 }
 
 /// JSON with no data in it: `null`, `""`, or arrays and objects made only of
@@ -1013,11 +1020,11 @@ const schema_walker_prefix =
     \\    }
     \\    return m.textContent.trim();
     \\  }
-    \\  function ext(el, v, path, onMiss){
+    \\  function ext(el, v, path, missed, key){
     \\    if (typeof v === 'string') {
     \\      if (v === '') return el.textContent.trim();
     \\      const m = query(el, v, false, path);
-    \\      if (!m) { if (onMiss) onMiss(); return null; }
+    \\      if (!m) { if (missed) missed.push(key); return null; }
     \\      return m.textContent.trim();
     \\    }
     \\    if (Array.isArray(v)) {
@@ -1028,14 +1035,15 @@ const schema_walker_prefix =
     \\      return matches.map(function(m){ return valueOf(m, inner, item); });
     \\    }
     \\    const t = v.selector ? query(el, v.selector, false, path) : el;
-    \\    if (!t) { if (onMiss) onMiss(); return null; }
+    \\    if (!t) { if (missed) missed.push(key); return null; }
     \\    return valueOf(t, v, path);
     \\  }
     \\  const out = {};
     \\  let any = false;
     \\  const missed = [];
     \\  for (const k in schema) {
-    \\    out[k] = ext(document, schema[k], k, function(){ missed.push(k); });
+    \\    // Only top-level fields pass `missed`, so nested fields do not warn.
+    \\    out[k] = ext(document, schema[k], k, missed, k);
     \\    const v = out[k];
     \\    // A resolved array — even empty — is a real result (e.g. a page with
     \\    // zero comments); only an all-null schema means every selector missed.

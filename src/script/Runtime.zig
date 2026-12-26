@@ -663,7 +663,13 @@ fn invoke(self: *Runtime, tool: BrowserTool, info: *const v8.FunctionCallbackInf
 
     switch (result) {
         .ok => |ok| {
-            if (ok.warning) |warning| self.writeConsoleLine(.warn, warning);
+            if (ok.warning) |warning| {
+                const msg = if (std.mem.startsWith(u8, warning, "extract: "))
+                    arena.print("warning: page.{s}", .{warning}) catch return self.throwError("out of memory")
+                else
+                    warning;
+                self.writeConsoleLine(.warn, msg);
+            }
             if (!tool.returnsJson()) return self.setReturnString(info, ok.text);
             const json = if (tool == .extract) self.normalizeExtractReturnJson(arena, ok.text) catch |err| switch (err) {
                 error.OutOfMemory => return self.throwError("out of memory"),
@@ -2329,6 +2335,20 @@ test "agent script runtime: extract warns on partial selector misses" {
     );
     try testing.expectString(
         "warning: page.extract: selector matched no element for fields: availability, missingObj\n",
+        sink.written(),
+    );
+    sink.clearRetainingCapacity();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\const single = page.extract({ button: "#btn", price: ".price" });
+        \\if (single.button !== "Click Me" || single.price !== null) {
+        \\  throw new Error("unexpected single miss extract: " + JSON.stringify(single));
+        \\}
+    );
+    try testing.expectString(
+        "warning: page.extract: selector matched no element for field: price\n",
         sink.written(),
     );
     sink.clearRetainingCapacity();
