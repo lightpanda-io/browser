@@ -62,7 +62,7 @@ pub fn show(self: *Dialog, frame: *Frame) !void {
 }
 
 /// https://html.spec.whatwg.org/multipage/interactive-elements.html#dom-dialog-showmodal
-fn showModal(self: *Dialog, frame: *Frame) !void {
+pub fn showModal(self: *Dialog, frame: *Frame) !void {
     const node = self.asNode();
     // The dialog's own document, which isn't the caller's for a cross-frame call.
     const modal_dialogs = &node.getDocument(frame)._modal_dialogs;
@@ -123,14 +123,16 @@ fn focusOnOpen(self: *Dialog, frame: *Frame) !void {
 /// which picks the topmost close watcher): fire `cancel` and, unless a listener
 /// cancels it, close without changing returnValue. Chrome makes `cancel`
 /// cancelable only with history-action user activation; that isn't tracked,
-/// so it always is.
-pub fn requestClose(self: *Dialog, frame: *Frame) !void {
+/// so it always is. `return_value`: requestClose()'s and a request-close
+/// command's, which a cancel listener can still refuse.
+pub fn requestClose(self: *Dialog, return_value: ?[]const u8, frame: *Frame) !void {
+    if (!self.getOpen()) return;
     const event = try Event.init("cancel", .{ .bubbles = false, .cancelable = true }, frame.page);
     if (try frame._event_manager.dispatchCancelable(self.asElement().asEventTarget(), event)) {
         return;
     }
     // A cancel listener may already have closed it; close() is then a no-op.
-    try self.close(null, frame);
+    try self.close(return_value, frame);
 }
 
 /// Whether the dialog is in its document's modal stack, i.e. matches `:modal`.
@@ -224,6 +226,7 @@ pub const JsApi = struct {
     pub const show = bridge.function(Dialog.show, .{});
     pub const showModal = bridge.function(Dialog.showModal, .{});
     pub const close = bridge.function(Dialog.close, .{});
+    pub const requestClose = bridge.function(Dialog.requestClose, .{});
 };
 
 const testing = @import("../../../../testing.zig");

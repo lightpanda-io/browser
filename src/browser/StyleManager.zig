@@ -1138,13 +1138,14 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
         .lang => &.{"lang"},
         .disabled, .enabled => &.{"disabled"},
         .checked => &.{ "checked", "selected" },
-        .default => &.{ "checked", "selected", "form" },
+        .default => &.{ "checked", "selected", "form", "command", "commandfor" },
         .required, .optional => &.{ "required", "readonly", "disabled" },
         .read_only, .read_write => &.{ "readonly", "disabled", "contenteditable" },
         // Constraint validation (ValidityState); a form or fieldset checks
         // the controls under it, name groups radios. checked, selected and
         // value set a control's state while the user hasn't touched it.
-        .valid, .invalid, .in_range, .out_of_range => &.{ "required", "readonly", "disabled", "pattern", "min", "max", "step", "minlength", "maxlength", "multiple", "value", "checked", "selected", "form", "name" },
+        // command and commandfor make a button no submit button.
+        .valid, .invalid, .in_range, .out_of_range => &.{ "required", "readonly", "disabled", "pattern", "min", "max", "step", "minlength", "maxlength", "multiple", "value", "checked", "selected", "form", "name", "command", "commandfor" },
         // Element state, the tree, or always_read (:target reads id)
         .modal, .popover_open, .indeterminate, .placeholder_shown, .hover, .active, .focus, .focus_within, .focus_visible, .visited, .host, .target, .root, .scope, .empty, .first_child, .last_child, .only_child, .first_of_type, .last_of_type, .only_of_type, .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .defined => &.{},
         // Walked by collectCompoundAttributeNames

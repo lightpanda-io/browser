@@ -1868,15 +1868,7 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
         },
         .button => {
             if (element.isDisabled()) return;
-            const button = html_element.subtype(Element.Html.Button);
-            const typ = button.getType();
-            if (!std.mem.eql(u8, typ, "button")) {
-                if (button.getForm()) |form| {
-                    if (std.mem.eql(u8, typ, "reset")) return form.reset(frame);
-                    return frame.submitForm(element, form, .{ .user_initiated = user_initiated });
-                }
-            }
-            return popover.runInvokerActivation(html_element, button._popover_target, frame);
+            return html_element.subtype(Element.Html.Button).activate(user_initiated, frame);
         },
         .label => {
             const label = html_element.subtype(Element.Html.Label);

@@ -1106,12 +1106,13 @@ fn viewportPoint(x: f64, y: f64, frame: *Frame) ?ViewportPoint {
 // The spec's retarget: climbs out of shadow trees until `element` is in a tree
 // that `scope` is in or inside of. A hit in a shadow tree nested in `scope`'s
 // reports its host in `scope`'s tree; a hit outside it is returned as is.
-fn retarget(element: *Element, scope: *Node) *Element {
+// A null scope climbs out of every shadow tree.
+pub fn retarget(element: *Element, scope: ?*Node) *Element {
     var current = element;
     while (current.asNode().containingShadowRoot()) |shadow| {
-        if (shadow.asNode().isHostIncludingInclusiveAncestorOf(scope)) {
+        if (scope) |s| if (shadow.asNode().isHostIncludingInclusiveAncestorOf(s)) {
             break;
-        }
+        };
         current = shadow._host;
     }
     return current;

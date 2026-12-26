@@ -30,6 +30,8 @@ const HtmlElement = @import("../Html.zig");
 const popover = @import("../popover.zig");
 
 const Form = @import("Form.zig");
+const Dialog = @import("Dialog.zig");
+const CommandEvent = @import("../../event/CommandEvent.zig");
 const ValidityState = @import("ValidityState.zig");
 
 const Button = @This();
@@ -40,6 +42,7 @@ _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
 _custom_validity: ?[]const u8 = null,
 _validity: ?*ValidityState = null,
 _popover_target: ?*Element = null,
+_command_for: ?*Element = null,
 
 pub fn asElement(self: *Button) *Element {
     return Factory.protoOf(self).asElement();
@@ -51,15 +54,187 @@ pub fn asNode(self: *Button) *Node {
     return self.asElement().asNode();
 }
 
+// The type attribute's state: a missing or invalid value is Auto, which is a
+// submit button unless the button has a command.
+const TypeState = enum { submit, reset, button, auto };
+
+fn typeState(self: *const Button) TypeState {
+    const value = self.asConstElement().getAttributeInterned("type") orelse return .auto;
+    inline for (.{ TypeState.submit, TypeState.reset, TypeState.button }) |state| {
+        if (std.ascii.eqlIgnoreCase(value, @tagName(state))) {
+            return state;
+        }
+    }
+    return .auto;
+}
+
+/// https://html.spec.whatwg.org/multipage/form-elements.html#concept-submit-button
+pub fn isSubmitButton(self: *const Button) bool {
+    return switch (self.typeState()) {
+        .submit => true,
+        .reset, .button => false,
+        .auto => {
+            const el = self.asConstElement();
+            if (el.getAttributeSafe(comptime .wrap("command")) != null or el.getAttributeSafe(comptime .wrap("commandfor")) != null) {
+                return false;
+            }
+            const parent = @constCast(el).asNode().parentNode() orelse return true;
+            const parent_el = parent.is(Element) orelse return true;
+            return parent_el.getTag() != .select;
+        },
+    };
+}
+
 pub fn getType(self: *const Button) []const u8 {
-    const value = self.asConstElement().getAttributeInterned("type") orelse return "submit";
-    if (std.ascii.eqlIgnoreCase(value, "reset")) {
-        return "reset";
+    if (self.isSubmitButton()) {
+        return "submit";
     }
-    if (std.ascii.eqlIgnoreCase(value, "button")) {
-        return "button";
+    return switch (self.typeState()) {
+        .reset => "reset",
+        else => "button",
+    };
+}
+
+fn setType(self: *Button, value: []const u8, frame: *Frame) !void {
+    try self.asElement().setAttribute(.wrap("type"), .wrap(value), frame);
+}
+
+/// The command attribute's state
+/// (https://html.spec.whatwg.org/multipage/form-elements.html#attr-button-command).
+const Command = enum {
+    @"toggle-popover",
+    @"show-popover",
+    @"hide-popover",
+    close,
+    @"request-close",
+    @"show-modal",
+    custom,
+    unknown,
+
+    fn parse(value_: ?[]const u8) Command {
+        const value = value_ orelse return .unknown;
+        if (std.mem.startsWith(u8, value, "--")) {
+            return .custom;
+        }
+        inline for (.{ Command.@"toggle-popover", .@"show-popover", .@"hide-popover", .close, .@"request-close", .@"show-modal" }) |command| {
+            if (std.ascii.eqlIgnoreCase(value, @tagName(command))) {
+                return command;
+            }
+        }
+        return .unknown;
     }
-    return "submit";
+
+    fn isPopover(self: Command) bool {
+        return switch (self) {
+            .@"toggle-popover", .@"show-popover", .@"hide-popover" => true,
+            else => false,
+        };
+    }
+};
+
+fn getCommand(self: *const Button) []const u8 {
+    const value = self.asConstElement().getAttributeSafe(comptime .wrap("command"));
+    return switch (Command.parse(value)) {
+        .custom => value.?,
+        .unknown => "",
+        inline else => |command| @tagName(command),
+    };
+}
+
+fn setCommand(self: *Button, value: []const u8, frame: *Frame) !void {
+    try self.asElement().setAttribute(.wrap("command"), .wrap(value), frame);
+}
+
+fn getCommandForElement(self: *Button) ?*Element {
+    return popover.associatedElement(self.asNode(), self._command_for, "commandfor");
+}
+
+fn setCommandForElement(self: *Button, value: ?*Element, frame: *Frame) !void {
+    self._command_for = value;
+    if (value == null) {
+        try self.asElement().removeAttribute(.wrap("commandfor"), frame);
+    } else {
+        try self.asElement().setAttribute(.wrap("commandfor"), .wrap(""), frame);
+    }
+}
+
+/// The button's activation behavior, past its disabled check
+/// (https://html.spec.whatwg.org/multipage/form-elements.html#the-button-element:activation-behaviour):
+/// a form owner's submit or reset, else its command, else its popover target.
+pub fn activate(self: *Button, user_initiated: bool, frame: *Frame) !void {
+    if (self.getForm()) |form| {
+        if (self.isSubmitButton()) {
+            return frame.submitForm(self.asElement(), form, .{ .user_initiated = user_initiated });
+        }
+        switch (self.typeState()) {
+            .reset => return form.reset(frame),
+            // A command button in a form does nothing, for compatibility
+            // (https://github.com/whatwg/html/issues/10832)
+            .auto => return,
+            else => {},
+        }
+    }
+    if (self.getCommandForElement()) |target| {
+        return self.runCommand(target, frame);
+    }
+    return popover.runInvokerActivation(Factory.protoOf(self), self._popover_target, frame);
+}
+
+fn runCommand(self: *Button, target: *Element, frame: *Frame) !void {
+    const command = Command.parse(self.asElement().getAttributeSafe(comptime .wrap("command")));
+    // Whether the target takes the command: a custom one goes to any element;
+    // the popover ones to any HTML element; the others to a dialog.
+    switch (command) {
+        .unknown => return,
+        .custom => {},
+        else => {
+            if (target.is(Element.Html) == null) return;
+            if (!command.isPopover() and target.is(Dialog) == null) return;
+        },
+    }
+
+    // Composed as in Chrome: the source is retargeted, not hidden
+    const event = (try CommandEvent.initTrusted(comptime .wrap("command"), .{
+        .cancelable = true,
+        .composed = true,
+        .source = self.asElement(),
+        .command = self.getCommand(),
+    }, frame)).asEvent();
+    // canceled
+    if (try frame._event_manager.dispatchCancelable(target.asEventTarget(), event)) {
+        return;
+    }
+    if (!target.asNode().isConnected()) {
+        return;
+    }
+
+    const result: anyerror!void = switch (command) {
+        .custom, .unknown => {},
+        .@"hide-popover", .@"show-popover", .@"toggle-popover" => blk: {
+            if (popover.getState(target) == null) break :blk;
+            const open = popover.isOpen(target, frame);
+            break :blk switch (command) {
+                .@"hide-popover" => if (open) popover.hide(target, frame),
+                .@"show-popover" => if (!open) popover.show(target, frame),
+                else => if (open) popover.hide(target, frame) else popover.show(target, frame),
+            };
+        },
+        .close, .@"request-close", .@"show-modal" => blk: {
+            const dialog = target.is(Dialog).?;
+            if (popover.isOpen(target, frame)) break :blk;
+            const value = self.asElement().getAttributeInterned("value");
+            break :blk switch (command) {
+                .close => dialog.close(value, frame),
+                .@"request-close" => dialog.requestClose(value, frame),
+                else => if (!dialog.getOpen()) dialog.showModal(frame),
+            };
+        },
+    };
+    // as with popovertarget, a target that can't take it is left as it is
+    result catch |err| switch (err) {
+        error.InvalidStateError, error.NotSupported => {},
+        else => return err,
+    };
 }
 
 pub fn getForm(self: *Button) ?*Form {
@@ -131,7 +306,7 @@ fn setFormNoValidate(self: *Button, value: bool, frame: *Frame) !void {
 
 pub fn getWillValidate(self: *const Button) bool {
     if (self.asConstElement().isDisabled()) return false;
-    return std.mem.eql(u8, self.getType(), "submit");
+    return self.isSubmitButton();
 }
 
 fn getValidity(self: *Button, frame: *Frame) !*ValidityState {
@@ -210,7 +385,9 @@ pub const JsApi = struct {
     pub const formNoValidate = bridge.accessor(Button.getFormNoValidate, Button.setFormNoValidate, .{ .ce_reactions = true });
     pub const formTarget = reflect.string("formtarget");
     pub const value = reflect.string("value");
-    pub const @"type" = reflect.enumerated("type", &.{ "submit", "reset", "button" }, .{ .missing = "submit" });
+    pub const @"type" = bridge.accessor(Button.getType, Button.setType, .{ .ce_reactions = true });
+    pub const command = bridge.accessor(Button.getCommand, Button.setCommand, .{ .ce_reactions = true });
+    pub const commandForElement = bridge.accessor(Button.getCommandForElement, Button.setCommandForElement, .{ .ce_reactions = true });
     pub const labels = bridge.accessor(Button.getLabels, null, .{});
     pub const popoverTargetElement = bridge.accessor(Button.getPopoverTargetElement, Button.setPopoverTargetElement, .{ .ce_reactions = true });
     pub const popoverTargetAction = bridge.accessor(Button.getPopoverTargetAction, Button.setPopoverTargetAction, .{ .ce_reactions = true });
@@ -231,4 +408,8 @@ pub const Build = struct {
 const testing = @import("../../../../testing.zig");
 test "WebApi: HTML.Button" {
     try testing.htmlRunner("element/html/button.html", .{});
+}
+
+test "WebApi: HTML.Button command" {
+    try testing.htmlRunner("element/html/button_command.html", .{});
 }
