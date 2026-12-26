@@ -300,8 +300,9 @@
     \\          thinking/reasoning knob. Default: low in the REPL (snappy turns),
     \\          medium in one-shot --task mode, unless the provider sets its own
     \\          default (Mistral defaults to none, as its default model rejects
-    \\          effort). In the REPL, use /effort to change it.
-    \\          Allowed values: none, minimal, low, medium, high, xhigh.
+    \\          effort). In the REPL, use /effort to change it. `null` sends no
+    \\          effort field, so the model's own default applies.
+    \\          Allowed values: null, none, minimal, low, medium, high, xhigh.
     \\  --list-models
     \\          Print the model IDs usable with `agent` for --provider, one per
     \\          line, sorted, and exit. Auto-detects the provider from env when
@@ -356,9 +357,10 @@
     \\  --search-engine <ENGINE>
     \\          Which web search API the `search` tool uses. Default: auto,
     \\          which takes the first with a key in the environment, in the
-    \\          order brave, tavily, exa, keenable. `keenable` also works with
-    \\          no key at all, through a rate-limited public endpoint.
-    \\          Allowed values: auto, brave, tavily, exa, keenable.
+    \\          order brave, tavily, exa, parallel, keenable. `keenable` also
+    \\          works with no key at all, through a rate-limited public
+    \\          endpoint.
+    \\          Allowed values: auto, brave, tavily, exa, parallel, keenable.
     \\  --system-prompt <STRING>
     \\          Override the default system prompt.
     \\  --task <STRING>
