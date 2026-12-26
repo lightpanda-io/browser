@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+<dialog id=d>d</dialog>
+
+<script id=closed_by>
+{
+  // The closedby attribute, or by default closerequest for a modal dialog
+  // and none for another
+  const d = $('#d');
+  testing.expectEqual('none', d.closedBy);
+  d.showModal();
+  testing.expectEqual('closerequest', d.closedBy);
+  d.close();
+  d.setAttribute('closedby', 'ANY');
+  testing.expectEqual('any', d.closedBy);
+  d.closedBy = 'nonsense';
+  testing.expectEqual('nonsense', d.getAttribute('closedby'));
+  testing.expectEqual('none', d.closedBy);
+  d.closedBy = 'closerequest';
+  testing.expectEqual('closerequest', d.closedBy);
+  d.removeAttribute('closedby');
+}
+</script>
+
+<script id=request_close>
+{
+  const d = $('#d');
+  const log = [];
+  let prevent = false;
+  let again = false;
+  d.addEventListener('cancel', (e) => {
+    log.push('cancel:' + e.cancelable);
+    if (again) d.requestClose('inner');
+    if (prevent) e.preventDefault();
+  });
+  d.addEventListener('close', () => log.push('close'));
+
+  // Not open: nothing
+  d.requestClose();
+  testing.expectEqual('', log.join());
+
+  // cancel, then closed with the return value
+  d.show();
+  d.returnValue = 'before';
+  d.requestClose('after');
+  testing.expectEqual(false, d.open);
+  testing.expectEqual('after', d.returnValue);
+  testing.expectEqual('cancel:true', log.join());
+
+  // Without one, returnValue is left
+  d.showModal();
+  d.requestClose();
+  testing.expectEqual(false, d.open);
+  testing.expectEqual('after', d.returnValue);
+
+  // A canceled cancel keeps it open and the return value as it was
+  prevent = true;
+  d.show();
+  d.requestClose('nope');
+  testing.expectEqual(true, d.open);
+  testing.expectEqual('after', d.returnValue);
+  prevent = false;
+  d.close();
+
+  // closedby none doesn't stop it
+  d.closedBy = 'none';
+  d.showModal();
+  d.requestClose();
+  testing.expectEqual(false, d.open);
+  d.removeAttribute('closedby');
+
+  // From a cancel listener it fires no second cancel. Returning, it turns
+  // off the close watcher requestClose() enabled: a dialog that closedby
+  // doesn't let close stays open, one that does closes.
+  log.length = 0;
+  again = true;
+  d.show();
+  d.requestClose('outer');
+  testing.expectEqual(true, d.open);
+  testing.expectEqual('after', d.returnValue);
+  testing.expectEqual('cancel:true', log.join());
+  d.close();
+  d.closedBy = 'any';
+  d.show();
+  d.requestClose('outer');
+  again = false;
+  // with the return value of the last requestClose()
+  testing.expectEqual(false, d.open);
+  testing.expectEqual('inner', d.returnValue);
+  d.removeAttribute('closedby');
+
+  // A disconnected dialog stays open
+  const lone = document.createElement('dialog');
+  lone.setAttribute('open', '');
+  lone.requestClose();
+  testing.expectEqual(true, lone.open);
+}
+</script>
+
+<script id=close_event type=module>
+  const state = await testing.async();
+  // close is queued: it comes after requestClose returns
+  const d = $('#d');
+  // the ones the scripts above queued first
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  let closed = 0;
+  d.addEventListener('close', () => closed++);
+  d.show();
+  d.requestClose();
+  const sync = closed;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(0, sync);
+    testing.expectEqual(1, closed);
+  });
+</script>
