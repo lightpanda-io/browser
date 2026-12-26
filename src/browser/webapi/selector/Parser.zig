@@ -252,7 +252,7 @@ fn compoundNeverMatches(compound: Selector.Compound) bool {
             .never => return true,
             .pseudo_class => |pseudo| switch (pseudo) {
                 // Unsupported interaction states and history
-                .active, .focus_visible, .visited => return true,
+                .active, .visited => return true,
                 .host_matching => |argument| {
                     if (compoundNeverMatches(argument)) {
                         return true;
@@ -2477,7 +2477,7 @@ test "Selector: Parser flags a selector no element can match" {
         .{ "a:hover", false },
         .{ "a:active", true },
         .{ ".a:active", true },
-        .{ ":focus-visible", true },
+        .{ ":focus-visible", false },
         .{ "a:visited", true },
         // the host, from its shadow tree's sheets
         .{ ":host", false },
