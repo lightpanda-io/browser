@@ -168,6 +168,26 @@ pub fn isDefault(id: []const u8) bool {
     return std.mem.eql(u8, id, default_session_id);
 }
 
+pub const Termination = enum {
+    none,
+    /// Cleared so later MCP calls can run JavaScript again.
+    watchdog,
+    /// The isolate hit the JS heap limit, so termination stays armed instead
+    /// of resetting and risking a crash on the exhausted heap.
+    heap_limit,
+};
+
+/// Clear a pending watchdog termination while the isolate is entered, so later
+/// MCP calls can run JavaScript again. Leaves termination armed when
+/// `onNearHeapLimit` fired.
+pub fn clearTerminated(entry: *lp.ToolSession) Termination {
+    const env = &entry.browser.env;
+    if (env.heapLimitReached()) return .heap_limit;
+    if (!env.terminatePending()) return .none;
+    env.cancelTerminate();
+    return .watchdog;
+}
+
 /// Pump the session's pending transfers and return how long the
 /// caller may block before pumping again. See `Session.idleSlice`.
 pub fn idle(self: *Self) u31 {
@@ -176,6 +196,7 @@ pub fn idle(self: *Self) u31 {
     const entry = self.active_session;
     entry.enterIsolate();
     defer entry.exitIsolate();
+    defer _ = clearTerminated(entry);
     return entry.session.idleSlice();
 }
 
@@ -258,6 +279,8 @@ pub fn handleToolCall(self: *Self, arena: std.mem.Allocator, req: protocol.Reque
     const entry = self.active_session;
     entry.enterIsolate();
     defer entry.exitIsolate();
+    _ = clearTerminated(entry);
+    defer _ = clearTerminated(entry);
     return tools.handleCall(self, arena, req);
 }
 
@@ -367,6 +390,8 @@ pub fn handleResourceRead(self: *Self, arena: std.mem.Allocator, req: protocol.R
     const entry = self.active_session;
     entry.enterIsolate();
     defer entry.exitIsolate();
+    _ = clearTerminated(entry);
+    defer _ = clearTerminated(entry);
     return resources.handleRead(self, arena, req);
 }
 
