@@ -123,7 +123,7 @@ const PendingEvaluate = struct {
 
 /// What reporting an evaluate needs once it settles.
 const EvaluateCall = struct {
-    frame_id: u32,
+    frame_id: ?u32,
     args: ?std.json.Value,
     /// `datetime.milliTimestamp(.awake)` at start, for telemetry.
     started_ms: u64,
@@ -810,7 +810,7 @@ fn invokeEvaluate(self: *Runtime, context: *const v8.Context, info: *const v8.Fu
     const arena = arena_state.allocator();
 
     const args = self.checkedArgs(arena, context, .evaluate, info) catch return;
-    const frame_id = self.checkedReceiverFrame(context, info) catch return;
+    const frame_id = self.receiverFrameId(context, info);
 
     const resolver = v8.v8__Promise__Resolver__New(context) orelse
         return self.throwError("internal: resolver alloc failed");
@@ -821,19 +821,31 @@ fn invokeEvaluate(self: *Runtime, context: *const v8.Context, info: *const v8.Fu
     var call: EvaluateCall = .{ .frame_id = frame_id, .args = args, .started_ms = lp.datetime.milliTimestamp(.awake) };
     // Settle the resolver only after the block, as in `invokeGoto`.
     const maybe_started: browser_tools.ToolError!browser_tools.StartedEvaluate = blk: {
-        self.session.setToolFrameOverride(frame_id);
-        defer self.session.setToolFrameOverride(null);
         self.session.browser.env.isolate.enter();
         defer self.session.browser.env.isolate.exit();
-        break :blk browser_tools.startEvaluate(arena, self.session, self.registry, args);
+        break :blk browser_tools.startEvaluate(arena, self.session, self.registry, args, frame_id);
     };
     const started = maybe_started catch |err|
         return self.settleEvaluate(context, resolver, arena, call, err);
 
-    switch (started) {
+    call.frame_id = started.frame_id;
+    const frame_changed = started.frame_id != null and started.frame_id != frame_id;
+    if (frame_changed) {
+        const new_frame_id = started.frame_id.?;
+        const bound = if (v8.v8__FunctionCallbackInfo__This(info)) |this|
+            if (self.bindFrameId(context, this, new_frame_id)) |_| true else |_| false
+        else
+            false;
+        if (!bound) {
+            if (started.state == .pending) self.abandonEvaluate(&started.state.pending);
+            self.closeUnboundGotoPage(new_frame_id);
+            return self.settleEvaluate(context, resolver, arena, call, error.InternalError);
+        }
+    }
+
+    switch (started.state) {
         .done => |result| self.settleEvaluate(context, resolver, arena, call, result),
         .pending => |handle| {
-            call.frame_id = handle.frame_id;
             var pending: PendingEvaluate = .{
                 .handle = handle,
                 .resolver = undefined,
@@ -3008,5 +3020,87 @@ test "agent script runtime: page.popups returns live popup Page handles while op
         \\const afterNav = sib1.popups();
         \\if (afterNav.length !== 1) throw new Error("expected sib1 to still see sib2 after navigation, got " + afterNav.length);
         \\if (await afterNav[0].evaluate("location.search") !== "?p=2") throw new Error("unexpected sibling search: " + await afterNav[0].evaluate("location.search"));
+    );
+}
+
+test "agent script runtime: page.evaluate with url navigates and rebinds the handle" {
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\// Fresh page with url navigates without a prior goto.
+        \\const first = await page.evaluate({ script: "location.pathname", url: "http://localhost:9582/src/browser/tests/mcp_actions.html" });
+        \\if (first !== "/src/browser/tests/mcp_actions.html") throw new Error("fresh evaluate url: " + first);
+        \\
+        \\// A sibling page stays alive when another page navigates via evaluate({ url }).
+        \\const other = new Page();
+        \\const second = await other.evaluate({ script: "location.pathname", url: "http://localhost:9582/src/browser/tests/mcp_nav.html" });
+        \\if (second !== "/src/browser/tests/mcp_nav.html") throw new Error("sibling evaluate url: " + second);
+        \\if (await page.evaluate("location.pathname") !== "/src/browser/tests/mcp_actions.html") throw new Error("sibling was closed");
+        \\
+        \\// Navigating an already-loaded page via evaluate({ url }) rebinds the handle (the /save repro).
+        \\const third = await page.evaluate({ script: "location.pathname", url: "http://localhost:9582/src/browser/tests/mcp_nav.html" });
+        \\if (third !== "/src/browser/tests/mcp_nav.html") throw new Error("re-nav evaluate url: " + third);
+        \\if (await page.evaluate("location.pathname") !== "/src/browser/tests/mcp_nav.html") throw new Error("handle not rebound after evaluate url");
+        \\
+        \\// Returning a pending promise still works with url navigation.
+        \\const asyncPath = await page.evaluate({ script: "Promise.resolve(location.pathname)", url: "http://localhost:9582/src/browser/tests/mcp_actions.html" });
+        \\if (asyncPath !== "/src/browser/tests/mcp_actions.html") throw new Error("async evaluate url: " + asyncPath);
+        \\
+        \\// Invalid args with url on a fresh Page leave it unbound (never poisoned with frame id 0).
+        \\const fresh = new Page();
+        \\await fresh.evaluate({ script: 123, url: "http://localhost:9582/src/browser/tests/mcp_actions.html" }).then(
+        \\  () => { throw new Error("expected invalid evaluate to reject"); },
+        \\  () => {},
+        \\);
+        \\let freshErr = "";
+        \\try {
+        \\  await fresh.evaluate("location.pathname");
+        \\} catch (e) {
+        \\  freshErr = String(e);
+        \\}
+        \\if (!freshErr.includes("page is not navigated")) throw new Error("fresh page was poisoned: " + freshErr);
+        \\
+        \\// Whitespace-only url does not bypass receiver validation.
+        \\let wsErr = "";
+        \\try {
+        \\  await fresh.evaluate({ script: "location.pathname", url: "   " });
+        \\} catch (e) {
+        \\  wsErr = String(e);
+        \\}
+        \\if (!wsErr.includes("page is not navigated")) throw new Error("whitespace url bypassed check: " + wsErr);
+        \\
+        \\// Non-string url is validated as invalid arguments (never skipped by a raw pre-check).
+        \\const numErr = await fresh.evaluate({ script: "1", url: 123 }).then(
+        \\  () => "",
+        \\  (e) => String(e),
+        \\);
+        \\if (!numErr.toLowerCase().includes("url") && !numErr.toLowerCase().includes("invalid")) {
+        \\  throw new Error("expected invalid url error, got: " + numErr);
+        \\}
+        \\
+        \\// Case-insensitive Url key is normalized by parsePreparedArgs and navigates.
+        \\const normPage = new Page();
+        \\const normPath = await normPage.evaluate({ script: "location.pathname", Url: "http://localhost:9582/src/browser/tests/mcp_actions.html" });
+        \\if (normPath !== "/src/browser/tests/mcp_actions.html") throw new Error("Url normalization failed: " + normPath);
+    );
+
+    _ = testing.setenv(@constCast("LP_EVAL_EMPTY"), @constCast(""), 1);
+    defer _ = testing.unsetenv(@constCast("LP_EVAL_EMPTY"));
+    try runTestScript(runtime,
+        \\const envPage = new Page();
+        \\let envErr = "";
+        \\try {
+        \\  await envPage.evaluate({ script: "1", url: "$LP_EVAL_EMPTY" });
+        \\} catch (e) {
+        \\  envErr = String(e);
+        \\}
+        \\if (!envErr.includes("page is not navigated")) throw new Error("empty env url bypassed check: " + envErr);
     );
 }
