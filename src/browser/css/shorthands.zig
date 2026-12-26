@@ -72,6 +72,7 @@ const table = [_]Shorthand{
     .{ .name = .outline, .longhands = &.{ .@"outline-width", .@"outline-style", .@"outline-color" } },
     .{ .name = .background, .longhands = &background_longhands },
     .{ .name = .@"background-position", .longhands = &.{ .@"background-position-x", .@"background-position-y" } },
+    .{ .name = .@"list-style", .longhands = &.{ .@"list-style-position", .@"list-style-image", .@"list-style-type" } },
 };
 
 pub const max_covering = 2;
@@ -166,6 +167,7 @@ pub fn longhand(shorthand: Id, id: Id, value: []const u8) ?[]const u8 {
         .flex => flex(id, trimmed),
         .@"flex-flow" => flexFlow(id, trimmed),
         .gap => gap(id, trimmed),
+        .@"list-style" => listStyle(id, trimmed),
         .border, .@"border-top", .@"border-right", .@"border-bottom", .@"border-left" => border(id, trimmed, &border_styles),
         .outline => border(id, trimmed, &outline_styles),
         .background, .@"background-position" => unreachable,
@@ -403,6 +405,50 @@ fn flexFlow(id: Id, value: []const u8) ?[]const u8 {
     return switch (id) {
         .@"flex-direction" => direction,
         .@"flex-wrap" => wrap,
+        else => null,
+    } orelse initial(id);
+}
+
+const image_functions = [_][]const u8{ "url", "image", "image-set", "cross-fade", "element", "linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient" };
+
+// `<list-style-position> || <list-style-image> || <list-style-type>`, in any
+// order. A none is whichever of the image and the type nothing else sets:
+// `list-style: none` is both.
+fn listStyle(id: Id, value: []const u8) ?[]const u8 {
+    var position: ?[]const u8 = null;
+    var image: ?[]const u8 = null;
+    var kind: ?[]const u8 = null;
+    var nones: u8 = 0;
+    var it: grammar.Components = .init(value);
+    while (it.next()) |c| {
+        if (c.isKeyword(&.{"none"})) {
+            nones += 1;
+        } else if (position == null and c.isKeyword(&.{ "inside", "outside" })) {
+            position = c.text;
+        } else if (image == null and (c.token == .url or c.isFunction(&image_functions))) {
+            image = c.text;
+        } else if (kind == null and (c.token == .string or c.isFunction(&.{"symbols"}) or (c.token == .ident and c.token.ident.len == c.text.len and grammar.isCssWideKeyword(c.text) == false and c.isKeyword(&.{ "inside", "outside" }) == false))) {
+            kind = c.text;
+        } else {
+            return null;
+        }
+    }
+    if (position == null and image == null and kind == null and nones == 0) {
+        return null;
+    }
+    if (nones > 0) {
+        // Each none is one the image or the type left unset; one fills both
+        const unset = @as(u8, @intFromBool(image == null)) + @intFromBool(kind == null);
+        if (nones > unset) {
+            return null;
+        }
+        image = image orelse "none";
+        kind = kind orelse "none";
+    }
+    return switch (id) {
+        .@"list-style-position" => position,
+        .@"list-style-image" => image,
+        .@"list-style-type" => kind,
         else => null,
     } orelse initial(id);
 }

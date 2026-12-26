@@ -720,6 +720,10 @@ test "Cascade: getComputedStyle reads the sheets" {
     });
 }
 
+test "Cascade: list-style-type from the UA sheet, the type attribute and the list-style shorthand" {
+    try testing.htmlRunner("css/list_style.html", .{});
+}
+
 test "Cascade: a quirks mode document's unitless lengths" {
     try testing.htmlRunner("css/computed_quirks.html", .{});
 }
