@@ -616,6 +616,22 @@
 }
 </script>
 
+<script id="minMaxLengths">
+{
+  // min(), max() and clamp() of lengths in one unit
+  const wrap = document.createElement('div');
+  wrap.style.width = '400px';
+  document.body.appendChild(wrap);
+  wrap.innerHTML = '<div id="mm-a" style="width: min(100%, 50%)"></div><div id="mm-b" style="width: max(10px, 30px, 20px)"></div>' +
+    '<div id="mm-c" style="width: clamp(10px, 500px, 100px)"></div><div id="mm-d" style="width: min(100%, calc(50% + 10%))"></div>';
+  testing.expectEqual(200, $('#mm-a').getBoundingClientRect().width);
+  testing.expectEqual(30, $('#mm-b').getBoundingClientRect().width);
+  testing.expectEqual(100, $('#mm-c').getBoundingClientRect().width);
+  testing.expectEqual(240, $('#mm-d').getBoundingClientRect().width);
+  wrap.remove();
+}
+</script>
+
 <script id="hitTest">
 {
   // A box that is all padding takes a click

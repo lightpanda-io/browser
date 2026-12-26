@@ -120,6 +120,11 @@
   await check(testing.ORIGIN + "/w640.png");
   img.sizes = "(min-width:1px)calc(100px + 10vw - 10vw)";
   await check(testing.ORIGIN + "/w320.png");
+  // min(), max() and clamp() too
+  img.sizes = "min(1000px, 600px)";
+  await check(testing.ORIGIN + "/w640.png");
+  img.sizes = "(min-width: 1px) clamp(100px, 50px, 300px)";
+  await check(testing.ORIGIN + "/w320.png");
   img.sizes = "(min-width:1px)500px";
   await check(testing.ORIGIN + "/w640.png");
   img.srcset = "/half.png " + Math.round(window.innerWidth / 2) + "w, /full.png " + window.innerWidth + "w";

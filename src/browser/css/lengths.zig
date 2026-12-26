@@ -19,8 +19,10 @@
 //! The computed value of a length property as getComputedStyle reports it,
 //! the way Chrome computes it: lengths in px, percentages as written, and a
 //! calc() folded to its percentage and px; a rendered box's padding all in
-//! px. What doesn't parse (min(), max(), font-relative units we don't size)
-//! is written as it is.
+//! px; min(), max() and clamp() too, when their arguments are in one unit,
+//! and a percentage's base is known when they have percentages. What doesn't
+//! parse (min() of two units, font-relative units we don't size) is written
+//! as it is.
 
 const std = @import("std");
 
@@ -170,7 +172,7 @@ fn single(value: []const u8, percent_base: ?f64, quirks: bool, ctx: anytype) ?f6
         .number => |n| if (n.value == 0 or quirks) n.value else return null,
         .percentage => |p| @as(f64, p.unit_value) * (percent_base orelse return null),
         .function => |name| blk: {
-            if (std.ascii.eqlIgnoreCase(name, "calc") == false) {
+            if (isMath(name) == false) {
                 return null;
             }
             var parser: Calc.Parser = .{ .tokenizer = .{ .input = value } };
@@ -269,7 +271,10 @@ fn walk(allocator: Allocator, value: []const u8, percent_base: ?f64, quirks: boo
                 }
                 var parser: Calc.Parser = .{ .tokenizer = .{ .input = value, .position = before } };
                 const folded = if (parser.calc()) |calc| fold(calc, ctx) else null;
-                if (folded == null) {
+                // A min(), max() or clamp() of percentages with nothing to
+                // resolve them against stays as written (CSS Values 4)
+                const unresolved = if (folded) |f| f.percent != 0 and percent_base == null and std.ascii.eqlIgnoreCase(name, "calc") == false else false;
+                if (folded == null or unresolved) {
                     // as written, all of it
                     skipBlock(&tokenizer);
                     continue;
@@ -399,6 +404,14 @@ test "lengths: computed" {
         .{ .@"padding-left", "calc(10% - 1em)", "calc(10% - 10px)" },
         .{ .@"padding-left", "calc(2em - 3px)", "17px" },
         .{ .@"padding-left", "max(1em, 5px)", "max(1em, 5px)" },
+        .{ .@"padding-left", "min(-10px, 5px)", "0px" },
+        .{ .@"padding-left", "max(1em, 15px)", "max(1em, 15px)" },
+        .{ .@"padding-left", "clamp(1px, 2em, 5px)", "clamp(1px, 2em, 5px)" },
+        .{ .@"padding-left", "clamp(1px, 7px, 5px)", "5px" },
+        .{ .@"text-indent", "min(1%, 2%)", "min(1%, 2%)" },
+        .{ .width, "min(100%, 50%)", "min(100%, 50%)" },
+        .{ .@"letter-spacing", "min(0px, 10px)", "normal" },
+        .{ .@"border-left-width", "min(7.25px, 10px)", "7px" },
         .{ .@"padding-left", "calc(1em - 30px)", "0px" },
         .{ .top, "auto", "auto" },
         .{ .@"max-width", "none", "none" },
@@ -454,6 +467,8 @@ test "lengths: computed padding of a rendered box" {
         .{ "calc(10% - 100px)", "0px" },
         .{ "2em", "20px" },
         .{ "max(10%, 5px)", "max(10%, 5px)" },
+        .{ "min(10%, 20%)", "40px" },
+        .{ "clamp(5%, 1%, 10%)", "20px" },
     };
     for (cases) |c| {
         try testing.expectEqual(c[1], try computed(testing.arena_allocator, .@"padding-top", c[0], .standards, TestContext{ .padding_base = 400 }));
