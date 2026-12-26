@@ -1543,6 +1543,14 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     const fill = StyleManager.fill_check.enter(style_manager);
     defer StyleManager.fill_check.exit(fill);
 
+    if (mode != .scrollable) {
+        if (self.is(Element.Html.Select)) |select| {
+            const width = select.naturalSize(.width, style_manager.computedFontSize(self), owner);
+            style_manager.setCacheLayout(self, kind, width);
+            return width;
+        }
+    }
+
     const child_flow = style_manager.childFlow(self);
     const in_row = child_flow != .block;
     // A display: contents box's children are its box parent's items
@@ -1873,7 +1881,12 @@ pub fn scrollSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f6
     const reach = positionedReach(self, owner);
     return switch (axis) {
         .width => @max(boxWidth(self, owner), contentWidth(self, .scrollable, owner) + padding, reach.x),
-        .height => @max(boxHeight(self, owner), contentHeight(self, owner) + padding, reach.y),
+        .height => blk: {
+            // A list box scrolls through its options, whatever its rows
+            const select = self.is(Element.Html.Select);
+            const content = if (select != null and select.?.isMenuList() == false) childrenHeight(self, owner) else contentHeight(self, owner);
+            break :blk @max(boxHeight(self, owner), content + padding, reach.y);
+        },
     };
 }
 
@@ -3454,7 +3467,7 @@ fn clampHeight(self: *Element, height: f64, edges: Edges, owner: *Frame) f64 {
     return clamped;
 }
 
-/// The height the children take
+/// The height the children take, or a select's own: its options don't size it
 pub fn contentHeight(self: *Element, owner: *Frame) f64 {
     if (comptime lp.IS_DEBUG) {
         if (StyleManager.Oracle.top(owner)) |oracle| {
@@ -3475,6 +3488,13 @@ pub fn contentHeight(self: *Element, owner: *Frame) f64 {
 
 // contentHeight, without the memo: the caller caches it
 fn measureContentHeight(self: *Element, owner: *Frame) f64 {
+    if (self.is(Element.Html.Select)) |select| {
+        return select.naturalSize(.height, owner._style_manager.computedFontSize(self), owner);
+    }
+    return childrenHeight(self, owner);
+}
+
+fn childrenHeight(self: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
 
     if (style_manager.flexRow(self)) |row| {

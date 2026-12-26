@@ -7158,7 +7158,6 @@ fn Group(comptime Spec: type) type {
     };
 }
 
-/// Not rendered whatever its display: see Cascaded.never_rendered.
 /// An option or optgroup of a drop-down select (a menu list), or an option in such an optgroup:
 /// the select shows its chosen option itself, so their text is laid out nowhere (see
 /// Range.measureText; they're still in innerText, the accessibility tree, and can be chosen).
@@ -7175,6 +7174,7 @@ pub fn inMenuList(el: *Element) bool {
     return select.isMenuList();
 }
 
+/// Not rendered whatever its display: see Cascaded.never_rendered.
 pub fn neverRendered(el: *Element) bool {
     return el.getTag() == .noscript or inClosedDetails(el);
 }
