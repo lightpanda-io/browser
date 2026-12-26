@@ -1785,8 +1785,11 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
             break :blk input.naturalSize(axis, style_manager.computedFontSize(self));
         } else if (self.is(Html.TextArea)) |textarea|
             textarea.naturalSize(axis, style_manager.computedFontSize(self))
-        else
-            null;
+        else if (self.is(Html.Select) != null) switch (axis) {
+            // Memoized: the width reads every option
+            .width => layout.contentWidth(self, .full, owner),
+            .height => layout.contentHeight(self, owner),
+        } else null;
         if (natural) |size| {
             return .{ .value = size + style_manager.boxEdges(self, axis).padding.px };
         }

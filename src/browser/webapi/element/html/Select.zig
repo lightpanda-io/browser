@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 const js = @import("../../../js/js.zig");
 const Factory = @import("../../../Factory.zig");
 const Frame = @import("../../../Frame.zig");
+const text_measure = @import("../../../text_measure.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
@@ -308,6 +309,31 @@ fn optionDisabled(option: *const Option) bool {
         return optgroup.asElement().getAttributeInterned("disabled") != null;
     }
     return false;
+}
+
+/// The content box without a CSS size: as wide as its widest option, with room for the
+/// arrow; a menu list a line tall, a list box its size's rows (4 for a
+/// multiple one without a size).
+pub fn naturalSize(self: *Select, comptime axis: Element.Axis, font_size: f64, frame: *Frame) f64 {
+    const line = font_size * text_measure.LINE_HEIGHT;
+    switch (axis) {
+        .height => {
+            if (self.isMenuList()) {
+                return line + 2;
+            }
+            const rows = self.displaySize();
+            return @as(f64, @floatFromInt(if (rows > 0) rows else 4)) * line;
+        },
+        .width => {
+            var widest: f64 = 0;
+            var tw = TreeWalker.FullExcludeSelf.init(self.asNode(), .{});
+            while (tw.next()) |node| {
+                const option = node.is(Option) orelse continue;
+                widest = @max(widest, text_measure.width(option.getText(frame), font_size));
+            }
+            return widest + 24;
+        },
+    }
 }
 
 // A menu list (Blink's UsesMenuList) always shows a selected option when it
