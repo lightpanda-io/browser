@@ -458,6 +458,9 @@ pub const ToolResult = struct {
     /// What an in-band failure was, when something names it. Implies
     /// `is_error`; without it a client sees `tool_error`.
     failure: ?ErrorCode = null,
+    /// Non-fatal diagnostic (e.g. partial `extract` misses). Currently only
+    /// `Runtime.zig` reads it; MCP leaves `text` as pure JSON.
+    warning: ?[]const u8 = null,
 
     pub fn errorCode(self: *const ToolResult) ?ErrorCode {
         if (!self.is_error) return null;
@@ -936,9 +939,34 @@ pub fn extract(
     const script = try std.mem.concatWithSentinel(arena, u8, &.{ schema_walker_prefix, schema_json, schema_walker_suffix }, 0);
     const page = try ensurePage(arena, session, registry, url, timeout);
     var result = try runEval(arena, page, script, null, .default, .text);
-    // Checked here, on the full text: callers cap what they pass on.
-    if (!result.is_error) result.no_data = isEmptyJson(arena, result.text);
+    if (!result.is_error) {
+        // JSON.stringify escapes newlines, so a raw '\n' is always our delimiter.
+        if (std.mem.findScalar(u8, result.text, '\n')) |nl| {
+            const missed_json = result.text[0..nl];
+            if (try formatMissedExtractFields(arena, missed_json)) |warning| {
+                result.text = result.text[nl + 1 ..];
+                result.warning = warning;
+            }
+        }
+        // Checked here, on the full text: callers cap what they pass on.
+        result.no_data = isEmptyJson(arena, result.text);
+    }
     return result;
+}
+
+fn formatMissedExtractFields(arena: std.mem.Allocator, missed_json: []const u8) ToolError!?[]const u8 {
+    const fields = std.json.parseFromSliceLeaky([]const []const u8, arena, missed_json, .{}) catch |err|
+        return if (err == error.OutOfMemory) ToolError.OutOfMemory else null;
+    if (fields.len == 0) return null;
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    aw.writer.print("extract: selector matched no element for {s}: ", .{
+        if (fields.len == 1) "field" else "fields",
+    }) catch return ToolError.OutOfMemory;
+    for (fields, 0..) |field, i| {
+        if (i > 0) aw.writer.writeAll(", ") catch return ToolError.OutOfMemory;
+        aw.writer.writeAll(field) catch return ToolError.OutOfMemory;
+    }
+    return aw.written();
 }
 
 /// JSON with no data in it: `null`, `""`, or arrays and objects made only of
@@ -992,11 +1020,12 @@ const schema_walker_prefix =
     \\    }
     \\    return m.textContent.trim();
     \\  }
-    \\  function ext(el, v, path){
+    \\  function ext(el, v, path, missed, key){
     \\    if (typeof v === 'string') {
     \\      if (v === '') return el.textContent.trim();
     \\      const m = query(el, v, false, path);
-    \\      return m ? m.textContent.trim() : null;
+    \\      if (!m) { if (missed) missed.push(key); return null; }
+    \\      return m.textContent.trim();
     \\    }
     \\    if (Array.isArray(v)) {
     \\      const inner = typeof v[0] === 'string' ? { selector: v[0] } : v[0];
@@ -1006,20 +1035,22 @@ const schema_walker_prefix =
     \\      return matches.map(function(m){ return valueOf(m, inner, item); });
     \\    }
     \\    const t = v.selector ? query(el, v.selector, false, path) : el;
-    \\    if (!t) return null;
+    \\    if (!t) { if (missed) missed.push(key); return null; }
     \\    return valueOf(t, v, path);
     \\  }
     \\  const out = {};
     \\  let any = false;
+    \\  const missed = [];
     \\  for (const k in schema) {
-    \\    out[k] = ext(document, schema[k], k);
+    \\    // Only top-level fields pass `missed`, so nested fields do not warn.
+    \\    out[k] = ext(document, schema[k], k, missed, k);
     \\    const v = out[k];
     \\    // A resolved array — even empty — is a real result (e.g. a page with
     \\    // zero comments); only an all-null schema means every selector missed.
     \\    if (v !== null) any = true;
     \\  }
     \\  if (!any) throw new Error("extract: no schema selector matched any element — inspect the page with tree/markdown and retry with corrected selectors");
-    \\  return JSON.stringify(out);
+    \\  return missed.length ? JSON.stringify(missed) + '\n' + JSON.stringify(out) : JSON.stringify(out);
     \\})(
 ;
 const schema_walker_suffix = ")";
@@ -1716,7 +1747,7 @@ fn execExtract(arena: std.mem.Allocator, session: *lp.Session, registry: *NodeRe
             error.OutOfMemory => return ToolError.OutOfMemory,
             error.InvalidJson => return .{ .text = "extract: walker produced non-JSON output", .is_error = true },
         };
-        return .{ .text = "", .no_data = result.no_data };
+        return .{ .text = "", .no_data = result.no_data, .warning = result.warning };
     };
 
     return result;

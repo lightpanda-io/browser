@@ -723,11 +723,18 @@ fn invoke(self: *Runtime, tool: BrowserTool, info: *const v8.FunctionCallbackInf
     };
 
     switch (result) {
-        .ok => |text| {
-            if (!tool.returnsJson()) return self.setReturnString(info, text);
-            const json = if (tool == .extract) self.normalizeExtractReturnJson(arena, text) catch |err| switch (err) {
+        .ok => |ok| {
+            if (ok.warning) |warning| {
+                const msg = if (std.mem.startsWith(u8, warning, "extract: "))
+                    arena.print("warning: page.{s}", .{warning}) catch return self.throwError("out of memory")
+                else
+                    warning;
+                self.writeConsoleLine(.warn, msg);
+            }
+            if (!tool.returnsJson()) return self.setReturnString(info, ok.text);
+            const json = if (tool == .extract) self.normalizeExtractReturnJson(arena, ok.text) catch |err| switch (err) {
                 error.OutOfMemory => return self.throwError("out of memory"),
-            } else text;
+            } else ok.text;
             self.setReturnJson(context, info, json);
         },
         .fail => |message| self.throwError(message),
@@ -1231,7 +1238,10 @@ fn writeConsoleLine(self: *Runtime, method: ConsoleMethod, line: []const u8) voi
 }
 
 const PrimitiveResult = union(enum) {
-    ok: []const u8,
+    ok: struct {
+        text: []const u8,
+        warning: ?[]const u8 = null,
+    },
     fail: []const u8,
 };
 
@@ -1250,7 +1260,7 @@ fn callTool(
     };
 
     if (result.is_error) return .{ .fail = result.text };
-    return .{ .ok = result.text };
+    return .{ .ok = .{ .text = result.text, .warning = result.warning } };
 }
 
 /// `buildArgs`, with its failures already thrown into the script.
@@ -2339,6 +2349,83 @@ test "agent script runtime: extract tolerates list selectors that match nothing"
         \\}
         \\if (!threwOnAllNull) throw new Error("an all-null scalar schema should still throw");
     );
+}
+
+test "agent script runtime: extract warns on partial selector misses" {
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    var sink: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer sink.deinit();
+    runtime.console_sink = &sink.writer;
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\await page.evaluate("const d = document.createElement('div'); d.id = 'empty'; document.body.append(d);");
+        \\// All matching, empty nested selector, empty textContent, empty list, and missing attr on a matched node emit no warning.
+        \\const clean = page.extract({
+        \\  button: "#btn",
+        \\  missingAttr: { selector: "#btn", attr: "data-nonexistent" },
+        \\  emptyList: [".no-such-element"],
+        \\  emptyText: "#empty",
+        \\  nestedEmpty: { selector: "#btn", fields: { text: "" } },
+        \\});
+        \\if (clean.button !== "Click Me" || clean.missingAttr !== null || clean.emptyText !== "" || clean.nestedEmpty.text !== "Click Me") {
+        \\  throw new Error("unexpected clean extract: " + JSON.stringify(clean));
+        \\}
+    );
+    try testing.expectString("", sink.written());
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\const partial = page.extract({
+        \\  button: "#btn",
+        \\  availability: ".availability",
+        \\  missingObj: { selector: ".missing-obj", attr: "href" },
+        \\});
+        \\if (partial.button !== "Click Me" || partial.availability !== null || partial.missingObj !== null) {
+        \\  throw new Error("unexpected partial extract: " + JSON.stringify(partial));
+        \\}
+    );
+    try testing.expectString(
+        "warning: page.extract: selector matched no element for fields: availability, missingObj\n",
+        sink.written(),
+    );
+    sink.clearRetainingCapacity();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\const single = page.extract({ button: "#btn", price: ".price" });
+        \\if (single.button !== "Click Me" || single.price !== null) {
+        \\  throw new Error("unexpected single miss extract: " + JSON.stringify(single));
+        \\}
+    );
+    try testing.expectString(
+        "warning: page.extract: selector matched no element for field: price\n",
+        sink.written(),
+    );
+    sink.clearRetainingCapacity();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\let threw = false;
+        \\try {
+        \\  page.extract({ onlyMissing: ".does-not-exist" });
+        \\} catch (err) {
+        \\  threw = true;
+        \\}
+        \\if (!threw) throw new Error("all-miss extract should still throw");
+    );
+    try testing.expectString("", sink.written());
 }
 
 test "agent script runtime: strict-mode scripts can call primitives" {
