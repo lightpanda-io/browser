@@ -1155,12 +1155,14 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
 /// Attributes the engine reads whatever the rules: class and id selectors,
 /// inline style, the UA hidden-element rules (matchesUaDisplayNoneRule),
 /// img/iframe sizes (Element.getElementAxis), SVG's font-size presentation
-/// attribute (computedFontSizeAt) and a <br>'s clear (Geometry.finish).
+/// attribute (computedFontSizeAt), a <br>'s clear (Geometry.finish) and a
+/// cell's colspan (layout.tableColumns).
 const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
     .{"class"}, .{"id"},      .{"style"}, .{"hidden"}, .{"type"},
     .{"open"},  .{"popover"}, .{"width"}, .{"height"}, .{"font-size"},
     .{"clear"},
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
+    .{"colspan"}, // the columns a table cell spans (layout.tableColumns)
 });
 
 /// When an attribute changes, we only want to invalidate the caches if we care
@@ -6037,6 +6039,31 @@ pub fn isTableCell(self: *StyleManager, el: *Element) bool {
     return vis.position.outOfFlow() == false and vis.floated == false;
 }
 
+/// The part of a table an in-flow box is, for its column widths (layout.tableColumns)
+pub const TablePart = enum { table, group, row, cell, other };
+
+pub fn tablePart(self: *StyleManager, el: *Element) TablePart {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .other;
+    const vis = self.visibilityProps(el);
+    if (vis.display == .none) {
+        return .other;
+    }
+    // A table floated or positioned still lays out its own parts
+    if (vis.box == .table) {
+        return .table;
+    }
+    if (vis.position.outOfFlow() or vis.floated) {
+        return .other;
+    }
+    return switch (vis.box) {
+        .table_row_group => .group,
+        .table_row => .row,
+        .table_cell => .cell,
+        else => .other,
+    };
+}
+
 pub fn isBlockLevel(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
@@ -9827,7 +9854,14 @@ const Geometry = struct {
         switch (el.getTag()) {
             // HTML Rendering §15.3.10 "Tables": td and th ignore a zero
             // height, table and tr don't
-            .table => dimensionHints(p, el, priorities, .{ .width = true, .zero_height = true }),
+            .table => {
+                dimensionHints(p, el, priorities, .{ .width = true, .zero_height = true });
+                // The UA's `table { box-sizing: border-box }` (HTML
+                // Rendering §15.3.10), under any declared box-sizing
+                if (priorities.get(.box_sizing) == 0) {
+                    p.box_sizing = .border_box;
+                }
+            },
             .tr => dimensionHints(p, el, priorities, .{ .width = false, .zero_height = true }),
             .td, .th => dimensionHints(p, el, priorities, .{ .width = true, .zero_height = false }),
             // §15.4.3 "Attributes for embedded content and images"

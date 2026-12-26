@@ -325,15 +325,17 @@
   testing.expectEqual(r1.top + r1.height, r2.top);
   testing.expectEqual(r1.height + 30, table.height);
 
-  testing.expectEqual(40, rect('tb-a').width);
-  testing.expectEqual(rect('tb-a').left + 40, rect('tb-b').left);
+  // The columns share the table's width as their cells' widths do, 40 to
+  // 60, and every row's cells line up in them
+  testing.expectEqual(120, rect('tb-a').width);
+  testing.expectEqual(rect('tb-a').left + 120, rect('tb-b').left);
   testing.expectEqual(r1.top, rect('tb-b').top);
   testing.expectEqual(r1.height, rect('tb-b').height);
 
   testing.expectEqual(30, r2.height);
-  testing.expectEqual(60, rect('tb-d').width);
-  // The cells' widths aren't shared across rows (no columns yet)
-  testing.expectEqual(rect('tb-c').left + rect('tb-c').width, rect('tb-d').left);
+  testing.expectEqual(180, rect('tb-d').width);
+  testing.expectEqual(120, rect('tb-c').width);
+  testing.expectEqual(rect('tb-b').left, rect('tb-d').left);
 
   // A CSS width replaces the attribute; removing it brings the attribute back
   $('#tb-table').style.width = '200px';
