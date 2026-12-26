@@ -5832,7 +5832,35 @@ pub const GridColumn = struct {
 
 /// Where a grid item's grid-column puts it.
 pub fn gridColumn(self: *StyleManager, el: *Element) GridColumn {
-    return columnOf(self.gridProps(el));
+    const props = self.gridProps(el);
+    return self.areaColumns(el, props) orelse columnOf(props);
+}
+
+/// An item with a grid-area name: the columns its grid's area of that name spans, as lines
+/// (null when it has none, or its grid no such area).
+fn areaColumns(self: *StyleManager, el: *Element, props: Grid.Computed) ?GridColumn {
+    if (props.area == 0) {
+        return null;
+    }
+    const grid = self.boxParent(el) orelse return null;
+    const areas = self.gridProps(grid).areas;
+    var i: u8 = 0;
+    while (i < 8) : (i += 1) {
+        const entry: u24 = @truncate(areas >> (i * 24));
+        if (@as(u16, @truncate(entry)) != props.area) continue;
+        const first: i8 = @as(u4, @truncate(entry >> 16));
+        const last: i8 = @as(u4, @truncate(entry >> 20));
+        return .{ .start = first + 1, .end = last + 2, .span = 0 };
+    }
+    return null;
+}
+
+pub const GridTrackKind = Grid.Declared.TrackKind;
+
+/// A wrapping grid's column sizes as declared (see Grid.Declared.trackSizes): 0 when they
+/// aren't known.
+pub fn gridTrackSizes(self: *StyleManager, el: *Element) u128 {
+    return self.gridProps(el).sizes;
 }
 
 fn columnOf(item: Grid.Computed) GridColumn {
@@ -5851,7 +5879,7 @@ pub fn gridItem(self: *StyleManager, item: *Element, grid: *Element) GridItem {
     self.assertOwns(item);
     self.rebuildIfDirty() catch return .{ .column = .{ .start = 0, .end = 0, .span = 0 }, .fits = false };
     const props = self.gridProps(item);
-    return .{ .column = columnOf(props), .fits = self.justifiedIn(props, grid) };
+    return .{ .column = self.areaColumns(item, props) orelse columnOf(props), .fits = self.justifiedIn(props, grid) };
 }
 
 /// Whether the margins of el's stacked children collapse where they meet
@@ -10656,7 +10684,7 @@ pub const Container = struct {
 const Grid = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis" };
+        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis" };
         const reaches = [_]Reach.Field{};
 
         tracks: ?u8 = null,
@@ -10670,6 +10698,11 @@ const Grid = struct {
         justify_items: ?SelfAlignment = null,
         justify_self: ?SelfAlignment = null,
         flex_basis: ?Length = null,
+        // The column tracks' sizes (see trackSizes), the named areas (see
+        // areasOf), and an item's grid-area name (see areaName)
+        sizes: ?u128 = null,
+        areas: ?u192 = null,
+        area: ?u16 = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
@@ -10691,6 +10724,8 @@ const Grid = struct {
                 .grid, .@"grid-template" => {
                     self.setColumns("none");
                     self.flow_column = false;
+                    // "a b" 1fr "c d" auto / 200px 1fr: the strings are its areas
+                    self.areas = areasOf(value[0 .. std.mem.indexOfScalar(u8, value, '/') orelse value.len]);
                     const slash = std.mem.indexOfScalar(u8, value, '/') orelse return;
                     const columns = value[slash + 1 ..];
                     if (hasKeyword(columns, "auto-flow")) {
@@ -10700,11 +10735,13 @@ const Grid = struct {
                     }
                 },
                 .@"grid-template-columns" => self.setColumns(value),
+                .@"grid-template-areas" => self.areas = areasOf(value),
                 .@"grid-auto-flow" => {
                     self.flow_column = hasKeyword(value, "column");
                 },
                 // row-start / column-start / row-end / column-end
                 .@"grid-area" => {
+                    self.area = areaName(value);
                     var it = std.mem.splitScalar(u8, value, '/');
                     _ = it.next();
                     self.setColumnLines(it.next() orelse "auto", blk: {
@@ -10747,6 +10784,150 @@ const Grid = struct {
             const count = trackCount(value);
             self.tracks = count.tracks;
             self.fill_px = count.fill_px;
+            self.sizes = trackSizes(value);
+        }
+
+        // A track's size, in 16 bits: a kind (TrackKind) in the top 3, a value in the rest (px,
+        // fr × 100, % × 10). Up to 8 tracks, the first in the lowest bits; 0 when they aren't
+        // known (none, repeat(auto-fill), more than 8): the columns then share the width evenly.
+        fn trackSizes(value: []const u8) u128 {
+            var out: u128 = 0;
+            var n: u7 = 0;
+            if (appendSizes(value, &out, &n) == false) {
+                return 0;
+            }
+            return out;
+        }
+
+        fn appendSizes(value: []const u8, out: *u128, n: *u7) bool {
+            var i: usize = 0;
+            while (i < value.len) {
+                if (std.ascii.isWhitespace(value[i])) {
+                    i += 1;
+                    continue;
+                }
+                if (value[i] == '[') {
+                    i = (std.mem.indexOfScalarPos(u8, value, i, ']') orelse return false) + 1;
+                    continue;
+                }
+                const start = i;
+                var depth: u32 = 0;
+                while (i < value.len) : (i += 1) {
+                    switch (value[i]) {
+                        '(' => depth += 1,
+                        ')' => depth -|= 1,
+                        else => if (depth == 0 and std.ascii.isWhitespace(value[i])) break,
+                    }
+                }
+                const token = value[start..i];
+                if (std.ascii.eqlIgnoreCase(token, "none")) {
+                    continue;
+                }
+                if (std.ascii.startsWithIgnoreCase(token, "repeat(")) {
+                    const args = std.mem.trimEnd(u8, token["repeat(".len..], ")");
+                    const comma = std.mem.indexOfScalar(u8, args, ',') orelse return false;
+                    const times = std.fmt.parseInt(u8, std.mem.trim(u8, args[0..comma], &std.ascii.whitespace), 10) catch return false;
+                    for (0..times) |_| {
+                        if (appendSizes(args[comma + 1 ..], out, n) == false) return false;
+                    }
+                    continue;
+                }
+                if (n.* >= 8) {
+                    return false;
+                }
+                out.* |= @as(u128, trackSize(token)) << (@as(u7, n.*) * 16);
+                n.* += 1;
+            }
+            return true;
+        }
+
+        pub const TrackKind = enum(u3) { none = 0, px = 1, fr = 2, percent = 3, auto = 4, min_content = 5, capped = 6 };
+
+        fn encode(kind: TrackKind, value: f64) u16 {
+            const v: u16 = @intFromFloat(std.math.clamp(@round(value), 0, 8191));
+            return (@as(u16, @backingInt(kind)) << 13) | v;
+        }
+
+        // One track: a length, a percentage, an fr, a keyword, or minmax() (its max: an fr or a
+        // keyword; a length caps a track that otherwise takes what's left, minmax(0, 948px))
+        fn trackSize(token: []const u8) u16 {
+            if (std.ascii.startsWithIgnoreCase(token, "minmax(")) {
+                const args = std.mem.trimEnd(u8, token["minmax(".len..], ")");
+                const comma = std.mem.lastIndexOfScalar(u8, args, ',') orelse return encode(.auto, 0);
+                const max = std.mem.trim(u8, args[comma + 1 ..], &std.ascii.whitespace);
+                const sized = trackSize(max);
+                return if (@as(TrackKind, @fromBackingInt(@intCast(sized >> 13))) == .px) (sized & 0x1fff) | (@as(u16, @backingInt(TrackKind.capped)) << 13) else sized;
+            }
+            if (std.ascii.eqlIgnoreCase(token, "min-content")) {
+                return encode(.min_content, 0);
+            }
+            if (std.ascii.endsWithIgnoreCase(token, "fr")) {
+                const fr = std.fmt.parseFloat(f64, token[0 .. token.len - 2]) catch return encode(.auto, 0);
+                return encode(.fr, fr * 100);
+            }
+            if (std.ascii.endsWithIgnoreCase(token, "%")) {
+                const pct = std.fmt.parseFloat(f64, token[0 .. token.len - 1]) catch return encode(.auto, 0);
+                return encode(.percent, pct * 10);
+            }
+            const parsed = units.parse(token) catch return encode(.auto, 0);
+            const px = switch (parsed.unit) {
+                // em and rem as 16px, as media queries take them
+                .em, .rem => parsed.value * 16,
+                else => parsed.value * (units.absoluteLengthFactor(parsed.unit) orelse return encode(.auto, 0)),
+            };
+            return encode(.px, px);
+        }
+
+        // An area's name as a 16-bit hash (0: none)
+        fn nameHash(name: []const u8) u16 {
+            const h: u16 = @truncate(std.hash.Wyhash.hash(0, name));
+            return if (h == 0) 1 else h;
+        }
+
+        // grid-area as a name (grid-area: content), not lines
+        fn areaName(value: []const u8) ?u16 {
+            const name = std.mem.trim(u8, value, &std.ascii.whitespace);
+            if (name.len == 0 or std.mem.indexOfAny(u8, name, "/ \t") != null or std.ascii.eqlIgnoreCase(name, "auto")) {
+                return null;
+            }
+            if (std.ascii.isDigit(name[0]) or name[0] == '-') {
+                return null;
+            }
+            return nameHash(name);
+        }
+
+        // The named areas of a grid-template-areas value ("a a" "b c"): up to 8, each 24 bits,
+        // a name's hash, its first column and its last (0-based), the first in the lowest bits
+        fn areasOf(value: []const u8) u192 {
+            var out: u192 = 0;
+            var n: u8 = 0;
+            var rest = value;
+            while (std.mem.indexOfAny(u8, rest, "\"'")) |open| {
+                const quote = rest[open];
+                const close = std.mem.indexOfScalarPos(u8, rest, open + 1, quote) orelse break;
+                var column: u4 = 0;
+                var it = std.mem.tokenizeAny(u8, rest[open + 1 .. close], &std.ascii.whitespace);
+                while (it.next()) |cell| : (column +|= 1) {
+                    if (cell[0] == '.') continue;
+                    const hash = nameHash(cell);
+                    var i: u8 = 0;
+                    const found = while (i < n) : (i += 1) {
+                        if (@as(u16, @truncate(out >> (i * 24))) == hash) break true;
+                    } else false;
+                    if (found) {
+                        const at: u8 = i * 24;
+                        const first: u4 = @truncate(out >> (at + 16));
+                        const last: u4 = @truncate(out >> (at + 20));
+                        const entry: u192 = (@as(u192, hash)) | (@as(u192, @min(first, column)) << 16) | (@as(u192, @max(last, column)) << 20);
+                        out = (out & ~(@as(u192, 0xffffff) << at)) | (entry << at);
+                    } else if (n < 8) {
+                        out |= ((@as(u192, hash)) | (@as(u192, column) << 16) | (@as(u192, column) << 20)) << (n * 24);
+                        n += 1;
+                    }
+                }
+                rest = rest[close + 1 ..];
+            }
+            return out;
         }
 
         fn setColumnLines(self: *Declared, start_value: []const u8, end_value: []const u8) void {
@@ -10877,7 +11058,10 @@ const Grid = struct {
         }
     };
 
-    const Computed = packed struct(u163) {
+    const Computed = packed struct(u499) {
+        sizes: u128 = 0,
+        areas: u192 = 0,
+        area: u16 = 0,
         tracks: u8 = 0,
         fill_px: u16 = 0,
         flow_column: bool = false,
