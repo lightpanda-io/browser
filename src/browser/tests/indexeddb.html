@@ -1713,11 +1713,12 @@
 <script id=popup_self_close type=module>
 {
     const state = await testing.async();
-    window.addEventListener('message', (e) => {
+    window.addEventListener('message', function onMessage(e) {
         if (e.data && e.data.from === 'popup_idb_self_close') {
+            window.removeEventListener('message', onMessage);
             state.resolve(e.data);
         }
-    }, { once: true });
+    });
 
     const w = window.open(testing.BASE_URL + 'window/support/popup_idb_self_close.html');
     testing.expectTrue(w != null);
@@ -1762,6 +1763,182 @@
             signedByCopy: true,
             verifiedByCopy: true,
         }, got);
+    });
+}
+</script>
+<script id="versionchange_blocked_upgrade" type=module>
+{
+    const state = await testing.async();
+    const events = [];
+    const open1 = indexedDB.open("vc-upgrade-db", 1);
+    open1.onsuccess = () => {
+        const db = open1.result;
+        db.onversionchange = (e) => {
+            events.push(`versionchange ${e.oldVersion}->${e.newVersion} ${e.target === db}`);
+        };
+        const open2 = indexedDB.open("vc-upgrade-db", 2);
+        open2.onblocked = (e) => {
+            events.push(`blocked ${e.oldVersion}->${e.newVersion}`);
+            setTimeout(() => {
+                events.push("close");
+                db.close();
+            }, 20);
+        };
+        open2.onupgradeneeded = (e) => events.push(`upgradeneeded ${e.oldVersion}->${e.newVersion}`);
+        open2.onsuccess = () => {
+            events.push("success");
+            state.resolve(open2.result.version);
+        };
+    };
+    await state.done((version) => {
+        testing.expectEqual(2, version);
+        testing.expectEqual([
+            "versionchange 1->2 true",
+            "blocked 1->2",
+            "close",
+            "upgradeneeded 1->2",
+            "success",
+        ], events);
+    });
+}
+</script>
+
+<script id="versionchange_close_not_blocked" type=module>
+{
+    const state = await testing.async();
+    const events = [];
+    const open1 = indexedDB.open("vc-close-db", 1);
+    open1.onsuccess = () => {
+        const db = open1.result;
+        db.onversionchange = () => {
+            events.push("versionchange");
+            db.close();
+        };
+        const open2 = indexedDB.open("vc-close-db", 2);
+        open2.onblocked = () => events.push("blocked");
+        open2.onupgradeneeded = () => events.push("upgradeneeded");
+        open2.onsuccess = () => state.resolve();
+    };
+    await state.done(() => {
+        testing.expectEqual(["versionchange", "upgradeneeded"], events);
+    });
+}
+</script>
+
+<script id="versionchange_not_on_same_version" type=module>
+{
+    const state = await testing.async();
+    const events = [];
+    const open1 = indexedDB.open("vc-same-db", 1);
+    open1.onsuccess = () => {
+        open1.result.onversionchange = () => events.push("versionchange");
+        const open2 = indexedDB.open("vc-same-db", 1);
+        open2.onblocked = () => events.push("blocked");
+        open2.onsuccess = () => {
+            const open3 = indexedDB.open("vc-same-db");
+            open3.onsuccess = () => state.resolve();
+        };
+    };
+    await state.done(() => {
+        testing.expectEqual([], events);
+    });
+}
+</script>
+
+<script id="versionchange_blocked_delete" type=module>
+{
+    const state = await testing.async();
+    const events = [];
+    const open1 = indexedDB.open("vc-delete-db", 1);
+    open1.onupgradeneeded = () => open1.result.createObjectStore("s");
+    open1.onsuccess = () => {
+        const db = open1.result;
+        db.transaction("s", "readwrite").objectStore("s").put("v", "k");
+        db.onversionchange = (e) => events.push(`versionchange ${e.oldVersion}->${e.newVersion}`);
+        const del = indexedDB.deleteDatabase("vc-delete-db");
+        del.onblocked = (e) => {
+            events.push(`blocked ${e.oldVersion}->${e.newVersion}`);
+            const get = db.transaction("s").objectStore("s").get("k");
+            get.onsuccess = () => {
+                events.push(`get ${get.result}`);
+                db.close();
+            };
+        };
+        del.onsuccess = async () => {
+            events.push("deleted");
+            const names = (await indexedDB.databases()).map((d) => d.name);
+            state.resolve(names.includes("vc-delete-db"));
+        };
+    };
+    await state.done((exists) => {
+        testing.expectEqual(false, exists);
+        testing.expectEqual([
+            "versionchange 1->null",
+            "blocked 1->null",
+            "get v",
+            "deleted",
+        ], events);
+    });
+}
+</script>
+
+<script id="versionchange_queue" type=module>
+{
+    const state = await testing.async();
+    const events = [];
+    const open1 = indexedDB.open("vc-queue-db", 1);
+    open1.onsuccess = () => {
+        const db = open1.result;
+        const upgrade = indexedDB.open("vc-queue-db", 2);
+        upgrade.onblocked = () => {
+            events.push("blocked");
+            const later = indexedDB.open("vc-queue-db");
+            later.onsuccess = () => {
+                events.push(`later ${later.result.version}`);
+                state.resolve();
+            };
+            setTimeout(() => db.close(), 20);
+        };
+        upgrade.onsuccess = () => events.push("upgraded");
+    };
+    await state.done(() => {
+        testing.expectEqual(["blocked", "upgraded", "later 2"], events);
+    });
+}
+</script>
+
+<script id="versionchange_other_realm" type=module>
+{
+    const state = await testing.async();
+    const iframe = document.createElement("iframe");
+    const loaded = new Promise((resolve) => {
+        window.addEventListener("message", function onMessage(e) {
+            if (e.data && e.data.realm === "vc-realm") {
+                window.removeEventListener("message", onMessage);
+                resolve();
+            }
+        });
+    });
+    iframe.src = testing.BASE_URL + "frames/support/realm.html?vc-realm";
+    document.body.appendChild(iframe);
+    await loaded;
+    const w = iframe.contentWindow;
+
+    const events = [];
+    const open1 = w.indexedDB.open("vc-realm-db", 1);
+    open1.onsuccess = () => {
+        const db = open1.result;
+        db.onversionchange = (e) => {
+            events.push(`versionchange ${e instanceof w.IDBVersionChangeEvent}`);
+            db.close();
+        };
+        const open2 = indexedDB.open("vc-realm-db", 2);
+        open2.onblocked = () => events.push("blocked");
+        open2.onsuccess = () => state.resolve();
+    };
+    await state.done(() => {
+        testing.expectEqual(["versionchange true"], events);
+        iframe.remove();
     });
 }
 </script>

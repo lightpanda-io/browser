@@ -52,6 +52,102 @@ _stmt_release_savepoint: ?Sqlite.Statement = null,
 _gate_owner: ?*GateWaiter = null,
 _gate_waiters: std.DoublyLinkedList = .{},
 
+_connections: std.DoublyLinkedList = .{},
+
+_blocked: std.DoublyLinkedList = .{},
+
+pub const Connection = struct {
+    node: std.DoublyLinkedList.Node = .{},
+    ctx: *anyopaque,
+    name: []const u8,
+    linked: bool = false,
+};
+
+pub const BlockedWaiter = struct {
+    node: std.DoublyLinkedList.Node = .{},
+    ctx: *anyopaque,
+    name: []const u8,
+    linked: bool = false,
+    woken: bool = false,
+    wake: *const fn (waiter: *BlockedWaiter) void,
+    cancel: *const fn (waiter: *BlockedWaiter) void,
+};
+
+pub fn addConnection(self: *Engine, conn: *Connection) void {
+    std.debug.assert(conn.linked == false);
+    self._connections.append(&conn.node);
+    conn.linked = true;
+}
+
+pub fn removeConnection(self: *Engine, conn: *Connection) void {
+    if (conn.linked == false) {
+        return;
+    }
+    self._connections.remove(&conn.node);
+    conn.linked = false;
+    self.wakeBlocked(conn.name);
+}
+
+pub fn hasConnections(self: *const Engine, name: []const u8) bool {
+    var node = self._connections.first;
+    while (node) |n| : (node = n.next) {
+        const conn: *Connection = @fieldParentPtr("node", n);
+        if (std.mem.eql(u8, conn.name, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn connections(self: *const Engine, allocator: Allocator, name: []const u8) ![]*Connection {
+    var list: std.ArrayList(*Connection) = .empty;
+    var node = self._connections.first;
+    while (node) |n| : (node = n.next) {
+        const conn: *Connection = @fieldParentPtr("node", n);
+        if (std.mem.eql(u8, conn.name, name)) {
+            try list.append(allocator, conn);
+        }
+    }
+    return list.items;
+}
+
+pub fn firstBlocked(self: *const Engine, name: []const u8) ?*BlockedWaiter {
+    var node = self._blocked.first;
+    while (node) |n| : (node = n.next) {
+        const waiter: *BlockedWaiter = @fieldParentPtr("node", n);
+        if (std.mem.eql(u8, waiter.name, name)) {
+            return waiter;
+        }
+    }
+    return null;
+}
+
+pub fn addBlocked(self: *Engine, waiter: *BlockedWaiter) void {
+    std.debug.assert(waiter.linked == false);
+    self._blocked.append(&waiter.node);
+    waiter.linked = true;
+    waiter.woken = false;
+}
+
+pub fn removeBlocked(self: *Engine, waiter: *BlockedWaiter) void {
+    if (waiter.linked == false) {
+        return;
+    }
+    self._blocked.remove(&waiter.node);
+    waiter.linked = false;
+    waiter.woken = false;
+    self.wakeBlocked(waiter.name);
+}
+
+fn wakeBlocked(self: *Engine, name: []const u8) void {
+    const waiter = self.firstBlocked(name) orelse return;
+    if (waiter.woken) {
+        return;
+    }
+    waiter.woken = true;
+    waiter.wake(waiter);
+}
+
 pub const GateWaiter = struct {
     node: std.DoublyLinkedList.Node = .{},
     // A bit unusual. Normally, if we need to tear something down when the frame
@@ -103,6 +199,44 @@ pub fn releaseGate(self: *Engine, waiter: *GateWaiter) bool {
 
 // A js Context is being torn down: remove every waiter associated with it.
 pub fn detach(self: *Engine, ctx: *anyopaque) void {
+    var touched = false;
+    {
+        var node = self._connections.first;
+        while (node) |n| {
+            const next = n.next;
+            const conn: *Connection = @fieldParentPtr("node", n);
+            if (conn.ctx == ctx) {
+                self._connections.remove(n);
+                conn.linked = false;
+                touched = true;
+            }
+            node = next;
+        }
+    }
+    {
+        var node = self._blocked.first;
+        while (node) |n| {
+            const next = n.next;
+            const waiter: *BlockedWaiter = @fieldParentPtr("node", n);
+            if (waiter.ctx == ctx) {
+                self._blocked.remove(n);
+                waiter.linked = false;
+                waiter.cancel(waiter);
+                touched = true;
+            }
+            node = next;
+        }
+    }
+    if (touched) {
+        var node = self._blocked.first;
+        while (node) |n| {
+            const next = n.next;
+            const waiter: *BlockedWaiter = @fieldParentPtr("node", n);
+            self.wakeBlocked(waiter.name);
+            node = next;
+        }
+    }
+
     var node = self._gate_waiters.first;
     while (node) |n| {
         const next = n.next;
