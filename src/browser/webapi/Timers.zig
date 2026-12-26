@@ -77,6 +77,9 @@ _raf_depth: u16 = 0,
 
 _in_animation_frame: bool = false,
 
+// The global's close() ran: what it schedules from there on never runs.
+_closed: bool = false,
+
 const Key = u32;
 const CallbackHashMap = std.HashMapUnmanaged(
     Key,
@@ -119,6 +122,14 @@ pub fn schedule(
     delay_ms: u32,
     opts: ScheduleOpts,
 ) !u32 {
+    if (self._closed) {
+        cb.release();
+        for (opts.params) |param| {
+            param.release();
+        }
+        self._timer_id +%= 1;
+        return self._timer_id;
+    }
     if (self._callbacks.count() >= MAX_CALLBACKS) {
         return error.TooManyTimeout;
     }
@@ -200,6 +211,12 @@ pub fn schedule(
 pub fn reset(self: *Timers) void {
     self._callbacks.clearRetainingCapacity();
     self._repeating = 0;
+}
+
+// A worker's close(), once its scheduler was reset.
+pub fn close(self: *Timers) void {
+    self.reset();
+    self._closed = true;
 }
 
 pub fn clear(self: *Timers, id: u32) void {
@@ -342,6 +359,10 @@ const ScheduleCallback = struct {
         ls.local.runMicrotasks();
 
         if (self.repeat_ms) |ms| {
+            if (self.removed or timers._closed) {
+                self.deinit();
+                return null;
+            }
             // each repeat re-enters the timer initialization steps, so the
             // nesting level keeps growing and sub-4ms intervals get clamped.
             self.nesting = @min(self.nesting + 1, BLOCKING_NESTING + 1);

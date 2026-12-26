@@ -160,3 +160,20 @@
     });
   }
 </script>
+
+<script id="shared_worker_close_timers" type=module>
+  {
+    const state = await testing.async();
+    const worker = new SharedWorker('./close-worker.js');
+    const messages = [];
+    worker.port.onmessage = (event) => {
+      messages.push(event.data);
+      if (messages.length === 1) {
+        setTimeout(() => state.resolve(messages), 60);
+      }
+    };
+    await state.done((result) => {
+      testing.expectEqual(['closing', 'closed'], result);
+    });
+  }
+</script>

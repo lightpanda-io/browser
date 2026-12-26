@@ -173,9 +173,10 @@ pub fn getName(self: *const SharedWorkerGlobalScope) []const u8 {
 pub fn close(self: *SharedWorkerGlobalScope) void {
     // Once closed, new SharedWorker(url, name) must create a fresh instance.
     self.unregister();
-    // TODO: we should also stop new tasks from being scheduled
+    // TODO: we should also stop new tasks, other than timers, from being scheduled
     self._proto._session.idb.detachContext(self._proto.js);
     self._proto.js.scheduler.reset();
+    self._proto._timers.close();
     self._closed = true;
 }
 
