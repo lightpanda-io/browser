@@ -3128,6 +3128,48 @@ test "cdp.input: dispatchKeyEvent Enter on a checkbox, radio or select" {
     }
 }
 
+test "cdp.input: touch stays in the nested iframe's viewport through release and cancellation" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .url = "input_mouse_frames.html" });
+    const main = (try testing.firstTarget(bc)).mainFrame().?;
+    const child = main.child_frames.items[0];
+    const nested = child.child_frames.items[0];
+    const outer = child.iframe.?.asElement().boundingClientRectValues(main);
+    const inner = nested.iframe.?.asElement().boundingClientRectValues(child);
+    const rect = nested.document.getElementById("inner").?.boundingClientRectValues(nested);
+    const x = outer.x + inner.x + rect.x + 1;
+    const y = outer.y + inner.y + rect.y + 1;
+    var ls: lp.js.Local.Scope = undefined;
+    nested.js.localScope(&ls);
+    defer ls.deinit();
+    _ = try ls.local.compileAndRun(
+        \\const events = [], target = document.getElementById('inner');
+        \\const rect = target.getBoundingClientRect();
+        \\for (const type of ['touchstart','pointermove','touchmove','touchcancel','touchend','click']) {
+        \\  target.addEventListener(type, e => {
+        \\    const p = e.changedTouches?.[0] ?? e;
+        \\    events.push([type, p.clientX - rect.x, p.clientY - rect.y]);
+        \\  });
+        \\}
+    , null);
+    const start = .{ .type = "touchStart", .touchPoints = &.{.{ .x = x, .y = y }} };
+    try ctx.processMessage(.{ .id = 1, .method = "Input.dispatchTouchEvent", .params = start });
+    try ctx.processMessage(.{ .id = 2, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchEnd", .touchPoints = &.{.{ .x = x + 2, .y = y + 1 }} } });
+    try ctx.processMessage(.{ .id = 3, .method = "Input.dispatchTouchEvent", .params = start });
+    try ctx.processMessage(.{ .id = 4, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchEnd", .touchPoints = &.{} } });
+    try ctx.processMessage(.{ .id = 5, .method = "Input.dispatchTouchEvent", .params = start });
+    try ctx.processMessage(.{ .id = 6, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchMove", .touchPoints = &.{.{ .x = x, .y = y + 30 }} } });
+    try ctx.processMessage(.{ .id = 7, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchCancel", .touchPoints = &.{} } });
+    try testing.expect((try ls.local.compileAndRun(
+        \\JSON.stringify(events) === JSON.stringify([
+        \\  ['touchstart',1,1], ['touchend',3,2], ['click',3,2],
+        \\  ['touchstart',1,1], ['touchend',1,1], ['click',1,1],
+        \\  ['touchstart',1,1], ['pointermove',1,31], ['touchmove',1,31], ['touchcancel',1,31]
+        \\])
+    , null)).isTrue());
+}
+
 test "cdp.input: touch tap emits pointer and compatibility activation in order" {
     var ctx = try testing.context();
     defer ctx.deinit();
@@ -3604,6 +3646,53 @@ test "cdp.input: a rejected touchEnd keeps the touch contact and an empty touchE
     try testing.expect((try ls.local.compileAndRun("touchLog.join(',') === 'touchstart:7,touchend:7,touchstart:8,touchend:8'", null)).isTrue());
 }
 
+test "cdp.input: parent capture moves the pointer but keeps touch events in the iframe" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .url = "cdp/input_iframe.html" });
+    const main = (try testing.firstTarget(bc)).mainFrame().?;
+    const rect = main.child_frames.items[0].iframe.?.asElement().boundingClientRectValues(main);
+    var ls: lp.js.Local.Scope = undefined;
+    main.js.localScope(&ls);
+    defer ls.deinit();
+    _ = try ls.local.compileAndRun(
+        \\const iframe = document.querySelector('iframe'), child = iframe.contentDocument;
+        \\const events = [];
+        \\child.addEventListener('pointerdown', e => document.body.setPointerCapture(e.pointerId));
+        \\child.addEventListener('touchstart', e => events.push(e.changedTouches[0].clientX));
+        \\document.addEventListener('pointermove', e => events.push(e.clientX));
+        \\document.addEventListener('pointerup', () => iframe.remove());
+        \\child.addEventListener('touchend', () => events.push('stale'));
+    , null);
+    try ctx.processMessage(.{ .id = 1, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchStart", .touchPoints = &.{.{ .x = rect.x + 1, .y = rect.y + 1 }} } });
+    try ctx.processMessage(.{ .id = 2, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchMove", .touchPoints = &.{.{ .x = rect.x + 3, .y = rect.y + 1 }} } });
+    try ctx.processMessage(.{ .id = 3, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchEnd", .touchPoints = &.{} } });
+    try testing.expect((try ls.local.compileAndRun("!iframe.isConnected && events.length === 2 && events[0] === 1", null)).isTrue());
+    try testing.expectEqual(rect.x + 3, try (try ls.local.compileAndRun("events[1]", null)).toF64());
+}
+
+test "cdp.input: removing an iframe during touchstart cannot activate its replacement" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .url = "cdp/input_iframe.html" });
+    const main = (try testing.firstTarget(bc)).mainFrame().?;
+    const rect = main.child_frames.items[0].iframe.?.asElement().boundingClientRectValues(main);
+    var ls: lp.js.Local.Scope = undefined;
+    main.js.localScope(&ls);
+    defer ls.deinit();
+    _ = try ls.local.compileAndRun(
+        \\const iframe = document.querySelector('iframe');
+        \\let clicks = 0;
+        \\document.addEventListener('click', () => clicks++);
+        \\iframe.contentDocument.addEventListener('touchstart', () => iframe.replaceWith(document.createElement('button')));
+    , null);
+    try ctx.processMessage(.{ .id = 1, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchStart", .touchPoints = &.{.{ .x = rect.x + 1, .y = rect.y + 1 }} } });
+    try testing.expect(main.page.input_touch.pointer == null);
+    try ctx.processMessage(.{ .id = 2, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchEnd", .touchPoints = &.{} } });
+    try ctx.expectSentError(-31998, "InvalidParams", .{ .id = 2 });
+    try testing.expect((try ls.local.compileAndRun("!iframe.isConnected && clicks === 0", null)).isTrue());
+}
+
 test "cdp.input: navigating an iframe clears a touch contact on its child document" {
     var ctx = try testing.context();
     defer ctx.deinit();
@@ -3611,11 +3700,11 @@ test "cdp.input: navigating an iframe clears a touch contact on its child docume
     const main = (try testing.firstTarget(bc)).mainFrame().?;
     const child = main.child_frames.items[0];
     const target = child.document.getElementById("text") orelse unreachable;
-    // CDP currently hit-tests only the main frame; seed the child contact
-    // directly to exercise frame teardown independently of iframe routing.
-    // Chrome keeps such a contact alive across the navigation (a later
-    // touchEnd still ends it); clearing it here is Lightpanda's teardown rule.
-    try Frame.user_input.touchStart(child, target, .{ .x = 10, .y = 20, .id = 7 }, .{});
+    const outer = child.iframe.?.asElement().boundingClientRectValues(main);
+    const rect = target.boundingClientRectValues(child);
+    try ctx.processMessage(.{ .id = 0, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchStart", .touchPoints = &.{.{ .x = outer.x + rect.x + 1, .y = outer.y + rect.y + 1, .id = 7 }} } });
+    try ctx.expectSentResult(null, .{ .id = 0 });
+    // Lightpanda clears the contact on navigation even though Chrome keeps it.
     try testing.expect(main.page.input_touch.contact.?.target == target);
     var ls: lp.js.Local.Scope = undefined;
     main.js.localScope(&ls);
@@ -3642,8 +3731,11 @@ test "cdp.input: navigating an iframe keeps a touch contact on the parent docume
     defer ctx.deinit();
     const bc = try ctx.loadBrowserContext(.{ .url = "cdp/input_iframe.html" });
     const main = (try testing.firstTarget(bc)).mainFrame().?;
-    const target = main.document.getDocumentElement().?;
-    try Frame.user_input.touchStart(main, target, .{ .x = 300, .y = 300, .id = 7 }, .{});
+    // The client box excludes its right edge, so this contact belongs to the parent.
+    const target = main.child_frames.items[0].iframe.?.asElement();
+    const rect = target.boundingClientRectValues(main);
+    try ctx.processMessage(.{ .id = 0, .method = "Input.dispatchTouchEvent", .params = .{ .type = "touchStart", .touchPoints = &.{.{ .x = rect.x + target.getClientWidth(main), .y = rect.y + 1, .id = 7 }} } });
+    try ctx.expectSentResult(null, .{ .id = 0 });
     var ls: lp.js.Local.Scope = undefined;
     main.js.localScope(&ls);
     defer ls.deinit();
