@@ -72,8 +72,7 @@ pub fn TextEntry(comptime T: type) type {
                 return;
             }
             const len: u32 = @intCast((try editingValue(self, frame)).len);
-            try applySelectionRange(self, 0, len, .none, frame);
-            try frame.queueElementEvent(self.asHtml(), .select);
+            try setSelection(self, 0, len, .none, frame);
         }
 
         pub fn innerInsert(self: *T, str: []const u8, data: ?[]const u8, input_type: []const u8, frame: *Frame) !void {
@@ -205,7 +204,7 @@ pub fn TextEntry(comptime T: type) type {
                 return;
             }
             const len: u32 = @intCast((try editingValue(self, frame)).len);
-            try applySelectionRange(self, len, len, .none, frame);
+            _ = try applySelectionRange(self, len, len, .none, frame);
         }
 
         pub const CaretMove = enum { backward, forward, line_start, line_end };
@@ -307,14 +306,22 @@ pub fn TextEntry(comptime T: type) type {
             }
             // Spec: the end is raised to the new start, then set-range runs.
             const start = selectionOffsetFromJs(try editingValue(self, frame), value);
-            return applySelectionRange(self, start, @max(start, self._selection_end), self._selection_direction, frame);
+            return setSelection(self, start, @max(start, self._selection_end), self._selection_direction, frame);
         }
 
         pub fn setSelectionEnd(self: *T, value: u32, frame: *Frame) !void {
             if (self.selectionAvailable() == false) {
                 return error.InvalidStateError;
             }
-            return applySelectionRange(self, self._selection_start, selectionOffsetFromJs(try editingValue(self, frame), value), self._selection_direction, frame);
+            return setSelection(self, self._selection_start, selectionOffsetFromJs(try editingValue(self, frame), value), self._selection_direction, frame);
+        }
+
+        pub fn setSelectionDirection(self: *T, value: []const u8, frame: *Frame) !void {
+            if (self.selectionAvailable() == false) {
+                return error.InvalidStateError;
+            }
+            const direction = std.meta.stringToEnum(Selection.SelectionDirection, value) orelse .none;
+            return setSelection(self, self._selection_start, self._selection_end, direction, frame);
         }
 
         pub fn setSelectionRange(
@@ -335,7 +342,7 @@ pub fn TextEntry(comptime T: type) type {
             };
 
             const value = try editingValue(self, frame);
-            return applySelectionRange(self, selectionOffsetFromJs(value, selection_start), selectionOffsetFromJs(value, selection_end), direction, frame);
+            return setSelection(self, selectionOffsetFromJs(value, selection_start), selectionOffsetFromJs(value, selection_end), direction, frame);
         }
 
         const SelectionMode = enum { select, start, end, preserve };
@@ -370,6 +377,9 @@ pub fn TextEntry(comptime T: type) type {
             const value_len: u32 = @intCast(CData.utf16Len(value));
             const sel_start = selectionOffsetToJs(value, self._selection_start);
             const sel_end = selectionOffsetToJs(value, self._selection_end);
+            // setValue moves the caret: a select event is for a selection
+            // that ends up other than it was before the call
+            const before = .{ self._selection_start, self._selection_end, self._selection_direction };
 
             // setRangeText(replacement) replaces the selection
             var start = sel_start;
@@ -425,7 +435,10 @@ pub fn TextEntry(comptime T: type) type {
                 },
             }
             const updated = try editingValue(self, frame);
-            return applySelectionRange(self, selectionOffsetFromJs(updated, new_start), selectionOffsetFromJs(updated, new_sel_end), .none, frame);
+            _ = try applySelectionRange(self, selectionOffsetFromJs(updated, new_start), selectionOffsetFromJs(updated, new_sel_end), .none, frame);
+            if (self._selection_start != before[0] or self._selection_end != before[1] or self._selection_direction != before[2]) {
+                try frame.queueElementEvent(self.asHtml(), .select);
+            }
         }
 
         fn applySelectionRange(
@@ -434,7 +447,7 @@ pub fn TextEntry(comptime T: type) type {
             selection_end: u32,
             direction: Selection.SelectionDirection,
             frame: *Frame,
-        ) !void {
+        ) !bool {
             const len_u32: u32 = @intCast((try editingValue(self, frame)).len);
             var start: u32 = if (selection_start > len_u32) len_u32 else selection_start;
             const end: u32 = if (selection_end > len_u32) len_u32 else selection_end;
@@ -445,13 +458,28 @@ pub fn TextEntry(comptime T: type) type {
             }
 
             if (start == self._selection_start and end == self._selection_end and direction == self._selection_direction) {
-                return;
+                return false;
             }
             self._selection_direction = direction;
             self._selection_start = start;
             self._selection_end = end;
 
             try scheduleSelectionChange(self, frame);
+            return true;
+        }
+
+        // The selection APIs' set-the-selection-range: each change queues a
+        // select event, as Chrome's (a value set, or typing, doesn't)
+        fn setSelection(
+            self: *T,
+            selection_start: u32,
+            selection_end: u32,
+            direction: Selection.SelectionDirection,
+            frame: *Frame,
+        ) !void {
+            if (try applySelectionRange(self, selection_start, selection_end, direction, frame)) {
+                try frame.queueElementEvent(self.asHtml(), .select);
+            }
         }
 
         const HowSelected = union(enum) { partial: struct { u32, u32 }, full, none };
