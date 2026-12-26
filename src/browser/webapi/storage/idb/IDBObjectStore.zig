@@ -133,6 +133,7 @@ pub fn runDelete(self: *IDBObjectStore, request: *IDBRequest, bounds: Engine.Bou
 }
 
 fn deleteBounds(self: *IDBObjectStore, bounds: Engine.Bounds) !void {
+    self._txn.bumpWriteSeq();
     try self._engine.deleteIndexRecordsForRange(self._store_id, bounds);
     try self._engine.deleteRange(self._store_id, bounds);
 }
@@ -156,6 +157,7 @@ pub fn runClear(self: *IDBObjectStore, request: *IDBRequest, _: *Execution) !voi
 }
 
 fn clearAll(self: *IDBObjectStore) !void {
+    self._txn.bumpWriteSeq();
     try self._engine.clearIndexRecordsForStore(self._store_id);
     try self._engine.clear(self._store_id);
 }
@@ -480,6 +482,7 @@ fn getIndexes(self: *IDBObjectStore) ![]Engine.IndexInfo {
 }
 
 fn writeRecord(self: *IDBObjectStore, kind: WriteKind, key: []const u8, bytes: []const u8, clone: ?js.Value, indexes: []Engine.IndexInfo, exec: *Execution) !void {
+    self._txn.bumpWriteSeq();
     const is_overwrite = switch (kind) {
         .add => blk: {
             try self._engine.add(self._store_id, key, bytes);
@@ -492,6 +495,7 @@ fn writeRecord(self: *IDBObjectStore, kind: WriteKind, key: []const u8, bytes: [
 
 // Used by IDBCursor.update: overwrite the record at `key` and re-index, atomically.
 pub fn writeAt(self: *IDBObjectStore, key: []const u8, bytes: []const u8, exec: *Execution) !void {
+    self._txn.bumpWriteSeq();
     const indexes = try self.getIndexes();
     try self._engine.savepoint();
     errdefer self._engine.rollbackSavepoint();
@@ -504,6 +508,7 @@ pub fn writeAt(self: *IDBObjectStore, key: []const u8, bytes: []const u8, exec: 
 
 // Used by IDBCursor.delete: drop the record at `key` and its index entries.
 pub fn deleteAt(self: *IDBObjectStore, key: []const u8) !void {
+    self._txn.bumpWriteSeq();
     try self._engine.deleteIndexRecordsForKey(self._store_id, key);
     try self._engine.deleteRange(self._store_id, Engine.Bounds.point(key));
 }

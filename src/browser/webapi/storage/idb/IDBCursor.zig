@@ -62,8 +62,10 @@ _primary_key: ?[]const u8 = null,
 // Current record's serialized value bytes (null when key-only or exhausted).
 _value: ?[]const u8 = null,
 // The deserialized JS value, cached so repeated `.value` reads return the same
-// object (and observe mutations to it). Reset whenever the cursor repositions.
-_value_js: ?*js.GlobalSlot = null,
+// object (and observe mutations to it). Reuses a single GlobalSlot across
+// repositions so long scans don't allocate thousands of slots on the txn arena.
+_value_slot: ?*js.GlobalSlot = null,
+_value_js_cached: bool = false,
 
 // Backing storage for _key/_primary_key/_value, reused across positions so a
 // long scan holds one record's worth of memory, not the whole traversal.
@@ -73,6 +75,15 @@ _key_buf: std.ArrayList(u8) = .empty,
 _pk_buf: std.ArrayList(u8) = .empty,
 _val_buf: std.ArrayList(u8) = .empty,
 
+// Blink-style read-ahead batch buffer (LIMIT 64) for non-versionchange cursors.
+// Invalidated immediately whenever `_txn._write_seq` advances.
+_prefetch_entries: std.ArrayList(Engine.CursorPrefetchEntry) = .empty,
+_prefetch_data: std.ArrayList(u8) = .empty,
+_prefetch_idx: usize = 0,
+_prefetch_exhausted: bool = false,
+_prefetch_write_seq: u64 = 0,
+
+const PREFETCH_LIMIT: u32 = 64;
 pub const Direction = enum {
     next,
     nextunique,
@@ -330,15 +341,34 @@ fn getSource(self: *const IDBCursor) Source {
     return self._source;
 }
 
-// Seek the next record and stage it as the request result. The engine dupes
-// the row onto the request arena; position() then copies it into the
-// cursor's reused buffers (which must survive across event-loop turns).
+// Seek the next record and stage it as the request result. Uses cached
+// prepared statements and Blink-style LIMIT 64 prefetch on non-versionchange
+// transactions, invalidated by `_txn._write_seq` on any store/cursor write.
 fn iterate(self: *IDBCursor, seek: Seek, offset: u32) !void {
-    const reverse = self._direction.reverse();
-    const arena = self._txn._request_arena.allocator();
-    const store_id = self._store._store_id;
+    const is_versionchange = self._txn.getMode() == .versionchange;
+    if (!is_versionchange and seek == .next and offset == 0 and self._prefetch_write_seq == self._txn._write_seq) {
+        if (self._prefetch_idx < self._prefetch_entries.items.len) {
+            try self.consumePrefetchEntry(self._prefetch_idx);
+            self._prefetch_idx += 1;
+            return;
+        }
+        if (self._prefetch_exhausted) {
+            self.exhaust();
+            return;
+        }
+    }
 
-    if (self._index_id) |index_id| {
+    const reverse = self._direction.reverse();
+    const store_id = self._store._store_id;
+    const alloc = self._txn._arena.allocator();
+    const limit: u32 = if (!is_versionchange and offset == 0) PREFETCH_LIMIT else 1;
+
+    self._prefetch_entries.clearRetainingCapacity();
+    self._prefetch_data.clearRetainingCapacity();
+    self._prefetch_idx = 0;
+    self._prefetch_exhausted = false;
+
+    const count = if (self._index_id) |index_id| blk: {
         const unique = self._direction.unique();
         const from_key, const from_pk, const pk_inclusive = switch (seek) {
             .first => .{ startSentinel(reverse), startSentinel(reverse), false },
@@ -348,19 +378,63 @@ fn iterate(self: *IDBCursor, seek: Seek, offset: u32) !void {
             .to => |t| .{ t, startSentinel(reverse), false },
             .to_primary => |tp| .{ tp.key, tp.primary_key, true },
         };
-        const rec = try self._engine.indexCursorSeek(arena, store_id, index_id, self._bounds, reverse, unique, from_key, from_pk, pk_inclusive, !self._key_only, offset);
-        if (rec) |r| try self.position(r.key, r.primary_key, r.value) else self.exhaust();
-    } else {
-        const from_op, const from_key = switch (seek) {
-            .first => .{ if (reverse) "<= " else ">= ", startSentinel(reverse) },
-            .next => .{ if (reverse) "< " else "> ", self._key.? },
-            .to => |t| .{ if (reverse) "<= " else ">= ", t },
+        break :blk try self._engine.indexCursorSeekBatch(
+            alloc,
+            &self._prefetch_entries,
+            &self._prefetch_data,
+            store_id,
+            index_id,
+            self._bounds,
+            reverse,
+            unique,
+            from_key,
+            from_pk,
+            pk_inclusive,
+            !self._key_only,
+            limit,
+            offset,
+        );
+    } else blk: {
+        const from_inclusive, const from_key = switch (seek) {
+            .first => .{ true, startSentinel(reverse) },
+            .next => .{ false, self._key.? },
+            .to => |t| .{ true, t },
             .to_primary => return error.InvalidAccessError,
         };
-        const rec = try self._engine.cursorSeek(arena, store_id, self._bounds, reverse, from_op, from_key, offset, !self._key_only);
-        // For an object store the key is the primary key.
-        if (rec) |r| try self.position(r.key, r.key, r.value) else self.exhaust();
+        break :blk try self._engine.cursorSeekBatch(
+            alloc,
+            &self._prefetch_entries,
+            &self._prefetch_data,
+            store_id,
+            self._bounds,
+            reverse,
+            from_inclusive,
+            from_key,
+            limit,
+            offset,
+            !self._key_only,
+        );
+    };
+
+    self._prefetch_write_seq = self._txn._write_seq;
+    if (count == 0) {
+        self._prefetch_exhausted = !is_versionchange and offset == 0;
+        self.exhaust();
+        return;
     }
+
+    self._prefetch_exhausted = !is_versionchange and offset == 0 and count < limit;
+    try self.consumePrefetchEntry(0);
+    self._prefetch_idx = if (is_versionchange) count else 1;
+}
+
+fn consumePrefetchEntry(self: *IDBCursor, idx: usize) !void {
+    const entry = self._prefetch_entries.items[idx];
+    const data = self._prefetch_data.items;
+    const key = data[entry.key_start .. entry.key_start + entry.key_len];
+    const pk = data[entry.pk_start .. entry.pk_start + entry.pk_len];
+    const val: ?[]const u8 = if (entry.has_value) data[entry.val_start .. entry.val_start + entry.val_len] else null;
+    try self.position(key, pk, val);
 }
 
 // Re-arm the cursor's existing request with its next seek and requeue it. Called by
@@ -401,12 +475,14 @@ fn exhaust(self: *IDBCursor) void {
 }
 
 // Drop any cached `.value` object; the next read re-deserializes at the new
-// position. The persisted slot's handle is reset here so it doesn't pin the old
-// value until transaction teardown.
+// position. The persisted slot is reset (unpinning the old JS object) and
+// kept for reuse so long scans only allocate one GlobalSlot.
 fn invalidateValue(self: *IDBCursor) void {
-    if (self._value_js) |slot| {
-        slot.reset();
-        self._value_js = null;
+    if (self._value_js_cached) {
+        if (self._value_slot) |slot| {
+            slot.reset();
+        }
+        self._value_js_cached = false;
     }
 }
 
@@ -415,11 +491,16 @@ fn invalidateValue(self: *IDBCursor) void {
 pub fn getValueJs(self: *IDBCursor, exec: *Execution) !?js.Value {
     const bytes = self._value orelse return null;
     const local = exec.js.local.?;
-    if (self._value_js) |slot| {
-        return slot.local(local);
+    if (self._value_js_cached) {
+        return self._value_slot.?.local(local);
     }
     const value = try js.Value.deserialize(local, bytes);
-    self._value_js = try self._txn.persist(value);
+    if (self._value_slot) |slot| {
+        slot.resetTo(value);
+    } else {
+        self._value_slot = try self._txn.persist(value);
+    }
+    self._value_js_cached = true;
     return value;
 }
 
