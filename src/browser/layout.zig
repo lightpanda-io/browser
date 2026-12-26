@@ -93,12 +93,13 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
     return width;
 }
 
-// The padding on an axis's two sides together, and the box a declared size
-// is. Borders aren't modelled, so the padding is all there is between a
-// content box and its border box. Every size here is a border box's: the
-// content sits inside it at contentStart.
+// The padding and author borders on an axis's two sides together, and the
+// box a declared size is. Every size here is a border box's: the content sits
+// inside it at contentStart.
 const Edges = struct {
+    // padding + border (content box to border box delta)
     padding: f64,
+    border: f64 = 0,
     border_box: bool,
 
     // A percentage is of the containing block's width. A box's contribution
@@ -113,7 +114,9 @@ const Edges = struct {
             }
             padding = edges.padding.of(containingBlockWidth(el, owner));
         }
-        return .{ .padding = @max(0, padding), .border_box = edges.border_box };
+        const pad = @max(0, padding);
+        const border = @max(0, edges.border);
+        return .{ .padding = pad + border, .border = border, .border_box = edges.border_box };
     }
 
     // A declared size, as the border box's: one narrower than its padding
@@ -161,16 +164,15 @@ pub fn queryHeight(self: *Element, owner: *Frame) f64 {
 pub fn contentStart(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     const padding = style_manager.paddingStart(self, axis);
-    if (padding.fraction == 0 and padding.px == 0) {
+    const border = style_manager.borderStart(self, axis);
+    if (padding.fraction == 0 and padding.px == 0 and border == 0) {
         return 0;
     }
     if (style_manager.boxElement(self) != self) {
         return 0;
     }
-    if (padding.fraction == 0) {
-        return padding.px;
-    }
-    return @max(0, padding.of(containingBlockWidth(self, owner)));
+    const pad = if (padding.fraction == 0) padding.px else @max(0, padding.of(containingBlockWidth(self, owner)));
+    return pad + border;
 }
 
 /// The box's margin on one side: its left one moves it from where the flow
@@ -1877,15 +1879,17 @@ pub fn scrollSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f6
             return oracle.check("scrollSize", self, scrollSize, .{ self, axis, owner });
         }
     }
-    const padding = Edges.of(self, axis, true, owner).padding;
+    const edges = Edges.of(self, axis, true, owner);
+    const pad_only = @max(0, edges.padding - edges.border);
+    const border_start = owner._style_manager.borderStart(self, axis);
     const reach = positionedReach(self, owner);
     return switch (axis) {
-        .width => @max(boxWidth(self, owner), contentWidth(self, .scrollable, owner) + padding, reach.x),
+        .width => @max(@max(0, boxWidth(self, owner) - edges.border), contentWidth(self, .scrollable, owner) + pad_only, @max(0, reach.x - border_start)),
         .height => blk: {
             // A list box scrolls through its options, whatever its rows
             const select = self.is(Element.Html.Select);
             const content = if (select != null and select.?.isMenuList() == false) childrenHeight(self, owner) else contentHeight(self, owner);
-            break :blk @max(boxHeight(self, owner), content + padding, reach.y);
+            break :blk @max(@max(0, boxHeight(self, owner) - edges.border), content + pad_only, @max(0, reach.y - border_start));
         },
     };
 }

@@ -641,3 +641,63 @@
   testing.expectEqual(el, document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
 }
 </script>
+
+<style>
+  .bordered-sheet { width: 100px; height: 40px; padding: 4px 8px; border: 2px solid #000; box-sizing: border-box; }
+</style>
+
+<script id="authorBorderEdges">
+{
+  // Author CSS border widths in content-box
+  const cb = document.createElement('div');
+  cb.style.cssText = 'width: 100px; height: 40px; border: 2px solid #000';
+  document.body.appendChild(cb);
+  testing.expectEqual(104, cb.getBoundingClientRect().width);
+  testing.expectEqual(44, cb.getBoundingClientRect().height);
+  testing.expectEqual(2, cb.clientLeft);
+  testing.expectEqual(2, cb.clientTop);
+  testing.expectEqual(100, cb.clientWidth);
+  testing.expectEqual(40, cb.clientHeight);
+  cb.remove();
+
+  // Author CSS border widths + padding in border-box
+  const bb = document.createElement('div');
+  bb.style.cssText = 'width: 100px; height: 40px; padding: 5px; border: 3px solid #000; box-sizing: border-box';
+  bb.innerHTML = '<div id="bb-child" style="height: 10px"></div>';
+  document.body.appendChild(bb);
+  const bbRect = bb.getBoundingClientRect();
+  const bbChild = $('#bb-child').getBoundingClientRect();
+  testing.expectEqual(100, bbRect.width);
+  testing.expectEqual(40, bbRect.height);
+  testing.expectEqual(3, bb.clientLeft);
+  testing.expectEqual(3, bb.clientTop);
+  testing.expectEqual(94, bb.clientWidth);
+  testing.expectEqual(34, bb.clientHeight);
+  testing.expectEqual(8, bbChild.left - bbRect.left);
+  testing.expectEqual(8, bbChild.top - bbRect.top);
+  testing.expectEqual(84, bbChild.width);
+  bb.remove();
+
+  // Stylesheet border rules apply identically to inline style borders
+  const sh = document.createElement('div');
+  sh.className = 'bordered-sheet';
+  sh.innerHTML = '<div id="sh-child" style="height: 10px"></div>';
+  document.body.appendChild(sh);
+  const shRect = sh.getBoundingClientRect();
+  const shChild = $('#sh-child').getBoundingClientRect();
+  testing.expectEqual(100, shRect.width);
+  testing.expectEqual(2, sh.clientLeft);
+  testing.expectEqual(96, sh.clientWidth);
+  testing.expectEqual(10, shChild.left - shRect.left);
+  testing.expectEqual(80, shChild.width);
+  sh.remove();
+
+  // border-width without border-style contributes 0
+  const ns = document.createElement('div');
+  ns.style.cssText = 'width: 100px; border-width: 5px';
+  document.body.appendChild(ns);
+  testing.expectEqual(100, ns.getBoundingClientRect().width);
+  testing.expectEqual(0, ns.clientLeft);
+  ns.remove();
+}
+</script>

@@ -1828,7 +1828,13 @@ fn clientAxis(self: *Element, frame: *Frame, comptime axis: Axis) f64 {
     if (!self.isVisible(frame)) {
         return 0.0;
     }
-    return self.viewportAxis(frame, axis) orelse self.boxAxis(frame, axis);
+    if (self.viewportAxis(frame, axis)) |vp| {
+        return vp;
+    }
+    const box = self.boxAxis(frame, axis);
+    const owner = self.ownerFrame(frame) orelse return box;
+    const border = owner._style_manager.boxEdges(self, axis).border;
+    return @max(0, box - border);
 }
 
 /// Document.scrollSize, when self is the root scroller (see viewportAxis).
@@ -2109,14 +2115,20 @@ pub fn getOffsetParent(self: *Element, frame: *Frame) ?*Element {
     return null;
 }
 
-pub fn getClientTop(_: *Element) f64 {
-    // Border width - in our dummy layout, we don't apply borders to layout
-    return 0.0;
+pub fn getClientTop(self: *Element, frame: *Frame) f64 {
+    if (!self.isVisible(frame)) {
+        return 0.0;
+    }
+    const owner = self.ownerFrame(frame) orelse return 0.0;
+    return owner._style_manager.borderSide(self, .top);
 }
 
-pub fn getClientLeft(_: *Element) f64 {
-    // Border width - in our dummy layout, we don't apply borders to layout
-    return 0.0;
+pub fn getClientLeft(self: *Element, frame: *Frame) f64 {
+    if (!self.isVisible(frame)) {
+        return 0.0;
+    }
+    const owner = self.ownerFrame(frame) orelse return 0.0;
+    return owner._style_manager.borderSide(self, .left);
 }
 
 // An element sits to the right of the visible element siblings before it on
