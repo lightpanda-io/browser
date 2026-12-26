@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .first { order: -1 }
+  .last { order: 3 }
+  .bad { order: 1.5 }
+</style>
+
+<div id=inline style="display:flex; width:400px">
+  <div id=i1 style="width:50px; height:10px; order:2"></div>
+  <div id=i2 style="width:70px; height:10px; order:1"></div>
+</div>
+
+<div id=sheet style="display:flex; width:400px">
+  <div id=s1 style="width:10px; height:10px"></div>
+  <div id=s2 class=first style="width:20px; height:10px"></div>
+  <div id=s3 style="width:30px; height:10px"></div>
+  <div id=s4 class=last style="width:40px; height:10px"></div>
+  <div id=s5 class=first style="width:50px; height:10px"></div>
+</div>
+
+<div id=spaced style="display:flex; width:400px; gap:10px; justify-content:space-between">
+  <div id=p1 style="width:50px; height:10px; order:1"></div>
+  <div id=p2 style="width:50px; height:10px"></div>
+  <div id=p3 style="width:50px; height:10px"></div>
+</div>
+
+<div id=invalid style="display:flex; width:400px">
+  <div id=v1 class=bad style="width:50px; height:10px"></div>
+  <div id=v2 style="width:70px; height:10px"></div>
+</div>
+
+<div id=cssom style="display:flex; width:400px">
+  <div id=c1 style="width:50px; height:10px"></div>
+  <div id=c2 style="width:70px; height:10px"></div>
+</div>
+
+<div id=texts style="display:flex; width:400px; font: 10px monospace">a<span id=t1 style="width:50px; order:-1">x</span></div>
+
+<script id=flex_order>
+  const left = (id, row) => document.getElementById(id).getBoundingClientRect().left - document.getElementById(row).getBoundingClientRect().left;
+  const lefts = (row, ids) => ids.map((id) => left(id, row)).join(' ');
+
+  // order: 2 after order: 1
+  testing.expectEqual('70 0', lefts('inline', ['i1', 'i2']));
+  // By order, then in source order: s2 s5 (-1), s1 s3 (0), s4 (3)
+  testing.expectEqual('70 0 80 110 20', lefts('sheet', ['s1', 's2', 's3', 's4', 's5']));
+  // The free space and the gaps go between the items in their order
+  testing.expectEqual('350 0 175', lefts('spaced', ['p1', 'p2', 'p3']));
+  // Not an integer: the declaration is dropped
+  testing.expectEqual('0 50', lefts('invalid', ['v1', 'v2']));
+  // A text run is an item of order 0
+  testing.expectEqual(0, left('t1', 'texts'));
+</script>
+
+<script id=flex_order_cssom>
+  // Set from script
+  document.getElementById('c2').style.order = '-1';
+  testing.expectEqual('70 0', lefts('cssom', ['c1', 'c2']));
+  document.getElementById('c2').style.order = '';
+  testing.expectEqual('0 50', lefts('cssom', ['c1', 'c2']));
+</script>

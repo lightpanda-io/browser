@@ -79,6 +79,10 @@ enclosure: Group(Enclosure) = .{},
 
 layout_memo: LayoutMemo = .{},
 
+// Whether an element's style attribute declared `order` (see
+// noteInlineStyle): rules say so through grid.declared_fields
+inline_order: bool = false,
+
 // Inline writes of a property the layout memos read, and tree changes whose
 // cascade entries treeChanged dropped itself: boxes move either way.
 layout_bumps: usize = 0,
@@ -5195,6 +5199,36 @@ pub fn flexBasis(self: *StyleManager, el: *Element) FlexBasis {
     return if (basis.unit == .content) .content else .auto;
 }
 
+/// Whether a declaration block's text may declare `order`: the word, not
+/// part of another property's name (border, border-top). A false yes only
+/// costs flex rows a look at their items' order.
+pub fn declaresOrder(text: []const u8) bool {
+    var from: usize = 0;
+    while (std.ascii.findIgnoreCasePos(text, from, "order")) |at| : (from = at + 5) {
+        if (at == 0) return true;
+        const before = text[at - 1];
+        if (std.ascii.isAlphanumeric(before) == false and before != '-' and before != '_') return true;
+    }
+    return false;
+}
+
+/// Whether an element may have an order: a rule or a style attribute
+/// declared one.
+pub fn mayOrder(self: *const StyleManager) bool {
+    return self.inline_order or self.grid.declared_fields.contains(.order);
+}
+
+/// A flex item's order. Most pages declare none: then it's 0 without a
+/// lookup.
+pub fn flexOrder(self: *StyleManager, el: *Element) i16 {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return 0;
+    if (self.mayOrder() == false) {
+        return 0;
+    }
+    return self.grid.ownProp(self.arena.allocator(), el, "order", self.frame);
+}
+
 pub fn itemGrows(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
@@ -6735,6 +6769,9 @@ fn Group(comptime Spec: type) type {
         // skip the cascade on the many pages without one.
         has_important: bool = false,
         has_rules: bool = false,
+        // The fields any bucketed rule sets, so a reader of a rarely
+        // declared one can skip it on the pages that never do
+        declared_fields: std.EnumSet(Field) = .empty,
 
         // Valid while Page.style_version == memo_version.
         memo: Records(Stored) = .{},
@@ -6782,6 +6819,7 @@ fn Group(comptime Spec: type) type {
             self.shadows = .empty;
             self.has_important = false;
             self.has_rules = false;
+            self.declared_fields = .empty;
             try self.document.other_rules.ensureTotalCapacity(allocator, caps.other_rules);
         }
 
@@ -6805,6 +6843,7 @@ fn Group(comptime Spec: type) type {
             }
             try list.append(allocator, placed);
             self.has_rules = true;
+            self.declared_fields.setUnion(rule.props.set);
             if (rule.priority & IMPORTANT_BIT != 0) {
                 self.has_important = true;
             }
@@ -10656,7 +10695,7 @@ pub const Container = struct {
 const Grid = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis" };
+        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis", "order" };
         const reaches = [_]Reach.Field{};
 
         tracks: ?u8 = null,
@@ -10670,9 +10709,11 @@ const Grid = struct {
         justify_items: ?SelfAlignment = null,
         justify_self: ?SelfAlignment = null,
         flex_basis: ?Length = null,
+        order: ?i16 = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
+                .order => self.order = parseOrder(value),
                 .flex => self.setBasis(Geometry.Declared.Flex.parse(value).basis),
                 .@"flex-basis" => self.setBasis(.parseBasis(value)),
                 .@"justify-items" => self.justify_items = SelfAlignment.parse(value),
@@ -10733,6 +10774,21 @@ const Grid = struct {
                 },
                 else => {},
             }
+        }
+
+        // An <integer>; null for anything else, which leaves the declaration
+        // out. A very large one is clamped: only the items' relative order
+        // counts.
+        fn parseOrder(value: []const u8) ?i16 {
+            const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+            // parseInt also takes 1_000
+            const negative = std.mem.startsWith(u8, trimmed, "-");
+            const digits = if (negative or std.mem.startsWith(u8, trimmed, "+")) trimmed[1..] else trimmed;
+            if (digits.len == 0 or std.mem.indexOfNone(u8, digits, "0123456789") != null) {
+                return null;
+            }
+            const n = std.fmt.parseInt(i64, trimmed, 10) catch return if (negative) std.math.minInt(i16) else std.math.maxInt(i16);
+            return @intCast(std.math.clamp(n, std.math.minInt(i16), std.math.maxInt(i16)));
         }
 
         // Read only when Geometry's flex_sized_basis says there's one: the
@@ -10877,7 +10933,7 @@ const Grid = struct {
         }
     };
 
-    const Computed = packed struct(u163) {
+    const Computed = packed struct(u179) {
         tracks: u8 = 0,
         fill_px: u16 = 0,
         flow_column: bool = false,
@@ -10892,6 +10948,7 @@ const Grid = struct {
         justify_self: SelfAlignment = .auto,
         // A flex item's: here and not with its width, which every box has
         flex_basis: Length = .{},
+        order: i16 = 0,
     };
 };
 

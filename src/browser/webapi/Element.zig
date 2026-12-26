@@ -1146,16 +1146,21 @@ pub fn inlineStyle(self: *Element, frame: *Frame) ?*CSSStyleProperties {
 // Marks the element as possibly having inline style once a `style` attribute
 // lands on it. Attribute population paths that bypass attributeChange (the
 // parser, cloneNode) call this after filling the list.
-pub fn noteStyleAttribute(self: *Element) void {
+pub fn noteStyleAttribute(self: *Element, frame: *Frame) void {
     if (self._attributes.getSafe(comptime .wrap("style"))) |value| {
-        self.noteInlineStyle(value);
+        self.noteInlineStyle(value, frame);
     }
 }
 
-pub fn noteInlineStyle(self: *Element, value: []const u8) void {
+pub fn noteInlineStyle(self: *Element, value: []const u8, frame: *Frame) void {
     self._flags.has_inline_style = true;
     if (self._flags.has_inline_transform == false and std.ascii.findIgnoreCase(value, "trans") != null) {
         self._flags.has_inline_transform = true;
+    }
+    // Flex items are read in source order until something declares `order`
+    if (StyleManager.declaresOrder(value)) {
+        const owner = self.ownerFrame(frame) orelse frame;
+        owner._style_manager.inline_order = true;
     }
 }
 
@@ -2211,6 +2216,9 @@ pub const LineCursor = struct {
     // auto margins
     items: f64 = 0,
     autos: f64 = 0,
+    // Whether a flex row's items have an order other than their source
+    // one, read at the first offsetOf
+    ordered: ?bool = null,
 
     pub const Mode = enum {
         // a flex row's item, a table cell: beside every sibling before it
@@ -2292,6 +2300,16 @@ pub const LineCursor = struct {
             // A display: contents parent's children are its box parent's items
             self.gap = if (self.text) |t| style_manager.gap(style_manager.boxElement(t.parent) orelse t.parent, .width) else 0;
         }
+        if (self.mode == .row) {
+            const ordered = self.ordered orelse blk: {
+                const ordered = if (self.text) |t| layout.rowIsOrdered(t.parent, owner) else false;
+                self.ordered = ordered;
+                break :blk ordered;
+            };
+            if (ordered) {
+                return self.orderedOffsetOf(node, space, owner);
+            }
+        }
         while (self.next) |s| : (self.next = s.flatNextSibling(self.frame)) {
             if (s == node) break;
             const sibling = s.is(Element) orelse {
@@ -2355,19 +2373,96 @@ pub const LineCursor = struct {
         }
         if (self.mode == .row) {
             self.addTextItem();
-            // The node goes a gap after the item before it
-            const x = if (self.items > 0) self.x + self.gap.? else self.x;
-            const placed = space orelse return x;
-            var autos = self.autos;
-            if (placed.auto != 0) {
-                if (node.is(Element)) |el| {
-                    const left = style_manager.margin(el, .left) == .auto and style_manager.takesMargins(el);
-                    autos += @floatFromInt(@intFromBool(left));
-                }
-            }
-            return x + placed.lead + placed.between * self.items + placed.auto * autos;
+            return self.rowOffset(node, space, style_manager);
         }
         return self.x + if (self.text) |*t| t.widthBefore() else 0;
+    }
+
+    // Where `node` goes after the items added so far
+    fn rowOffset(self: *const LineCursor, node: *Node, space: ?layout.RowSpace, style_manager: *StyleManager) f64 {
+        // The node goes a gap after the item before it
+        const x = if (self.items > 0) self.x + self.gap.? else self.x;
+        const placed = space orelse return x;
+        var autos = self.autos;
+        if (placed.auto != 0) {
+            if (node.is(Element)) |el| {
+                const left = style_manager.margin(el, .left) == .auto and style_manager.takesMargins(el);
+                autos += @floatFromInt(@intFromBool(left));
+            }
+        }
+        return x + placed.lead + placed.between * self.items + placed.auto * autos;
+    }
+
+    /// offsetOf in a flex row whose items have an order (CSS Flexbox §5.4):
+    /// after the items before it in that order, the ones before it in the
+    /// source among those of the same order. Every item is read, so this
+    /// walks the whole row from its first child each time; the source order
+    /// walk stays for the rows that don't use order, nearly all of them.
+    fn orderedOffsetOf(self: *LineCursor, node: *Node, space: ?layout.RowSpace, owner: *Frame) f64 {
+        const style_manager = &owner._style_manager;
+        const row = self.text.?.parent;
+        const at: i16 = if (node.is(Element)) |el| style_manager.flexOrder(el) else 0;
+        var walk: LineCursor = .{
+            .mode = .row,
+            .next = row.asNode().flatFirstChild(self.frame),
+            .frame = self.frame,
+            .text = .{ .parent = row },
+            .gap = self.gap,
+            .space = self.space,
+            .ordered = true,
+        };
+        // Whether the walk is past `node` in the source
+        var past = false;
+        while (walk.next) |s| : (walk.next = s.flatNextSibling(walk.frame)) {
+            if (s == node) {
+                // The text before it: an item of order 0
+                walk.endTextItem(orderedBefore(0, at, false));
+                past = true;
+                continue;
+            }
+            const sibling = s.is(Element) orelse {
+                if (s.is(Node.CData.Text)) |data| {
+                    walk.text.?.add(data.ownData(), owner);
+                }
+                continue;
+            };
+            switch (style_manager.flowRole(sibling)) {
+                .none, .out_of_flow => continue,
+                else => {},
+            }
+            walk.endTextItem(orderedBefore(0, at, past));
+            if (orderedBefore(style_manager.flexOrder(sibling), at, past) == false) {
+                continue;
+            }
+            if (space != null and space.?.auto != 0) {
+                walk.autos += @floatFromInt(style_manager.autoMargins(sibling));
+            }
+            const width = layout.boxWidth(sibling, owner);
+            if (width == 0 and style_manager.widthSizing(sibling) == .contents) {
+                walk.addItem(layout.contentsItemWidth(sibling, owner));
+            } else {
+                walk.addItem(width + layout.inlineMargins(sibling, owner));
+            }
+        }
+        // The text that ends the row
+        walk.endTextItem(orderedBefore(0, at, true));
+        return walk.rowOffset(node, space, style_manager);
+    }
+
+    // Whether an item of `order` comes before one of order `at`: past it in
+    // the source, only a lower order does
+    fn orderedBefore(order: i16, at: i16, past: bool) bool {
+        return order < at or (order == at and past == false);
+    }
+
+    // The text since the last item: an item when it goes before, dropped
+    // when it doesn't
+    fn endTextItem(self: *LineCursor, goes_before: bool) void {
+        if (goes_before) {
+            self.addTextItem();
+        } else if (self.text) |*t| {
+            _ = t.end();
+        }
     }
 
     // A row's next item, a gap after the one before it

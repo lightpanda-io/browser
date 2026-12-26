@@ -742,7 +742,7 @@ fn _addAttrsIfMissingCallback(self: *Parser, node: *Node, attributes: h5e.Attrib
             }
         }
     }
-    element.noteStyleAttribute();
+    element.noteStyleAttribute(frame);
 }
 
 fn getTemplateContentsCallback(ctx: *anyopaque, target_ref: *anyopaque) callconv(.c) ?*anyopaque {
