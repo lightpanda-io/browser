@@ -122,13 +122,16 @@ _open_popovers: std.ArrayList(*Element) = .empty,
 // Ordered stack of dialogs opened with showModal(), topmost last. Stands in
 // for the top layer and the close watchers those dialogs establish.
 _modal_dialogs: std.ArrayList(*Element.Html.Dialog) = .empty,
-// Close watchers for open auto/hint popovers and modal dialogs, oldest first.
+// Close watchers for open auto/hint popovers and dialogs, oldest first.
 // Escape closes the last one, so a popover shown over a dialog wins and the
 // other way around.
 _close_watchers: std.ArrayList(*Element) = .empty,
 // Popover light dismiss remembers the popover under the pointerdown so the
 // matching pointerup can close what was pressed outside of.
 _popover_pointerdown_target: ?*Element = null,
+// The same for dialog light dismiss: the open dialog under the pointerdown,
+// null when outside all of them
+_dialog_pointerdown_target: ?*Element.Html.Dialog = null,
 
 // https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#throw-on-dynamic-markup-insertion-counter
 // Incremented during custom element reactions when parsing. When > 0,
@@ -1959,6 +1962,7 @@ pub fn open(self: *Document, call_frame: *Frame) !*Document {
     self._modal_dialogs = .empty;
     self._close_watchers = .empty;
     self._popover_pointerdown_target = null;
+    self._dialog_pointerdown_target = null;
     self._style_sheets = null;
     self._implementation = null;
     self._ready_state = .loading;

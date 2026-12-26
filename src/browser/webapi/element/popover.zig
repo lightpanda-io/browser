@@ -197,24 +197,27 @@ pub fn lightDismiss(node: *Node, pointer_down: bool, frame: *Frame) !void {
 
 /// https://html.spec.whatwg.org/multipage/interaction.html#close-requests
 /// Escape's close request, answered by the topmost close watcher of the
-/// frame's document: an auto or hint popover, or a modal dialog, whichever was
-/// shown last. A popover hides; a dialog fires `cancel` and may stay open.
-/// Manual popovers and non-modal dialogs have no close watcher. Entries that
-/// are no longer open are dropped on the way.
+/// frame's document: an auto or hint popover, or a dialog its closedby lets
+/// close, whichever was shown last. A popover hides; a dialog fires `cancel`
+/// and may stay open. Manual popovers have no close watcher. Entries that are
+/// no longer open are dropped on the way.
 pub fn requestClose(frame: *Frame) !void {
     const list = &frame.document._close_watchers;
-    while (list.items.len > 0) {
-        const top = list.items[list.items.len - 1];
+    var i = list.items.len;
+    while (i > 0) {
+        i -= 1;
+        const top = list.items[i];
         if (top.is(HtmlElement.Dialog)) |dialog| {
-            if (dialog.isModal(frame)) {
-                return dialog.requestClose(frame);
+            if (dialog.getOpen()) {
+                // One whose closedby doesn't allow it passes the request on
+                if (try dialog.closeRequested(false, frame)) return;
+                continue;
             }
-        }
-        if (isDismissable(top) and isOpen(top, frame)) {
+        } else if (isDismissable(top) and isOpen(top, frame)) {
             // hideOne also takes it off the close-watcher stack.
             return hideOne(top, frame);
         }
-        _ = list.orderedRemove(list.items.len - 1);
+        _ = list.orderedRemove(i);
     }
 }
 

@@ -363,6 +363,9 @@ fn dispatchPointer(
                 popover.lightDismiss(node, std.mem.eql(u8, typ, "pointerdown"), owner) catch |err| {
                     log.debug(.frame, "popover light dismiss", .{ .err = err, .type = typ });
                 };
+                Element.Html.Dialog.lightDismiss(node, std.mem.eql(u8, typ, "pointerdown"), owner) catch |err| {
+                    log.debug(.frame, "dialog light dismiss", .{ .err = err, .type = typ });
+                };
             }
         }
     }
