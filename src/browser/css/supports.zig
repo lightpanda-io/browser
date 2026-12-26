@@ -282,15 +282,16 @@ const css_wide = KeywordSet.initComptime(.{
 // `block flow-root`) and its legacy single keywords; how they combine isn't
 // checked.
 const display_keywords = KeywordSet.initComptime(.{
-    .{ "none", {} },               .{ "contents", {} },           .{ "block", {} },
-    .{ "inline", {} },             .{ "flow", {} },               .{ "flow-root", {} },
-    .{ "inline-block", {} },       .{ "list-item", {} },          .{ "flex", {} },
-    .{ "inline-flex", {} },        .{ "grid", {} },               .{ "inline-grid", {} },
-    .{ "table", {} },              .{ "inline-table", {} },       .{ "table-row-group", {} },
-    .{ "table-header-group", {} }, .{ "table-footer-group", {} }, .{ "table-row", {} },
-    .{ "table-cell", {} },         .{ "table-column-group", {} }, .{ "table-column", {} },
-    .{ "table-caption", {} },      .{ "ruby", {} },               .{ "ruby-text", {} },
-    .{ "math", {} },               .{ "-webkit-box", {} },        .{ "-webkit-inline-box", {} },
+    .{ "none", {} },               .{ "contents", {} },            .{ "block", {} },
+    .{ "inline", {} },             .{ "flow", {} },                .{ "flow-root", {} },
+    .{ "inline-block", {} },       .{ "list-item", {} },           .{ "flex", {} },
+    .{ "inline-flex", {} },        .{ "grid", {} },                .{ "inline-grid", {} },
+    .{ "table", {} },              .{ "inline-table", {} },        .{ "table-row-group", {} },
+    .{ "table-header-group", {} }, .{ "table-footer-group", {} },  .{ "table-row", {} },
+    .{ "table-cell", {} },         .{ "table-column-group", {} },  .{ "table-column", {} },
+    .{ "table-caption", {} },      .{ "ruby", {} },                .{ "ruby-text", {} },
+    .{ "math", {} },               .{ "-webkit-box", {} },         .{ "-webkit-inline-box", {} },
+    .{ "-webkit-flex", {} },       .{ "-webkit-inline-flex", {} },
 });
 const position_keywords = KeywordSet.initComptime(.{
     .{ "static", {} }, .{ "relative", {} }, .{ "absolute", {} }, .{ "fixed", {} }, .{ "sticky", {} }, .{ "-webkit-sticky", {} },
@@ -409,6 +410,8 @@ test "supports: condition" {
         // A keyword-only property's value is checked
         .{ "(display: grid)", true },
         .{ "(display: inline flex)", true },
+        .{ "(display: -webkit-flex)", true },
+        .{ "(display: -webkit-inline-flex)", true },
         .{ "(display: nonsense)", false },
         .{ "(display: block nonsense)", false },
         .{ "(display: 12px)", false },
