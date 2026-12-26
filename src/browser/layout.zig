@@ -71,7 +71,7 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
             if (ratio == 0) {
                 break :blk if (style_manager.itemGrows(self)) grownWidth(self, row, row_width, owner) else lineWidth(self, item, edges, row, row_width, owner);
             }
-            break :blk clampWidth(self, @max(item.floor, snapWidth(item.base * (1 - ratio))), .box, edges, owner);
+            break :blk clampWidth(self, @max(item.floor, snapWidth(shrunkBase(self, item, ratio, style_manager))), .box, edges, owner);
         }
         const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
             .fixed => |width| edges.outer(width),
@@ -726,7 +726,21 @@ fn flexMinWidth(self: *Element, base: f64, padding: f64, owner: *Frame) f64 {
 // 0 for a wrapping row, whose items shrink on their line (see lineShrunk).
 fn rowShrinkRatio(self: *Element, owner: *Frame) f64 {
     const fit = rowFit(self, owner);
-    return if (fit >= 0 and fit <= 1) fit else 0;
+    if (fit < 0 or fit > 1) {
+        return 0;
+    }
+    // Stored as ratio / (1 + ratio): see shrinkRatio
+    return if (fit == 1) std.math.inf(f64) else fit / (1 - fit);
+}
+
+// An item's base less its share of its row's overflow: its flex-shrink
+// times its base, times the row's ratio (CSS Flexbox §9.7)
+fn shrunkBase(self: *Element, item: FlexBase, ratio: f64, style_manager: *StyleManager) f64 {
+    if (item.base <= item.floor) {
+        return item.base;
+    }
+    const factor = style_manager.flexShrinkFactor(self);
+    return if (factor == 0) item.base else @max(0, item.base * (1 - ratio * factor));
 }
 
 // An item's width before its row grows it, when no ratio shrinks the row. A
@@ -848,7 +862,11 @@ fn rowFit(self: *Element, owner: *Frame) f64 {
     const fit = blk: {
         const overflow = total - row_width;
         if (overflow > 0) {
-            break :blk if (wraps) 0 else shrinkRatio(self, overflow, row_width, owner);
+            if (wraps) break :blk 0;
+            // Into 0 to 1, where rowFit's shrink ratios go: a factor below 1
+            // can take it past 1
+            const ratio = shrinkRatio(self, overflow, row_width, owner);
+            break :blk if (std.math.isInf(ratio)) 1 else ratio / (1 + ratio);
         }
         if (overflow == 0 or grows) {
             break :blk 0;
@@ -871,6 +889,9 @@ fn rowFit(self: *Element, owner: *Frame) f64 {
     return fit;
 }
 
+// What times an item's flex-shrink and base it gives up: the overflow over
+// the unfrozen items' scaled factors, past what the frozen ones give. 0 and up,
+// infinite when none is left to give.
 fn shrinkRatio(self: *Element, overflow: f64, row_width: f64, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     var ratio: f64 = 0;
@@ -882,20 +903,28 @@ fn shrinkRatio(self: *Element, overflow: f64, row_width: f64, owner: *Frame) f64
         var frozen: usize = 0;
         var given: f64 = 0;
         var shrinkable: f64 = 0;
+        var factors: f64 = 0;
         var items: TreeWalker.FlatChildren = .init(self.asNode(), .{ .frame = owner });
         while (nextFlexItem(&items, style_manager)) |el| {
             const item = flexBase(el, row_width, owner);
             if (item.base <= item.floor) {
                 continue;
             }
-            if (item.base * (1 - ratio) < item.floor) {
+            const factor = style_manager.flexShrinkFactor(el);
+            if (factor == 0) {
+                continue;
+            }
+            if (item.base * (1 - ratio * factor) < item.floor) {
                 frozen += 1;
                 given += item.base - item.floor;
             } else {
-                shrinkable += item.base;
+                shrinkable += item.base * factor;
+                factors += factor;
             }
         }
-        ratio = if (shrinkable == 0) 1 else std.math.clamp((overflow - given) / shrinkable, 0, 1);
+        // Factors that add up to less than 1 take that much of the overflow
+        const taken = (overflow - given) * @min(1, factors);
+        ratio = if (shrinkable == 0) std.math.inf(f64) else @max(0, taken / shrinkable);
         if (frozen_before) |previous| {
             if (frozen <= previous) break;
         }
@@ -1388,7 +1417,7 @@ fn grownWidth(self: *Element, row: *Element, row_width: f64, owner: *Frame) f64 
 }
 
 // A line of a flex row's items, for the width of those that grow (CSS Flexbox
-// §9.7, with every grow factor 1: only whether one is 0 is known).
+// §9.7).
 const GrowLine = struct {
     self: *Element,
     self_width: f64 = 0,
@@ -1406,6 +1435,7 @@ const GrowLine = struct {
         el: *Element,
         item: FlexBase,
         max: f64,
+        factor: f64,
         width: f64 = 0,
         frozen: bool = false,
     };
@@ -1427,7 +1457,7 @@ const GrowLine = struct {
             self.add(item.base + flexItemMargins(el, self.row_width, style_manager), owner);
             if (style_manager.itemGrows(el)) {
                 const max = if (style_manager.widthLimits(el).max == null) std.math.inf(f64) else clampWidth(el, std.math.inf(f64), .box, .of(el, .width, true, owner), owner);
-                self.growers.append(owner.local_arena, .{ .el = el, .item = item, .max = max }) catch {
+                self.growers.append(owner.local_arena, .{ .el = el, .item = item, .max = max, .factor = style_manager.flexGrowFactor(el) }) catch {
                     // It keeps its base
                     if (el == self.self) self.self_width = item.base;
                 };
@@ -1485,11 +1515,16 @@ const GrowLine = struct {
         }
         var left = growers.len;
         while (left > 0) {
-            const each = free / @as(f64, @floatFromInt(left));
+            var factors: f64 = 0;
+            for (growers) |grower| {
+                if (grower.frozen == false) factors += grower.factor;
+            }
+            // Factors that add up to less than 1 take that much of it
+            const each = free * @min(1, factors) / factors;
             var limited: f64 = 0;
             for (growers) |*grower| {
                 if (grower.frozen == false) {
-                    const width = grower.item.grow_base + each;
+                    const width = grower.item.grow_base + each * grower.factor;
                     grower.width = std.math.clamp(width, grower.item.base, @max(grower.item.base, grower.max));
                     limited += grower.width - width;
                 }
@@ -1500,7 +1535,7 @@ const GrowLine = struct {
             }
             for (growers) |*grower| {
                 if (grower.frozen == false) {
-                    const width = grower.item.grow_base + each;
+                    const width = grower.item.grow_base + each * grower.factor;
                     if (if (limited > 0) grower.width > width else grower.width < width) {
                         grower.frozen = true;
                         free -= grower.width - grower.item.grow_base;
@@ -3258,6 +3293,8 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
         // Its base or minimum is its content's height
         content: bool,
         size: f64 = 0,
+        // Its flex-grow or flex-shrink, as the column grows or shrinks
+        factor: f64 = 0,
         frozen: bool = false,
     };
     var items: std.ArrayList(Item) = .empty;
@@ -3332,7 +3369,8 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
         }
         const grows = space - taken - limited_bases >= 0;
         for (items.items) |*item| {
-            const flexes = if (grows) style_manager.itemGrows(item.el) else style_manager.flexShrinks(item.el) and item.base > 0;
+            item.factor = if (grows) style_manager.flexGrowFactor(item.el) else style_manager.flexShrinkFactor(item.el);
+            const flexes = item.factor > 0 and if (grows) style_manager.itemGrows(item.el) else style_manager.flexShrinks(item.el) and item.base > 0;
             // One its limit already moved the other way stays there
             const settled = if (grows) item.base > item.size else item.base < item.size;
             item.frozen = flexes == false or settled;
@@ -3343,24 +3381,29 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
             var free = space - taken;
             var count: f64 = 0;
             var weights: f64 = 0;
+            var factors: f64 = 0;
             for (items.items) |item| {
                 if (item.frozen) {
                     free -= item.size;
                 } else {
                     free -= item.base;
                     count += 1;
-                    weights += item.base;
+                    weights += if (grows) item.factor else item.base * item.factor;
+                    factors += item.factor;
                 }
             }
             if (count == 0) {
                 break;
             }
+            // Factors that add up to less than 1 take that much of it
+            free *= @min(1, factors);
             var clamped = false;
             for (items.items) |*item| {
                 if (item.frozen) {
                     continue;
                 }
-                const share = if (grows) free / count else if (weights > 0) free * item.base / weights else 0;
+                const weight = if (grows) item.factor else item.base * item.factor;
+                const share = if (weights > 0) free * weight / weights else 0;
                 const size = item.base + share;
                 const limited = std.math.clamp(size, item.min, @max(item.min, item.max));
                 item.size = limited;
