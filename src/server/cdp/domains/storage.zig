@@ -399,7 +399,18 @@ fn writeCookie(cookie: *const Cookie, w: anytype) !void {
             }
         }
 
-        // TODO experimentals
+        // The jar keeps no priority, source scheme or port, but CDP requires
+        // all three: report the default priority and an unknown source.
+        try w.objectField("priority");
+        try w.write("Medium");
+
+        try w.objectField("sourceScheme");
+        try w.write(if (cookie.secure) "Secure" else "Unset");
+
+        try w.objectField("sourcePort");
+        try w.write(-1);
+
+        // TODO partitionKey
     }
     try w.endObject();
 }
@@ -480,9 +491,9 @@ test "cdp.Storage: cookies" {
     });
     try ctx.expectSentResult(.{
         .cookies = &[_]ResCookie{
-            .{ .name = "test", .value = "value", .domain = "example.com", .path = "/mango", .size = 9 },
-            .{ .name = "test2", .value = "value2", .domain = "car.example.com", .path = "/", .size = 11, .secure = true }, // No Pancakes!
-            .{ .name = "test3", .value = "value3", .domain = "gov.uk", .path = "/", .size = 11 },
+            .{ .name = "test", .value = "value", .domain = "example.com", .path = "/mango", .size = 9, .priority = "Medium", .sourceScheme = "Unset", .sourcePort = -1 },
+            .{ .name = "test2", .value = "value2", .domain = "car.example.com", .path = "/", .size = 11, .secure = true, .priority = "Medium", .sourceScheme = "Secure", .sourcePort = -1 }, // No Pancakes!
+            .{ .name = "test3", .value = "value3", .domain = "gov.uk", .path = "/", .size = 11, .priority = "Medium", .sourceScheme = "Unset", .sourcePort = -1 },
         },
     }, .{ .id = 5 });
 
@@ -752,4 +763,7 @@ pub const ResCookie = struct {
     httpOnly: bool = false,
     secure: bool = false,
     sameSite: ?[]const u8 = null,
+    priority: ?[]const u8 = null,
+    sourceScheme: ?[]const u8 = null,
+    sourcePort: ?i32 = null,
 };
