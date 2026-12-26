@@ -73,6 +73,16 @@ pub fn forOrigin(self: *Store, origin: []const u8) !*Origin {
     return o;
 }
 
+// Deletes the origin's caches, if it has any.
+pub fn clearOrigin(self: *Store, origin: []const u8) !void {
+    const o = self.origins.get(origin) orelse return;
+    try o.deleted.appendSlice(o.allocator, o.buckets.values());
+    for (o.buckets.values()) |bucket| {
+        bucket.clear(o.allocator);
+    }
+    o.buckets.clearRetainingCapacity();
+}
+
 pub const Origin = struct {
     allocator: Allocator,
     buckets: std.StringArrayHashMapUnmanaged(*Bucket) = .empty,

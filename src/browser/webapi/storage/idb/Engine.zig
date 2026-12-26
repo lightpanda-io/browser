@@ -52,6 +52,10 @@ _stmt_release_savepoint: ?Sqlite.Statement = null,
 _gate_owner: ?*GateWaiter = null,
 _gate_waiters: std.DoublyLinkedList = .{},
 
+// Bumped by deleteAllDatabases(). A connection opened before the current generation points at
+// a deleted database, whose id sqlite can give to a new one.
+_generation: u32 = 0,
+
 pub const GateWaiter = struct {
     node: std.DoublyLinkedList.Node = .{},
     // A bit unusual. Normally, if we need to tear something down when the frame
@@ -69,6 +73,10 @@ pub const GateWaiter = struct {
 
     // Called when detach() removes this waiter because its context is going away.
     cancel: *const fn (waiter: *GateWaiter) void,
+
+    // Called by deleteAllDatabases() to abort the waiter's transaction. Must not unlink the
+    // waiter from the wait-list. Null when it never has one.
+    abort: ?*const fn (waiter: *GateWaiter) void = null,
 };
 
 pub fn acquireGate(self: *Engine, waiter: *GateWaiter) bool {
@@ -272,6 +280,30 @@ pub fn upsertDatabase(self: *Engine, name: []const u8, version: i64) !i64 {
     , .{ name, version });
 
     return (try self.databaseId(name)).?;
+}
+
+// Deletes every database of the origin, aborting the transactions in progress:
+// the owner's is open on our connection, and would take the delete with it if it
+// rolled back.
+pub fn deleteAllDatabases(self: *Engine) !void {
+    self._generation +%= 1;
+
+    // The owner goes last, aborting it hands the gate to the first waiter.
+    var node = self._gate_waiters.first;
+    while (node) |n| {
+        node = n.next;
+        const waiter: *GateWaiter = @fieldParentPtr("node", n);
+        if (waiter.abort) |abort| {
+            abort(waiter);
+        }
+    }
+    if (self._gate_owner) |owner| {
+        if (owner.abort) |abort| {
+            abort(owner);
+        }
+    }
+
+    return self.conn.exec("delete from idb_databases", .{});
 }
 
 pub fn deleteDatabase(self: *Engine, name: []const u8) !void {
