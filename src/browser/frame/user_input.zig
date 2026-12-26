@@ -1890,9 +1890,10 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
                 // label (into an infinite loop)
                 return;
             }
+            if (control.isDisabled()) return;
             try control.focus(frame);
             const control_html = control.is(Element.Html) orelse return;
-            try control_html.click(frame);
+            try control_html.clickWithTrusted(frame, user_initiated);
         },
         .generic => {
             switch (html_element.subtype(Element.Html.Generic)._tag) {
@@ -6575,6 +6576,37 @@ test "user_input: trusted mouse events stop at a disabled form control" {
     // An untrusted click propagates as usual.
     const synthetic = try (try ls.local.compileAndRun("inner.click(); take()", null)).toStringSliceWithAlloc(testing.arena_allocator);
     try testing.expectString("click@inner click@btn click@document click@window", synthetic);
+}
+
+test "user_input: trusted label click forwards isTrusted and skips disabled control" {
+    const page = try testing.pageTest("element/html/label_click.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\window.__trustedEvents = [];
+        \\document.getElementById('cb_for').addEventListener('click', (e) => {
+        \\  window.__trustedEvents.push(e.isTrusted);
+        \\});
+        \\window.__disabledFocused = false;
+        \\document.getElementById('cb_disabled').addEventListener('focus', () => {
+        \\  window.__disabledFocused = true;
+        \\});
+    , null);
+
+    // User pointer click on label -> forwarded click on control is trusted.
+    try triggerClick(frame, frame.document.getElementById("lab_for").?, .{});
+    // Script .click() on label -> forwarded click on control stays untrusted.
+    _ = try ls.local.compileAndRun("document.getElementById('lab_for').click();", null);
+    // User pointer click on label of disabled control -> no focus, no toggle.
+    try triggerClick(frame, frame.document.getElementById("lab_disabled").?, .{});
+
+    const trusted_json = try (try ls.local.compileAndRun("JSON.stringify(window.__trustedEvents)", null)).toStringSliceWithAlloc(testing.arena_allocator);
+    try testing.expectString("[true,false]", trusted_json);
+    try testing.expect(!(try ls.local.compileAndRun("window.__disabledFocused || document.getElementById('cb_disabled').checked", null)).toBool());
 }
 
 const CaptureTest = struct {

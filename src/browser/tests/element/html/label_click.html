@@ -78,8 +78,12 @@
     const cb = $('#cb_disabled');
     testing.expectEqual(false, cb.checked);
 
+    let receivedClick = false;
+    cb.addEventListener('click', () => { receivedClick = true; });
     $('#lab_disabled').click();
     testing.expectEqual(false, cb.checked, 'disabled control must not activate');
+    testing.expectEqual(false, receivedClick, 'disabled control must not receive forwarded click');
+    testing.expectEqual(false, document.activeElement === cb, 'disabled control must not take focus');
   }
 </script>
 

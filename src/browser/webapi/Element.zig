@@ -1331,6 +1331,14 @@ fn inheritsEditability(self: *Element, rich_only: bool) bool {
     return false;
 }
 
+/// First `<summary>` child of a `<details>` element (HTML §4.11.1.2).
+pub fn isMainSummary(self: *Element) bool {
+    if (self.getTag() != .summary) return false;
+    const parent_el = self.asNode().parentElement() orelse return false;
+    const details = parent_el.is(Html.Details) orelse return false;
+    return details.summary() == self;
+}
+
 /// Focusable without a tabindex attribute.
 fn isNativelyFocusable(self: *Element) bool {
     const html = self.is(Html) orelse return self.isSvgLink();
@@ -1338,6 +1346,7 @@ fn isNativelyFocusable(self: *Element) bool {
         .button, .select, .textarea, .iframe => true,
         .input => html.subtype(Html.Input)._input_type != .hidden,
         .anchor, .area => self.hasAttributeInterned("href"),
+        .generic => self.isMainSummary(),
         else => false,
     };
 }
