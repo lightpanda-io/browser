@@ -1706,7 +1706,8 @@ pub const Axis = enum {
 pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.State {
     const tag = self.getTag();
     const root = self.isRootContainer();
-    const replaced = tag == .img or tag == .iframe or tag == .canvas or tag == .video;
+    const outer_svg = self.isOuterSvg();
+    const replaced = tag == .img or tag == .iframe or tag == .canvas or tag == .video or outer_svg;
 
     if (self.ownerFrame(frame)) |owner| {
         const style_manager = &owner._style_manager;
@@ -1751,6 +1752,22 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
         }
     }
 
+    // An outer <svg>'s width and height attributes are declarations (see
+    // StyleManager.Geometry.finish). Without one, a viewBox's ratio sizes
+    // it from the other side, or from its containing block's width (see
+    // StyleManager.widthSizing); without that either, it's 300x150.
+    if (outer_svg) {
+        if (self.ownerFrame(frame)) |owner| {
+            if (owner._style_manager.aspectRatio(self) != null) {
+                return .{ .value = 5.0 };
+            }
+        }
+        return .{ .value = switch (axis) {
+            .width => 300.0,
+            .height => 150.0,
+        }, .explicit = true };
+    }
+
     // Replaced elements without an intrinsic size are 300x150. An iframe's
     // content is hit-tested inside this box.
     if (tag == .iframe or tag == .canvas or tag == .video) {
@@ -1792,6 +1809,16 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
         }
     }
     return .{ .value = 5.0 };
+}
+
+/// An <svg> that isn't inside another: a replaced element in its parent's
+/// layout, sized like an image (SVG 2 §8.2).
+pub fn isOuterSvg(self: *Element) bool {
+    if (self._type != .svg or self.getTag() != .svg) {
+        return false;
+    }
+    const parent = self.asNode().parentElement() orelse return true;
+    return parent._type != .svg;
 }
 
 // The document's <html>, or a <body> under it. These span the document and
