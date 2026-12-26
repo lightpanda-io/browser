@@ -289,7 +289,7 @@ fn walkInteractive(
             .name = name,
             .interactivity_type = itype,
             .listener_types = listener_types,
-            .disabled = el.isDisabled(),
+            .disabled = el.isDisabled() or el.asNode().isAriaDisabled(owner),
             .tab_index = html_el.getTabIndex(),
             .id = el.getId(),
             .class = el.getClassName(),
@@ -1090,4 +1090,30 @@ test "browser.interactive: jsonStringify caps long names on a UTF-8 boundary whi
     const name_json = parsed.array.items[0].object.get("name").?.string;
     try testing.expect(std.unicode.utf8ValidateSlice(name_json));
     try testing.expectEqual(&prefix, name_json);
+}
+
+test "browser.interactive: aria-disabled propagates from element and ancestors" {
+    defer testing.test_session.closeAllPages();
+    const elements = try testInteractive(
+        \\<button aria-disabled="true">Direct</button>
+        \\<div role="button" tabindex="0" aria-disabled="TRUE">Custom</div>
+        \\<div aria-disabled="true">
+        \\  <button>Nested</button>
+        \\  <button aria-disabled="false">Nested False</button>
+        \\  <div aria-disabled="false">
+        \\    <button>Intermediate False</button>
+        \\    <div aria-disabled="true"><button>Re-Disabled</button></div>
+        \\  </div>
+        \\</div>
+        \\<button aria-disabled="false">Enabled</button>
+    );
+
+    try testing.expectEqual(7, elements.len);
+    try testing.expect(elements[0].disabled);
+    try testing.expect(elements[1].disabled);
+    try testing.expect(elements[2].disabled);
+    try testing.expect(!elements[3].disabled);
+    try testing.expect(!elements[4].disabled);
+    try testing.expect(elements[5].disabled);
+    try testing.expect(!elements[6].disabled);
 }

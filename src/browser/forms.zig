@@ -299,13 +299,12 @@ fn collectFormFields(
     include_validation: bool,
 ) ![]FormField {
     var fields: std.ArrayList(FormField) = .empty;
+    var form_aria_disabled: ?bool = null;
 
     var elements = try form.getElements(frame);
     var it = elements.iterator();
     while (it.next()) |el| {
         const node = el.asNode();
-
-        const is_disabled = el.isDisabled();
 
         if (el.is(Element.Html.Input)) |input| {
             if (input._input_type == .hidden) continue;
@@ -317,7 +316,7 @@ fn collectFormFields(
                 .name = el.getName(),
                 .input_type = input._input_type.toString(),
                 .required = el.getAttributeInterned("required") != null,
-                .disabled = is_disabled,
+                .disabled = fieldDisabled(el, form.asNode(), frame, &form_aria_disabled),
                 .value = input.getRedactedValue(),
                 .validation_message = if (include_validation) input.getRedactedValidationMessage(frame) else "",
                 .placeholder = el.getAttributeInterned("placeholder"),
@@ -333,7 +332,7 @@ fn collectFormFields(
                 .name = el.getName(),
                 .input_type = null,
                 .required = el.getAttributeInterned("required") != null,
-                .disabled = is_disabled,
+                .disabled = fieldDisabled(el, form.asNode(), frame, &form_aria_disabled),
                 .value = try textarea.getValue(arena),
                 .validation_message = if (include_validation) textarea.getValidationMessage() else "",
                 .placeholder = el.getAttributeInterned("placeholder"),
@@ -351,7 +350,7 @@ fn collectFormFields(
                 .name = el.getName(),
                 .input_type = null,
                 .required = el.getAttributeInterned("required") != null,
-                .disabled = is_disabled,
+                .disabled = fieldDisabled(el, form.asNode(), frame, &form_aria_disabled),
                 .value = select.getValue(frame),
                 .validation_message = if (include_validation) select.getValidationMessage() else "",
                 .placeholder = null,
@@ -364,6 +363,25 @@ fn collectFormFields(
     }
 
     return fields.items;
+}
+
+/// Native disabled or effective `aria-disabled`, caching the form's own
+/// ancestor resolution so fields inside `<form>` don't repeatedly climb above it.
+fn fieldDisabled(el: *Element, form_node: *Node, frame: *const Frame, form_aria_disabled: *?bool) bool {
+    if (el.isDisabled()) return true;
+    var current: ?*Node = el.asNode();
+    while (current) |node| : (current = node.flatTreeParent(frame)) {
+        if (node == form_node) {
+            if (form_aria_disabled.* == null) {
+                form_aria_disabled.* = form_node.isAriaDisabled(frame);
+            }
+            return form_aria_disabled.*.?;
+        }
+        if (node.is(Element)) |anc| {
+            if (anc.ariaDisabledState()) |state| return state;
+        }
+    }
+    return false;
 }
 
 fn collectSelectOptions(
@@ -659,4 +677,29 @@ test "browser.forms: renderJsonBounded caps large forms with valid JSON and pres
     try testing.expect(!no_forms.truncated);
     try testing.expectEqual("[]", no_forms.text);
     try testing.expectEqual(1, no_forms_reg.next);
+}
+
+test "browser.forms: aria-disabled fields and overrides" {
+    const forms = try testForms(
+        \\<form>
+        \\  <input type="text" name="direct" aria-disabled="true">
+        \\  <textarea name="enabled" aria-disabled="false"></textarea>
+        \\</form>
+        \\<form aria-disabled="true">
+        \\  <input type="text" name="inherited">
+        \\  <input type="text" name="overridden" aria-disabled="false">
+        \\  <select name="sel"><option>A</option></select>
+        \\</form>
+    );
+    defer testing.test_session.closeAllPages();
+
+    try testing.expectEqual(2, forms.len);
+    try testing.expectEqual(2, forms[0].fields.len);
+    try testing.expect(forms[0].fields[0].disabled);
+    try testing.expect(!forms[0].fields[1].disabled);
+
+    try testing.expectEqual(3, forms[1].fields.len);
+    try testing.expect(forms[1].fields[0].disabled);
+    try testing.expect(!forms[1].fields[1].disabled);
+    try testing.expect(forms[1].fields[2].disabled);
 }
