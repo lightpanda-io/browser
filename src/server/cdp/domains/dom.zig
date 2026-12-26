@@ -461,7 +461,7 @@ const BoxModel = struct {
 // null when the element has no box: display:none on it or an ancestor. A
 // zero-size or visibility:hidden element still has one.
 fn viewportRect(element: *DOMNode.Element, frame: *Frame) ?DOMNode.Element.DOMRect.Data {
-    if (!element.isVisible(frame)) {
+    if (!element.hasLayoutBox(frame)) {
         return null;
     }
     return toTopViewport(element.boundingClientRectValuesForVisible(frame), element.asNode(), frame);

@@ -1179,3 +1179,34 @@
   testing.expectEqual("1:1", r(box.firstChild));
 }
 </script>
+
+<script id="option_bounding_rect_in_closed_select">
+{
+  const sel = document.createElement('select');
+  const opt = document.createElement('option');
+  opt.textContent = 'Alpha';
+  sel.appendChild(opt);
+  document.body.appendChild(sel);
+
+  // Closed drop-down <select>: <option> has no layout box (0x0 rect, empty client rects)
+  // while innerText still exposes its text.
+  const rect = opt.getBoundingClientRect();
+  testing.expectEqual(0, rect.width);
+  testing.expectEqual(0, rect.height);
+  testing.expectEqual(0, opt.getClientRects().length);
+  testing.expectTrue(sel.innerText.includes('Alpha'));
+
+  // List-box <select multiple>: <option> DOES have a layout box.
+  const multi = document.createElement('select');
+  multi.multiple = true;
+  const opt2 = document.createElement('option');
+  opt2.textContent = 'Beta';
+  multi.appendChild(opt2);
+  document.body.appendChild(multi);
+  testing.expectTrue(opt2.getBoundingClientRect().width > 0);
+  testing.expectEqual(1, opt2.getClientRects().length);
+
+  sel.remove();
+  multi.remove();
+}
+</script>
