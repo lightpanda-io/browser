@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<head>
+  <title>document.write parser-inserted scripts</title>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+<body>
+<script>
+  window.order = [];
+  document.addEventListener('DOMContentLoaded', () => {
+    window.order.push('dcl');
+  });
+  document.write(
+    '<script data-name="dw_defer_a" defer src="write_defer_script_a.js"><\/script>' +
+    '<script data-name="dw_defer_b" defer src="write_defer_script_b.js"><\/script>'
+  );
+  window.order.push('inline-1');
+</script>
+<script>
+  window.order.push('inline-2');
+</script>
+<script id=document_write_defer_order>
+  testing.onload(() => {
+    const a = document.querySelector('script[data-name="dw_defer_a"]');
+    const b = document.querySelector('script[data-name="dw_defer_b"]');
+    testing.expectEqual(false, a.async);
+    testing.expectEqual(false, b.async);
+    testing.expectEqual(true, a.defer);
+    testing.expectEqual(true, b.defer);
+    testing.expectEqual(['inline-1', 'inline-2', 'defer-a', 'defer-b', 'dcl'], window.order);
+  });
+</script>
+</body>
