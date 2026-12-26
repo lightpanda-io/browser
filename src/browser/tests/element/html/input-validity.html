@@ -63,6 +63,28 @@
 }
 </script>
 
+<script id="type_mismatch_email_validation_message">
+{
+  const msg = (value, multiple = false) => {
+    const i = document.createElement('input');
+    i.type = 'email';
+    i.multiple = multiple;
+    i.value = value;
+    return i.validationMessage;
+  };
+  testing.expectEqual("Please include an '@' in the email address. 'abc' is missing an '@'.", msg('abc'));
+  testing.expectEqual("Please enter a part followed by '@'. '@b.com' is incomplete.", msg('@b.com'));
+  testing.expectEqual("Please enter a part following '@'. 'a@' is incomplete.", msg('a@'));
+  testing.expectEqual("A part followed by '@' should not contain the symbol ' '.", msg('a b@c.com'));
+  testing.expectEqual("A part following '@' should not contain the symbol '@'.", msg('a@b@c.com'));
+  testing.expectEqual("'.' is used at a wrong position in '.b.com'.", msg('a@.b.com'));
+  testing.expectEqual("'.' is used at a wrong position in 'b.com.'.", msg('a@b.com.'));
+  testing.expectEqual("'.' is used at a wrong position in 'b..com'.", msg('a@b..com'));
+  testing.expectEqual("Please enter an email address.", msg('a@-b.com'));
+  testing.expectEqual("Please include an '@' in the email address. 'bad' is missing an '@'.", msg('ok@b.com, bad', true));
+}
+</script>
+
 <script id="type_mismatch_email_host">
 {
   // Results match Chrome: no dot is required, but every label must start
