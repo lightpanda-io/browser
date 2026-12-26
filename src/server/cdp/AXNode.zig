@@ -1283,36 +1283,30 @@ fn writeName(
             const el = node.subtype(DOMNode.Element);
             // Handle aria-labelledby attribute (highest priority)
             if (el.getAttributeSafe(.wrap("aria-labelledby"))) |labelledby| {
-                // Get the document to look up elements by ID
-                const doc = node.ownerDocument(frame) orelse return null;
-
-                // Parse space-separated list of IDs and concatenate their text content
-                var it = std.mem.splitScalar(u8, labelledby, ' ');
-                var has_content = false;
-
                 var buf = std.Io.Writer.Allocating.init(scratchAllocator(temp_arena, frame));
+                var it = std.mem.tokenizeAny(u8, labelledby, &std.ascii.whitespace);
                 while (it.next()) |id| {
-                    const trimmed_id = std.mem.trim(u8, id, &std.ascii.whitespace);
-                    if (trimmed_id.len == 0) continue;
-
-                    if (doc.getElementById(trimmed_id)) |referenced_el| {
-                        // Get the text content of the referenced element
-                        try referenced_el.getInnerText(&buf.writer, frame);
-                        try buf.writer.writeByte(' ');
-                        has_content = true;
+                    const target_el = Frame.getElementByIdFromNode(node, id) orelse continue;
+                    const target = target_el.asNode();
+                    if (ownAriaLabel(target_el)) |label| {
+                        try buf.writer.writeAll(label);
+                    } else if (target_el.getTag() == .img) {
+                        try buf.writer.writeAll(target_el.getAttributeInterned("alt") orelse "");
+                    } else {
+                        // A hidden target contributes its whole subtree (accname 2A)
+                        const hidden = hidingAncestor(target, frame) != null or hiddenState(target, frame) != .visible;
+                        try writeNameFromContent(target, &buf, frame, .{ .include_hidden = hidden, .transform = true });
                     }
+                    try buf.writer.writeByte(' ');
                 }
 
-                if (has_content) {
+                if (!isAllWhitespace(buf.written())) {
                     try writeString(buf.written(), w);
                     return .aria_labelledby;
                 }
             }
 
-            // A blank aria-label is ignored (accname 2D), so the name comes
-            // from content instead.
-            const aria_label = el.getAttributeInterned("aria-label") orelse "";
-            if (!isAllWhitespace(aria_label)) {
+            if (ownAriaLabel(el)) |aria_label| {
                 try w.write(aria_label);
                 return .aria_label;
             }
@@ -1365,8 +1359,8 @@ fn writeName(
 
             if (use_name_for_content) {
                 var buf: std.Io.Writer.Allocating = .init(scratchAllocator(temp_arena, frame));
-                try writeAccessibleNameFallback(node, &buf.writer, frame);
-                if (buf.written().len > 0) {
+                try writeNameFromContent(node, &buf, frame, .{ .include_hidden = hiddenState(node, frame) != .visible });
+                if (!isAllWhitespace(buf.written())) {
                     try writeString(buf.written(), w);
                     return .contents;
                 }
@@ -1392,55 +1386,156 @@ fn writeName(
     };
 }
 
-fn writeAccessibleNameFallback(node: *DOMNode, writer: *std.Io.Writer, frame: *const Frame) !void {
-    var tw: TreeWalker.FlatExcludeSelf = .init(node, .{ .frame = frame });
-    while (tw.next()) |child| {
-        if (child.is(DOMNode.Element)) |el| {
-            if (isAriaHidden(el)) {
-                tw.skipChildren();
+const NameFromContent = struct {
+    include_hidden: bool = false,
+    /// Apply text-transform. Off for a node's own contents: SemanticTree drops
+    /// a text child by finding its untransformed text in the parent's name.
+    transform: bool = false,
+    /// Left out along with its subtree: the control a <label> names.
+    skip: ?*DOMNode.Element = null,
+};
+
+/// Write the text `root`'s flat-tree descendants give a name. As in Chrome,
+/// hidden ones give none, and only boxes that aren't plain inline ones are set
+/// apart by a space. The caller collapses whitespace.
+fn writeNameFromContent(root: *DOMNode, buf: *std.Io.Writer.Allocating, frame: *Frame, opts: NameFromContent) !void {
+    const writer = &buf.writer;
+    if (root.is(DOMNode.Element)) |el| {
+        if (try writeSvgTitle(el, buf)) return;
+    }
+    var node = root.flatFirstChild(frame) orelse return;
+    while (true) {
+        if (try enterNameContent(node, buf, frame, opts)) {
+            if (node.flatFirstChild(frame)) |child| {
+                node = child;
                 continue;
             }
-        }
-        const parent = child.flatParent(frame).?;
-        const in_svg = if (parent.is(DOMNode.Element)) |p| p.getTag() == .svg else false;
-        if (in_svg and parent != node) {
-            // Inside an SVG, only a <title> names it
-            const is_title = if (child.is(DOMNode.Element)) |el| std.mem.eql(u8, el.getTagNameLower(), "title") else false;
-            if (is_title) {
-                try writer.writeByte(' ');
-            } else {
-                tw.skipChildren();
-            }
-            continue;
+            if (separatesName(node, frame)) try writer.writeByte(' ');
         }
 
-        switch (child._type) {
-            .cdata => {
-                const cd = child.subtype(DOMNode.CData);
-                if (cd.is(DOMNode.CData.Text) != null) {
-                    const content = std.mem.trim(u8, cd._data.str(), &std.ascii.whitespace);
-                    if (content.len > 0) {
-                        try writer.writeAll(content);
-                        try writer.writeByte(' ');
-                    }
-                }
-            },
-            .element => {
-                const el = child.subtype(DOMNode.Element);
-                const tag = el.getTag();
-                if (tag == .img) {
-                    if (el.getAttributeSafe(.wrap("alt"))) |alt| {
-                        try writer.writeAll(alt);
-                        try writer.writeByte(' ');
-                    }
-                    tw.skipChildren();
-                } else if (tag != .svg and tag.isMetadata()) {
-                    tw.skipChildren();
-                }
-            },
-            else => {},
+        while (true) {
+            if (node.flatNextSibling(frame)) |sibling| {
+                node = sibling;
+                break;
+            }
+            node = node.flatParent(frame) orelse return;
+            if (node == root) return;
+            if (separatesName(node, frame)) try writer.writeByte(' ');
         }
     }
+}
+
+/// Returns whether to walk `node`'s children.
+fn enterNameContent(node: *DOMNode, buf: *std.Io.Writer.Allocating, frame: *Frame, opts: NameFromContent) !bool {
+    const writer = &buf.writer;
+    const hidden: Hidden = if (opts.include_hidden) .visible else hiddenState(node, frame);
+
+    const el = node.is(DOMNode.Element) orelse {
+        if (node.is(DOMNode.CData.Text) == null or hidden != .visible) return false;
+        const start = buf.written().len;
+        try writer.writeAll(node.subtype(DOMNode.CData)._data.str());
+        if (opts.transform) applyNameTransform(node, buf, start, frame);
+        return false;
+    };
+
+    if (el == opts.skip) {
+        try writer.writeByte(' ');
+        return false;
+    }
+
+    const tag = el.getTag();
+    if (hidden == .pruned or tag.isMetadata()) return false;
+    if (el.is(DOMNode.Element.Svg)) |svg| {
+        if (svg._type == .desc or svg._type == .metadata) return false;
+    }
+
+    if (hidden == .visible) {
+        if (ownAriaLabel(el)) |label| {
+            try writer.print(" {s} ", .{label});
+            return false;
+        }
+        if (try writeSvgTitle(el, buf)) return false;
+    }
+
+    switch (tag) {
+        .br => {
+            if (hidden == .visible) try writer.writeByte(' ');
+            return false;
+        },
+        .img => {
+            // alt="" marks the image as decorative: not even a space
+            const alt = el.getAttributeInterned("alt") orelse " ";
+            if (hidden == .visible and alt.len > 0) try writer.print(" {s} ", .{alt});
+            return false;
+        },
+        else => {},
+    }
+
+    if (separatesName(node, frame)) try writer.writeByte(' ');
+    return true;
+}
+
+/// Apply `text`'s text-transform to what it wrote in `buf` from `start` on.
+fn applyNameTransform(text: *DOMNode, buf: *std.Io.Writer.Allocating, start: usize, frame: *Frame) void {
+    const container = text.flatTreeParentElement(frame) orelse return;
+    const owner = container.ownerFrame(frame) orelse return;
+    const style_manager = &owner._style_manager;
+    const transform = style_manager.textTransform(container);
+    switch (transform) {
+        .none, .inherit, .math_auto => return,
+        .capitalize, .uppercase, .lowercase => {},
+    }
+    // Text that isn't rendered keeps its case
+    if (style_manager.rendering(container) == .none) return;
+
+    const Html = DOMNode.Element.Html;
+    const in_word = Html.endsInWord(buf.written()[0..start], false);
+    Html.applyTextTransform(buf.written()[start..], transform, in_word);
+}
+
+/// A blank aria-label is ignored (accname 2D).
+fn ownAriaLabel(el: *DOMNode.Element) ?[]const u8 {
+    const label = el.getAttributeInterned("aria-label") orelse return null;
+    return if (isAllWhitespace(label)) null else label;
+}
+
+/// An SVG element's <title> child names it in place of its contents, if not blank. Hiding
+/// the <title> itself changes nothing.
+fn writeSvgTitle(el: *DOMNode.Element, buf: *std.Io.Writer.Allocating) !bool {
+    if (el.is(DOMNode.Element.Svg) == null) return false;
+    var it = el.asNode().childrenIterator();
+    while (it.next()) |child| {
+        const svg = child.is(DOMNode.Element.Svg) orelse continue;
+        if (svg._type != .title) continue;
+        const start = buf.written().len;
+        try buf.writer.writeByte(' ');
+        try child.getTextContent(&buf.writer);
+        if (isAllWhitespace(buf.written()[start..])) {
+            buf.shrinkRetainingCapacity(start);
+            return false;
+        }
+        try buf.writer.writeByte(' ');
+        return true;
+    }
+    return false;
+}
+
+/// Whether the text around `node` is kept apart from the text in it.
+fn separatesName(node: *DOMNode, frame: *Frame) bool {
+    const el = node.is(DOMNode.Element) orelse return false;
+    switch (el.getTag()) {
+        .svg, .text, .input => return true,
+        else => {},
+    }
+    const owner = el.ownerFrame(frame) orelse return false;
+    const style_manager = &owner._style_manager;
+    // Without a box, Chrome can't tell what is inline
+    if (style_manager.rendering(el) == .none) return true;
+    return switch (style_manager.usedBox(el)) {
+        .@"inline" => false,
+        .atomic_inline => node.flatFirstChild(frame) != null,
+        else => true,
+    };
 }
 
 /// Pre-order walk tracking the outermost aria-hidden or inert ancestor, since
@@ -1578,7 +1673,7 @@ fn writeLabelName(
     if (el.getId()) |id_value| {
         if (id_value.len > 0) {
             if (try label_index.lookup(node, id_value, frame.call_arena)) |label_el| {
-                if (try writeLabelInnerText(temp_arena, label_el, frame, w)) return .label_element;
+                if (try writeLabelText(temp_arena, label_el, el, frame, w)) return .label_element;
             }
         }
     }
@@ -1586,7 +1681,7 @@ fn writeLabelName(
     if (Label.findWrappingLabel(el)) |wrap_label| {
         if (wrap_label.is(Label)) |label| {
             if (label.getControl() == el) {
-                if (try writeLabelInnerText(temp_arena, wrap_label, frame, w)) return .label_wrap;
+                if (try writeLabelText(temp_arena, wrap_label, el, frame, w)) return .label_wrap;
             }
         }
     }
@@ -1594,17 +1689,26 @@ fn writeLabelName(
     return null;
 }
 
-fn writeLabelInnerText(
+fn writeLabelText(
     temp_arena: ?*lp.Arena,
     label_el: *DOMNode.Element,
+    control: *DOMNode.Element,
     frame: *Frame,
     w: anytype,
 ) !bool {
+    // Like Chrome, a label hidden by CSS or its own aria-hidden doesn't name
+    // its control
+    if (hiddenState(label_el.asNode(), frame) != .visible) return false;
+
+    if (ownAriaLabel(label_el)) |label| {
+        try writeString(label, w);
+        return true;
+    }
+
     var buf: std.Io.Writer.Allocating = .init(scratchAllocator(temp_arena, frame));
-    try label_el.getInnerText(&buf.writer, frame);
-    const text = std.mem.trim(u8, buf.written(), &std.ascii.whitespace);
-    if (text.len == 0) return false;
-    try writeString(text, w);
+    try writeNameFromContent(label_el.asNode(), &buf, frame, .{ .transform = true, .skip = control });
+    if (isAllWhitespace(buf.written())) return false;
+    try writeString(buf.written(), w);
     return true;
 }
 
@@ -2901,4 +3005,86 @@ test "AXNode: wrapping <label> only names its labeled control" {
         const name = try axn.getName(frame, testing.arena_allocator, &labels);
         try testing.expectEqual(c.expected, name.?);
     }
+}
+
+test "AXNode: names leave out hidden descendants" {
+    var page = try testing.pageTest("cdp/accname_hidden.html", .{});
+    defer page.close();
+
+    const frame = page.frame().?;
+    const doc = frame.window._document;
+    var labels: Label.LabelByForIndex = .{};
+
+    // Checked against Chrome 159
+    const cases = [_]struct { id: []const u8, expected: ?[]const u8 }{
+        .{ .id = "l-wrap", .expected = "Wrapped" },
+        .{ .id = "l-for", .expected = "For" },
+        .{ .id = "l-inline", .expected = "Phone" },
+        .{ .id = "l-select", .expected = "Country" },
+        .{ .id = "l-css", .expected = "Css" },
+        .{ .id = "l-none", .expected = null },
+        .{ .id = "l-aria", .expected = null },
+        .{ .id = "l-anc", .expected = "Anc" },
+        .{ .id = "l-blank", .expected = null },
+        .{ .id = "l-img", .expected = "Pic" },
+        .{ .id = "l-upper", .expected = "UPPER" },
+        .{ .id = "b-ref", .expected = "Ref" },
+        .{ .id = "b-aria", .expected = "*Ref" },
+        .{ .id = "b-none", .expected = "None * n" },
+        .{ .id = "b-vis", .expected = "Vis*" },
+        .{ .id = "b-empty", .expected = "z" },
+        .{ .id = "b-img", .expected = "Alt" },
+        .{ .id = "b-svg", .expected = "svgt" },
+        .{ .id = "b-two", .expected = "A B" },
+        .{ .id = "s-inline", .expected = "Phone" },
+        .{ .id = "s-block", .expected = "A B C" },
+        .{ .id = "s-atomic", .expected = "A B C" },
+        .{ .id = "s-br", .expected = "A B" },
+        .{ .id = "s-img", .expected = "A I B" },
+        .{ .id = "s-svg", .expected = "A I B" },
+        .{ .id = "s-comment", .expected = "AB" },
+        .{ .id = "h-css", .expected = "Css" },
+        .{ .id = "h-visible", .expected = "backV" },
+        .{ .id = "h-svgtitle", .expected = "icon H" },
+        .{ .id = "h-svgnone", .expected = "H" },
+        .{ .id = "h-label", .expected = "Lab N" },
+        .{ .id = "l-own", .expected = "Own" },
+        .{ .id = "b-own", .expected = "Custom" },
+        .{ .id = "b-ownhidden", .expected = "Hid" },
+        .{ .id = "b-ownimg", .expected = "ImgAria" },
+        .{ .id = "b-self", .expected = "Del Custom" },
+        .{ .id = "b-tab", .expected = "A B" },
+        .{ .id = "b-svgroot", .expected = "SvgTitle" },
+        .{ .id = "b-svgtitle", .expected = "SvgTitle" },
+        .{ .id = "b-svgtext", .expected = "OnlyText" },
+        .{ .id = "b-lower", .expected = "upper" },
+        .{ .id = "s-altempty", .expected = "AB" },
+        .{ .id = "s-altnone", .expected = "A B" },
+        .{ .id = "s-imghidden", .expected = "AB" },
+        .{ .id = "s-brhidden", .expected = "AB" },
+        .{ .id = "s-atomicempty", .expected = "AB" },
+        .{ .id = "s-input", .expected = "A B" },
+        .{ .id = "g-title", .expected = "GT H" },
+        .{ .id = "g-text", .expected = "a b H" },
+        .{ .id = "g-desc", .expected = "H" },
+        .{ .id = "g-emptytitle", .expected = "tx H" },
+        .{ .id = "g-metadata", .expected = "T H" },
+        .{ .id = "b-blanktitle", .expected = "AB" },
+        .{ .id = "l-ownspaces", .expected = "Own Text" },
+    };
+    for (cases) |c| {
+        errdefer std.debug.print("case: {s}\n", .{c.id});
+        const el = doc.getElementById(c.id).?;
+        const name = try AXNode.fromNode(el.asNode()).getName(frame, testing.arena_allocator, &labels);
+        if (c.expected) |expected| {
+            try testing.expectEqual(expected, name orelse return error.MissingName);
+        } else {
+            try testing.expect(name == null);
+        }
+    }
+
+    const shadow = doc.getElementById("host").?.hostedShadowRoot(frame).?;
+    const button = shadow.getElementById("b-shadow").?;
+    const name = try AXNode.fromNode(button.asNode()).getName(frame, testing.arena_allocator, &labels);
+    try testing.expectEqual("ShadowRef", name.?);
 }
