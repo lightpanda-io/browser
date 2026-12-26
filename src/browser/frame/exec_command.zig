@@ -64,6 +64,7 @@ const Command = enum {
     selectAll,
     insertLineBreak,
     insertParagraph,
+    formatBlock,
     copy,
     cut,
     bold,
@@ -135,6 +136,7 @@ pub fn exec(doc: *Document, name: []const u8, value: []const u8) !bool {
         },
         .insertLineBreak => insertLineBreak(frame),
         .insertParagraph => insertParagraph(frame),
+        .formatBlock => formatBlock(frame, value),
         .copy => copyOrCut(frame, .copy),
         .cut => copyOrCut(frame, .cut),
         .bold, .italic, .underline, .strikeThrough => formatSelection(frame, command.format().?),
@@ -166,7 +168,7 @@ pub fn isEnabled(doc: *Document, name: []const u8) bool {
             }
             return c == .copy or source.editable(doc);
         },
-        .bold, .italic, .underline, .strikeThrough => formatHost(doc) != null,
+        .bold, .italic, .underline, .strikeThrough, .formatBlock => formatHost(doc) != null,
         .selectAll, .styleWithCSS, .useCSS, .defaultParagraphSeparator => true,
     };
 }
@@ -200,6 +202,7 @@ pub fn queryValue(doc: *Document, name: []const u8) []const u8 {
     }
     return switch (command) {
         .defaultParagraphSeparator => @tagName(doc._exec_command_settings.paragraph_separator),
+        .formatBlock => formatBlockValue(frame),
         else => "",
     };
 }
@@ -610,6 +613,180 @@ fn formatSelection(frame: *Frame, format: Format) !bool {
         .composed = true,
         .data = null,
         .inputType = format.inputType(),
+    }, frame);
+    try frame._event_manager.dispatch(host.asEventTarget(), event.asEvent());
+    return true;
+}
+
+fn parseFormatBlockTag(raw: []const u8) ?Element.Tag {
+    var trimmed = std.mem.trim(u8, raw, &std.ascii.whitespace);
+    if (trimmed.len >= 2 and trimmed[0] == '<' and trimmed[trimmed.len - 1] == '>') {
+        trimmed = trimmed[1 .. trimmed.len - 1];
+    }
+    if (trimmed.len == 0 or trimmed.len > 16) return null;
+    var lower_buf: [16]u8 = undefined;
+    const lower = std.ascii.lowerString(&lower_buf, trimmed);
+    const tag = std.meta.stringToEnum(Element.Tag, lower) orelse return null;
+    return if (isFormattableBlock(tag)) tag else null;
+}
+
+fn isFormattableBlock(tag: Element.Tag) bool {
+    return switch (tag) {
+        .address, .article, .aside, .blockquote, .dd, .div, .dl, .dt, .footer, .h1, .h2, .h3, .h4, .h5, .h6, .header, .hgroup, .main, .nav, .p, .pre, .section => true,
+        else => false,
+    };
+}
+
+fn isBlockSeparator(node: *Node) bool {
+    const el = node.is(Element) orelse return false;
+    return switch (el.getTag()) {
+        .address, .article, .aside, .blockquote, .dd, .details, .dialog, .div, .dl, .dt, .fieldset, .figcaption, .figure, .footer, .form, .h1, .h2, .h3, .h4, .h5, .h6, .header, .hgroup, .hr, .li, .main, .nav, .ol, .p, .pre, .section, .table, .ul => true,
+        else => false,
+    };
+}
+
+fn enclosingFormattableBlock(node: *Node, host: *Element) ?*Element {
+    const host_node = host.asNode();
+    var current: ?*Node = node;
+    while (current) |n| : (current = n.parentNode()) {
+        if (n == host_node) return null;
+        if (n.is(Element)) |el| {
+            if (isFormattableBlock(el.getTag())) {
+                return el;
+            }
+        }
+    }
+    return null;
+}
+
+fn formatBlockValue(frame: *Frame) []const u8 {
+    const doc = frame.document;
+    const host = formatHost(doc) orelse return "";
+    const range = (doc._selection._range orelse return "").asAbstractRange();
+    const block = enclosingFormattableBlock(range.getStartContainer(), host) orelse return "";
+    return @tagName(block.getTag());
+}
+
+fn formatBlock(frame: *Frame, value: []const u8) !bool {
+    const tag = parseFormatBlockTag(value) orelse return false;
+    const doc = frame.document;
+    const host = formatHost(doc) orelse return false;
+    const selection = &doc._selection;
+    const range = (selection._range orelse return false).asAbstractRange();
+    const backward = selection._direction == .backward;
+
+    var start_node = range.getStartContainer();
+    var start_offset = range.getStartOffset();
+    var end_node = range.getEndContainer();
+    var end_offset = range.getEndOffset();
+
+    const host_node = host.asNode();
+    if (enclosingFormattableBlock(start_node, host)) |block| {
+        if (block.getTag() != tag) {
+            const parent = block.asNode().parentNode() orelse return false;
+            const replacement = (try Frame.node_factory.createElementNS(doc, .html, @tagName(tag), null)).as(Element);
+            _ = try parent.insertBefore(replacement.asNode(), block.asNode(), frame);
+            while (block.asNode().firstChild()) |child| {
+                _ = try replacement.asNode().appendChild(child, frame);
+            }
+            _ = try parent.removeChild(block.asNode(), frame);
+            if (start_node == block.asNode()) start_node = replacement.asNode();
+            if (end_node == block.asNode()) end_node = replacement.asNode();
+        }
+    } else {
+        // Find the direct child of `host` containing the caret/start, or wrap
+        // contiguous inline/text siblings at the caret position.
+        var anchor_child: ?*Node = null;
+        if (start_node == host_node) {
+            var idx: u32 = 0;
+            var cur = host_node.firstChild();
+            while (cur) |c| : (cur = c.nextSibling()) {
+                if (idx == start_offset) {
+                    anchor_child = c;
+                    break;
+                }
+                idx += 1;
+            }
+            if (anchor_child == null) anchor_child = host_node.lastChild();
+        } else {
+            var cur: ?*Node = start_node;
+            while (cur) |n| : (cur = n.parentNode()) {
+                if (n.parentNode() == host_node) {
+                    anchor_child = n;
+                    break;
+                }
+            }
+        }
+
+        const replacement = (try Frame.node_factory.createElementNS(doc, .html, @tagName(tag), null)).as(Element);
+        if (anchor_child) |anchor| {
+            if (!isBlockSeparator(anchor)) {
+                var run_first = anchor;
+                while (run_first.previousSibling()) |prev| {
+                    if (isBlockSeparator(prev)) break;
+                    run_first = prev;
+                }
+                var run_last = anchor;
+                while (run_last.nextSibling()) |next| {
+                    if (isBlockSeparator(next)) break;
+                    run_last = next;
+                }
+
+                // Count index of run_first among host's children for host-offset remapping.
+                var first_idx: u32 = 0;
+                var scan = host_node.firstChild();
+                while (scan) |s| : (scan = s.nextSibling()) {
+                    if (s == run_first) break;
+                    first_idx += 1;
+                }
+                var moved_count: u32 = 0;
+
+                _ = try host_node.insertBefore(replacement.asNode(), run_first, frame);
+                var cur: ?*Node = run_first;
+                while (cur) |n| {
+                    const is_last = n == run_last;
+                    const next = n.nextSibling();
+                    _ = try replacement.asNode().appendChild(n, frame);
+                    moved_count += 1;
+                    if (is_last) break;
+                    cur = next;
+                }
+
+                if (start_node == host_node) {
+                    start_node = replacement.asNode();
+                    start_offset = @min(start_offset -| first_idx, moved_count);
+                }
+                if (end_node == host_node) {
+                    end_node = replacement.asNode();
+                    end_offset = @min(end_offset -| first_idx, moved_count);
+                }
+            } else {
+                _ = try host_node.insertBefore(replacement.asNode(), anchor, frame);
+                start_node = replacement.asNode();
+                start_offset = 0;
+                end_node = replacement.asNode();
+                end_offset = 0;
+            }
+        } else {
+            _ = try host_node.appendChild(replacement.asNode(), frame);
+            start_node = replacement.asNode();
+            start_offset = 0;
+            end_node = replacement.asNode();
+            end_offset = 0;
+        }
+    }
+
+    if (backward) {
+        try selection.setBaseAndExtent(end_node, end_offset, start_node, start_offset, frame);
+    } else {
+        try selection.setBaseAndExtent(start_node, start_offset, end_node, end_offset, frame);
+    }
+
+    const event = try InputEvent.initTrusted(comptime .wrap("input"), .{
+        .bubbles = true,
+        .composed = true,
+        .data = null,
+        .inputType = "formatBlock",
     }, frame);
     try frame._event_manager.dispatch(host.asEventTarget(), event.asEvent());
     return true;

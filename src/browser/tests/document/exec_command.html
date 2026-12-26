@@ -2228,3 +2228,44 @@
   testing.expectError('TypeError', () => document.queryCommandSupported());
 }
 </script>
+
+<script id="format_block">
+{
+  const host = $('#host');
+  testing.expectEqual(true, document.queryCommandSupported('formatBlock'));
+  testing.expectEqual(true, document.queryCommandSupported('formatblock'));
+
+  // Replace enclosing <p> with <h2> (supports optional angle brackets & case-insensitivity)
+  host.innerHTML = '<p>hello world</p>';
+  host.focus();
+  getSelection().collapse(host.firstChild.firstChild, 2);
+  testing.expectEqual(true, document.queryCommandEnabled('formatBlock'));
+  testing.expectEqual('p', document.queryCommandValue('formatBlock'));
+
+  const inputEvents = [];
+  const onInput = (e) => inputEvents.push([e.isTrusted, e.inputType]);
+  host.addEventListener('input', onInput);
+
+  testing.expectEqual(true, document.execCommand('formatBlock', false, '<H2>'));
+  testing.expectEqual('<h2>hello world</h2>', host.innerHTML);
+  testing.expectEqual('h2', document.queryCommandValue('formatBlock'));
+  testing.expectEqual(1, inputEvents.length);
+  testing.expectEqual(true, inputEvents[0][0]);
+
+  // Wrap contiguous bare inline/text nodes under host without touching sibling blocks
+  host.innerHTML = 'bare <b>inline</b><p>keep</p>';
+  getSelection().collapse(host.firstChild, 2);
+  testing.expectEqual('', document.queryCommandValue('formatBlock'));
+  testing.expectEqual(true, document.execCommand('formatBlock', false, 'blockquote'));
+  testing.expectEqual('<blockquote>bare <b>inline</b></blockquote><p>keep</p>', host.innerHTML);
+  testing.expectEqual('blockquote', document.queryCommandValue('formatBlock'));
+
+  // Invalid / non-block tags return false without mutating DOM
+  testing.expectEqual(false, document.execCommand('formatBlock', false, 'span'));
+  testing.expectEqual(false, document.execCommand('formatBlock', false, ''));
+  testing.expectEqual('<blockquote>bare <b>inline</b></blockquote><p>keep</p>', host.innerHTML);
+
+  host.removeEventListener('input', onInput);
+  getSelection().removeAllRanges();
+}
+</script>
