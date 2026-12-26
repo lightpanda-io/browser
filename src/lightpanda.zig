@@ -250,17 +250,27 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
     // Stash scripts user want to inject.
     session.inject_scripts = opts.inject_script.items;
 
+    // One slot per input; the first failure sticks.
+    const errors = try session.arena.allocator().alloc(?anyerror, urls.len);
+    @memset(errors, null);
+
     // One page per url. `PageHandle.frame()` always re-resolves the live frame,
     // so the handles stay valid across navigate / wait. The Runner's wait paths
     // already operate over every live page in the session.
     var pages: std.ArrayList(Session.PageHandle) = try .initCapacity(session.arena.allocator(), urls.len);
-    for (urls) |url| {
+    for (urls, errors) |url, *err| {
         const page = try session.createPage();
+        pages.appendAssumeCapacity(page);
         const frame = page.frame().?;
         // not guaranteed to be valid after navigate
-        const encoded_url = try URL.resolveNavigation(frame.call_arena, url, .{});
+        const encoded_url = URL.resolveNavigation(frame.call_arena, url, .{}) catch |e| {
+            if (e != error.TypeError or !opts.json or urls.len == 1) return e;
+            err.* = e;
+            // Keep the handle in input order, but exclude the page from waitForAll.
+            page.close();
+            continue;
+        };
         _ = try frame.navigate(encoded_url, navigateOpts(opts));
-        pages.appendAssumeCapacity(page);
     }
 
     // // Both profilers are debug-only (`@compileError` in the start functions)
@@ -312,10 +322,6 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
     if (resolveWaitUntil(opts)) |wu| {
         try runner.waitForAll(opts.wait_ms, .{ .until = wu });
     }
-
-    // One slot per page; the first failure sticks.
-    const errors = try session.arena.allocator().alloc(?anyerror, pages.items.len);
-    @memset(errors, null);
 
     if (opts.wait_selector) |selector| {
         for (pages.items, errors) |page, *err| {
@@ -384,7 +390,7 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
         try followMarkdownAlternates(session, pages.items, errors, remaining, alternates);
     }
 
-    try writeResults(app, opts, pages.items, errors, alternates);
+    try writeResults(app, opts, urls, pages.items, errors, alternates);
 
     var failed = false;
     for (urls, pages.items, errors) |url, page, err| {
@@ -449,7 +455,7 @@ fn followMarkdownAlternates(session: *Session, pages: []Session.PageHandle, erro
     }
 }
 
-fn writeResults(app: *App, opts: FetchOpts, pages: []const Session.PageHandle, errors: []?anyerror, alternates: []const bool) !void {
+fn writeResults(app: *App, opts: FetchOpts, urls: []const [:0]const u8, pages: []const Session.PageHandle, errors: []?anyerror, alternates: []const bool) !void {
     const writer = opts.writer orelse return;
     defer writer.flush() catch {};
 
@@ -476,10 +482,10 @@ fn writeResults(app: *App, opts: FetchOpts, pages: []const Session.PageHandle, e
                 defer arena.release();
 
                 if (prepareBinary(arena.allocator(), frame.?, opts)) |prepared| {
-                    try writeJsonEnvelope(writer, frame, opts.dump_mode, prepared, err.*);
+                    try writeJsonEnvelope(writer, frame, "", opts.dump_mode, prepared, err.*);
                 } else |e| {
                     if (err.* == null) err.* = e;
-                    try writeJsonEnvelope(writer, frame, opts.dump_mode, "", err.*);
+                    try writeJsonEnvelope(writer, frame, "", opts.dump_mode, "", err.*);
                 }
                 continue;
             }
@@ -493,7 +499,8 @@ fn writeResults(app: *App, opts: FetchOpts, pages: []const Session.PageHandle, e
                     if (err.* == null) err.* = e;
                 };
             }
-            try writeJsonEnvelope(writer, frame, opts.dump_mode, aw.written(), err.*);
+            const fallback_url = if (wrap and err.* != null and err.*.? == error.TypeError) urls[i] else "";
+            try writeJsonEnvelope(writer, frame, fallback_url, opts.dump_mode, aw.written(), err.*);
         }
         if (wrap) {
             try writer.writeAll("]}");
@@ -592,10 +599,10 @@ pub fn checkVersion(allocator: std.mem.Allocator, config: *const Config) !void {
 
 // Writes a single page's result object. Framing (the enclosing array and any
 // separators / trailing newline) is the caller's responsibility.
-fn writeJsonEnvelope(writer: *std.Io.Writer, frame: ?*Frame, dump_mode: ?Config.DumpFormat, content: anytype, err: ?anyerror) !void {
+fn writeJsonEnvelope(writer: *std.Io.Writer, frame: ?*Frame, fallback_url: []const u8, dump_mode: ?Config.DumpFormat, content: anytype, err: ?anyerror) !void {
     const meta: ?Frame.HttpMetadata = if (frame) |f| f.httpMetadata() else null;
     try std.json.Stringify.value(.{
-        .url = if (meta) |m| m.url else "",
+        .url = if (meta) |m| m.url else fallback_url,
         .http_status = if (meta) |m| m.status orelse 0 else 0,
         .title = if (frame) |f| try f.getTitle() else null,
         .headers = if (meta) |m| m.headers else &.{},
@@ -727,7 +734,7 @@ test "writeJsonEnvelope: null frame" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
 
-    try writeJsonEnvelope(&aw.writer, null, null, "", null);
+    try writeJsonEnvelope(&aw.writer, null, "", null, "", null);
     try testing.expectJson(.{
         .url = "",
         .http_status = 0,
@@ -746,7 +753,7 @@ test "writeJsonEnvelope: title" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
 
-    try writeJsonEnvelope(&aw.writer, page.frame().?, .markdown, "", null);
+    try writeJsonEnvelope(&aw.writer, page.frame().?, "", .markdown, "", null);
     try testing.expectJson(.{ .title = "Blue Kettle", .dump = "markdown" }, aw.written());
 }
 
@@ -758,7 +765,7 @@ test "writeJsonEnvelope: page status" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
 
-    try writeJsonEnvelope(&aw.writer, page.frame().?, null, "", null);
+    try writeJsonEnvelope(&aw.writer, page.frame().?, "", null, "", null);
     try testing.expectJson(.{
         .http_status = 200,
         .terminated = false,
@@ -776,7 +783,7 @@ test "writeJsonEnvelope: page error" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
 
-    try writeJsonEnvelope(&aw.writer, null, .markdown, "", error.Timeout);
+    try writeJsonEnvelope(&aw.writer, null, "", .markdown, "", error.Timeout);
     try testing.expectJson(.{
         .dump = "markdown",
         .content = "",
@@ -788,7 +795,7 @@ test "writeJsonEnvelope: null frame with dump mode and content" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
 
-    try writeJsonEnvelope(&aw.writer, null, .html, "<html><body>hello</body></html>", null);
+    try writeJsonEnvelope(&aw.writer, null, "", .html, "<html><body>hello</body></html>", null);
     try testing.expectJson(.{
         .dump = "html",
         .content = "<html><body>hello</body></html>",
