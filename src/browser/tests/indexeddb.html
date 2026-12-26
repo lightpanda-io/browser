@@ -1765,4 +1765,49 @@
     });
 }
 </script>
+
+<script id="zz_iframe_removed_during_upgradeneeded" type=module>
+{
+    const state = await testing.async();
+    const removed = new Promise((resolve) => {
+        window.__onIdbIframeRemoving = resolve;
+    });
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    iframe.contentDocument.open();
+    iframe.contentDocument.write(`<!DOCTYPE html><script>
+      const req = indexedDB.open("zz-iframe-remove-upgrade", 1);
+      req.onupgradeneeded = () => {
+        req.result.createObjectStore("s");
+        parent.__onIdbIframeRemoving();
+        window.frameElement.remove();
+      };
+    <\/script>`);
+    iframe.contentDocument.close();
+
+    await removed;
+    delete window.__onIdbIframeRemoving;
+    // Wait a tick for teardown to settle, then open a DB from parent on the same origin.
+    // If the aborted iframe upgrade leaked SQLite's transaction or gate, this hangs or fails.
+    await new Promise((r) => setTimeout(r, 20));
+    const check = await new Promise((resolve, reject) => {
+        const req = indexedDB.open("zz-iframe-remove-followup", 1);
+        req.onupgradeneeded = () => {
+            req.result.createObjectStore("ok").put("yes", 1);
+        };
+        req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction("ok", "readonly");
+            const g = tx.objectStore("ok").get(1);
+            g.onsuccess = () => resolve(g.result);
+            tx.onerror = () => reject(tx.error);
+        };
+        req.onerror = () => reject(req.error);
+    });
+    state.resolve(check);
+    await state.done((val) => {
+        testing.expectEqual("yes", val);
+    });
+}
+</script>
 </body>
