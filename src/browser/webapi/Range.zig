@@ -989,8 +989,14 @@ fn measureText(parent: *Node.Element, text: []const u8, frame: *Frame) ?DOMRect.
         return null;
     }
 
-    const font_size = style_manager.computedFontSize(parent);
-    const lines = text_measure.layout(text, font_size, lineWidth(box, owner), style_manager.whiteSpace(parent));
+    var wrap: text_measure.LineWrap = .{
+        .line_width = lineWidth(box, owner),
+        .font_size = style_manager.computedFontSize(parent),
+        .white_space = style_manager.whiteSpace(parent),
+        .line_height = style_manager.lineHeight(parent) orelse 0,
+    };
+    wrap.add(text);
+    const lines = wrap.lines();
     if (lines.count == 0) {
         return null;
     }
@@ -1001,7 +1007,7 @@ fn measureText(parent: *Node.Element, text: []const u8, frame: *Frame) ?DOMRect.
         .x = origin.x + layout.contentStart(box, .width, owner),
         .y = origin.y + layout.contentStart(box, .height, owner),
         .width = lines.width,
-        .height = lines.height(font_size),
+        .height = wrap.height(),
     };
 }
 
