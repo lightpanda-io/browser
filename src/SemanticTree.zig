@@ -39,7 +39,7 @@ const Self = @This();
 
 dom_node: *Node,
 registry: Registry,
-frame: *Frame, // we never visit iframes, every node we visit is in the same frame as dom_node
+frame: *Frame,
 arena: std.mem.Allocator,
 prune: bool,
 interactive_only: bool,
@@ -47,6 +47,10 @@ max_depth: u32,
 max_bytes: ?u32,
 ids: bool,
 link_urls: bool,
+with_frames: bool,
+frame_depth: u8 = 0,
+
+const max_frame_depth: u8 = 16;
 
 pub const Registry = union(enum) {
     // ids a client can later resolve back to their node
@@ -68,6 +72,8 @@ pub const Opts = struct {
     /// Text form: follow each link with ` -> ` and where it goes, without the
     /// query or fragment, and as a bare path when it stays on this site.
     link_urls: bool = false,
+    /// Descend into loaded iframe content documents under their `Iframe` node.
+    with_frames: bool = false,
 };
 
 /// `frame` only seeds the owner lookup; the tree is walked with the frame
@@ -86,6 +92,7 @@ pub fn init(arena: std.mem.Allocator, node: *Node, registry: Registry, frame: *F
         .max_bytes = opts.max_bytes,
         .ids = opts.ids,
         .link_urls = opts.link_urls,
+        .with_frames = opts.with_frames,
     };
 }
 
@@ -130,7 +137,6 @@ pub fn textStringify(self: @This(), writer: *std.Io.Writer) error{WriteFailed}!v
     var collector: LineCollector = .{
         .tree = self,
         .text = .init(self.arena),
-        .focused = if (self.frame.document._active_element) |el| el.asNode() else null,
     };
     try self.visitAll(&collector);
     const text = collector.text.written();
@@ -201,7 +207,6 @@ const Line = struct {
 const LineCollector = struct {
     tree: Self,
     text: std.Io.Writer.Allocating,
-    focused: ?*Node,
     lines: std.ArrayList(Line) = .empty,
     current: ?u32 = null,
 
@@ -213,7 +218,7 @@ const LineCollector = struct {
         try self.append(node, data, start, .{
             .hidden = false,
             .contentful = line.contentful,
-            .priority = linePriority(node, data, self.focused),
+            .priority = linePriority(node, data, self.tree.frame),
         });
         return line.children;
     }
@@ -286,9 +291,9 @@ const chrome_roles = std.StaticStringMap(void).initComptime(.{
     .{ "contentinfo", {} },
 });
 
-fn linePriority(node: *Node, data: *const NodeData, focused: ?*Node) Priority {
-    if (focused == node) return .critical;
+fn linePriority(node: *Node, data: *const NodeData, frame: *Frame) Priority {
     if (node.is(Element)) |el| {
+        if (frame.document._active_element == el) return .critical;
         if (std.mem.eql(u8, el.getAttributeSafe(comptime .wrap("aria-invalid")) orelse "", "true")) return .critical;
     }
     if (data.value != null or data.options != null or data.checked != null or data.aria.expanded != null or data.aria.checked != null) return .named;
@@ -740,6 +745,32 @@ fn visitNode(
         opened = true;
     } else if (@hasDecl(@TypeOf(visitor.*), "visitPruned")) {
         opened = try visitor.visitPruned(node, &data);
+    }
+
+    // visibility: hidden on the iframe hides its whole document, whatever that sets.
+    if (self.with_frames and !invisible and children != .none and
+        self.frame_depth < max_frame_depth and current_depth < self.max_depth)
+    {
+        if (node.is(Element.Html.IFrame)) |iframe| {
+            if (iframe.getContentDocument()) |doc| {
+                if (doc.asNode().ownerFrame(self.frame)) |child_frame| {
+                    var child_st = self;
+                    child_st.dom_node = doc.asNode();
+                    child_st.frame = child_frame;
+                    child_st.max_depth = self.max_depth - @as(u32, @intCast(current_depth)) - 1;
+                    child_st.frame_depth = self.frame_depth + 1;
+                    // Links and focus resolve against the document being written.
+                    const parent_st = visitor.tree;
+                    visitor.tree = child_st;
+                    defer visitor.tree = parent_st;
+                    try child_st.visitAll(visitor);
+                    if (opened) try visitor.leave();
+                    ctx.xpath_buffer.shrinkRetainingCapacity(initial_xpath_len);
+                    ctx.names.shrinkRetainingCapacity(names_len);
+                    return;
+                }
+            }
+        }
     }
 
     // Its text is the only thing saying what it is, as outside a heading.
@@ -1784,4 +1815,80 @@ test "SemanticTree: maxBytes ranks headings first and navigation last" {
     try testing.expect(std.mem.find(u8, out, "'$3,879.00'") != null);
     try testing.expect(std.mem.find(u8, out, "Category 1'") == null);
     try testing.expect(std.mem.find(u8, out, "Footer link 1'") == null);
+}
+
+test "SemanticTree: with_frames descends into nested iframe content" {
+    var page = try testing.pageTest("dump_frames.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    var without_id: NodeRegistry.Id = 0;
+    const st_without: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .ephemeral = &without_id }, frame, .{});
+    var without: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer without.deinit();
+    try st_without.textStringify(&without.writer);
+    try testing.expect(std.mem.find(u8, without.written(), "'before'") != null);
+    try testing.expect(std.mem.find(u8, without.written(), "'inner'") == null);
+    try testing.expect(std.mem.find(u8, without.written(), "'deep'") == null);
+
+    var with_id: NodeRegistry.Id = 0;
+    const st_with: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .ephemeral = &with_id }, frame, .{ .with_frames = true });
+    var with: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer with.deinit();
+    try st_with.textStringify(&with.writer);
+    try testing.expect(std.mem.find(u8, with.written(), "'before'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'inner'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'deep'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'after'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'ignored'") == null);
+}
+
+test "SemanticTree: with_frames skips a visibility:hidden iframe and stops at max_depth" {
+    var page = try testing.pageTest("dump_frames_styled.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    const doc = frame.window._document.asNode();
+
+    const full = try framesText(doc, frame, .{ .with_frames = true, .link_urls = true });
+    try testing.expect(std.mem.find(u8, full, "'unseen'") == null);
+    try testing.expect(std.mem.find(u8, full, "'cell'") != null);
+    // Resolved against the frame's own <base>.
+    try testing.expect(std.mem.find(u8, full, "https://frame.example/dir/page") != null);
+
+    // document > html > body > iframe: the frame's document is one level further.
+    const at_iframe = try framesText(doc, frame, .{ .with_frames = true, .max_depth = 3 });
+    try testing.expectEqual(1, std.mem.count(u8, at_iframe, "RootWebArea"));
+    const at_document = try framesText(doc, frame, .{ .with_frames = true, .max_depth = 4 });
+    try testing.expectEqual(2, std.mem.count(u8, at_document, "RootWebArea"));
+}
+
+test "SemanticTree: with_frames keeps a frame's focused element under maxBytes" {
+    var page = try testing.pageTest("dump_frames_styled.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const child = frame.child_frames.items[0];
+    const link = child.document.getElementById("link").?;
+    child.document._active_element = link;
+
+    var data: NodeData = .{
+        .axn = .fromNode(link.asNode()),
+        .role = "StaticText",
+        .name = null,
+        .value = null,
+        .xpath = null,
+        .interactive = false,
+        .disabled = false,
+        .tag_name = "a",
+    };
+    try testing.expectEqual(.critical, linePriority(link.asNode(), &data, child));
+    try testing.expectEqual(.text, linePriority(link.asNode(), &data, frame));
+}
+
+fn framesText(node: *Node, frame: *Frame, opts: Opts) ![]const u8 {
+    var id: NodeRegistry.Id = 0;
+    const st: Self = try .init(testing.arena_allocator, node, .{ .ephemeral = &id }, frame, opts);
+    var aw: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    try st.textStringify(&aw.writer);
+    return aw.written();
 }
