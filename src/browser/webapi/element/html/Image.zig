@@ -32,6 +32,7 @@ const image_dimensions = @import("../../../image_dimensions.zig");
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 const DOMException = @import("../../DOMException.zig");
+const TreeWalker = @import("../../TreeWalker.zig");
 
 const HtmlElement = @import("../Html.zig");
 const reflection = @import("../reflection.zig");
@@ -56,6 +57,9 @@ _natural_height: u32 = 0,
 // Hash of the URL the last update selected, so a <picture> mutation that
 // leaves the selection unchanged doesn't restart the load.
 _selected_hash: u64 = 0,
+// True when `loading="lazy"` deferred the fetch because the image is
+// disconnected, hidden (`display: none`), or outside the viewport + margin.
+_lazy_deferred: bool = false,
 
 _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
 
@@ -250,6 +254,84 @@ fn hasSourceToSelect(self: *Image) bool {
     return parent.is(Picture) != null;
 }
 
+pub fn isLazy(self: *const Image) bool {
+    const val = self.asConstElement().getAttributeInterned("loading") orelse return false;
+    return std.ascii.eqlIgnoreCase(val, "lazy");
+}
+
+fn setLazyDeferred(self: *Image, deferred: bool, frame: *Frame) void {
+    if (self._lazy_deferred == deferred) return;
+    self._lazy_deferred = deferred;
+    if (deferred) {
+        frame._deferred_lazy_images += 1;
+    } else {
+        frame._deferred_lazy_images -|= 1;
+    }
+}
+
+fn shouldDeferLazy(self: *Image, frame: *Frame) bool {
+    if (!self.isLazy()) return false;
+    if (!frame._session.load_resources.image or frame._parse_mode == .fragment) return false;
+    if (!self.asNode().isConnected()) return true;
+    const element = self.asElement();
+    if (!element.isVisible(frame)) return true;
+
+    const rect = element.boundingClientRectValuesForVisible(frame);
+    const vp = frame.page.getViewport();
+    const vp_w: f64 = @floatFromInt(vp.width);
+    const vp_h: f64 = @floatFromInt(vp.height);
+    // Match Blink's default desktop lazy-loading distance threshold (1250px).
+    const margin: f64 = 1250.0;
+    const in_range = (rect.y + rect.height) >= -margin and rect.y <= vp_h + margin and (rect.x + rect.width) >= -margin and rect.x <= vp_w + margin;
+    return !in_range;
+}
+
+pub fn startDeferredLoad(self: *Image, frame: *Frame) !void {
+    if (!self._lazy_deferred) return;
+    self.setLazyDeferred(false, frame);
+    if (frame.isGoingAway()) return;
+    const src = self.selectSource(frame);
+    if (src.len == 0) {
+        self._complete = true;
+        self._broken = true;
+        return;
+    }
+    Frame.resource_load.image(frame, self, src, false) catch |err| {
+        log.debug(.http, "image fetch", .{ .err = err, .src = src });
+        self._complete = true;
+        self._broken = true;
+        self.setNaturalSize(0, 0, frame);
+        return frame.queueImageEvent(self, .@"error");
+    };
+}
+
+pub fn checkDeferredLazy(frame: *Frame) void {
+    if (frame._deferred_lazy_images == 0 or frame.isGoingAway()) return;
+    var tw = TreeWalker.Full.ElementsOf(Image).init(frame.document.asNode(), .{});
+    while (tw.next()) |img| {
+        if (img._lazy_deferred and !img.shouldDeferLazy(frame)) {
+            img.startDeferredLoad(frame) catch |err| {
+                log.debug(.http, "lazy image start", .{ .err = err });
+            };
+        }
+    }
+}
+
+pub fn scheduleLazyCheck(frame: *Frame) void {
+    if (frame._deferred_lazy_images == 0 or frame._lazy_check_scheduled or frame.isGoingAway()) return;
+    frame._lazy_check_scheduled = true;
+    frame.js.scheduler.add(frame, struct {
+        fn run(ctx: *anyopaque) !?u32 {
+            const f: *Frame = @ptrCast(@alignCast(ctx));
+            f._lazy_check_scheduled = false;
+            checkDeferredLazy(f);
+            return null;
+        }
+    }.run, 0, .{ .name = "Image.lazyCheck", .blocks_done = false }) catch {
+        frame._lazy_check_scheduled = false;
+    };
+}
+
 /// The one funnel for "this element's selected source may have changed":
 /// parser-created images, `img.src = ...`, `setAttribute`/`removeAttribute`
 /// of src/srcset and <picture> mutations all land here.
@@ -265,6 +347,7 @@ fn imageAddedCallback(self: *Image, frame: *Frame) !void {
         return;
     }
 
+    self.setLazyDeferred(false, frame);
     self._generation +%= 1;
     self._complete = true;
     self._broken = false;
@@ -291,7 +374,13 @@ fn imageAddedCallback(self: *Image, frame: *Frame) !void {
         return frame.queueImageEvent(self, .load);
     }
 
-    Frame.resource_load.image(frame, self, src) catch |err| {
+    if (self.shouldDeferLazy(frame)) {
+        self.setLazyDeferred(true, frame);
+        self._complete = false;
+        return;
+    }
+
+    Frame.resource_load.image(frame, self, src, !self.isLazy()) catch |err| {
         log.debug(.http, "image fetch", .{ .err = err, .src = src });
         self._broken = true;
         self.setNaturalSize(0, 0, frame);
@@ -314,6 +403,9 @@ pub fn setNaturalSize(self: *Image, width: u32, height: u32, frame: *Frame) void
 pub fn sourceChanged(self: *Image, frame: *Frame) !void {
     // Yes, we can get collisions, but even if it happens, the impact is low.
     if (std.hash.Wyhash.hash(0, self.selectSource(frame)) == self._selected_hash) {
+        if (self._lazy_deferred and !self.shouldDeferLazy(frame)) {
+            try self.startDeferredLoad(frame);
+        }
         return;
     }
     return self.imageAddedCallback(frame);
@@ -665,19 +757,40 @@ pub const Build = struct {
     }
 
     pub fn attributeChange(element: *Element, name: String, _: String, frame: *Frame) !void {
+        const img = element.as(Image);
+        if (name.eql(comptime .wrap("loading"))) {
+            if (img._lazy_deferred and !img.shouldDeferLazy(frame)) {
+                try img.startDeferredLoad(frame);
+            }
+            return;
+        }
         if (!isSourceAttribute(name)) {
             return;
         }
-        return element.as(Image).imageAddedCallback(frame);
+        if (name.eql(comptime .wrap("src")) and frame._session.load_resources.image) {
+            const selected = img.selectSource(frame);
+            const hash = std.hash.Wyhash.hash(0, selected);
+            if (selected.len > 0 and hash == img._selected_hash and !img._broken) {
+                return;
+            }
+        }
+        return img.imageAddedCallback(frame);
     }
 
     // Removing the src leaves no request to make, but any in-flight one still
     // has to be invalidated.
     pub fn attributeRemove(element: *Element, name: String, frame: *Frame) !void {
+        const img = element.as(Image);
+        if (name.eql(comptime .wrap("loading"))) {
+            if (img._lazy_deferred and !img.shouldDeferLazy(frame)) {
+                try img.startDeferredLoad(frame);
+            }
+            return;
+        }
         if (!isSourceAttribute(name)) {
             return;
         }
-        return element.as(Image).imageAddedCallback(frame);
+        return img.imageAddedCallback(frame);
     }
 
     fn isSourceAttribute(name: String) bool {

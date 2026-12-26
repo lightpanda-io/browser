@@ -296,6 +296,7 @@ fn scheduleRendering(frame: *Frame) void {
 pub fn intersectionViewportMoved(frame: *Frame) void {
     frame._intersection.last_delivery_ms = 0;
     scheduleIntersectionChecks(frame);
+    Element.Html.Image.checkDeferredLazy(frame);
 }
 
 /// A scroll in frame also moves every frame nested in it, and their observers

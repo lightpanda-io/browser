@@ -344,3 +344,65 @@
     testing.expectEqual("error", from_source);
   });
 </script>
+
+<script id="img-loading-lazy-defers-and-loads-on-scroll-and-visible" type=module>
+  const state = await testing.async();
+
+  // Hidden (display: none) lazy image must defer until shown
+  const hidden = document.createElement("img");
+  hidden.loading = "lazy";
+  hidden.style.display = "none";
+  let hiddenLoaded = 0;
+  hidden.addEventListener("load", () => { hiddenLoaded += 1; });
+  hidden.src = "/images/small.png?lazy-hidden";
+  document.body.appendChild(hidden);
+
+  // Off-screen (> viewport + 1250px) lazy image must defer until scrolled into range
+  const spacer = document.createElement("div");
+  spacer.style.height = "4000px";
+  document.body.appendChild(spacer);
+  const below = document.createElement("img");
+  below.loading = "lazy";
+  let belowLoaded = 0;
+  below.addEventListener("load", () => { belowLoaded += 1; });
+  below.src = "/images/small.png?lazy-below";
+  document.body.appendChild(below);
+
+  await new Promise(r => setTimeout(r, 60));
+  const hiddenBeforeShow = hiddenLoaded;
+  const belowBeforeScroll = belowLoaded;
+
+  // Reveal hidden image -> triggers lazy load
+  const hiddenPromise = new Promise(r => hidden.addEventListener("load", r, { once: true }));
+  hidden.style.display = "block";
+  await hiddenPromise;
+
+  // Scroll near off-screen image -> triggers lazy load
+  const belowPromise = new Promise(r => below.addEventListener("load", r, { once: true }));
+  window.scrollTo(0, 3500);
+  await belowPromise;
+
+  // Duplicate same-URL setAttribute("src", ...) must NOT trigger duplicate load
+  let dupLoads = 0;
+  const dup = document.createElement("img");
+  dup.addEventListener("load", () => { dupLoads += 1; });
+  dup.src = "/images/small.png?dup-guard";
+  await new Promise(r => dup.addEventListener("load", r, { once: true }));
+  dup.setAttribute("src", "/images/small.png?dup-guard");
+  await new Promise(r => setTimeout(r, 50));
+
+  window.scrollTo(0, 0);
+  hidden.remove();
+  spacer.remove();
+  below.remove();
+  dup.remove();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(0, hiddenBeforeShow);
+    testing.expectEqual(0, belowBeforeScroll);
+    testing.expectEqual(1, hiddenLoaded);
+    testing.expectEqual(1, belowLoaded);
+    testing.expectEqual(1, dupLoads);
+  });
+</script>
