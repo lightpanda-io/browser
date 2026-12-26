@@ -1546,7 +1546,7 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     if (mode != .scrollable) {
         if (self.is(Element.Html.Select)) |select| {
             const width = select.naturalSize(.width, style_manager.computedFontSize(self), owner);
-            style_manager.setCacheLayout(self, kind, width);
+            style_manager.layout_memo.setCacheLayout(self, kind, width);
             return width;
         }
     }
