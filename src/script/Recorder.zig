@@ -385,7 +385,7 @@ test "record preserves an explicit waitUntil on goto" {
     );
 }
 
-test "trailing goto is flushed unmodified by bytes" {
+test "record emits trailing goto unmodified" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const aa = arena.allocator();
