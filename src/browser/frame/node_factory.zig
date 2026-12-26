@@ -1350,10 +1350,9 @@ fn populateElementAttributes(frame: *Frame, element: *Element, list: anytype) !v
 
 // Register the on* attribute handlers with the event manager
 fn noteEventHandlerAttributes(element: *Element, frame: *Frame) !void {
-    const html = element.is(Element.Html) orelse return;
     for (element._attributes.entries()) |*entry| {
         // entry must be by-ref
-        try html.eventHandlerAttributeChanged(entry.name(), entry.value(), frame);
+        try element.eventHandlerAttributeChanged(entry.name(), entry.value(), frame);
     }
 }
 

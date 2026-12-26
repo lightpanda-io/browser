@@ -243,6 +243,17 @@ pub fn asNode(self: *Element) *Node {
     return Factory.protoOf(self);
 }
 
+/// An event handler content attribute (onclick="...") of an HTML or SVG
+/// element changed: `value` is its stored value, null once removed.
+pub fn eventHandlerAttributeChanged(self: *Element, name: []const u8, value: ?[]const u8, frame: *Frame) !void {
+    if (self.is(Html)) |html| {
+        return html.eventHandlerAttributeChanged(name, value, frame);
+    }
+    if (self.is(Svg)) |svg| {
+        return svg.eventHandlerAttributeChanged(name, value, frame);
+    }
+}
+
 pub fn asEventTarget(self: *Element) *EventTarget {
     return self.asNode().asEventTarget();
 }

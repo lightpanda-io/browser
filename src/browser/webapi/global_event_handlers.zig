@@ -122,6 +122,10 @@ pub const Handler = enum {
     ontransitionstart,
     onvolumechange,
     onwaiting,
+    onwebkitanimationend,
+    onwebkitanimationiteration,
+    onwebkitanimationstart,
+    onwebkittransitionend,
     onwheel,
 };
 
@@ -162,6 +166,18 @@ pub fn isEventHandler(name: []const u8) bool {
     return handlers.has(name);
 }
 
+/// The event type handler `name` (e.g. "onclick") runs for: its name without
+/// `on`, but for the prefixed animation events, whose types are camel case.
+pub fn eventType(name: []const u8) []const u8 {
+    const prefixed = std.StaticStringMap([]const u8).initComptime(.{
+        .{ "onwebkitanimationend", "webkitAnimationEnd" },
+        .{ "onwebkitanimationiteration", "webkitAnimationIteration" },
+        .{ "onwebkitanimationstart", "webkitAnimationStart" },
+        .{ "onwebkittransitionend", "webkitTransitionEnd" },
+    });
+    return prefixed.get(name) orelse name[2..];
+}
+
 /// Whether `name` (e.g. "onpagehide") is a WindowEventHandlers attribute.
 pub fn isWindowEventHandler(name: []const u8) bool {
     return window_handlers.has(name);
@@ -183,4 +199,10 @@ test "GlobalEventHandlers: isWindowEventHandler" {
     try testing.expectEqual(true, isWindowEventHandler("onbeforeunload"));
     try testing.expectEqual(false, isWindowEventHandler("onload"));
     try testing.expectEqual(false, isWindowEventHandler("pagehide"));
+}
+
+test "GlobalEventHandlers: eventType" {
+    try testing.expectEqual("click", eventType("onclick"));
+    try testing.expectEqual("webkitAnimationEnd", eventType("onwebkitanimationend"));
+    try testing.expectEqual("webkitTransitionEnd", eventType("onwebkittransitionend"));
 }
