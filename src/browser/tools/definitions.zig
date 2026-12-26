@@ -310,7 +310,7 @@ pub fn of(tool: Tool) Definition {
                 \\    "url": { "type": "string", "description": "URL to navigate to first." },
                 \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." },
                 \\    "includeValidation": { "type": "boolean", "description": "Include non-empty validationMessage. Custom password messages use a generic error. Defaults to false." },
-                \\    "maxBytes": { "type": "integer", "description": "Maximum JSON output size in bytes (default 65536). Stops on a form or field boundary and adds a truncation notice when exceeded. Values below 2 return '[]' with the truncation notice." }
+                \\    "maxBytes": { "type": "integer", "description": "Maximum JSON output size in bytes (default 65536). Stops on a form or field boundary and adds a truncation notice when exceeded. Values below 2 return '[]', with the truncation notice when forms are present." }
                 \\  }
                 \\}
             ),

@@ -304,8 +304,22 @@ fn sendToolResult(server: *Server, id: std.json.Value, result: browser_tools.Too
         });
     }
     const Content = []const protocol.TextContent([]const u8);
-    const two = [_]protocol.TextContent([]const u8){ .{ .text = result.text }, .{ .text = result.truncated_note orelse "" } };
-    const content: Content = if (result.truncated_note != null) &two else two[0..1];
+    if (result.truncated_note) |note| {
+        const content = [_]protocol.TextContent([]const u8){ .{ .text = result.text }, .{ .text = note } };
+        return sendTextResult(server, id, Content, &content, result, meta);
+    }
+    const content = [_]protocol.TextContent([]const u8){.{ .text = result.text }};
+    return sendTextResult(server, id, Content, &content, result, meta);
+}
+
+fn sendTextResult(
+    server: *Server,
+    id: std.json.Value,
+    comptime Content: type,
+    content: Content,
+    result: browser_tools.ToolResult,
+    meta: ?protocol.ResultMeta,
+) !void {
     if (result.page_state) |page_state| {
         return server.sendResult(id, protocol.StructuredCallToolResult(Content, browser_tools.PageState){
             .content = content,

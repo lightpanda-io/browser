@@ -114,7 +114,7 @@ const FormInfo = struct {
     method: ?[]const u8,
     fields: []FormField,
 
-    pub fn jsonStringify(self: *const FormInfo, jw: anytype) !void {
+    pub fn writeHeader(self: *const FormInfo, jw: anytype) !void {
         try jw.beginObject();
 
         if (self.backendNodeId) |id| {
@@ -134,11 +134,14 @@ const FormInfo = struct {
 
         try jw.objectField("fields");
         try jw.beginArray();
+    }
+
+    pub fn jsonStringify(self: *const FormInfo, jw: anytype) !void {
+        try self.writeHeader(jw);
         for (self.fields) |field| {
             try field.jsonStringify(jw);
         }
         try jw.endArray();
-
         try jw.endObject();
     }
 };
@@ -153,8 +156,9 @@ pub const BoundedJson = struct {
 };
 
 /// Register nodes and serialize `forms_data` as a JSON array bounded by
-/// `max_bytes` (always valid JSON). Stops adding fields/forms before exceeding
-/// the budget so hidden forms remain reachable when they fit.
+/// `max_bytes` (always valid JSON when `max_bytes >= 2`). Breaks on the first
+/// form or field that would exceed the budget. When `max_bytes < 2`, returns
+/// `"[]"` without registering nodes (`truncated` is true if any form exists).
 pub fn renderJsonBounded(
     arena: Allocator,
     forms_data: []FormInfo,
@@ -164,85 +168,71 @@ pub fn renderJsonBounded(
     var total_fields: usize = 0;
     for (forms_data) |form| total_fields += form.fields.len;
 
-    var out: std.Io.Writer.Allocating = .init(arena);
-    var head: std.Io.Writer.Allocating = .init(arena);
-    var field_buf: std.Io.Writer.Allocating = .init(arena);
-    defer head.deinit();
-    defer field_buf.deinit();
+    if (max_bytes < 2) {
+        return .{
+            .text = "[]",
+            .truncated = forms_data.len > 0,
+            .emitted_forms = 0,
+            .total_forms = forms_data.len,
+            .emitted_fields = 0,
+            .total_fields = total_fields,
+        };
+    }
 
+    var out: std.Io.Writer.Allocating = .init(arena);
     try out.writer.writeByte('[');
     var emitted_forms: usize = 0;
     var emitted_fields: usize = 0;
     var truncated = false;
 
+    // Reserve 3 bytes for closing `]}` of the active form and `]` of the array.
+    const reserve = 3;
+
     outer: for (forms_data) |*form| {
+        const form_start = out.written().len;
         const form_reg = try registry.register(form.node);
         form.backendNodeId = form_reg.id;
 
-        head.clearRetainingCapacity();
-        var head_jw: std.json.Stringify = .{ .writer = &head.writer };
-        if (emitted_forms > 0) try head.writer.writeByte(',');
-        try head_jw.beginObject();
-        if (form.backendNodeId) |id| {
-            try head_jw.objectField("backendNodeId");
-            try head_jw.write(id);
+        if (emitted_forms > 0) try out.writer.writeByte(',');
+        var form_jw: std.json.Stringify = .{ .writer = &out.writer };
+        try form.writeHeader(&form_jw);
+
+        if (form.fields.len == 0) {
+            if (out.written().len + reserve > max_bytes) {
+                out.shrinkRetainingCapacity(form_start);
+                truncated = true;
+                break :outer;
+            }
+            try out.writer.writeAll("]}");
+            emitted_forms += 1;
+            continue;
         }
-        if (form.action) |v| {
-            try head_jw.objectField("action");
-            try head_jw.write(v);
-        }
-        if (form.method) |v| {
-            try head_jw.objectField("method");
-            try head_jw.write(v);
-        }
-        try head_jw.objectField("fields");
-        try head_jw.beginArray();
-        // Keep the opening `[` of `fields` without letting Stringify close it.
-        const head_bytes = head.written();
 
         var form_fields: usize = 0;
         for (form.fields) |*field| {
+            const field_start = out.written().len;
             const field_reg = try registry.register(field.node);
             field.backendNodeId = field_reg.id;
 
-            field_buf.clearRetainingCapacity();
-            if (form_fields > 0) try field_buf.writer.writeByte(',');
-            var field_jw: std.json.Stringify = .{ .writer = &field_buf.writer };
+            if (form_fields > 0) try out.writer.writeByte(',');
+            var field_jw: std.json.Stringify = .{ .writer = &out.writer };
             try field.jsonStringify(&field_jw);
-            const field_bytes = field_buf.written();
 
-            // Reserve 3 bytes for closing `]}` of this form and `]` of the array.
-            const reserve = 3;
-            const projected = out.written().len +
-                (if (form_fields == 0) head_bytes.len else 0) +
-                field_bytes.len + reserve;
-            if (projected > max_bytes) {
+            if (out.written().len + reserve > max_bytes) {
                 truncated = true;
-                if (form_fields > 0) {
+                if (form_fields == 0) {
+                    out.shrinkRetainingCapacity(form_start);
+                } else {
+                    out.shrinkRetainingCapacity(field_start);
                     try out.writer.writeAll("]}");
                 }
                 break :outer;
             }
-            if (form_fields == 0) {
-                try out.writer.writeAll(head_bytes);
-                emitted_forms += 1;
-            }
-            try out.writer.writeAll(field_bytes);
+            if (form_fields == 0) emitted_forms += 1;
             form_fields += 1;
             emitted_fields += 1;
         }
-        if (form.fields.len == 0) {
-            // Reserve 3 bytes for closing `]}` of this form and `]` of the array.
-            if (out.written().len + head_bytes.len + 3 > max_bytes) {
-                truncated = true;
-                break :outer;
-            }
-            try out.writer.writeAll(head_bytes);
-            try out.writer.writeAll("]}");
-            emitted_forms += 1;
-        } else if (form_fields > 0) {
-            try out.writer.writeAll("]}");
-        }
+        try out.writer.writeAll("]}");
     }
     try out.writer.writeByte(']');
 
@@ -662,4 +652,11 @@ test "browser.forms: renderJsonBounded caps large forms with valid JSON and pres
     const sub_two = try renderJsonBounded(frame.call_arena, &empty_form, &sub_two_reg, 0);
     try testing.expect(sub_two.truncated);
     try testing.expectEqual("[]", sub_two.text);
+    try testing.expectEqual(1, sub_two_reg.next);
+
+    var no_forms_reg: DummyRegistry = .{};
+    const no_forms = try renderJsonBounded(frame.call_arena, &.{}, &no_forms_reg, 0);
+    try testing.expect(!no_forms.truncated);
+    try testing.expectEqual("[]", no_forms.text);
+    try testing.expectEqual(1, no_forms_reg.next);
 }
