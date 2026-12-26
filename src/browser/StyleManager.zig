@@ -5610,6 +5610,7 @@ pub fn containingBlock(self: *StyleManager, el: *Element) ?*Element {
     switch (self.visibilityProps(el).position) {
         .fixed => return null,
         .absolute => {
+            if (el.hasAttributeInterned("popover") and popover.isOpen(el, self.frame)) return null;
             var current = self.boxParent(el);
             while (current) |c| : (current = self.boxParent(c)) {
                 if (self.visibilityProps(c).position != .static) {
@@ -9314,6 +9315,14 @@ const Visibility = struct {
         if (priorities.get(.content_hidden) == 0 and el.isHiddenUntilFound()) {
             p.content_hidden = true;
         }
+        if (el.hasAttributeInterned("popover")) {
+            if (priorities.get(.position) == 0) {
+                p.position = .fixed;
+            } else if (!p.position.outOfFlow() and popover.isOpen(el, frame)) {
+                // In the top layer, static and relative boxes compute to absolute.
+                p.position = .absolute;
+            }
+        }
         p.caption = p.keyword == .table_caption or (p.keyword == .ua and el.getTag() == .caption);
         p.line_break = el.getTag() == .br;
         // `revert` is the UA's value, as if nothing declared one
@@ -9399,7 +9408,7 @@ fn inList(el: *Element) bool {
 /// An element's box: its size and how it scrolls.
 const Geometry = struct {
     const Declared = struct {
-        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing", "aspect-ratio", "clear" };
+        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "min-inline-size", "max-inline-size", "min-block-size", "max-block-size", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing", "aspect-ratio", "clear" };
 
         // z-index only orders a hit. A left or a right is cached when the
         // other side pins the box too (see insetOnlyMoves).
@@ -9554,16 +9563,16 @@ const Geometry = struct {
                 .height => {
                     self.height = Length.parse(value);
                 },
-                .@"min-width" => {
+                .@"min-width", .@"min-inline-size" => {
                     self.min_width = Length.parse(value);
                 },
-                .@"max-width" => {
+                .@"max-width", .@"max-inline-size" => {
                     self.max_width = Length.parse(value);
                 },
-                .@"min-height" => {
+                .@"min-height", .@"min-block-size" => {
                     self.min_height = Length.parse(value);
                 },
-                .@"max-height" => {
+                .@"max-height", .@"max-block-size" => {
                     self.max_height = Length.parse(value);
                 },
                 .@"z-index" => {
