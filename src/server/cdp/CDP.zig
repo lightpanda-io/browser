@@ -72,6 +72,8 @@ target_auto_attach: bool = false,
 // Target.setDiscoverTargets: when true, page target changes are reported
 // via Target.targetInfoChanged.
 target_discover: bool = false,
+// Whether discovery has already announced the browser target.
+browser_target_discover: bool = false,
 
 // The placeholder page target Target.setAutoAttach announces (see
 // dispatchStartupCommand). Once closed, it isn't announced again.
