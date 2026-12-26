@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+
+<details id=m open><summary>s</summary>x</details>
+<details name=g id=a open><summary>s</summary>x</details>
+<details name=g id=b open><summary>s</summary>x</details>
+
+<script>
+  // Listening before the parsed details' events fire
+  window.log = [];
+  window.ev = (e) => log.push(e.type + '@' + e.target.id + ':' + e.oldState + '>' + e.newState
+    + (e.cancelable ? ' cancelable' : '') + (e.bubbles ? ' bubbles' : '') + (e.isTrusted ? '' : ' untrusted'));
+  for (const id of ['#m', '#a', '#b']) $(id).addEventListener('toggle', ev);
+</script>
+
+<script type=module>
+  const state = await testing.async();
+  const tick = () => new Promise((r) => setTimeout(r, 10));
+  const take = () => { const l = log.join(','); log = []; return l; };
+  const m = $('#m'), a = $('#a'), b = $('#b');
+  const results = [];
+  const step = (name, got) => results.push([name, got]);
+
+  // The parser opened all three; b then closed, a being open in its group
+  step('parsed', `a=${a.open} b=${b.open}`);
+  await tick();
+  step('parsed events', take());
+
+  // Changes before the event fires fold into one
+  m.open = false; m.open = true; m.open = false;
+  await tick();
+  step('folded', take());
+  m.open = true; m.open = false; m.open = true;
+  await tick();
+  step('folded back', take());
+
+  // Opening one of a group closes the open one
+  b.open = true;
+  step('b opened', `a=${a.open} b=${b.open}`);
+  await tick();
+  step('b opened events', take());
+
+  // A detached details fires too; inserted, it closes itself
+  const c = document.createElement('details');
+  c.id = 'c'; c.name = 'g'; c.open = true;
+  c.addEventListener('toggle', ev);
+  await tick();
+  step('detached', take());
+  document.body.append(c);
+  step('inserted', `c=${c.open} b=${b.open}`);
+  await tick();
+  step('inserted events', take());
+
+  // Joining a group by its name closes it
+  const d = document.createElement('details');
+  d.id = 'd'; d.open = true;
+  document.body.append(d);
+  d.addEventListener('toggle', ev);
+  await tick(); take();
+  d.name = 'g';
+  step('renamed', `d=${d.open} b=${b.open}`);
+  await tick();
+  step('renamed events', take());
+
+  // Another name is another group; an empty name is none
+  b.name = 'h';
+  a.open = true;
+  step('other group', `a=${a.open} b=${b.open}`);
+  a.name = ''; b.name = '';
+  c.open = true;
+  step('no name', `a=${a.open} b=${b.open} c=${c.open}`);
+  await tick(); take();
+
+  // A details inside an inserted subtree checks its group too
+  c.name = 'k';
+  const wrap = document.createElement('div');
+  wrap.innerHTML = '<details name=k id=e open></details>';
+  document.body.append(wrap);
+  step('subtree', `c=${c.open} e=${$('#e').open}`);
+
+  // Setting open again changes nothing
+  await tick(); take();
+  m.setAttribute('open', 'x');
+  await tick();
+  step('set again', take());
+
+  state.resolve();
+  await state.done(() => {
+    const want = {
+      'parsed': 'a=true b=false',
+      'parsed events': 'toggle@m:closed>open,toggle@a:closed>open,toggle@b:closed>closed',
+      'folded': 'toggle@m:open>closed',
+      'folded back': 'toggle@m:closed>open',
+      'b opened': 'a=false b=true',
+      'b opened events': 'toggle@b:closed>open,toggle@a:open>closed',
+      'detached': 'toggle@c:closed>open',
+      'inserted': 'c=false b=true',
+      'inserted events': 'toggle@c:open>closed',
+      'renamed': 'd=false b=true',
+      'renamed events': 'toggle@d:open>closed',
+      'other group': 'a=true b=true',
+      'no name': 'a=true b=true c=true',
+      'subtree': 'c=true e=false',
+      'set again': '',
+    };
+    for (const [name, got] of results) {
+      testing.expectEqual(name + ': ' + want[name], name + ': ' + got);
+    }
+  });
+</script>

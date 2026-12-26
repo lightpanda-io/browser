@@ -411,7 +411,7 @@ pub fn runInvokerActivation(invoker: *HtmlElement, explicit: ?*Element, frame: *
     };
 }
 
-fn fireToggle(
+pub fn fireToggle(
     el: *Element,
     typ: String,
     old_state: []const u8,
