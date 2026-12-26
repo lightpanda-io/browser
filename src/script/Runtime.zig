@@ -579,7 +579,7 @@ fn popupsCallback(info_handle: ?*const v8.FunctionCallbackInfo) callconv(.c) voi
 }
 
 /// `new Page()`: attach a method for every scriptable tool (including `goto`) plus
-/// `close`. `__lpFrameId` is left unset until the first `goto` navigates the page.
+/// `page_methods`. `__lpFrameId` is left unset until the first `goto` navigates the page.
 fn construct(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
     if (!v8.v8__FunctionCallbackInfo__IsConstructCall(info)) {
         return self.throwTypeError("Page must be called with new");
@@ -610,8 +610,15 @@ const PageMethod = struct {
 /// The page methods besides the scriptable tools.
 pub const page_methods = [_]PageMethod{
     .{ .name = "close", .callback = closeCallback, .summary = "Stales the handle, so later calls on it fail. The page itself is reclaimed on the next `goto` or at script end.", .returns = "Nothing" },
-    .{ .name = "popups", .callback = popupsCallback, .summary = "Returns `Page` handles for other live windows in this page's tab group (excluding the receiver). This handle stays on its own tab. Closing a returned handle with `close()` only stales the handle; the tab stays open.", .returns = "Array of `Page`" },
+    .{ .name = "popups", .callback = popupsCallback, .summary = "Returns `Page` handles for other live popups in this page's tab group (excluding the receiver and opener). This handle stays on its own tab. Closing a returned handle with `close()` only stales the handle; the tab stays open.", .returns = "Array of `Page`" },
 };
+
+pub fn isPageMethod(name: []const u8) bool {
+    for (page_methods) |m| {
+        if (std.mem.eql(u8, m.name, name)) return true;
+    }
+    return false;
+}
 
 /// Property carrying a page handle's claim on a live frame. Numeric while the
 /// page is navigated; absent/undefined once never-navigated or closed.
@@ -626,9 +633,9 @@ fn invokeClose(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
     self.setObjectProperty(context, this, frame_id_key, self.env.isolate.initUndefined()) catch {};
 }
 
-/// `page.popups()`: return live `Page` handles for popups owned by this page's
-/// tab group (excluding the receiver itself). The opener handle stays bound to
-/// its own tab.
+/// `page.popups()`: return live `Page` handles for other popups in this page's
+/// tab group (excluding the receiver and opener). The opener handle stays bound
+/// to its own tab.
 fn invokePopups(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
     const context = v8.v8__Isolate__GetCurrentContext(self.env.isolate.handle) orelse {
         self.throwError("internal: missing callback context");
@@ -636,28 +643,22 @@ fn invokePopups(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
     };
     const frame_id = self.checkedReceiverFrame(context, info) catch return;
 
-    var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
     var popup_ids: std.ArrayList(u32) = .empty;
-    const ok: bool = blk: {
-        self.session.browser.env.isolate.enter();
-        defer self.session.browser.env.isolate.exit();
-        const frame = self.session.findFrameByFrameId(frame_id) orelse break :blk true;
+    defer popup_ids.deinit(self.allocator);
+
+    if (self.session.findFrameByFrameId(frame_id)) |frame| {
         const owner = self.session.popupOwner(frame.page);
         for (owner.popups.items) |popup_id| {
             if (popup_id == frame_id) continue;
             if (self.session.findFrameByFrameId(popup_id) == null) continue;
-            popup_ids.append(arena, popup_id) catch break :blk false;
+            popup_ids.append(self.allocator, popup_id) catch return self.throwError("out of memory");
         }
-        break :blk true;
-    };
-    if (!ok) return self.throwError("out of memory");
+    }
 
     const arr = v8.v8__Array__New(self.env.isolate.handle, @intCast(popup_ids.items.len)) orelse
         return self.throwError("internal: array alloc failed");
-    const ctor: *const v8.Function = @ptrCast(v8.v8__Global__Get(&self.page_ctor, self.env.isolate.handle));
+    const ctor: *const v8.Function = @ptrCast(v8.v8__Global__Get(&self.page_ctor, self.env.isolate.handle) orelse
+        return self.throwError("internal: missing Page constructor"));
     for (popup_ids.items, 0..) |popup_id, i| {
         const page_obj = v8.v8__Function__NewInstance(ctor, context, 0, null) orelse
             return self.throwError("failed to construct popup page");
@@ -665,7 +666,7 @@ fn invokePopups(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
             return self.throwError("internal: page bind failed");
         var out: v8.MaybeBool = undefined;
         v8.v8__Object__SetAtIndex(@ptrCast(arr), context, @intCast(i), @ptrCast(page_obj), &out);
-        if (!out.has_value) return self.throwError("internal: array set failed");
+        if (!out.has_value or !out.value) return self.throwError("internal: array set failed");
     }
     self.setReturnValue(info, @ptrCast(arr));
 }
@@ -2908,5 +2909,17 @@ test "agent script runtime: page.popups returns live popup Page handles while op
         \\}
         \\if (!closedErr.includes("page is not navigated")) throw new Error("expected closed popup handle to throw, got: " + closedErr);
         \\if (await page.evaluate("location.pathname") !== "/src/browser/tests/mcp_target_blank.html") throw new Error("closing popup handle affected opener");
+        \\
+        \\// Sibling popup stays visible from popup1.popups() after popup1 navigates (inheritPopups keeps popup_owner).
+        \\const opener = new Page();
+        \\await opener.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\await opener.evaluate("window.open('/src/browser/tests/mcp_actions.html?p=1'); window.open('/src/browser/tests/mcp_actions.html?p=2'); true;");
+        \\const siblings = opener.popups();
+        \\if (siblings.length !== 2) throw new Error("expected 2 sibling popups, got " + siblings.length);
+        \\const [sib1, sib2] = siblings;
+        \\await sib1.evaluate("location.href = '/src/browser/tests/mcp_nav.html'");
+        \\const afterNav = sib1.popups();
+        \\if (afterNav.length !== 1) throw new Error("expected sib1 to still see sib2 after navigation, got " + afterNav.length);
+        \\if (await afterNav[0].evaluate("location.search") !== "?p=2") throw new Error("unexpected sibling search: " + await afterNav[0].evaluate("location.search"));
     );
 }
