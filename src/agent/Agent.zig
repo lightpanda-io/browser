@@ -203,6 +203,7 @@ cancel_requested: std.atomic.Value(bool) = .init(false),
 /// mid-request instead of blocking until the model's full response arrives.
 http_interrupt: zenai.http.Interrupt = .{},
 synthetic_tool_call_id: u32 = 0,
+fallback_tool_call_id: u32 = 0,
 /// Per-turn record of each tool call the model made, in call order, so
 /// `--save` can record a call that addressed its element by `backendNodeId`
 /// and the navigation a read tool's `url` made.
@@ -236,6 +237,19 @@ local_completable: [local_providers.len]?bool = @splat(null),
 api_error_buf: [512]u8 = undefined,
 /// Last failure's status+message, surfaced by `runTurn` past `error.ApiError`.
 api_error_detail: ?[]const u8 = null,
+/// Concrete model reported by the gateway's `X-Lightpanda-Model` header.
+resolved_cloud_model: ?[]u8 = null,
+/// Pre-fallback selection kept while a session-only Cloud fallback is active,
+/// so saving other settings doesn't overwrite `.lp-agent.zon` with the fallback.
+persisted_selection: ?PersistedSelection = null,
+/// Providers already tried during Cloud fallback, so a bad key doesn't loop or
+/// block the remaining configured providers.
+fallback_tried: std.EnumSet(Config.AiProvider) = .empty,
+/// Set in `afterResponse` and reset before each `ModelCall.run` attempt, to
+/// distinguish a bad fallback key failing immediately from one that answered.
+call_got_response: bool = false,
+/// Test seam for injecting scripted fallback candidates without mutating env vars.
+fallback_source: ?FallbackSource = null,
 
 pub fn init(allocator: std.mem.Allocator, app: *App, opts: Config.Agent) !*Agent {
     var providers_buf: settings.ProviderBuf = undefined;
@@ -453,6 +467,8 @@ pub fn deinit(self: *Agent) void {
     self.ts.deinit();
     if (self.ai_client) |ai_client| ai_client.deinit(self.allocator);
     if (self.credential) |*c| c.deinit(self.allocator);
+    self.clearResolvedCloudModel();
+    self.clearPersistedSelection();
     self.allocator.free(self.model);
     self.allocator.free(self.available_providers);
     self.allocator.destroy(self);
@@ -539,7 +555,31 @@ fn beforeRequest(ctx: *anyopaque) void {
 
 fn afterResponse(ctx: *anyopaque, result: *const zenai.provider.GenerateResult) void {
     const self: *Agent = @ptrCast(@alignCast(ctx));
+    self.call_got_response = true;
+    self.total_usage.add(result.usage);
     if (self.trace) |*t| t.modelCall(self.trace_phase, result);
+    self.updateResolvedCloudModel();
+}
+
+fn updateResolvedCloudModel(self: *Agent) void {
+    const cred = self.credential orelse return;
+    if (cred.provider != .lightpanda) return;
+    const client = self.ai_client orelse return;
+    const resolved = lp.Cloud.resolvedModel(client.lastHeaders()) orelse return;
+    if (self.resolved_cloud_model) |cur| if (std.mem.eql(u8, cur, resolved)) return;
+    const duped = self.allocator.dupe(u8, resolved) catch return;
+    if (self.resolved_cloud_model) |old| self.allocator.free(old);
+    self.resolved_cloud_model = duped;
+}
+
+fn clearResolvedCloudModel(self: *Agent) void {
+    if (self.resolved_cloud_model) |m| self.allocator.free(m);
+    self.resolved_cloud_model = null;
+}
+
+fn clearPersistedSelection(self: *Agent) void {
+    if (self.persisted_selection) |p| self.allocator.free(p.model);
+    self.persisted_selection = null;
 }
 
 fn traceToolCall(ctx: *anyopaque, tool_name: []const u8, arguments: ?std.json.Value, result: *const browser_tools.ToolResult, ms: u64, frame: ?*lp.Frame) void {
@@ -695,6 +735,8 @@ fn runTurn(self: *Agent, input: TurnInput) bool {
             if (!self.streamed_text) self.terminal.printMarkdown(t);
         } else if (self.last_turn_refused)
             self.terminal.printInfo("(model declined to respond — safety refusal)", .{})
+        else if (self.api_error_detail) |detail|
+            self.terminal.printError("synthesis failed: {s}", .{detail})
         else
             self.terminal.printInfo("(no response from model)", .{});
     }
@@ -872,7 +914,7 @@ fn handleMeta(self: *Agent, arena: std.mem.Allocator, meta: *const SlashCommand.
         .verbosity => self.setEnumOption("verbosity", &self.terminal.verbosity, rest),
         .effort => self.setEnumOption("effort", &self.effort, rest),
         .stream => self.handleStream(rest),
-        .usage => self.handleUsage(),
+        .usage => self.handleUsage(arena),
         .clear => self.handleClear(),
         .reset => self.handleReset(),
         .save => self.handleSave(arena, rest),
@@ -934,22 +976,39 @@ fn handleSearchEngine(self: *Agent, rest: []const u8) void {
 
 /// Print cumulative session token usage, broken down so the cache's effect is
 /// visible — the REPL otherwise never surfaces the `$usage` line `--task`
-/// prints. Reads `total_usage` (accumulated per turn by `processUserMessage`);
+/// prints. Reads `total_usage` (accumulated per model response by `afterResponse`);
 /// fresh/cache split semantics live on `Usage`.
-fn handleUsage(self: *Agent) void {
+fn handleUsage(self: *Agent, arena: std.mem.Allocator) void {
     const u = self.total_usage;
     const input = u.inputTokens();
     const output = u.completion_tokens orelse 0;
     if (input == 0 and output == 0) {
         self.terminal.printInfo("usage: no model turns yet this session", .{});
-        return;
+    } else {
+        self.terminal.printInfo(
+            "usage: input={d} (fresh={d} · cache read={d} · cache write={d}), output={d}",
+            .{ input, u.prompt_tokens orelse 0, u.cached_tokens orelse 0, u.cache_creation_tokens orelse 0, output },
+        );
+        if (input > 0) {
+            self.terminal.printInfo("cache: {d}% of input served from cache", .{u.cacheHitPercent()});
+        }
     }
-    self.terminal.printInfo(
-        "usage: input={d} (fresh={d} · cache read={d} · cache write={d}), output={d}",
-        .{ input, u.prompt_tokens orelse 0, u.cached_tokens orelse 0, u.cache_creation_tokens orelse 0, output },
-    );
-    if (input > 0) {
-        self.terminal.printInfo("cache: {d}% of input served from cache", .{u.cacheHitPercent()});
+    if (self.credential) |c| if (c.provider == .lightpanda) {
+        if (self.resolved_cloud_model) |resolved| if (!std.mem.eql(u8, resolved, self.model)) {
+            self.terminal.printInfo("model: {s} ({s})", .{ self.model, resolved });
+        };
+    };
+    if (lp.Cloud.token() != null) {
+        const cloud = (self.ts.browser.app.loadedCloud() catch |err| {
+            log.warn(.app, "cloud usage unavailable", .{ .err = err });
+            return;
+        }) orelse return;
+        const me = cloud.fetchMe(arena, &self.ts.browser.app.http_client) catch |err| {
+            log.warn(.app, "cloud usage fetch failed", .{ .err = err });
+            return;
+        };
+        var buf: [256]u8 = undefined;
+        self.terminal.printInfo("{s}", .{lp.Cloud.formatUsageLine(&buf, me)});
     }
 }
 
@@ -1028,6 +1087,12 @@ fn handleModel(self: *Agent, _: std.mem.Allocator, rest: []const u8) void {
 
     const trimmed = std.mem.trim(u8, rest, &std.ascii.whitespace);
     if (trimmed.len == 0) {
+        if (self.resolved_cloud_model) |resolved| {
+            if (!std.mem.eql(u8, resolved, self.model)) {
+                self.terminal.printInfo("Current model: {s} (via Lightpanda Cloud: {s})", .{ self.model, resolved });
+                return;
+            }
+        }
         self.terminal.printInfo("Current model: {s}", .{self.model});
         return;
     }
@@ -1042,19 +1107,81 @@ fn handleModel(self: *Agent, _: std.mem.Allocator, rest: []const u8) void {
     };
 }
 
+const PersistedSelection = struct {
+    provider: Config.AiProvider,
+    model: []u8,
+    effort: Config.Effort,
+    cloud_endpoint: ?zenai.provider.Endpoint = null,
+};
+
+const FallbackSource = struct {
+    context: *anyopaque,
+    next: *const fn (ctx: *anyopaque, tried: *std.EnumSet(Config.AiProvider)) ?settings.Credential,
+};
+
+fn shouldSkipSaveDuringFallback(label: []const u8) bool {
+    return std.mem.eql(u8, label, "model") or std.mem.eql(u8, label, "effort");
+}
+
+fn selectRemembered(
+    persisted: ?PersistedSelection,
+    provider: ?Config.AiProvider,
+    no_llm_persisted: bool,
+    model: []const u8,
+    effort: Config.Effort,
+    verbosity: Config.AgentVerbosity,
+    stream: bool,
+    search_engine: browser_tools.search.Engine,
+) ?settings.Remembered {
+    if (persisted) |p| {
+        return .{
+            .provider = p.provider,
+            .model = p.model,
+            .effort = p.effort,
+            .verbosity = verbosity,
+            .stream = stream,
+            .search_engine = search_engine,
+        };
+    }
+    // A transient --no-llm run has no provider and no intent to persist one;
+    // report without saving so we don't clobber the remembered selection.
+    if (provider == null and !no_llm_persisted) return null;
+    return .{
+        .provider = provider,
+        .model = model,
+        .effort = effort,
+        .verbosity = verbosity,
+        .stream = stream,
+        .search_engine = search_engine,
+    };
+}
+
 /// Persist provider/model/effort/verbosity to `.lp-agent.zon` and report it as
 /// "<label>: <value>", appending "(saved to …)" on write success. With no model
 /// credentials it persists `provider = null` only when that's an intentional
 /// preference (`no_llm_persisted`); a transient --no-llm run reports without saving.
+/// While a session-only Cloud fallback is active, model/effort changes stay
+/// session-only and other settings keep the pre-fallback selection.
 fn reportSaved(self: *Agent, label: []const u8, value: []const u8) void {
-    const provider: ?Config.AiProvider = if (self.credential) |c| c.provider else null;
-    // A transient --no-llm run has no provider and no intent to persist one;
-    // report without saving so we don't clobber the remembered selection.
-    if (provider == null and !self.no_llm_persisted) {
-        self.terminal.printInfo("{s}: {s}", .{ label, value });
+    if (self.persisted_selection != null and shouldSkipSaveDuringFallback(label)) {
+        self.terminal.printInfo("{s}: {s} (this session only)", .{ label, value });
         return;
     }
-    if (settings.saveRemembered(.{ .provider = provider, .model = self.model, .effort = self.effort, .verbosity = self.terminal.verbosity, .stream = self.stream_enabled, .search_engine = browser_tools.search.engine })) {
+    const provider: ?Config.AiProvider = if (self.credential) |c| c.provider else null;
+    const remembered = selectRemembered(
+        self.persisted_selection,
+        provider,
+        self.no_llm_persisted,
+        self.model,
+        self.effort,
+        self.terminal.verbosity,
+        self.stream_enabled,
+        browser_tools.search.engine,
+    ) orelse {
+        self.terminal.printInfo("{s}: {s}", .{ label, value });
+        return;
+    };
+    if (settings.saveRemembered(remembered)) {
         self.terminal.printInfo("{s}: {s} (saved to {s})", .{ label, value, settings.remembered_path });
     } else |_| {
         self.terminal.printInfo("{s}: {s}", .{ label, value });
@@ -1065,6 +1192,7 @@ fn setModel(self: *Agent, model: []const u8) !void {
     const new_model = try self.allocator.dupe(u8, model);
     self.allocator.free(self.model);
     self.model = new_model;
+    self.clearResolvedCloudModel();
     self.reportSaved("model", self.model);
 }
 
@@ -1093,7 +1221,7 @@ fn handleProvider(self: *Agent, _: std.mem.Allocator, rest: []const u8) void {
     // keep/login/logout menu) falls through instead of no-op'ing.
     const vertex_project = provider == .vertex and settings.vertexProjectMode();
     const sub_desc = if (Config.zenaiProvider(provider)) |tag| auth.descriptorFor(tag) else null;
-    if (self.credential) |current| if (provider == current.provider and !vertex_project and sub_desc == null) {
+    if (self.credential) |current| if (provider == current.provider and !vertex_project and sub_desc == null and self.persisted_selection == null) {
         self.terminal.printInfo("provider: {s}", .{@tagName(provider)});
         return;
     };
@@ -1175,6 +1303,9 @@ fn disableProvider(self: *Agent) void {
     self.ai_client = null;
     if (self.credential) |*c| c.deinit(self.allocator);
     self.credential = null;
+    self.clearResolvedCloudModel();
+    self.clearPersistedSelection();
+    self.fallback_tried = .empty;
     self.model_completions = null;
     self.no_llm_persisted = true;
     self.reportSaved("provider", provider_off_keyword);
@@ -1203,33 +1334,144 @@ fn newClient(self: *Agent, credential: *const settings.Credential) !zenai.provid
 /// the caller still owns them. The previous credential is released only after
 /// the old client is gone.
 fn setProvider(self: *Agent, credential: settings.Credential) !void {
+    try self.activateCredential(credential, true);
+}
+
+fn activateCredential(self: *Agent, credential: settings.Credential, persist: bool) !void {
+    var snapshot_model: ?[]u8 = null;
+    var snapshot_provider: Config.AiProvider = undefined;
+    var snapshot_effort: Config.Effort = undefined;
+    var snapshot_cloud_endpoint: ?zenai.provider.Endpoint = null;
+    if (!persist and self.persisted_selection == null) {
+        if (self.credential) |c| {
+            snapshot_model = try self.allocator.dupe(u8, self.model);
+            snapshot_provider = c.provider;
+            snapshot_effort = self.effort;
+            snapshot_cloud_endpoint = switch (c.key) {
+                .lightpanda => |ep| ep,
+                else => null,
+            };
+        }
+    }
+    errdefer if (snapshot_model) |m| self.allocator.free(m);
+
     const new_client = try self.newClient(&credential);
     errdefer new_client.deinit(self.allocator);
 
     // A same-provider re-select (vertex token refresh) must not reset the model.
     const same_provider = if (self.credential) |c| c.provider == credential.provider else false;
     const new_model = try self.allocator.dupe(u8, if (same_provider) self.model else credential.defaultModel());
+    if (persist) {
+        self.clearPersistedSelection();
+        self.fallback_tried = .empty;
+    } else if (snapshot_model) |m| {
+        self.persisted_selection = .{
+            .provider = snapshot_provider,
+            .model = m,
+            .effort = snapshot_effort,
+            .cloud_endpoint = snapshot_cloud_endpoint,
+        };
+        snapshot_model = null;
+    }
     if (self.ai_client) |client| client.deinit(self.allocator);
     if (self.credential) |*c| c.deinit(self.allocator);
     self.credential = credential;
     new_client.setInterrupt(&self.http_interrupt);
     self.ai_client = new_client;
+    self.clearResolvedCloudModel();
     self.no_llm_persisted = false;
     self.model_completions = null;
     self.allocator.free(self.model);
     self.model = new_model;
-    if (auth.descriptorFor(credential.tag())) |d| {
-        self.terminal.printInfo("provider: {s} ({s})", .{ @tagName(credential.provider), d.label });
-    } else {
-        self.terminal.printInfo("provider: {s}", .{@tagName(credential.provider)});
+    if (persist) {
+        if (auth.descriptorFor(credential.tag())) |d| {
+            self.terminal.printInfo("provider: {s} ({s})", .{ @tagName(credential.provider), d.label });
+        } else {
+            self.terminal.printInfo("provider: {s}", .{@tagName(credential.provider)});
+        }
     }
     if (zenai.provider.omitsEffort(credential.tag()) and self.effort != .null) {
         self.effort = .null;
         self.terminal.printInfo("effort: null ({s} default)", .{@tagName(credential.provider)});
     }
-    self.reportSaved("model", self.model);
-    // Prime the completion cache on the command, not on a `/model` keystroke.
-    _ = completionModels(self, self.allocator);
+    if (persist) {
+        self.reportSaved("model", self.model);
+        // Prime the completion cache on the command, not on a `/model` keystroke.
+        if (self.terminal.isRepl()) _ = completionModels(self, self.allocator);
+    }
+}
+
+fn nextFallbackProvider(available: []const Config.AiProvider, tried: *std.EnumSet(Config.AiProvider)) ?Config.AiProvider {
+    for (available) |p| {
+        if (tried.contains(p)) continue;
+        tried.insert(p);
+        return p;
+    }
+    return null;
+}
+
+fn shouldAdvanceFallback(is_cloud_quota: bool, probing_fallback: bool, got_response: bool) bool {
+    return is_cloud_quota or (probing_fallback and !got_response);
+}
+
+fn restorePreFallback(self: *Agent) void {
+    const p = self.persisted_selection orelse return;
+    const ep = p.cloud_endpoint orelse return;
+    const prev_name = if (self.credential) |c| @tagName(c.provider) else "fallback";
+    var cred: settings.Credential = .{ .provider = p.provider, .key = .{ .lightpanda = ep } };
+    const restored_client = self.newClient(&cred) catch return;
+    const restored_model = self.allocator.dupe(u8, p.model) catch {
+        restored_client.deinit(self.allocator);
+        return;
+    };
+    if (self.ai_client) |client| client.deinit(self.allocator);
+    if (self.credential) |*c| c.deinit(self.allocator);
+    self.credential = cred;
+    restored_client.setInterrupt(&self.http_interrupt);
+    self.ai_client = restored_client;
+    self.allocator.free(self.model);
+    self.model = restored_model;
+    self.effort = p.effort;
+    self.clearResolvedCloudModel();
+    self.model_completions = null;
+    self.clearPersistedSelection();
+    self.fallback_tried = .empty;
+    self.terminal.printWarning("no fallback provider succeeded; returning to {s} ({s}).", .{ @tagName(p.provider), self.model });
+    if (self.trace) |*t| t.fallback(prev_name, @tagName(p.provider), self.model, "all fallbacks failed");
+}
+
+fn nextFallbackCredential(self: *Agent, avail: []const Config.AiProvider) ?settings.Credential {
+    if (self.fallback_source) |src| return src.next(src.context, &self.fallback_tried);
+    while (nextFallbackProvider(avail, &self.fallback_tried)) |p| {
+        const cred = (settings.credentialFor(self.allocator, null, p, self.model_base_url) catch continue) orelse continue;
+        return cred;
+    }
+    return null;
+}
+
+/// Switch to the next configured non-Cloud provider for the rest of the
+/// session without persisting it. `from_bad_fallback` formats the warning when
+/// replacing a fallback candidate whose first request failed (e.g. HTTP 401).
+fn tryNextFallback(self: *Agent, reason: []const u8, from_bad_fallback: bool) bool {
+    const prev_name = if (self.credential) |c| @tagName(c.provider) else "fallback";
+    var buf: settings.ProviderBuf = undefined;
+    const avail: []const Config.AiProvider = if (self.fallback_source == null) settings.availableProviders(&buf, .lightpanda) else &.{};
+    while (self.nextFallbackCredential(avail)) |cred_in| {
+        var cred = cred_in;
+        const p = cred.provider;
+        self.activateCredential(cred, false) catch {
+            cred.deinit(self.allocator);
+            continue;
+        };
+        if (from_bad_fallback) {
+            self.terminal.printWarning("{s} failed ({s}); trying {s} ({s}) for this session.", .{ prev_name, reason, @tagName(p), self.model });
+        } else {
+            self.terminal.printWarning("{s}; falling back to {s} ({s}) for this session.", .{ reason, @tagName(p), self.model });
+        }
+        if (self.trace) |*t| t.fallback(prev_name, @tagName(p), self.model, reason);
+        return true;
+    }
+    return false;
 }
 
 /// Keep a subscription (bearer) token current before a model request: when the
@@ -1251,6 +1493,9 @@ fn refreshAuthIfNeeded(self: *Agent) void {
 const PathAndMode = struct { path: []const u8, mode: save.Mode };
 
 const SavedCall = struct {
+    name: []const u8 = "",
+    arguments: []const u8 = "{}",
+    is_error: bool = false,
     selector: ?[]const u8 = null,
     replay_args: ?[]const u8 = null,
     /// The call took the page to its `url` (`CallOpts.moved`).
@@ -1530,35 +1775,24 @@ fn synthesizeScript(self: *Agent, arena: std.mem.Allocator, mode: SynthesisMode)
     defer self.save_repair = false;
     self.http_interrupt.reset();
     self.terminal.spinner.start();
-    var result = ModelCall.run(
-        self.ts.session,
-        self.ai_client.?,
-        self.model,
-        &self.conversation.messages,
-        self.allocator,
-        self.conversation.arena.allocator(),
-        .{ .context = @ptrCast(self), .callFn = handleToolCall },
-        .{
-            // The full list, as in a prompt turn; `toolOutcome` refuses the rest.
-            .tools = if (inspect) globalTools() else &.{},
-            .max_turns = if (inspect) max_repair_turns else 1,
-            .max_tokens = 8192,
-            .tool_choice = if (inspect) .auto else .none,
-            .effort = bumpedEffort(self.effort).level(),
-            .temperature = self.temperature,
-            .cancel = .{ .context = @ptrCast(self), .checkFn = checkCancel },
-            .before_request = .{ .context = @ptrCast(self), .callFn = beforeRequest },
-            .after_response = .{ .context = @ptrCast(self), .callFn = afterResponse },
-        },
-    ) catch |err| {
+    var result = self.runModelCall(.{
+        // The full list, as in a prompt turn; `toolOutcome` refuses the rest.
+        .tools = if (inspect) globalTools() else &.{},
+        .max_turns = if (inspect) max_repair_turns else 1,
+        .max_tokens = 8192,
+        .tool_choice = if (inspect) .auto else .none,
+        .temperature = self.temperature,
+        .cancel = .{ .context = @ptrCast(self), .checkFn = checkCancel },
+        .before_request = .{ .context = @ptrCast(self), .callFn = beforeRequest },
+        .after_response = .{ .context = @ptrCast(self), .callFn = afterResponse },
+    }, .bumped) catch |err| {
         self.terminal.spinner.cancel();
         if (self.cancel_requested.load(.acquire)) return .cancelled;
         log.err(.app, "AI save synthesis error", .{ .err = err });
-        return .{ .failed = @errorName(err) };
+        return .{ .failed = self.api_error_detail orelse @errorName(err) };
     };
     self.terminal.spinner.stop();
     defer result.deinit();
-    self.total_usage.add(result.usage);
 
     if (result.cancelled) return .cancelled;
 
@@ -2119,6 +2353,110 @@ fn formatApiError(self: *Agent, client: zenai.provider.Client, err: anyerror) []
     return std.mem.print(&self.api_error_buf, "HTTP {d}{s}", .{ status, hint }) catch @errorName(err);
 }
 
+const EffortMode = enum { current, synthesis, bumped };
+
+fn effortFor(self: *const Agent, mode: EffortMode) ?zenai.provider.Effort {
+    return switch (mode) {
+        // Per-turn reasoning budget; resolved from --effort / .lp-agent.zon /
+        // mode default, adjustable at runtime via /effort. Ignored by
+        // non-thinking models.
+        .current => self.effort.level(),
+        // .low caps thinking so reasoning models still emit an answer;
+        // `.null` and `.none` are kept as chosen.
+        .synthesis => switch (self.effort) {
+            .null => null,
+            .none => .none,
+            else => .low,
+        },
+        .bumped => bumpedEffort(self.effort).level(),
+    };
+}
+
+/// Assign matching non-empty IDs to assistant tool calls and adjacent tool
+/// results that lack them (Gemini allows empty IDs; Anthropic/OpenAI reject them).
+fn ensureToolCallIds(arena: std.mem.Allocator, messages: []zenai.provider.Message, next_id: *u32) !void {
+    for (messages, 0..) |*msg, i| {
+        if (msg.role != .assistant) continue;
+        const calls = msg.tool_calls orelse continue;
+        var has_empty = false;
+        for (calls) |tc| {
+            if (tc.id.len == 0) {
+                has_empty = true;
+                break;
+            }
+        }
+        if (!has_empty) continue;
+
+        const new_calls = try arena.dupe(zenai.provider.ToolCall, calls);
+        const tool_msg: ?*zenai.provider.Message = if (i + 1 < messages.len and messages[i + 1].role == .tool) &messages[i + 1] else null;
+        const new_results = if (tool_msg) |tm|
+            if (tm.tool_results) |res| try arena.dupe(zenai.provider.ToolResult, res) else null
+        else
+            null;
+
+        for (new_calls, 0..) |*tc, j| {
+            if (tc.id.len != 0) continue;
+            next_id.* += 1;
+            const id = try arena.print("lp-fb-{d}", .{next_id.*});
+            tc.id = id;
+            if (new_results) |res| {
+                if (j < res.len and res[j].id.len == 0) res[j].id = id;
+            }
+        }
+        msg.tool_calls = new_calls;
+        if (tool_msg) |tm| {
+            if (new_results) |res| tm.tool_results = res;
+        }
+    }
+}
+
+/// Run `ModelCall.run` against the conversation, continuing in place on the next
+/// configured provider when Lightpanda Cloud hits quota/capacity or a fallback
+/// candidate fails before returning a response (e.g. a stale 401 key).
+fn runModelCall(self: *Agent, config: zenai.provider.Client.RunToolsConfig, effort_mode: EffortMode) zenai.provider.Client.Error!zenai.provider.Client.RunToolsResult {
+    var probing_fallback = false;
+    while (true) {
+        const provider_client = self.ai_client orelse return error.ApiError;
+        self.refreshAuthIfNeeded();
+        self.call_got_response = false;
+        var attempt_cfg = config;
+        attempt_cfg.effort = self.effortFor(effort_mode);
+        const res = ModelCall.run(
+            self.ts.session,
+            provider_client,
+            self.model,
+            &self.conversation.messages,
+            self.allocator,
+            self.conversation.arena.allocator(),
+            .{ .context = @ptrCast(self), .callFn = handleToolCall },
+            attempt_cfg,
+        ) catch |err| {
+            self.endStreamedText();
+            if (self.cancel_requested.load(.acquire)) return err;
+            const is_cloud_quota = if (self.credential) |c|
+                c.provider == .lightpanda and lp.Cloud.isQuotaExceeded(provider_client.lastHeaders())
+            else
+                false;
+            self.api_error_detail = self.formatApiError(provider_client, err);
+            if (shouldAdvanceFallback(is_cloud_quota, probing_fallback, self.call_got_response)) {
+                if (self.tryNextFallback(self.api_error_detail orelse @errorName(err), !is_cloud_quota)) {
+                    ensureToolCallIds(self.conversation.arena.allocator(), self.conversation.messages.items, &self.fallback_tool_call_id) catch {};
+                    probing_fallback = true;
+                    continue;
+                }
+                if (probing_fallback) {
+                    self.restorePreFallback();
+                } else {
+                    self.fallback_tried = .empty;
+                }
+            }
+            return err;
+        };
+        self.api_error_detail = null;
+        return res;
+    }
+}
+
 /// Returned text lives in `conversation.arena`, valid only until the next prune.
 /// Caller must call `conversation.prune()` after consuming it — pruning earlier
 /// frees the arena the slice points into. `null` means the model emitted nothing
@@ -2156,57 +2494,40 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
         });
     }
 
-    const provider_client = self.ai_client orelse return error.NoAiClient;
-    self.refreshAuthIfNeeded();
+    if (self.ai_client == null) return error.NoAiClient;
 
     self.capturing_for_save = input.capture_for_save;
     defer self.capturing_for_save = false;
     self.save_calls.clearRetainingCapacity();
 
     self.terminal.spinner.start();
-    var result = ModelCall.run(
-        self.ts.session,
-        provider_client,
-        self.model,
-        &self.conversation.messages,
-        self.allocator,
-        ma,
-        .{ .context = @ptrCast(self), .callFn = handleToolCall },
-        .{
-            // The full list even in a prompt turn: a narrower one would change
-            // the cached prefix; `toolOutcome` refuses the rest.
-            .tools = globalTools(),
-            .before_request = .{ .context = @ptrCast(self), .callFn = beforeTurnRequest },
-            .after_response = .{ .context = @ptrCast(self), .callFn = afterResponse },
-            .max_turns = 100,
-            .max_tool_calls = 200,
-            .max_tokens = 4096,
-            .tool_choice = .auto,
-            // Per-turn reasoning budget; resolved from --effort / .lp-agent.zon
-            // / mode default, adjustable at runtime via /effort. Ignored by
-            // non-thinking models.
-            .effort = self.effort.level(),
-            .temperature = self.temperature,
-            .cancel = .{ .context = @ptrCast(self), .checkFn = checkCancel },
-            // Suppressed turns (e.g. `--save` capture) must keep stdout clean;
-            // streaming would bypass the `suppress_answer` guard in `runTurn`.
-            .stream = if (input.suppress_answer) null else self.streamHook(),
-        },
-    ) catch |err| {
-        self.endStreamedText();
+    var result = self.runModelCall(.{
+        // The full list even in a prompt turn: a narrower one would change
+        // the cached prefix; `toolOutcome` refuses the rest.
+        .tools = globalTools(),
+        .before_request = .{ .context = @ptrCast(self), .callFn = beforeTurnRequest },
+        .after_response = .{ .context = @ptrCast(self), .callFn = afterResponse },
+        .max_turns = 100,
+        .max_tool_calls = 200,
+        .max_tokens = 4096,
+        .tool_choice = .auto,
+        .temperature = self.temperature,
+        .cancel = .{ .context = @ptrCast(self), .checkFn = checkCancel },
+        // Suppressed turns (e.g. `--save` capture) must keep stdout clean;
+        // streaming would bypass the `suppress_answer` guard in `runTurn`.
+        .stream = if (input.suppress_answer) null else self.streamHook(),
+    }, .current) catch |err| {
         self.terminal.spinner.cancel();
         // Ctrl-C can land while runTools unwinds an HTTP error — surface
         // UserCancelled, not ApiError, so the user sees the outcome they asked for.
         if (self.cancel_requested.load(.acquire)) return self.drainCancellation(msg_baseline);
         log.err(.app, "AI API error", .{ .err = err });
-        self.api_error_detail = self.formatApiError(provider_client, err);
         self.conversation.rollback(msg_baseline);
         return error.ApiError;
     };
     self.endStreamedText();
     self.terminal.spinner.stop();
     defer result.deinit();
-    self.total_usage.add(result.usage);
 
     if (result.cancelled) return self.drainCancellation(msg_baseline);
 
@@ -2216,22 +2537,20 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
         // With none that found data, the last successful one is kept, marked.
         var last_extract: ?usize = null;
         var last_with_data: ?usize = null;
-        for (result.tool_calls_made, 0..) |tc, i| {
-            const t = std.meta.stringToEnum(BrowserTool, tc.name) orelse continue;
-            if (tc.is_error or t != .extract) continue;
+        for (self.save_calls.items, 0..) |saved, i| {
+            const t = std.meta.stringToEnum(BrowserTool, saved.name) orelse continue;
+            if (saved.is_error or t != .extract) continue;
             last_extract = i;
-            const no_data = i < self.save_calls.items.len and self.save_calls.items[i].no_data;
-            if (!no_data) last_with_data = i;
+            if (!saved.no_data) last_with_data = i;
         }
         const answer_extract = last_with_data orelse last_extract;
 
         var recorded_any = false;
-        for (result.tool_calls_made, 0..) |tc, i| {
-            const tool = std.meta.stringToEnum(BrowserTool, tc.name) orelse continue;
-            const keep = !tc.is_error and (tool != .extract or answer_extract == i);
+        for (self.save_calls.items, 0..) |saved, i| {
+            const tool = std.meta.stringToEnum(BrowserTool, saved.name) orelse continue;
+            const keep = !saved.is_error and (tool != .extract or answer_extract == i);
             const ca = self.conversation.arena.allocator();
-            const saved: SavedCall = if (i < self.save_calls.items.len) self.save_calls.items[i] else .{};
-            const call_args = saved.args orelse (zenai.provider.ToolCall.parseArguments(ca, tc.arguments) catch null);
+            const call_args = saved.args orelse (zenai.provider.ToolCall.parseArguments(ca, saved.arguments) catch null);
             const args = browser_tools.normalizeArgs(ca, tool, call_args) catch call_args;
             const cmd = saveCommand(ca, tool, replayArgs(ca, args, saved), .{ .keep = keep, .moved = saved.moved }) orelse continue;
             if (!recorded_any) {
@@ -2266,34 +2585,17 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
 
         self.trace_phase = "synthesis";
         defer self.trace_phase = "turn";
-        var synth = ModelCall.run(
-            self.ts.session,
-            provider_client,
-            self.model,
-            &self.conversation.messages,
-            self.allocator,
-            ma,
-            .{ .context = @ptrCast(self), .callFn = handleToolCall },
-            .{
-                .tools = &.{},
-                .max_turns = 1,
-                .max_tokens = 4096,
-                .tool_choice = .none,
-                // .low caps thinking so reasoning models still emit an answer;
-                // `.null` and `.none` are kept as chosen.
-                .effort = switch (self.effort) {
-                    .null => null,
-                    .none => .none,
-                    else => .low,
-                },
-                .temperature = self.temperature,
-                .cancel = .{ .context = @ptrCast(self), .checkFn = checkCancel },
-                .before_request = .{ .context = @ptrCast(self), .callFn = beforeRequest },
-                .after_response = .{ .context = @ptrCast(self), .callFn = afterResponse },
-                .stream = if (input.suppress_answer) null else self.streamHook(),
-            },
-        ) catch |err| {
-            self.endStreamedText();
+        var synth = self.runModelCall(.{
+            .tools = &.{},
+            .max_turns = 1,
+            .max_tokens = 4096,
+            .tool_choice = .none,
+            .temperature = self.temperature,
+            .cancel = .{ .context = @ptrCast(self), .checkFn = checkCancel },
+            .before_request = .{ .context = @ptrCast(self), .callFn = beforeRequest },
+            .after_response = .{ .context = @ptrCast(self), .callFn = afterResponse },
+            .stream = if (input.suppress_answer) null else self.streamHook(),
+        }, .synthesis) catch |err| {
             if (self.cancel_requested.load(.acquire)) return self.drainCancellation(msg_baseline);
             log.err(.app, "AI synthesis error", .{ .err = err });
             self.conversation.rollback(synth_baseline);
@@ -2301,7 +2603,6 @@ fn processUserMessage(self: *Agent, input: TurnInput) !?[]const u8 {
         };
         self.endStreamedText();
         defer synth.deinit();
-        self.total_usage.add(synth.usage);
 
         if (synth.cancelled) return self.drainCancellation(msg_baseline);
 
@@ -2407,13 +2708,18 @@ fn handleToolCall(ctx: *anyopaque, allocator: std.mem.Allocator, tool_name: []co
         .is_error = true,
     };
     if (self.capturing_for_save) {
-        // One entry per call, errors included, so the index lines up with
-        // `RunToolsResult.tool_calls_made`. The conversation arena outlives the
-        // turn that reads them; `allocator` here is zenai's per-call arena.
+        // Record every call directly in call order so `--save` keeps calls made
+        // before a mid-turn fallback. The conversation arena outlives the turn
+        // that reads them; `allocator` here is zenai's per-call arena.
         const ca = self.conversation.arena.allocator();
+        const kept_name = ca.dupe(u8, tool_name) catch "";
+        const kept_args = ca.dupe(u8, args_json) catch "{}";
         const kept = if (saved.selector) |sel| ca.dupe(u8, sel) catch null else null;
         const kept_replay = if (saved.replay_args) |json| ca.dupe(u8, json) catch null else null;
         self.save_calls.append(self.allocator, .{
+            .name = kept_name,
+            .arguments = kept_args,
+            .is_error = outcome.is_error,
             .selector = kept,
             .replay_args = kept_replay,
             .moved = saved.moved,
@@ -2782,4 +3088,439 @@ test "baseSystemPrompt: --save appends note on a new line and yields to --system
 
     const custom = baseSystemPrompt(.{ .save = "out.js", .system_prompt = "custom" });
     try std.testing.expectEqualStrings("custom", custom);
+}
+
+test "selectRemembered and shouldSkipSaveDuringFallback" {
+    try std.testing.expect(shouldSkipSaveDuringFallback("model"));
+    try std.testing.expect(shouldSkipSaveDuringFallback("effort"));
+    try std.testing.expect(!shouldSkipSaveDuringFallback("verbosity"));
+    try std.testing.expect(!shouldSkipSaveDuringFallback("stream"));
+    try std.testing.expect(!shouldSkipSaveDuringFallback("searchEngine"));
+
+    // Normal save uses live provider/model/effort.
+    const normal = selectRemembered(null, .anthropic, false, "claude-test", .medium, .low, true, .brave).?;
+    try std.testing.expectEqual(Config.AiProvider.anthropic, normal.provider.?);
+    try std.testing.expectEqualStrings("claude-test", normal.model);
+    try std.testing.expectEqual(Config.Effort.medium, normal.effort.?);
+    try std.testing.expectEqual(Config.AgentVerbosity.low, normal.verbosity.?);
+    try std.testing.expectEqual(true, normal.stream.?);
+
+    // Transient --no-llm skips saving.
+    try std.testing.expectEqual(null, selectRemembered(null, null, false, "", .null, .low, false, .brave));
+
+    // Active fallback keeps the pre-fallback provider/model/effort while persisting other settings.
+    const persisted: PersistedSelection = .{
+        .provider = .lightpanda,
+        .model = @constCast("default"),
+        .effort = .high,
+    };
+    const during_fallback = selectRemembered(persisted, .anthropic, false, "claude-fallback", .null, .medium, false, .brave).?;
+    try std.testing.expectEqual(Config.AiProvider.lightpanda, during_fallback.provider.?);
+    try std.testing.expectEqualStrings("default", during_fallback.model);
+    try std.testing.expectEqual(Config.Effort.high, during_fallback.effort.?);
+    try std.testing.expectEqual(Config.AgentVerbosity.medium, during_fallback.verbosity.?);
+    try std.testing.expectEqual(false, during_fallback.stream.?);
+}
+
+test "nextFallbackProvider and shouldAdvanceFallback" {
+    const avail = [_]Config.AiProvider{ .anthropic, .openai };
+    var tried: std.EnumSet(Config.AiProvider) = .empty;
+
+    // Cloud quota always advances, whether or not a prior response occurred.
+    try std.testing.expect(shouldAdvanceFallback(true, false, false));
+    try std.testing.expect(shouldAdvanceFallback(true, false, true));
+    // Non-quota error on Cloud does not fall back.
+    try std.testing.expect(!shouldAdvanceFallback(false, false, false));
+    // Bad first fallback key (no response yet) advances to the next provider.
+    try std.testing.expect(shouldAdvanceFallback(false, true, false));
+    // Working fallback that fails after responding does not advance.
+    try std.testing.expect(!shouldAdvanceFallback(false, true, true));
+
+    try std.testing.expectEqual(Config.AiProvider.anthropic, nextFallbackProvider(&avail, &tried).?);
+    try std.testing.expectEqual(Config.AiProvider.openai, nextFallbackProvider(&avail, &tried).?);
+    try std.testing.expectEqual(null, nextFallbackProvider(&avail, &tried));
+}
+
+test "ensureToolCallIds: fills empty Gemini pairs with monotonic IDs and leaves existing IDs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var next_id: u32 = 0;
+
+    const calls = [_]zenai.provider.ToolCall{
+        .{ .id = "", .name = "click", .arguments = "{}" },
+        .{ .id = "keep-me", .name = "read", .arguments = "{}" },
+    };
+    const results = [_]zenai.provider.ToolResult{
+        .{ .id = "", .name = "click", .content = "ok" },
+        .{ .id = "keep-me", .name = "read", .content = "text" },
+    };
+    var msgs = [_]zenai.provider.Message{
+        .{ .role = .assistant, .tool_calls = &calls },
+        .{ .role = .tool, .tool_results = &results },
+    };
+
+    try ensureToolCallIds(arena.allocator(), &msgs, &next_id);
+    try std.testing.expectEqualStrings("lp-fb-1", msgs[0].tool_calls.?[0].id);
+    try std.testing.expectEqualStrings("lp-fb-1", msgs[1].tool_results.?[0].id);
+    try std.testing.expectEqualStrings("keep-me", msgs[0].tool_calls.?[1].id);
+    try std.testing.expectEqualStrings("keep-me", msgs[1].tool_results.?[1].id);
+
+    // Calling again on a new slice at index 0 must not collide with lp-fb-1.
+    const calls2 = [_]zenai.provider.ToolCall{.{ .id = "", .name = "getUrl", .arguments = "{}" }};
+    const results2 = [_]zenai.provider.ToolResult{.{ .id = "", .name = "getUrl", .content = "about:blank" }};
+    var msgs2 = [_]zenai.provider.Message{
+        .{ .role = .assistant, .tool_calls = &calls2 },
+        .{ .role = .tool, .tool_results = &results2 },
+    };
+    try ensureToolCallIds(arena.allocator(), &msgs2, &next_id);
+    try std.testing.expectEqualStrings("lp-fb-2", msgs2[0].tool_calls.?[0].id);
+    try std.testing.expectEqualStrings("lp-fb-2", msgs2[1].tool_results.?[0].id);
+}
+
+const FallbackTestServer = struct {
+    const Reply = struct {
+        status: std.http.Status,
+        extra_headers: []const std.http.Header = &.{},
+        body: []const u8,
+    };
+
+    server: std.Io.net.Server,
+    replies: []const Reply,
+    requests: [8][]u8 = undefined,
+    served: usize = 0,
+    stop: std.atomic.Value(bool) = .init(false),
+    thread: ?std.Thread = null,
+    url_buf: [64]u8 = undefined,
+
+    fn start(replies: []const Reply) !FallbackTestServer {
+        const loopback: std.Io.net.IpAddress = try .parse("127.0.0.1", 0);
+        return .{
+            .server = try loopback.listen(lp.io, .{}),
+            .replies = replies,
+        };
+    }
+
+    fn spawn(self: *FallbackTestServer) !void {
+        self.thread = try std.Thread.spawn(.{}, FallbackTestServer.run, .{self});
+    }
+
+    fn url(self: *FallbackTestServer) ![:0]const u8 {
+        return std.fmt.bufPrintSentinel(&self.url_buf, "http://127.0.0.1:{d}", .{self.server.socket.address.getPort()}, 0);
+    }
+
+    fn run(self: *FallbackTestServer) void {
+        while (!self.stop.load(.acquire)) {
+            const stream = self.server.accept(lp.io) catch break;
+            defer stream.close(lp.io);
+            if (self.stop.load(.acquire)) break;
+            var read_buf: [8192]u8 = undefined;
+            var write_buf: [4096]u8 = undefined;
+            var reader = stream.reader(lp.io, &read_buf);
+            var writer = stream.writer(lp.io, &write_buf);
+            var http_server: std.http.Server = .init(&reader.interface, &writer.interface);
+            var req = http_server.receiveHead() catch continue;
+            var body_buf: [8192]u8 = undefined;
+            const body = req.readerExpectNone(&body_buf).allocRemaining(std.testing.allocator, .unlimited) catch |err| {
+                std.debug.print("FallbackTestServer body read failed: {t}\n", .{err});
+                continue;
+            };
+            if (self.served >= self.replies.len) {
+                std.testing.allocator.free(body);
+                req.respond("{\"error\":{\"message\":\"unexpected request\"}}", .{ .status = .internal_server_error, .keep_alive = false }) catch {};
+                continue;
+            }
+            const idx = self.served;
+            self.requests[idx] = body;
+            self.served += 1;
+            const reply = self.replies[idx];
+            req.respond(reply.body, .{
+                .status = reply.status,
+                .keep_alive = false,
+                .extra_headers = reply.extra_headers,
+            }) catch {};
+        }
+    }
+
+    fn deinit(self: *FallbackTestServer) void {
+        self.stop.store(true, .release);
+        if (self.thread) |t| {
+            const addr = std.Io.net.IpAddress.parse("127.0.0.1", self.server.socket.address.getPort()) catch null;
+            if (addr) |a| if (a.connect(lp.io, .{ .mode = .stream })) |s| s.close(lp.io) else |_| {};
+            t.join();
+            self.thread = null;
+        }
+        for (self.requests[0..self.served]) |r| std.testing.allocator.free(r);
+        self.server.deinit(lp.io);
+    }
+};
+
+const ScriptedFallback = struct {
+    provider: Config.AiProvider,
+    used: bool = false,
+
+    fn next(ctx: *anyopaque, tried: *std.EnumSet(Config.AiProvider)) ?settings.Credential {
+        const self: *ScriptedFallback = @ptrCast(@alignCast(ctx));
+        if (self.used or tried.contains(self.provider)) return null;
+        self.used = true;
+        tried.insert(self.provider);
+        return .{ .provider = self.provider, .key = .{ .env = "test-fallback-key" } };
+    }
+
+    fn source(self: *ScriptedFallback) FallbackSource {
+        return .{ .context = @ptrCast(self), .next = next };
+    }
+};
+
+const cloud_test_capture_headers = [_][]const u8{ "x-lightpanda-error", "x-lightpanda-resets-at", "x-lightpanda-model" };
+
+fn initFallbackTestAgent(
+    allocator: std.mem.Allocator,
+    cloud_url: [:0]const u8,
+    fallback_base_url: ?[:0]const u8,
+    fallback_source: ?FallbackSource,
+    trace: ?Trace,
+) !*Agent {
+    const lp_testing = @import("../testing.zig");
+    const self = try allocator.create(Agent);
+    errdefer allocator.destroy(self);
+
+    const model = try allocator.dupe(u8, "default");
+    errdefer allocator.free(model);
+    const system_prompt = try allocator.dupe(u8, "test system");
+    errdefer allocator.free(system_prompt);
+    const available_providers = try allocator.alloc([]const u8, 0);
+    errdefer allocator.free(available_providers);
+
+    const cloud_cred: settings.Credential = .{
+        .provider = .lightpanda,
+        .key = .{
+            .lightpanda = .{
+                .backend = .gemini,
+                .key = "cloud-tok",
+                .base_url = cloud_url,
+                .default_model = "default",
+                .capture_headers = &cloud_test_capture_headers,
+            },
+        },
+    };
+
+    self.* = .{
+        .allocator = allocator,
+        .ai_client = null,
+        .credential = cloud_cred,
+        .app_dir = null,
+        .no_llm_persisted = false,
+        .model_base_url = fallback_base_url,
+        .model_completions = null,
+        .model_completion_arena = .init(allocator),
+        .ts = undefined,
+        .terminal = .init(allocator, null, .high, false),
+        .save_buffer = .init(allocator),
+        .save_path = null,
+        .conversation = .init(allocator, system_prompt),
+        .model = model,
+        .effort = .medium,
+        .temperature = null,
+        .script_file = null,
+        .start_url = null,
+        .one_shot_task = null,
+        .one_shot_save = null,
+        .one_shot_attachments = null,
+        .trace = trace,
+        .stream_enabled = false,
+        .available_providers = available_providers,
+        .fallback_source = fallback_source,
+    };
+    errdefer self.terminal.deinit();
+    errdefer self.conversation.deinit();
+    errdefer self.model_completion_arena.deinit();
+    errdefer self.save_buffer.deinit();
+
+    try self.ts.init(lp_testing.test_app);
+    errdefer self.ts.deinit();
+    self.installSessionHooks();
+    self.ai_client = try self.newClient(&self.credential.?);
+    self.ai_client.?.setInterrupt(&self.http_interrupt);
+    return self;
+}
+
+const json_ct = std.http.Header{ .name = "content-type", .value = "application/json" };
+const quota_hdrs = [_]std.http.Header{
+    json_ct,
+    .{ .name = "x-lightpanda-error", .value = "quota_exceeded" },
+    .{ .name = "x-should-retry", .value = "false" },
+};
+const cloud_model_hdrs = [_]std.http.Header{
+    json_ct,
+    .{ .name = "x-lightpanda-model", .value = "gemini-cloud-real" },
+};
+
+test "agent cloud fallback: mid-turn quota switches in place, keeps tool history and usage, leaves config unchanged" {
+    const lp_testing = @import("../testing.zig");
+    const a = std.testing.allocator;
+
+    const prior_config: ?[]u8 = std.Io.Dir.cwd().readFileAlloc(lp.io, settings.remembered_path, a, .limited(64 * 1024)) catch null;
+    defer if (prior_config) |bytes| a.free(bytes);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const trace_path = try lp_testing.tmpPath(&tmp, "trace.jsonl");
+    const trace = try Trace.create(a, trace_path, false);
+
+    var server = try FallbackTestServer.start(&.{
+        .{
+            .status = .ok,
+            .extra_headers = &cloud_model_hdrs,
+            .body =
+            \\{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"getUrl","args":{}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5}}
+            ,
+        },
+        .{
+            .status = .too_many_requests,
+            .extra_headers = &quota_hdrs,
+            .body =
+            \\{"error":{"code":429,"message":"quota exceeded"}}
+            ,
+        },
+        .{
+            .status = .ok,
+            .extra_headers = &.{json_ct},
+            .body =
+            \\{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"Done after fallback"}],"stop_reason":"end_turn","usage":{"input_tokens":20,"output_tokens":7}}
+            ,
+        },
+    });
+    defer server.deinit();
+    const base_url = try server.url();
+    try server.spawn();
+
+    var scripted: ScriptedFallback = .{ .provider = .anthropic };
+    const agent = try initFallbackTestAgent(a, base_url, base_url, scripted.source(), trace);
+    defer agent.deinit();
+
+    const text = (try agent.processUserMessage(.{
+        .prompt = "check page",
+        .capture_for_save = true,
+        .suppress_answer = true,
+        .label = "test",
+    })).?;
+
+    try std.testing.expectEqualStrings("Done after fallback", text);
+    try std.testing.expectEqual(@as(usize, 3), server.served);
+    // Tool ran exactly once before the quota hit.
+    try std.testing.expectEqual(@as(usize, 1), agent.save_calls.items.len);
+    try std.testing.expectEqualStrings("getUrl", agent.save_calls.items[0].name);
+    // Fallback request carried over the tool call, tool result, and generated ID.
+    try std.testing.expect(std.mem.find(u8, server.requests[2], "getUrl") != null);
+    try std.testing.expect(std.mem.find(u8, server.requests[2], "tool_result") != null);
+    try std.testing.expect(std.mem.find(u8, server.requests[2], "lp-fb-1") != null);
+    // Usage accumulated across Cloud and fallback calls.
+    try std.testing.expectEqual(@as(?i32, 30), agent.total_usage.prompt_tokens);
+    try std.testing.expectEqual(@as(?i32, 12), agent.total_usage.completion_tokens);
+    // Active credential switched, persisted selection stayed on Cloud.
+    try std.testing.expectEqual(Config.AiProvider.anthropic, agent.credential.?.provider);
+    try std.testing.expectEqual(Config.AiProvider.lightpanda, agent.persisted_selection.?.provider);
+    try std.testing.expectEqual(Config.Effort.medium, agent.persisted_selection.?.effort);
+
+    // Model/effort saves during fallback must leave `.lp-agent.zon` unchanged.
+    agent.reportSaved("model", "other");
+    agent.reportSaved("effort", "low");
+    const after_config: ?[]u8 = std.Io.Dir.cwd().readFileAlloc(lp.io, settings.remembered_path, a, .limited(64 * 1024)) catch null;
+    defer if (after_config) |bytes| a.free(bytes);
+    if (prior_config) |before| {
+        try std.testing.expectEqualStrings(before, after_config.?);
+    } else {
+        try std.testing.expectEqual(@as(?[]u8, null), after_config);
+    }
+
+    // Flush trace and confirm the fallback event was recorded.
+    agent.trace.?.end(agent.total_usage);
+    agent.trace.?.deinit();
+    agent.trace = null;
+    const trace_bytes = try std.Io.Dir.cwd().readFileAlloc(lp.io, trace_path, a, .limited(64 * 1024));
+    defer a.free(trace_bytes);
+    try std.testing.expect(std.mem.find(u8, trace_bytes, "\"type\":\"fallback\"") != null);
+    try std.testing.expect(std.mem.find(u8, trace_bytes, "\"from\":\"lightpanda\"") != null);
+    try std.testing.expect(std.mem.find(u8, trace_bytes, "\"to\":\"anthropic\"") != null);
+}
+
+test "agent cloud fallback: all fallbacks failing restores Cloud credential, model, effort, and tried set" {
+    const a = std.testing.allocator;
+    var server = try FallbackTestServer.start(&.{
+        .{
+            .status = .too_many_requests,
+            .extra_headers = &quota_hdrs,
+            .body =
+            \\{"error":{"code":429,"message":"quota exceeded"}}
+            ,
+        },
+        .{
+            .status = .unauthorized,
+            .extra_headers = &.{json_ct},
+            .body =
+            \\{"message":"Unauthorized"}
+            ,
+        },
+    });
+    defer server.deinit();
+    const base_url = try server.url();
+    try server.spawn();
+
+    // Mistral forces `effort = .null` in `activateCredential`, so verifying `.medium`
+    // after restore confirms effort is rolled back too.
+    var scripted: ScriptedFallback = .{ .provider = .mistral };
+    const agent = try initFallbackTestAgent(a, base_url, base_url, scripted.source(), null);
+    defer agent.deinit();
+
+    try std.testing.expectError(error.ApiError, agent.processUserMessage(.{
+        .prompt = "hello",
+        .capture_for_save = false,
+        .suppress_answer = true,
+        .label = "test",
+    }));
+
+    try std.testing.expectEqual(@as(usize, 2), server.served);
+    try std.testing.expectEqual(Config.AiProvider.lightpanda, agent.credential.?.provider);
+    try std.testing.expectEqualStrings("default", agent.model);
+    try std.testing.expectEqual(Config.Effort.medium, agent.effort);
+    try std.testing.expectEqual(@as(?PersistedSelection, null), agent.persisted_selection);
+    try std.testing.expectEqual(@as(usize, 0), agent.fallback_tried.count());
+}
+
+test "agent cloud fallback: failed synthesis preserves turn success and keeps api_error_detail" {
+    const a = std.testing.allocator;
+    var server = try FallbackTestServer.start(&.{
+        .{
+            .status = .ok,
+            .extra_headers = &cloud_model_hdrs,
+            .body =
+            \\{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":0}}
+            ,
+        },
+        .{
+            .status = .too_many_requests,
+            .extra_headers = &quota_hdrs,
+            .body =
+            \\{"error":{"code":429,"message":"quota exceeded"}}
+            ,
+        },
+    });
+    defer server.deinit();
+    const base_url = try server.url();
+    try server.spawn();
+
+    var empty_fb: ScriptedFallback = .{ .provider = .anthropic, .used = true };
+    const agent = try initFallbackTestAgent(a, base_url, base_url, empty_fb.source(), null);
+    defer agent.deinit();
+
+    const ok = agent.runTurn(.{
+        .prompt = "do work",
+        .capture_for_save = false,
+        .suppress_answer = true,
+        .label = "test",
+    });
+
+    try std.testing.expect(ok);
+    try std.testing.expectEqual(@as(usize, 2), server.served);
+    try std.testing.expectStringStartsWith(agent.api_error_detail.?, "Lightpanda Cloud allowance used up");
 }
