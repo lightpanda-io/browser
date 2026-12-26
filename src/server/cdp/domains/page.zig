@@ -970,7 +970,11 @@ pub fn frameDOMContentLoaded(target: *CDP.Target, event: *const Notification.Fra
     const timestamp = lp.datetime.fractionalSeconds(event.timestamp_us);
     var cdp = target.cdp;
 
-    try sendPageEvent(target, "Page.domContentEventFired", .{ .timestamp = timestamp });
+    // These events carry no frameId and belong to the target's main frame
+    // only, matching Chrome; child frames report via Page.lifecycleEvent.
+    if (target.frame_id == event.frame_id) {
+        try sendPageEvent(target, "Page.domContentEventFired", .{ .timestamp = timestamp });
+    }
 
     if (target.page_life_cycle_events) {
         const frame_id = &id.toFrameId(event.frame_id);
@@ -991,9 +995,11 @@ pub fn frameLoaded(target: *CDP.Target, event: *const Notification.FrameLoaded) 
 
     const frame_id = &id.toFrameId(event.frame_id);
 
-    try sendPageEvent(target, "Page.loadEventFired", .{ .timestamp = timestamp });
-    // The title is usually known by now, not at navigation.
-    try target_domain.sendTargetInfoChanged(target, event.frame_id);
+    if (target.frame_id == event.frame_id) {
+        try sendPageEvent(target, "Page.loadEventFired", .{ .timestamp = timestamp });
+        // The title is usually known by now, not at navigation.
+        try target_domain.sendTargetInfoChanged(target, event.frame_id);
+    }
 
     if (target.page_life_cycle_events) {
         const loader_id = &id.toLoaderId(event.loader_id);
@@ -2094,6 +2100,140 @@ fn lifecycleCount(ctx: *testing.TestContext, name: []const u8) !usize {
         if (std.mem.eql(u8, m.object.get("params").?.object.get("name").?.string, name)) count += 1;
     }
     return count;
+}
+
+fn eventCount(ctx: *testing.TestContext, method_name: []const u8) !usize {
+    var count: usize = 0;
+    var i: usize = 0;
+    while (try ctx.getSentMessage(i)) |m| : (i += 1) {
+        const method = m.object.get("method") orelse continue;
+        if (std.mem.eql(u8, method.string, method_name)) count += 1;
+    }
+    return count;
+}
+
+// https://github.com/lightpanda-io/browser/issues/5331
+test "cdp.page: empty iframe does not fire domContentEventFired or loadEventFired" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Target.setAutoAttach", .params = .{ .autoAttach = true, .waitForDebuggerOnStart = false } });
+    try ctx.processMessage(.{ .id = 2, .method = "Target.createTarget", .params = .{ .url = "about:blank" } });
+    const bc = &ctx.cdp().browser_context.?;
+    bc.session.load_resources.iframe = false;
+    const target = try testing.firstTarget(bc);
+    const session_id = target.session_id.?;
+    try ctx.processMessage(.{ .id = 3, .method = "Page.setLifecycleEventsEnabled", .sessionId = session_id, .params = .{ .enabled = true } });
+
+    testing.base.hold_loads.store(true, .release);
+    defer testing.base.hold_loads.store(false, .release);
+
+    try ctx.processMessage(.{ .id = 4, .method = "Page.navigate", .sessionId = session_id, .params = .{
+        .url = "http://127.0.0.1:9582/src/browser/tests/cdp/empty_iframe_slow_script.html",
+    } });
+
+    // The empty iframe finishes synchronously during parsing while the held
+    // async script keeps the main document in "interactive".
+    var runner = bc.session.runner(.{});
+    try runner.waitForFrame(target.frame_id.?, 2000, .{ .until = .domcontentloaded });
+
+    const root = target.mainFrame() orelse unreachable;
+    try testing.expectEqual(.interactive, root.document._ready_state);
+    try testing.expectEqual(1, root.child_frames.items.len);
+    const child = root.child_frames.items[0];
+    const root_id = id.toFrameId(root._frame_id);
+    const root_loader_id = id.toLoaderId(root._loader_id);
+    const child_id = id.toFrameId(child._frame_id);
+    const child_loader_id = id.toLoaderId(child._loader_id);
+
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "DOMContentLoaded", .frameId = &child_id, .loaderId = &child_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "load", .frameId = &child_id, .loaderId = &child_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.frameStoppedLoading", .{ .frameId = &child_id }, .{ .session_id = session_id });
+
+    // Main frame DOMContentLoaded has fired once; loadEventFired must NOT
+    // have fired prematurely for the empty iframe.
+    try testing.expectEqual(1, try eventCount(&ctx, "Page.domContentEventFired"));
+    try testing.expectEqual(0, try eventCount(&ctx, "Page.loadEventFired"));
+
+    // Release the held async script so the main frame completes and emits
+    // loadEventFired exactly once.
+    testing.base.hold_loads.store(false, .release);
+    try testing.waitForPage(bc);
+    try testing.expectEqual(.complete, root.document._ready_state);
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "DOMContentLoaded", .frameId = &root_id, .loaderId = &root_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "load", .frameId = &root_id, .loaderId = &root_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.frameStoppedLoading", .{ .frameId = &root_id }, .{ .session_id = session_id });
+    try testing.expectEqual(1, try eventCount(&ctx, "Page.domContentEventFired"));
+    try testing.expectEqual(1, try eventCount(&ctx, "Page.loadEventFired"));
+
+    // Dynamically inserted empty iframes (e.g. ad/consent scripts) must not
+    // re-emit Page.domContentEventFired or Page.loadEventFired either.
+    {
+        var ls: js.Local.Scope = undefined;
+        root.js.localScope(&ls);
+        defer ls.deinit();
+        try ls.local.eval("document.body.appendChild(document.createElement('iframe'))", null);
+    }
+    try testing.expectEqual(2, root.child_frames.items.len);
+    const dyn_child = root.child_frames.items[1];
+    const dyn_child_id = id.toFrameId(dyn_child._frame_id);
+    const dyn_child_loader_id = id.toLoaderId(dyn_child._loader_id);
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "DOMContentLoaded", .frameId = &dyn_child_id, .loaderId = &dyn_child_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "load", .frameId = &dyn_child_id, .loaderId = &dyn_child_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.frameStoppedLoading", .{ .frameId = &dyn_child_id }, .{ .session_id = session_id });
+    try testing.expectEqual(1, try eventCount(&ctx, "Page.domContentEventFired"));
+    try testing.expectEqual(1, try eventCount(&ctx, "Page.loadEventFired"));
+}
+
+test "cdp.page: src and nested iframes do not fire domContentEventFired or loadEventFired" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Target.setAutoAttach", .params = .{ .autoAttach = true, .waitForDebuggerOnStart = false } });
+    try ctx.processMessage(.{ .id = 2, .method = "Target.createTarget", .params = .{ .url = "about:blank" } });
+    const bc = &ctx.cdp().browser_context.?;
+    const target = try testing.firstTarget(bc);
+    const session_id = target.session_id.?;
+    try ctx.processMessage(.{ .id = 3, .method = "Page.setLifecycleEventsEnabled", .sessionId = session_id, .params = .{ .enabled = true } });
+
+    try ctx.processMessage(.{ .id = 4, .method = "Page.navigate", .sessionId = session_id, .params = .{
+        .url = "http://127.0.0.1:9582/src/browser/tests/cdp/isolated_world.html",
+    } });
+    try testing.waitForPage(bc);
+
+    const root = target.mainFrame() orelse unreachable;
+    try testing.expectEqual(1, root.child_frames.items.len);
+    const child = root.child_frames.items[0];
+    const root_id = id.toFrameId(root._frame_id);
+    const root_loader_id = id.toLoaderId(root._loader_id);
+    const child_id = id.toFrameId(child._frame_id);
+    const child_loader_id = id.toLoaderId(child._loader_id);
+
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "DOMContentLoaded", .frameId = &child_id, .loaderId = &child_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "load", .frameId = &child_id, .loaderId = &child_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.frameStoppedLoading", .{ .frameId = &child_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "DOMContentLoaded", .frameId = &root_id, .loaderId = &root_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "load", .frameId = &root_id, .loaderId = &root_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.frameStoppedLoading", .{ .frameId = &root_id }, .{ .session_id = session_id });
+    try testing.expectEqual(1, try eventCount(&ctx, "Page.domContentEventFired"));
+    try testing.expectEqual(1, try eventCount(&ctx, "Page.loadEventFired"));
+
+    // Nested (grandchild) iframe must not emit top-level page events either.
+    {
+        var ls: js.Local.Scope = undefined;
+        child.js.localScope(&ls);
+        defer ls.deinit();
+        try ls.local.eval("document.body.appendChild(document.createElement('iframe'))", null);
+    }
+    try testing.expectEqual(1, child.child_frames.items.len);
+    const grandchild = child.child_frames.items[0];
+    const grandchild_id = id.toFrameId(grandchild._frame_id);
+    const grandchild_loader_id = id.toLoaderId(grandchild._loader_id);
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "DOMContentLoaded", .frameId = &grandchild_id, .loaderId = &grandchild_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "load", .frameId = &grandchild_id, .loaderId = &grandchild_loader_id }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.frameStoppedLoading", .{ .frameId = &grandchild_id }, .{ .session_id = session_id });
+    try testing.expectEqual(1, try eventCount(&ctx, "Page.domContentEventFired"));
+    try testing.expectEqual(1, try eventCount(&ctx, "Page.loadEventFired"));
 }
 
 // puppeteer: the utility world is created on the bootstrap about:blank and
