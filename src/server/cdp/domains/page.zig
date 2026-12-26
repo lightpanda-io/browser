@@ -4011,3 +4011,57 @@ fn expectDialogEvents(ctx: *testing.TestContext, frame_id: []const u8, message: 
     try testing.expectEqual(result, params.get("result").?.bool);
     try testing.expectEqualSlices(u8, user_input, params.get("userInput").?.string);
 }
+
+test "cdp.frame: target=_blank and window.open Referer, noreferrer, and referrerpolicy" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-POPREF", .session_id = "SID-POPREF", .target_id = "TID-POPREF-000".*, .url = "hi.html" });
+    const target = try testing.firstTarget(bc);
+
+    const cases = [_]struct {
+        js_code: []const u8,
+        expected: []const u8,
+    }{
+        .{
+            .js_code = "(() => { const a = document.createElement('a'); a.href = '/echo_referer'; a.target = '_blank'; document.body.append(a); a.click(); })()",
+            .expected = "referer=http://127.0.0.1:9582/src/browser/tests/hi.html",
+        },
+        .{
+            .js_code = "(() => { const a = document.createElement('a'); a.href = '/echo_referer'; a.target = '_blank'; a.rel = 'noreferrer opener'; document.body.append(a); a.click(); })()",
+            .expected = "referer=NONE",
+        },
+        .{
+            .js_code = "(() => { const a = document.createElement('a'); a.href = '/echo_referer'; a.target = '_blank'; a.setAttribute('referrerpolicy', 'origin'); document.body.append(a); a.click(); })()",
+            .expected = "referer=http://127.0.0.1:9582/",
+        },
+        .{
+            .js_code = "window.open('/echo_referer', '_blank')",
+            .expected = "referer=http://127.0.0.1:9582/src/browser/tests/hi.html",
+        },
+        .{
+            .js_code = "window.open('/echo_referer', '_blank', 'noreferrer')",
+            .expected = "referer=NONE",
+        },
+    };
+
+    for (cases) |c| {
+        const prev_count = bc.session.pages.items.len;
+        {
+            const f = target.mainFrame() orelse unreachable;
+            var ls: js.Local.Scope = undefined;
+            f.js.localScope(&ls);
+            defer ls.deinit();
+            _ = try ls.local.exec(c.js_code, null);
+        }
+        try testing.expect(bc.session.pages.items.len > prev_count);
+        const popup = &bc.session.pages.items[bc.session.pages.items.len - 1].frame;
+        var runner = bc.session.runner(.{});
+        try runner.waitForFrame(popup._frame_id, 2000, .{ .until = .done });
+        var ls: js.Local.Scope = undefined;
+        popup.js.localScope(&ls);
+        defer ls.deinit();
+        const body = try (try ls.local.exec("document.body.innerText", null)).toStringSliceWithAlloc(testing.arena_allocator);
+        try testing.expect(std.mem.indexOf(u8, body, c.expected) != null);
+    }
+}

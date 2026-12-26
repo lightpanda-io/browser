@@ -114,7 +114,7 @@ const Events = union(enum) {
     frame_remove: FrameRemove,
     frame_destroyed: *const Frame,
     frame_created: *Frame,
-    popup_opened: *const PopupOpened,
+    popup_opened: *PopupOpened,
     frame_navigate: *const FrameNavigate,
     frame_navigated: *const FrameNavigated,
     frame_navigated_within_document: *const FrameNavigatedWithinDocument,
@@ -155,6 +155,12 @@ pub const PopupOpened = struct {
     popup: *Frame,
     // The frame whose script opened it, also for a noopener popup.
     opener: *Frame,
+    // Navigation parameters for the popup. A CDP listener with
+    // waitForDebuggerOnStart sets `defer_navigation = true` and runs
+    // popup.navigate() once Runtime.runIfWaitingForDebugger arrives.
+    nav_url: [:0]const u8 = "about:blank",
+    nav_opts: Frame.NavigateOpts = .{},
+    defer_navigation: bool = false,
 };
 
 pub const FrameRemove = struct {
