@@ -22,8 +22,8 @@ const lp = @import("lightpanda");
 const http = @import("../../../network/http.zig");
 const CorsGate = @import("../../../network/CorsGate.zig");
 
-const PageGroup = @import("../../PageGroup.zig");
 const js = @import("../../js/js.zig");
+const PageGroup = @import("../../PageGroup.zig");
 const referrer = @import("../../referrer.zig");
 
 const URL = @import("../URL.zig");
@@ -55,7 +55,10 @@ _cache: Cache,
 _credentials: Credentials,
 _redirect: Redirect,
 _mode: Mode,
+// The signal this Request follows
 _signal: ?*AbortSignal,
+// created on first access. Fetch always gives every Request its own signal
+_signal_view: ?*AbortSignal = null,
 _referrer: ReferrerValue,
 _referrer_policy: ?referrer.Policy,
 _body_used: bool = false,
@@ -320,8 +323,16 @@ pub fn getMode(self: *const Request) []const u8 {
     return @tagName(self._mode);
 }
 
-fn getSignal(self: *const Request) ?*AbortSignal {
-    return self._signal;
+fn getSignal(self: *Request, exec: *const Execution) !*AbortSignal {
+    if (self._signal_view) |view| {
+        return view;
+    }
+    const view = if (self._signal) |source|
+        try AbortSignal.createAny(&.{source}, exec)
+    else
+        try AbortSignal.init(exec);
+    self._signal_view = view;
+    return view;
 }
 
 fn getHeaders(self: *Request, exec: *const Execution) !*Headers {

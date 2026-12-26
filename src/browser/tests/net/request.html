@@ -848,3 +848,39 @@
     testing.expectEqual('TypeError', failed_clone_error);
   });
 </script>
+
+<script id=signal>
+{
+  // https://github.com/lightpanda-io/browser/issues/5253
+  const plain = new Request('https://example.com/api');
+  testing.expectTrue(plain.signal instanceof AbortSignal);
+  testing.expectEqual(plain.signal, plain.signal);
+  testing.expectFalse(plain.signal.aborted);
+  testing.expectTrue(plain.clone().signal instanceof AbortSignal);
+  testing.expectTrue(AbortSignal.any([plain.signal, AbortSignal.timeout(1000)]) instanceof AbortSignal);
+
+  const controller = new AbortController();
+  const req = new Request('https://example.com/api', { signal: controller.signal });
+  const clone = req.clone();
+  const wrapped = new Request(req);
+  testing.expectFalse(req.signal === controller.signal);
+  testing.expectFalse(clone.signal === req.signal);
+  testing.expectFalse(wrapped.signal === req.signal);
+
+  let events = 0;
+  req.signal.addEventListener('abort', () => events += 1);
+  const reason = new Error('stop');
+  controller.abort(reason);
+  testing.expectEqual(1, events);
+  testing.expectTrue(req.signal.aborted);
+  testing.expectEqual(reason, req.signal.reason);
+  testing.expectEqual(reason, clone.signal.reason);
+  testing.expectEqual(reason, wrapped.signal.reason);
+
+  // a signal first read after its source aborted
+  const late = new Request(req);
+  testing.expectTrue(late.signal.aborted);
+  testing.expectEqual(reason, late.signal.reason);
+  testing.expectTrue(req.clone().signal.aborted);
+}
+</script>
