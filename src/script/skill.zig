@@ -256,6 +256,7 @@ const table_head =
     \\|------|-------|
     \\| `new Page()` | Makes a page object. No navigation yet — call `page.goto(url)` before any other method. Make several to navigate in parallel (fan-out, best practice 2). |
     \\| `page.close()` | Marks the page done; later method calls on it error. The page is otherwise reclaimed at script end. |
+    \\| `page.popups()` | Returns `Page` handles for other live popups in this page's tab group (excluding the receiver and opener). The opener stays on its own tab. `popup.close()` stales only that handle; the tab stays open. |
 ;
 
 const prose_tail =
@@ -348,7 +349,7 @@ test "skill: every scriptable tool is documented, no other one is" {
     inline for (comptime std.meta.tags(browser_tools.Tool)) |tool| {
         const call = "page." ++ @tagName(tool) ++ "(";
         const documented = std.mem.find(u8, body, call) != null;
-        try testing.expect(documented == tool.isScriptable());
+        try testing.expect(documented == (tool.isScriptable() or lp.Runtime.isPageMethod(@tagName(tool))));
     }
     try testing.expect(std.mem.find(u8, body, "await page.goto(") != null);
 }

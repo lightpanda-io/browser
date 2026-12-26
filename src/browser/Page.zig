@@ -204,6 +204,7 @@ pub fn init(self: *Page, session: *Session, frame_id: u32, group_: ?*PageGroup) 
 
 // A root navigation's replacement keeps listing the popups `old` opened
 pub fn inheritPopups(self: *Page, old: *const Page) !void {
+    self.popup_owner = old.popup_owner;
     try self.popups.appendSlice(self.arena, old.popups.items);
 }
 
