@@ -558,7 +558,8 @@ fn getLabels(self: *Select, frame: *Frame) !js.Array {
 // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#the-constraint-validation-api
 
 pub fn getWillValidate(self: *const Select) bool {
-    return !self.asConstElement().isDisabled();
+    const element = self.asConstElement();
+    return !element.isDisabled() and !ValidityState.hasDatalistAncestor(element);
 }
 
 fn getValidity(self: *Select, frame: *Frame) !*ValidityState {

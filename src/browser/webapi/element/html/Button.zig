@@ -130,7 +130,8 @@ fn setFormNoValidate(self: *Button, value: bool, frame: *Frame) !void {
 // are barred from constraint validation entirely.
 
 pub fn getWillValidate(self: *const Button) bool {
-    if (self.asConstElement().isDisabled()) return false;
+    const element = self.asConstElement();
+    if (element.isDisabled() or ValidityState.hasDatalistAncestor(element)) return false;
     return std.mem.eql(u8, self.getType(), "submit");
 }
 

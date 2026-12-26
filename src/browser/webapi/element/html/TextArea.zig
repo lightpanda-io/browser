@@ -204,7 +204,7 @@ fn getLabels(self: *TextArea, frame: *Frame) !js.Array {
 
 pub fn getWillValidate(self: *const TextArea) bool {
     const element = self.asConstElement();
-    return !element.isDisabled() and !element.hasAttributeInterned("readonly");
+    return !element.isDisabled() and !element.hasAttributeInterned("readonly") and !ValidityState.hasDatalistAncestor(element);
 }
 
 fn getValidity(self: *TextArea, frame: *Frame) !*ValidityState {
@@ -244,8 +244,10 @@ pub fn hasCustomValidity(self: *const TextArea) bool {
 }
 
 pub fn suffersValueMissing(self: *const TextArea) bool {
-    if (!self.getWillValidate()) return false;
     if (!self.getRequired()) return false;
+    // Only a mutable textarea: not disabled nor readonly.
+    const element = self.asConstElement();
+    if (element.isDisabled() or element.hasAttributeInterned("readonly")) return false;
     if (self._value) |value| return value.len == 0;
     return self.asConstNode().childTextContentLen() == 0;
 }
