@@ -103,3 +103,24 @@
     testing.expectError("QuotaExceededError", () => localStorage.setItem("last", "v"));
   });
 </script>
+
+<script id=session_storage_popup type=module>
+{
+  // A popup is its own top-level browsing context: its sessionStorage starts
+  // as a copy of its opener's, and what it writes stays its own.
+  const state = await testing.async();
+  sessionStorage.setItem('note', 'opener');
+  window.addEventListener('message', (e) => {
+    if (e.data && e.data.from === 'popup_session_storage') {
+      state.resolve(e.data);
+    }
+  });
+  testing.expectTrue(window.open(testing.BASE_URL + 'window/support/popup_session_storage.html') != null);
+
+  await state.done((data) => {
+    testing.expectEqual('opener', data.before);
+    testing.expectEqual('popup', data.after);
+    testing.expectEqual('opener', sessionStorage.getItem('note'));
+  });
+}
+</script>

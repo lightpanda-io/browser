@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<script>
+  // What a popup's sessionStorage starts with, then a write of its own.
+  const before = sessionStorage.getItem('note');
+  sessionStorage.setItem('note', 'popup');
+  window.opener.postMessage({ from: 'popup_session_storage', before, after: sessionStorage.getItem('note') }, '*');
+  window.close();
+</script>

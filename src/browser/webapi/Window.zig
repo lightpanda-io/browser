@@ -340,8 +340,13 @@ fn getLocalStorage(self: *Window) ?*storage.Lookup {
     return &bucket.local;
 }
 
+// One per top-level browsing context and origin: another page of the same
+// browser context has its own.
 fn getSessionStorage(self: *Window) ?*storage.Lookup {
-    const bucket = self.bucketForOrigin() orelse return null;
+    const frame = self._frame.get() orelse return null;
+    const allocator = frame._session.browser.app.allocator;
+    const shed = frame._session.sessionStorageFor(frame) catch @panic("OOM");
+    const bucket = shed.getOrPut(allocator, frame.js.origin.key) catch @panic("OOM");
     return &bucket.session;
 }
 
