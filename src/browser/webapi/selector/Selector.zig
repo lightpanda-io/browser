@@ -325,7 +325,7 @@ pub const Part = union(enum) {
     universal, // '*' any element
     pseudo_class: PseudoClass,
     attribute: *const Attribute, // Boxed, else every Part becomes @sizeOf(Attribute)
-    pseudo_element, // Matches no element.
+    pseudo_element: Node.Element.PseudoElement, // Matches no element.
     never, // never maches (and doesn't carry additional meaning like pseudo_element)
 };
 
@@ -512,7 +512,11 @@ pub const Compound = struct {
                 }
                 try writer.writeByte(']');
             },
-            .pseudo_element => try writer.writeAll("::pseudo-element"),
+            .pseudo_element => |pe| try writer.writeAll(switch (pe) {
+                .before => "::before",
+                .after => "::after",
+                .other, .none => "::pseudo-element",
+            }),
             .never => try writer.writeAll("[never]"),
         };
     }
@@ -595,10 +599,19 @@ pub const Selector = struct {
         return self._segments[self._segments_len - 1].compound();
     }
 
+    /// The pseudo-element this selector targets, or `.none`.
+    pub fn pseudoElement(self: Selector) Node.Element.PseudoElement {
+        const parts = self.rightmost().parts;
+        if (parts.len == 0) return .none;
+        return switch (parts[parts.len - 1]) {
+            .pseudo_element => |pe| pe,
+            else => .none,
+        };
+    }
+
     /// Such a selector matches no element.
     pub fn hasPseudoElement(self: Selector) bool {
-        const parts = self.rightmost().parts;
-        return parts[parts.len - 1] == .pseudo_element;
+        return self.pseudoElement() != .none;
     }
 
     pub fn format(self: Selector, writer: *std.Io.Writer) std.Io.Writer.Error!void {

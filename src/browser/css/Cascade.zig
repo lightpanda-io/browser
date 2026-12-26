@@ -66,6 +66,8 @@ const Kept = struct {
     // A rule by its block's declarations, which stay put while the rule lives
     by_block: std.AutoHashMapUnmanaged(usize, u32) = .empty,
     index: Index = .{},
+    before_index: Index = .{},
+    after_index: Index = .{},
     // Rules gone from the sheets: still filed in the index, skipped
     dead: u32 = 0,
     // Of the last catch-up, which stamps every rule it finds
@@ -145,6 +147,7 @@ const RuleIds = std.ArrayList(u32);
 const WinnerKey = struct {
     el: *Element,
     id: properties.Id,
+    pseudo: Element.PseudoElement,
 };
 
 const Winner = struct {
@@ -283,7 +286,6 @@ pub fn readsAttribute(self: *const Cascade, name: []const u8) bool {
     if (self.kept.arena == null) {
         return false;
     }
-    const index = &self.kept.index;
     if (std.ascii.eqlIgnoreCase(name, "class")) {
         return true;
     }
@@ -294,7 +296,9 @@ pub fn readsAttribute(self: *const Cascade, name: []const u8) bool {
         // `type` decides what the form pseudo-classes (:checked, :valid) read
         return true;
     }
-    return index.attribute_names.contains(name);
+    return self.kept.index.attribute_names.contains(name) or
+        self.kept.before_index.attribute_names.contains(name) or
+        self.kept.after_index.attribute_names.contains(name);
 }
 
 /// The declaration of `id` that wins on `el` itself, as written: no
@@ -311,7 +315,7 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
             return null;
         };
     }
-    const winner = self.sheetWinner(el, id, style_manager);
+    const winner = self.sheetWinner(el, .none, id, style_manager);
     if (el.inlineStyle(frame)) |style| {
         const entries = style.asCSSStyleDeclaration().declarationBlock().entries();
         const wanted: Wanted = .init(id, frame);
@@ -324,27 +328,53 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
     return winner.declared;
 }
 
+/// The declaration of `id` that wins on `el`'s `pseudo` (`::before` or
+/// `::after`), as written: no inheritance, no var() substitution. Inline
+/// styles on `el` never apply to pseudo-elements. Callers have run the
+/// StyleManager's rebuildIfDirty.
+pub fn declaredForPseudo(self: *Cascade, el: *Element, pseudo: Element.PseudoElement, id: properties.Id, style_manager: *StyleManager) ?Declared {
+    if (pseudo != .before and pseudo != .after) {
+        return null;
+    }
+    if (self.synced == false) {
+        self.sync(style_manager) catch |err| {
+            log.err(.browser, "Cascade index", .{ .err = err });
+            // Half caught up: start over next time
+            self.kept.reset();
+            return null;
+        };
+    }
+    return self.sheetWinner(el, pseudo, id, style_manager).declared;
+}
+
 // The inline style apart: a write to it moves no version.
-fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *StyleManager) Winner {
+fn sheetWinner(self: *Cascade, el: *Element, pseudo: Element.PseudoElement, id: properties.Id, style_manager: *StyleManager) Winner {
     const version = matchVersion(style_manager.frame.page);
     if (self.winners_version != version) {
         self.winners_version = version;
         self.winners.clearRetainingCapacity();
     }
-    const key: WinnerKey = .{ .el = el, .id = id };
+    const key: WinnerKey = .{ .el = el, .id = id, .pseudo = pseudo };
     if (self.winners.get(key)) |winner| {
         return winner;
     }
 
+    const index: *const Index = switch (pseudo) {
+        .none => &self.kept.index,
+        .before => &self.kept.before_index,
+        .after => &self.kept.after_index,
+        .other => return .{ .declared = null, .priority = 0 },
+    };
+
     var lookup: Lookup = .{
         .cascade = self,
+        .index = index,
         .style_manager = style_manager,
         .el = el,
         .wanted = .init(id, style_manager.frame),
         .nth = style_manager.nthCache(),
         .trees = style_manager.elementTrees(el),
     };
-    const index = &self.kept.index;
     lookup.check(index.other.items);
     if (el.getId()) |el_id| {
         if (index.id.get(el_id)) |rules| {
@@ -381,6 +411,7 @@ fn matchVersion(page: *const Page) usize {
 
 const Lookup = struct {
     cascade: *const Cascade,
+    index: *const Index,
     style_manager: *StyleManager,
     el: *Element,
     wanted: Wanted,
@@ -401,7 +432,7 @@ const Lookup = struct {
     fn checkAmong(self: *Lookup, comptime n: usize, rule_ids: []const u32) void {
         const frame = self.style_manager.frame;
         const kept = &self.cascade.kept;
-        const rules = kept.index.rules.items;
+        const rules = self.index.rules.items;
         for (rule_ids) |rule_id| {
             const rule = &rules[rule_id];
             const known = &kept.known.items[rule.known];
@@ -637,31 +668,56 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
         .generation = kept.generation,
     });
 
-    const index = &kept.index;
     const selectors = SelectorParser.parseList(arena, selector_text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return, // a rule whose selector doesn't parse is none
     };
     for (selectors) |selector| {
-        try collectAttributeNames(arena, index, selector);
-        const matched = StyleManager.unwrapWhere(selector);
-        // Null for what never matches here: a pseudo-element
+        const pseudo = selector.pseudoElement();
+        const target_index: *Index, const base_selector: Selector.Selector = switch (pseudo) {
+            .none => .{ &kept.index, selector },
+            .before => .{ &kept.before_index, try stripPseudoElement(arena, selector) },
+            .after => .{ &kept.after_index, try stripPseudoElement(arena, selector) },
+            .other => continue,
+        };
+        try collectAttributeNames(arena, target_index, base_selector);
+        const matched = StyleManager.unwrapWhere(base_selector);
         const key = StyleManager.getBucketKey(matched.rightmost()) orelse continue;
-        const rule_id: u32 = @intCast(index.rules.items.len);
-        try index.rules.append(arena, .{
+        const rule_id: u32 = @intCast(target_index.rules.items.len);
+        try target_index.rules.append(arena, .{
             .selector = matched,
             .known = known_id,
             .specificity = StyleManager.computeSpecificity(selector),
             .host = StyleManager.subjectIsHost(selector),
         });
         const list = switch (key) {
-            .id => |id| (try index.id.getOrPutValue(arena, id, .empty)).value_ptr,
-            .class => |class| (try index.class.getOrPutValue(arena, class, .empty)).value_ptr,
-            .tag => |tag| (try index.tag.getOrPutValue(arena, tag, .empty)).value_ptr,
-            .other => &index.other,
+            .id => |id| (try target_index.id.getOrPutValue(arena, id, .empty)).value_ptr,
+            .class => |class| (try target_index.class.getOrPutValue(arena, class, .empty)).value_ptr,
+            .tag => |tag| (try target_index.tag.getOrPutValue(arena, tag, .empty)).value_ptr,
+            .other => &target_index.other,
         };
         try list.append(arena, rule_id);
     }
+}
+
+const universal_parts = [_]Selector.Part{.universal};
+
+// Strips the trailing `.pseudo_element` part from `selector`'s rightmost
+// compound so it matches the originating element. A bare `::before` / `::after`
+// becomes `*`.
+fn stripPseudoElement(arena: Allocator, selector: Selector.Selector) Allocator.Error!Selector.Selector {
+    const segments = selector.segments();
+    if (segments.len == 0) {
+        const parts = selector.first().parts;
+        const stripped = parts[0 .. parts.len - 1];
+        return .init(.{ .parts = if (stripped.len == 0) &universal_parts else stripped }, &.{});
+    }
+    const new_segments = try arena.dupe(Selector.Segment, segments);
+    const last = &new_segments[new_segments.len - 1];
+    const parts = last.compound().parts;
+    const stripped = parts[0 .. parts.len - 1];
+    last.* = .init(last.combinator, .{ .parts = if (stripped.len == 0) &universal_parts else stripped });
+    return .init(selector.first(), new_segments);
 }
 
 // Like StyleManager.collectAttributeNames, into our own set.

@@ -335,10 +335,10 @@ fn parsePart(self: *Parser, arena: Allocator) !Part {
             break :blk .universal;
         },
         '[' => try self.attribute(arena),
-        ':' => if (self.isPseudoElementStart()) blk: {
-            try self.pseudoElement();
-            break :blk .pseudo_element;
-        } else .{ .pseudo_class = try self.pseudoClass(arena) },
+        ':' => if (self.isPseudoElementStart())
+            .{ .pseudo_element = try self.pseudoElement() }
+        else
+            .{ .pseudo_class = try self.pseudoClass(arena) },
         'a'...'z', 'A'...'Z', '_', '\\', 0x80...0xFF => blk: {
             // Use parseIdentifier for full escape support
             const tag_name = try self.parseIdentifier(arena, error.InvalidTagSelector);
@@ -465,9 +465,11 @@ fn inList(name: []const u8, list: []const []const u8) bool {
     return false;
 }
 
-fn pseudoElement(self: *Parser) !void {
+fn pseudoElement(self: *Parser) !Node.Element.PseudoElement {
     var current = try self.onePseudoElement();
+    var chained = false;
     while (self.peek() == ':') {
+        chained = true;
         if (self.isPseudoElementStart()) {
             const next = try self.onePseudoElement();
             if (!current.allowsPseudoElement(next)) return error.InvalidSelector;
@@ -489,6 +491,10 @@ fn pseudoElement(self: *Parser) !void {
         }
     }
     if (self.skipSpaces()) return error.InvalidSelector;
+    if (chained or current.functional) return .other;
+    if (current.is("before")) return .before;
+    if (current.is("after")) return .after;
+    return .other;
 }
 
 fn isUnknownWebkit(name: []const u8) bool {

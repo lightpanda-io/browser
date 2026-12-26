@@ -56,6 +56,10 @@
   @layer top { .rl-nothing { content: REVERT-LAYER; } }
   @layer top { .rl-important { content: revert-layer !important; } }
   .rl-important { content: "unlayered"; }
+
+  .pe-vars { --host-color: rgb(10, 20, 30); --own-label: "from-host"; color: rgb(1, 2, 3); }
+  .pe-vars::before { --own-label: "from-before"; content: var(--own-label); color: var(--host-color); display: block; font-size: 20px; }
+  .pe-vars::after { content: "after-only"; }
 </style>
 
 <div id=plain></div>
@@ -98,6 +102,7 @@
 <div id=rl-inline class=rl-inline style="content: revert-layer"></div>
 <div id=rl-nothing class=rl-nothing></div>
 <div id=rl-important class=rl-important></div>
+<div id=pe-vars class=pe-vars></div>
 
 <script id=cascade>
 {
@@ -209,5 +214,28 @@
   document.body.appendChild(el);
   testing.expectEqual('"inserted"', getComputedStyle(el).content);
   testing.expectEqual('"a|b:1;c|d:2"', getComputedStyle($('#probe')).content);
+}
+</script>
+
+<script id=pseudoElements>
+{
+  // ::before / ::after and legacy :before / :after resolve their own cascade
+  testing.expectEqual('"pseudo"', getComputedStyle($('#pseudo'), '::before').content);
+  testing.expectEqual('"pseudo"', getComputedStyle($('#pseudo'), '::after').content);
+  testing.expectEqual('"pseudo"', getComputedStyle($('#pseudo'), ':before').content);
+  testing.expectEqual('"legacy"', getComputedStyle($('#legacy'), '::before').content);
+  testing.expectEqual('none', getComputedStyle($('#legacy'), '::after').content);
+  testing.expectEqual('"mixed"', getComputedStyle($('#mixed'), '::before').content);
+
+  // Custom properties declared on ::before override host values; host variables
+  // and inherited properties still fall through from the originating element.
+  const before = getComputedStyle($('#pe-vars'), '::before');
+  const after = getComputedStyle($('#pe-vars'), '::after');
+  testing.expectEqual('"from-before"', before.content);
+  testing.expectEqual('rgb(10, 20, 30)', before.color);
+  testing.expectEqual('block', before.display);
+  testing.expectEqual('20px', before.fontSize);
+  testing.expectEqual('"after-only"', after.content);
+  testing.expectEqual('rgb(1, 2, 3)', after.color);
 }
 </script>
