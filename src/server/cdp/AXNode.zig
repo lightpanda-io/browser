@@ -1554,7 +1554,7 @@ fn writeSvgTitle(el: *DOMNode.Element, buf: *std.Io.Writer.Allocating) !bool {
 fn separatesName(node: *DOMNode, frame: *Frame) bool {
     const el = node.is(DOMNode.Element) orelse return false;
     switch (el.getTag()) {
-        .svg, .text, .input => return true,
+        .svg, .text, .input, .button, .textarea, .wbr, .canvas, .iframe, .video, .progress, .meter => return true,
         else => {},
     }
     const owner = el.ownerFrame(frame) orelse return false;
@@ -3344,6 +3344,11 @@ test "AXNode: names leave out hidden descendants" {
         .{ .id = "s-brhidden", .expected = "AB" },
         .{ .id = "s-atomicempty", .expected = "AB" },
         .{ .id = "s-input", .expected = "A B" },
+        .{ .id = "s-button", .expected = "A B C" },
+        .{ .id = "s-textarea", .expected = "A B C" },
+        .{ .id = "s-wbr", .expected = "A B" },
+        .{ .id = "s-canvas", .expected = "A B C" },
+        .{ .id = "s-iframe", .expected = "A B" },
         .{ .id = "g-title", .expected = "GT H" },
         .{ .id = "g-text", .expected = "a b H" },
         .{ .id = "g-desc", .expected = "H" },
