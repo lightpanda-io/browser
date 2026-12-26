@@ -301,7 +301,7 @@ pub fn of(tool: Tool) Definition {
             .input_schema = url_params_schema,
         },
         .detectForms => .{
-            .description = "List the forms on the page as JSON: each form's `backendNodeId`, `action`, `method` and `fields`, where each field has `backendNodeId`, `tagName`, `name`, `inputType`, `required`, `disabled`, and when present `value`, `placeholder` and select `options`. Use it before filling a form to see every field it expects. Pass `includeValidation` to also get each field's `validationMessage`, e.g. when a submit stays on the same page. It returns no CSS selectors; get one per field with `nodeDetails` so the fill calls stay replayable. If a url is provided, it navigates there first.",
+            .description = "List the forms on the page as JSON: each form's `backendNodeId`, `action`, `method` and `fields`, where each field has `backendNodeId`, `tagName`, `name`, `inputType`, `required`, `disabled`, and when present `value`, `placeholder` and select `options`. Use it before filling a form to see every field it expects. Pass `includeValidation` to also get each field's `validationMessage`, e.g. when a submit stays on the same page. It returns no CSS selectors; get one per field with `nodeDetails` so the fill calls stay replayable. If a url is provided, it navigates there first. Output is capped at `maxBytes` (default 65536) on form/field boundaries so it stays valid JSON.",
             .summary = "List forms and their fields",
             .input_schema = minify(
                 \\{
@@ -309,7 +309,8 @@ pub fn of(tool: Tool) Definition {
                 \\  "properties": {
                 \\    "url": { "type": "string", "description": "URL to navigate to first." },
                 \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." },
-                \\    "includeValidation": { "type": "boolean", "description": "Include non-empty validationMessage. Custom password messages use a generic error. Defaults to false." }
+                \\    "includeValidation": { "type": "boolean", "description": "Include non-empty validationMessage. Custom password messages use a generic error. Defaults to false." },
+                \\    "maxBytes": { "type": "integer", "description": "Maximum JSON output size in bytes (default 65536). Stops on a form or field boundary and adds a truncation notice when exceeded. Values below 2 return '[]', with the truncation notice when forms are present." }
                 \\  }
                 \\}
             ),

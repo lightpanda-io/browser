@@ -312,9 +312,10 @@ fn terminatedResult(kind: Server.Termination) browser_tools.ToolResult {
 
 fn sendToolResult(server: *Server, id: std.json.Value, result: browser_tools.ToolResult) !void {
     const error_code: ?[]const u8 = if (result.errorCode()) |code| @tagName(code) else null;
-    const meta: ?protocol.ResultMeta = if (result.search_engine != null or error_code != null) .{
+    const meta: ?protocol.ResultMeta = if (result.search_engine != null or error_code != null or result.truncated_note != null) .{
         .@"io.lightpanda/searchEngine" = result.search_engine,
         .@"io.lightpanda/errorCode" = error_code,
+        .@"io.lightpanda/truncated" = if (result.truncated_note != null) true else null,
     } else null;
     if (result.image) |image| {
         const Content = struct { protocol.ImageContent(lp.screenshot.Prepared), protocol.TextContent([]const u8) };
@@ -325,16 +326,31 @@ fn sendToolResult(server: *Server, id: std.json.Value, result: browser_tools.Too
         });
     }
     const Content = []const protocol.TextContent([]const u8);
+    if (result.truncated_note) |note| {
+        const content = [_]protocol.TextContent([]const u8){ .{ .text = result.text }, .{ .text = note } };
+        return sendTextResult(server, id, Content, &content, result, meta);
+    }
     const content = [_]protocol.TextContent([]const u8){.{ .text = result.text }};
+    return sendTextResult(server, id, Content, &content, result, meta);
+}
+
+fn sendTextResult(
+    server: *Server,
+    id: std.json.Value,
+    comptime Content: type,
+    content: Content,
+    result: browser_tools.ToolResult,
+    meta: ?protocol.ResultMeta,
+) !void {
     if (result.page_state) |page_state| {
         return server.sendResult(id, protocol.StructuredCallToolResult(Content, browser_tools.PageState){
-            .content = &content,
+            .content = content,
             .structuredContent = page_state,
             .isError = result.is_error,
             ._meta = meta,
         });
     }
-    try server.sendResult(id, protocol.CallToolResult(Content){ .content = &content, .isError = result.is_error, ._meta = meta });
+    try server.sendResult(id, protocol.CallToolResult(Content){ .content = content, .isError = result.is_error, ._meta = meta });
 }
 
 /// An MCP-only tool's reply: a tool result, or a protocol-level InvalidParams.
@@ -3099,6 +3115,51 @@ test "MCP - detectForms explains a rejected field without triggering validation"
         \\{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"evaluate","arguments":{"script":"window.invalidEvents"}}}
     );
     try testing.expectEqual("0", try testToolText(aa, out.written()));
+}
+
+test "MCP - detectForms maxBytes keeps valid JSON, sets truncated meta, and preserves structuredContent" {
+    const aa = testing.arena_allocator;
+    var out: std.Io.Writer.Allocating = .init(aa);
+    const server = try testLoadPage("http://localhost:9582/src/browser/tests/mcp_form_validation.html", &out.writer);
+    defer server.deinit();
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, aa,
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"detectForms","arguments":{"maxBytes":150}}}
+    );
+    const Response = struct {
+        result: struct {
+            content: []const struct { text: []const u8 },
+            _meta: struct { @"io.lightpanda/truncated": bool },
+        },
+    };
+    const parsed = try std.json.parseFromSliceLeaky(Response, aa, testLastLine(out.written()), .{ .ignore_unknown_fields = true });
+    try testing.expectEqual(2, parsed.result.content.len);
+    try testing.expect(parsed.result._meta.@"io.lightpanda/truncated");
+    try testing.expect(parsed.result.content[0].text.len <= 150);
+    _ = try std.json.parseFromSliceLeaky(std.json.Value, aa, parsed.result.content[0].text, .{});
+    try testing.expect(std.mem.find(u8, parsed.result.content[1].text, "[truncated:") != null);
+
+    // sendToolResult preserves structuredContent alongside a truncation notice.
+    out.clearRetainingCapacity();
+    try sendToolResult(server, .{ .integer = 2 }, .{
+        .text = "[]",
+        .truncated_note = "[truncated: test]",
+        .page_state = .{ .url = "https://example.com/", .httpStatus = 200, .title = "Example" },
+    });
+    const StructuredResponse = struct {
+        result: struct {
+            content: []const struct { text: []const u8 },
+            structuredContent: browser_tools.PageState,
+            _meta: struct { @"io.lightpanda/truncated": bool },
+        },
+    };
+    const structured = try std.json.parseFromSliceLeaky(StructuredResponse, aa, testLastLine(out.written()), .{ .ignore_unknown_fields = true });
+    try testing.expectEqual(2, structured.result.content.len);
+    try testing.expect(structured.result._meta.@"io.lightpanda/truncated");
+    try testing.expectEqual("https://example.com/", structured.result.structuredContent.url);
+    try testing.expectEqual(200, structured.result.structuredContent.httpStatus);
+    try testing.expectEqual("Example", structured.result.structuredContent.title);
 }
 
 test "MCP - press Enter on form input triggers submit (lowercase alias)" {

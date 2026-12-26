@@ -114,7 +114,7 @@ const FormInfo = struct {
     method: ?[]const u8,
     fields: []FormField,
 
-    pub fn jsonStringify(self: *const FormInfo, jw: anytype) !void {
+    pub fn writeHeader(self: *const FormInfo, jw: anytype) !void {
         try jw.beginObject();
 
         if (self.backendNodeId) |id| {
@@ -134,14 +134,117 @@ const FormInfo = struct {
 
         try jw.objectField("fields");
         try jw.beginArray();
+    }
+
+    pub fn jsonStringify(self: *const FormInfo, jw: anytype) !void {
+        try self.writeHeader(jw);
         for (self.fields) |field| {
             try field.jsonStringify(jw);
         }
         try jw.endArray();
-
         try jw.endObject();
     }
 };
+
+pub const BoundedJson = struct {
+    text: []const u8,
+    truncated: bool,
+    emitted_forms: usize,
+    total_forms: usize,
+    emitted_fields: usize,
+    total_fields: usize,
+};
+
+/// Register nodes and serialize `forms_data` as a JSON array bounded by
+/// `max_bytes` (always valid JSON when `max_bytes >= 2`). Breaks on the first
+/// form or field that would exceed the budget. When `max_bytes < 2`, returns
+/// `"[]"` without registering nodes (`truncated` is true if any form exists).
+pub fn renderJsonBounded(
+    arena: Allocator,
+    forms_data: []FormInfo,
+    registry: anytype,
+    max_bytes: usize,
+) !BoundedJson {
+    var total_fields: usize = 0;
+    for (forms_data) |form| total_fields += form.fields.len;
+
+    if (max_bytes < 2) {
+        return .{
+            .text = "[]",
+            .truncated = forms_data.len > 0,
+            .emitted_forms = 0,
+            .total_forms = forms_data.len,
+            .emitted_fields = 0,
+            .total_fields = total_fields,
+        };
+    }
+
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try out.writer.writeByte('[');
+    var emitted_forms: usize = 0;
+    var emitted_fields: usize = 0;
+    var truncated = false;
+
+    // Reserve 3 bytes for closing `]}` of the active form and `]` of the array.
+    const reserve = 3;
+
+    outer: for (forms_data) |*form| {
+        const form_start = out.written().len;
+        const form_reg = try registry.register(form.node);
+        form.backendNodeId = form_reg.id;
+
+        if (emitted_forms > 0) try out.writer.writeByte(',');
+        var form_jw: std.json.Stringify = .{ .writer = &out.writer };
+        try form.writeHeader(&form_jw);
+
+        if (form.fields.len == 0) {
+            if (out.written().len + reserve > max_bytes) {
+                out.shrinkRetainingCapacity(form_start);
+                truncated = true;
+                break :outer;
+            }
+            try out.writer.writeAll("]}");
+            emitted_forms += 1;
+            continue;
+        }
+
+        var form_fields: usize = 0;
+        for (form.fields) |*field| {
+            const field_start = out.written().len;
+            const field_reg = try registry.register(field.node);
+            field.backendNodeId = field_reg.id;
+
+            if (form_fields > 0) try out.writer.writeByte(',');
+            var field_jw: std.json.Stringify = .{ .writer = &out.writer };
+            try field.jsonStringify(&field_jw);
+
+            if (out.written().len + reserve > max_bytes) {
+                truncated = true;
+                if (form_fields == 0) {
+                    out.shrinkRetainingCapacity(form_start);
+                } else {
+                    out.shrinkRetainingCapacity(field_start);
+                    try out.writer.writeAll("]}");
+                }
+                break :outer;
+            }
+            if (form_fields == 0) emitted_forms += 1;
+            form_fields += 1;
+            emitted_fields += 1;
+        }
+        try out.writer.writeAll("]}");
+    }
+    try out.writer.writeByte(']');
+
+    return .{
+        .text = out.written(),
+        .truncated = truncated,
+        .emitted_forms = emitted_forms,
+        .total_forms = forms_data.len,
+        .emitted_fields = emitted_fields,
+        .total_fields = total_fields,
+    };
+}
 
 /// Populate backendNodeId on each form and its fields by registering
 /// their nodes in the given registry. Works with both CDP and MCP registries.
@@ -476,4 +579,84 @@ test "browser.forms: form without action or method" {
     try testing.expectEqual(null, forms[0].action);
     try testing.expectEqual("get", forms[0].method.?);
     try testing.expectEqual(1, forms[0].fields.len);
+}
+
+test "browser.forms: renderJsonBounded caps large forms with valid JSON and preserves full output under budget" {
+    const DummyRegistry = struct {
+        next: u32 = 1,
+        fn register(self: *@This(), _: *Node) !struct { id: u32 } {
+            const id = self.next;
+            self.next += 1;
+            return .{ .id = id };
+        }
+    };
+
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const doc = frame.window._document;
+    const div = try doc.createElement("div", null, frame);
+
+    var html_buf: std.Io.Writer.Allocating = .init(frame.call_arena);
+    try html_buf.writer.writeAll("<form action=\"/filter\" method=\"get\">");
+    for (0..300) |i| {
+        try html_buf.writer.print("<input type=\"text\" name=\"field_{d}\">", .{i});
+    }
+    try html_buf.writer.writeAll("</form><form style=\"display:none\" action=\"/login\" method=\"post\"><input type=\"password\" name=\"pw\"></form>");
+    try Frame.parse.htmlAsChildren(frame, div.asNode(), html_buf.written());
+
+    const forms_data = try collectForms(frame.call_arena, div.asNode(), frame, false);
+    try testing.expectEqual(2, forms_data.len);
+    try testing.expectEqual(300, forms_data[0].fields.len);
+    try testing.expectEqual(1, forms_data[1].fields.len);
+
+    // Under budget: nothing omitted, hidden login form kept.
+    var full_reg: DummyRegistry = .{};
+    const full = try renderJsonBounded(frame.call_arena, forms_data, &full_reg, 64 * 1024);
+    try testing.expect(!full.truncated);
+    try testing.expectEqual(2, full.emitted_forms);
+    try testing.expectEqual(301, full.emitted_fields);
+    const full_parsed = try std.json.parseFromSliceLeaky(std.json.Value, frame.call_arena, full.text, .{});
+    try testing.expectEqual(2, full_parsed.array.items.len);
+
+    // Over budget: stays <= max_bytes, valid JSON, truncated flagged.
+    const cap: usize = 1024;
+    var cap_reg: DummyRegistry = .{};
+    const capped = try renderJsonBounded(frame.call_arena, forms_data, &cap_reg, cap);
+    try testing.expect(capped.truncated);
+    try testing.expect(capped.text.len <= cap);
+    try testing.expect(capped.emitted_fields > 0 and capped.emitted_fields < 301);
+    const cap_parsed = try std.json.parseFromSliceLeaky(std.json.Value, frame.call_arena, capped.text, .{});
+    try testing.expectEqual(1, cap_parsed.array.items.len);
+    try testing.expectEqual(capped.emitted_fields, cap_parsed.array.items[0].object.get("fields").?.array.items.len);
+
+    // 0-field forms are preserved under budget and truncate cleanly over budget.
+    var empty_form = [_]FormInfo{.{
+        .node = div.asNode(),
+        .action = "/empty",
+        .method = "post",
+        .fields = &.{},
+    }};
+    var empty_reg: DummyRegistry = .{};
+    const empty_full = try renderJsonBounded(frame.call_arena, &empty_form, &empty_reg, 64 * 1024);
+    try testing.expect(!empty_full.truncated);
+    try testing.expectEqual(1, empty_full.emitted_forms);
+    try testing.expect(std.mem.find(u8, empty_full.text, "\"fields\":[]") != null);
+
+    var tiny_reg: DummyRegistry = .{};
+    const empty_tiny = try renderJsonBounded(frame.call_arena, &empty_form, &tiny_reg, 10);
+    try testing.expect(empty_tiny.truncated);
+    try testing.expectEqual("[]", empty_tiny.text);
+    try testing.expectEqual(0, empty_tiny.emitted_forms);
+
+    var sub_two_reg: DummyRegistry = .{};
+    const sub_two = try renderJsonBounded(frame.call_arena, &empty_form, &sub_two_reg, 0);
+    try testing.expect(sub_two.truncated);
+    try testing.expectEqual("[]", sub_two.text);
+    try testing.expectEqual(1, sub_two_reg.next);
+
+    var no_forms_reg: DummyRegistry = .{};
+    const no_forms = try renderJsonBounded(frame.call_arena, &.{}, &no_forms_reg, 0);
+    try testing.expect(!no_forms.truncated);
+    try testing.expectEqual("[]", no_forms.text);
+    try testing.expectEqual(1, no_forms_reg.next);
 }
