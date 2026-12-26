@@ -48,6 +48,12 @@
   .flex-revert { display: flex; }
   .flex-revert { display: revert; }
   .shown { display: flex; }
+
+  #foreign dir { display: table; }
+  #foreign ol > li { display: flex; }
+  #foreign menu li { display: grid; }
+  #foreign ul > * { display: inline-flex; }
+  #foreign ol { list-style-type: upper-roman; text-align: center; }
 </style>
 
 <div class=later id=later></div>
@@ -311,5 +317,28 @@
     svg_div.remove();
     testing.expectEqual('block', getComputedStyle($('#xmp')).display);
     testing.expectEqual('block', getComputedStyle($('#listing')).display);
+}
+</script>
+
+<!-- an element of another namespace named like an HTML one matches its tag selector -->
+<div id=foreign></div>
+<script id=foreign_tag_rules>
+{
+  const ns = 'urn:not-html';
+  const make = (name, parent) => parent.appendChild(document.createElementNS(ns, name));
+  const root = $('#foreign');
+  const dir = make('dir', root);
+  const ol_li = make('li', make('ol', root));
+  const menu_li = make('li', make('p', make('menu', root)));
+  const ul_child = make('x', make('ul', root));
+  testing.expectEqual('table', getComputedStyle(dir).display);
+  testing.expectEqual('flex', getComputedStyle(ol_li).display);
+  // a property getComputedStyle reads from the sheets alone
+  testing.expectEqual('upper-roman', getComputedStyle(ol_li.parentNode).listStyleType);
+  testing.expectEqual('center', getComputedStyle(ol_li.parentNode).textAlign);
+  testing.expectEqual('grid', getComputedStyle(menu_li).display);
+  testing.expectEqual('inline-flex', getComputedStyle(ul_child).display);
+  // and still not by another name
+  testing.expectEqual('inline', getComputedStyle(make('dirx', root)).display);
 }
 </script>
