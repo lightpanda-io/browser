@@ -3855,7 +3855,8 @@ pub fn nodeIsReadySubtree(self: *Frame, node: *Node) !void {
             _ = walkers.pop();
             continue;
         };
-        if (if (in_shadow) hasShadowReadyWork(el) else hasReadyWork(el.asNode())) {
+        const has_ready = if (in_shadow) hasShadowReadyWork(el) else hasReadyWork(el.asNode());
+        if (has_ready) {
             try elements.append(self.call_arena, el.asNode());
         }
         if (el.hostedShadowRoot(self)) |shadow| {
