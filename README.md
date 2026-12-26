@@ -27,13 +27,13 @@ Not a Chromium fork. Not a WebKit patch. A new browser, written in Zig.<br>
 
 ## Benchmarks
 
-Requesting 933 real web pages over the network on a AWS EC2 m5.large instance.
+Crawling 933 real web pages over the network, 25 at a time, on an AWS EC2 m5.xlarge instance.
 See [benchmark details](https://github.com/lightpanda-io/demo/blob/main/BENCHMARKS.md#crawler-benchmark).
 
 | Metric | Lightpanda | Headless Chrome | Difference |
 | :---- | :---- | :---- | :---- |
-| Memory (peak, 100 pages) | 123MB | 2GB | ~16x less |
-| Execution time (100 pages) | 5s | 46s | ~9x faster |
+| Memory (peak) | 123MB | 2GB | ~16x less |
+| Execution time | 5s | 46s | ~9x faster |
 
 ## Quick start
 
@@ -79,8 +79,9 @@ See the [system requirements](https://lightpanda.io/docs/run-locally/installatio
 ```
 
 You can use `--dump markdown` to convert directly into markdown, or
-`--dump png > page.png` or `--dump pdf > page.pdf` for a text-only rendering
-of the page. `--dump structured_data` prints the page's JSON-LD, OpenGraph,
+`--dump png > page.png` for a rendering of the page's layout (see `--png-mode`)
+or `--dump pdf > page.pdf` for a text-only one.
+`--dump structured_data` prints the page's JSON-LD, OpenGraph,
 Twitter card, meta and link tags as JSON, like the MCP `structuredData` tool.
 `--wait-until`, `--wait-ms`, `--wait-selector` and `--wait-script` are
 available to adjust waiting time before dump.
@@ -314,7 +315,7 @@ sudo apt install xz-utils ca-certificates \
 below).
 You also need to [install Rust](https://rust-lang.org/tools/install/).
 
-For systems with [**Nix**](https://nixos.org/download/), you can use the devShell.
+For **Linux** with [**Nix**](https://nixos.org/download/), you can use the devShell.
 ```
 nix develop
 ```
