@@ -1765,4 +1765,101 @@
     });
 }
 </script>
+
+<script id="zz_put_extracts_key_from_clone" type=module>
+{
+    const state = await testing.async();
+    const o = indexedDB.open("zz-put-clone", 1);
+    o.onupgradeneeded = () => { o.result.createObjectStore("s", { keyPath: "id" }); };
+    o.onsuccess = () => {
+        const db = o.result;
+        const tx = db.transaction("s", "readwrite");
+        const s = tx.objectStore("s");
+        // 1. Getter with side effect must run once (during structured clone), not twice
+        let calls = 0;
+        const obj = { get id() { return ++calls; }, tag: "v" };
+        let putKey = null;
+        s.put(obj).onsuccess = (e) => { putKey = e.target.result; };
+        // 2. Prototype property is not cloned -> must throw DataError like Chromium
+        let protoErr = null;
+        try {
+            s.put(Object.create({ id: 99 }));
+        } catch (err) {
+            protoErr = err.name;
+        }
+        // 3. IDBCursor.update() must also extract key from clone (getter runs once)
+        let updateCalls = 0;
+        s.openCursor().onsuccess = (e) => {
+            const c = e.target.result;
+            if (!c) return;
+            c.update({ get id() { return ++updateCalls; }, tag: "updated" });
+        };
+        tx.oncomplete = () => {
+            const r = db.transaction("s").objectStore("s").getAll();
+            r.onsuccess = () => state.resolve({ calls, updateCalls, putKey, protoErr, stored: r.result });
+        };
+    };
+    await state.done((r) => {
+        testing.expectEqual(1, r.calls);
+        testing.expectEqual(1, r.updateCalls);
+        testing.expectEqual(1, r.putKey);
+        testing.expectEqual("DataError", r.protoErr);
+        testing.expectEqual([{ id: 1, tag: "updated" }], r.stored);
+    });
+}
+</script>
+
+<script id="zz_upgrade_cursor_and_reentrant_continue" type=module>
+{
+    const state = await testing.async();
+    const o = indexedDB.open("zz-upgrade-cursor", 1);
+    o.onupgradeneeded = () => {
+        const s = o.result.createObjectStore("s");
+        s.put("a", 1);
+        s.put("b", 2);
+        s.put("c", 3);
+        const beforeAfter = [];
+        const req = s.openCursor();
+        req.onsuccess = (e) => {
+            const c = e.target.result;
+            if (!c) {
+                o._res = beforeAfter;
+                return;
+            }
+            const k1 = c.key, v1 = c.value;
+            c.continue();
+            // After continue() returns, cursor must still show the current record until the next onsuccess
+            beforeAfter.push([k1, v1, c.key, c.value]);
+        };
+    };
+    o.onsuccess = () => {
+        const db = o.result;
+        // Also verify re-entrant cursor.continue(key) moving the cursor during key conversion throws InvalidStateError (no crash)
+        const tx = db.transaction("s", "readonly");
+        let reentrantErr = null;
+        const req = tx.objectStore("s").openCursor();
+        req.onsuccess = (e) => {
+            const c = e.target.result;
+            if (!c) return;
+            if (c.key === 1) {
+                const tricky = [];
+                Object.defineProperty(tricky, "0", {
+                    enumerable: true,
+                    get() { c.continue(); return 2; }
+                });
+                try {
+                    c.continue(tricky);
+                } catch (err) {
+                    reentrantErr = err.name;
+                }
+            }
+        };
+        tx.oncomplete = () => state.resolve({ upgrade: o._res, reentrantErr });
+    };
+    await state.done((r) => {
+        testing.expectEqual([[1, "a", 1, "a"], [2, "b", 2, "b"], [3, "c", 3, "c"]], r.upgrade);
+        testing.expectEqual("InvalidStateError", r.reentrantErr);
+    });
+}
+</script>
 </body>
