@@ -88,8 +88,8 @@ pub fn processMessage(cmd: *CDP.Command) !void {
 // https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-getDocument
 fn getDocument(cmd: *CDP.Command) !void {
     const Params = struct {
-        // CDP documentation implies that 0 isn't valid, but it _does_ work in Chrome
-        depth: i32 = 3,
+        // Matches Chrome's kDefaultDocumentDepth = 2 (#document -> html -> head/body).
+        depth: i32 = 2,
         pierce: bool = false,
     };
     const params = try cmd.params(Params) orelse Params{};
@@ -234,7 +234,7 @@ fn dispatchSetChildNodes(cmd: *CDP.Command, dom_nodes: []const *DOMNode) !void {
 
         try cmd.sendEvent("DOM.setChildNodes", .{
             .parentId = parent_node.id,
-            .nodes = .{try target.nodeWriter(node, .{})},
+            .nodes = .{try target.nodeWriter(node, .{ .depth = 1 })},
         }, .{
             .session_id = session_id,
         });
@@ -430,7 +430,7 @@ fn describeNode(cmd: *CDP.Command) !void {
         nodeId: ?NodeRegistry.Id = null,
         backendNodeId: ?NodeRegistry.Id = null,
         objectId: ?[]const u8 = null,
-        depth: i32 = 1,
+        depth: i32 = 0,
         pierce: bool = false,
     })) orelse return error.InvalidParams;
 
@@ -1772,15 +1772,14 @@ test "cdp.dom: getBoxModel" {
         .method = "DOM.querySelector",
         .params = .{ .nodeId = 1, .selector = "p" },
     });
-    try ctx.expectSentResult(.{ .nodeId = 3 }, .{ .id = 4 });
+    const p_id = (try testing.sentResult(&ctx, 4)).get("nodeId").?.integer;
+    try testing.expect(p_id > 0);
 
     // Box model on the <p> nodeId returned above.
-    // Note: nodeId 6 is <head>, which is `display: none` per HTML Rendering
-    // §15.3.1, so it has no box model — exercise a visible element.
     try ctx.processMessage(.{
         .id = 5,
         .method = "DOM.getBoxModel",
-        .params = .{ .nodeId = 3 },
+        .params = .{ .nodeId = p_id },
     });
     // A block in normal flow is as wide as the body, inside body's 8px
     // margins. The first one's 16px top margin goes out of body and takes
