@@ -89,6 +89,44 @@ fn getAnchorLabel(el: *Element) ?[]const u8 {
     return el.getAttributeInterned("aria-label") orelse el.getAttributeInterned("title");
 }
 
+// When a container's only text lives in inline `aria-hidden="true"` children
+// (which RenderTree cuts to drop decorative icons), recover its accessible
+// name from `aria-labelledby` or `aria-label` so real content like prices
+// isn't lost.
+fn ariaHiddenLabelFallback(el: *Element, frame: *Frame) Error!?[]const u8 {
+    const labelledby = el.getAttributeSafe(.wrap("aria-labelledby"));
+    const aria_label = el.getAttributeInterned("aria-label");
+    if (labelledby == null and aria_label == null) return null;
+
+    if (RenderTree.hasVisibleContent(el, frame)) return null;
+    if (!RenderTree.hasAriaHiddenText(el, frame)) return null;
+
+    if (labelledby) |ids| {
+        var aw: std.Io.Writer.Allocating = .init(frame.local_arena);
+        var it = std.mem.tokenizeAny(u8, ids, &std.ascii.whitespace);
+        var piece: std.Io.Writer.Allocating = .init(frame.local_arena);
+        while (it.next()) |id| {
+            const target = Frame.getElementByIdFromNode(el.asNode(), id) orelse continue;
+            piece.clearRetainingCapacity();
+            target.getInnerText(&piece.writer, frame) catch |err| switch (err) {
+                error.NotHtmlElement => continue,
+                error.WriteFailed => return error.WriteFailed,
+            };
+            const trimmed = std.mem.trim(u8, piece.written(), &std.ascii.whitespace);
+            if (trimmed.len == 0) continue;
+            if (aw.written().len > 0) try aw.writer.writeByte(' ');
+            try aw.writer.writeAll(trimmed);
+        }
+        if (aw.written().len > 0) return aw.written();
+    }
+
+    if (aria_label) |raw| {
+        const trimmed = std.mem.trim(u8, raw, &std.ascii.whitespace);
+        if (trimmed.len > 0) return trimmed;
+    }
+    return null;
+}
+
 /// The fence info string for a `<pre>`: the `language-*` (or `lang-*`) class
 /// on the `<pre>` itself or on a `<code>` that is its first element child.
 fn codeLanguage(pre: *Element) ?[]const u8 {
@@ -668,7 +706,14 @@ const Context = struct {
                 }
                 return;
             },
-            else => {},
+            else => {
+                if (!hidden) {
+                    if (try ariaHiddenLabelFallback(el, self.frame)) |fallback| {
+                        try self.renderText(fallback);
+                        return self.close(.{ .element = tag });
+                    }
+                }
+            },
         }
 
         return self.openContent(el, boxed, .{ .element = tag });
@@ -1647,6 +1692,71 @@ test "browser.markdown: with_frames keeps a table row whole and skips a hidden i
         \\| x  ## head one two y | z |
         \\
     , aw.written());
+}
+
+test "browser.markdown: aria-labelledby and aria-label recover text cut by aria-hidden" {
+    try testMarkdownHTML(
+        \\<p>Standard King Room</p>
+        \\<div role="group" aria-labelledby="price"><span aria-hidden="true">EUR 287</span><span id="price" aria-hidden="true">Current price EUR 287</span></div>
+        \\<p>Includes taxes and fees</p>
+    ,
+        \\
+        \\Standard King Room
+        \\Current price EUR 287
+        \\
+        \\Includes taxes and fees
+        \\
+    );
+
+    try testMarkdownHTML(
+        \\<p>Standard King Room</p>
+        \\<div role="group" aria-label="Current price EUR 287"><span aria-hidden="true">EUR 287</span></div>
+        \\<p>Includes taxes and fees</p>
+    ,
+        \\
+        \\Standard King Room
+        \\Current price EUR 287
+        \\
+        \\Includes taxes and fees
+        \\
+    );
+
+    // Text that doesn't paint has no label to recover.
+    try testMarkdownHTML(
+        \\<p>before</p>
+        \\<div style="content-visibility: hidden" aria-label="skipped"><span aria-hidden="true">x</span></div>
+        \\<div aria-label="skipped child"><span aria-hidden="true" style="content-visibility: hidden; display: inline-block">x</span></div>
+        \\<div aria-label="invisible"><span aria-hidden="true" style="visibility: hidden">x</span></div>
+        \\<div aria-label="visible again"><span aria-hidden="true" style="visibility: hidden">x<i style="visibility: visible">y</i></span></div>
+    ,
+        \\
+        \\before
+        \\visible again
+        \\
+    );
+
+    // When the referenced label is not aria-hidden, render it once with no duplication.
+    try testMarkdownHTML(
+        \\<div role="group" aria-labelledby="p2"><span aria-hidden="true">EUR 287</span><span id="p2">Current price EUR 287</span></div>
+    ,
+        \\Current price EUR 287
+        \\
+    );
+}
+
+test "browser.markdown: aria-label recovers text in an aria-hidden shadow host" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const div = try frame.window._document.createElement("div", null, frame);
+    try div.setHTMLUnsafe(
+        \\<div aria-label="EUR 287"><x-price aria-hidden="true"><template shadowrootmode="open"><span>287</span></template></x-price></div>
+    , null, frame);
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try dump(.{ .root = div.asNode() }, .{}, &aw.writer, frame);
+    try testing.expectString("EUR 287\n", aw.written());
 }
 
 test "browser.markdown: stylesheet display:none is skipped" {
