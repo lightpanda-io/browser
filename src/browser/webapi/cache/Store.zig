@@ -76,9 +76,11 @@ pub fn forOrigin(self: *Store, origin: []const u8) !*Origin {
 // Deletes the origin's caches, if it has any.
 pub fn clearOrigin(self: *Store, origin: []const u8) !void {
     const o = self.origins.get(origin) orelse return;
-    while (o.buckets.count() > 0) {
-        _ = try o.delete(o.buckets.keys()[o.buckets.count() - 1]);
+    try o.deleted.appendSlice(o.allocator, o.buckets.values());
+    for (o.buckets.values()) |bucket| {
+        bucket.clear(o.allocator);
     }
+    o.buckets.clearRetainingCapacity();
 }
 
 pub const Origin = struct {
