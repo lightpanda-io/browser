@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .sq { list-style: square inside }
+  .img { list-style: url(dot.png) none }
+  .none { list-style: none }
+  .both { list-style: none outside none }
+  .author ul { list-style-type: lower-greek }
+  .bad { list-style: disc circle }
+</style>
+<ul id=ul><li id=ul-li>a</li></ul>
+<ol id=ol><li id=ol-li>b</li></ol>
+<menu id=menu></menu><dir id=dir></dir>
+<ul><li><ul id=nested><li><ol><li><ul id=nested3></ul></li></ol></li></ul></li></ul>
+<ol type=a id=ol-a><li id=ol-a-li>c</li></ol>
+<ol type=A id=ol-upper></ol><ol type=I id=ol-roman></ol><ol type=square id=ol-square></ol><ol type=x id=ol-x></ol>
+<ul type=Circle id=ul-circle></ul><ul type=a id=ul-a></ul>
+<ul><li type=SQUARE id=li-square></li><li type=i id=li-roman></li><li type=nope id=li-nope></li></ul>
+<ul id=inline style="list-style: upper-roman"><li id=inline-li>d</li></ul>
+<ul id=sq class=sq></ul><ul id=img class=img></ul><ol id=none class=none></ol><ol id=both class=both></ol>
+<div class=author><ul id=author></ul></div>
+<ol id=bad class=bad></ol>
+<ol id=reverted style="list-style-type: revert" type=I></ol>
+<div style="list-style-type: lower-latin"><p id=inherits></p></div>
+
+<script id=list_style_type>
+{
+  // The UA style sheet's, the type attribute's presentational hint, and the
+  // list-style shorthand's (HTML §15.3.8, CSS Lists 3)
+  const type = (id) => getComputedStyle($('#' + id)).listStyleType;
+  testing.expectEqual('disc', type('ul'));
+  testing.expectEqual('disc', type('ul-li'));
+  testing.expectEqual('decimal', type('ol'));
+  testing.expectEqual('decimal', type('ol-li'));
+  testing.expectEqual('disc', type('menu'));
+  testing.expectEqual('disc', type('dir'));
+  testing.expectEqual('circle', type('nested'));
+  testing.expectEqual('square', type('nested3'));
+
+  testing.expectEqual('lower-alpha', type('ol-a'));
+  testing.expectEqual('lower-alpha', type('ol-a-li'));
+  testing.expectEqual('upper-alpha', type('ol-upper'));
+  testing.expectEqual('upper-roman', type('ol-roman'));
+  testing.expectEqual('decimal', type('ol-square'));
+  testing.expectEqual('decimal', type('ol-x'));
+  testing.expectEqual('circle', type('ul-circle'));
+  testing.expectEqual('disc', type('ul-a'));
+  testing.expectEqual('square', type('li-square'));
+  testing.expectEqual('lower-roman', type('li-roman'));
+  testing.expectEqual('disc', type('li-nope'));
+
+  testing.expectEqual('upper-roman', type('inline'));
+  testing.expectEqual('upper-roman', type('inline-li'));
+  testing.expectEqual('square', type('sq'));
+  testing.expectEqual('inside', getComputedStyle($('#sq')).listStylePosition);
+  testing.expectEqual('none', type('img'));
+  testing.expectEqual('none', type('none'));
+  testing.expectEqual('none', getComputedStyle($('#none')).listStyleImage);
+  testing.expectEqual('none', type('both'));
+  testing.expectEqual('lower-greek', type('author'));
+  testing.expectEqual('decimal', type('bad'));
+  testing.expectEqual('lower-latin', type('inherits'));
+}
+</script>

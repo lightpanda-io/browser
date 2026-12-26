@@ -1675,6 +1675,7 @@ fn uaDefaultValue(arena: Allocator, element: *Element, id: properties.Id, frame:
     const margin: bool, const side: usize = switch (id) {
         .display => return getDefaultDisplay(element),
         .color => return getDefaultColor(element),
+        .@"list-style-type" => return defaultListStyleType(element),
         .@"margin-top" => .{ true, 0 },
         .@"margin-right" => .{ true, 1 },
         .@"margin-bottom" => .{ true, 2 },
@@ -1692,6 +1693,53 @@ fn uaDefaultValue(arena: Allocator, element: *Element, id: properties.Id, frame:
         .em => arena.print("{d}em", .{edge.value}) catch null,
         // A margin's; a padding's is 0
         .auto => if (margin) "auto" else null,
+        else => null,
+    };
+}
+
+// The UA style sheet's list-style-type for `element`, and the one its type
+// attribute gives as a presentational hint (HTML §15.3.8). Null when it
+// inherits.
+fn defaultListStyleType(element: *Element) ?[]const u8 {
+    if (element._type == .svg) {
+        return null;
+    }
+    const tag = element.getTag();
+    if (tag == .ol or tag == .ul or tag == .li) {
+        if (element.getAttributeSafe(comptime .wrap("type"))) |kind| {
+            // An ol's are case-sensitive, a ul's aren't; an li takes both
+            if (tag != .ul) {
+                const ordered = std.StaticStringMap([]const u8).initComptime(.{
+                    .{ "1", "decimal" },     .{ "a", "lower-alpha" }, .{ "A", "upper-alpha" },
+                    .{ "i", "lower-roman" }, .{ "I", "upper-roman" },
+                });
+                if (ordered.get(kind)) |value| return value;
+            }
+            if (tag != .ol) {
+                inline for (.{ "none", "disc", "circle", "square" }) |keyword| {
+                    if (std.ascii.eqlIgnoreCase(kind, keyword)) return keyword;
+                }
+            }
+        }
+    }
+    return switch (tag) {
+        .ol => "decimal",
+        // disc, a circle inside another list, a square in two
+        .ul, .menu, .dir => {
+            var depth: usize = 0;
+            var parent = element.asNode().parentElement();
+            while (parent) |p| : (parent = p.asNode().parentElement()) {
+                if (p._type == .svg) continue;
+                switch (p.getTag()) {
+                    .ol, .ul, .menu, .dir => {
+                        depth += 1;
+                        if (depth == 2) return "square";
+                    },
+                    else => {},
+                }
+            }
+            return if (depth == 1) "circle" else "disc";
+        },
         else => null,
     };
 }
