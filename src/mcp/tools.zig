@@ -688,16 +688,25 @@ test "MCP - goto waitSelector returns before hanging subresource and handles err
     // Fragment navigation still waits for waitSelector rather than returning immediately.
     out.clearRetainingCapacity();
     try router.handleMessage(server, testing.arena_allocator,
-        \\{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"goto","arguments":{"url":"#section","waitSelector":"#missing-frag","timeout":150}}}
+        \\{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"goto","arguments":{"url":"#section","waitSelector":"#ready","timeout":1200}}}
     );
     try testing.expectJson(.{ .id = 4, .result = .{
+        .content = &.{.{ .type = "text", .text = "Navigated within the page (matched waitSelector \"#ready\"). HTTP 200 OK." }},
+        .isError = false,
+    } }, out.written());
+
+    out.clearRetainingCapacity();
+    try router.handleMessage(server, testing.arena_allocator,
+        \\{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"goto","arguments":{"url":"#section","waitSelector":"#missing-frag","timeout":150}}}
+    );
+    try testing.expectJson(.{ .id = 5, .result = .{
         .content = &.{.{ .type = "text", .text = "Navigated within the page (HTTP 200 OK) but waitSelector \"#missing-frag\" did not match before the timeout." }},
         .isError = true,
         ._meta = .{ .@"io.lightpanda/errorCode" = "timeout" },
     } }, out.written());
 
     const bad_selectors = [_][]const u8{ ":::", "::before", "", "   " };
-    for (bad_selectors, 5..) |sel, id| {
+    for (bad_selectors, 6..) |sel, id| {
         out.clearRetainingCapacity();
         const msg = try testing.arena_allocator.print(
             \\{{"jsonrpc":"2.0","id":{d},"method":"tools/call","params":{{"name":"goto","arguments":{{"url":"http://localhost:9582/src/browser/tests/mcp_wait_selector.html","waitSelector":"{s}","timeout":1200}}}}}}

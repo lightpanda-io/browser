@@ -323,12 +323,25 @@ fn _tick(self: *Runner, comptime is_cdp: bool, timeout_ms: u32, conditions: []Wa
             },
             .raw_done => {
                 if (condition.selector != null) {
-                    want_http_tick = true;
+                    if (network_idle) {
+                        condition.status = .{ .err = error.NotHtmlDocument };
+                    } else {
+                        want_http_tick = true;
+                    }
                 } else {
                     condition.status = .complete;
                 }
             },
-            .pre, .raw, .text, .image, .download => {
+            .text, .image, .download => {
+                if (condition.selector != null and network_idle) {
+                    condition.status = .{ .err = error.NotHtmlDocument };
+                } else if (condition.selector == null and network_idle) {
+                    condition.status = .complete;
+                } else {
+                    want_http_tick = true;
+                }
+            },
+            .pre, .raw => {
                 // Includes pending: another client may hold every connection.
                 if (condition.selector == null and network_idle) {
                     condition.status = .complete;
@@ -338,11 +351,11 @@ fn _tick(self: *Runner, comptime is_cdp: bool, timeout_ms: u32, conditions: []Wa
             },
             .html, .complete => {
                 if (condition.selector) |sel| {
-                    const found = Selector.query(sel, frame.document.asNode(), frame) catch |err| {
+                    const found = matchSelector(sel, frame) catch |err| {
                         condition.status = .{ .err = err };
                         continue;
                     };
-                    if (found != null) {
+                    if (found != null and frame._queued_navigation == null) {
                         condition.status = .complete;
                     } else {
                         want_http_tick = true;
@@ -472,6 +485,10 @@ pub fn waitForSelector(self: *Runner, frame_id: u32, input: [:0]const u8, timeou
     return match.found.?;
 }
 
+fn matchSelector(selector: WaitSelector, frame: *Frame) !?*Node.Element {
+    return Selector.query(selector, frame.document.asNode(), frame);
+}
+
 const SelectorMatch = struct {
     session: *Session,
     frame_id: u32,
@@ -481,7 +498,7 @@ const SelectorMatch = struct {
     fn met(self: *SelectorMatch) !bool {
         const page = self.session.pendingOrLivePage(self.frame_id) orelse return error.FrameNotFound;
         const frame = &page.frame;
-        self.found = try Selector.query(self.selector, frame.document.asNode(), frame);
+        self.found = try matchSelector(self.selector, frame);
         return self.found != null;
     }
 };
