@@ -10829,7 +10829,15 @@ const Grid = struct {
                             if (depth == 0 and open == null) open = i;
                             depth += 1;
                         },
-                        ')' => depth -|= 1,
+                        ')' => {
+                            depth -|= 1;
+                            // Minified, the next one can follow it:
+                            // minmax(0,1fr)minmax(0,1fr)
+                            if (depth == 0) {
+                                i += 1;
+                                break;
+                            }
+                        },
                         else => if (depth == 0 and std.ascii.isWhitespace(value[i])) break,
                     }
                 }
@@ -10845,7 +10853,9 @@ const Grid = struct {
                     count.tracks +|= 1;
                     continue;
                 }
-                const args = std.mem.trimEnd(u8, token[paren - start + 1 ..], ")");
+                // Its arguments, without its own closing parenthesis only
+                const inner = token[paren - start + 1 ..];
+                const args = if (std.mem.endsWith(u8, inner, ")")) inner[0 .. inner.len - 1] else inner;
                 const comma = std.mem.indexOfScalar(u8, args, ',') orelse continue;
                 const list = args[comma + 1 ..];
                 const times = std.mem.trim(u8, args[0..comma], &std.ascii.whitespace);
