@@ -204,16 +204,6 @@ pub const Tool = enum {
         };
     }
 
-    /// Waits for page readiness on its own, letting the recorder downgrade a
-    /// preceding `goto` to `domcontentloaded`. Exhaustive like the sibling
-    /// predicates so a new wait tool makes an explicit choice here.
-    pub fn waitsForReadiness(self: Tool) bool {
-        return switch (self) {
-            .waitForSelector, .waitForScript, .waitForState => true,
-            .goto, .evaluate, .extract, .click, .fill, .scroll, .hover, .press, .selectOption, .setChecked, .search, .markdown, .html, .screenshot, .links, .tree, .nodeDetails, .interactiveElements, .structuredData, .detectForms, .findElement, .consoleLogs, .getUrl, .getCookies, .setCookies, .getClipboard, .getEnv, .popups, .download, .pageTools, .callPageTool, .classify, .acceptCookies, .login => false,
-        };
-    }
-
     /// Calling it again can't repeat an act on the world: no click or key
     /// press that may submit a form, no page-side JavaScript, no login, no
     /// file written. A `read_only` script Runtime refuses the rest.
