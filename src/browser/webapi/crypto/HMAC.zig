@@ -37,7 +37,7 @@ const Execution = js.Execution;
 const max_generated_length = 1 << 16;
 
 pub fn init(
-    params: algorithm.Init.HmacKeyGen,
+    params: algorithm.HmacParams,
     extractable: bool,
     key_usages: []const []const u8,
     exec: *const Execution,
@@ -48,9 +48,6 @@ pub fn init(
     if (!std.ascii.eqlIgnoreCase(params.name, "HMAC")) {
         return error.NotSupported;
     }
-    // Normalization converts the dictionary's members, then the hash: an
-    // unrecognized one surfaces as NotSupportedError, before the usages.
-    const length = try lengthParam(params.length, local);
     const hash_name = try params.hash.canonical(local);
     const digest = crypto.findDigest(hash_name) catch return error.NotSupported;
 
@@ -71,7 +68,7 @@ pub fn init(
     }
 
     // In bits; by default, the block size of the hash function.
-    const bits: u32 = length orelse @intCast(crypto.EVP_MD_block_size(digest) * 8);
+    const bits: u32 = params.length orelse @intCast(crypto.EVP_MD_block_size(digest) * 8);
     if (bits == 0 or bits > max_generated_length) {
         return error.OperationError;
     }
@@ -97,14 +94,6 @@ pub fn init(
     });
 
     return local.resolvePromise(crypto_key);
-}
-
-/// HmacKeyGenParams' and HmacImportParams' optional `length`, in bits: an
-/// [EnforceRange] unsigned long, so a value outside u32 (NaN, the infinities)
-/// is a TypeError. Undefined is no length; null converts to 0.
-pub fn lengthParam(value: ?js.Value, local: *const js.Local) !?u32 {
-    const v = value orelse return null;
-    return js.enforceRange(u32, try v.toF64()) catch local.typeError("length is out of range");
 }
 
 /// Imports an HMAC key from a JWK, following the "jwk" steps of HMAC's "import
