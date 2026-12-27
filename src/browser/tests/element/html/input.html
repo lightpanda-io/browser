@@ -293,10 +293,13 @@
     await step('rangeText, same selection', () => el.setRangeText('x', el.value.length, el.value.length));
     await step('rangeText', () => el.setRangeText('y', 0, 1, 'select'));
     await step('two changes', () => { el.selectionStart = 1; el.selectionEnd = 3; });
+    // setting a value leaves the caret at its end
+    await step('rangeText, fewer bytes', () => { el.value = 'éabc'; el.setRangeText('e', 0, 1); });
+    await step('rangeText, same bytes', () => { el.value = 'ab'; el.setRangeText('é', 0, 2, 'end'); });
   }
   state.resolve(fired.join(','));
   await state.done((result) => {
-    const one = 'value:0,select:1,select again:0,direction:1,direction again:0,range:1,range again:0,start:1,end:1,rangeText, same selection:0,rangeText:1,two changes:2';
+    const one = 'value:0,select:1,select again:0,direction:1,direction again:0,range:1,range again:0,start:1,end:1,rangeText, same selection:0,rangeText:1,two changes:2,rangeText, fewer bytes:0,rangeText, same bytes:1';
     testing.expectEqual(one + ',' + one, result);
   });
 </script>

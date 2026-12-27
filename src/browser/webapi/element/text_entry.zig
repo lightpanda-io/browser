@@ -377,9 +377,7 @@ pub fn TextEntry(comptime T: type) type {
             const value_len: u32 = @intCast(CData.utf16Len(value));
             const sel_start = selectionOffsetToJs(value, self._selection_start);
             const sel_end = selectionOffsetToJs(value, self._selection_end);
-            // setValue moves the caret: a select event is for a selection
-            // that ends up other than it was before the call
-            const before = .{ self._selection_start, self._selection_end, self._selection_direction };
+            const sel_direction = self._selection_direction;
 
             // setRangeText(replacement) replaces the selection
             var start = sel_start;
@@ -436,7 +434,14 @@ pub fn TextEntry(comptime T: type) type {
             }
             const updated = try editingValue(self, frame);
             _ = try applySelectionRange(self, selectionOffsetFromJs(updated, new_start), selectionOffsetFromJs(updated, new_sel_end), .none, frame);
-            if (self._selection_start != before[0] or self._selection_end != before[1] or self._selection_direction != before[2]) {
+
+            // setValue moves the caret: a select event is for a selection that
+            // ends up other than it was before the call. Byte offsets into two
+            // different values don't compare, so this uses the JS ones.
+            if (selectionOffsetToJs(updated, self._selection_start) != sel_start or
+                selectionOffsetToJs(updated, self._selection_end) != sel_end or
+                self._selection_direction != sel_direction)
+            {
                 try frame.queueElementEvent(self.asHtml(), .select);
             }
         }
