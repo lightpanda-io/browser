@@ -109,10 +109,19 @@ pub fn abort(self: *AbortSignal, reason_: ?Reason, exec: *const Execution) !void
     // Per spec: mark all direct dependents aborted (with this signal's reason)
     // BEFORE firing any abort events. The graph is flattened at any() creation,
     // so we never need to recurse here.
+    //
+    // Marking can run JS (see markAborted), which can add dependents, so index
+    // into the live list. That JS can also reset the call_arena, so to_dispatch
+    // needs its own.
+    const arena = try exec.getArena("AbortSignal.abort");
+    defer arena.release();
+
     var to_dispatch: std.ArrayList(Dependend) = .empty;
-    for (self._dependents.items) |dep| {
+    var i: usize = 0;
+    while (i < self._dependents.items.len) : (i += 1) {
+        const dep = self._dependents.items[i];
         if (try dep.markAborted(self._reason, exec)) {
-            try to_dispatch.append(exec.call_arena, dep);
+            try to_dispatch.append(arena.allocator(), dep);
         }
     }
 
@@ -143,14 +152,24 @@ fn markAborted(self: *AbortSignal, reason_: ?Reason, exec: *const Execution) !vo
 
     // Unlike the loop in abort(), this runs for dependent signals too, so a
     // task, fetch or tool registered on an any() signal still gets rejected.
-    for (self._dependents.items) |dep| {
-        switch (dep) {
+    //
+    // Rejecting can run microtasks, so any JS: window.stop() frees the other
+    // fetches, which remove themselves from the list. Take each dependent out
+    // of the live list before aborting it, and never iterate over a slice of
+    // it. Only signals stay, for abort(); they are never removed.
+    var i: usize = 0;
+    while (i < self._dependents.items.len) {
+        if (self._dependents.items[i] == .signal) {
+            i += 1;
+            continue;
+        }
+        switch (self._dependents.orderedRemove(i)) {
             .scheduler_task => |task| task.onAbort(self._reason, exec),
             .fetch => |fetch| fetch.abort(self._reason),
             .lock_request => |lr| lr.onAbort(self._reason, exec),
             .model_context_tool => |tool| tool.onAbort(self._reason, exec),
             .model_context_call => |call| call.onAbort(self._reason, exec),
-            .signal => {},
+            .signal => unreachable,
         }
     }
 }
