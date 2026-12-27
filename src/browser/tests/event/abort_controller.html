@@ -376,8 +376,9 @@
 <script id=abortsignal_timeout_reaction_adds_dependents type=module>
   {
     // A timeout aborts outside of any script, so a rejected task's reactions
-    // run while the signal is still going through its dependents. They can add
-    // some, through a dependent that isn't aborted yet, and call native code.
+    // run before the next dependent's abort steps. Every dependent is already
+    // marked aborted by then, so any() returns an aborted signal, which never
+    // fires abort.
     const state = await testing.async();
     const timeout = AbortSignal.timeout(1);
     const fired = [];
@@ -400,8 +401,7 @@
     await state.done(() => {
       testing.expectEqual(50, added.length);
       testing.expectEqual(true, added.every((s) => s.aborted && s.reason === timeout.reason));
-      testing.expectEqual(52, fired.length);
-      testing.expectEqual('first,second,added', fired.slice(0, 3).join());
+      testing.expectEqual('first,second', fired.join());
     });
   }
 </script>

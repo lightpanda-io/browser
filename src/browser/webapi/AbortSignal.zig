@@ -39,33 +39,11 @@ pub const Proto = EventTarget;
 
 const Dependend = union(enum) {
     signal: *AbortSignal,
-    // Handled by the owning signal's markAborted (which runs for dependent
-    // signals too, unlike this union's markAborted).
     model_context_tool: *ModelContext.Tool,
     model_context_call: *ModelContext.ToolCall,
     scheduler_task: *Scheduler.Task,
     fetch: *Fetch, // The fetch removes itself when it completes.
     lock_request: *LockRequest,
-
-    // Returns false if the dependent was already aborted, in which case no
-    // abort event must be dispatched for it.
-    fn markAborted(self: Dependend, reason_: ?Reason, exec: *const Execution) !bool {
-        switch (self) {
-            .signal => |dep| {
-                if (dep._aborted) return false;
-                try dep.markAborted(reason_, exec);
-                return true;
-            },
-            .model_context_tool, .model_context_call, .scheduler_task, .fetch, .lock_request => return false,
-        }
-    }
-
-    fn dispatchAbortEvent(self: Dependend, exec: *const Execution) !void {
-        switch (self) {
-            .signal => |dep| try dep.dispatchAbortEvent(exec),
-            .model_context_tool, .model_context_call, .scheduler_task, .fetch, .lock_request => {},
-        }
-    }
 };
 
 _proto: *EventTarget,
@@ -104,36 +82,33 @@ pub fn abort(self: *AbortSignal, reason_: ?Reason, exec: *const Execution) !void
         return;
     }
 
-    try self.markAborted(reason_, exec);
+    try self.setReason(reason_, exec);
 
-    // Per spec: mark all direct dependents aborted (with this signal's reason)
-    // BEFORE firing any abort events. The graph is flattened at any() creation,
-    // so we never need to recurse here.
-    //
-    // Marking can run JS (see markAborted), which can add dependents, so index
-    // into the live list. That JS can also reset the call_arena, so to_dispatch
-    // needs its own.
+    // Running the abort steps can run JS, which can reset the call_arena.
     const arena = try exec.getArena("AbortSignal.abort");
     defer arena.release();
 
-    var to_dispatch: std.ArrayList(Dependend) = .empty;
-    var i: usize = 0;
-    while (i < self._dependents.items.len) : (i += 1) {
-        const dep = self._dependents.items[i];
-        if (try dep.markAborted(self._reason, exec)) {
-            try to_dispatch.append(arena.allocator(), dep);
-        }
-    }
+    // Per spec: mark every dependent signal before running any abort steps, so
+    // JS never sees one that isn't aborted yet. Nothing here runs JS. The graph
+    // is flattened at any() creation, so we never need to recurse.
+    var to_abort: std.ArrayList(*AbortSignal) = .empty;
+    for (self._dependents.items) |dep| switch (dep) {
+        .signal => |signal| if (!signal._aborted) {
+            try to_abort.append(arena.allocator(), signal);
+            try signal.setReason(self._reason, exec);
+        },
+        else => {},
+    };
 
-    try self.dispatchAbortEvent(exec);
-    for (to_dispatch.items) |dep| {
-        dep.dispatchAbortEvent(exec) catch |err| {
+    try self.runAbortSteps(exec);
+    for (to_abort.items) |signal| {
+        signal.runAbortSteps(exec) catch |err| {
             log.debug(.app, "abort dependent dispatch", .{ .err = err });
         };
     }
 }
 
-fn markAborted(self: *AbortSignal, reason_: ?Reason, exec: *const Execution) !void {
+fn setReason(self: *AbortSignal, reason_: ?Reason, exec: *const Execution) !void {
     self._aborted = true;
     if (reason_) |reason| {
         switch (reason) {
@@ -149,14 +124,12 @@ fn markAborted(self: *AbortSignal, reason_: ?Reason, exec: *const Execution) !vo
         dom.* = defaultReason();
         self._reason = .{ .dom = dom };
     }
+}
 
-    // Unlike the loop in abort(), this runs for dependent signals too, so a
-    // task, fetch or tool registered on an any() signal still gets rejected.
-    //
+fn runAbortSteps(self: *AbortSignal, exec: *const Execution) !void {
     // Rejecting can run microtasks, so any JS: window.stop() frees the other
     // fetches, which remove themselves from the list. Take each dependent out
-    // of the live list before aborting it, and never iterate over a slice of
-    // it. Only signals stay, for abort(); they are never removed.
+    // of the live list before aborting it.
     var i: usize = 0;
     while (i < self._dependents.items.len) {
         if (self._dependents.items[i] == .signal) {
@@ -172,6 +145,7 @@ fn markAborted(self: *AbortSignal, reason_: ?Reason, exec: *const Execution) !vo
             .signal => unreachable,
         }
     }
+    try self.dispatchAbortEvent(exec);
 }
 
 pub fn removeDependent(self: *AbortSignal, dep: Dependend) void {
