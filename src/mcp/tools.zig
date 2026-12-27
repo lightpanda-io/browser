@@ -611,6 +611,7 @@ test "MCP - --tools gates the WebMCP banner on callPageTool" {
 
     try router.handleMessage(server, testing.arena_allocator, markdown);
     try testing.expectJson(.{ .id = 3, .result = .{ .isError = false } }, out.written());
+    try testing.expectEqual("http://localhost:9582/src/browser/tests/webmcp/page_tools.html", server.active_session.session.currentFrame().?.url);
     try testing.expectEqual(null, std.mem.find(u8, out.written(), "WebMCP tools"));
     try testing.expectEqual(null, std.mem.find(u8, out.written(), "callPageTool"));
     out.clearRetainingCapacity();
