@@ -240,6 +240,8 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
             var ft: FetchTerminator = .{};
             try sighandler.on(FetchTerminator.terminate, .{&ft});
             if (opts.terminate_ms) |ms| {
+                // A zero interval disarms setitimer.
+                if (ms > 0) fetch_opts.terminate_deadline_ms = lp.datetime.milliTimestamp(.boot) + ms;
                 try sighandler.deadline(ms);
             }
 

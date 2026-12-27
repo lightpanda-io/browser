@@ -169,6 +169,8 @@ fn Once(comptime f: fn () void) type {
 
 pub const FetchOpts = struct {
     wait_ms: u32 = 5000,
+    /// Absolute .boot deadline armed by the CLI before starting the worker.
+    terminate_deadline_ms: ?u64 = null,
     wait_until: ?Config.WaitUntil = null,
     wait_script: ?[:0]const u8 = null,
     inject_script: std.ArrayList([]const u8) = .empty,
@@ -216,6 +218,15 @@ fn resolveWaitUntil(opts: FetchOpts) ?Config.WaitUntil {
     return null;
 }
 
+// SIGALRM can fire before the worker registers its browser, or the wait
+// can expire before the signal thread sets the flag read by writeResults.
+fn terminateIfExpired(browser: *Browser, opts: FetchOpts) void {
+    const deadline = opts.terminate_deadline_ms orelse return;
+    if (datetime.milliTimestamp(.boot) >= deadline and !browser.env.terminatePending()) {
+        browser.env.requestTerminate();
+    }
+}
+
 fn remainingMs(timer: std.Io.Timestamp, budget_ms: u32) u32 {
     return budget_ms -| @as(u32, @intCast(timer.untilNow(io, .boot).toMilliseconds()));
 }
@@ -249,6 +260,8 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
 
     // Stash scripts user want to inject.
     session.inject_scripts = opts.inject_script.items;
+
+    terminateIfExpired(browser, opts);
 
     // One page per url. `PageHandle.frame()` always re-resolves the live frame,
     // so the handles stay valid across navigate / wait. The Runner's wait paths
@@ -309,9 +322,21 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
 
     const timer: std.Io.Timestamp = .now(io, .boot);
 
+    const wait_ms: u32 = if (opts.terminate_deadline_ms) |deadline|
+        @intCast(@min(opts.wait_ms, deadline -| datetime.milliTimestamp(.boot)))
+    else
+        opts.wait_ms;
+
     if (resolveWaitUntil(opts)) |wu| {
-        try runner.waitForAll(opts.wait_ms, .{ .until = wu });
+        try runner.waitForAll(wait_ms, .{ .until = wu });
     }
+
+    // waitForAll clears its sync deadline. Condition waits tick directly,
+    // so bound parser-blocking requests made inside those ticks too.
+    if (opts.terminate_deadline_ms) |deadline| {
+        browser.http_client.setWaitDeadline(deadline);
+    }
+    defer if (opts.terminate_deadline_ms != null) browser.http_client.setWaitDeadline(null);
 
     // One slot per page; the first failure sticks.
     const errors = try session.arena.allocator().alloc(?anyerror, pages.items.len);
@@ -324,7 +349,7 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
                 err.* = error.FrameClosed;
                 continue;
             };
-            const remaining = remainingMs(timer, opts.wait_ms);
+            const remaining = remainingMs(timer, wait_ms);
             _ = runner.waitForSelector(frame._frame_id, selector, remaining) catch |e| {
                 err.* = e;
             };
@@ -338,7 +363,7 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
                 err.* = error.FrameClosed;
                 continue;
             };
-            const remaining = remainingMs(timer, opts.wait_ms);
+            const remaining = remainingMs(timer, wait_ms);
             runner.waitForScript(frame._frame_id, wait_script, remaining) catch |e| {
                 err.* = e;
             };
@@ -380,10 +405,11 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
     const alternates = try session.arena.allocator().alloc(bool, pages.items.len);
     @memset(alternates, false);
     if (opts.markdown_alternate) {
-        const remaining = remainingMs(timer, opts.wait_ms);
+        const remaining = remainingMs(timer, wait_ms);
         try followMarkdownAlternates(session, pages.items, errors, remaining, alternates);
     }
 
+    terminateIfExpired(browser, opts);
     try writeResults(app, opts, pages.items, errors, alternates);
 
     var failed = false;
@@ -815,6 +841,29 @@ test "dumpContent: structured_data" {
         .meta = .{ .language = "en", .title = "Blue Kettle" },
         .links = .{ .canonical = "http://127.0.0.1:9582/products/blue-kettle" },
     }, aw.written());
+}
+
+test "fetch: a parser-blocking script cannot outlast the selector deadline" {
+    var browser: Browser = undefined;
+    try browser.init(testing.test_app, .{});
+    defer browser.deinit();
+
+    var output: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    const start = datetime.milliTimestamp(.boot);
+    try testing.expectError(error.PageFailed, fetch(testing.test_app, &browser, &.{
+        "http://localhost:9582/goto_timeout/page.html?delay_ms=1500",
+    }, .{
+        .terminate_deadline_ms = start + 300,
+        .wait_selector = "#missing",
+        .dump = .{},
+        .dump_mode = .html,
+        .json = true,
+        .writer = &output.writer,
+    }));
+    try testing.expect(datetime.milliTimestamp(.boot) - start < 1200);
+    try testing.expect(std.mem.find(u8, output.written(), "\"terminated\":true") != null);
+    try testing.expect(std.mem.find(u8, output.written(), "pending") != null);
+    try testing.expect(std.mem.find(u8, output.written(), "\"error\":\"Timeout\"") != null);
 }
 
 test "fetch: resolveWaitUntil" {
