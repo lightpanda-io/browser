@@ -271,7 +271,13 @@ fn dispatchBrowserTool(
     if (Server.clearTerminated(active) == .heap_limit) {
         return sendToolResult(server, id, terminatedResult(.heap_limit));
     }
-    var result = browser_tools.call(arena, active.session, &active.registry, name, arguments, .{ .inline_image = true, .nav_note = true, .page_tools_seen = &active.page_tools_seen, .tree_seen = &active.tree_seen, .source = .mcp }) catch |err| {
+    // Only advertise WebMCP tools when callPageTool is enabled; otherwise --tools
+    // exclusions would still surface untrusted page tool descriptions and point at a disabled tool.
+    const page_tools_seen = if (server.enabled_tools.isSet(comptime indexOf(@tagName(BrowserTool.callPageTool)).?))
+        &active.page_tools_seen
+    else
+        null;
+    var result = browser_tools.call(arena, active.session, &active.registry, name, arguments, .{ .inline_image = true, .nav_note = true, .page_tools_seen = page_tools_seen, .tree_seen = &active.tree_seen, .source = .mcp }) catch |err| {
         switch (Server.clearTerminated(active)) {
             .none => {},
             else => |kind| return sendToolResult(server, id, terminatedResult(kind)),
@@ -572,6 +578,58 @@ test "MCP - --tools exposes only the tools it names" {
         try testing.expect(std.mem.find(u8, out.written(), "--tools") != null);
         out.clearRetainingCapacity();
     }
+}
+
+test "MCP - --tools gates the WebMCP banner on callPageTool" {
+    var out: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    const server = try testLoadPage("about:blank", &out.writer);
+    defer server.deinit();
+
+    const goto =
+        \\{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"goto","arguments":{"url":"http://localhost:9582/src/browser/tests/webmcp/page_tools.html"}}}
+    ;
+    const goto_blank =
+        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"goto","arguments":{"url":"about:blank"}}}
+    ;
+    const markdown =
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"markdown","arguments":{"url":"http://localhost:9582/src/browser/tests/webmcp/page_tools.html"}}}
+    ;
+    const page_tools =
+        \\{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"pageTools","arguments":{}}}
+    ;
+
+    server.enabled_tools = try parseEnabled("goto,markdown");
+    try router.handleMessage(server, testing.arena_allocator, goto);
+    try testing.expectJson(.{ .id = 1, .result = .{ .isError = false } }, out.written());
+    try testing.expectEqual(null, std.mem.find(u8, out.written(), "WebMCP tools"));
+    try testing.expectEqual(null, std.mem.find(u8, out.written(), "callPageTool"));
+    out.clearRetainingCapacity();
+
+    try router.handleMessage(server, testing.arena_allocator, goto_blank);
+    try testing.expectJson(.{ .id = 2, .result = .{ .isError = false } }, out.written());
+    out.clearRetainingCapacity();
+
+    try router.handleMessage(server, testing.arena_allocator, markdown);
+    try testing.expectJson(.{ .id = 3, .result = .{ .isError = false } }, out.written());
+    try testing.expectEqual(null, std.mem.find(u8, out.written(), "WebMCP tools"));
+    try testing.expectEqual(null, std.mem.find(u8, out.written(), "callPageTool"));
+    out.clearRetainingCapacity();
+
+    server.enabled_tools = try parseEnabled("goto,pageTools");
+    try router.handleMessage(server, testing.arena_allocator, goto);
+    try testing.expectJson(.{ .id = 1, .result = .{ .isError = false } }, out.written());
+    try testing.expectEqual(null, std.mem.find(u8, out.written(), "WebMCP tools"));
+    out.clearRetainingCapacity();
+
+    try router.handleMessage(server, testing.arena_allocator, page_tools);
+    try testing.expectJson(.{ .id = 4, .result = .{ .isError = false } }, out.written());
+    try testing.expect(std.mem.find(u8, out.written(), "greet") != null);
+    out.clearRetainingCapacity();
+
+    server.enabled_tools = try parseEnabled("goto,callPageTool");
+    try router.handleMessage(server, testing.arena_allocator, goto);
+    try testing.expectJson(.{ .id = 1, .result = .{ .isError = false } }, out.written());
+    try testing.expect(std.mem.find(u8, out.written(), "The page registers WebMCP tools; callPageTool runs one:") != null);
 }
 
 test "MCP - --tools rejects a name that is not a tool" {
