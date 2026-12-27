@@ -85,12 +85,13 @@ browser_context_id_gen: BrowserContextIdGen = .{},
 
 // Sessions from Target.attachToBrowserTarget, one per call. Distinct from
 // the page sessions (BrowserContext.attached_sessions) as they target the
-// browser itself and outlive any browser context.
-browser_sessions: std.StringArrayHashMapUnmanaged(void) = .empty,
+// browser itself and outlive any browser context. The value is the session it
+// was attached through, null for the connection itself.
+browser_sessions: std.StringArrayHashMapUnmanaged(?[]const u8) = .empty,
 
-// Owns the browser session ids until the connection closes: page sessions
-// attached through a browser session, and the download events it asked for,
-// keep its id after it detaches.
+// Owns the browser session ids, and their parents', until the connection
+// closes: page sessions attached through a browser session, and the download
+// events it asked for, keep its id after it detaches.
 browser_session_arena: std.heap.ArenaAllocator,
 
 browser_context: ?BrowserContext,
