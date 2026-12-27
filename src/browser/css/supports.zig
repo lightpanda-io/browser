@@ -17,8 +17,9 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 //! `<supports-condition>` evaluation, for CSS.supports(). A declaration is
-//! supported when we know its property; its value isn't validated, we don't
-//! have a grammar for most properties.
+//! supported when we know its property and, for the properties whose values
+//! are only keywords (display, position…), its words are theirs; other values
+//! aren't validated, we don't have a grammar for most properties.
 
 const std = @import("std");
 
@@ -42,7 +43,53 @@ pub fn declaration(name: []const u8, value: []const u8) bool {
     if (name.len > buf.len) {
         return false;
     }
-    return properties.isKnown(std.ascii.lowerString(&buf, name));
+    const lower = std.ascii.lowerString(&buf, name);
+    return properties.isKnown(lower) and keywordValue(lower, value);
+}
+
+// A keyword-only property's value is supported when each of its words is
+// one of the property's (`display: nonsense` isn't), or it is a CSS-wide
+// keyword. A function (var(), env()) can't be known here: supported. Other
+// properties' values aren't checked.
+fn keywordValue(name: []const u8, value: []const u8) bool {
+    const allowed = keywordsOf(name) orelse return true;
+    var tokenizer: Tokenizer = .{ .input = value };
+    var words: usize = 0;
+    var wide = false;
+    while (tokenizer.next()) |token| {
+        switch (token) {
+            .white_space, .comment => {},
+            .function => return true,
+            .ident => |word| {
+                if (css_wide.has(word)) {
+                    wide = true;
+                } else if (allowed.has(word) == false) {
+                    return false;
+                }
+                words += 1;
+            },
+            else => return false,
+        }
+    }
+    // A CSS-wide keyword stands alone
+    return words > 0 and (wide == false or words == 1);
+}
+
+fn keywordsOf(name: []const u8) ?*const KeywordSet {
+    const map = std.StaticStringMap(*const KeywordSet).initComptime(.{
+        .{ "display", &display_keywords },
+        .{ "position", &position_keywords },
+        .{ "float", &float_keywords },
+        .{ "clear", &clear_keywords },
+        .{ "visibility", &visibility_keywords },
+        .{ "box-sizing", &box_sizing_keywords },
+        .{ "overflow", &overflow_keywords },
+        .{ "overflow-x", &overflow_keywords },
+        .{ "overflow-y", &overflow_keywords },
+        .{ "flex-direction", &flex_direction_keywords },
+        .{ "flex-wrap", &flex_wrap_keywords },
+    });
+    return map.get(name);
 }
 
 /// CSS.supports(conditionText).
@@ -223,6 +270,54 @@ fn singleAtKeyword(text: []const u8) ?[]const u8 {
 
 const KeywordSet = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase);
 
+const css_wide = KeywordSet.initComptime(.{
+    .{ "initial", {} },
+    .{ "inherit", {} },
+    .{ "unset", {} },
+    .{ "revert", {} },
+    .{ "revert-layer", {} },
+});
+
+// The words of display's one, two and three keyword forms (`inline flex`,
+// `block flow-root`) and its legacy single keywords; how they combine isn't
+// checked.
+const display_keywords = KeywordSet.initComptime(.{
+    .{ "none", {} },               .{ "contents", {} },            .{ "block", {} },
+    .{ "inline", {} },             .{ "flow", {} },                .{ "flow-root", {} },
+    .{ "inline-block", {} },       .{ "list-item", {} },           .{ "flex", {} },
+    .{ "inline-flex", {} },        .{ "grid", {} },                .{ "inline-grid", {} },
+    .{ "table", {} },              .{ "inline-table", {} },        .{ "table-row-group", {} },
+    .{ "table-header-group", {} }, .{ "table-footer-group", {} },  .{ "table-row", {} },
+    .{ "table-cell", {} },         .{ "table-column-group", {} },  .{ "table-column", {} },
+    .{ "table-caption", {} },      .{ "ruby", {} },                .{ "ruby-text", {} },
+    .{ "math", {} },               .{ "-webkit-box", {} },         .{ "-webkit-inline-box", {} },
+    .{ "-webkit-flex", {} },       .{ "-webkit-inline-flex", {} },
+});
+const position_keywords = KeywordSet.initComptime(.{
+    .{ "static", {} }, .{ "relative", {} }, .{ "absolute", {} }, .{ "fixed", {} }, .{ "sticky", {} }, .{ "-webkit-sticky", {} },
+});
+const float_keywords = KeywordSet.initComptime(.{
+    .{ "none", {} }, .{ "left", {} }, .{ "right", {} }, .{ "inline-start", {} }, .{ "inline-end", {} },
+});
+const clear_keywords = KeywordSet.initComptime(.{
+    .{ "none", {} }, .{ "left", {} }, .{ "right", {} }, .{ "both", {} }, .{ "inline-start", {} }, .{ "inline-end", {} },
+});
+const visibility_keywords = KeywordSet.initComptime(.{
+    .{ "visible", {} }, .{ "hidden", {} }, .{ "collapse", {} },
+});
+const box_sizing_keywords = KeywordSet.initComptime(.{
+    .{ "content-box", {} }, .{ "border-box", {} },
+});
+const overflow_keywords = KeywordSet.initComptime(.{
+    .{ "visible", {} }, .{ "hidden", {} }, .{ "clip", {} }, .{ "scroll", {} }, .{ "auto", {} }, .{ "overlay", {} },
+});
+const flex_direction_keywords = KeywordSet.initComptime(.{
+    .{ "row", {} }, .{ "row-reverse", {} }, .{ "column", {} }, .{ "column-reverse", {} },
+});
+const flex_wrap_keywords = KeywordSet.initComptime(.{
+    .{ "nowrap", {} }, .{ "wrap", {} }, .{ "wrap-reverse", {} },
+});
+
 // The keyword lists match what Chrome 151 reports as supported.
 const font_formats = KeywordSet.initComptime(.{
     .{ "collection", {} },
@@ -312,6 +407,21 @@ test "supports: condition" {
         .{ "not (color: red)", false },
         .{ "not(color: red)", false },
         .{ "(foobar)", false },
+        // A keyword-only property's value is checked
+        .{ "(display: grid)", true },
+        .{ "(display: inline flex)", true },
+        .{ "(display: -webkit-flex)", true },
+        .{ "(display: -webkit-inline-flex)", true },
+        .{ "(display: nonsense)", false },
+        .{ "(display: block nonsense)", false },
+        .{ "(display: 12px)", false },
+        .{ "(display: inherit)", true },
+        .{ "(display: inherit block)", false },
+        .{ "(display: var(--d))", true },
+        .{ "(position: sticky)", true },
+        .{ "(position: middle)", false },
+        .{ "(overflow: hidden clip)", true },
+        .{ "not (display: nonsense)", true },
         .{ "unknownproperty: blah", false },
         .{ "unicode-range: U+0-7F", false },
         .{ "(color: red; display: block)", false },

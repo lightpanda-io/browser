@@ -453,7 +453,7 @@ fn lastComponentStart(entry: []const u8) usize {
 fn lengthPx(value: []const u8, viewport: Viewport) ?f64 {
     const width: f64 = @floatFromInt(viewport.width);
     const height: f64 = @floatFromInt(viewport.height);
-    if (std.ascii.startsWithIgnoreCase(value, "calc(")) {
+    if (Calc.isCalc(value)) {
         var parser: Calc.Parser = .{ .tokenizer = .{ .input = value } };
         const calc = parser.calc() orelse return null;
         if (calc.number or parser.nextToken() != null or calc.terms[@backingInt(Calc.Term.percent)] != 0) {

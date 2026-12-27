@@ -36,6 +36,8 @@ registry: *NodeRegistry,
 env: lp.js.Env,
 context: v8.Global,
 has_context: bool,
+page_ctor: v8.Global,
+has_page_ctor: bool,
 call_arena: std.heap.ArenaAllocator,
 primitive_data: [scriptable_tool_count]PrimitiveData,
 console_data: [std.enums.values(ConsoleMethod).len]ConsoleData,
@@ -85,6 +87,15 @@ const PrimitiveData = struct {
     tool: BrowserTool,
 };
 
+const PendingSelector = struct {
+    arena: std.heap.ArenaAllocator,
+    parsed: lp.Session.Runner.WaitSelector,
+
+    fn deinit(self: *PendingSelector) void {
+        self.arena.deinit();
+    }
+};
+
 /// An async `goto` not yet settled. The resolver and receiver (`this`) are
 /// Globals so they survive the microtask drains between driver iterations.
 const PendingGoto = struct {
@@ -96,8 +107,11 @@ const PendingGoto = struct {
     until: lp.Config.WaitUntil,
     /// `datetime.milliTimestamp(.awake)` at start, for telemetry.
     started_ms: u64,
+    selector: ?PendingSelector = null,
 
     fn reset(self: *PendingGoto) void {
+        if (self.selector) |*ps| ps.deinit();
+        self.selector = null;
         v8.v8__Global__Reset(&self.resolver);
         v8.v8__Global__Reset(&self.receiver);
     }
@@ -121,7 +135,7 @@ const PendingEvaluate = struct {
 
 /// What reporting an evaluate needs once it settles.
 const EvaluateCall = struct {
-    frame_id: u32,
+    frame_id: ?u32,
     args: ?std.json.Value,
     /// `datetime.milliTimestamp(.awake)` at start, for telemetry.
     started_ms: u64,
@@ -191,6 +205,8 @@ pub fn init(
         .env = undefined,
         .context = undefined,
         .has_context = false,
+        .page_ctor = undefined,
+        .has_page_ctor = false,
         .call_arena = .init(allocator),
         .primitive_data = undefined,
         .console_data = undefined,
@@ -275,6 +291,10 @@ fn createContext(self: *Runtime) InitError!void {
 }
 
 fn resetContext(self: *Runtime) void {
+    if (self.has_page_ctor) {
+        v8.v8__Global__Reset(&self.page_ctor);
+        self.has_page_ctor = false;
+    }
     if (!self.has_context) return;
     v8.v8__Global__Reset(&self.context);
     self.env.isolate.notifyContextDisposed();
@@ -313,6 +333,8 @@ fn installPage(self: *Runtime, context: *const v8.Context, global: *const v8.Obj
 
     const func = v8.v8__FunctionTemplate__GetFunction(template, context) orelse
         return error.RuntimeInitFailed;
+    v8.v8__Global__New(isolate.handle, func, &self.page_ctor);
+    self.has_page_ctor = true;
     try self.setObjectProperty(context, global, "Page", @ptrCast(func));
 }
 
@@ -563,8 +585,13 @@ fn closeCallback(info_handle: ?*const v8.FunctionCallbackInfo) callconv(.c) void
     self.invokeClose(info);
 }
 
+fn popupsCallback(info_handle: ?*const v8.FunctionCallbackInfo) callconv(.c) void {
+    const info, const self = callbackData(Runtime, info_handle) orelse return;
+    self.invokePopups(info);
+}
+
 /// `new Page()`: attach a method for every scriptable tool (including `goto`) plus
-/// `close`. `__lpFrameId` is left unset until the first `goto` navigates the page.
+/// `page_methods`. `__lpFrameId` is left unset until the first `goto` navigates the page.
 fn construct(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
     if (!v8.v8__FunctionCallbackInfo__IsConstructCall(info)) {
         return self.throwTypeError("Page must be called with new");
@@ -595,7 +622,15 @@ const PageMethod = struct {
 /// The page methods besides the scriptable tools.
 pub const page_methods = [_]PageMethod{
     .{ .name = "close", .callback = closeCallback, .summary = "Stales the handle, so later calls on it fail. The page itself is reclaimed on the next `goto` or at script end.", .returns = "Nothing" },
+    .{ .name = "popups", .callback = popupsCallback, .summary = "Returns `Page` handles for other live popups in this page's tab group (excluding the receiver and opener). This handle stays on its own tab. Closing a returned handle with `close()` only stales the handle; the tab stays open.", .returns = "Array of `Page`" },
 };
+
+pub fn isPageMethod(name: []const u8) bool {
+    for (page_methods) |m| {
+        if (std.mem.eql(u8, m.name, name)) return true;
+    }
+    return false;
+}
 
 /// Property carrying a page handle's claim on a live frame. Numeric while the
 /// page is navigated; absent/undefined once never-navigated or closed.
@@ -608,6 +643,44 @@ fn invokeClose(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
     const context = v8.v8__Isolate__GetCurrentContext(self.env.isolate.handle) orelse return;
     const this = v8.v8__FunctionCallbackInfo__This(info) orelse return;
     self.setObjectProperty(context, this, frame_id_key, self.env.isolate.initUndefined()) catch {};
+}
+
+/// `page.popups()`: return live `Page` handles for other popups in this page's
+/// tab group (excluding the receiver and opener). The opener handle stays bound
+/// to its own tab.
+fn invokePopups(self: *Runtime, info: *const v8.FunctionCallbackInfo) void {
+    const context = v8.v8__Isolate__GetCurrentContext(self.env.isolate.handle) orelse {
+        self.throwError("internal: missing callback context");
+        return;
+    };
+    const frame_id = self.checkedReceiverFrame(context, info) catch return;
+
+    var popup_ids: std.ArrayList(u32) = .empty;
+    defer popup_ids.deinit(self.allocator);
+
+    if (self.session.findFrameByFrameId(frame_id)) |frame| {
+        const owner = self.session.popupOwner(frame.page);
+        for (owner.popups.items) |popup_id| {
+            if (popup_id == frame_id) continue;
+            if (self.session.findFrameByFrameId(popup_id) == null) continue;
+            popup_ids.append(self.allocator, popup_id) catch return self.throwError("out of memory");
+        }
+    }
+
+    const arr = v8.v8__Array__New(self.env.isolate.handle, @intCast(popup_ids.items.len)) orelse
+        return self.throwError("internal: array alloc failed");
+    const ctor: *const v8.Function = @ptrCast(v8.v8__Global__Get(&self.page_ctor, self.env.isolate.handle) orelse
+        return self.throwError("internal: missing Page constructor"));
+    for (popup_ids.items, 0..) |popup_id, i| {
+        const page_obj = v8.v8__Function__NewInstance(ctor, context, 0, null) orelse
+            return self.throwError("failed to construct popup page");
+        self.bindFrameId(context, page_obj, popup_id) catch
+            return self.throwError("internal: page bind failed");
+        var out: v8.MaybeBool = undefined;
+        v8.v8__Object__SetAtIndex(@ptrCast(arr), context, @intCast(i), @ptrCast(page_obj), &out);
+        if (!out.has_value or !out.value) return self.throwError("internal: array set failed");
+    }
+    self.setReturnValue(info, @ptrCast(arr));
 }
 
 fn statusCallback(info_handle: ?*const v8.FunctionCallbackInfo) callconv(.c) void {
@@ -662,11 +735,18 @@ fn invoke(self: *Runtime, tool: BrowserTool, info: *const v8.FunctionCallbackInf
     };
 
     switch (result) {
-        .ok => |text| {
-            if (!tool.returnsJson()) return self.setReturnString(info, text);
-            const json = if (tool == .extract) self.normalizeExtractReturnJson(arena, text) catch |err| switch (err) {
+        .ok => |ok| {
+            if (ok.warning) |warning| {
+                const msg = if (std.mem.startsWith(u8, warning, "extract: "))
+                    arena.print("warning: page.{s}", .{warning}) catch return self.throwError("out of memory")
+                else
+                    warning;
+                self.writeConsoleLine(.warn, msg);
+            }
+            if (!tool.returnsJson()) return self.setReturnString(info, ok.text);
+            const json = if (tool == .extract) self.normalizeExtractReturnJson(arena, ok.text) catch |err| switch (err) {
                 error.OutOfMemory => return self.throwError("out of memory"),
-            } else text;
+            } else ok.text;
             self.setReturnJson(context, info, json);
         },
         .fail => |message| self.throwError(message),
@@ -692,20 +772,24 @@ fn invokeGoto(
     const this = v8.v8__FunctionCallbackInfo__This(info) orelse
         return self.rejectResolver(context, resolver, "navigation failed");
 
+    const started_ms = lp.datetime.milliTimestamp(.awake);
+    var selector_arena: std.heap.ArenaAllocator = .init(self.allocator);
+    defer selector_arena.deinit();
+
     // Non-null on a re-goto: startGoto replaces only that page, not its siblings.
     const receiver_frame_id = self.receiverFrameId(context, info);
     // startGoto is browser-side work; run it under the browser's isolate.
     // Settle the resolver only after the block: a `return` inside it runs
     // script-isolate work before the deferred exit.
-    const started_ms = lp.datetime.milliTimestamp(.awake);
     const maybe_started: browser_tools.ToolError!browser_tools.StartedGoto = blk: {
         self.session.browser.env.isolate.enter();
         defer self.session.browser.env.isolate.exit();
-        break :blk browser_tools.startGoto(arena, self.session, self.registry, args, receiver_frame_id);
+        break :blk browser_tools.startGoto(arena, selector_arena.allocator(), self.session, self.registry, args, receiver_frame_id);
     };
     const started = switch (maybe_started catch |err| {
+        const message = if (err == error.OutOfMemory) "out of memory" else "navigation failed";
         self.recordGoto(browser_tools.errorOutcome(err), started_ms);
-        return self.rejectResolver(context, resolver, "navigation failed");
+        return self.rejectResolver(context, resolver, message);
     }) {
         .started => |started| started,
         .invalid => |message| {
@@ -721,7 +805,9 @@ fn invokeGoto(
         .deadline_ms = self.elapsedMs() + started.timeout_ms,
         .until = started.until,
         .started_ms = started_ms,
+        .selector = if (started.selector) |parsed| .{ .arena = selector_arena, .parsed = parsed } else null,
     };
+    if (pending.selector != null) selector_arena = .init(self.allocator);
     v8.v8__Global__New(self.env.isolate.handle, resolver, &pending.resolver);
     v8.v8__Global__New(self.env.isolate.handle, this, &pending.receiver);
     self.pending_gotos.append(self.allocator, pending) catch {
@@ -742,7 +828,7 @@ fn invokeEvaluate(self: *Runtime, context: *const v8.Context, info: *const v8.Fu
     const arena = arena_state.allocator();
 
     const args = self.checkedArgs(arena, context, .evaluate, info) catch return;
-    const frame_id = self.checkedReceiverFrame(context, info) catch return;
+    const frame_id = self.receiverFrameId(context, info);
 
     const resolver = v8.v8__Promise__Resolver__New(context) orelse
         return self.throwError("internal: resolver alloc failed");
@@ -753,19 +839,31 @@ fn invokeEvaluate(self: *Runtime, context: *const v8.Context, info: *const v8.Fu
     var call: EvaluateCall = .{ .frame_id = frame_id, .args = args, .started_ms = lp.datetime.milliTimestamp(.awake) };
     // Settle the resolver only after the block, as in `invokeGoto`.
     const maybe_started: browser_tools.ToolError!browser_tools.StartedEvaluate = blk: {
-        self.session.setToolFrameOverride(frame_id);
-        defer self.session.setToolFrameOverride(null);
         self.session.browser.env.isolate.enter();
         defer self.session.browser.env.isolate.exit();
-        break :blk browser_tools.startEvaluate(arena, self.session, self.registry, args);
+        break :blk browser_tools.startEvaluate(arena, self.session, self.registry, args, frame_id);
     };
     const started = maybe_started catch |err|
         return self.settleEvaluate(context, resolver, arena, call, err);
 
-    switch (started) {
+    call.frame_id = started.frame_id;
+    const frame_changed = started.frame_id != null and started.frame_id != frame_id;
+    if (frame_changed) {
+        const new_frame_id = started.frame_id.?;
+        const bound = if (v8.v8__FunctionCallbackInfo__This(info)) |this|
+            if (self.bindFrameId(context, this, new_frame_id)) |_| true else |_| false
+        else
+            false;
+        if (!bound) {
+            if (started.state == .pending) self.abandonEvaluate(&started.state.pending);
+            self.closeUnboundGotoPage(new_frame_id);
+            return self.settleEvaluate(context, resolver, arena, call, error.InternalError);
+        }
+    }
+
+    switch (started.state) {
         .done => |result| self.settleEvaluate(context, resolver, arena, call, result),
         .pending => |handle| {
-            call.frame_id = handle.frame_id;
             var pending: PendingEvaluate = .{
                 .handle = handle,
                 .resolver = undefined,
@@ -909,7 +1007,11 @@ fn driveAsync(self: *Runtime, context: *const v8.Context, try_catch: *const v8.T
         };
         var soonest: u64 = std.math.maxInt(u64);
         for (self.pending_gotos.items, conditions[0..goto_count]) |pending, *condition| {
-            condition.* = .{ .frame_id = pending.frame_id, .until = pending.until };
+            condition.* = .{
+                .frame_id = pending.frame_id,
+                .until = pending.until,
+                .selector = if (pending.selector) |ps| ps.parsed else null,
+            };
             soonest = @min(soonest, pending.deadline_ms);
         }
         for (self.pending_evaluates.items, conditions[goto_count..]) |pending, *condition| {
@@ -948,14 +1050,14 @@ fn driveAsync(self: *Runtime, context: *const v8.Context, try_catch: *const v8.T
             break;
         }
 
-        self.settleCompleted(context, conditions[0..goto_count]);
+        const settled_goto = self.settleCompleted(context, conditions[0..goto_count]);
         const settled_evaluate = self.settleEvaluates(context);
         self.env.performIsolateMicrotasks();
 
-        // Only page promises left, and none moved: the tick returns at once
-        // when the page has nothing due, so wait here rather than spin, as
-        // `Runner.waitUntil` does.
-        if (!settled_evaluate and goto_count == 0 and self.pending_evaluates.items.len > 0) {
+        // When nothing settled and the tick returned a wait hint (for example
+        // an idle page waiting on a `waitSelector` timer or page promise),
+        // sleep here rather than spinning CPU.
+        if (!settled_goto and !settled_evaluate and self.pending_gotos.items.len == goto_count and (goto_count > 0 or self.pending_evaluates.items.len > 0)) {
             const sleep_ms: u32 = @intCast(@min(until_soonest_ms, idle_ms));
             if (sleep_ms > 0) lp.io.sleep(.fromMilliseconds(sleep_ms), .awake) catch {};
         }
@@ -967,7 +1069,7 @@ fn driveAsync(self: *Runtime, context: *const v8.Context, try_catch: *const v8.T
 
 /// Settle each pending goto that finished or timed out, compacting survivors back
 /// in place. `conditions[i]` lines up with `pending_gotos.items[i]` (same pass).
-fn settleCompleted(self: *Runtime, context: *const v8.Context, conditions: []const lp.Session.Runner.WaitCondition) void {
+fn settleCompleted(self: *Runtime, context: *const v8.Context, conditions: []const lp.Session.Runner.WaitCondition) bool {
     const now_ms = self.elapsedMs();
     var write: usize = 0;
     for (conditions, 0..) |condition, i| {
@@ -993,7 +1095,9 @@ fn settleCompleted(self: *Runtime, context: *const v8.Context, conditions: []con
             write += 1;
         }
     }
+    const settled_any = write != self.pending_gotos.items.len;
     self.pending_gotos.shrinkRetainingCapacity(write);
+    return settled_any;
 }
 
 const Outcome = enum { loaded, failed, timed_out };
@@ -1034,7 +1138,8 @@ fn settlePending(self: *Runtime, context: *const v8.Context, pending: *PendingGo
             if (outcome == .loaded) {
                 self.resolveResolver(context, resolver, @ptrCast(this));
             } else {
-                self.rejectResolver(context, resolver, "navigation timed out");
+                const timeout_msg = if (pending.selector != null) "navigation timed out waiting for selector" else "navigation timed out";
+                self.rejectResolver(context, resolver, timeout_msg);
             }
         },
         .failed => {
@@ -1170,7 +1275,10 @@ fn writeConsoleLine(self: *Runtime, method: ConsoleMethod, line: []const u8) voi
 }
 
 const PrimitiveResult = union(enum) {
-    ok: []const u8,
+    ok: struct {
+        text: []const u8,
+        warning: ?[]const u8 = null,
+    },
     fail: []const u8,
 };
 
@@ -1189,7 +1297,7 @@ fn callTool(
     };
 
     if (result.is_error) return .{ .fail = result.text };
-    return .{ .ok = result.text };
+    return .{ .ok = .{ .text = result.text, .warning = result.warning } };
 }
 
 /// `buildArgs`, with its failures already thrown into the script.
@@ -2280,6 +2388,83 @@ test "agent script runtime: extract tolerates list selectors that match nothing"
     );
 }
 
+test "agent script runtime: extract warns on partial selector misses" {
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    var sink: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer sink.deinit();
+    runtime.console_sink = &sink.writer;
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\await page.evaluate("const d = document.createElement('div'); d.id = 'empty'; document.body.append(d);");
+        \\// All matching, empty nested selector, empty textContent, empty list, and missing attr on a matched node emit no warning.
+        \\const clean = page.extract({
+        \\  button: "#btn",
+        \\  missingAttr: { selector: "#btn", attr: "data-nonexistent" },
+        \\  emptyList: [".no-such-element"],
+        \\  emptyText: "#empty",
+        \\  nestedEmpty: { selector: "#btn", fields: { text: "" } },
+        \\});
+        \\if (clean.button !== "Click Me" || clean.missingAttr !== null || clean.emptyText !== "" || clean.nestedEmpty.text !== "Click Me") {
+        \\  throw new Error("unexpected clean extract: " + JSON.stringify(clean));
+        \\}
+    );
+    try testing.expectString("", sink.written());
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\const partial = page.extract({
+        \\  button: "#btn",
+        \\  availability: ".availability",
+        \\  missingObj: { selector: ".missing-obj", attr: "href" },
+        \\});
+        \\if (partial.button !== "Click Me" || partial.availability !== null || partial.missingObj !== null) {
+        \\  throw new Error("unexpected partial extract: " + JSON.stringify(partial));
+        \\}
+    );
+    try testing.expectString(
+        "warning: page.extract: selector matched no element for fields: availability, missingObj\n",
+        sink.written(),
+    );
+    sink.clearRetainingCapacity();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\const single = page.extract({ button: "#btn", price: ".price" });
+        \\if (single.button !== "Click Me" || single.price !== null) {
+        \\  throw new Error("unexpected single miss extract: " + JSON.stringify(single));
+        \\}
+    );
+    try testing.expectString(
+        "warning: page.extract: selector matched no element for field: price\n",
+        sink.written(),
+    );
+    sink.clearRetainingCapacity();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\let threw = false;
+        \\try {
+        \\  page.extract({ onlyMissing: ".does-not-exist" });
+        \\} catch (err) {
+        \\  threw = true;
+        \\}
+        \\if (!threw) throw new Error("all-miss extract should still throw");
+    );
+    try testing.expectString("", sink.written());
+}
+
 test "agent script runtime: strict-mode scripts can call primitives" {
     defer testing.test_session.closeAllPages();
 
@@ -2799,4 +2984,193 @@ test "agent script runtime: page.getClipboard reads clipboard under read_only" {
         \\clipPage.getClipboard("extra");
     , "agent-runtime-clipboard-arity.js")).?;
     try testing.expect(std.mem.find(u8, message, "invalid arguments") != null);
+}
+
+test "agent script runtime: page.popups returns live popup Page handles while opener stays pinned" {
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\await page.goto("http://localhost:9582/src/browser/tests/mcp_target_blank.html");
+        \\if (page.popups().length !== 0) throw new Error("expected no popups before click");
+        \\
+        \\page.click("#nt");
+        \\// Opener handle stays on its own tab.
+        \\if (await page.evaluate("location.pathname") !== "/src/browser/tests/mcp_target_blank.html") throw new Error("opener moved");
+        \\
+        \\const popups = page.popups();
+        \\if (popups.length !== 1) throw new Error("expected 1 popup after target=_blank click, got " + popups.length);
+        \\const popup = popups[0];
+        \\if (!(popup instanceof Page)) throw new Error("popup is not a Page instance");
+        \\if (popup.status !== 200) throw new Error("expected popup status 200, got " + popup.status);
+        \\const data = popup.extract({ btn: "#btn" });
+        \\if (data.btn !== "Click Me") throw new Error("unexpected popup extract: " + JSON.stringify(data));
+        \\if (await popup.evaluate("location.pathname") !== "/src/browser/tests/mcp_actions.html") throw new Error("unexpected popup evaluate");
+        \\// Calling popups() on the popup itself excludes the receiver.
+        \\if (popup.popups().length !== 0) throw new Error("popup.popups() should exclude itself");
+        \\
+        \\// A window.open click also appears in popups().
+        \\const page2 = new Page();
+        \\await page2.goto("http://localhost:9582/src/browser/tests/mcp_async_popup.html");
+        \\page2.click("#sync");
+        \\const p2 = page2.popups();
+        \\if (p2.length !== 1) throw new Error("expected 1 window.open popup, got " + p2.length);
+        \\if (p2[0].extract({ btn: "#btn" }).btn !== "Click Me") throw new Error("window.open popup extract failed");
+        \\
+        \\// Closing the popup handle stales only that handle.
+        \\popup.close();
+        \\let closedErr = "";
+        \\try {
+        \\  popup.extract({ btn: "#btn" });
+        \\} catch (e) {
+        \\  closedErr = String(e);
+        \\}
+        \\if (!closedErr.includes("page is not navigated")) throw new Error("expected closed popup handle to throw, got: " + closedErr);
+        \\if (await page.evaluate("location.pathname") !== "/src/browser/tests/mcp_target_blank.html") throw new Error("closing popup handle affected opener");
+        \\
+        \\// Sibling popup stays visible from popup1.popups() after popup1 navigates (inheritPopups keeps popup_owner).
+        \\const opener = new Page();
+        \\await opener.goto("http://localhost:9582/src/browser/tests/mcp_actions.html");
+        \\await opener.evaluate("window.open('/src/browser/tests/mcp_actions.html?p=1'); window.open('/src/browser/tests/mcp_actions.html?p=2'); true;");
+        \\const siblings = opener.popups();
+        \\if (siblings.length !== 2) throw new Error("expected 2 sibling popups, got " + siblings.length);
+        \\const [sib1, sib2] = siblings;
+        \\await sib1.evaluate("location.href = '/src/browser/tests/mcp_nav.html'");
+        \\const afterNav = sib1.popups();
+        \\if (afterNav.length !== 1) throw new Error("expected sib1 to still see sib2 after navigation, got " + afterNav.length);
+        \\if (await afterNav[0].evaluate("location.search") !== "?p=2") throw new Error("unexpected sibling search: " + await afterNav[0].evaluate("location.search"));
+    );
+}
+
+test "agent script runtime: page.evaluate with url navigates and rebinds the handle" {
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\// Fresh page with url navigates without a prior goto.
+        \\const first = await page.evaluate({ script: "location.pathname", url: "http://localhost:9582/src/browser/tests/mcp_actions.html" });
+        \\if (first !== "/src/browser/tests/mcp_actions.html") throw new Error("fresh evaluate url: " + first);
+        \\
+        \\// A sibling page stays alive when another page navigates via evaluate({ url }).
+        \\const other = new Page();
+        \\const second = await other.evaluate({ script: "location.pathname", url: "http://localhost:9582/src/browser/tests/mcp_nav.html" });
+        \\if (second !== "/src/browser/tests/mcp_nav.html") throw new Error("sibling evaluate url: " + second);
+        \\if (await page.evaluate("location.pathname") !== "/src/browser/tests/mcp_actions.html") throw new Error("sibling was closed");
+        \\
+        \\// Navigating an already-loaded page via evaluate({ url }) rebinds the handle (the /save repro).
+        \\const third = await page.evaluate({ script: "location.pathname", url: "http://localhost:9582/src/browser/tests/mcp_nav.html" });
+        \\if (third !== "/src/browser/tests/mcp_nav.html") throw new Error("re-nav evaluate url: " + third);
+        \\if (await page.evaluate("location.pathname") !== "/src/browser/tests/mcp_nav.html") throw new Error("handle not rebound after evaluate url");
+        \\
+        \\// Returning a pending promise still works with url navigation.
+        \\const asyncPath = await page.evaluate({ script: "Promise.resolve(location.pathname)", url: "http://localhost:9582/src/browser/tests/mcp_actions.html" });
+        \\if (asyncPath !== "/src/browser/tests/mcp_actions.html") throw new Error("async evaluate url: " + asyncPath);
+        \\
+        \\// Invalid args with url on a fresh Page leave it unbound (never poisoned with frame id 0).
+        \\const fresh = new Page();
+        \\await fresh.evaluate({ script: 123, url: "http://localhost:9582/src/browser/tests/mcp_actions.html" }).then(
+        \\  () => { throw new Error("expected invalid evaluate to reject"); },
+        \\  () => {},
+        \\);
+        \\let freshErr = "";
+        \\try {
+        \\  await fresh.evaluate("location.pathname");
+        \\} catch (e) {
+        \\  freshErr = String(e);
+        \\}
+        \\if (!freshErr.includes("page is not navigated")) throw new Error("fresh page was poisoned: " + freshErr);
+        \\
+        \\// Whitespace-only url does not bypass receiver validation.
+        \\let wsErr = "";
+        \\try {
+        \\  await fresh.evaluate({ script: "location.pathname", url: "   " });
+        \\} catch (e) {
+        \\  wsErr = String(e);
+        \\}
+        \\if (!wsErr.includes("page is not navigated")) throw new Error("whitespace url bypassed check: " + wsErr);
+        \\
+        \\// Non-string url is validated as invalid arguments (never skipped by a raw pre-check).
+        \\const numErr = await fresh.evaluate({ script: "1", url: 123 }).then(
+        \\  () => "",
+        \\  (e) => String(e),
+        \\);
+        \\if (!numErr.toLowerCase().includes("url") && !numErr.toLowerCase().includes("invalid")) {
+        \\  throw new Error("expected invalid url error, got: " + numErr);
+        \\}
+        \\
+        \\// Case-insensitive Url key is normalized by parsePreparedArgs and navigates.
+        \\const normPage = new Page();
+        \\const normPath = await normPage.evaluate({ script: "location.pathname", Url: "http://localhost:9582/src/browser/tests/mcp_actions.html" });
+        \\if (normPath !== "/src/browser/tests/mcp_actions.html") throw new Error("Url normalization failed: " + normPath);
+    );
+
+    _ = testing.setenv(@constCast("LP_EVAL_EMPTY"), @constCast(""), 1);
+    defer _ = testing.unsetenv(@constCast("LP_EVAL_EMPTY"));
+    try runTestScript(runtime,
+        \\const envPage = new Page();
+        \\let envErr = "";
+        \\try {
+        \\  await envPage.evaluate({ script: "1", url: "$LP_EVAL_EMPTY" });
+        \\} catch (e) {
+        \\  envErr = String(e);
+        \\}
+        \\if (!envErr.includes("page is not navigated")) throw new Error("empty env url bypassed check: " + envErr);
+    );
+}
+
+test "agent script runtime: page.goto waitSelector returns before hanging load and rejects on timeout or invalid selector" {
+    defer testing.test_session.closeAllPages();
+
+    var registry = NodeRegistry.init(testing.allocator);
+    defer registry.deinit();
+
+    const runtime = try Runtime.init(testing.allocator, testing.test_app, testing.test_session, &registry);
+    defer runtime.deinit();
+
+    try runTestScript(runtime,
+        \\const page = new Page();
+        \\const url = "http://localhost:9582/src/browser/tests/mcp_wait_selector.html";
+        \\
+        \\// /xhr/hang takes 2000 ms; completing under timeout 1200 proves waitSelector skips `load` and overrides waitUntil.
+        \\await page.goto({ url, waitUntil: "done", waitSelector: "#ready", timeout: 1200 });
+        \\if (page.extract({ ready: "#ready" }).ready !== "Ready") throw new Error("missing #ready");
+        \\
+        \\// Delayed element added by a timer matches before the hanging script finishes.
+        \\await page.goto({ url, waitSelector: "#late", timeout: 1200 });
+        \\if (page.extract({ late: "#late" }).late !== "Late") throw new Error("missing #late");
+        \\
+        \\// Normalized key casing (WaitSelector) still goes through parsePreparedArgs and populates the wait selector.
+        \\await page.goto({ url, WaitSelector: "#late", timeout: 1200 });
+        \\if (page.extract({ late: "#late" }).late !== "Late") throw new Error("WaitSelector did not wait for #late");
+        \\
+        \\// Unmatched selector rejects with a timeout message, while keeping the partial page readable (#5418).
+        \\const timeoutErr = await page.goto({ url, waitSelector: "#missing", timeout: 150 }).then(
+        \\  () => "",
+        \\  (e) => String(e),
+        \\);
+        \\if (!timeoutErr.includes("waiting for selector")) throw new Error("unexpected timeout error: " + timeoutErr);
+        \\if (page.extract({ ready: "#ready" }).ready !== "Ready") throw new Error("partial page should stay readable after waitSelector timeout");
+        \\
+        \\// Invalid selectors reject immediately without disturbing the current page.
+        \\for (const bad of [":::", "::before", "", "   "]) {
+        \\  const badErr = await page.goto({ url, waitSelector: bad, timeout: 1200 }).then(
+        \\    () => "",
+        \\    (e) => String(e),
+        \\  );
+        \\  if (!badErr.includes("InvalidSelector")) throw new Error("unexpected error for " + JSON.stringify(bad) + ": " + badErr);
+        \\  if (page.extract({ ready: "#ready" }).ready !== "Ready") throw new Error("prior page lost after invalid waitSelector " + JSON.stringify(bad));
+        \\}
+    );
 }

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  select { margin: 0; border: 0; font: 16px monospace }
+  .bare { padding: 0 }
+</style>
+<div><select id=plain class=bare><option>One<option>Two, longer<option>Three</select></div>
+<div><select id=padded style="padding:10px 20px"><option>One<option>Two, longer<option>Three</select></div>
+<div style="width:400px"><select id=percent class=bare style="width:100%"><option>One</select></div>
+<div style="width:400px; display:flex"><select id=percent_item class=bare style="width:100%"><option>One</select></div>
+<div style="width:400px; display:flex"><select id=grows class=bare style="flex:1"><option>One</select></div>
+<div style="height:200px"><select id=percent_height class=bare style="height:50%"><option>One</select></div>
+<div style="height:80px; display:flex"><select id=stretched class=bare><option>One</select></div>
+<div style="height:30px; display:flex; flex-direction:column"><select id=column_item class=bare><option>One<option>Two</select><div style="height:100px"></div></div>
+<div><select id=declared class=bare style="width:100px; height:50px"><option>One</select></div>
+<div><select id=list class=bare size=2><option>1<option>2<option>3<option>4<option>5<option>6</select></div>
+<div><select id=live class=bare><option>One</select></div>
+
+<script id=select_size>
+{
+  const rect = (id) => document.getElementById(id).getBoundingClientRect();
+  const plain = rect('plain');
+  testing.expectTrue(plain.height > 15 && plain.height < 32);
+
+  // The padding counts once
+  testing.expectTrue(Math.abs(rect('padded').width - plain.width - 40) < 1);
+  testing.expectTrue(Math.abs(rect('padded').height - plain.height - 20) < 1);
+
+  testing.expectEqual(400, rect('percent').width);
+  testing.expectEqual(400, rect('percent_item').width);
+  testing.expectEqual(400, rect('grows').width);
+  testing.expectEqual(100, rect('percent_height').height);
+  testing.expectEqual(80, rect('stretched').height);
+  // A full column doesn't shrink it below its line
+  testing.expectEqual(plain.height, rect('column_item').height);
+  testing.expectEqual(100, rect('declared').width);
+  testing.expectEqual(50, rect('declared').height);
+}
+</script>
+
+<script id=select_list_box>
+{
+  // As tall as its rows, not its options, which it scrolls
+  const list = document.getElementById('list');
+  const height = list.getBoundingClientRect().height;
+  testing.expectTrue(height > 30 && height < 60);
+  testing.expectTrue(list.scrollHeight > 2 * height);
+}
+</script>
+
+<script id=select_live>
+{
+  const live = document.getElementById('live');
+  const before = live.getBoundingClientRect();
+  live.options[0].text = 'A much longer option';
+  const wider = live.getBoundingClientRect();
+  testing.expectTrue(wider.width > before.width + 50);
+  live.add(new Option('Two'));
+  testing.expectEqual(before.height, live.getBoundingClientRect().height);
+  live.multiple = true;
+  testing.expectTrue(live.getBoundingClientRect().height > 3 * before.height);
+}
+</script>

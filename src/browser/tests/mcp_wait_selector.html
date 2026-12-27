@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html>
+<body>
+    <div id="ready">Ready</div>
+    <script async src="/xhr/hang"></script>
+    <script>
+        setTimeout(() => {
+            const el = document.createElement('span');
+            el.id = 'late';
+            el.textContent = 'Late';
+            document.body.appendChild(el);
+        }, 60);
+    </script>
+</body>
+</html>

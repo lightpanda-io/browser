@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<body>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<script>
+  let ran = [];
+  function script(source) {
+    const element = document.createElement('script');
+    element.textContent = source;
+    return element;
+  }
+  function host(...children) {
+    const element = document.createElement('div');
+    element.attachShadow({ mode: 'open' }).append(...children);
+    return element;
+  }
+</script>
+
+<script id=run_when_the_host_is_inserted>
+  ran = [];
+  document.body.append(host(script('ran.push("a")')));
+  testing.expectEqual(['a'], ran);
+
+  // below the inserted node, and in a shadow tree in a shadow tree
+  const section = document.createElement('section');
+  section.append(host(host(script('ran.push("b")'))));
+  testing.expectEqual(['a'], ran);
+  document.body.append(section);
+  testing.expectEqual(['a', 'b'], ran);
+
+  // once
+  section.remove();
+  document.body.append(section);
+  testing.expectEqual(['a', 'b'], ran);
+</script>
+
+<script id=run_in_a_connected_host>
+  ran = [];
+  const connected = host();
+  document.body.append(connected);
+  connected.shadowRoot.append(script('ran.push("c")'));
+  testing.expectEqual(['c'], ran);
+</script>
+
+<script id=tree_order>
+{
+  ran = [];
+  const first = host(script('ran.push("shadow")'));
+  first.append(script('ran.push("child")'));
+  const fragment = document.createDocumentFragment();
+  fragment.append(first, script('ran.push("sibling")'));
+  document.body.append(fragment);
+  testing.expectEqual(['shadow', 'child', 'sibling'], ran);
+}
+</script>
+
+<script id=removed_before_its_turn>
+{
+  ran = [];
+  const later = document.createElement('div');
+  window.later = later;
+  later.append(script('ran.push("later")'));
+  const section = document.createElement('section');
+  section.append(host(script('ran.push("remover"); window.later.remove()')), later);
+  document.body.append(section);
+  testing.expectEqual(['remover'], ran);
+}
+</script>
+
+<script id=inner_html_stays_inert>
+{
+  ran = [];
+  const inert = host();
+  inert.shadowRoot.innerHTML = '<script>ran.push("inert")<\/script>';
+  document.body.append(inert);
+  testing.expectEqual([], ran);
+}
+</script>
+
+<script id=current_script>
+  ran = [];
+  document.body.append(host(script('ran.push(document.currentScript)')));
+  document.body.append(script('ran.push(document.currentScript.tagName)'));
+  testing.expectEqual([null, 'SCRIPT'], ran);
+</script>
+</body>

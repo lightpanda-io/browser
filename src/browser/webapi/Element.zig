@@ -821,6 +821,29 @@ pub fn hasInertAttribute(self: *const Element) bool {
     return self._namespace == .html and self.hasAttributeSafe(comptime .wrap("inert"));
 }
 
+/// Tri-state `aria-disabled` on this element alone: `null` when absent or
+/// empty (inherits from ancestors), `false` for ASCII `"false"` (overrides
+/// an ancestor's `aria-disabled="true"`), and `true` for any other
+/// non-empty value (matching Chrome / `AXNode.parseAriaState`).
+/// Node.isAriaDisabled resolves inheritance across flat-tree ancestors.
+pub fn ariaDisabledState(self: *const Element) ?bool {
+    const raw = self.getAttributeInterned("aria-disabled") orelse return null;
+    if (raw.len == 0) return null;
+    return !std.ascii.eqlIgnoreCase(raw, "false");
+}
+
+/// Whether `aria-disabled` makes this element disabled in the accessibility
+/// tree (matching Chrome/Blink's `AXObject::Restriction()`): an element's own
+/// `aria-disabled="true"` disables it unconditionally, own `"false"` overrides
+/// ancestors, and an inherited `"true"` applies only to focusable descendants
+/// (plus `<option>`).
+pub fn isAriaDisabled(self: *Element, frame: *const Frame) bool {
+    if (self.ariaDisabledState()) |state| return state;
+    if (self.focusTabIndex() == null and self.getTag() != .option) return false;
+    const parent = self.asNode().flatTreeParent(frame) orelse return false;
+    return parent.isAriaDisabled(frame);
+}
+
 // Per HTML "concept-fe-disabled", only listed elements participate in the
 // disabled concept. Anything else (e.g. <div disabled>) has no disabled
 // state and never matches :disabled / :enabled.
@@ -1785,8 +1808,11 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
             break :blk input.naturalSize(axis, style_manager.computedFontSize(self));
         } else if (self.is(Html.TextArea)) |textarea|
             textarea.naturalSize(axis, style_manager.computedFontSize(self))
-        else
-            null;
+        else if (self.is(Html.Select) != null) switch (axis) {
+            // Memoized: the width reads every option
+            .width => layout.contentWidth(self, .full, owner),
+            .height => layout.contentHeight(self, owner),
+        } else null;
         if (natural) |size| {
             return .{ .value = size + style_manager.boxEdges(self, axis).padding.px };
         }

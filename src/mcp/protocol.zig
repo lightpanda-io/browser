@@ -228,6 +228,8 @@ pub const ResultMeta = struct {
     /// Set when `isError` is: a tag of `browser.tools.ErrorCode`, so a
     /// client needn't parse the text.
     @"io.lightpanda/errorCode": ?[]const u8 = null,
+    /// Set when a JSON result was capped by `maxBytes`.
+    @"io.lightpanda/truncated": ?bool = null,
 };
 
 /// The text block stays alongside `structuredContent`: it is what the model

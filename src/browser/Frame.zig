@@ -3362,26 +3362,6 @@ fn adoptedSheetsMoved(self: *Frame, shadow: *ShadowRoot) void {
     }
 }
 
-// TreeWalker doesn't enter shadow trees. So when we connect a subtree, this
-// function lets us reach through it. `shadow_roots` is a list to visit (and we
-// might discover new ones while visiting those).
-fn collectShadowReady(self: *Frame, shadow_roots: *std.ArrayList(*ShadowRoot), out: *std.ArrayList(*Node)) !void {
-    var i: usize = 0;
-    while (i < shadow_roots.items.len) : (i += 1) {
-        self.adoptedSheetsMoved(shadow_roots.items[i]);
-        var tw = TreeWalker.FullExcludeSelf.Elements.init(shadow_roots.items[i].asNode(), .{});
-        while (tw.next()) |el| {
-            // Not its scripts: those aren't run from here
-            if (el.is(IFrame) != null or el.is(Element.Html.Style) != null or el.is(Element.Html.Link) != null) {
-                try out.append(self.call_arena, el.asNode());
-            }
-            if (el.hostedShadowRoot(self)) |shadow| {
-                try shadow_roots.append(self.call_arena, shadow);
-            }
-        }
-    }
-}
-
 // The TreeWalker isn't shadow DOM aware, so this is correctly scoped to direct
 // descendants (ids nested under a shadow DOM are owned by that shadow DOM).
 fn unregisterSubtreeIds(node: *Node, id_map: *IdMap) void {
@@ -3898,17 +3878,26 @@ pub fn nodeIsReadySubtree(self: *Frame, node: *Node) !void {
     // Scripts can mutate the tree. Safe to do this since nodeIsReady re-checks
     // connectivity.
     var elements: std.ArrayList(*Node) = .empty;
-    var shadow_roots: std.ArrayList(*ShadowRoot) = .empty;
-    var tw = TreeWalker.Full.Elements.init(node, .{});
-    while (tw.next()) |el| {
-        if (hasReadyWork(el.asNode())) {
+    // TreeWalker doesn't enter shadow trees, so each gets a walker of its own,
+    // run when its host is reached: a host's shadow tree comes before its
+    // children.
+    var walkers: std.ArrayList(TreeWalker.Full.Elements) = .empty;
+    try walkers.append(self.call_arena, .init(node, .{}));
+    while (walkers.items.len > 0) {
+        const in_shadow = walkers.items.len > 1;
+        const el = walkers.items[walkers.items.len - 1].next() orelse {
+            _ = walkers.pop();
+            continue;
+        };
+        const has_ready = if (in_shadow) hasShadowReadyWork(el) else hasReadyWork(el.asNode());
+        if (has_ready) {
             try elements.append(self.call_arena, el.asNode());
         }
         if (el.hostedShadowRoot(self)) |shadow| {
-            try shadow_roots.append(self.call_arena, shadow);
+            self.adoptedSheetsMoved(shadow);
+            try walkers.append(self.call_arena, .init(shadow.asNode(), .{}));
         }
     }
-    try self.collectShadowReady(&shadow_roots, &elements);
     for (elements.items) |el| {
         try self.nodeIsReady(false, el);
     }
@@ -3921,6 +3910,14 @@ fn hasReadyWork(node: *Node) bool {
     return switch (el.getTag()) {
         // base: its Build.connected
         .script, .iframe, .meta, .link, .style, .base => true,
+        else => false,
+    };
+}
+
+// A <meta> or <base> has no effect in a shadow tree.
+fn hasShadowReadyWork(el: *Element) bool {
+    return switch (el.getTag()) {
+        .script, .iframe, .link, .style => true,
         else => false,
     };
 }
