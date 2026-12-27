@@ -1637,12 +1637,22 @@ pub fn outermostEditingHost(target: *Element) ?*Element {
     return host;
 }
 
+/// Focuses `el` for a mouse press or click. Only a press that moves focus
+/// changes how :focus-visible matches, as in Chrome.
+fn focusFromMouse(frame: *Frame, el: *Element, caret: Element.FocusCaret) !void {
+    const owner = el.ownerFrame(frame) orelse return;
+    const doc = owner.document;
+    if (doc._active_element != el and el.isFocusable(owner)) {
+        doc._mouse_focus = true;
+    }
+    return el.focusWith(caret, frame);
+}
+
 /// Mousedown default action. A mousedown outside any focusable element moves
 /// focus to the body.
 fn focusForMouseDown(frame: *Frame, target: *Element, g: Gesture) !void {
-    frame.document._mouse_focus = true;
     if (outermostEditingHost(target)) |host| {
-        try host.focusWith(.none, frame);
+        try focusFromMouse(frame, host, .none);
         try caretForMouseDown(frame, host, target, g.modifiers.shift);
         return;
     }
@@ -1653,7 +1663,7 @@ fn focusForMouseDown(frame: *Frame, target: *Element, g: Gesture) !void {
         // Unlike sequential focus navigation, a negative tabindex is still
         // mouse-focusable, so any focusable area qualifies.
         if (el.focusTabIndex() != null) {
-            try el.focus(frame);
+            try focusFromMouse(frame, el, .restore);
             if (g.click_count == 3 and g.button == mouse_button.main and g.pointer_id == mouse_pointer_id) {
                 if (el.is(Element.Html.Input)) |input| {
                     // Focus listeners can move focus or detach the input.
@@ -1820,7 +1830,8 @@ const JavascriptUrlTask = struct {
 // target is the element that's being activated. Imagine a span inside an anchor
 // the span is clicked (event_target), but it's the anchor that we're activating
 // (target).
-// user_initiated: a trusted click, for the navigate event it can start.
+// user_initiated: a trusted click, for the navigate event it can start and
+// the :focus-visible state of a label's control.
 pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initiated: bool) !void {
     // TODO: Also support <area> elements when implement
     const element = target.is(Element) orelse return;
@@ -1891,7 +1902,11 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
                 // label (into an infinite loop)
                 return;
             }
-            try control.focus(frame);
+            if (user_initiated) {
+                try focusFromMouse(frame, control, .restore);
+            } else {
+                try control.focus(frame);
+            }
             const control_html = control.is(Element.Html) orelse return;
             try control_html.click(frame);
         },
@@ -2014,9 +2029,6 @@ pub fn pressKey(frame: *Frame, target: *Element, keydown: *KeyboardEvent, text: 
     return false;
 }
 
-/// The text a key press produces, following Chrome's WebKeyboardEvent.text: the
-/// key itself when printable, "\r" for Enter, nothing when ctrl/meta turn the
-/// press into a shortcut.
 /// A key after a mouse press shows the focus ring again (:focus-visible), as
 /// in Chrome: not a shortcut with Ctrl, Alt or Meta.
 fn keyboardModality(frame: *Frame, keydown: *const KeyboardEvent) void {
@@ -2026,6 +2038,9 @@ fn keyboardModality(frame: *Frame, keydown: *const KeyboardEvent) void {
     if (doc._active_element) |active| Frame.change.focusChanged(active, active, frame);
 }
 
+/// The text a key press produces, following Chrome's WebKeyboardEvent.text: the
+/// key itself when printable, "\r" for Enter, nothing when ctrl/meta turn the
+/// press into a shortcut.
 pub fn textForKey(keyboard_event: *const KeyboardEvent) ?[]const u8 {
     if (keyboard_event.getCtrlKey() or keyboard_event.getMetaKey()) {
         return null;
@@ -5252,6 +5267,47 @@ test "user_input: a mouse press focuses without :focus-visible, except a text fi
     try testing.expect((try ls.local.compileAndRun("!fvb.matches(':focus-visible')", null)).isTrue());
     try testEditingKey(frame, .{ .key = "Shift", .shiftKey = true });
     try testing.expect((try ls.local.compileAndRun("fvb.matches(':focus-visible') && !fvt.matches(':focus-visible')", null)).isTrue());
+}
+
+test "user_input: a mouse press that doesn't move focus leaves :focus-visible alone" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    var tc: js.TryCatch = undefined;
+    tc.init(&ls.local);
+    defer tc.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.insertAdjacentHTML('afterbegin', '<style>#fv-b:focus-visible { outline-offset: 7px }</style><button id="fv-b">b</button><div id="fv-e">e</div><label id="fv-l" for="fv-c">l</label><input id="fv-c" type="checkbox"><label id="fv-hl" for="fv-h">h</label><input id="fv-h" type="checkbox" style="display: none"><select id="fv-s"><option>1</select><input id="fv-d" type="date">');
+        \\var fvb = document.getElementById('fv-b'), fvc = document.getElementById('fv-c'), fvs = document.getElementById('fv-s'), fvd = document.getElementById('fv-d');
+        \\function ring() { return document.activeElement === fvb && fvb.matches(':focus-visible') && getComputedStyle(fvb).outlineOffset === '7px'; }
+    , null);
+    const doc = frame.document;
+
+    // nothing takes focus: a later script focus still shows it
+    try triggerClick(frame, doc.getElementById("fv-e").?, .{});
+    try testing.expect((try ls.local.compileAndRun("fvb.focus(); ring()", null)).isTrue());
+
+    // already focused: matches() and the computed style both keep it
+    try triggerClick(frame, doc.getElementById("fv-b").?, .{});
+    try testing.expect((try ls.local.compileAndRun("ring()", null)).isTrue());
+
+    // a label whose control can't take focus
+    try triggerClick(frame, doc.getElementById("fv-hl").?, .{});
+    try testing.expect((try ls.local.compileAndRun("fvb.focus(); ring()", null)).isTrue());
+
+    // a script's label.click() isn't a mouse press, a user's is
+    try testing.expect((try ls.local.compileAndRun("document.getElementById('fv-l').click(); fvc.matches(':focus-visible')", null)).isTrue());
+    try triggerClick(frame, doc.getElementById("fv-l").?, .{});
+    try testing.expect((try ls.local.compileAndRun("fvc.matches(':focus') && !fvc.matches(':focus-visible')", null)).isTrue());
+
+    try triggerClick(frame, doc.getElementById("fv-s").?, .{});
+    try testing.expect((try ls.local.compileAndRun("fvs.matches(':focus-visible')", null)).isTrue());
+    try triggerClick(frame, doc.getElementById("fv-d").?, .{});
+    try testing.expect((try ls.local.compileAndRun("fvd.matches(':focus-visible')", null)).isTrue());
 }
 
 test "user_input: dispatchTouchEvent a non-passive listener makes touchstart cancelable" {
