@@ -73,6 +73,23 @@ pub fn keyOf(value: anytype) usize {
     return @intFromPtr(value) - comptime Factory.chainOffsetOf(T, T);
 }
 
+// Drops the instance's wrapper, if it has one.
+pub fn remove(self: *Identity, key: usize) void {
+    if (self.identity_map.fetchRemove(key)) |kv| {
+        var global = kv.value;
+        v8.v8__Global__Reset(&global);
+    }
+}
+
+// Clears the tombstones of removed wrappers, which slow lookups down. Pointers
+// into the map are invalidated, as on growth.
+pub fn rehash(self: *Identity) void {
+    // rehash needs an allocated map
+    if (self.identity_map.capacity() > 0) {
+        self.identity_map.rehash(PtrContext{});
+    }
+}
+
 pub fn deinit(self: *Identity) void {
     var it = self.identity_map.valueIterator();
     while (it.next()) |global| {

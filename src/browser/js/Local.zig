@@ -26,6 +26,8 @@ const PageGroup = @import("../PageGroup.zig");
 const js = @import("js.zig");
 const bridge = @import("bridge.zig");
 const Factory = @import("../Factory.zig");
+const DomGc = @import("../DomGc.zig");
+const Node = @import("../webapi/Node.zig");
 const reflect = @import("../reflect.zig");
 const Caller = @import("Caller.zig");
 const Context = @import("Context.zig");
@@ -1400,6 +1402,10 @@ fn wrapLeaf(self: *const Local, js_obj_handle: ?*const v8.Object, comptime T: ty
     const resolved = resolveT(T, value);
     const store_tagged = comptime !@hasDecl(T.JsApi.Meta, "empty_with_no_proto");
     const handle = try self.wrapNew(js_obj_handle, &resolved, slot, store_tagged);
+    if (comptime Factory.inPrototypeChain(T, Node)) {
+        const node_offset = comptime Factory.chainOffsetOf(T, Node);
+        DomGc.wrapped(self, @ptrFromInt(js.Identity.keyOf(value) + node_offset));
+    }
     if (comptime bridge.isCrossOrigin(T.JsApi)) {
         var out: v8.MaybeBool = undefined;
         v8.v8__Object__SetPrototype(handle, self.handle, @ptrCast(self.isolate.initNull()), &out);
@@ -1598,10 +1604,7 @@ fn resolveT(comptime T: type, value: *T) Resolved {
 
                     // Clean up the identity map entry: the object is being collected,
                     // so our Global to it is dead.
-                    if (identity_finalizer.identity.identity_map.fetchRemove(identity_key)) |kv| {
-                        var global = kv.value;
-                        v8.v8__Global__Reset(&global);
-                    }
+                    identity_finalizer.identity.remove(identity_key);
 
                     const finalizer_ptr_id = identity_finalizer.finalizer_ptr_id;
                     const fc = group.finalizer_callbacks.getPtr(finalizer_ptr_id) orelse return;
