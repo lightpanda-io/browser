@@ -4916,12 +4916,16 @@ fn spaceActivates(element: *Element) bool {
 //   2. then elements with tabindex 0 (or a natively-focusable default), in
 //      document order.
 // Ties within a group break on document order, and Tab wraps around at the ends.
+// A focused element with a negative tabindex isn't a sequential stop; search
+// from its position in document order instead of ranking its tabindex.
 // https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation
 fn moveFocus(frame: *Frame, forward: bool) !void {
     const document = frame.document;
     const current = document._active_element;
 
+    const dom_order = if (current) |cur| (cur.focusTabIndex() orelse 0) < 0 else false;
     const current_tab_index = blk: {
+        if (dom_order) break :blk 0;
         const cur = current orelse break :blk 0;
         const current_html = cur.is(Element.Html) orelse break :blk 0;
         break :blk current_html.getTabIndex();
@@ -4957,13 +4961,16 @@ fn moveFocus(frame: *Frame, forward: bool) !void {
             continue;
         }
 
-        const past = if (forward) focusOrderBefore(cur, current_tab_index, candidate, candidate_tab_index) else focusOrderBefore(candidate, candidate_tab_index, cur, current_tab_index);
+        // Equal ordering indices select document order, while keeping the
+        // actual tabindex for the sequential wraparound edge above.
+        const order_tab_index = if (dom_order) 0 else candidate_tab_index;
+        const past = if (forward) focusOrderBefore(cur, current_tab_index, candidate, order_tab_index) else focusOrderBefore(candidate, order_tab_index, cur, current_tab_index);
         if (!past) {
             continue;
         }
-        if (chosen == null or focusOrderBefore(candidate, candidate_tab_index, chosen.?, chosen_tab_index) == forward) {
+        if (chosen == null or focusOrderBefore(candidate, order_tab_index, chosen.?, chosen_tab_index) == forward) {
             chosen = candidate;
-            chosen_tab_index = candidate_tab_index;
+            chosen_tab_index = order_tab_index;
         }
     }
 
