@@ -802,8 +802,6 @@ fn onJavascriptDialogOpening(ptr: *anyopaque, event: *const Notification.Javascr
         .handler = if (event.response.accept) "accept" else "dismiss",
         .message = event.message,
         .type = event.dialog_type,
-        // We don't report the prompt's default text, the same as CDP's
-        // Page.javascriptDialogOpening.
         .defaultValue = "",
     });
 }
