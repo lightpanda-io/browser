@@ -992,7 +992,9 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
 
     // Web IDL: a [Global] interface's regular attributes and operations are on
     // the global object itself, not its interface prototype object (Window.prototype
-    // has only constructor). The flattening pass below puts them there.
+    // has only constructor). The flattening pass puts them there. This pass puts
+    // them on the instance template: a Window isn't always a context's global (an
+    // isolated world can read a frame it has no context for, see Local.wrapNew).
     const global_members_elsewhere = comptime !flatten and isGlobalInterface(JsApi);
 
     const wpt_extensions_enabled = lp.build_config.wpt_extensions;
@@ -1010,12 +1012,28 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
             }
         }
 
-        // But console: the global's own is V8's, which is deleted below for
-        // ours (createSnapshotContext), so ours stays on the prototype.
+        // Window's members go on the instance template instead of the prototype.
+        // A context's global doesn't get these: it has its own, from the
+        // flattening pass.
+        // `console` is the exception. createSnapshotContext deletes the global's
+        // own `console` to remove V8's, so the global inherits ours from the
+        // prototype.
         if (comptime global_members_elsewhere and !std.mem.eql(u8, name, "console")) {
             switch (definition) {
-                bridge.Accessor, bridge.Function => if (!value.static) continue,
-                bridge.FastAccessor => continue,
+                bridge.Accessor => if (!value.static) {
+                    if (value.wpt_only and wpt_extensions_enabled == false) continue;
+                    attachAccessorProperty(name, value, isolate, template, signature, instance);
+                    continue;
+                },
+                bridge.Function => if (!value.static) {
+                    if (value.wpt_only and wpt_extensions_enabled == false) continue;
+                    attachFunctionProperty(name, value, isolate, signature, instance, v8.None);
+                    continue;
+                },
+                bridge.FastAccessor => {
+                    attachAccessorProperty(name, value, isolate, template, signature, instance);
+                    continue;
+                },
                 else => {},
             }
         }
