@@ -187,7 +187,7 @@ fn isHostCookieOf(host: []const u8, cookie: *const Cookie) bool {
     return std.mem.eql(u8, cookie.domain, host);
 }
 
-const CookieSourceScheme = enum {
+pub const CookieSourceScheme = enum {
     Unset,
     NonSecure,
     Secure,
@@ -399,7 +399,18 @@ fn writeCookie(cookie: *const Cookie, w: anytype) !void {
             }
         }
 
-        // TODO experimentals
+        // Required by Network.Cookie in CDP (and strict decoders like
+        // chromiumoxide). The jar keeps no priority, source scheme or port, so
+        // emit Chrome's default priority and unspecified scheme/port (Secure
+        // when the cookie itself is Secure).
+        try w.objectField("priority");
+        try w.write("Medium");
+
+        try w.objectField("sourceScheme");
+        try w.write(if (cookie.secure) "Secure" else "Unset");
+
+        try w.objectField("sourcePort");
+        try w.write(-1);
     }
     try w.endObject();
 }
@@ -425,15 +436,21 @@ test "cdp.Storage: setCookies takes back the cookies getCookies gave" {
     try ctx.expectSentResult(null, .{ .id = 2 });
     try testing.expectEqual(0, ctx.cdp().browser_context.?.session.cookie_jar.len);
 
-    // getCookies reports a session cookie with expires: -1.
+    // getCookies reports a session cookie with expires: -1 and unspecified
+    // sourcePort: -1 (plus sourceScheme: "Unset" for non-Secure cookies).
     var session = cookie;
     session.expires = -1;
-    try ctx.processMessage(.{ .id = 5, .method = "Storage.setCookies", .params = .{ .cookies = &[_]CdpCookie{session} } });
+    session.priority = "Medium";
+    session.sourcePort = -1;
+    const plain: CdpCookie = .{ .name = "b", .value = "w", .domain = "example.com", .priority = "Medium", .sourceScheme = .Unset, .sourcePort = -1 };
+    try ctx.processMessage(.{ .id = 5, .method = "Storage.setCookies", .params = .{ .cookies = &[_]CdpCookie{ session, plain } } });
     try ctx.expectSentResult(null, .{ .id = 5 });
     const jar = &ctx.cdp().browser_context.?.session.cookie_jar;
-    try testing.expectEqual(1, jar.len);
+    try testing.expectEqual(2, jar.len);
     var it = jar.iterator();
-    try testing.expectEqual(null, it.next().?.expires);
+    while (it.next()) |c| {
+        try testing.expectEqual(null, c.expires);
+    }
 
     // What Chrome refuses among those fields.
     var bad_port = cookie;
@@ -481,7 +498,7 @@ test "cdp.Storage: cookies" {
     try ctx.expectSentResult(.{
         .cookies = &[_]ResCookie{
             .{ .name = "test", .value = "value", .domain = "example.com", .path = "/mango", .size = 9 },
-            .{ .name = "test2", .value = "value2", .domain = "car.example.com", .path = "/", .size = 11, .secure = true }, // No Pancakes!
+            .{ .name = "test2", .value = "value2", .domain = "car.example.com", .path = "/", .size = 11, .secure = true, .sourceScheme = .Secure }, // No Pancakes!
             .{ .name = "test3", .value = "value3", .domain = "gov.uk", .path = "/", .size = 11 },
         },
     }, .{ .id = 5 });
@@ -752,4 +769,7 @@ pub const ResCookie = struct {
     httpOnly: bool = false,
     secure: bool = false,
     sameSite: ?[]const u8 = null,
+    priority: []const u8 = "Medium",
+    sourceScheme: CookieSourceScheme = .Unset,
+    sourcePort: i32 = -1,
 };

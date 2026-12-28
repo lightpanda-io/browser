@@ -1155,7 +1155,7 @@ test "cdp.Network: cookies" {
     });
     try ctx.expectSentResult(.{
         .cookies = &[_]ResCookie{
-            .{ .name = "test3", .value = "value3", .domain = "car.example.com", .path = "/", .size = 11, .secure = true }, // No Pancakes!
+            .{ .name = "test3", .value = "value3", .domain = "car.example.com", .path = "/", .size = 11, .secure = true, .sourceScheme = .Secure }, // No Pancakes!
         },
     }, .{ .id = 6 });
 
@@ -1228,7 +1228,7 @@ test "cdp.Network: invalid cookie fields are refused as Chrome does" {
     });
     try ctx.expectSentResult(.{ .success = true }, .{ .id = 4 });
     try ctx.processMessage(.{ .id = 5, .method = "Storage.getCookies", .params = .{ .browserContextId = "BID-INV" } });
-    try ctx.expectSentResult(.{ .cookies = &[_]ResCookie{.{ .name = "a", .value = "v", .domain = "example.com", .path = "/", .size = 2, .secure = true }} }, .{ .id = 5 });
+    try ctx.expectSentResult(.{ .cookies = &[_]ResCookie{.{ .name = "a", .value = "v", .domain = "example.com", .path = "/", .size = 2, .secure = true, .sourceScheme = .Secure }} }, .{ .id = 5 });
 }
 
 test "cdp.Network: a cookie domain overrides the url's host" {
@@ -1252,8 +1252,8 @@ test "cdp.Network: a cookie domain overrides the url's host" {
     try ctx.expectSentResult(null, .{ .id = 1 });
     try ctx.processMessage(.{ .id = 2, .method = "Storage.getCookies", .params = .{ .browserContextId = "BID-DOM" } });
     try ctx.expectSentResult(.{ .cookies = &[_]ResCookie{
-        .{ .name = "a", .value = "v", .domain = "other.com", .path = "/", .size = 2, .secure = true },
-        .{ .name = "b", .value = "v", .domain = ".other.com", .path = "/", .size = 2, .secure = true },
+        .{ .name = "a", .value = "v", .domain = "other.com", .path = "/", .size = 2, .secure = true, .sourceScheme = .Secure },
+        .{ .name = "b", .value = "v", .domain = ".other.com", .path = "/", .size = 2, .secure = true, .sourceScheme = .Secure },
     } }, .{ .id = 2 });
 
     try ctx.processMessage(.{ .id = 3, .method = "Network.setCookie", .params = CdpCookie{ .name = "c", .value = "v" } });
@@ -1322,8 +1322,8 @@ test "cdp.Network: getAllCookies returns whole jar regardless of current origin"
     );
     try ctx.expectSentResult(.{
         .cookies = &[_]ResCookie{
-            .{ .name = "a", .value = "1", .domain = "example.com", .path = "/", .size = 2, .secure = true },
-            .{ .name = "b", .value = "2", .domain = "other.test", .path = "/", .size = 2, .secure = true },
+            .{ .name = "a", .value = "1", .domain = "example.com", .path = "/", .size = 2, .secure = true, .sourceScheme = .Secure },
+            .{ .name = "b", .value = "2", .domain = "other.test", .path = "/", .size = 2, .secure = true, .sourceScheme = .Secure },
         },
     }, .{ .id = 2 });
 
@@ -1334,8 +1334,8 @@ test "cdp.Network: getAllCookies returns whole jar regardless of current origin"
     });
     try ctx.expectSentResult(.{
         .cookies = &[_]ResCookie{
-            .{ .name = "a", .value = "1", .domain = "example.com", .path = "/", .size = 2, .secure = true },
-            .{ .name = "b", .value = "2", .domain = "other.test", .path = "/", .size = 2, .secure = true },
+            .{ .name = "a", .value = "1", .domain = "example.com", .path = "/", .size = 2, .secure = true, .sourceScheme = .Secure },
+            .{ .name = "b", .value = "2", .domain = "other.test", .path = "/", .size = 2, .secure = true, .sourceScheme = .Secure },
         },
     }, .{ .id = 3 });
 }
