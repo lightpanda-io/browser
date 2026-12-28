@@ -496,9 +496,11 @@ pub fn hideServiceWorker(self: *const Env, comptime is_frame: bool, v8_context: 
         self.deletePrototypeMember(v8_context, global_obj, "navigator", "service_worker");
     }
 
-    // A [Global] interface's members are on its prototype and mirrored onto the
-    // global itself.
-    self.deletePrototypeMember(v8_context, global_obj, if (comptime is_frame) "window" else "worker_global_scope", "caches");
+    // A worker global scope's members are on its prototype and mirrored onto the
+    // global itself. Window's are only on the global.
+    if (comptime !is_frame) {
+        self.deletePrototypeMember(v8_context, global_obj, "worker_global_scope", "caches");
+    }
     self.deleteGlobal(v8_context, global_obj, "caches");
 }
 
@@ -1076,7 +1078,6 @@ fn oomCallback(c_location: [*c]const u8, details: ?*const v8.OOMDetails) callcon
 
 const DisabledApiNames = struct {
     navigator: v8.Eternal,
-    window: v8.Eternal,
     worker_global_scope: v8.Eternal,
     prototype: v8.Eternal,
     service_worker: v8.Eternal,
@@ -1091,7 +1092,6 @@ const DisabledApiNames = struct {
     fn init(isolate: *v8.Isolate) DisabledApiNames {
         var self: DisabledApiNames = undefined;
         intern(isolate, &self.navigator, "Navigator");
-        intern(isolate, &self.window, "Window");
         intern(isolate, &self.worker_global_scope, "WorkerGlobalScope");
         intern(isolate, &self.prototype, "prototype");
         intern(isolate, &self.service_worker, "serviceWorker");
