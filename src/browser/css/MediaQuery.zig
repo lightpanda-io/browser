@@ -444,6 +444,8 @@ fn lengthPx(token: Tokenizer.Token, viewport: Viewport) ?f64 {
             const unit = units.lookup(d.unit) orelse return null;
             return switch (unit) {
                 .em, .rem => v * 16,
+                .ex, .rex => v * 8,
+                .ch, .rch => v * 16 * units.ch_factor,
                 .vw => v * @as(f64, @floatFromInt(viewport.width)) / 100,
                 .vh => v * @as(f64, @floatFromInt(viewport.height)) / 100,
                 .vmin => v * @as(f64, @floatFromInt(@min(viewport.width, viewport.height))) / 100,
@@ -738,11 +740,16 @@ test "MediaQuery: absolute and viewport units" {
     try testing.expect(matches("(height: 100vh)", v));
     try testing.expect(matches("(50vw < width <= 100vw)", v));
 
+    // Font-relative ex and ch units resolve against the 16px initial font size.
+    try testing.expect(matches("(min-width: 1ex)", v));
+    try testing.expect(!matches("(min-width: 1000ex)", v));
+    try testing.expect(matches("(min-width: 1ch)", v));
+    try testing.expect(!matches("(min-width: 1000ch)", v));
+
     // Not lengths, or units we don't resolve: fail closed.
     try testing.expect(!matches("(min-width: 5deg)", v));
     try testing.expect(!matches("(min-width: 5%)", v));
     try testing.expect(!matches("(min-width: 5foo)", v));
-    try testing.expect(!matches("(min-width: 1ex)", v));
 }
 
 test "MediaQuery: range syntax" {
