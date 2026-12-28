@@ -196,6 +196,7 @@ pub fn init(self: *Page, session: *Session, frame_id: u32, group_: ?*PageGroup) 
     };
     errdefer group.identity.deinit();
     group.factory = Factory.init(group, &session.browser.documents);
+    errdefer group.factory.deinit();
     group.pages.append(&self._group_node);
     self.queued_navigation = &self.queued_navigation_1;
 
