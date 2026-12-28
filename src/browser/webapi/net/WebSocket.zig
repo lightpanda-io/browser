@@ -1175,6 +1175,43 @@ test "WebApi: an event keeps its WebSocket target alive" {
     try testing.expectEqual(refs, ws._rc._refs.load(.monotonic));
 }
 
+test "WebApi: WebSocket runs the TLS hook's setup, which can fail the connection" {
+    const Hook = struct {
+        calls: usize = 0,
+        ok: bool = true,
+
+        fn setup(context: *anyopaque, _: *anyopaque) bool {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            self.calls += 1;
+            return self.ok;
+        }
+    };
+
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    const http_client = &testing.test_browser.http_client;
+    var hook: Hook = .{};
+    try http_client.setTlsHook(.{ .context = &hook, .setup = Hook.setup });
+    // Runs before closeAllPages, with the first socket still tracked.
+    defer http_client.tls_hook = null;
+
+    const connected = try WebSocket.init("ws://127.0.0.1:9584/", null, &frame.js.execution);
+    try testing.expect(connected._conn != null);
+    try testing.expectEqual(1, hook.calls);
+    try testing.expectEqual(1, http_client.ws_active);
+
+    hook.ok = false;
+    const refused = try WebSocket.init("ws://127.0.0.1:9584/", null, &frame.js.execution);
+    try testing.expect(refused._conn == null);
+    try testing.expectEqual(2, hook.calls);
+    try testing.expectEqual(1, http_client.ws_active);
+}
+
 test "WebApi: WebSocket --http-timeout covers the handshake only" {
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();

@@ -160,6 +160,10 @@ use_proxy: bool,
 // Current TLS verification state, applied per-connection in makeRequest.
 tls_verify: bool = true,
 
+/// An embedder's TLS hook for this browser's transfers, applied to each one
+/// once it is set up. Set it with `setTlsHook`.
+tls_hook: ?http.TlsHook.Bound = null,
+
 // Test-only fault injection: makes the next submit() fail synchronously from
 // inside the pipeline, the shape where error_callback fires AND the error is
 // returned to the caller (see Transfer.submit).
@@ -2196,10 +2200,26 @@ fn deliverResponse(self: *Client, transfer: *Transfer) !void {
     try transfer.bufferEvents();
 }
 
+pub const TlsHook = http.TlsHook;
+
+/// Fails if a transfer is in flight: curl holds a pointer to `tls_hook` and
+/// reads it when it opens the TLS connection.
+pub fn setTlsHook(self: *Client, hook: ?TlsHook) !void {
+    try self.ensureNoActiveConnection();
+
+    const network = self.network;
+    self.tls_hook = if (hook) |h| .{
+        .hook = h,
+        .store = if (network.config.tlsVerifyHost()) network.certificates.store else null,
+    } else null;
+}
+
 // Commit a configured conn to the multi handle. On error the conn is left
 // with the caller (makeRequest's catch and WebSocket.init's errdefer
 // release it).
 pub fn trackConn(self: *Client, conn: *http.Connection) !void {
+    // Last, so the hook sees the transfer as the browser set it up.
+    if (self.tls_hook) |*bound| try conn.setTlsHook(bound);
     // Set private pointer so readMessage can find the Connection.
     // Must be done each time since curl_easy_reset clears it when
     // connections are returned to pool.
@@ -5664,6 +5684,33 @@ test "HttpClient: setBlockedUrls owns, replaces, and clears patterns" {
     try testing.expectEqual(null, client.url_blocklist);
 }
 
+test "HttpClient: setTlsHook refuses to change the hook during a transfer" {
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
+
+    var client: Client = undefined;
+    initTestClient(&client, &factory);
+    // setTlsHook reads the config and the certificates.
+    client.network = &testing.test_app.network;
+
+    var context: u8 = 0;
+    try client.setTlsHook(.{ .context = &context });
+    try testing.expect(client.tls_hook != null);
+
+    client.http_active = 1;
+    try testing.expectError(error.InflightConnection, client.setTlsHook(null));
+    try testing.expect(client.tls_hook != null);
+
+    client.http_active = 0;
+    client.ws_active = 1;
+    try testing.expectError(error.InflightConnection, client.setTlsHook(null));
+    try testing.expect(client.tls_hook != null);
+
+    client.ws_active = 0;
+    try client.setTlsHook(null);
+    try testing.expect(client.tls_hook == null);
+}
+
 test "HttpClient: setAcceptLanguageOverride owns, replaces, and clears" {
     var factory = ArenaFactory.init(testing.allocator);
     defer factory.deinit();
@@ -7370,6 +7417,40 @@ test "HttpClient: encodedDataLength of an early-stopped partial fetch is the byt
     const reported = try e.fetch("http://127.0.0.1:9582/raw/large", 16 * 1024);
     try testing.expect(e.bytes_received < large.body.len);
     try testing.expectEqual(large.head.len + e.bytes_received, reported);
+}
+
+test "HttpClient: the TLS hook's setup runs on each transfer and can fail it" {
+    const Hook = struct {
+        calls: usize = 0,
+        ok: bool = true,
+
+        fn setup(context: *anyopaque, _: *anyopaque) bool {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            self.calls += 1;
+            return self.ok;
+        }
+    };
+
+    const client = &testing.test_browser.http_client;
+    var hook: Hook = .{};
+    try client.setTlsHook(.{ .context = &hook, .setup = Hook.setup });
+    defer client.tls_hook = null;
+
+    const url = "http://127.0.0.1:9582/raw/large";
+    var e: EncodedLength = .{};
+    _ = try e.fetch(url, null);
+    _ = try e.fetch(url, null);
+    try testing.expectEqual(2, hook.calls);
+
+    hook.ok = false;
+    try testing.expectError(error.AbortedByCallback, e.fetch(url, null));
+    try testing.expectEqual(3, hook.calls);
+    try testing.expectEqual(0, client.http_active);
+
+    // The failed transfer gave its connection back, without the hook.
+    try client.setTlsHook(null);
+    _ = try e.fetch(url, null);
+    try testing.expectEqual(3, hook.calls);
 }
 
 test "HttpClient: encodedDataLength of a cache hit is the stored body, of a revalidation the 304's bytes" {
