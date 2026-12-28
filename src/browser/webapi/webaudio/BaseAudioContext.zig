@@ -41,6 +41,7 @@ const GainNode = @import("GainNode.zig");
 const AudioBuffer = @import("AudioBuffer.zig");
 const PeriodicWave = @import("PeriodicWave.zig");
 const AudioContext = @import("AudioContext.zig");
+const AnalyserNode = @import("AnalyserNode.zig");
 const ConvolverNode = @import("ConvolverNode.zig");
 const OscillatorNode = @import("OscillatorNode.zig");
 const ConstantSourceNode = @import("ConstantSourceNode.zig");
@@ -124,7 +125,7 @@ pub fn deinit(self: *BaseAudioContext, group: *PageGroup) void {
                 }
             },
             .convolver => node.subtype(ConvolverNode).deinit(group),
-            .destination, .dynamics_compressor, .gain => {},
+            .analyser, .destination, .dynamics_compressor, .gain => {},
         }
         group.removeTarget(node.asEventTarget());
     }
@@ -192,9 +193,17 @@ pub fn renderQuantum(self: *BaseAudioContext, local: *const js.Local) !*const Bu
     const destination = self._destination.asNode();
     _ = try destination.pull(&quantum);
 
-    // Sources play (and end) whether or not they reach the destination.
+    // Sources play (and end) and analysers listen whether or not they reach
+    // the destination.
     for (self._nodes.items) |node| {
-        if (node._type != .scheduled_source or node._rendered == quantum.index) {
+        if (node._rendered == quantum.index) {
+            continue;
+        }
+        if (node._type == .analyser) {
+            _ = try node.pull(&quantum);
+            continue;
+        }
+        if (node._type != .scheduled_source) {
             continue;
         }
         const state = node.subtype(AudioScheduledSourceNode)._state;
@@ -291,6 +300,10 @@ fn getCurrentTime(self: *const BaseAudioContext) f64 {
 
 fn getState(self: *const BaseAudioContext) []const u8 {
     return @tagName(self._state);
+}
+
+fn createAnalyser(self: *BaseAudioContext) !*AnalyserNode {
+    return AnalyserNode.create(self, .{});
 }
 
 fn createBuffer(_: *BaseAudioContext, number_of_channels: u32, length: u32, sample_rate: f32, frame: *Frame) !*AudioBuffer {
@@ -487,6 +500,7 @@ pub const JsApi = struct {
     pub const currentTime = bridge.accessor(BaseAudioContext.getCurrentTime, null, .{});
     pub const state = bridge.accessor(BaseAudioContext.getState, null, .{});
     pub const onstatechange = EventTarget.handlerAccessor(BaseAudioContext, "statechange");
+    pub const createAnalyser = bridge.function(BaseAudioContext.createAnalyser, .{});
     pub const createBuffer = bridge.function(BaseAudioContext.createBuffer, .{});
     pub const createBufferSource = bridge.function(BaseAudioContext.createBufferSource, .{});
     pub const createConstantSource = bridge.function(BaseAudioContext.createConstantSource, .{});
