@@ -270,7 +270,7 @@ fn createTarget(cmd: *CDP.Command) !void {
     // The new page is already at about:blank. Navigate for any other URL,
     // including about:blank with a query or a fragment.
     if (std.mem.eql(u8, "about:blank", params.url) == false) {
-        const encoded_url = try URL.resolveNavigation(frame.call_arena, params.url, .{});
+        const encoded_url = try URL.resolveNavigation(cmd.arena, params.url, .{});
         try frame.navigate(
             encoded_url,
             .{ .reason = .address_bar, .kind = .{ .push = null } },
@@ -1712,7 +1712,7 @@ test "cdp.target: a page with a popup navigates in place, and closing it closes 
     const popup_target_id = bc.targets.items[1].target_id.?;
 
     // Shared with the popup, the page navigates in place. Page.navigate's url
-    // and referrer live in the frame's call_arena, which that frees.
+    // and referrer must outlive the old frame.
     try ctx.processMessage(.{ .id = 4, .method = "Page.navigate", .sessionId = session_id, .params = .{
         .url = "http://127.0.0.1:9582/src/browser/tests/cdp/dom2.html",
         .referrer = "http://127.0.0.1:9582/src/browser/tests/cdp/dom1.html",
