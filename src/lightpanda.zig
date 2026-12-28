@@ -819,7 +819,7 @@ test "dumpContent: structured_data" {
     aw.clearRetainingCapacity();
     try dumpContent(testing.test_app, .structured_data, .{ .dump = .{}, .selector = "svg" }, page.frame().?, false, &aw.writer);
     const scoped = try std.json.parseFromSliceLeaky(std.json.Value, testing.arena_allocator, aw.written(), .{});
-    try testing.expect(!scoped.object.get("meta").?.object.contains("title"));
+    try testing.expect(scoped.object.get("meta").?.object.contains("title") == false);
 }
 
 test "fetch: resolveWaitUntil" {

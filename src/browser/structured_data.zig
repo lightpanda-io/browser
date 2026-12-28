@@ -248,6 +248,7 @@ pub fn collectStructuredData(
     var tw = TreeWalker.Full.init(root, .{});
     while (tw.next()) |node| {
         const el = node.is(Element) orelse continue;
+        if (el._namespace != .html) continue;
 
         // Top-level items; the ones with itemprop are values of another item.
         if (isItem(el) and !el.hasAttributeSafe(comptime .wrap("itemprop"))) {
@@ -260,7 +261,7 @@ pub fn collectStructuredData(
                 tw.skipChildren();
             },
             .meta => collectMeta(el, &open_graph, &twitter_card, &meta, arena) catch {},
-            .title => if (el.is(Element.Html.Title) != null) try collectTitle(node, arena, &meta),
+            .title => try collectTitle(node, arena, &meta),
             .link => try collectLink(el, arena, frame, &links, &alternate),
             // Skip body subtree for non-JSON-LD — all other metadata is in <head>.
             // JSON-LD can appear in <body> so we don't skip the whole body.
@@ -742,9 +743,14 @@ fn findProperty(props: []const Property, key: []const u8) ?[]const u8 {
 
 test "structured_data: json-ld" {
     const data = try testStructuredData(
+        \\<svg>
+        \\<script type="application/ld+json">{"@type":"ImageObject"}</script>
+        \\<foreignObject>
         \\<script type="application/ld+json">
         \\{"@context":"https://schema.org","@type":"Article","headline":"Test"}
         \\</script>
+        \\</foreignObject>
+        \\</svg>
     );
     defer testing.test_session.closeAllPages();
 
