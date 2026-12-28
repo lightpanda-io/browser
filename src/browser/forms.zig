@@ -308,8 +308,10 @@ fn collectFormFields(
         const is_disabled = el.isDisabled();
 
         if (el.is(Element.Html.Input)) |input| {
-            if (input._input_type == .hidden) continue;
-            if (input._input_type == .submit or input._input_type == .reset or input._input_type == .button or input._input_type == .image) continue;
+            switch (input._input_type) {
+                .hidden, .submit, .reset, .button, .image => continue,
+                else => {},
+            }
 
             try fields.append(arena, .{
                 .node = node,
