@@ -132,6 +132,12 @@ stall_report_stalled_ms: std.atomic.Value(u64) = .init(0),
 // it is killed.
 heap_report_requested: std.atomic.Value(bool) = .init(false),
 
+// Sticky flag set by onNearHeapLimit outside teardown. Unlike
+// heap_report_requested, cancelTerminate leaves this set so callers (such as
+// MCP) can tell a JS heap-limit termination apart from a watchdog stall and
+// avoid resetting an exhausted isolate.
+heap_limit_reached: std.atomic.Value(bool) = .init(false),
+
 // Set while a V8 context (or the isolate) is being disposed.
 tearing_down: bool = false,
 
@@ -778,6 +784,11 @@ pub fn protectHeapLimit(self: *Env) void {
     v8.v8__Isolate__AutomaticallyRestoreInitialHeapLimit(self.isolate.handle, 0.5);
 }
 
+/// True once `onNearHeapLimit` fired outside teardown.
+pub fn heapLimitReached(self: *const Env) bool {
+    return self.heap_limit_reached.load(.acquire);
+}
+
 // v8 is telling us it's about to run out of memory for this isolate. We'll
 // do two things:
 // 1 - Terminate the execution (attempting to prevent v8 from OOM'ing the process)
@@ -814,6 +825,7 @@ fn onNearHeapLimit(self: *Env, current_limit: usize, initial_limit: usize) usize
 
     // Context disposal can trigger this after execution has ended.
     if (self.tearing_down == false) {
+        self.heap_limit_reached.store(true, .release);
         self.heap_report_requested.store(true, .release);
         self.requestTerminate();
     }
@@ -1139,7 +1151,30 @@ test "Env: a heap limit reached during teardown does not arm a termination" {
 
     const granted = env.onNearHeapLimit(limit, limit);
     try testing.expectEqual(false, env.terminatePending());
+    try testing.expectEqual(false, env.heapLimitReached());
     try testing.expect(granted > limit);
+}
+
+test "Env: heapLimitReached stays set across cancelTerminate" {
+    testing.expectLog(&.{.app});
+
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const env = frame.js.env;
+    const limit: usize = 64 * 1024 * 1024;
+    defer {
+        env.heap_limit_reached.store(false, .release);
+        env.cancelTerminate();
+    }
+
+    _ = env.onNearHeapLimit(limit, limit);
+    try testing.expectEqual(true, env.terminatePending());
+    try testing.expectEqual(true, env.heapLimitReached());
+
+    env.cancelTerminate();
+    try testing.expectEqual(false, env.terminatePending());
+    try testing.expectEqual(true, env.heapLimitReached());
 }
 
 test "Env: script report names the running frame and script stack" {

@@ -55,6 +55,7 @@ pub fn processMessage(cmd: *CDP.Command) !void {
         getFrameOwner,
         getOuterHTML,
         requestNode,
+        pushNodesByBackendIdsToFrontend,
         setFileInputFiles,
         focus,
         getNodeForLocation,
@@ -77,6 +78,7 @@ pub fn processMessage(cmd: *CDP.Command) !void {
         .getFrameOwner => return getFrameOwner(cmd),
         .getOuterHTML => return getOuterHTML(cmd),
         .requestNode => return requestNode(cmd),
+        .pushNodesByBackendIdsToFrontend => return pushNodesByBackendIdsToFrontend(cmd),
         .setFileInputFiles => return setFileInputFiles(cmd),
         .focus => return focus(cmd),
         .getNodeForLocation => return getNodeForLocation(cmd),
@@ -86,8 +88,8 @@ pub fn processMessage(cmd: *CDP.Command) !void {
 // https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-getDocument
 fn getDocument(cmd: *CDP.Command) !void {
     const Params = struct {
-        // CDP documentation implies that 0 isn't valid, but it _does_ work in Chrome
-        depth: i32 = 3,
+        // Matches Chrome's kDefaultDocumentDepth = 2 (#document -> html -> head/body).
+        depth: i32 = 2,
         pierce: bool = false,
     };
     const params = try cmd.params(Params) orelse Params{};
@@ -232,7 +234,7 @@ fn dispatchSetChildNodes(cmd: *CDP.Command, dom_nodes: []const *DOMNode) !void {
 
         try cmd.sendEvent("DOM.setChildNodes", .{
             .parentId = parent_node.id,
-            .nodes = .{try target.nodeWriter(node, .{})},
+            .nodes = .{try target.nodeWriter(node, .{ .depth = 1 })},
         }, .{
             .session_id = session_id,
         });
@@ -428,7 +430,7 @@ fn describeNode(cmd: *CDP.Command) !void {
         nodeId: ?NodeRegistry.Id = null,
         backendNodeId: ?NodeRegistry.Id = null,
         objectId: ?[]const u8 = null,
-        depth: i32 = 1,
+        depth: i32 = 0,
         pierce: bool = false,
     })) orelse return error.InvalidParams;
 
@@ -699,6 +701,38 @@ fn requestNode(cmd: *CDP.Command) !void {
     const node = try getNode(cmd.arena, target, cmd.routing_session_id, null, null, params.objectId);
 
     return cmd.sendResult(.{ .nodeId = node.id }, .{});
+}
+
+// https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-pushNodesByBackendIdsToFrontend
+fn pushNodesByBackendIdsToFrontend(cmd: *CDP.Command) !void {
+    const params = (try cmd.params(struct {
+        backendNodeIds: []const NodeRegistry.Id,
+    })) orelse return error.InvalidParams;
+
+    const target = try cmd.target();
+    const frame = target.mainFrame() orelse return error.FrameNotLoaded;
+
+    if (!target.node_registry.lookup_by_node.contains(frame.window._document.asNode())) {
+        return cmd.sendError(-32000, "Document needs to be requested first", .{});
+    }
+
+    const node_ids = try cmd.arena.alloc(NodeRegistry.Id, params.backendNodeIds.len);
+    var dom_nodes: std.ArrayList(*DOMNode) = try .initCapacity(cmd.arena, node_ids.len);
+    for (params.backendNodeIds, node_ids) |backend_node_id, *node_id| {
+        // As in Chrome, an id that is unknown, or whose document has no frame
+        // anymore, is a nodeId of 0, not an error.
+        node_id.* = 0;
+        const node = target.node_registry.lookup_by_id.get(backend_node_id) orelse continue;
+        if (node.dom.ownerFrame(frame) == null) continue;
+
+        node_id.* = node.id;
+        dom_nodes.appendAssumeCapacity(node.dom);
+    }
+
+    // Dispatch setChildNodesEvents to inform the client of the subpart of node tree covering the results.
+    try dispatchSetChildNodes(cmd, dom_nodes.items);
+
+    return cmd.sendResult(.{ .nodeIds = node_ids }, .{});
 }
 
 // https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-setFileInputFiles
@@ -1400,6 +1434,60 @@ test "cdp.dom: querySelector Nodes found" {
     try ctx.expectSentResult(.{ .nodeIds = &.{7} }, .{ .id = 5 });
 }
 
+test "cdp.dom: pushNodesByBackendIdsToFrontend" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-A", .url = "cdp/css_computed.html" });
+    const target = try testing.firstTarget(bc);
+    const frame = target.mainFrame() orelse unreachable;
+
+    // Registered the way Accessibility.getFullAXTree would.
+    const styled = try target.node_registry.register(frame.document.getElementById("styled").?.asNode());
+    const hidden = try target.node_registry.register(frame.document.getElementById("hidden").?.asNode());
+
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "DOM.pushNodesByBackendIdsToFrontend",
+        .params = .{ .backendNodeIds = &[_]u32{styled.id} },
+    });
+    try ctx.expectSentError(-32000, "Document needs to be requested first", .{ .id = 1 });
+
+    try ctx.processMessage(.{ .id = 2, .method = "DOM.getDocument", .params = .{ .depth = 0 } });
+
+    try ctx.processMessage(.{
+        .id = 3,
+        .method = "DOM.pushNodesByBackendIdsToFrontend",
+        .params = .{ .backendNodeIds = &[_]u32{styled.id} },
+    });
+    try ctx.expectSentEvent("DOM.setChildNodes", null, .{});
+    try ctx.expectSentResult(.{ .nodeIds = &[_]u32{styled.id} }, .{ .id = 3 });
+
+    // Same order as the request, 0 for an unknown id.
+    try ctx.processMessage(.{
+        .id = 4,
+        .method = "DOM.pushNodesByBackendIdsToFrontend",
+        .params = .{ .backendNodeIds = &[_]u32{ hidden.id, 99999, styled.id } },
+    });
+    try ctx.expectSentResult(.{ .nodeIds = &[_]u32{ hidden.id, 0, styled.id } }, .{ .id = 4 });
+
+    try ctx.processMessage(.{
+        .id = 5,
+        .method = "DOM.pushNodesByBackendIdsToFrontend",
+        .params = .{ .backendNodeIds = &[_]u32{} },
+    });
+    try ctx.expectSentResult(.{ .nodeIds = &[_]u32{} }, .{ .id = 5 });
+
+    // The result is a nodeId the other methods take.
+    const pushed = (try testing.sentResult(&ctx, 3)).get("nodeIds").?.array.items[0].integer;
+    try ctx.processMessage(.{ .id = 6, .method = "CSS.getComputedStyleForNode", .params = .{ .nodeId = pushed } });
+    const style = (try testing.sentResult(&ctx, 6)).get("computedStyle").?.array.items;
+    const color = for (style) |entry| {
+        if (std.mem.eql(u8, entry.object.get("name").?.string, "color")) break entry.object.get("value").?.string;
+    } else return error.PropertyNotFound;
+    try testing.expectEqualSlices(u8, "rgb(255, 0, 0)", color);
+}
+
 // Drivers find an element in a child frame's utility world, then adopt the
 // handle into that child's main world with DOM.resolveNode. Both the named
 // context and the default (the node's own frame) must be the child's, not the
@@ -1684,15 +1772,14 @@ test "cdp.dom: getBoxModel" {
         .method = "DOM.querySelector",
         .params = .{ .nodeId = 1, .selector = "p" },
     });
-    try ctx.expectSentResult(.{ .nodeId = 3 }, .{ .id = 4 });
+    const p_id = (try testing.sentResult(&ctx, 4)).get("nodeId").?.integer;
+    try testing.expect(p_id > 0);
 
     // Box model on the <p> nodeId returned above.
-    // Note: nodeId 6 is <head>, which is `display: none` per HTML Rendering
-    // §15.3.1, so it has no box model — exercise a visible element.
     try ctx.processMessage(.{
         .id = 5,
         .method = "DOM.getBoxModel",
-        .params = .{ .nodeId = 3 },
+        .params = .{ .nodeId = p_id },
     });
     // A block in normal flow is as wide as the body, inside body's 8px
     // margins. The first one's 16px top margin goes out of body and takes

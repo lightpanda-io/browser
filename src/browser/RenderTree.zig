@@ -238,12 +238,15 @@ fn visibleDisplay(el: *Element, frame: *Frame) ?DisplayInfo {
     // the visual twin of sr-only text). Anything holding a block is real
     // content, like an app root hidden behind a modal, which is often an
     // unstyled custom element and so inline itself.
-    if (el.getAttributeInterned("aria-hidden")) |v| {
-        if (std.ascii.eqlIgnoreCase(v, "true") and owner._style_manager.isInlineLevel(el) and !holdsBlock(el, owner)) {
-            return null;
-        }
+    if (isAriaHidden(el) and owner._style_manager.isInlineLevel(el) and !holdsBlock(el, owner)) {
+        return null;
     }
     return .{ .display = d, .hidden = owner._style_manager.hasVisibilityHiddenInherited(el) };
+}
+
+fn isAriaHidden(el: *Element) bool {
+    const value = el.getAttributeInterned("aria-hidden") orelse return false;
+    return std.ascii.eqlIgnoreCase(value, "true");
 }
 
 fn holdsBlock(el: *Element, frame: *Frame) bool {
@@ -465,6 +468,43 @@ fn elementSkipsContents(el: *Element, frame: *Frame) bool {
 
 pub fn hasVisibleContent(root: *Element, frame: *Frame) bool {
     return scanContent(root, frame, false).has_visible;
+}
+
+/// Whether text under `root` paints in a browser but is inside an
+/// `aria-hidden="true"` element, which visibleDisplay can cut.
+pub fn hasAriaHiddenText(root: *Element, frame: *Frame) bool {
+    if (elementSkipsContents(root, frame)) return false;
+
+    var tw = TreeWalker.FlatExcludeSelf.init(root.asNode(), .{ .frame = frame });
+    while (tw.next()) |node| {
+        const el = node.is(Element) orelse continue;
+        if (!paintsContents(el, frame)) {
+            tw.skipChildren();
+        } else if (isAriaHidden(el)) {
+            if (hasPaintedText(el, frame)) return true;
+            tw.skipChildren();
+        }
+    }
+    return false;
+}
+
+fn hasPaintedText(root: *Element, frame: *Frame) bool {
+    var tw = TreeWalker.FlatExcludeSelf.init(root.asNode(), .{ .frame = frame });
+    while (tw.next()) |node| {
+        if (node.is(Element)) |el| {
+            if (!paintsContents(el, frame)) tw.skipChildren();
+        } else if (isSignificantText(node) and !isTextVisibilityHidden(node, frame)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn paintsContents(el: *Element, frame: *Frame) bool {
+    const tag = el.getTag();
+    if (tag.isMetadata() or tag == .svg) return false;
+    const owner = el.ownerFrame(frame) orelse return true;
+    return owner._style_manager.display(el) != .none and owner._style_manager.contentSkip(el) != .contents;
 }
 
 pub fn analyzeContent(root: *Element, frame: *Frame) ContentInfo {

@@ -1247,3 +1247,21 @@
   host.remove();
 }
 </script>
+
+<div style="font-size:16px"><select id="menu_list"><option>One</option><option>Two, longer</option></select><select id="list_box" multiple><option>A</option><option>B</option></select></div>
+<script id=select_options_not_laid_out>
+{
+  // A drop-down shows its chosen option itself: its options' text is laid out nowhere, and it's
+  // a line tall, as wide as its widest option
+  const select = document.getElementById("menu_list");
+  const option = document.createRange();
+  option.selectNodeContents(select.options[1].firstChild);
+  testing.expectEqual(0, option.getClientRects().length);
+  const sr = select.getBoundingClientRect();
+  testing.expectEqual("a line tall", sr.height < 2 * 16 && sr.height > 16 ? "a line tall" : `select ${sr.width}x${sr.height}`);
+  testing.expectEqual("wider than its longest option", sr.width > 60 ? "wider than its longest option" : `select ${sr.width}`);
+  // A list box is 4 rows tall without a size
+  const lb = document.getElementById("list_box").getBoundingClientRect();
+  testing.expectEqual("4 rows", lb.height > 3.5 * 16 ? "4 rows" : `list box ${lb.height}`);
+}
+</script>

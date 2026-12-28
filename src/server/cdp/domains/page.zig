@@ -4011,3 +4011,40 @@ fn expectDialogEvents(ctx: *testing.TestContext, frame_id: []const u8, message: 
     try testing.expectEqual(result, params.get("result").?.bool);
     try testing.expectEqualSlices(u8, user_input, params.get("userInput").?.string);
 }
+
+test "cdp.frame: HTTP 204 and 205 document navigation keeps live document intact" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-204", .session_id = "SID-204", .target_id = "TID-204-000000".*, .url = "hi.html" });
+    const target = try testing.firstTarget(bc);
+
+    // Mutate live DOM state so we can prove 204/205 preserves the exact live document.
+    {
+        const f = target.mainFrame() orelse unreachable;
+        var ls: js.Local.Scope = undefined;
+        f.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec("window.__kept = 42; document.body.dataset.live = 'yes';", null);
+    }
+
+    for ([_][]const u8{ "/download_tool/no_content", "/status/205" }) |url| {
+        {
+            const f = target.mainFrame() orelse unreachable;
+            var ls: js.Local.Scope = undefined;
+            f.js.localScope(&ls);
+            defer ls.deinit();
+            const expr = try std.fmt.allocPrint(testing.arena_allocator, "location.href = '{s}'", .{url});
+            _ = try ls.local.exec(expr, null);
+        }
+        try testing.waitForPage(bc);
+
+        const f = target.mainFrame() orelse unreachable;
+        try std.testing.expectEqualStrings("http://127.0.0.1:9582/src/browser/tests/hi.html", f.url);
+        var ls: js.Local.Scope = undefined;
+        f.js.localScope(&ls);
+        defer ls.deinit();
+        const ok = try ls.local.exec("window.__kept === 42 && document.body.dataset.live === 'yes'", null);
+        try testing.expect(ok.toBool());
+    }
+}

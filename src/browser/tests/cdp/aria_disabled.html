@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head><title>aria-disabled</title></head>
+<body>
+    <button id="ariaBtn" aria-disabled="true" onclick="document.title = 'clicked'">Aria Disabled</button>
+    <div id="customBtn" role="button" tabindex="0" aria-disabled="TRUE">Custom Disabled</div>
+    <div id="group" aria-disabled="true">
+        <h1 id="disabledHeading">Disabled Section</h1>
+        <p id="disabledPara">Disabled Paragraph</p>
+        <p id="clickableDisabledPara" onclick="document.title = 'para-clicked'">Clickable Disabled Paragraph</p>
+        <p id="inhTabPara" tabindex="0">Inherited Tab Paragraph</p>
+        <div id="inhRoleBtnNoTab" role="button">Inherited Non-Focusable Button</div>
+        <table>
+            <tr id="inhRow"><th id="inhHeader">Inherited Header</th></tr>
+            <tr id="inhTabRow" tabindex="0"><th id="inhTabHeader" tabindex="0">Inherited Tab Header</th></tr>
+        </table>
+        <ul><li id="disabledLi">Disabled Item</li></ul>
+        <img id="disabledImg" alt="Disabled Image" src="x.png">
+        <button id="nestedBtn" onclick="document.title = 'nested-clicked'">Nested Disabled</button>
+        <button id="nestedEmpty" aria-disabled="">Nested Empty</button>
+        <button id="nestedFalse" aria-disabled="false" onclick="document.title = 'false-clicked'">Nested False</button>
+        <div id="resetGroup" aria-disabled="false">
+            <button id="resetBtn">Reset Enabled</button>
+            <div id="reDisabledGroup" aria-disabled="true">
+                <button id="reDisabledBtn">Re-Disabled</button>
+            </div>
+            <button id="afterReDisabledBtn">After Re-Disabled</button>
+        </div>
+        <button id="afterResetBtn">After Reset</button>
+        <label id="promotedLabel"><input id="hiddenCheck" type="checkbox" style="display:none">Toggle</label>
+    </div>
+    <button id="enabledBtn" aria-disabled="false">Explicitly Enabled</button>
+    <p id="explicitDisabledPara" aria-disabled="true">Explicit Disabled Paragraph</p>
+    <button id="headingBtn" role="heading" aria-disabled="true">Heading Button</button>
+    <div id="ownGroup" role="group" aria-label="Own Group" aria-disabled="true">Own Group</div>
+    <hr id="ownSep" aria-label="Own Separator" aria-disabled="true">
+    <label id="ownDisabledLabel" aria-disabled="true"><input id="ownDisabledCheck" type="checkbox" style="display:none">Own Label Toggle</label>
+    <input id="ariaInput" type="text" aria-label="Aria Input" aria-disabled="true">
+    <input id="enabledInput" type="text" aria-label="Enabled Input">
+    <textarea id="ariaTextarea" aria-label="Aria Textarea" aria-disabled="true"></textarea>
+    <input id="ariaRange" type="range" aria-label="Aria Range" aria-disabled="true">
+    <input id="ariaDate" type="date" aria-label="Aria Date" aria-disabled="true" onclick="document.title = 'date-clicked'">
+    <input id="ariaMonth" type="month" aria-label="Aria Month" aria-disabled="true">
+    <input id="ariaColor" type="color" aria-label="Aria Color" aria-disabled="true">
+    <input id="ariaFile" type="file" aria-label="Aria File" aria-disabled="true">
+    <select id="optSelect" aria-label="Options">
+        <option id="ariaOpt" aria-disabled="true">Aria Option</option>
+        <option id="nativeDisabledOpt" disabled>Native Disabled Option</option>
+        <option id="enabledOpt">Enabled Option</option>
+    </select>
+    <select id="ariaSelect" aria-label="Aria Select" aria-disabled="true">
+        <option id="inheritedOpt">Inherited Option</option>
+    </select>
+    <div id="shadowHost" aria-disabled="true"></div>
+    <div id="slotHost" aria-disabled="true">
+        <button id="slottedInherited">Slotted Inherited</button>
+        <button id="slottedOverridden" slot="enabled">Slotted Overridden</button>
+    </div>
+    <script>
+        const root = document.getElementById('shadowHost').attachShadow({ mode: 'open' });
+        root.innerHTML = '<button id="shadowBtn">Shadow Disabled</button><button id="shadowFalse" aria-disabled="false">Shadow False</button><p id="shadowPara">Shadow Paragraph</p>';
+        const slotRoot = document.getElementById('slotHost').attachShadow({ mode: 'open' });
+        slotRoot.innerHTML = '<slot></slot><slot name="enabled" aria-disabled="false"></slot>';
+    </script>
+</body>
+</html>

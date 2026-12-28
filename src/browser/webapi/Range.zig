@@ -22,6 +22,7 @@ const js = @import("../js/js.zig");
 const Frame = @import("../Frame.zig");
 const layout = @import("../layout.zig");
 const text_measure = @import("../text_measure.zig");
+const StyleManager = @import("../StyleManager.zig");
 
 const Node = @import("Node.zig");
 const DOMRect = @import("DOMRect.zig");
@@ -983,6 +984,10 @@ fn measureText(parent: *Node.Element, text: []const u8, frame: *Frame) ?DOMRect.
     const owner = parent.ownerFrame(frame) orelse return null;
     const style_manager = &owner._style_manager;
     const box = style_manager.boxElement(parent) orelse return null;
+    // A drop-down's options: the select shows its chosen one itself
+    if (StyleManager.inMenuList(parent)) {
+        return null;
+    }
 
     const font_size = style_manager.computedFontSize(parent);
     const lines = text_measure.layout(text, font_size, lineWidth(box, owner), style_manager.whiteSpace(parent));

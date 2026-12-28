@@ -202,7 +202,7 @@ fn positionalOptional(s: *const Schema, p: []const u8) bool {
 /// makes an explicit choice; non-scriptable tools have no script form.
 fn note(tool: browser_tools.Tool) []const u8 {
     return switch (tool) {
-        .goto => "Navigates the page (re-navigating reuses the same object). Waits for `load`. Rejects on navigation failure or timeout. Default timeout 10000 ms.",
+        .goto => "Navigates the page (re-navigating reuses the same object); a relative url resolves against this page's URL. Waits for `load`, or for `waitSelector` when given. Rejects on navigation failure, invalid `waitSelector`, or timeout, not on a 4xx/5xx: check `page.status`. Default timeout 10000 ms.",
         .evaluate => "Page-side JS escape hatch; resolves to text (JSON for objects/arrays). Several under one `Promise.all` wait on their page-side fetches and timers at the same time. A returned page promise rejects if it is still pending after `timeout` ms (default 30000).",
         .extract => "The only primitive returning a real JS value (object/array). The schema is its only argument. See schema below.",
         .classify => "Classifies page state or candidate elements via a decision model (Gemini Decisions or TypeSafe Jev): an array of categories, or an object of presets and questions. Replay calls the model live and needs " ++ lp.App.decision_env_hint ++ ".",
@@ -256,6 +256,7 @@ const table_head =
     \\|------|-------|
     \\| `new Page()` | Makes a page object. No navigation yet — call `page.goto(url)` before any other method. Make several to navigate in parallel (fan-out, best practice 2). |
     \\| `page.close()` | Marks the page done; later method calls on it error. The page is otherwise reclaimed at script end. |
+    \\| `page.popups()` | Returns `Page` handles for other live popups in this page's tab group (excluding the receiver and opener). The opener stays on its own tab. `popup.close()` stales only that handle; the tab stays open. |
 ;
 
 const prose_tail =
@@ -348,7 +349,7 @@ test "skill: every scriptable tool is documented, no other one is" {
     inline for (comptime std.meta.tags(browser_tools.Tool)) |tool| {
         const call = "page." ++ @tagName(tool) ++ "(";
         const documented = std.mem.find(u8, body, call) != null;
-        try testing.expect(documented == tool.isScriptable());
+        try testing.expect(documented == (tool.isScriptable() or lp.Runtime.isPageMethod(@tagName(tool))));
     }
     try testing.expect(std.mem.find(u8, body, "await page.goto(") != null);
 }

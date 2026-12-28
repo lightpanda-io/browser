@@ -448,6 +448,10 @@ pub fn setOuterText(self: *HtmlElement, text: []const u8, frame: *Frame) !void {
 }
 
 pub fn click(self: *HtmlElement, frame: *Frame) !void {
+    return self.clickWithTrusted(frame, false);
+}
+
+pub fn clickWithTrusted(self: *HtmlElement, frame: *Frame, trusted: bool) !void {
     switch (self._type) {
         .button, .input, .textarea, .select, .option, .optgroup => if (self.asElement().isDisabled()) return,
         else => {},
@@ -460,12 +464,21 @@ pub fn click(self: *HtmlElement, frame: *Frame) !void {
     flags.click_in_progress = true;
     defer flags.click_in_progress = false;
 
-    const event = (try @import("../event/PointerEvent.zig").init("click", .{
-        .bubbles = true,
-        .cancelable = true,
-        .composed = true,
-        .pointerId = -1,
-    }, frame)).asEvent();
+    const PointerEvent = @import("../event/PointerEvent.zig");
+    const event = (if (trusted)
+        try PointerEvent.initTrusted("click", .{
+            .bubbles = true,
+            .cancelable = true,
+            .composed = true,
+            .pointerId = -1,
+        }, frame)
+    else
+        try PointerEvent.init("click", .{
+            .bubbles = true,
+            .cancelable = true,
+            .composed = true,
+            .pointerId = -1,
+        }, frame)).asEvent();
 
     try frame._event_manager.dispatch(self.asEventTarget(), event);
 }
@@ -610,6 +623,7 @@ pub fn getTabIndex(self: *HtmlElement) i32 {
 
     return switch (self._type) {
         .anchor, .area, .button, .input, .select, .textarea, .iframe => 0,
+        .generic => if (self.asElement().isMainSummary()) 0 else -1,
         else => -1,
     };
 }
@@ -1197,7 +1211,7 @@ fn writePreLine(s: []const u8, state: *InnerTextState) !void {
 
 // Maps `text` in place. For `capitalize`, `in_word_before` says whether the
 // output before `text` ends inside a word.
-fn applyTextTransform(text: []u8, transform: TextTransform, in_word_before: bool) void {
+pub fn applyTextTransform(text: []u8, transform: TextTransform, in_word_before: bool) void {
     var in_word = in_word_before;
     var i: usize = 0;
     while (i < text.len) {
@@ -1242,7 +1256,7 @@ fn applyTextTransform(text: []u8, transform: TextTransform, in_word_before: bool
 }
 
 // Whether `text` ends inside a word, given whether the output before it did.
-fn endsInWord(text: []const u8, in_word_before: bool) bool {
+pub fn endsInWord(text: []const u8, in_word_before: bool) bool {
     var end = text.len;
     while (end > 0) {
         var start = end - 1;

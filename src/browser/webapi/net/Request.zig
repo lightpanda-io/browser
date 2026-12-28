@@ -285,6 +285,7 @@ fn parseMethod(method: []const u8) !http.Method {
         .{ "head", .HEAD },
         .{ "options", .OPTIONS },
         .{ "propfind", .PROPFIND },
+        .{ "query", .QUERY },
     });
     return method_lookup.get(method) orelse return error.TypeError;
 }
@@ -292,7 +293,7 @@ fn parseMethod(method: []const u8) !http.Method {
 fn isNormalizedMethod(method: http.Method) bool {
     return switch (method) {
         .GET, .POST, .DELETE, .PUT, .HEAD, .OPTIONS => true,
-        .PATCH, .PROPFIND => false,
+        .PATCH, .PROPFIND, .QUERY => false,
     };
 }
 

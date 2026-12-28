@@ -483,7 +483,7 @@ fn lengthPx(raw: []const u8, viewport: Viewport) ?f64 {
     // functions left open at the end close there (`calc(1px`)
     var buf: [128]u8 = undefined;
     const value = unescaped(raw, &buf) orelse return null;
-    if (std.ascii.startsWithIgnoreCase(value, "calc(")) {
+    if (Calc.isCalc(value)) {
         var parser: Calc.Parser = .{ .tokenizer = .{ .input = value } };
         const calc = parser.calc() orelse return null;
         if (calc.number or parser.nextToken() != null or calc.terms[@backingInt(Calc.Term.percent)] != 0) {

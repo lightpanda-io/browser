@@ -1103,7 +1103,7 @@ fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compoun
                 },
                 else => {
                     if (hover.sizes) switch (pseudo) {
-                        .focus => try self.focus_sizing.addStateKey(allocator, compound, hover.enclosing),
+                        .focus, .focus_visible => try self.focus_sizing.addStateKey(allocator, compound, hover.enclosing),
                         .focus_within => try self.focus_within_sizing.addStateKey(allocator, compound, hover.enclosing),
                         else => {},
                     };
@@ -1157,10 +1157,11 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
 /// img/iframe sizes (Element.getElementAxis), SVG's font-size presentation
 /// attribute (computedFontSizeAt) and a <br>'s clear (Geometry.finish).
 const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
-    .{"class"}, .{"id"},      .{"style"}, .{"hidden"}, .{"type"},
-    .{"open"},  .{"popover"}, .{"width"}, .{"height"}, .{"font-size"},
-    .{"clear"},
+    .{"class"}, .{"id"},      .{"style"},  .{"hidden"}, .{"type"},
+    .{"open"},  .{"popover"}, .{"width"},  .{"height"}, .{"font-size"},
+    .{"clear"}, .{"hspace"},  .{"vspace"},
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
+    .{"multiple"}, // a select's: a menu list or a list box (inMenuList)
 });
 
 /// When an attribute changes, we only want to invalidate the caches if we care
@@ -1619,8 +1620,10 @@ const Keys = struct {
     }
 
     fn matches(self: *const Keys, el: *Element) bool {
-        if (self.tags.contains(el.getTag())) {
-            return true;
+        if (selectorTag(el)) |tag| {
+            if (self.tags.contains(tag)) {
+                return true;
+            }
         }
         if (self.names.count() == 0) {
             return false;
@@ -2200,7 +2203,8 @@ fn collectCompoundClassReach(self: *StyleManager, compound: Selector.Compound, r
                 },
                 // tests the host, the element this compound tests
                 .host_matching => |argument| try self.collectCompoundClassReach(argument, reach, own, rule_subject, effect),
-                .focus => self.focus_reach = if (self.focus_reach) |current| current.widest(reach) else reach,
+                // :focus-visible changes only with focus, or for the focused element
+                .focus, .focus_visible => self.focus_reach = if (self.focus_reach) |current| current.widest(reach) else reach,
                 .focus_within => self.focus_within_reach = if (self.focus_within_reach) |current| current.widest(reach) else reach,
                 else => {},
             },
@@ -6674,8 +6678,10 @@ fn Group(comptime Spec: type) type {
                 }
 
                 count(.probes);
-                if (self.tag.get(keyed.getTag())) |rules| {
-                    checkRules(&rules, p, priorities, el, has, ctx, frame);
+                if (selectorTag(keyed)) |tag| {
+                    if (self.tag.get(tag)) |rules| {
+                        checkRules(&rules, p, priorities, el, has, ctx, frame);
+                    }
                 }
             }
         };
@@ -7157,6 +7163,22 @@ fn Group(comptime Spec: type) type {
     };
 }
 
+/// An option or optgroup of a drop-down select (a menu list), or an option in such an optgroup:
+/// the select shows its chosen option itself, so their text is laid out nowhere (see
+/// Range.measureText; they're still in innerText, the accessibility tree, and can be chosen).
+pub fn inMenuList(el: *Element) bool {
+    switch (el.getTag()) {
+        .option, .optgroup, .hr => {},
+        else => return false,
+    }
+    var parent = el.parentElement() orelse return false;
+    if (parent.getTag() == .optgroup) {
+        parent = parent.parentElement() orelse return false;
+    }
+    const select = parent.is(Element.Html.Select) orelse return false;
+    return select.isMenuList();
+}
+
 /// Not rendered whatever its display: see Cascaded.never_rendered.
 pub fn neverRendered(el: *Element) bool {
     return el.getTag() == .noscript or inClosedDetails(el);
@@ -7560,17 +7582,7 @@ const AncestorFilter = struct {
     // el's own tokens, as a filter of its descendants sees them
     fn own(self: *const AncestorFilter, el: *Element) Bits {
         var b: Bits = 0;
-        const tag = el.getTag();
-        if (tag == .unknown) {
-            // A tag selector matches it by name (matchesPart)
-            var buf: [32]u8 = undefined;
-            const name = el.getLocalName();
-            if (name.len <= buf.len) {
-                if (std.meta.stringToEnum(Tag, std.ascii.lowerString(&buf, name))) |named| {
-                    b |= self.add(tagHash(named));
-                }
-            }
-        } else {
+        if (selectorTag(el)) |tag| {
             b |= self.add(tagHash(tag));
         }
         if (el.getAttributeInterned("id")) |id| {
@@ -7703,6 +7715,22 @@ const AncestorFilter = struct {
         }
     }
 };
+
+/// The tag a tag selector matches el by. An element without a dedicated Tag
+/// (another namespace's dir or li, an XML item) matches by its name
+/// (matchesPart), so it's filed under the tag of that name.
+pub fn selectorTag(el: *Element) ?Tag {
+    const tag = el.getTag();
+    if (tag != .unknown) {
+        return tag;
+    }
+    var buf: [32]u8 = undefined;
+    const name = el.getLocalName();
+    if (name.len > buf.len) {
+        return null;
+    }
+    return std.meta.stringToEnum(Tag, std.ascii.lowerString(&buf, name));
+}
 
 /// A tag, id or class as one of 64 bits: an element's set holds every bit a
 /// compound's tags, ids and classes need, or the compound can't match it.
@@ -8777,8 +8805,11 @@ pub const Calc = struct {
     // is in the high f16's), so it's never a NaN to compare.
     const Packed = packed struct(u32) { px: f16, coefficient: f16 };
 
-    fn isCalc(text: []const u8) bool {
-        return std.ascii.startsWithIgnoreCase(text, "calc(");
+    pub fn isCalc(text: []const u8) bool {
+        inline for (.{ "calc(", "min(", "max(", "clamp(" }) |name| {
+            if (std.ascii.startsWithIgnoreCase(text, name)) return true;
+        }
+        return false;
     }
 
     fn parse(text: []const u8) Length {
@@ -8870,13 +8901,90 @@ pub const Calc = struct {
         tokenizer: Tokenizer,
         depth: u8 = 0,
 
-        // Past `calc(`, through its `)`
+        // A calc(), min(), max() or clamp(), through its `)`
         pub fn calc(self: *Parser) ?Calc {
             const first = self.nextToken() orelse return null;
-            if (first != .function or std.ascii.eqlIgnoreCase(first.function, "calc") == false) {
+            if (first != .function) {
                 return null;
             }
-            return self.group();
+            return self.function(first.function);
+        }
+
+        // Past `name(`, through its `)`
+        fn function(self: *Parser, name: []const u8) ?Calc {
+            if (std.ascii.eqlIgnoreCase(name, "calc")) return self.group();
+            if (std.ascii.eqlIgnoreCase(name, "min")) return self.extreme(.min);
+            if (std.ascii.eqlIgnoreCase(name, "max")) return self.extreme(.max);
+            if (std.ascii.eqlIgnoreCase(name, "clamp")) return self.extreme(.clamp);
+            return null;
+        }
+
+        // min(), max() and clamp(min, value, max) of values in one unit:
+        // min(100%, 50%) is 50%. Of different units (min(100%, 500px)) it
+        // depends on what the % is of, which a Length doesn't hold: null.
+        // min() and max() fold as their arguments are read, any number of
+        // them; one argument is itself, a sum (min(100% - 20px)) too.
+        fn extreme(self: *Parser, comptime kind: enum { min, max, clamp }) ?Calc {
+            if (self.depth == 16) {
+                return null;
+            }
+            self.depth += 1;
+            defer self.depth -= 1;
+            var result: Calc = undefined;
+            var clamp: [3]Calc = undefined;
+            var n: usize = 0;
+            while (true) {
+                const each = self.sum() orelse return null;
+                switch (kind) {
+                    .clamp => {
+                        if (n == clamp.len) return null;
+                        clamp[n] = each;
+                    },
+                    .min, .max => result = if (n == 0) each else (pick(result, each, kind == .max) orelse return null),
+                }
+                n += 1;
+                switch (self.nextToken() orelse return null) {
+                    .comma => {},
+                    .close_parenthesis => break,
+                    else => return null,
+                }
+            }
+            if (kind != .clamp) {
+                return result;
+            }
+            if (n != 3) {
+                return null;
+            }
+            // The min wins over a max below it: clamp(100px, 50px, 20px) is 100px
+            return pick(clamp[0], pick(clamp[1], clamp[2], false) orelse return null, true);
+        }
+
+        // The less or the more of two values in one unit (a 0 is any's).
+        // Null for two units, or a value that isn't a number (a NaN).
+        fn pick(a: Calc, b: Calc, most: bool) ?Calc {
+            if (a.number != b.number) {
+                return null;
+            }
+            const t = sharedTerm(a, b) orelse return null;
+            const x = a.terms[t];
+            const y = b.terms[t];
+            if (std.math.isNan(x) or std.math.isNan(y)) {
+                return null;
+            }
+            return if (if (most) y > x else y < x) b else a;
+        }
+
+        // The one term two values have between them: any when both are 0
+        fn sharedTerm(a: Calc, b: Calc) ?usize {
+            var term: ?usize = null;
+            for ([_]Calc{ a, b }) |each| {
+                for (each.terms, 0..) |coefficient, i| {
+                    if (coefficient == 0) continue;
+                    if (term != null and term.? != i) return null;
+                    term = i;
+                }
+            }
+            return term orelse 0;
         }
 
         // A sum and its closing parenthesis
@@ -8944,12 +9052,7 @@ pub const Calc = struct {
                     }
                 },
                 .parenthesis_block => return self.group(),
-                .function => |name| {
-                    if (std.ascii.eqlIgnoreCase(name, "calc") == false) {
-                        return null;
-                    }
-                    return self.group();
-                },
+                .function => |name| return self.function(name),
                 else => return null,
             }
             return result;
@@ -9296,8 +9399,35 @@ pub fn uaEdges(el: *Element, frame: *const Frame) ?UaEdges {
         .legend => .{ .padding = .{ .{}, .{ .value = 2, .unit = .px }, .{}, .{ .value = 2, .unit = .px } } },
         // Quirks mode only (HTML Rendering §15.3.3 "Flow content")
         .form => if (el.asNode().getDocument(frame).isQuirksMode()) .{ .margin = .{ zero, zero, em, zero } } else null,
+        // Any input, as in Chrome, not only an image button
+        .img, .embed, .object, .marquee, .input => spaceEdges(el),
         else => null,
     };
+}
+
+/// A width or height attribute's value as the property's, for an element
+/// that maps it (Geometry.finish applies it the same way).
+pub fn dimensionAttribute(el: *Element, comptime axis: Element.Axis) ?Length {
+    const hints = Geometry.dimensionHintsOf(el) orelse return null;
+    return Geometry.dimensionHint(el, hints, axis);
+}
+
+fn isImageInput(el: *Element) bool {
+    const input = el.is(Element.Html.Input) orelse return false;
+    return input._input_type == .image;
+}
+
+// hspace and vspace map to the margins (HTML Rendering §15.4.3, §15.5.15)
+fn spaceEdges(el: *Element) ?UaEdges {
+    const h = Geometry.attributeDimension(el, comptime .wrap("hspace"), true);
+    const v = Geometry.attributeDimension(el, comptime .wrap("vspace"), true);
+    if (h == null and v == null) {
+        return null;
+    }
+    const zero: Length = .{ .unit = .px };
+    const x = h orelse zero;
+    const y = v orelse zero;
+    return .{ .margin = .{ y, x, y, x } };
 }
 
 fn blockMargin(px: f32) UaEdges {
@@ -9749,16 +9879,16 @@ const Geometry = struct {
                 }
             }
         }
+        if (dimensionHintsOf(el)) |hints| {
+            if (priorities.get(.width) == 0) {
+                if (dimensionHint(el, hints, .width)) |length| p.width = length;
+            }
+            if (priorities.get(.height) == 0) {
+                if (dimensionHint(el, hints, .height)) |length| p.height = length;
+            }
+        }
         switch (el.getTag()) {
-            // HTML Rendering §15.3.10 "Tables": td and th ignore a zero
-            // height, table and tr don't
-            .table => dimensionHints(p, el, priorities, .{ .width = true, .zero_height = true }),
-            .tr => dimensionHints(p, el, priorities, .{ .width = false, .zero_height = true }),
-            .td, .th => dimensionHints(p, el, priorities, .{ .width = true, .zero_height = false }),
-            // §15.4.3 "Attributes for embedded content and images"
-            .iframe => dimensionHints(p, el, priorities, .{ .width = true, .zero_height = true }),
             .img, .video => {
-                dimensionHints(p, el, priorities, .{ .width = true, .zero_height = true });
                 // A loaded image's natural ratio, which `auto` prefers to a
                 // declared one, and to the attributes' (CSS Sizing 4 §5.1)
                 if (p.aspect_ratio_auto) {
@@ -9801,22 +9931,37 @@ const Geometry = struct {
 
     const Field = std.meta.FieldEnum(Declared);
 
+    // Which of its width and height attributes an element maps to the
+    // properties, and whether a zero counts (HTML Rendering §15.3.10
+    // "Tables", §15.4.3 "Attributes for embedded content and images").
     const DimensionHints = struct {
-        width: bool,
-        zero_height: bool,
+        width: bool = true,
+        height: bool = true,
+        zero_width: bool = true,
+        zero_height: bool = true,
     };
 
-    fn dimensionHints(p: *Computed, el: *Element, priorities: *const Priorities(Declared), comptime hints: DimensionHints) void {
-        if (hints.width and priorities.get(.width) == 0) {
-            if (attributeDimension(el, comptime .wrap("width"), false)) |length| {
-                p.width = length;
-            }
+    fn dimensionHintsOf(el: *Element) ?DimensionHints {
+        if (el._type != .html) {
+            return null;
         }
-        if (priorities.get(.height) == 0) {
-            if (attributeDimension(el, comptime .wrap("height"), hints.zero_height)) |length| {
-                p.height = length;
-            }
-        }
+        return switch (el.getTag()) {
+            // td and th ignore a zero, table a zero width
+            .table => .{ .zero_width = false },
+            .tr => .{ .width = false },
+            .td, .th => .{ .zero_width = false, .zero_height = false },
+            .hr => .{ .height = false },
+            .iframe, .img, .video, .embed, .object, .marquee, .col => .{},
+            .input => if (isImageInput(el)) .{} else null,
+            else => null,
+        };
+    }
+
+    fn dimensionHint(el: *Element, hints: DimensionHints, comptime axis: Element.Axis) ?Length {
+        return switch (axis) {
+            .width => if (hints.width) attributeDimension(el, comptime .wrap("width"), hints.zero_width) else null,
+            .height => if (hints.height) attributeDimension(el, comptime .wrap("height"), hints.zero_height) else null,
+        };
     }
 
     fn attributeDimension(el: *Element, name: String, allow_zero: bool) ?Length {
@@ -13377,7 +13522,7 @@ test "StyleManager: a selector no element can match isn't tracked" {
     try style_el.asNode().setTextContent(
         \\.menu:active .item { display: none }
         \\[data-open]:active > .item { display: none }
-        \\:is(.menu:active, .menu:focus-visible) ~ p { display: none }
+        \\:is(.menu:active, .menu:visited) ~ p { display: none }
         \\.live:not(:active) .y { display: none }
     , frame);
     _ = try body.appendChild(style_el.asNode(), frame);
@@ -15125,6 +15270,18 @@ test "StyleManager: calc() reduces to px and one relative term" {
         .{ "calc(1em + calc(4px / 2))", .calc_em, 1, 2 },
         .{ "calc(-50% + 10px)", .calc_percent, -50, 10 },
         .{ "calc(100% - 100%)", .px, 0, 0 },
+        // min(), max() and clamp() of one unit
+        .{ "min(10px, 20px)", .px, 10, 0 },
+        .{ "MAX(10%, 20%, 15%)", .percent, 20, 0 },
+        .{ "min(1px, 2px, 3px, 4px, 5px, 6px, 7px, 8px, 9px, 0.5px)", .px, 0.5, 0 },
+        .{ "clamp(10px, 15px, 20px)", .px, 15, 0 },
+        .{ "clamp(10px, 5px, 20px)", .px, 10, 0 }, // the value below the min
+        .{ "clamp(100px, 50px, 20px)", .px, 100, 0 }, // a max below the min: the min
+        .{ "min(max(5px, 10px), 8px)", .px, 8, 0 },
+        .{ "calc(min(1px, 2px) + 3px)", .px, 4, 0 },
+        .{ "min(100% - 20px)", .calc_percent, 100, -20 }, // one argument, a sum
+        .{ "max(0px, 10%)", .percent, 10, 0 }, // a 0 is any unit's
+        .{ "min(2rem, 1rem)", .rem, 1, 0 },
     };
     for (cases) |case| {
         const text, const unit, const coefficient, const px = case;
@@ -15155,6 +15312,14 @@ test "StyleManager: calc() reduces to px and one relative term" {
         "calc(3)",
         "calc(var(--x) * 2)",
         "calc(min(10px, 5%))",
+        "min(10px, 5%)", // two units
+        "max(1em, 1rem)",
+        "min()",
+        "min(10px, )",
+        "min(10px, 0)", // a number and a length
+        "clamp(1px, 2px)",
+        "clamp(1px, 2px, 3px, 4px)",
+        "min(10px 20px)",
         "calc(10px",
         "calc(10px))",
         "calc(10px) 5px",

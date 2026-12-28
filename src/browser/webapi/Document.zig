@@ -43,6 +43,7 @@ const DocumentTimeline = @import("animation/DocumentTimeline.zig");
 
 const Node = @import("Node.zig");
 const Element = @import("Element.zig");
+const ShadowRoot = @import("ShadowRoot.zig");
 const Location = @import("Location.zig");
 const collections = @import("collections.zig");
 const DOMTreeWalker = @import("DOMTreeWalker.zig");
@@ -93,6 +94,9 @@ _current_script: ?*Element.Html.Script = null,
 _current_script_is_module: bool = false,
 _ids: IdMap,
 _active_element: ?*Element = null,
+// Whether a mouse press last moved focus, and no key since: the focused element
+// then matches :focus-visible only for some controls, as in Chrome.
+_mouse_focus: bool = false,
 _style_sheets: ?*StyleSheetList = null,
 _implementation: ?*DOMImplementation = null,
 _fonts: ?*FontFaceSet = null,
@@ -1723,7 +1727,11 @@ fn getCurrentScript(self: *const Document) ?*Element.Html.Script {
         // _current_script = null.
         return null;
     }
-    return self._current_script;
+    const script = self._current_script orelse return null;
+    if (script.asNode().getRootNode(.{}).is(ShadowRoot) != null) {
+        return null;
+    }
+    return script;
 }
 
 fn getDir(self: *Document) []const u8 {

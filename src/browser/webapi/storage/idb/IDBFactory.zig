@@ -52,7 +52,7 @@ pub fn open(_: *IDBFactory, name: []const u8, version: ?u64, exec: *Execution) !
         .name = try exec.dupeString(name),
         .version = version,
         .exec = exec,
-        ._gate_waiter = .{ .ctx = exec.js, .wake = OpenContext.wakeUp, .cancel = OpenContext.cancelParked },
+        ._gate_waiter = .{ .ctx = exec.js, .wake = OpenContext.wakeUp, .cancel = OpenContext.cancelParked, .abort = OpenContext.abortUpgrade },
     });
 
     // Take the strong ref before scheduling: once scheduled, the event fires whatever we return.
@@ -112,6 +112,14 @@ const OpenContext = struct {
         }
         if (self._state == .parked) {
             self.exec._factory.destroy(self);
+        }
+    }
+
+    // Engine.deleteAllDatabases: drainUpgrade then fails the open request.
+    fn abortUpgrade(waiter: *Engine.GateWaiter) void {
+        const self: *OpenContext = @fieldParentPtr("_gate_waiter", waiter);
+        if (self._upgrade) |txn| {
+            txn.abortForDelete();
         }
     }
 

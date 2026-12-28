@@ -60,7 +60,7 @@ pub const Definition = struct {
 pub fn of(tool: Tool) Definition {
     return switch (tool) {
         .goto => .{
-            .description = "Navigate the current page to a URL. Returns the HTTP status once `waitUntil` fires (default `load`), or a timeout notice; a 4xx or 5xx means the page you got is an error page, not the content — check it before reading on; content rendered by post-load JavaScript may not be there yet (see `waitForState`). The page stays loaded for later reads and actions. To navigate and read in one call, pass `url` to `markdown`, `tree`, `html` or `extract` instead; use `goto` when the next step is an action.",
+            .description = "Navigate the current page to a URL. Returns the HTTP status once `waitUntil` fires (default `load`) or `waitSelector` matches, or a timeout notice; a 4xx or 5xx means the page you got is an error page, not the content — check it before reading on; content rendered by post-load JavaScript may not be there yet (see `waitForState`). The page stays loaded for later reads and actions. To navigate and read in one call, pass `url` to `markdown`, `tree`, `html` or `extract` instead; use `goto` when the next step is an action.",
             .summary = "Open a URL and keep the page in memory",
             .input_schema = minify(
                 \\{
@@ -70,7 +70,8 @@ pub fn of(tool: Tool) Definition {
                 \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." },
                 \\    "waitUntil": { "type": "string", "enum":
             ++ lp.Config.tagJsonArray(lp.Config.WaitUntil) ++
-                \\, "description": "Event that completes the navigation. Defaults to 'load'. Prefer 'domcontentloaded' followed by waitForSelector on pages whose late scripts (ads) hold 'load' back. Avoid 'done' (full quiescence): on pages with constant background activity it is the slowest choice and can run to the timeout." }
+                \\, "description": "Event that completes the navigation. Defaults to 'load'. Ignored when 'waitSelector' is set. Avoid 'done' (full quiescence): on pages with constant background activity it is the slowest choice and can run to the timeout." },
+                \\    "waitSelector": { "type": "string", "description": "CSS selector to wait for instead of 'waitUntil'. Overrides 'waitUntil' when both are provided and resolves as soon as a matching element appears, even if late scripts hang 'load'. Errors if the selector is invalid or does not match before timeout." }
                 \\  },
                 \\  "required": ["url"]
                 \\}
@@ -301,7 +302,7 @@ pub fn of(tool: Tool) Definition {
             .input_schema = url_params_schema,
         },
         .detectForms => .{
-            .description = "List the forms on the page as JSON: each form's `backendNodeId`, `action`, `method` and `fields`, where each field has `backendNodeId`, `tagName`, `name`, `inputType`, `required`, `disabled`, and when present `value`, `placeholder` and select `options`. Use it before filling a form to see every field it expects. Pass `includeValidation` to also get each field's `validationMessage`, e.g. when a submit stays on the same page. It returns no CSS selectors; get one per field with `nodeDetails` so the fill calls stay replayable. If a url is provided, it navigates there first.",
+            .description = "List the forms on the page as JSON: each form's `backendNodeId`, `action`, `method` and `fields`, where each field has `backendNodeId`, `tagName`, `name`, `inputType`, `required`, `disabled`, and when present `value`, `placeholder` and select `options`. Use it before filling a form to see every field it expects. Pass `includeValidation` to also get each field's `validationMessage`, e.g. when a submit stays on the same page. It returns no CSS selectors; get one per field with `nodeDetails` so the fill calls stay replayable. If a url is provided, it navigates there first. Output is capped at `maxBytes` (default 65536) on form/field boundaries so it stays valid JSON.",
             .summary = "List forms and their fields",
             .input_schema = minify(
                 \\{
@@ -309,7 +310,8 @@ pub fn of(tool: Tool) Definition {
                 \\  "properties": {
                 \\    "url": { "type": "string", "description": "URL to navigate to first." },
                 \\    "timeout": { "type": "integer", "description": "Milliseconds, default 10000." },
-                \\    "includeValidation": { "type": "boolean", "description": "Include non-empty validationMessage. Custom password messages use a generic error. Defaults to false." }
+                \\    "includeValidation": { "type": "boolean", "description": "Include non-empty validationMessage. Custom password messages use a generic error. Defaults to false." },
+                \\    "maxBytes": { "type": "integer", "description": "Maximum JSON output size in bytes (default 65536). Stops on a form or field boundary and adds a truncation notice when exceeded. Values below 2 return '[]', with the truncation notice when forms are present." }
                 \\  }
                 \\}
             ),

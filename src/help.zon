@@ -213,6 +213,7 @@
     \\          Defaults to false.
     \\  --with-frames
     \\          Includes the contents of iframes.
+    \\          Supported with --dump html, markdown, semantic_tree, semantic_tree_text.
     \\          Defaults to false.
     ,
     .mcp =

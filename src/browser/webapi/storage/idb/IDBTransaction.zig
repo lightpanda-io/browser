@@ -159,7 +159,7 @@ pub fn init(db: *IDBDatabase, mode: Mode, durability: Durability, exec: *Executi
             ._gate_waiter = undefined,
         });
         s._queue = &s._queue_a;
-        s._gate_waiter = .{ .ctx = exec.js, .wake = resumeDrain, .cancel = cancelGate };
+        s._gate_waiter = .{ .ctx = exec.js, .wake = resumeDrain, .cancel = cancelGate, .abort = abortGate };
         break :blk s;
     };
 
@@ -192,7 +192,7 @@ pub fn initVersionChange(db: *IDBDatabase, exec: *Execution) !*IDBTransaction {
     self._queue = &self._queue_a;
     // A versionchange transaction never contends for the gate (the open path
     // holds it); keep the node well-formed so releaseGate's owner check no-ops.
-    self._gate_waiter = .{ .ctx = exec.js, .wake = resumeDrain, .cancel = cancelGate };
+    self._gate_waiter = .{ .ctx = exec.js, .wake = resumeDrain, .cancel = cancelGate, .abort = abortGate };
     return self;
 }
 
@@ -668,6 +668,12 @@ fn drainInner(self: *IDBTransaction) ?u32 {
         return null;
     };
 
+    if (self._db._generation != self._engine._generation) {
+        // Engine.deleteAllDatabases ran before we first asked for the gate.
+        self.abortForDelete();
+        return null;
+    }
+
     if (self._queue.items.len > 0) {
         if (self._engine.acquireGate(&self._gate_waiter) == false) {
             // Parked: no drain task exists while we wait for the gate, and our
@@ -748,6 +754,20 @@ fn cancelGate(waiter: *Engine.GateWaiter) void {
     if (self._parked == true) {
         self.unpark();
     }
+}
+
+// Engine.deleteAllDatabases: the origin's databases are being deleted.
+fn abortGate(waiter: *Engine.GateWaiter) void {
+    const self: *IDBTransaction = @fieldParentPtr("_gate_waiter", waiter);
+    self.abortForDelete();
+}
+
+pub fn abortForDelete(self: *IDBTransaction) void {
+    const exec = self._exec.get() orelse return;
+    // Even after commit(): what it would write to is gone.
+    self._committing = false;
+    // Fails when it already settled.
+    self.abortWith(exec, error.UnknownError) catch {};
 }
 
 // Deliver the requests queued as of now, one queue's worth. Requests enqueued
