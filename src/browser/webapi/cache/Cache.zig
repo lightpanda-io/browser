@@ -102,7 +102,7 @@ fn delete(self: *Cache, input: Request.Input, opts_: ?QueryOptions, exec: *const
 }
 
 fn keys(self: *Cache, exec: *const Execution) !js.Promise {
-    const entries = self._bucket.entries.items;
+    const entries = self._bucket.entries.values();
 
     // call_arena: resolving runs microtasks, and a nested native call resets
     // local_arena before the defer below gets to run.
