@@ -256,6 +256,7 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
             // Inherited: the nearest declaration up the tree wins.
             .@"text-transform" => return style_manager.textTransform(element).keyword(),
             .position => return style_manager.position(element).keyword(),
+            .direction => return if (style_manager.isRtl(element)) "rtl" else "ltr",
             else => {},
         }
     }
@@ -1919,6 +1920,10 @@ test "WebApi: CSSStyleDeclaration computed display" {
 
 test "WebApi: CSSStyleDeclaration computed inheritance" {
     try testing.htmlRunner("css/computed_inheritance.html", .{});
+}
+
+test "WebApi: CSSStyleDeclaration computed direction" {
+    try testing.htmlRunner("css/direction.html", .{});
 }
 
 test "WebApi: CSSStyleDeclaration content-visibility" {

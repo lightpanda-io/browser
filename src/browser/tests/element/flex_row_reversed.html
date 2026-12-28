@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- Flex rows whose items start from the right edge: direction: rtl or
+     flex-direction: row-reverse, but not both. Every value is Chrome's. -->
+<style>
+  body { margin: 0 }
+  .row { display: flex; width: 400px }
+  .row div { height: 10px }
+  .a { width: 70px }
+  .b { width: 50px }
+  .c { width: 30px }
+  .contents { display: contents }
+</style>
+
+<div id=host></div>
+
+<script>
+  // The left edges, from the row's, of the elements with a class a, b or c
+  function lefts(style, children, dir) {
+    const host = $('#host');
+    host.innerHTML = `<div class=row style="${style}" ${dir ? 'dir=' + dir : ''}>${children}</div>`;
+    const row = host.firstChild;
+    return Array.from(row.querySelectorAll('.a, .b, .c'), (el) => el.getBoundingClientRect().left - row.getBoundingClientRect().left);
+  }
+  const abc = '<div class=a></div><div class=b></div><div class=c></div>';
+</script>
+
+<script id=main_start>
+{
+  testing.expectEqual([0, 70, 120], lefts('', abc));
+  testing.expectEqual([330, 280, 250], lefts('', abc, 'rtl'));
+  testing.expectEqual([330, 280, 250], lefts('flex-direction: row-reverse', abc));
+  testing.expectEqual([330, 280, 250], lefts('flex-flow: nowrap row-reverse', abc));
+  testing.expectEqual([0, 70, 120], lefts('flex-direction: row-reverse', abc, 'rtl'));
+  testing.expectEqual([330, 270, 230], lefts('gap: 10px', abc, 'rtl'));
+  testing.expectEqual([315, 265, 235], lefts('padding: 0 15px 0 5px; box-sizing: border-box', abc, 'rtl'));
+}
+</script>
+
+<script id=overflow>
+{
+  // Past the left edge
+  const wide = '<div class=a style="flex-shrink: 0; width: 300px"></div><div class=b style="flex-shrink: 0; width: 200px"></div>';
+  testing.expectEqual([100, -100], lefts('', wide, 'rtl'));
+  testing.expectEqual([100, -100], lefts('flex-direction: row-reverse', wide));
+}
+</script>
+
+<script id=justify>
+{
+  // Relative to where the items start
+  testing.expectEqual([80, 30, 0], lefts('justify-content: flex-end', abc, 'rtl'));
+  testing.expectEqual([205, 155, 125], lefts('justify-content: center', abc, 'rtl'));
+  testing.expectEqual([330, 155, 0], lefts('justify-content: space-between', abc, 'rtl'));
+  testing.expectEqual([330, 180, 50], lefts('justify-content: space-around; width: 450px', abc, 'rtl'));
+  testing.expectEqual([305, 180, 75], lefts('justify-content: space-evenly; width: 450px', abc, 'rtl'));
+
+  // The container's edges, whichever the items start from
+  testing.expectEqual([330, 280, 250], lefts('justify-content: start', abc, 'rtl'));
+  testing.expectEqual([80, 30, 0], lefts('justify-content: end', abc, 'rtl'));
+  testing.expectEqual([80, 30, 0], lefts('justify-content: start; flex-direction: row-reverse', abc));
+  testing.expectEqual([330, 280, 250], lefts('justify-content: end; flex-direction: row-reverse', abc));
+  testing.expectEqual([80, 30, 0], lefts('justify-content: left', abc, 'rtl'));
+  testing.expectEqual([330, 280, 250], lefts('justify-content: right', abc, 'rtl'));
+  testing.expectEqual([250, 320, 370], lefts('justify-content: right', abc));
+}
+</script>
+
+<script id=margins>
+{
+  testing.expectEqual([320, 280], lefts('', '<div class=a style="margin-right: 10px; margin-left: -10px"></div><div class=b></div>', 'rtl'));
+  testing.expectEqual([330, 0], lefts('', '<div class=a></div><div class=b style="margin-right: auto"></div>', 'rtl'));
+  testing.expectEqual([330, 280, 0], lefts('', '<div class=a></div><div class=b style="margin-left: auto"></div><div class=c></div>', 'rtl'));
+}
+</script>
+
+<script id=contents>
+{
+  const items = '<div class=a></div><div class=contents><div class=b></div><div class=contents><div class=c></div></div></div>';
+  testing.expectEqual([330, 280, 250], lefts('', items, 'rtl'));
+  testing.expectEqual([330, 270, 230], lefts('gap: 10px', items, 'rtl'));
+  testing.expectEqual([330, 270, 230], lefts('gap: 10px; flex-wrap: wrap', items, 'rtl'));
+  // The row's direction counts, not the contents box's
+  testing.expectEqual([350, 320], lefts('', '<div class=contents dir=ltr><div class=b></div><div class=c></div></div>', 'rtl'));
+}
+</script>
+
+<script id=wrap>
+{
+  // b starts the second line
+  testing.expectEqual([50, 70, 35], lefts('flex-wrap: wrap; width: 120px', '<div class=a></div><div class=b style="margin-left: 5px"></div><div class=c></div>', 'rtl'));
+  testing.expectEqual([15, 40, 10], lefts('flex-wrap: wrap; width: 100px; justify-content: center', '<div class=a></div><div class=b></div><div class=c></div>', 'rtl'));
+  testing.expectEqual([50, 0, 90], lefts('flex-flow: row-reverse wrap; width: 120px', abc));
+  testing.expectEqual([0, 70, 0], lefts('flex-flow: row-reverse wrap; width: 120px', abc, 'rtl'));
+  testing.expectEqual([50, 0, 90], lefts('flex-flow: row-reverse wrap; width: 120px; justify-content: end', abc));
+}
+</script>
+
+<script id=hit_test>
+{
+  lefts('', abc, 'rtl');
+  const row = $('#host').firstChild;
+  const y = row.getBoundingClientRect().top + 5;
+  testing.expectEqual('a', document.elementFromPoint(365, y).className);
+  testing.expectEqual('b', document.elementFromPoint(300, y).className);
+  testing.expectEqual('c', document.elementFromPoint(255, y).className);
+  testing.expectEqual(row, document.elementFromPoint(10, y));
+
+  // Moved by the row's direction and width alone
+  const left = () => row.firstChild.getBoundingClientRect().left - row.getBoundingClientRect().left;
+  testing.expectEqual(330, left());
+  row.style.width = '300px';
+  testing.expectEqual(230, left());
+  row.dir = 'ltr';
+  testing.expectEqual(0, left());
+  row.style.flexDirection = 'row-reverse';
+  testing.expectEqual(230, left());
+  $('#host').dir = 'rtl';
+  row.removeAttribute('dir');
+  testing.expectEqual(0, left());
+  $('#host').removeAttribute('dir');
+  testing.expectEqual(230, left());
+}
+</script>
