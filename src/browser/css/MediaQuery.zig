@@ -30,7 +30,10 @@
 //!               `orientation` (portrait | landscape).
 //!   - User preferences (Media Queries Level 5 §12), at the values of a
 //!     browser with none set: `prefers-color-scheme` (light),
-//!     `prefers-reduced-motion` and `prefers-contrast` (no-preference).
+//!     `prefers-reduced-motion` and `prefers-contrast` (no-preference),
+//!     `forced-colors` (none).
+//!   - Devices: `pointer`, `hover`, `any-pointer`, `any-hover` (none: no
+//!     pointing device), `color-gamut` (srgb), `dynamic-range` (standard).
 //!   - Range form for `width` / `height` / `device-*`: `(width >= 600px)`,
 //!     `(600px < width)`, `(400px <= width < 800px)`.
 //!   - Length values: `px` and the other absolute units, `em` / `rem`
@@ -444,14 +447,18 @@ fn evalFeature(text: []const u8, viewport: Viewport) Kleene {
 
 // Media Queries 4 and 5's other features, and the prefixed ones pages use
 const unevaluated_features = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
-    .{"any-hover"},         .{"any-pointer"},                  .{"aspect-ratio"},                 .{"color"},
-    .{"color-gamut"},       .{"color-index"},                  .{"device-aspect-ratio"},          .{"device-posture"},
-    .{"display-mode"},      .{"dynamic-range"},                .{"environment-blending"},         .{"forced-colors"},
-    .{"grid"},              .{"horizontal-viewport-segments"}, .{"hover"},                        .{"inverted-colors"},
-    .{"monochrome"},        .{"navigation-controls"},          .{"overflow-block"},               .{"overflow-inline"},
-    .{"pointer"},           .{"prefers-reduced-data"},         .{"prefers-reduced-transparency"}, .{"resolution"},
-    .{"scan"},              .{"scripting"},                    .{"update"},                       .{"vertical-viewport-segments"},
-    .{"video-color-gamut"}, .{"video-dynamic-range"},
+    .{"aspect-ratio"},                 .{"color"},
+    .{"color-index"},                  .{"device-aspect-ratio"},
+    .{"device-posture"},               .{"display-mode"},
+    .{"environment-blending"},         .{"grid"},
+    .{"horizontal-viewport-segments"}, .{"inverted-colors"},
+    .{"monochrome"},                   .{"navigation-controls"},
+    .{"overflow-block"},               .{"overflow-inline"},
+    .{"prefers-reduced-data"},         .{"prefers-reduced-transparency"},
+    .{"resolution"},                   .{"scan"},
+    .{"scripting"},                    .{"update"},
+    .{"vertical-viewport-segments"},   .{"video-color-gamut"},
+    .{"video-dynamic-range"},
 });
 
 fn isUnevaluatedFeature(name: []const u8) bool {
@@ -519,6 +526,11 @@ const Feature = enum {
     prefers_color_scheme,
     prefers_reduced_motion,
     prefers_contrast,
+    pointer,
+    hover,
+    forced_colors,
+    color_gamut,
+    dynamic_range,
 };
 
 // The deprecated `device-*` features map onto their viewport counterparts.
@@ -542,6 +554,14 @@ const features = std.StaticStringMapWithEql(Feature, std.static_string_map.eqlAs
     .{ "prefers-color-scheme", .prefers_color_scheme },
     .{ "prefers-reduced-motion", .prefers_reduced_motion },
     .{ "prefers-contrast", .prefers_contrast },
+    // No pointing device, so `any-*` is the same as the primary one.
+    .{ "pointer", .pointer },
+    .{ "any-pointer", .pointer },
+    .{ "hover", .hover },
+    .{ "any-hover", .hover },
+    .{ "forced-colors", .forced_colors },
+    .{ "color-gamut", .color_gamut },
+    .{ "dynamic-range", .dynamic_range },
 });
 
 // User preferences report the values of a browser whose user has set none,
@@ -564,6 +584,11 @@ fn evalNameValue(name: []const u8, value: []const u8, viewport: Viewport) ?bool 
         .prefers_color_scheme => keyword(value, &.{ "light", "dark" }) orelse null,
         .prefers_reduced_motion => keyword(value, &.{ "no-preference", "reduce" }) orelse null,
         .prefers_contrast => keyword(value, &.{ "no-preference", "more", "less", "custom" }) orelse null,
+        .pointer => keyword(value, &.{ "none", "coarse", "fine" }) orelse null,
+        .hover => keyword(value, &.{ "none", "hover" }) orelse null,
+        .forced_colors => keyword(value, &.{ "none", "active" }) orelse null,
+        .color_gamut => keyword(value, &.{ "srgb", "p3", "rec2020" }) orelse null,
+        .dynamic_range => keyword(value, &.{ "standard", "high" }) orelse null,
     };
 }
 
@@ -580,10 +605,10 @@ fn evalBoolean(name: []const u8, viewport: Viewport) bool {
     return switch (features.get(name) orelse return false) {
         .width => viewport.width > 0,
         .height => viewport.height > 0,
-        .orientation, .prefers_color_scheme => true,
-        // `no-preference` is the false value of these features in a boolean
-        // context (Media Queries 5 §12).
-        .prefers_reduced_motion, .prefers_contrast => false,
+        .orientation, .prefers_color_scheme, .color_gamut, .dynamic_range => true,
+        // `no-preference` and `none` are the false values of these features in
+        // a boolean context (Media Queries 5).
+        .prefers_reduced_motion, .prefers_contrast, .forced_colors, .pointer, .hover => false,
         // A range prefix needs a value.
         .min_width, .max_width, .min_height, .max_height => false,
     };
@@ -650,6 +675,24 @@ test "MediaQuery: empty query list is true" {
     try testing.expect(matches("/* c */", Viewport.default));
     try testing.expect(!matches(",", Viewport.default));
     try testing.expect(!matches(" , ", Viewport.default));
+}
+
+test "MediaQuery: device features" {
+    const viewport = Viewport.default;
+    for ([_][]const u8{
+        "(pointer: none)",       "(any-pointer: none)", "(hover: none)",             "(any-hover: none)",
+        "(color-gamut: SRGB)",   "(color-gamut)",       "(dynamic-range: standard)", "(dynamic-range)",
+        "(forced-colors: none)",
+    }) |query| {
+        try testing.expect(matches(query, viewport));
+    }
+    for ([_][]const u8{
+        "(pointer)",             "(pointer: fine)", "(pointer: coarse)",       "(pointer: x)",
+        "(hover)",               "(hover: hover)",  "(any-hover: hover)",      "(color-gamut: p3)",
+        "(dynamic-range: high)", "(forced-colors)", "(forced-colors: active)",
+    }) |query| {
+        try testing.expect(!matches(query, viewport));
+    }
 }
 
 test "MediaQuery: ListIterator" {
@@ -1138,7 +1181,11 @@ test "MediaQuery: conditions are true, false or unknown" {
     try testing.expect(matches("not ((max-width: 0) and (unknown-mf-name))", v));
     // a feature of the spec we don't evaluate is false, not unknown
     try testing.expect(matches("not (monochrome)", v));
-    try testing.expect(matches("not (hover: none)", v));
+    try testing.expect(matches("not (scripting: none)", v));
+    // a value the feature takes is false, any other is unknown
+    try testing.expect(matches("not (hover: hover)", v));
+    try testing.expect(!matches("not (hover: none)", v));
+    try testing.expect(!matches("not (hover: x)", v));
     try testing.expect(matches("not (-webkit-min-device-pixel-ratio: 2)", v));
 
     // and and or don't mix, and or doesn't follow a media type
