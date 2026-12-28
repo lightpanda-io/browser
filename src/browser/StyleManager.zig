@@ -4614,8 +4614,8 @@ pub fn hitFacts(self: *StyleManager, el: *Element) HitFacts {
     };
 }
 
-/// `el`'s z-index, which only a positioned box has: callers check
-/// (HitFacts.positioned). Document.hitTest reads it only for a hit, and the
+/// `el`'s z-index, which only a positioned box and a flex or grid item have:
+/// callers check (HitFacts.positioned, isFlexOrGridItem). Document.hitTest reads it only for a hit, and the
 /// boxes above one.
 pub fn zIndex(self: *StyleManager, el: *Element) ZIndex {
     self.assertOwns(el);
@@ -5141,6 +5141,12 @@ pub fn isFlexRowItem(self: *StyleManager, el: *Element) bool {
     self.rebuildIfDirty() catch return false;
     const vis = self.visibilityProps(el);
     return vis.item_of == .row and vis.position.outOfFlow() == false;
+}
+
+pub fn isFlexOrGridItem(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    return self.visibilityProps(el).item_of != .none;
 }
 
 /// A flex row that collects its items into multiple lines.
