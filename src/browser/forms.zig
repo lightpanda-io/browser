@@ -307,8 +307,10 @@ fn collectFormFields(
         const node = el.asNode();
 
         if (el.is(Element.Html.Input)) |input| {
-            if (input._input_type == .hidden) continue;
-            if (input._input_type == .submit or input._input_type == .button or input._input_type == .image) continue;
+            switch (input._input_type) {
+                .hidden, .submit, .reset, .button, .image => continue,
+                else => {},
+            }
 
             try fields.append(arena, .{
                 .node = node,
@@ -492,10 +494,11 @@ test "browser.forms: empty form skipped" {
     try testing.expectEqual(0, forms.len);
 }
 
-test "browser.forms: hidden inputs excluded" {
+test "browser.forms: hidden and reset inputs excluded" {
     const forms = try testForms(
         \\<form>
         \\  <input type="hidden" name="csrf" value="token123">
+        \\  <input type="reset" name="wipe">
         \\  <input type="text" name="username">
         \\</form>
     );
