@@ -350,6 +350,13 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
     const T = @TypeOf(global);
     const is_frame = T == *Frame;
 
+    // Before the identity map is given the window: its strong handle would keep
+    // the v8 context of a failed page alive.
+    if (self.contexts.items.len >= MAX_CONTEXTS) {
+        return error.TooManyContexts;
+    }
+    try self.contexts.ensureUnusedCapacity(self.allocator, 1);
+
     const context_arena = try self.app.arena_factory.acquire(params.debug_name);
     errdefer context_arena.release();
 
@@ -387,6 +394,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
     // Create the v8::Context and wrap it in a v8::Global
     var context_global: v8.Global = undefined;
     v8.v8__Global__New(isolate.handle, v8_context, &context_global);
+    errdefer v8.v8__Global__Reset(&context_global);
 
     // Get the global object for the context
     const global_obj = v8.v8__Context__Global(v8_context).?;
@@ -474,10 +482,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
     // a v8 context, we can get our context out
     v8.v8__Context__SetAlignedPointerInEmbedderData(v8_context, 1, @ptrCast(context));
 
-    if (self.contexts.items.len >= MAX_CONTEXTS) {
-        return error.TooManyContexts;
-    }
-    try self.contexts.append(self.allocator, context);
+    self.contexts.appendAssumeCapacity(context);
 
     return context;
 }
@@ -1409,4 +1414,49 @@ test "Env: Frame context" {
     try testing.expectEqual(true, (try ls.local.exec("typeof Node !== 'undefined'", null)).isTrue());
     try testing.expectEqual(true, (try ls.local.exec("typeof WorkerGlobalScope === 'undefined'", null)).isTrue());
     try testing.expectEqual(true, (try ls.local.exec("typeof DedicatedWorkerGlobalScope === 'undefined'", null)).isTrue());
+}
+
+test "Env: a page that hits the context limit leaves nothing behind" {
+    const session = testing.test_session;
+    const frame = try testing.createFrame();
+    defer session.closeAllPages();
+
+    const env = frame.js.env;
+    const identity = &frame.page_group.identity;
+    const documents = &session.browser.documents;
+
+    const context_count = env.contexts.items.len;
+    try env.contexts.appendNTimes(env.allocator, frame.js, MAX_CONTEXTS - context_count);
+    defer env.contexts.shrinkRetainingCapacity(context_count);
+
+    collectGarbage(env);
+    const native_contexts = env.isolate.getHeapStatistics().number_of_native_contexts;
+    var live_documents = documents.items.items.len - documents.free.items.len;
+    const identities = identity.identity_map.count();
+
+    // Several, as an earlier test's context can still be collected below.
+    for (0..5) |_| {
+        // In a PageGroup of its own, then in one that stays.
+        try testing.expectError(error.TooManyContexts, session.createPage());
+        try testing.expectEqual(live_documents, documents.items.items.len - documents.free.items.len);
+        try testing.expectError(error.TooManyContexts, session.openPopup(frame, .{
+            .url = "about:blank",
+            .name = "",
+            .opener = frame.window,
+            .initiator_origin = null,
+        }));
+        live_documents += 1; // the group's, until it goes
+    }
+    try testing.expectEqual(identities, identity.identity_map.count());
+
+    collectGarbage(env);
+    try testing.expect(env.isolate.getHeapStatistics().number_of_native_contexts <= native_contexts);
+}
+
+// Env.memoryPressureNotification skips a small heap.
+fn collectGarbage(env: *Env) void {
+    var hs: js.HandleScope = undefined;
+    hs.init(env.isolate);
+    defer hs.deinit();
+    env.isolate.memoryPressureNotification(.critical);
 }
