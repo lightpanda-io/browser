@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<style>
+  .fsBig { font-size: 40px; }
+  .fsTwoEm { font-size: 2em; }
+  .fsHalf { font-size: 50%; }
+  .fsCalc { font-size: calc(1em + 4px); }
+  .fsImportant { font-size: 30px !important; }
+  .fsRem { font-size: 2rem; }
+  p, h1, h2, h3, div { margin: 0; }
+</style>
+<body>
+
+<script id="fontSizeFromSheets">
+{
+  // Layout measures a line at ceil(font-size × 1.2)
+  const height = (html) => {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = html;
+    document.body.appendChild(wrap);
+    const h = wrap.querySelector('[data-t]').getBoundingClientRect().height;
+    wrap.remove();
+    return h;
+  };
+
+  testing.expectEqual(20, height('<p data-t>16px</p>'));
+  // A style sheet's size
+  testing.expectEqual(48, height('<p class="fsBig" data-t>40px</p>'));
+  // Inherited, by an inline box and a block
+  testing.expectEqual(48, height('<div class="fsBig"><span data-t>40px</span></div>'));
+  testing.expectEqual(48, height('<div class="fsBig"><p data-t>40px</p></div>'));
+  // Relative to the parent's
+  testing.expectEqual(96, height('<div class="fsBig"><p class="fsTwoEm" data-t>80px</p></div>'));
+  testing.expectEqual(24, height('<div class="fsBig"><p class="fsHalf" data-t>20px</p></div>'));
+  testing.expectEqual(53, height('<div class="fsBig"><p class="fsCalc" data-t>44px</p></div>'));
+  // The UA's: h1 2em, h2 1.5em, small smaller
+  testing.expectEqual(39, height('<h1 data-t>32px</h1>'));
+  testing.expectEqual(29, height('<h2 data-t>24px</h2>'));
+  testing.expectEqual(96, height('<div class="fsBig"><h1 data-t>80px</h1></div>'));
+  testing.expectEqual(16, height('<p><small data-t>13.33px</small></p>'));
+  // A sheet's rule beats the UA's, the inline style beats a rule, !important beats it
+  testing.expectEqual(48, height('<h1 class="fsBig" data-t>40px</h1>'));
+  testing.expectEqual(24, height('<p class="fsBig" style="font-size: 20px" data-t>20px</p>'));
+  testing.expectEqual(36, height('<p class="fsImportant" style="font-size: 20px" data-t>30px</p>'));
+  // Keywords
+  testing.expectEqual(39, height('<p style="font-size: xx-large" data-t>32px</p>'));
+}
+</script>
+
+<script id="fontSizeChanges">
+{
+  // A changed rule or class reaches the descendants
+  const wrap = document.createElement('div');
+  wrap.innerHTML = '<div id="fs-outer"><p id="fs-inner">text</p></div>';
+  document.body.appendChild(wrap);
+  testing.expectEqual(20, $('#fs-inner').getBoundingClientRect().height);
+  $('#fs-outer').className = 'fsBig';
+  testing.expectEqual(48, $('#fs-inner').getBoundingClientRect().height);
+  $('#fs-outer').style.fontSize = '10px';
+  testing.expectEqual(12, $('#fs-inner').getBoundingClientRect().height);
+  wrap.remove();
+}
+</script>
+
+<script id="fontSizeRem">
+{
+  // rem is the root's size, and the root's own rem is the initial size
+  document.documentElement.style.fontSize = '62.5%';
+  const p = document.createElement('p');
+  p.className = 'fsRem';
+  p.textContent = '20px';
+  document.body.appendChild(p);
+  testing.expectEqual(24, p.getBoundingClientRect().height);
+  p.remove();
+  document.documentElement.style.fontSize = '';
+}
+</script>
