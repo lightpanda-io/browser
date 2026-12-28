@@ -39,11 +39,11 @@ fn getPageTop(_: *const VisualViewport, frame: *Frame) u32 {
 }
 
 pub fn getWidth(_: *const VisualViewport, frame: *Frame) u32 {
-    return frame.page.getViewport().width;
+    return frame.getViewport().width;
 }
 
 pub fn getHeight(_: *const VisualViewport, frame: *Frame) u32 {
-    return frame.page.getViewport().height;
+    return frame.getViewport().height;
 }
 
 pub const JsApi = struct {

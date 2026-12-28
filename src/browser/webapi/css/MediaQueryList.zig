@@ -46,7 +46,7 @@ pub fn init(query: []const u8, handle: js.FrameHandle, frame: *Frame) !*MediaQue
         ._proto = undefined,
         ._media = media,
         ._frame = handle,
-        ._matches = if (target) |t| MediaQuery.matches(media, t.page.getViewport()) else false,
+        ._matches = if (target) |t| MediaQuery.matches(media, t.getViewport()) else false,
     });
     if (target) |t| {
         try t._media_query_lists.append(t.page_arena, self);
@@ -64,12 +64,12 @@ pub fn getMedia(self: *const MediaQueryList) []const u8 {
 
 /// Re-evaluates the stored query against the current viewport on every call
 /// so the result stays in sync with viewport emulation. The viewport comes
-/// from the page (overridable via Emulation.setDeviceMetricsOverride),
+/// from the frame (the page's is overridable via Emulation.setDeviceMetricsOverride),
 /// matching `Window.innerWidth` / `innerHeight`.
 fn getMatches(self: *const MediaQueryList) bool {
     // A query of a document that is gone matches nothing.
     const frame = self._frame.get() orelse return false;
-    return MediaQuery.matches(self._media, frame.page.getViewport());
+    return MediaQuery.matches(self._media, frame.getViewport());
 }
 
 pub fn viewportChanged(self: *MediaQueryList) void {
@@ -148,7 +148,12 @@ test "WebApi: MediaQueryList change survives iframe renavigation" {
         var ls: js.Local.Scope = undefined;
         frame.js.localScope(&ls);
         defer ls.deinit();
-        _ = try ls.local.exec("document.querySelectorAll('iframe')[1].src = 'runner1.html';", null);
+        // Its viewport is its box: only a relative one follows the page's
+        _ = try ls.local.exec(
+            \\const iframe = document.querySelectorAll('iframe')[1];
+            \\iframe.style.width = '100vw';
+            \\iframe.src = 'runner1.html';
+        , null);
     }
     try runner.waitForFrame(page.frame_id, 2000, .{ .until = .done });
     try testing.expectEqual(true, child == frame.child_frames.items[1]);

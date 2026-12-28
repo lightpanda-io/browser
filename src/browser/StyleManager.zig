@@ -29,6 +29,7 @@ const Cascade = @import("css/Cascade.zig");
 const CssParser = @import("css/Parser.zig");
 const Tokenizer = @import("css/Tokenizer.zig");
 const MediaQuery = @import("css/MediaQuery.zig");
+const Viewport = @import("Viewport.zig");
 const ContainerQuery = @import("css/ContainerQuery.zig");
 const supports = @import("css/supports.zig");
 const Animation = @import("css/Animation.zig");
@@ -192,8 +193,15 @@ queries_stale: bool = false,
 // With queries_stale: only containers under it can have changed size (see
 // markQueriesStaleUnder). Null: any of them
 stale_under: ?*Element = null,
-// dirty or queries_stale: the one check a read makes (see rebuildIfDirty)
-unsynced: bool = false,
+// dirty or queries_stale: the one check a read makes (see rebuildIfDirty).
+// Never cleared in an iframe, whose viewport a read has to check too.
+unsynced: bool = true,
+
+// In an iframe: its viewport, and the parent's geometryVersion it was read at
+// (see syncViewport)
+iframe_viewport: Viewport = .{ .width = 0, .height = 0 },
+iframe_viewport_version: ?usize = null,
+
 // Last (flat-tree parent, container rule) match result, valid while
 // style_version matches and cleared on any container-affecting mutation
 last_container_match: ?struct { parent: *Element, rule: u16, version: usize, holds: bool } = null,
@@ -3747,6 +3755,52 @@ fn knownId(name: []const u8) ?properties.Id {
     return properties.idOf(std.ascii.lowerString(&buf, name));
 }
 
+/// The viewport this frame lays out in: the page's, or its iframe's content box.
+pub fn getViewport(self: *StyleManager) Viewport {
+    if (self.frame.iframe == null) {
+        return self.frame.page.getViewport();
+    }
+    self.syncViewport();
+    return self.iframe_viewport;
+}
+
+// Nothing tells a frame that its iframe was resized: the parent's layout is
+// lazy. So a read compares the parent's version, and only when it moved
+// measures the iframe again.
+fn syncViewport(self: *StyleManager) void {
+    const iframe = self.frame.iframe orelse return;
+    const parent = self.frame.parent orelse return;
+    const parent_styles = &parent._style_manager;
+    // The parent can be in an iframe too, or have container queries to ask again
+    parent_styles.rebuildIfDirty() catch {};
+    if (self.iframe_viewport_version == parent_styles.geometryVersion()) {
+        return;
+    }
+
+    var viewport = self.frame.page.getViewport();
+    // The screen is still the page's
+    viewport.screen_width = viewport.screen_width orelse viewport.width;
+    viewport.screen_height = viewport.screen_height orelse viewport.height;
+    const el = iframe.asElement();
+    if (el.isVisible(parent)) {
+        const layout = @import("layout.zig");
+        // lossyCast saturates: a `width=1e10` or `inf` attribute is out of u32 range
+        viewport.width = std.math.lossyCast(u32, layout.innerWidth(el, parent));
+        viewport.height = std.math.lossyCast(u32, layout.innerHeight(el, parent));
+    } else {
+        viewport.width = 0;
+        viewport.height = 0;
+    }
+
+    // Measuring can bump it
+    self.iframe_viewport_version = parent_styles.geometryVersion();
+    if (std.meta.eql(viewport, self.iframe_viewport)) {
+        return;
+    }
+    self.iframe_viewport = viewport;
+    self.viewportChanged();
+}
+
 /// Every box is sized against the viewport, so nothing laid out is kept.
 pub fn viewportChanged(self: *StyleManager) void {
     self.bumpLayout();
@@ -3756,8 +3810,8 @@ pub fn viewportChanged(self: *StyleManager) void {
     }
 }
 
-fn mediaFlipped(self: *const StyleManager) bool {
-    const viewport = self.frame.page.getViewport();
+fn mediaFlipped(self: *StyleManager) bool {
+    const viewport = self.getViewport();
     var it = self.media_results.iterator();
     while (it.next()) |e| {
         if (MediaQuery.matches(e.key_ptr.*, viewport) != e.value_ptr.*) {
@@ -4287,12 +4341,14 @@ pub fn rebuildIfDirty(self: *StyleManager) !void {
 }
 
 noinline fn sync(self: *StyleManager) !void {
+    // First: a new viewport can flip a media query, which asks for a rebuild
+    self.syncViewport();
     if (self.dirty) {
         try self.rebuild();
     } else if (self.pending_sheets.items.len != 0) {
         try self.addPendingSheets();
     }
-    self.unsynced = false;
+    self.unsynced = self.frame.iframe != null;
     if (self.queries_stale) {
         self.recheckQueries();
     }
@@ -4467,7 +4523,7 @@ fn mediaMatches(self: *StyleManager, query: []const u8) Allocator.Error!bool {
     if (self.media_results.get(query)) |holds| {
         return holds;
     }
-    const holds = MediaQuery.matches(query, self.frame.page.getViewport());
+    const holds = MediaQuery.matches(query, self.getViewport());
     const arena = self.arena.allocator();
     try self.media_results.put(arena, try arena.dupe(u8, query), holds);
     return holds;
@@ -4550,7 +4606,7 @@ fn hashStore(hasher: *std.hash.Wyhash, store: *const RuleStore) void {
 }
 
 // Both parsed by rulesHash
-fn sameRules(self: *const StyleManager, a: []const *CSSStyleSheet, b: []const *CSSStyleSheet) bool {
+fn sameRules(self: *StyleManager, a: []const *CSSStyleSheet, b: []const *CSSStyleSheet) bool {
     var i: usize = 0;
     var j: usize = 0;
     while (true) {
@@ -4640,13 +4696,13 @@ const CascadeTrees = struct {
 /// A sheet is in the cascade unless it's disabled or its owner's media
 /// attribute doesn't match: `<link rel=stylesheet media=print>` is fetched and
 /// listed in document.styleSheets, but its rules don't apply on screen.
-fn sheetApplies(self: *const StyleManager, sheet: *const CSSStyleSheet) bool {
+fn sheetApplies(self: *StyleManager, sheet: *const CSSStyleSheet) bool {
     if (sheet._disabled) {
         return false;
     }
     const owner = sheet._owner_node orelse return true;
     const media = owner.getAttributeSafe(comptime .wrap("media")) orelse return true;
-    return MediaQuery.matches(media, self.frame.page.getViewport());
+    return MediaQuery.matches(media, self.getViewport());
 }
 
 pub fn isHidden(self: *StyleManager, el: *Element, options: CheckVisibilityOptions) bool {
@@ -5286,7 +5342,7 @@ fn rootLength(self: *StyleManager, el: *Element, comptime prop: []const u8) ?f64
     const length = self.geometry.ownProp(self.arena.allocator(), el, prop, self.frame);
     if (length.percentage()) |percent| {
         const base: f64 = switch (el.getTag()) {
-            .html => @floatFromInt(self.frame.page.getViewport().height),
+            .html => @floatFromInt(self.getViewport().height),
             else => blk: {
                 const html = el.asNode().parentNode().?.is(Element) orelse return null;
                 break :blk self.rootHeight(html) orelse return null;
@@ -6447,7 +6503,7 @@ fn evaluateQuery(self: *StyleManager, container: *Element, query: *const Contain
     }
 
     const layout = @import("layout.zig");
-    const viewport = self.frame.page.getViewport();
+    const viewport = self.getViewport();
     const holds = query.matches(.{
         .width = if (query.axes.width) layout.innerWidth(container, self.frame) else 0,
         .height = if (query.axes.height) layout.queryHeight(container, self.frame) else 0,
@@ -14360,7 +14416,7 @@ fn rootFontSize(self: *StyleManager, source: anytype, parent: ?*Element, hops: u
 
 /// The px in a vw or a vh
 pub fn viewportUnit(self: *StyleManager, axis: enum { width, height }) f64 {
-    const viewport = self.frame.page.getViewport();
+    const viewport = self.getViewport();
     return @as(f64, @floatFromInt(switch (axis) {
         .width => viewport.width,
         .height => viewport.height,

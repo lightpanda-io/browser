@@ -585,7 +585,7 @@ pub fn scrollSize(self: *Document) Extent {
     const frame = self._frame orelse return .{ .width = 0, .height = 0 };
     const size = self.extent();
     const positioned = self.positionedScrollExtent(frame);
-    const viewport = frame.page.getViewport();
+    const viewport = frame.getViewport();
     return .{
         .width = @max(size.width, positioned.width, @as(f64, @floatFromInt(viewport.width))),
         .height = @max(size.height, positioned.height, @as(f64, @floatFromInt(viewport.height))),
@@ -1093,7 +1093,7 @@ fn elementFromPoint(self: *Document, x: f64, y: f64, frame: *Frame) !?*Element {
 /// DocumentOrShadowRoot.elementFromPoint for `scope`, this document or one of
 /// its shadow roots.
 pub fn elementFromPointIn(self: *Document, scope: *Node, x: f64, y: f64, frame: *Frame) !?*Element {
-    const point = viewportPoint(x, y, frame) orelse return null;
+    const point = self.viewportPoint(x, y, frame) orelse return null;
     const hit = (try self.hitTest(point.x, point.y, frame)) orelse return null;
     return retarget(hit, scope);
 }
@@ -1101,8 +1101,8 @@ pub fn elementFromPointIn(self: *Document, scope: *Node, x: f64, y: f64, frame: 
 const ViewportPoint = struct { x: f64, y: f64 };
 
 // elementFromPoint/elementsFromPoint find nothing outside the viewport
-fn viewportPoint(x: f64, y: f64, frame: *Frame) ?ViewportPoint {
-    const viewport = frame.page.getViewport();
+fn viewportPoint(self: *const Document, x: f64, y: f64, frame: *Frame) ?ViewportPoint {
+    const viewport = (self._frame orelse frame).getViewport();
     const rx = @round(x);
     const ry = @round(y);
     const inside = rx >= 0 and ry >= 0 and
@@ -1560,7 +1560,7 @@ fn elementsFromPoint(self: *Document, x: f64, y: f64, frame: *Frame) ![]const *E
 /// hit and its flat-tree ancestors that can be hit, each retargeted against
 /// `scope` with repeats dropped, then the root element.
 pub fn elementsFromPointIn(self: *Document, scope: *Node, x: f64, y: f64, frame: *Frame) ![]const *Element {
-    const point = viewportPoint(x, y, frame) orelse return &.{};
+    const point = self.viewportPoint(x, y, frame) orelse return &.{};
     const hit = (try self.hitTest(point.x, point.y, frame)) orelse return &.{};
     const style_manager = &(self.asNode().ownerFrame(frame) orelse return &.{})._style_manager;
     var result: std.ArrayList(*Element) = .empty;

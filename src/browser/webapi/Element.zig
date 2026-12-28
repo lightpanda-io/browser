@@ -1788,7 +1788,7 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
     if (root) {
         const doc = self.asNode().ownerDocument(frame) orelse return .{ .value = 0.0 };
         return .{ .value = switch (axis) {
-            .width => @floatFromInt(frame.page.getViewport().width),
+            .width => @floatFromInt((self.ownerFrame(frame) orelse frame).getViewport().width),
             .height => if (tag == .body) doc.bodyHeight(self) else doc.extent().height,
         } };
     }
@@ -1922,7 +1922,7 @@ fn viewportAxis(self: *Element, frame: *Frame, comptime axis: Axis) ?f64 {
     // clientWidth and clientHeight rather than its own MASSIVE box. This
     // fixes jstracker's uiContourMap which attempts to tile the clientHeight
     // of the body. (https://github.com/lightpanda-io/browser/issues/3251)
-    const viewport = frame.page.getViewport();
+    const viewport = (self.ownerFrame(frame) orelse frame).getViewport();
     return @floatFromInt(if (axis == .width) viewport.width else viewport.height);
 }
 

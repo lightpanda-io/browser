@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  iframe { border: 0 }
+  .narrow { width: 200px }
+</style>
+
+<iframe id=f width=300 height=150 srcdoc="<!DOCTYPE html>
+<style>
+  body { margin: 0 }
+  #vw { width: 50vw; height: 10vh }
+  #pct { position: absolute; top: 0; width: 100%; height: 100% }
+  #fixed { position: fixed; right: 0; bottom: 0; width: 10px; height: 10px }
+  #media { width: 1px }
+  @media (max-width: 400px) { #media { width: 2px } }
+  @media (max-width: 250px) { #media { width: 3px } }
+</style>
+<div id=block>block</div><div id=vw></div><div id=pct></div><div id=fixed></div><div id=media></div>"></iframe>
+
+<div style="width: 500px"><iframe id=outer style="width: 100%" srcdoc="<!DOCTYPE html>
+<style>body { margin: 0 }</style>
+<iframe id=inner style='display: block; border: 0; width: 50%' srcdoc='<!DOCTYPE html><style>body { margin: 0 }</style><div id=block>x</div>'></iframe>"></iframe></div>
+
+<script id=layout>
+  const width = (doc, id) => doc.getElementById(id).getBoundingClientRect().width;
+
+  testing.onload(() => {
+    const win = $('#f').contentWindow;
+    const doc = win.document;
+
+    testing.expectEqual(300, width(doc, 'block'));
+    testing.expectEqual(300, doc.documentElement.getBoundingClientRect().width);
+    testing.expectEqual(300, doc.documentElement.clientWidth);
+    testing.expectEqual(150, doc.documentElement.clientHeight);
+    testing.expectEqual(300, win.visualViewport.width);
+    testing.expectEqual(150, win.visualViewport.height);
+
+    const vw = doc.getElementById('vw').getBoundingClientRect();
+    testing.expectEqual(150, vw.width);
+    testing.expectEqual(15, vw.height);
+
+    const pct = doc.getElementById('pct').getBoundingClientRect();
+    testing.expectEqual(300, pct.width);
+    testing.expectEqual(150, pct.height);
+
+    const fixed = doc.getElementById('fixed').getBoundingClientRect();
+    testing.expectEqual(290, fixed.x);
+    testing.expectEqual(140, fixed.y);
+  });
+</script>
+
+<script id=media>
+  testing.onload(() => {
+    const win = $('#f').contentWindow;
+    testing.expectEqual(2, width(win.document, 'media'));
+    testing.expectEqual(true, win.matchMedia('(width: 300px)').matches);
+    testing.expectEqual(false, matchMedia('(width: 300px)').matches);
+
+    // the screen isn't the iframe's
+    testing.expectEqual(true, win.matchMedia(`(device-width: ${screen.width}px)`).matches);
+    testing.expectEqual(true, win.matchMedia(`(min-device-height: ${screen.height}px)`).matches);
+    testing.expectEqual(screen.width, win.screen.width);
+  });
+</script>
+
+<script id=hit_test>
+  testing.onload(() => {
+    const doc = $('#f').contentDocument;
+    testing.expectEqual('pct', doc.elementFromPoint(299, 100).id);
+    // what the iframe clips can't be hit
+    testing.expectEqual(null, doc.elementFromPoint(301, 100));
+    testing.expectEqual(null, doc.elementFromPoint(10, 151));
+  });
+</script>
+
+<script id=resized>
+  // Each resize goes through another invalidation of the parent's layout. The
+  // child is read before each one, so its own layout is cached.
+  testing.onload(() => {
+    const iframe = $('#f');
+    const doc = iframe.contentDocument;
+    testing.expectEqual(300, width(doc, 'block'));
+
+    iframe.setAttribute('width', '350');
+    testing.expectEqual(350, width(doc, 'block'));
+    testing.expectEqual(175, width(doc, 'vw'));
+
+    iframe.style.width = '600px';
+    testing.expectEqual(600, width(doc, 'block'));
+    testing.expectEqual(1, width(doc, 'media'));
+
+    iframe.style.width = '';
+    iframe.className = 'narrow';
+    testing.expectEqual(200, width(doc, 'block'));
+    testing.expectEqual(3, width(doc, 'media'));
+
+    iframe.style.height = '80px';
+    testing.expectEqual(80, doc.getElementById('pct').getBoundingClientRect().height);
+
+    iframe.style.display = 'none';
+    width(doc, 'block');
+    iframe.style.display = '';
+    testing.expectEqual(200, width(doc, 'block'));
+
+    iframe.className = '';
+    iframe.removeAttribute('style');
+    iframe.setAttribute('width', '300');
+    testing.expectEqual(300, width(doc, 'block'));
+  });
+</script>
+
+<script id=nested>
+  testing.onload(() => {
+    const outer = $('#outer');
+    const inner = outer.contentDocument.getElementById('inner').contentDocument;
+    testing.expectEqual(250, width(inner, 'block'));
+
+    // two frames up, a box that only holds the iframe
+    outer.parentElement.style.width = '400px';
+    testing.expectEqual(200, width(inner, 'block'));
+  });
+</script>
