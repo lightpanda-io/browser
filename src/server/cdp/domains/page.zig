@@ -1740,6 +1740,72 @@ test "cdp.frame: createIsolatedWorld targets the requested frame" {
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "Parent jobs" } }, .{ .id = 37 });
 }
 
+// The child frame has no context in the world, so its Window isn't a context's
+// global there: it's an object made from Window's template. It must have
+// Window's members all the same.
+test "cdp.frame: isolated world reads the window of a child frame outside the world" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-IW", .url = "cdp/isolated_world.html", .target_id = "FID-000000000X".* });
+    const root = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    try testing.expectEqual(1, root.child_frames.items.len);
+
+    try ctx.processMessage(.{ .id = 30, .method = "Page.createIsolatedWorld", .params = .{
+        .frameId = &id.toFrameId(root._frame_id),
+        .worldName = "utility",
+        .grantUniveralAccess = true,
+    } });
+    const root_ctx = try isolatedWorldContextId(bc, root);
+
+    // Attributes, [LegacyUnforgeable] ones, operations, a fast accessor
+    // and a member inherited from EventTarget.
+    try ctx.processMessage(.{ .id = 31, .method = "Runtime.evaluate", .sessionId = "SID-X", .params = .{
+        .expression =
+        \\(() => {
+        \\  const w = document.querySelector('iframe').contentWindow;
+        \\  return [w.document?.title, w.parent === window, w.top === window, typeof w.location,
+        \\    typeof w.setTimeout, typeof w.getComputedStyle, w.closed, typeof w.addEventListener].join();
+        \\})()
+        ,
+        .contextId = root_ctx,
+    } });
+    try ctx.expectSentResult(.{ .result = .{
+        .type = "string",
+        .value = "Jobs page one,true,true,object,function,function,false,function",
+    } }, .{ .id = 31 });
+}
+
+// Same, from the child: here the parent has no context in the world.
+test "cdp.frame: isolated world reads the window of a parent frame outside the world" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-IW", .url = "cdp/isolated_world.html", .target_id = "FID-000000000X".* });
+    const root = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    try testing.expectEqual(1, root.child_frames.items.len);
+    const child = root.child_frames.items[0];
+
+    try ctx.processMessage(.{ .id = 30, .method = "Page.createIsolatedWorld", .params = .{
+        .frameId = &id.toFrameId(child._frame_id),
+        .worldName = "utility",
+        .grantUniveralAccess = true,
+    } });
+    const child_ctx = try isolatedWorldContextId(bc, child);
+
+    try ctx.processMessage(.{ .id = 31, .method = "Runtime.evaluate", .sessionId = "SID-X", .params = .{
+        .expression =
+        \\[parent === top, parent.document?.title, parent.window === parent, typeof top.location,
+        \\  typeof parent.setTimeout, typeof parent.getComputedStyle, parent.closed, typeof parent.addEventListener].join()
+        ,
+        .contextId = child_ctx,
+    } });
+    try ctx.expectSentResult(.{ .result = .{
+        .type = "string",
+        .value = "true,Parent jobs,true,object,function,function,false,function",
+    } }, .{ .id = 31 });
+}
+
 // A DOM change made from an isolated world queues the MutationObserver
 // delivery while the world's context is the frame's current one. The
 // main-world callbacks then call natives, and must not reset the frame's

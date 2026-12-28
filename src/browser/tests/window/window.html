@@ -459,18 +459,16 @@
 </script>
 
 <script id=global_flattening_own_props>
-  // WebIDL [Global] flattening: members of the Window interface (and the
-  // interfaces it inherits, e.g. EventTarget) must be OWN properties of the
-  // global object, not merely inherited via the prototype chain. Otherwise a
+  // WebIDL [Global] flattening: members of the Window interface must be OWN
+  // properties of the global object, not merely inherited via the prototype
+  // chain (EventTarget's, which isn't [Global], are inherited). Otherwise a
   // top-level `var navigator = ...` shadows the inherited accessor with an own
   // `undefined` (CreateGlobalVarBinding only skips when the name is already own).
   const hop = Object.prototype.hasOwnProperty;
   testing.expectEqual(true, hop.call(globalThis, 'navigator'));   // Window attribute
   testing.expectEqual(true, hop.call(globalThis, 'document'));    // Window attribute
   testing.expectEqual(true, hop.call(globalThis, 'location'));    // Window attribute
-  testing.diverges("we also flatten inherited EventTarget members, Chrome (and WebIDL) don't", () => {
-    testing.expectEqual(true, hop.call(globalThis, 'addEventListener'));
-  });
+  testing.expectEqual(false, hop.call(globalThis, 'addEventListener'));   // EventTarget operation
 
   // They still work when invoked on the global.
   testing.expectEqual(document, globalThis.document);
