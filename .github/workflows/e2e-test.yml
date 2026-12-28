@@ -60,19 +60,6 @@ jobs:
           retention-days: ${{ github.event_name == 'push' && 3 || 1 }}
           dev-fast-snapshot: true
 
-      - name: Report invalid fetch URLs in input order
-        run: |
-          status=0
-          output=$(zig-out/bin/lightpanda fetch --json --dump html \
-            'data:text/html,First' '127.0.0.1:99999' 'data:text/html,Last') || status=$?
-          test "$status" -eq 1
-          jq -es '
-            .[0].results | length == 3 and
-            (.[0].content | contains("First")) and .[0].error == null and
-            .[1].url == "127.0.0.1:99999" and .[1].error == "TypeError" and
-            (.[2].content | contains("Last")) and .[2].error == null
-          ' <<< "$output"
-
   zig-build-base:
     name: zig build base
 
@@ -628,6 +615,19 @@ jobs:
           name: lightpanda-linux-x86-build-release
 
       - run: chmod a+x ./lightpanda
+
+      - name: Report invalid fetch URLs in input order
+        run: |
+          status=0
+          output=$(./lightpanda fetch --json --dump html \
+            'data:text/html,First' '127.0.0.1:99999' 'data:text/html,Last') || status=$?
+          test "$status" -eq 1
+          jq -es '
+            .[0].results | length == 3 and
+            (.[0].content | contains("First")) and .[0].error == null and
+            .[1].url == "127.0.0.1:99999" and .[1].error == "TypeError" and
+            (.[2].content | contains("Last")) and .[2].error == null
+          ' <<< "$output"
 
       - run: ./lightpanda fetch  "https://demo-browser.lightpanda.io/campfire-commerce/"
 

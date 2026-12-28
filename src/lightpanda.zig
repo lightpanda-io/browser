@@ -250,38 +250,30 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
     // Stash scripts user want to inject.
     session.inject_scripts = opts.inject_script.items;
 
-    // One slot per input; the first failure sticks.
-    const errors = try session.arena.allocator().alloc(?anyerror, urls.len);
-    @memset(errors, null);
-
     // One page per url. `PageHandle.frame()` always re-resolves the live frame,
     // so the handles stay valid across navigate / wait. The Runner's wait paths
     // already operate over every live page in the session.
-    var pages: std.ArrayList(Session.PageHandle) = try .initCapacity(session.arena.allocator(), urls.len);
-    for (urls, errors) |url, *err| {
-        const page = try session.createPage();
-        pages.appendAssumeCapacity(page);
-        const frame = page.frame().?;
-        // not guaranteed to be valid after navigate
-        const encoded_url = URL.resolveNavigation(frame.call_arena, url, .{}) catch |e| {
-            if (e != error.TypeError or !opts.json or urls.len == 1) return e;
-            err.* = e;
-            // Keep the handle in input order, but exclude the page from waitForAll.
-            page.close();
-            continue;
+    const results = try session.arena.allocator().alloc(PageResult, urls.len);
+    for (urls, results) |url, *result| {
+        result.* = .{ .url = url };
+        result.page = openPage(session, url, opts) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => {
+                result.err = err;
+                continue;
+            },
         };
-        _ = try frame.navigate(encoded_url, navigateOpts(opts));
     }
 
     // // Both profilers are debug-only (`@compileError` in the start functions)
-    // // and cover pages.items[0], so pass a single url.
+    // // and cover results[0], so pass a single url.
 
     // // Uncomment to get a profile of the JS code. You can open this in
     // // Chrome's profiler. I've seen it generate invalid JSON, but I'm not
     // // sure why. It happens rarely, and I manually fix the file.
-    // pages.items[0].frame().?.js.startCpuProfiler();
+    // results[0].frame().?.js.startCpuProfiler();
     // defer {
-    //     if (pages.items[0].frame().?.js.stopCpuProfiler()) |profile| {
+    //     if (results[0].frame().?.js.stopCpuProfiler()) |profile| {
     //         std.Io.Dir.cwd().writeFile(io, .{
     //             .sub_path = ".lp-cache/cpu_profile.json",
     //             .data = profile,
@@ -295,9 +287,9 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
 
     // // Uncomment to get a V8 heap profile. The snapshot opens in Chrome's
     // // Memory tab, which is where the retainer breakdown lives.
-    // pages.items[0].frame().?.js.startHeapProfiler();
+    // results[0].frame().?.js.startHeapProfiler();
     // defer {
-    //     if (pages.items[0].frame().?.js.stopHeapProfiler()) |profile| {
+    //     if (results[0].frame().?.js.stopHeapProfiler()) |profile| {
     //         std.Io.Dir.cwd().writeFile(io, .{
     //             .sub_path = ".lp-cache/allocating.heapprofile",
     //             .data = profile.@"0",
@@ -324,55 +316,55 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
     }
 
     if (opts.wait_selector) |selector| {
-        for (pages.items, errors) |page, *err| {
-            if (err.* != null) continue;
-            const frame = page.frame() orelse {
-                err.* = error.FrameClosed;
+        for (results) |*result| {
+            if (result.err != null) continue;
+            const frame = result.frame() orelse {
+                result.err = error.FrameClosed;
                 continue;
             };
             const remaining = remainingMs(timer, opts.wait_ms);
-            _ = runner.waitForSelector(frame._frame_id, selector, remaining) catch |e| {
-                err.* = e;
+            _ = runner.waitForSelector(frame._frame_id, selector, remaining) catch |err| {
+                result.err = err;
             };
         }
     }
 
     if (opts.wait_script) |wait_script| {
-        for (pages.items, errors) |page, *err| {
-            if (err.* != null) continue;
-            const frame = page.frame() orelse {
-                err.* = error.FrameClosed;
+        for (results) |*result| {
+            if (result.err != null) continue;
+            const frame = result.frame() orelse {
+                result.err = error.FrameClosed;
                 continue;
             };
             const remaining = remainingMs(timer, opts.wait_ms);
-            runner.waitForScript(frame._frame_id, wait_script, remaining) catch |e| {
-                err.* = e;
+            runner.waitForScript(frame._frame_id, wait_script, remaining) catch |err| {
+                result.err = err;
             };
         }
     }
 
     var http_error = false;
-    for (pages.items, errors) |page, *err| {
-        const frame = page.frame() orelse {
-            if (err.* == null) {
-                err.* = error.FrameClosed;
+    for (results) |*result| {
+        const frame = result.frame() orelse {
+            if (result.err == null) {
+                result.err = error.FrameClosed;
             }
             continue;
         };
-        if (err.* == null) {
-            err.* = frame._last_navigate_error;
+        if (result.err == null) {
+            result.err = frame._last_navigate_error;
         }
         if (acceptsMarkdown(opts) and std.mem.eql(u8, frame.document.getContentType(), "text/markdown")) {
             log.info(.app, "markdown served", .{ .url = frame.url });
         }
-        if (err.* == null) {
+        if (result.err == null) {
             if (frame._bot_challenge) |challenge| {
                 log.warn(.app, "bot challenge", .{
                     .url = frame.url,
                     .status = frame._http_status,
                     .provider = challenge,
                 });
-                err.* = error.BotChallenge;
+                result.err = error.BotChallenge;
             }
         }
         if (frame._http_status) |status| {
@@ -383,29 +375,27 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
     }
 
     // After the errors above are recorded, so a failed page keeps them.
-    const alternates = try session.arena.allocator().alloc(bool, pages.items.len);
-    @memset(alternates, false);
     if (opts.markdown_alternate) {
         const remaining = remainingMs(timer, opts.wait_ms);
-        try followMarkdownAlternates(session, pages.items, errors, remaining, alternates);
+        try followMarkdownAlternates(session, results, remaining);
     }
 
-    try writeResults(app, opts, urls, pages.items, errors, alternates);
+    try writeResults(app, opts, results);
 
     var failed = false;
-    for (urls, pages.items, errors) |url, page, err| {
-        if (err) |e| {
+    for (results) |*result| {
+        if (result.err) |err| {
             failed = true;
-            log.err(.app, "page failed", .{ .url = url, .err = e });
+            log.err(.app, "page failed", .{ .url = result.url, .err = err });
             continue;
         }
         if (!opts.fail_on_http_error) {
             continue;
         }
-        const frame = page.frame() orelse continue;
+        const frame = result.frame() orelse continue;
         const status = frame._http_status orelse continue;
         if (status >= 400) {
-            log.err(.app, "page http error", .{ .url = url, .status = status });
+            log.err(.app, "page http error", .{ .url = result.url, .status = status });
         }
     }
     if (failed) {
@@ -418,16 +408,16 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
 
 /// Loads each page's markdown alternate in a page of its own (same session, so
 /// same cookies, robots and proxy) and swaps it in for the page when it loads
-/// as markdown, marking it in `followed`. Otherwise the page is kept and
+/// as markdown, setting `is_alternate`. Otherwise the page is kept and
 /// converted as usual.
-fn followMarkdownAlternates(session: *Session, pages: []Session.PageHandle, errors: []const ?anyerror, timeout_ms: u32, followed: []bool) !void {
+fn followMarkdownAlternates(session: *Session, results: []PageResult, timeout_ms: u32) !void {
     const arena = session.arena.allocator();
-    const alternates = try arena.alloc(?Session.PageHandle, pages.len);
+    const alternates = try arena.alloc(?Session.PageHandle, results.len);
     var conditions: std.ArrayList(Session.Runner.WaitCondition) = .empty;
-    for (pages, errors, alternates) |page, err, *alternate| {
+    for (results, alternates) |*result, *alternate| {
         alternate.* = null;
-        if (err != null) continue;
-        const frame = page.frame() orelse continue;
+        if (result.err != null) continue;
+        const frame = result.frame() orelse continue;
         const alt = try markdown.openAlternate(arena, session, frame) orelse continue;
         alternate.* = alt;
         try conditions.append(arena, .{ .frame_id = alt.frame_id, .until = .load });
@@ -435,19 +425,19 @@ fn followMarkdownAlternates(session: *Session, pages: []Session.PageHandle, erro
     if (conditions.items.len == 0) return;
 
     var runner = session.runner(.{});
-    const result = try runner.waitResult(timeout_ms, conditions.items);
+    const wait_result = try runner.waitResult(timeout_ms, conditions.items);
 
-    for (pages, alternates, followed) |*page, alternate, *was_followed| {
+    for (results, alternates) |*result, alternate| {
         const alt = alternate orelse continue;
         if (alt.frame()) |frame| {
             if (markdown.isAlternateLoaded(frame)) {
-                log.info(.app, "markdown alternate", .{ .page = page.frame().?.url, .alternate = frame.url });
-                page.close();
-                page.* = alt;
-                was_followed.* = true;
+                log.info(.app, "markdown alternate", .{ .page = result.frame().?.url, .alternate = frame.url });
+                result.page.?.close();
+                result.page = alt;
+                result.is_alternate = true;
                 continue;
             }
-            if (result == .timeout) {
+            if (wait_result == .timeout) {
                 log.warn(.app, "markdown alternate skipped", .{ .alternate = frame.url, .reason = "wait budget used up" });
             }
         }
@@ -455,7 +445,7 @@ fn followMarkdownAlternates(session: *Session, pages: []Session.PageHandle, erro
     }
 }
 
-fn writeResults(app: *App, opts: FetchOpts, urls: []const [:0]const u8, pages: []const Session.PageHandle, errors: []?anyerror, alternates: []const bool) !void {
+fn writeResults(app: *App, opts: FetchOpts, results: []PageResult) !void {
     const writer = opts.writer orelse return;
     defer writer.flush() catch {};
 
@@ -465,16 +455,16 @@ fn writeResults(app: *App, opts: FetchOpts, urls: []const [:0]const u8, pages: [
         // top-level array is hard to evolve (consumers index it directly),
         // whereas an object lets us add sibling fields later without breaking
         // anyone reading `results`.
-        const wrap = pages.len > 1;
+        const wrap = results.len > 1;
         if (wrap) {
             try writer.writeAll("{\"results\":[");
         }
-        for (pages, errors, alternates, 0..) |page, *err, alternate, i| {
+        for (results, 0..) |*result, i| {
             if (i != 0) {
                 try writer.writeByte(',');
             }
 
-            const frame = page.frame();
+            const frame = result.frame();
             if ((opts.dump_mode == .png or opts.dump_mode == .pdf) and frame != null) {
                 // Binary formats stream themselves into the envelope as
                 // base64; nothing is buffered here.
@@ -482,10 +472,10 @@ fn writeResults(app: *App, opts: FetchOpts, urls: []const [:0]const u8, pages: [
                 defer arena.release();
 
                 if (prepareBinary(arena.allocator(), frame.?, opts)) |prepared| {
-                    try writeJsonEnvelope(writer, frame, "", opts.dump_mode, prepared, err.*);
-                } else |e| {
-                    if (err.* == null) err.* = e;
-                    try writeJsonEnvelope(writer, frame, "", opts.dump_mode, "", err.*);
+                    try writeJsonEnvelope(writer, result, opts.dump_mode, prepared);
+                } else |err| {
+                    if (result.err == null) result.err = err;
+                    try writeJsonEnvelope(writer, result, opts.dump_mode, "");
                 }
                 continue;
             }
@@ -494,13 +484,12 @@ fn writeResults(app: *App, opts: FetchOpts, urls: []const [:0]const u8, pages: [
             defer aw.deinit();
 
             if (opts.dump_mode) |mode| {
-                if (frame) |f| dumpContent(app, mode, opts, f, alternate, &aw.writer) catch |e| {
+                if (frame) |f| dumpContent(app, mode, opts, f, result.is_alternate, &aw.writer) catch |err| {
                     aw.clearRetainingCapacity();
-                    if (err.* == null) err.* = e;
+                    if (result.err == null) result.err = err;
                 };
             }
-            const fallback_url = if (wrap and err.* != null and err.*.? == error.TypeError) urls[i] else "";
-            try writeJsonEnvelope(writer, frame, fallback_url, opts.dump_mode, aw.written(), err.*);
+            try writeJsonEnvelope(writer, result, opts.dump_mode, aw.written());
         }
         if (wrap) {
             try writer.writeAll("]}");
@@ -508,17 +497,44 @@ fn writeResults(app: *App, opts: FetchOpts, urls: []const [:0]const u8, pages: [
         try writer.writeByte('\n');
     } else {
         // main validates that non-JSON dump is only reached with a single url.
-        const page = pages[0];
+        const result = &results[0];
         if (opts.dump_mode) |mode| blk: {
-            const frame = page.frame() orelse {
+            const frame = result.frame() orelse {
+                // Never started: the caller logs the error.
+                if (result.page == null) break :blk;
                 try writer.writeAll("Frame closed. Please open a bug report including the URL\n");
                 break :blk;
             };
-            try dumpContent(app, mode, opts, frame, alternates[0], writer);
+            try dumpContent(app, mode, opts, frame, result.is_alternate, writer);
         }
     }
     try writer.flush();
 }
+
+fn openPage(session: *Session, url: [:0]const u8, opts: FetchOpts) !Session.PageHandle {
+    const page = try session.createPage();
+    errdefer page.close();
+
+    const frame = page.frame().?;
+    const encoded_url = try URL.resolveNavigation(frame.call_arena, url, .{});
+    try frame.navigate(encoded_url, navigateOpts(opts));
+    return page;
+}
+
+const PageResult = struct {
+    url: [:0]const u8,
+    // Null when the navigation never started, will have `err`
+    page: ?Session.PageHandle = null,
+    // The first failure sticks, but the page can still have content to dump.
+    err: ?anyerror = null,
+    // `page` is the markdown alternate for the `url`
+    is_alternate: bool = false,
+
+    fn frame(self: *const PageResult) ?*Frame {
+        const page = self.page orelse return null;
+        return page.frame();
+    }
+};
 
 // A dump that can only fail before any output starts; it then streams into
 // the JSON envelope as base64.
@@ -599,16 +615,17 @@ pub fn checkVersion(allocator: std.mem.Allocator, config: *const Config) !void {
 
 // Writes a single page's result object. Framing (the enclosing array and any
 // separators / trailing newline) is the caller's responsibility.
-fn writeJsonEnvelope(writer: *std.Io.Writer, frame: ?*Frame, fallback_url: []const u8, dump_mode: ?Config.DumpFormat, content: anytype, err: ?anyerror) !void {
+fn writeJsonEnvelope(writer: *std.Io.Writer, result: *const PageResult, dump_mode: ?Config.DumpFormat, content: anytype) !void {
+    const frame = result.frame();
     const meta: ?Frame.HttpMetadata = if (frame) |f| f.httpMetadata() else null;
     try std.json.Stringify.value(.{
-        .url = if (meta) |m| m.url else fallback_url,
+        .url = if (meta) |m| m.url else result.url,
         .http_status = if (meta) |m| m.status orelse 0 else 0,
         .title = if (frame) |f| try f.getTitle() else null,
         .headers = if (meta) |m| m.headers else &.{},
         .dump = if (dump_mode) |mode| @tagName(mode) else "",
         .content = content,
-        .@"error" = if (err) |e| @errorName(e) else null,
+        .@"error" = if (result.err) |err| @errorName(err) else null,
         .terminated = if (frame) |f| f.js.env.terminatePending() else false,
         .bot_challenge = if (frame) |f| f._bot_challenge else null,
         .page_status = if (frame) |f| &f.page.status else null,
@@ -734,9 +751,9 @@ test "writeJsonEnvelope: null frame" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
 
-    try writeJsonEnvelope(&aw.writer, null, "", null, "", null);
+    try writeJsonEnvelope(&aw.writer, &.{ .url = "http://lightpanda.io/" }, null, "");
     try testing.expectJson(.{
-        .url = "",
+        .url = "http://lightpanda.io/",
         .http_status = 0,
         .dump = "",
         .content = "",
@@ -753,7 +770,7 @@ test "writeJsonEnvelope: title" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
 
-    try writeJsonEnvelope(&aw.writer, page.frame().?, "", .markdown, "", null);
+    try writeJsonEnvelope(&aw.writer, &.{ .url = "", .page = page }, .markdown, "");
     try testing.expectJson(.{ .title = "Blue Kettle", .dump = "markdown" }, aw.written());
 }
 
@@ -765,7 +782,7 @@ test "writeJsonEnvelope: page status" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
 
-    try writeJsonEnvelope(&aw.writer, page.frame().?, "", null, "", null);
+    try writeJsonEnvelope(&aw.writer, &.{ .url = "", .page = page }, null, "");
     try testing.expectJson(.{
         .http_status = 200,
         .terminated = false,
@@ -783,7 +800,7 @@ test "writeJsonEnvelope: page error" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
 
-    try writeJsonEnvelope(&aw.writer, null, "", .markdown, "", error.Timeout);
+    try writeJsonEnvelope(&aw.writer, &.{ .url = "", .err = error.Timeout }, .markdown, "");
     try testing.expectJson(.{
         .dump = "markdown",
         .content = "",
@@ -795,7 +812,7 @@ test "writeJsonEnvelope: null frame with dump mode and content" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();
 
-    try writeJsonEnvelope(&aw.writer, null, "", .html, "<html><body>hello</body></html>", null);
+    try writeJsonEnvelope(&aw.writer, &.{ .url = "" }, .html, "<html><body>hello</body></html>");
     try testing.expectJson(.{
         .dump = "html",
         .content = "<html><body>hello</body></html>",
@@ -844,28 +861,28 @@ test "fetch: followMarkdownAlternates swaps in a page's markdown alternate" {
     const session = testing.test_session;
     defer session.closeAllPages();
 
-    var pages = [_]Session.PageHandle{
-        try testing.pageTest("markdown_alternate.html", .{ .wait_until_done = true }),
-        try testing.pageTest("markdown_alternate_html.html", .{ .wait_until_done = true }),
-        try testing.pageTest("markdown_flex.html", .{ .wait_until_done = true }),
-        try testing.pageTest("markdown_alternate_plain.html", .{ .wait_until_done = true }),
+    var results = [_]PageResult{
+        .{ .url = "", .page = try testing.pageTest("markdown_alternate.html", .{ .wait_until_done = true }) },
+        .{ .url = "", .page = try testing.pageTest("markdown_alternate_html.html", .{ .wait_until_done = true }) },
+        .{ .url = "", .page = try testing.pageTest("markdown_flex.html", .{ .wait_until_done = true }) },
+        .{ .url = "", .page = try testing.pageTest("markdown_alternate_plain.html", .{ .wait_until_done = true }) },
     };
-    var errors = [_]?anyerror{ null, null, null, null };
-    var followed = [_]bool{ false, false, false, false };
-    try followMarkdownAlternates(session, &pages, &errors, 2000, &followed);
+    try followMarkdownAlternates(session, &results, 2000);
 
     const base = "http://127.0.0.1:9582/src/browser/tests/";
-    try testing.expectString(base ++ "markdown_source.md", pages[0].frame().?.url);
-    try testing.expectString(base ++ "markdown_alternate_html.html", pages[1].frame().?.url);
-    try testing.expectString(base ++ "markdown_flex.html", pages[2].frame().?.url);
+    try testing.expectString(base ++ "markdown_source.md", results[0].frame().?.url);
+    try testing.expectString(base ++ "markdown_alternate_html.html", results[1].frame().?.url);
+    try testing.expectString(base ++ "markdown_flex.html", results[2].frame().?.url);
     // Many servers send .md files as text/plain; the link already says it's markdown.
-    try testing.expectString(base ++ "markdown_source.txt", pages[3].frame().?.url);
-    try testing.expectEqualSlices(bool, &.{ true, false, false, true }, &followed);
+    try testing.expectString(base ++ "markdown_source.txt", results[3].frame().?.url);
+    for (results, [_]bool{ true, false, false, true }) |result, expected| {
+        try testing.expectEqual(expected, result.is_alternate);
+    }
     try testing.expectEqual(4, session.pages.items.len);
 
     // A followed text/plain alternate is written as-is, not fenced.
     var aw: std.Io.Writer.Allocating = .init(testing.arena_allocator);
-    try dumpContent(testing.test_app, .markdown, .{ .dump = .{} }, pages[3].frame().?, true, &aw.writer);
+    try dumpContent(testing.test_app, .markdown, .{ .dump = .{} }, results[3].frame().?, true, &aw.writer);
     try testing.expectString(@embedFile("browser/tests/markdown_source.txt"), aw.written());
 }
 
@@ -900,23 +917,44 @@ test "fetch: followMarkdownAlternates keeps a page that failed" {
     const session = testing.test_session;
     defer session.closeAllPages();
 
-    var pages = [_]Session.PageHandle{
-        try testing.pageTest("markdown_alternate.html", .{ .wait_until_done = true }),
-        try testing.pageTest("markdown_alternate.html", .{ .wait_until_done = true }),
+    var results = [_]PageResult{
+        .{ .url = "", .page = try testing.pageTest("markdown_alternate.html", .{ .wait_until_done = true }) },
+        .{ .url = "", .page = try testing.pageTest("markdown_alternate.html", .{ .wait_until_done = true }) },
     };
     // A 404 page with a markdown link: its alternate's 200 would hide the 404
     // from --fail-on-http-error.
-    pages[0].frame().?._http_status = 404;
-    pages[1].frame().?._bot_challenge = .cloudflare;
-    var errors = [_]?anyerror{ null, null };
-    var followed = [_]bool{ false, false };
-    try followMarkdownAlternates(session, &pages, &errors, 2000, &followed);
+    results[0].frame().?._http_status = 404;
+    results[1].frame().?._bot_challenge = .cloudflare;
+    try followMarkdownAlternates(session, &results, 2000);
 
     const page_url = "http://127.0.0.1:9582/src/browser/tests/markdown_alternate.html";
-    try testing.expectString(page_url, pages[0].frame().?.url);
-    try testing.expectString(page_url, pages[1].frame().?.url);
-    try testing.expectEqualSlices(bool, &.{ false, false }, &followed);
+    try testing.expectString(page_url, results[0].frame().?.url);
+    try testing.expectString(page_url, results[1].frame().?.url);
+    try testing.expectEqual(false, results[0].is_alternate);
+    try testing.expectEqual(false, results[1].is_alternate);
     try testing.expectEqual(2, session.pages.items.len);
+}
+
+test "fetch: a page that fails to open isn't left in the session" {
+    const session = testing.test_session;
+    defer session.closeAllPages();
+
+    try testing.expectError(error.TypeError, openPage(session, "127.0.0.1:99999", .{ .dump = .{} }));
+    try testing.expectError(error.BlobNotFound, openPage(session, "blob:nope", .{ .dump = .{} }));
+    try testing.expectEqual(0, session.pages.items.len);
+}
+
+test "fetch: writeResults with a page that failed to open" {
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+
+    var results = [_]PageResult{.{ .url = "127.0.0.1:99999", .err = error.TypeError }};
+    try writeResults(testing.test_app, .{ .dump = .{}, .dump_mode = .html, .json = true, .writer = &aw.writer }, &results);
+    try testing.expectJson(.{ .url = "127.0.0.1:99999", .@"error" = "TypeError", .content = "" }, aw.written());
+
+    aw.clearRetainingCapacity();
+    try writeResults(testing.test_app, .{ .dump = .{}, .dump_mode = .html, .writer = &aw.writer }, &results);
+    try testing.expectString("", aw.written());
 }
 
 test {
