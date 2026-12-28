@@ -2315,6 +2315,140 @@ test "cdp.input: dispatchKeyEvent Tab runs sequential focus navigation" {
     try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'b1'", null)).isTrue());
 }
 
+test "cdp.input: Tab from negative tabindex moves forward in DOM order" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{});
+    const page = try bc.session.createPage();
+    const frame = page.frame().?;
+    try frame.navigate("http://localhost:9582/src/browser/tests/mcp_actions.html", .{
+        .reason = .address_bar,
+        .kind = .{ .push = null },
+    });
+    try testing.waitForPage(bc);
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = `<a href="/search">Edit search</a><h1 id="heading" tabindex="-1">Results</h1><button id="next">Sort results</button>`;
+        \\document.getElementById('heading').focus();
+    , null);
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'heading'", null)).isTrue());
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyDown", .key = "Tab", .code = "Tab" },
+    });
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'next'", null)).isTrue());
+}
+
+test "cdp.input: Tab from negative tabindex moves backward in DOM order with positive stops" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{});
+    const page = try bc.session.createPage();
+    const frame = page.frame().?;
+    try frame.navigate("http://localhost:9582/src/browser/tests/mcp_actions.html", .{
+        .reason = .address_bar,
+        .kind = .{ .push = null },
+    });
+    try testing.waitForPage(bc);
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = `<button tabindex="4">Earlier tree stop</button><button id="next" tabindex="1">Edit search</button><h1 id="heading" tabindex="-2">Results</h1><button tabindex="-1">Skip</button><button>Sort results</button>`;
+        \\document.getElementById('heading').focus();
+    , null);
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'heading'", null)).isTrue());
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyDown", .key = "Tab", .code = "Tab", .modifiers = 8 },
+    });
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'next'", null)).isTrue());
+}
+
+test "cdp.input: Tab from positive SVG tabindex uses sequential order" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{});
+    const page = try bc.session.createPage();
+    const frame = page.frame().?;
+    try frame.navigate("http://localhost:9582/src/browser/tests/mcp_actions.html", .{
+        .reason = .address_bar,
+        .kind = .{ .push = null },
+    });
+    try testing.waitForPage(bc);
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = `<button id="first" tabindex="1">First</button><svg><rect id="current" tabindex="2" width="20" height="20"/></svg><button id="next" tabindex="3">Next</button><button id="last">Last</button>`;
+        \\document.getElementById('current').focus();
+    , null);
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'current'", null)).isTrue());
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyDown", .key = "Tab", .code = "Tab" },
+    });
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'next'", null)).isTrue());
+    _ = try ls.local.compileAndRun("document.getElementById('current').focus()", null);
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyDown", .key = "Tab", .code = "Tab", .modifiers = 8 },
+    });
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'first'", null)).isTrue());
+}
+
+test "cdp.input: Tab from editing host without tabindex uses document order" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{});
+    const page = try bc.session.createPage();
+    const frame = page.frame().?;
+    try frame.navigate("http://localhost:9582/src/browser/tests/mcp_actions.html", .{
+        .reason = .address_bar,
+        .kind = .{ .push = null },
+    });
+    try testing.waitForPage(bc);
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML = `<button id="first">First</button><div id="current" contenteditable="true">Edit</div><button id="next">Next</button>`;
+        \\document.getElementById('current').focus();
+    , null);
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'current'", null)).isTrue());
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyDown", .key = "Tab", .code = "Tab" },
+    });
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'next'", null)).isTrue());
+    _ = try ls.local.compileAndRun("document.getElementById('current').focus()", null);
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyDown", .key = "Tab", .code = "Tab", .modifiers = 8 },
+    });
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'first'", null)).isTrue());
+}
+
 test "cdp.input: dispatchKeyEvent beforeinput can veto the edit" {
     var ctx = try testing.context();
     defer ctx.deinit();
