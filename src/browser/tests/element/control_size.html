@@ -54,8 +54,8 @@
 {
   // A button input is as big as its label, or a submit button's default
   // one, in a button's padding and border: clicks find it. Chrome's are
-  // 30.8, 55.3, 16 and 67.1 wide, 21 tall, its font 13.33px (16px here).
-  for (const [id, width] of [['submit_go', 30.8], ['submit_default', 55.3], ['button_empty', 16], ['button_label', 67.1]]) {
+  // 30.83, 55.27, 16 and 67.11 wide, 21 tall, its font 13.33px (16px here).
+  for (const [id, width] of [['submit_go', 30.8], ['submit_default', 55.2], ['button_empty', 16], ['button_label', 67.1]]) {
     const rect = document.getElementById(id).getBoundingClientRect();
     testing.expectEqual(true, rect.width >= width && rect.width < width * 1.4);
     testing.expectEqual(true, rect.height >= 21 && rect.height < 28);
