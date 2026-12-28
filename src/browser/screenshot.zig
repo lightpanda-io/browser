@@ -25,17 +25,21 @@ const isAllWhitespace = @import("../string.zig").isAllWhitespace;
 const URL = @import("URL.zig");
 const Frame = @import("Frame.zig");
 const page_layout = @import("layout.zig");
+const text_measure = @import("text_measure.zig");
 const Viewport = @import("Viewport.zig");
 const RenderTree = @import("RenderTree.zig");
 const StyleManager = @import("StyleManager.zig");
 
 const RGBA = @import("color.zig").RGBA;
 const parseRGBA = @import("color.zig").parseRGBA;
+const Cascade = @import("css/Cascade.zig");
+const lengths = @import("css/lengths.zig");
 const properties = @import("css/properties.zig");
 
 const Node = @import("webapi/Node.zig");
 const Element = @import("webapi/Element.zig");
 const Slot = @import("webapi/element/html/Slot.zig");
+const LengthContext = @import("webapi/css/CSSStyleDeclaration.zig").LengthContext;
 
 const log = lp.log;
 const Allocator = std.mem.Allocator;
@@ -375,6 +379,11 @@ const LpBox = extern struct {
     font_size: f32,
     flags: u32,
     background: u32 = 0, // 0xAARRGGBB
+    // Where its text goes: from its left and top edges, and its content box
+    text_x: f32 = 0,
+    text_y: f32 = 0,
+    text_width: f32 = 0,
+    text_height: f32 = 0,
 };
 
 const BOX_OUTLINE: u32 = 1 << 0;
@@ -556,6 +565,10 @@ const LpAbi = extern struct {
     box_clip_lines: u32,
     box_background: u32,
     box_canvas: u32,
+    box_text_x: u32,
+    box_text_y: u32,
+    box_text_width: u32,
+    box_text_height: u32,
 
     opts_size: u32,
     opts_align: u32,
@@ -1298,7 +1311,7 @@ const BoxCollector = struct {
     const Layer = struct {
         // Among its siblings: twice the z-index, FLOAT between -1 and the flow
         level: i64,
-        background: ?LpBox = null, // of the box that makes the layer
+        own: std.ArrayList(LpBox) = .empty, // the background and borders of the box that makes the layer
         backgrounds: std.ArrayList(LpBox) = .empty,
         boxes: std.ArrayList(u32) = .empty,
         children: std.ArrayList(u32) = .empty,
@@ -1479,7 +1492,13 @@ const BoxCollector = struct {
             flags |= BOX_NOWRAP;
         }
         const height = finite(page_layout.boxHeight(el, owner));
-        try self.paintBox(el, tag, .{ .left = x, .top = y, .right = x + width, .bottom = y + height }, clips, owner);
+        const text_width = finite(page_layout.innerWidth(el, owner));
+        const text_height = finite(page_layout.innerHeight(el, owner));
+        const border_left, const border_top = try self.paintBox(el, tag, .{ .left = x, .top = y, .right = x + width, .bottom = y + height }, clips, owner);
+        const text_x = @max(border_left, finite(page_layout.contentStart(el, .width, owner)));
+        // Off the top border only as far as there's room for a line
+        const room = @max(0, height - font_size * text_measure.LINE_HEIGHT);
+        const text_y = @max(@min(border_top, room), finite(page_layout.contentStart(el, .height, owner)));
         const index = try self.addBox(.{
             .x = x,
             .y = y,
@@ -1489,11 +1508,15 @@ const BoxCollector = struct {
             .spans_len = 0,
             .font_size = font_size,
             .flags = flags,
+            .text_x = text_x,
+            .text_y = text_y,
+            .text_width = text_width,
+            .text_height = text_height,
         });
         try self.segments.append(self.arena, .{
             .box = index,
-            .x = x,
-            .width = width,
+            .x = x + text_x,
+            .width = text_width,
             .next_y = y,
             .font_size = font_size,
             .spans_start = @intCast(self.spans.items.len),
@@ -1519,8 +1542,8 @@ const BoxCollector = struct {
     }
 
     // Puts the element in its layer, with its background, and has its content
-    // clipped to its overflow.
-    fn paintBox(self: *BoxCollector, el: *Element, tag: Element.Tag, rect: Clip, clips: Element.ScrollAxes, owner: *Frame) Error!void {
+    // clipped to its overflow. Returns its left and top border's widths.
+    fn paintBox(self: *BoxCollector, el: *Element, tag: Element.Tag, rect: Clip, clips: Element.ScrollAxes, owner: *Frame) Error![2]f32 {
         const painting = &self.painting;
         const style_manager = &owner._style_manager;
         const facts = style_manager.hitFacts(el);
@@ -1550,29 +1573,16 @@ const BoxCollector = struct {
             else => {},
         };
 
+        var borders: [2]f32 = .{ 0, 0 };
         if (self.colors) {
             const background = self.backgroundColor(el, style_manager);
+            const layer = &self.layers.items[painting.layer];
+            const under = if (own_layer) &layer.own else &layer.backgrounds;
             if (background != 0 and self.hidden == false and self.takeCanvas(el, tag, background, owner) == false) {
-                const shown = intersect(rect, painting.clip);
-                if (shown.right > shown.left and shown.bottom > shown.top) {
-                    const box: LpBox = .{
-                        .x = shown.left,
-                        .y = shown.top,
-                        .width = shown.right - shown.left,
-                        .height = shown.bottom - shown.top,
-                        .spans = &.{},
-                        .spans_len = 0,
-                        .font_size = 0,
-                        .flags = 0,
-                        .background = background,
-                    };
-                    const layer = &self.layers.items[painting.layer];
-                    if (own_layer) {
-                        layer.background = box;
-                    } else {
-                        try layer.backgrounds.append(self.arena, box);
-                    }
-                }
+                try self.fill(under, rect, background);
+            }
+            if (self.hidden == false) {
+                borders = try self.paintBorders(el, rect, under, owner);
             }
         }
 
@@ -1588,6 +1598,85 @@ const BoxCollector = struct {
         if (positioned) {
             painting.absolute_clip = painting.clip;
         }
+        return borders;
+    }
+
+    fn fill(self: *BoxCollector, under: *std.ArrayList(LpBox), rect: Clip, argb: u32) Error!void {
+        const shown = intersect(rect, self.painting.clip);
+        if (shown.right <= shown.left or shown.bottom <= shown.top) {
+            return;
+        }
+        try under.append(self.arena, .{
+            .x = shown.left,
+            .y = shown.top,
+            .width = shown.right - shown.left,
+            .height = shown.bottom - shown.top,
+            .spans = &.{},
+            .spans_len = 0,
+            .font_size = 0,
+            .flags = 0,
+            .background = argb,
+        });
+    }
+
+    // Layout doesn't model borders, so they're drawn inside the box, solid
+    // whatever their style.
+    fn paintBorders(self: *BoxCollector, el: *Element, rect: Clip, under: *std.ArrayList(LpBox), owner: *Frame) Error![2]f32 {
+        const top, const top_color = self.border(el, "top", owner);
+        const right, const right_color = self.border(el, "right", owner);
+        const bottom, const bottom_color = self.border(el, "bottom", owner);
+        const left, const left_color = self.border(el, "left", owner);
+        if (top + right + bottom + left == 0) {
+            return .{ 0, 0 };
+        }
+
+        // A box too small for them grows (a line made of an empty box), but
+        // not one with no size at all, which is how triangles are made.
+        var outer = rect;
+        if (rect.right > rect.left) {
+            outer.bottom = @max(rect.bottom, rect.top + top + bottom);
+        }
+        if (rect.bottom > rect.top) {
+            outer.right = @max(rect.right, rect.left + left + right);
+        }
+        const inner: Clip = .{ .left = outer.left + left, .top = outer.top + top, .right = outer.right - right, .bottom = outer.bottom - bottom };
+        for (
+            [_]Clip{
+                .{ .left = outer.left, .top = outer.top, .right = outer.right, .bottom = inner.top },
+                .{ .left = inner.right, .top = inner.top, .right = outer.right, .bottom = inner.bottom },
+                .{ .left = outer.left, .top = inner.bottom, .right = outer.right, .bottom = outer.bottom },
+                .{ .left = outer.left, .top = inner.top, .right = inner.left, .bottom = inner.bottom },
+            },
+            [_]u32{ top_color, right_color, bottom_color, left_color },
+        ) |side, argb| {
+            if (argb != 0) {
+                try self.fill(under, side, argb);
+            }
+        }
+        return .{ left, top };
+    }
+
+    // A side's width in px and its color
+    fn border(self: *BoxCollector, el: *Element, comptime side: []const u8, owner: *Frame) struct { f32, u32 } {
+        const style_manager = &owner._style_manager;
+        const line = self.declared(el, @field(properties.Id, "border-" ++ side ++ "-style"), style_manager) orelse return .{ 0, 0 };
+        if (lengths.isNoLine(line) or isCssWide(line)) {
+            return .{ 0, 0 };
+        }
+        const id = @field(properties.Id, "border-" ++ side ++ "-width");
+        const width = self.declared(el, id, style_manager) orelse "medium";
+        const ctx: LengthContext = .{ .owner = owner, .arena = self.arena, .element = el, .box = el, .style_manager = style_manager };
+        const computed = lengths.computed(self.arena, id, if (isCssWide(width)) "medium" else width, Cascade.grammarMode(id, owner), ctx) catch return .{ 0, 0 };
+        const px = std.fmt.parseFloat(f32, std.mem.cutSuffix(u8, computed, "px") orelse return .{ 0, 0 }) catch return .{ 0, 0 };
+        const value = self.declared(el, @field(properties.Id, "border-" ++ side ++ "-color"), style_manager) orelse "currentcolor";
+        return .{ if (std.math.isFinite(px)) @max(0, px) else 0, self.fillColor(if (isCssWide(value)) "currentcolor" else value) };
+    }
+
+    fn isCssWide(value: []const u8) bool {
+        for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
+            if (std.ascii.eqlIgnoreCase(value, keyword)) return true;
+        }
+        return false;
     }
 
     fn intersect(a: Clip, b: Clip) Clip {
@@ -1635,7 +1724,10 @@ const BoxCollector = struct {
 
     // 0xAARRGGBB, with the element's opacity in the alpha; 0 for none.
     fn backgroundColor(self: *BoxCollector, el: *Element, style_manager: *StyleManager) u32 {
-        const value = self.declared(el, .@"background-color", style_manager) orelse return 0;
+        return self.fillColor(self.declared(el, .@"background-color", style_manager) orelse return 0);
+    }
+
+    fn fillColor(self: *BoxCollector, value: []const u8) u32 {
         var rgba = parseRGBA(value) orelse blk: {
             if (std.ascii.eqlIgnoreCase(value, "currentcolor") == false) {
                 return 0;
@@ -1664,9 +1756,9 @@ const BoxCollector = struct {
         }
         for ([_]properties.Id{ .transform, .translate }) |id| {
             const value = self.declared(el, id, style_manager) orelse continue;
-            for ([_][]const u8{ "none", "initial", "unset", "revert", "revert-layer" }) |keyword| {
-                if (std.ascii.eqlIgnoreCase(value, keyword)) break;
-            } else return true;
+            if (std.ascii.eqlIgnoreCase(value, "none") == false and isCssWide(value) == false) {
+                return true;
+            }
         }
         return false;
     }
@@ -1703,9 +1795,7 @@ const BoxCollector = struct {
             const layer = &layers[step.layer];
             const children = layer.children.items;
             if (step.stage == .below and step.next_child == 0) {
-                if (layer.background) |background| {
-                    try out.append(arena, background);
-                }
+                try out.appendSlice(arena, layer.own.items);
                 // Stable: tree order within a level
                 std.mem.sort(u32, children, layers, struct {
                     fn lessThan(all: []const Layer, a: u32, b: u32) bool {
@@ -1835,6 +1925,7 @@ const BoxCollector = struct {
                 .spans_len = 0,
                 .font_size = seg.font_size,
                 .flags = 0,
+                .text_width = seg.width,
             });
         }
         const flags = self.currentFlags();
@@ -1936,6 +2027,10 @@ test "browser.screenshot: rust abi matches" {
         .box_clip_lines = BOX_CLIP_LINES,
         .box_background = @offsetOf(LpBox, "background"),
         .box_canvas = BOX_CANVAS,
+        .box_text_x = @offsetOf(LpBox, "text_x"),
+        .box_text_y = @offsetOf(LpBox, "text_y"),
+        .box_text_width = @offsetOf(LpBox, "text_width"),
+        .box_text_height = @offsetOf(LpBox, "text_height"),
 
         .opts_size = @sizeOf(LpRenderOpts),
         .opts_align = @alignOf(LpRenderOpts),
@@ -2921,6 +3016,80 @@ test "browser.screenshot: layout backgrounds" {
         \\<div style="height: 10px; background: red; visibility: hidden"></div>
         \\<div style="height: 10px; opacity: 0"><p style="margin: 0; height: 5px; background: red"></p></div>
     );
+}
+
+test "browser.screenshot: layout borders" {
+    try expectPainted(
+        \\ffadd8e6 0,0 100x30
+        \\ff000080 0,0 100x2
+        \\ff000080 98,2 2x26
+        \\ff000080 0,28 100x2
+        \\ff000080 0,2 2x26
+        \\ff008000 0,29 100x1
+        \\ffcccccc 0,30 100x1
+        \\boxed
+        \\line|008000
+        \\
+    , "margin: 0",
+        \\<div style="width: 100px; height: 30px; background: lightblue; border: 2px solid navy">boxed</div>
+        \\<div style="position: absolute; top: 0; left: 300px; border: 5px solid transparent; border-top-color: red; width: 0; height: 0"></div>
+        \\<div style="width: 100px; height: 30px; margin-top: -30px; color: green; border-bottom: thin dashed; border-left: 4px none red">line</div>
+        \\<hr style="width: 100px; height: 0; margin: 0; border: 0; border-top: 1px solid #ccc">
+    );
+}
+
+test "browser.screenshot: layout text starts inside the padding" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    _ = try layoutTestBody(frame,
+        \\<div style="width: 100px; padding: 5px 10px 5px 20px">before<p style="margin: 0">mid</p>after</div>
+    );
+    const arena = testing.arena_allocator;
+    const boxes = try collectBoxes(arena, .{ .root = frame.document.asNode() }, .{ .width = 400, .mode = .layout }, frame);
+    // html, body, div, p, and the text after the p
+    try testing.expectEqual(5, boxes.len);
+    try testing.expectEqual(130, boxes[2].width);
+    try testing.expectEqual(20, boxes[2].text_x);
+    try testing.expectEqual(5, boxes[2].text_y);
+    try testing.expectEqual(100, boxes[2].text_width);
+    try testing.expectEqual(boxes[3].x, boxes[4].x);
+    try testing.expectEqual(100, boxes[4].text_width);
+}
+
+test "browser.screenshot: layout text stays off the borders" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    _ = try layoutTestBody(frame,
+        \\<div style="height: 60px; border: 3px solid">room</div><div style="border: 3px solid; overflow: hidden">no room</div><div style="padding: 10px; border: 3px solid">padded</div>
+    );
+    const arena = testing.arena_allocator;
+    const boxes = try collectBoxes(arena, .{ .root = frame.document.asNode() }, .{ .width = 400, .mode = .layout }, frame);
+    const texts = boxes[boxes.len - 3 ..];
+    try testing.expectEqual("room", try boxText(texts[0], arena));
+    for (texts, [_]f32{ 3, 3, 10 }) |b, x| {
+        try testing.expectEqual(x, b.text_x);
+    }
+    try testing.expectEqual(3, texts[0].text_y);
+    // The line still fits, or the overflow would drop it
+    try testing.expectEqual(true, texts[1].text_y + 16 * text_measure.LINE_HEIGHT <= texts[1].height);
+    try testing.expectEqual(10, texts[2].text_y);
+}
+
+test "browser.screenshot: layout png keeps a line whole in a box sized to it" {
+    const Render = struct {
+        fn draw(style: []const u8) ![]const u8 {
+            const frame = try testing.createFrame();
+            defer testing.test_session.closeAllPages();
+            const body = try layoutTestBody(frame, "<button>Buy</button><p style='height: 100px'></p>");
+            try body.firstChild().?.as(Element).setAttributeSafe(comptime .wrap("style"), .wrap(style), frame);
+            var aw: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+            _ = try png(testing.arena_allocator, .{ .root = frame.document.asNode() }, .{ .width = 320, .mode = .layout }, &aw.writer, frame);
+            return aw.written();
+        }
+    };
+    // Our glyphs are a little wider than layout's estimate of them
+    try testing.expectEqual(true, std.mem.eql(u8, try Render.draw(""), try Render.draw("white-space: nowrap")));
+    try testing.expectEqual(true, std.mem.eql(u8, try Render.draw("padding: 40px 0"), try Render.draw("padding: 40px 0; white-space: nowrap")));
 }
 
 test "browser.screenshot: layout text colors" {

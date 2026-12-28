@@ -115,8 +115,8 @@ pub const BOX_CLIP_LINES: u32 = 1 << 3;
 pub const BOX_CANVAS: u32 = 1 << 4;
 
 /// A box placed by the page's own layout (`lp_render_boxes_png`), in CSS px
-/// from the top-left of the output. Its text starts at the box's top-left
-/// corner and wraps at its width (unless BOX_NOWRAP), but isn't clipped to
+/// from the top-left of the output. Its text starts at `text_x`, `text_y` in
+/// it and wraps at `text_width` (unless BOX_NOWRAP), but isn't clipped to
 /// it unless BOX_CLIP or BOX_CLIP_LINES. Boxes are drawn in the order given.
 #[repr(C)]
 pub struct LpBox {
@@ -128,8 +128,14 @@ pub struct LpBox {
     pub spans_len: usize,
     pub font_size: f32,
     pub flags: u32,
-    /// 0xAARRGGBB
+    /// 0xAARRGGBB. Of a box that only paints: it doesn't count for the
+    /// content height.
     pub background: u32,
+    pub text_x: f32,
+    pub text_y: f32,
+    pub text_width: f32,
+    /// Tells whether the text is meant to be one line
+    pub text_height: f32,
 }
 
 /// The bytes belong to the caller and must outlive the renderer and every
@@ -349,6 +355,10 @@ pub struct LpAbi {
     pub box_clip_lines: u32,
     pub box_background: u32,
     pub box_canvas: u32,
+    pub box_text_x: u32,
+    pub box_text_y: u32,
+    pub box_text_width: u32,
+    pub box_text_height: u32,
 
     pub opts_size: u32,
     pub opts_align: u32,
@@ -510,6 +520,10 @@ pub unsafe extern "C" fn lp_render_abi(out: *mut LpAbi) {
         box_clip_lines: BOX_CLIP_LINES,
         box_background: offset_of!(LpBox, background) as u32,
         box_canvas: BOX_CANVAS,
+        box_text_x: offset_of!(LpBox, text_x) as u32,
+        box_text_y: offset_of!(LpBox, text_y) as u32,
+        box_text_width: offset_of!(LpBox, text_width) as u32,
+        box_text_height: offset_of!(LpBox, text_height) as u32,
 
         opts_size: size_of::<LpRenderOpts>() as u32,
         opts_align: align_of::<LpRenderOpts>() as u32,
@@ -1112,6 +1126,9 @@ struct BoxItem {
     outline: bool,
     /// 0xAARRGGBB
     background: u32,
+    /// Where the text starts, from the box's corner
+    text_x: f32,
+    text_y: f32,
     fit: Option<Fit>,
     text: Option<Layout<Rgba>>,
 }
@@ -1257,6 +1274,9 @@ const MIN_CONTRAST: f32 = 1.5;
 /// WCAG AA. The page expects its image to cover the alt, so the color it
 /// ends up with isn't a choice.
 const MIN_ALT_CONTRAST: f32 = 4.5;
+/// How much wider than its box a line can be before it wraps, when the box is
+/// one line tall: layout sizes boxes with an estimate of our glyphs.
+const LINE_TOLERANCE: f32 = 1.15;
 const RULE_COLOR: Rgba = Rgba(0xcc, 0xcc, 0xcc, 0xff);
 const PRE_BG: Rgba = Rgba(0xf4, 0xf4, 0xf4, 0xff);
 /// Box outlines in the layout render
@@ -1720,9 +1740,19 @@ impl Renderer {
                 backdrop.canvas = Rgba::unpacked(b.background).over(WHITE);
                 continue;
             }
-            let finite = [b.x, b.y, b.width, b.height, b.font_size]
-                .iter()
-                .all(|v| v.is_finite());
+            let finite = [
+                b.x,
+                b.y,
+                b.width,
+                b.height,
+                b.font_size,
+                b.text_x,
+                b.text_y,
+                b.text_width,
+                b.text_height,
+            ]
+            .iter()
+            .all(|v| v.is_finite());
             if !finite {
                 return (0, RC_INVALID);
             }
@@ -1733,7 +1763,9 @@ impl Renderer {
             } else {
                 BASE_SIZE
             };
-            bottom = bottom.max(b.y + b.height.max(0.0));
+            if b.background == 0 {
+                bottom = bottom.max(b.y + b.height.max(0.0));
+            }
             if x >= raster_w || y >= keep_below || x + width <= 0.0 {
                 continue;
             }
@@ -1741,13 +1773,14 @@ impl Renderer {
             if !spans_from_ffi(&mut spans, b.spans, b.spans_len) {
                 return (0, RC_INVALID);
             }
+            let (text_x, text_y) = (b.text_x * scale, b.text_y * scale);
             if b.background != 0 {
                 backdrop.fill(x, y, width, height, Rgba::unpacked(b.background));
             }
             if !spans.is_empty() {
                 // Inside the first glyph
                 let inset = font_size * 0.5 * scale;
-                let behind = backdrop.at(x + inset, y + inset);
+                let behind = backdrop.at(x + text_x + inset, y + text_y + inset);
                 let min_contrast = if b.flags & BOX_CLIP != 0 {
                     MIN_ALT_CONTRAST
                 } else {
@@ -1767,11 +1800,14 @@ impl Renderer {
                 }
             }
             let fit = if b.flags & BOX_CLIP != 0 {
-                Some(Fit { width, height })
+                Some(Fit {
+                    width: width - text_x,
+                    height: height - text_y,
+                })
             } else if b.flags & BOX_CLIP_LINES != 0 {
                 Some(Fit {
                     width: f32::INFINITY,
-                    height,
+                    height: height - text_y,
                 })
             } else {
                 None
@@ -1789,11 +1825,20 @@ impl Renderer {
                     BOX_LINE_HEIGHT,
                     scale,
                 );
-                let wrap = b.flags & BOX_NOWRAP == 0;
-                layout.break_all_lines(wrap.then_some(width.max(1.0)));
+                let text_width = (b.text_width * scale).max(1.0);
+                let one_line = b.text_height < font_size * BOX_LINE_HEIGHT * 2.0;
+                let limit = if one_line {
+                    text_width * LINE_TOLERANCE
+                } else {
+                    text_width
+                };
+                layout.break_all_lines(None);
+                if b.flags & BOX_NOWRAP == 0 && layout.width() > limit {
+                    layout.break_all_lines(Some(text_width));
+                }
                 layout.align(Alignment::Start, AlignmentOptions::default());
                 if fit.is_none() {
-                    extent = extent.max(layout.height());
+                    extent = extent.max(text_y + layout.height());
                 }
                 text = Some(layout);
             }
@@ -1807,6 +1852,8 @@ impl Renderer {
                     slop: font_size * BOX_LINE_HEIGHT * scale,
                     outline: b.flags & BOX_OUTLINE != 0,
                     background: b.background,
+                    text_x,
+                    text_y,
                     fit,
                     text,
                 });
@@ -1863,7 +1910,14 @@ impl Renderer {
                     }
                 }
                 if let Some(layout) = &item.text {
-                    self.draw_layout(band, layout, x, y, item.slop, item.fit);
+                    self.draw_layout(
+                        band,
+                        layout,
+                        x + item.text_x,
+                        y + item.text_y,
+                        item.slop,
+                        item.fit,
+                    );
                 }
             }
         });

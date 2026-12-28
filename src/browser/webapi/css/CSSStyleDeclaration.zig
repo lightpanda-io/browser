@@ -495,7 +495,7 @@ fn insetPx(comptime axis: layout.Axis, id: properties.Id, element: *Element, sty
     return .{ .px = px };
 }
 
-const LengthContext = struct {
+pub const LengthContext = struct {
     owner: *Frame,
     arena: Allocator,
     // whose font sizes an em
