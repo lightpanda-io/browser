@@ -1018,25 +1018,8 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
         // `console` is the exception. createSnapshotContext deletes the global's
         // own `console` to remove V8's, so the global inherits ours from the
         // prototype.
-        if (comptime global_members_elsewhere and !std.mem.eql(u8, name, "console")) {
-            switch (definition) {
-                bridge.Accessor => if (!value.static) {
-                    if (value.wpt_only and wpt_extensions_enabled == false) continue;
-                    attachAccessorProperty(name, value, isolate, template, signature, instance);
-                    continue;
-                },
-                bridge.Function => if (!value.static) {
-                    if (value.wpt_only and wpt_extensions_enabled == false) continue;
-                    attachFunctionProperty(name, value, isolate, signature, instance, v8.None);
-                    continue;
-                },
-                bridge.FastAccessor => {
-                    attachAccessorProperty(name, value, isolate, template, signature, instance);
-                    continue;
-                },
-                else => {},
-            }
-        }
+        const on_instance = own_properties or comptime (global_members_elsewhere and !std.mem.eql(u8, name, "console"));
+        const target = define_on orelse if (on_instance) instance else prototype;
 
         switch (definition) {
             bridge.Accessor => {
@@ -1044,15 +1027,15 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
                     continue;
                 }
 
-                if (comptime value.unforgeable and !flatten) {
+                if (comptime value.unforgeable) {
                     // this accessor will be handled in the unforgeables loop
                     // later in this function.
                     continue;
                 }
-                attachAccessorProperty(name, value, isolate, template, signature, define_on orelse member_template);
+                attachAccessorProperty(name, value, isolate, template, signature, target);
             },
             bridge.FastAccessor => {
-                attachAccessorProperty(name, value, isolate, template, signature, define_on orelse prototype);
+                attachAccessorProperty(name, value, isolate, template, signature, target);
             },
             bridge.Function => {
                 if (value.wpt_only and wpt_extensions_enabled == false) {
@@ -1060,10 +1043,7 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
                 }
 
                 if (comptime value.unforgeable and !value.static) {
-                    if (comptime flatten) {
-                        attachFunctionProperty(name, value, isolate, signature, define_on.?, v8.ReadOnly + v8.DontDelete);
-                    }
-                    // else handled in the unforgeables loop later in this function.
+                    // handled in the unforgeables loop later in this function.
                     continue;
                 }
                 if (value.static and !own_properties) {
@@ -1071,7 +1051,7 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
                 } else {
                     // Web IDL: operations on the interface prototype object
                     // (and mirrored onto [Global] instances) are enumerable.
-                    attachFunctionProperty(name, value, isolate, signature, define_on orelse member_template, v8.None);
+                    attachFunctionProperty(name, value, isolate, signature, target, v8.None);
                 }
             },
             bridge.Indexed => {
@@ -1154,8 +1134,7 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
 
     if (comptime flatten == false) {
         inline for (unforgeables) |u| {
-            // A [Global] interface's own are put on the global when flattening.
-            if (comptime bridge.inheritsOrIs(JsApi, u.Owner) and !(global_members_elsewhere and u.Owner == JsApi)) {
+            if (comptime bridge.inheritsOrIs(JsApi, u.Owner)) {
                 // unforgeables attributes aren't only applied directly on the
                 // instance, they're also applied directly on every child instance
                 switch (u.member) {
