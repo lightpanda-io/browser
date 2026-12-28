@@ -1858,6 +1858,15 @@ pub fn metaRefresh(self: *Frame, target: []const u8) !void {
 fn frameHeaderDoneCallback(transfer: *HttpClient.Transfer) !HttpClient.Transfer.HeaderResult {
     var self: *Frame = @ptrCast(@alignCast(transfer.req.ctx));
 
+    // Per HTML §7.4.2.2, HTTP 204 (No Content) and 205 (Reset Content)
+    // responses to a document navigation abort the navigation without
+    // replacing the active document, keeping the current URL and DOM intact.
+    if (transfer.responseStatus()) |status| {
+        if ((status == 204 or status == 205) and self.page.replaces != null) {
+            return error.TransferCanceled;
+        }
+    }
+
     // Commit point for a pending root navigation. The session has been
     // holding the OLD page alive during the round-trip; now that response
     // headers have arrived, swap pending → active. This dispatches
