@@ -4923,13 +4923,14 @@ fn moveFocus(frame: *Frame, forward: bool) !void {
     const document = frame.document;
     const current = document._active_element;
 
-    const dom_order = if (current) |cur| (cur.focusTabIndex() orelse 0) < 0 else false;
-    const current_tab_index = blk: {
-        if (dom_order) break :blk 0;
+    const raw_tab_index: i32 = blk: {
         const cur = current orelse break :blk 0;
+        if (cur.focusTabIndex()) |tab_index| break :blk tab_index;
         const current_html = cur.is(Element.Html) orelse break :blk 0;
         break :blk current_html.getTabIndex();
     };
+    const dom_order = raw_tab_index < 0;
+    const current_tab_index = if (dom_order) 0 else raw_tab_index;
 
     // Single document-order pass tracking two candidates:
     //   edge   — the global first (forward) / last (backward) focusable element,
