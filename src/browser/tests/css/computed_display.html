@@ -54,6 +54,8 @@
   #foreign menu li { display: grid; }
   #foreign ul > * { display: inline-flex; }
   #foreign ol { list-style-type: upper-roman; text-align: center; }
+  #foreign_moves li:nth-child(2) { display: flex; }
+  #foreign_moves li ~ x { display: grid; }
 </style>
 
 <div class=later id=later></div>
@@ -340,5 +342,24 @@
   testing.expectEqual('inline-flex', getComputedStyle(ul_child).display);
   // and still not by another name
   testing.expectEqual('inline', getComputedStyle(make('dirx', root)).display);
+}
+</script>
+
+<!-- and a sibling's insertion changes what it matches -->
+<div id=foreign_moves></div>
+<script id=foreign_tag_sibling_inserted>
+{
+  const make = (name) => document.createElementNS('urn:not-html', name);
+  const root = $('#foreign_moves');
+  const li = root.appendChild(make('li'));
+  testing.expectEqual('inline', getComputedStyle(li).display);
+  root.insertBefore(make('li'), li);
+  testing.expectEqual('flex', getComputedStyle(li).display);
+
+  root.replaceChildren();
+  const x = root.appendChild(make('x'));
+  testing.expectEqual('inline', getComputedStyle(x).display);
+  root.insertBefore(make('li'), x);
+  testing.expectEqual('grid', getComputedStyle(x).display);
 }
 </script>

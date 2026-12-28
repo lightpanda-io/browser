@@ -1619,8 +1619,10 @@ const Keys = struct {
     }
 
     fn matches(self: *const Keys, el: *Element) bool {
-        if (self.tags.contains(el.getTag())) {
-            return true;
+        if (selectorTag(el)) |tag| {
+            if (self.tags.contains(tag)) {
+                return true;
+            }
         }
         if (self.names.count() == 0) {
             return false;
