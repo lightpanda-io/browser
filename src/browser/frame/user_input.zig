@@ -2065,7 +2065,7 @@ pub fn typeChar(frame: *Frame, target: *Element, keypress: *KeyboardEvent, text:
         return;
     }
     const is_enter = text.len == 1 and (text[0] == '\r' or text[0] == '\n');
-    if (is_enter and isButton(target)) {
+    if (is_enter and clicksLikeButton(target)) {
         return dispatchKeyboardClick(frame, target);
     }
 
@@ -4906,14 +4906,14 @@ fn dispatchKeyboardClick(frame: *Frame, element: *Element) !void {
 }
 
 // Which elements act on which key, and at which step: a link follows Enter on
-// the keydown, a button clicks on Enter's keypress (typeChar) and on Space's
-// keyup, as do checkboxes and radios for Space.
+// the keydown, a button or a details' summary clicks on Enter's keypress
+// (typeChar) and on Space's keyup, as do checkboxes and radios for Space.
 fn enterFollowsLink(element: *Element) bool {
     const html_element = element.is(Element.Html) orelse return false;
     return html_element._type == .anchor and element.getAttributeInterned("href") != null;
 }
 
-fn isButton(element: *Element) bool {
+fn clicksLikeButton(element: *Element) bool {
     const html_element = element.is(Element.Html) orelse return false;
     if (html_element._type == .button) {
         return true;
@@ -4924,11 +4924,11 @@ fn isButton(element: *Element) bool {
             else => false,
         };
     }
-    return false;
+    return element.isMainSummary();
 }
 
 fn spaceActivates(element: *Element) bool {
-    if (isButton(element)) {
+    if (clicksLikeButton(element)) {
         return true;
     }
     const input = element.is(Element.Html.Input) orelse return false;
@@ -6673,6 +6673,36 @@ test "user_input: trusted mouse events stop at a disabled form control" {
     // An untrusted click propagates as usual.
     const synthetic = try (try ls.local.compileAndRun("inner.click(); take()", null)).toStringSliceWithAlloc(testing.arena_allocator);
     try testing.expectString("click@inner click@btn click@document click@window", synthetic);
+}
+
+test "user_input: Enter and Space toggle a details from its focused summary" {
+    const page = try testing.pageTest("element/html/summary_click.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\window.__clicks = [];
+        \\document.addEventListener('click', (e) => window.__clicks.push(e.target.id + ' ' + e.isTrusted + ' ' + e.target.parentElement.open));
+        \\document.getElementById('s_second').tabIndex = 0;
+        \\document.getElementById('s_closed').parentElement.open = false;
+    , null);
+
+    for ([_][:0]const u8{ "s_closed", "s_second" }) |id| {
+        try frame.document.getElementById(id).?.focus(frame);
+        for ([_][2][]const u8{ .{ "Enter", "\r" }, .{ " ", " " } }) |press| {
+            const opts: KeyboardEvent.Options = .{ .key = press[0], .bubbles = true, .cancelable = true };
+            _ = try triggerKeyDown(frame, try KeyboardEvent.initTrusted(comptime .wrap("keydown"), opts, frame), press[1]);
+            try triggerKeyUp(frame, try KeyboardEvent.initTrusted(comptime .wrap("keyup"), opts, frame));
+        }
+    }
+
+    // only the first summary clicks; the listener sees the state before the toggle
+    const clicks = try (try ls.local.compileAndRun("window.__clicks.join()", null)).toStringSliceWithAlloc(testing.arena_allocator);
+    try testing.expectString("s_closed true false,s_closed true true", clicks);
+    try testing.expect((try ls.local.compileAndRun("document.getElementById('s_closed').parentElement.open === false", null)).isTrue());
 }
 
 test "user_input: trusted label click forwards isTrusted and skips disabled control" {
