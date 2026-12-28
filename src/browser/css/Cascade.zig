@@ -176,6 +176,10 @@ const Index = struct {
     class: std.StringHashMapUnmanaged(RuleIds) = .empty,
     tag: std.AutoHashMapUnmanaged(Element.Tag, RuleIds) = .empty,
     other: RuleIds = .empty,
+    // By an attribute the subject must have (`[data-x]`, `div[type=y]`),
+    // lowercased: a rule there is tried on an element having one so named,
+    // not on every element as one in `other` (sites' sheets are full of them)
+    attribute: std.StringHashMapUnmanaged(RuleIds) = .empty,
     // The attributes the rules' selectors read, besides class and id
     attribute_names: std.HashMapUnmanaged([]const u8, void, StyleManager.AttributeNameContext, std.hash_map.default_max_load_percentage) = .empty,
 };
@@ -353,6 +357,10 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, alias: ?properti
     };
     const index = &self.kept.index;
     lookup.check(index.other.items);
+    var by_attribute: AttributeRules = .of(index, el);
+    while (by_attribute.next()) |rules| {
+        lookup.check(rules);
+    }
     if (el.getId()) |el_id| {
         if (index.id.get(el_id)) |rules| {
             lookup.check(rules.items);
@@ -729,12 +737,65 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
         const list = switch (key) {
             .id => |id| (try index.id.getOrPutValue(arena, id, .empty)).value_ptr,
             .class => |class| (try index.class.getOrPutValue(arena, class, .empty)).value_ptr,
-            .tag => |tag| (try index.tag.getOrPutValue(arena, tag, .empty)).value_ptr,
-            .other => &index.other,
+            .tag, .other => if (attributeKey(matched.rightmost())) |name|
+                (try index.attribute.getOrPutValue(arena, name, .empty)).value_ptr
+            else switch (key) {
+                .tag => |tag| (try index.tag.getOrPutValue(arena, tag, .empty)).value_ptr,
+                else => &index.other,
+            },
         };
         try list.append(arena, rule_id);
     }
 }
+
+// An attribute the compound's subject must have: its lowercased name
+fn attributeKey(compound: Selector.Compound) ?[]const u8 {
+    for (compound.parts) |*part| {
+        switch (part.*) {
+            .attribute => |attr| return attr.name.str(),
+            else => {},
+        }
+    }
+    return null;
+}
+
+/// The rules filed under `el`'s attributes' names (Index.attribute), a list
+/// at a time. A foreign element's names are as written: lowercased to find
+/// them (its rules then match by case themselves); one too long for that
+/// gives every list, as `other` would.
+const AttributeRules = struct {
+    index: *const Index,
+    el: *Element,
+    at: usize = 0,
+    all: ?std.StringHashMapUnmanaged(RuleIds).ValueIterator = null,
+    buf: [256]u8 = undefined,
+
+    fn of(index: *const Index, el: *Element) AttributeRules {
+        return .{ .index = index, .el = el };
+    }
+
+    fn next(self: *AttributeRules) ?[]const u32 {
+        if (self.all) |*it| {
+            return if (it.next()) |rules| rules.items else null;
+        }
+        if (self.index.attribute.count() == 0) {
+            return null;
+        }
+        const entries = self.el.attributeEntries();
+        while (self.at < entries.len) {
+            const name = entries[self.at].name();
+            self.at += 1;
+            const key = if (self.el._namespace == .html) name else if (name.len <= self.buf.len) std.ascii.lowerString(&self.buf, name) else {
+                self.all = self.index.attribute.valueIterator();
+                return self.next();
+            };
+            if (self.index.attribute.get(key)) |rules| {
+                return rules.items;
+            }
+        }
+        return null;
+    }
+};
 
 // Like StyleManager.collectAttributeNames, into our own set.
 fn collectAttributeNames(arena: Allocator, index: *Index, selector: Selector.Selector) Allocator.Error!void {
