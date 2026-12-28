@@ -4980,25 +4980,37 @@ fn moveFocus(frame: *Frame, forward: bool) !void {
             continue;
         }
 
-        if (edge == null or focusOrderBefore(candidate, candidate_tab_index, edge.?, edge_tab_index) == forward) {
-            edge = candidate;
-            edge_tab_index = candidate_tab_index;
-        }
-
-        const cur = current orelse continue;
-
-        if (candidate == cur) {
-            continue;
-        }
+        const better_edge = edge == null or focusOrderBefore(candidate, candidate_tab_index, edge.?, edge_tab_index) == forward;
 
         // Equal ordering indices select document order, while keeping the
         // actual tabindex for the sequential wraparound edge above.
         const order_tab_index = if (dom_order) 0 else candidate_tab_index;
-        const past = if (forward) focusOrderBefore(cur, current_tab_index, candidate, order_tab_index) else focusOrderBefore(candidate, order_tab_index, cur, current_tab_index);
-        if (!past) {
+
+        const better_chosen = blk: {
+            const cur = current orelse break :blk false;
+            if (candidate == cur) {
+                break :blk false;
+            }
+            const past = if (forward) focusOrderBefore(cur, current_tab_index, candidate, order_tab_index) else focusOrderBefore(candidate, order_tab_index, cur, current_tab_index);
+            if (!past) {
+                break :blk false;
+            }
+            break :blk chosen == null or focusOrderBefore(candidate, order_tab_index, chosen.?, chosen_tab_index) == forward;
+        };
+
+        if (!better_edge and !better_chosen) {
             continue;
         }
-        if (chosen == null or focusOrderBefore(candidate, order_tab_index, chosen.?, chosen_tab_index) == forward) {
+
+        if (!candidate.isFocusable(frame)) {
+            continue;
+        }
+
+        if (better_edge) {
+            edge = candidate;
+            edge_tab_index = candidate_tab_index;
+        }
+        if (better_chosen) {
             chosen = candidate;
             chosen_tab_index = order_tab_index;
         }
