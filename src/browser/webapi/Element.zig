@@ -1820,7 +1820,7 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
 
         // some controls have a natural size
         // Check the type, not the tag: an <input> inside <svg> has tag .input.
-        const natural = if (self.is(Html.Input)) |input| blk: {
+        const natural: ?f64 = if (self.is(Html.Input)) |input| blk: {
             if (input.widgetSize(axis)) |size| {
                 return .{ .value = size };
             }
@@ -1831,6 +1831,10 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
             // Memoized: the width reads every option
             .width => layout.contentWidth(self, .full, owner),
             .height => layout.contentHeight(self, owner),
+        } else if (self.is(Html.Button) != null and emptyButton(self)) switch (axis) {
+            // A browser's 1px 6px padding and 2px border: clicks find it
+            .width => 16,
+            .height => 6,
         } else null;
         if (natural) |size| {
             const edges = style_manager.boxEdges(self, axis);
@@ -1840,6 +1844,18 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
     // Nothing in it: no size, as a browser lays it out (an empty <span> or
     // <p> doesn't push what follows down)
     return .{ .value = 0 };
+}
+
+// A <button> with nothing in it but white space
+fn emptyButton(self: *Element) bool {
+    var child = self.asNode().firstChild();
+    while (child) |node| : (child = node.nextSibling()) {
+        const text = node.is(Node.CData.Text) orelse return false;
+        for (text.ownData()) |c| {
+            if (std.ascii.isWhitespace(c) == false) return false;
+        }
+    }
+    return true;
 }
 
 // The document's <html>, or a <body> under it. These span the document and
