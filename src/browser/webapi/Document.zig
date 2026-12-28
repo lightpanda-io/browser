@@ -667,7 +667,7 @@ pub fn animationsIn(self: *const Document, root: *const Node, subtree: bool, fra
 
     var result: std.ArrayList(*Animation) = .empty;
     for (self._animations.items) |animation| {
-        switch (animation._playState) {
+        switch (animation._play_state) {
             .running, .paused => {},
             .idle, .finished => continue,
         }
