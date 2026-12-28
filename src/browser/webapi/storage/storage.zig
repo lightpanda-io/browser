@@ -40,6 +40,19 @@ pub const Shed = struct {
         self._origins.deinit(allocator);
     }
 
+    // Every origin's sessionStorage of `other` into this one: a popup's
+    // top-level browsing context starts with a copy of its opener's.
+    pub fn copySessionFrom(self: *Shed, allocator: Allocator, other: *const Shed) !void {
+        var it = other._origins.iterator();
+        while (it.next()) |kv| {
+            const bucket = try self.getOrPut(allocator, kv.key_ptr.*);
+            var items = kv.value_ptr.*.session.iterator();
+            while (items.next()) |item| {
+                try bucket.session.setItem(item.key_ptr.*, item.value_ptr.*);
+            }
+        }
+    }
+
     pub fn get(self: *const Shed, origin: []const u8) ?*Bucket {
         return self._origins.get(origin);
     }
