@@ -397,8 +397,7 @@ fn httpErrorCallback(ctx: *anyopaque, err: anyerror) void {
 // Called by _signal when it aborts. Synchronously fires httpErrorCallback
 // which frees self.
 pub fn abort(self: *Fetch, reason: AbortSignal.Reason) void {
-    // detach first so we don't try to remove ourselves from the signal, the
-    // signal will take care of that.
+    // The signal already removed us from its dependents.
     self._signal = null;
     self._abort_reason = reason;
     const transfer = self._response._http_transfer orelse return;
@@ -432,6 +431,7 @@ fn httpShutdownCallback(ctx: *anyopaque) void {
 const testing = @import("../../../testing.zig");
 test "WebApi: fetch" {
     try testing.htmlRunner("net/fetch.html", .{});
+    try testing.htmlRunner("net/fetch_abort_stop.html", .{});
     try testing.htmlRunner("net/fetch_hash_route.html", .{});
     try testing.htmlRunner("net/fetch_readablestream_body.html", .{});
 }

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<script id=abort_reaction_stops_other_fetches type=module>
+  {
+    // A timeout aborts outside of any script, so each rejection's reactions run
+    // before the next fetch is aborted. Here the first one cancels the others,
+    // which are waiting for their turn on the same signal.
+    const state = await testing.async();
+    const signal = AbortSignal.timeout(10);
+    const names = [];
+    const fetches = [];
+    for (let i = 0; i < 6; i++) {
+      fetches.push(fetch('http://127.0.0.1:9582/xhr/hang', { signal }).catch((e) => {
+        names.push(e.name);
+        if (names.length === 1) {
+          window.stop();
+          // Reuses the memory of the canceled fetches.
+          for (let j = 0; j < 20; j++) {
+            new Response('A'.repeat(4096));
+          }
+        }
+      }));
+    }
+    await Promise.all(fetches);
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual(true, signal.aborted);
+      testing.expectEqual(6, names.length);
+      testing.expectEqual('TimeoutError', names[0]);
+    });
+  }
+</script>

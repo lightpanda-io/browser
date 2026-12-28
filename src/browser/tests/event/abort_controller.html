@@ -373,6 +373,39 @@
   }
 </script>
 
+<script id=abortsignal_timeout_reaction_adds_dependents type=module>
+  {
+    // A timeout aborts outside of any script, so a rejected task's reactions
+    // run before the next dependent's abort steps. Every dependent is already
+    // marked aborted by then, so any() returns an aborted signal, which never
+    // fires abort.
+    const state = await testing.async();
+    const timeout = AbortSignal.timeout(1);
+    const fired = [];
+    const first = AbortSignal.any([timeout]);
+    const second = AbortSignal.any([timeout]);
+    first.addEventListener('abort', () => fired.push('first'));
+    second.addEventListener('abort', () => fired.push('second'));
+
+    const added = [];
+    scheduler.postTask(() => {}, { signal: first, delay: 5000 }).catch(() => {
+      for (let i = 0; i < 50; i++) {
+        const signal = AbortSignal.any([second]);
+        signal.addEventListener('abort', () => fired.push('added'));
+        added.push(signal);
+      }
+      document.querySelectorAll('script').length;
+    });
+    timeout.addEventListener('abort', () => window.setTimeout(() => state.resolve(), 0));
+
+    await state.done(() => {
+      testing.expectEqual(50, added.length);
+      testing.expectEqual(true, added.every((s) => s.aborted && s.reason === timeout.reason));
+      testing.expectEqual('first,second', fired.join());
+    });
+  }
+</script>
+
 <script id=any_sequence>
 {
   // signals is a required sequence<AbortSignal>
