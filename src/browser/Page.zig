@@ -185,6 +185,7 @@ pub fn init(self: *Page, session: *Session, frame_id: u32, group_: ?*PageGroup) 
 
     const group = try PageGroup.init(session);
     errdefer group._arena.release();
+    errdefer group.microtask_queue.deinit();
 
     self.* = .{
         .session = session,

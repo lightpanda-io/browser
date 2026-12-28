@@ -388,6 +388,14 @@ pub const Exception = struct {
     handle: *const v8.Value,
 };
 
+pub const MicrotaskQueue = struct {
+    handle: *v8.MicrotaskQueue,
+
+    pub fn deinit(self: MicrotaskQueue) void {
+        v8.v8__MicrotaskQueue__DELETE(self.handle);
+    }
+};
+
 // These are simple types that we can convert to JS with only an isolate. This
 // is separated from the Caller's zigValueToJs to make it available when we
 // don't have a caller (i.e., when setting static attributes on types)

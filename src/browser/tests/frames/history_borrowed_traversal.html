@@ -20,12 +20,6 @@
     });
   }
 
-  // Settles like `promise`, of another realm. Awaiting that one directly can
-  // stall: its jobs are in the other realm's microtask queue.
-  function settled(promise) {
-    return new Promise((resolve, reject) => { promise.then(resolve, reject); });
-  }
-
   function loaded(frame) {
     return new Promise((resolve) => {
       frame.onload = () => {
@@ -72,7 +66,7 @@
     const hashes = [];
     const step = async (result) => {
       const realm = result.committed instanceof w.Promise && result.finished instanceof w.Promise;
-      await settled(result.finished);
+      await result.finished;
       hashes.push([w.location.hash, realm]);
     };
     await step(N.navigate.call(w.navigation, '#c'));
@@ -93,7 +87,7 @@
     const failed = [];
     for (const result of [w.navigation.traverseTo('nope'), N.back.call(w.navigation), N.navigate.call(w.navigation, 'http://[')]) {
       const name = (e) => e instanceof w.DOMException ? e.name : 'other realm';
-      failed.push([await settled(result.committed).catch(name), await settled(result.finished).catch(name)].join());
+      failed.push([await result.committed.catch(name), await result.finished.catch(name)].join());
     }
 
     // To another document, relative to the iframe's.
@@ -162,7 +156,7 @@
       };
       const rejected = async (result) => {
         const name = (e) => e.name;
-        return [await settled(result.committed).catch(name), await settled(result.finished).catch(name)].join();
+        return [await result.committed.catch(name), await result.finished.catch(name)].join();
       };
       const reload = N.reload.call(nav);
       reload.committed.catch(() => {});
