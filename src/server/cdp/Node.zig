@@ -165,7 +165,7 @@ pub const Writer = struct {
 
         try w.beginObject();
         try self.writeCommon(node, !expand, w);
-        try self.writeShadowRoots(node, self.pierce and expand, child_depth, w);
+        try self.writeShadowRoots(node, self.pierce and expand, remaining_depth, w);
 
         if (expand) {
             try w.objectField("children");
@@ -633,6 +633,29 @@ test "cdp Node: Writer shadowRoots" {
                 },
             }},
         }, json);
+    }
+
+    {
+        // the shadow root gets its host's depth, not one less
+        const json = try std.json.Stringify.valueAlloc(testing.allocator, Writer{
+            .root = host,
+            .depth = 1,
+            .exclude_root = false,
+            .pierce = true,
+            .registry = &registry,
+            .frame = frame,
+        }, .{});
+        defer testing.allocator.free(json);
+
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+        defer parsed.deinit();
+
+        const shadow = parsed.value.object.get("shadowRoots").?.array.items[0].object;
+        const children = shadow.get("children").?.array.items;
+        try testing.expectEqual(3, children.len);
+        for (children) |child| {
+            try testing.expect(child.object.get("children") == null);
+        }
     }
 
     {
