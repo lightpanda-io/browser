@@ -72,6 +72,7 @@ geometry: Group(Geometry) = .{},
 touch_action: Group(TouchAction) = .{},
 text: Group(Text) = .{},
 text_wrap: Group(TextWrap) = .{},
+direction: Group(Direction) = .{},
 grid: Group(Grid) = .{},
 container: Group(Container) = .{},
 transform: Group(Transform) = .{},
@@ -1155,11 +1156,12 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
 /// Attributes the engine reads whatever the rules: class and id selectors,
 /// inline style, the UA hidden-element rules (matchesUaDisplayNoneRule),
 /// img/iframe sizes (Element.getElementAxis), SVG's font-size presentation
-/// attribute (computedFontSizeAt) and a <br>'s clear (Geometry.finish).
+/// attribute (computedFontSizeAt), a <br>'s clear (Geometry.finish) and dir
+/// (Direction.finish).
 const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
     .{"class"}, .{"id"},      .{"style"},  .{"hidden"}, .{"type"},
     .{"open"},  .{"popover"}, .{"width"},  .{"height"}, .{"font-size"},
-    .{"clear"}, .{"hspace"},  .{"vspace"},
+    .{"clear"}, .{"hspace"},  .{"vspace"}, .{"dir"},
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
     .{"multiple"}, // a select's: a menu list or a list box (inMenuList)
 });
@@ -2339,6 +2341,7 @@ fn ownValuesChanged(self: *StyleManager, el: *Element, groups: Memos) ?OwnChange
                 .touch_action => self.touchActionProps(el),
                 .text => self.text.ownProps(self.arena.allocator(), el, frame),
                 .text_wrap => self.textWrapProps(el),
+                .direction => self.directionProps(el),
                 .grid => self.gridProps(el),
                 .container => self.container.ownProps(self.arena.allocator(), el, frame),
                 .transform => self.transform.ownProps(self.arena.allocator(), el, frame),
@@ -3256,7 +3259,7 @@ fn dropSubtree(self: *StyleManager, root: *Node, memos: Memos, budget: *usize) b
 
 /// The memos an inline write can invalidate on its own, one per Group. Plus
 /// the layout memos comes from several groups.
-const Memo = enum { visibility, geometry, touch_action, text, text_wrap, grid, container, transform, enclosure, layout, heights };
+const Memo = enum { visibility, geometry, touch_action, text, text_wrap, direction, grid, container, transform, enclosure, layout, heights };
 const Memos = std.EnumSet(Memo);
 
 const all_groups: Memos = blk: {
@@ -4938,6 +4941,13 @@ fn textWrap(self: *StyleManager, el: *Element) TextWrap.Computed {
     return .resolve(own, .{});
 }
 
+/// Whether el's computed `direction` is rtl.
+pub fn isRtl(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    return self.directionProps(el).rtl;
+}
+
 /// The axes along which `el` is a scroll container: its own computed overflow
 /// on that axis is auto, scroll or overlay. No ancestor walk.
 pub fn overflowAxes(self: *StyleManager, el: *Element) Element.ScrollAxes {
@@ -6494,6 +6504,10 @@ pub noinline fn visibilityProps(self: *StyleManager, el: *Element) Visibility.Co
 
 fn textWrapProps(self: *StyleManager, el: *Element) TextWrap.Computed {
     return self.text_wrap.inheritedProps(self.arena.allocator(), el, self.frame);
+}
+
+fn directionProps(self: *StyleManager, el: *Element) Direction.Computed {
+    return self.direction.inheritedProps(self.arena.allocator(), el, self.frame);
 }
 
 /// Callers must have run rebuildIfDirty, which resets the memo.
@@ -10334,6 +10348,76 @@ const TextWrap = struct {
     }
 };
 
+/// `direction`. Inherited: entries hold the resolved value.
+const Direction = struct {
+    const Value = enum {
+        inherit, // also means it wasn't set
+        ltr,
+        rtl,
+        revert_layer,
+
+        // null when invalid
+        fn parse(value: []const u8) ?Value {
+            const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+            if (std.ascii.eqlIgnoreCase(trimmed, "ltr") or std.ascii.eqlIgnoreCase(trimmed, "initial")) return .ltr;
+            if (std.ascii.eqlIgnoreCase(trimmed, "rtl")) return .rtl;
+            if (std.ascii.eqlIgnoreCase(trimmed, "revert-layer")) return .revert_layer;
+            return if (isInheritKeyword(trimmed)) .inherit else null;
+        }
+    };
+
+    const Declared = struct {
+        const names = [_][]const u8{"direction"};
+        const reaches = [_]Reach.Field{};
+
+        value: ?Value = null,
+
+        fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
+            if (id != .direction) return;
+            if (Value.parse(value)) |direction| {
+                self.value = direction;
+            }
+        }
+    };
+
+    pub const Cascaded = struct {
+        value: Value = .inherit,
+    };
+
+    const Computed = packed struct(u1) {
+        rtl: bool = false,
+
+        fn resolve(own: Cascaded, parent: Computed) Computed {
+            return switch (own.value) {
+                .ltr => .{},
+                .rtl => .{ .rtl = true },
+                .inherit, .revert_layer => parent,
+            };
+        }
+    };
+
+    pub fn finish(p: *Cascaded, el: *Element, _: *Frame, priorities: *const Priorities(Declared)) void {
+        // Chrome applies dir as an author hint: `revert` drops it with the
+        // author's rules, `revert-layer` falls back to it
+        if (priorities.get(.value) == 0 or p.value == .revert_layer) {
+            p.value = fromAttribute(el);
+        }
+    }
+
+    // dir=auto and <bdi> take their first strong character's direction, which
+    // we don't look for: they inherit.
+    fn fromAttribute(el: *Element) Value {
+        const html = el.is(Element.Html) orelse return .inherit;
+        if (el.getDir()) |dir| {
+            if (std.ascii.eqlIgnoreCase(dir, "rtl")) return .rtl;
+            if (std.ascii.eqlIgnoreCase(dir, "ltr")) return .ltr;
+            return .inherit;
+        }
+        const input = html.is(Input) orelse return .inherit;
+        return if (input._input_type == .tel) .ltr else .inherit;
+    }
+};
+
 /// `inherit`, `unset` and `revert` are not handled, so they drop the
 /// declaration. `initial` is the initial value, static.
 pub const Position = enum(u3) {
@@ -11199,7 +11283,7 @@ const Declarations = struct {
     // Once each: two groups can read the same property (`flex`)
     const names = blk: {
         @setEvalBranchQuota(100_000);
-        const all = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Grid.Declared.names ++ Container.Declared.names ++ Transform.Declared.names ++ Enclosure.Declared.names;
+        const all = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Direction.Declared.names ++ Grid.Declared.names ++ Container.Declared.names ++ Transform.Declared.names ++ Enclosure.Declared.names;
         var unique: [all.len][]const u8 = undefined;
         var len: usize = 0;
         next: for (all) |name| {
@@ -11219,6 +11303,7 @@ const Declarations = struct {
     touch_action: TouchAction.Declared = .{},
     text: Text.Declared = .{},
     text_wrap: TextWrap.Declared = .{},
+    direction: Direction.Declared = .{},
     grid: Grid.Declared = .{},
     container: Container.Declared = .{},
     transform: Transform.Declared = .{},
