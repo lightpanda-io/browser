@@ -1129,8 +1129,8 @@ fn navigateRootInPlace(self: *Session, page: *Page, url_: [:0]const u8, opts_: F
         self.discardPendingPage(pending);
     }
 
-    // The caller's url and opts can live in the frame's call_arena (CDP's
-    // Page.navigate, BiDi's navigate), which frame.deinit releases.
+    // The caller's url and opts can live in the call_arena, which any script
+    // run from here on can reset.
     const arena = try self.getArena("navigateRootInPlace");
     defer arena.release();
     const url, const opts = try dupeNavigation(arena.allocator(), url_, opts_);

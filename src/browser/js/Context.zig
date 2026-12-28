@@ -77,20 +77,9 @@ arena: *lp.Arena,
 /// Outlives the `Context`.
 anchor: *Anchor,
 
-// The call_arena for this context. For main world contexts this is
-// frame.call_arena. For isolated world contexts this is a separate arena
-// owned by the IsolatedWorld.
+// The Env's, shared by every context.
 call_arena: Allocator,
-
-// Like call_arena, but reset on _every_ Caller.deinit rather than only at
-// call_depth 0.
 local_arena: Allocator,
-
-// Because calls can be nested (i.e.a function calling a callback),
-// we can only reset the call_arena when call_depth == 0. If we were
-// to reset it within a callback, it would invalidate the data of
-// the call which is calling the callback.
-call_depth: usize = 0,
 
 // When a Caller is active (V8->Zig callback), this points to its Local.
 // When null, Zig->V8 calls must create a js.Local.Scope and initialize via
@@ -864,8 +853,8 @@ pub fn dynamicModuleCallback(
 
     // prevent running a microtask checkpoint mid-script: import() is called
     // from running JS, and every reject below would otherwise drain the queue
-    self.call_depth += 1;
-    defer self.call_depth -= 1;
+    self.env.call_depth += 1;
+    defer self.env.call_depth -= 1;
 
     const local = js.Local{
         .ctx = self,

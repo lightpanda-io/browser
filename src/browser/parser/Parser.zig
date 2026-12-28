@@ -1102,7 +1102,7 @@ fn checkpoint(self: *Parser) void {
     // parse, document.write or a parse run by a script must not drain the
     // queue mid-task.
     const frame = self.frame;
-    if (frame.js.call_depth != 0 or frame._load_state != .parsing or frame._parse_mode != .document) {
+    if (frame.js.env.call_depth != 0 or frame._load_state != .parsing or frame._parse_mode != .document) {
         return;
     }
     self.inserted_since_checkpoint = 0;

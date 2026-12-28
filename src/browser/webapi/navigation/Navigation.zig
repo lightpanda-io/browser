@@ -227,9 +227,16 @@ pub fn pushEntry(
 
     // truncates our history here.
     const retained_index = self._index + 1;
+
+    // Can't use call_arena, as this can be called outside of JS, so exactly
+    // when call_arena will be reset is unknown.
+    var disposed_arena: ?*lp.Arena = null;
+    defer if (disposed_arena) |a| a.release();
+
     var disposed: []*NavigationHistoryEntry = &.{};
     if (self._entries.items.len > retained_index) {
-        disposed = try frame.call_arena.dupe(
+        disposed_arena = try frame.getArena("Navigation.disposed");
+        disposed = try disposed_arena.?.dupe(
             *NavigationHistoryEntry,
             self._entries.items[retained_index..],
         );

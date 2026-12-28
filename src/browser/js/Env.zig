@@ -63,6 +63,7 @@ var class_id_once = lp.once(initClassIds);
 // The `types` parameter is a tuple of Zig structures we want to bind to V8.
 const Env = @This();
 
+const CALL_ARENA_RETAIN = 1024 * 16;
 const LOCAL_ARENA_RETAIN = 1024 * 16;
 
 app: *App,
@@ -110,6 +111,16 @@ microtask_queues_are_running: bool,
 // last use" is a promise about the isolate's stack, not about one context.
 _local_arena: *lp.Arena,
 local_arena: Allocator,
+
+// Like local_arena, but survives calls back into JS: only reset when the
+// outermost call returns (call_depth == 0).
+_call_arena: *lp.Arena,
+call_arena: Allocator,
+
+// How many calls between JS and Zig are on the stack, in any context. Because
+// calls can be nested (e.g. a function calling a callback), the call_arena can
+// only be reset, and a microtask checkpoint can only happen, when this is 0.
+call_depth: usize = 0,
 
 // Task ids and the running task's tag (see Attribution.zig).
 attribution: Attribution,
@@ -240,6 +251,9 @@ pub fn init(app: *App, opts: InitOpts) !Env {
     const local_arena = try app.arena_factory.acquire("Env.local_arena");
     errdefer local_arena.release();
 
+    const call_arena = try app.arena_factory.acquire("Env.call_arena");
+    errdefer call_arena.release();
+
     var inspector: ?*js.Inspector = null;
     if (opts.with_inspector) {
         inspector = try Inspector.init(allocator, isolate_handle);
@@ -261,6 +275,8 @@ pub fn init(app: *App, opts: InitOpts) !Env {
         .microtask_queues_are_running = false,
         ._local_arena = local_arena,
         .local_arena = local_arena.allocator(),
+        ._call_arena = call_arena,
+        .call_arena = call_arena.allocator(),
         .gc_request_min = app.config.v8GCRequestMin(),
         .eternal_function_templates = eternal_function_templates,
     };
@@ -272,6 +288,7 @@ pub fn deinit(self: *Env) void {
     self.releaseHeapLimit();
 
     if (comptime lp.IS_DEBUG) {
+        std.debug.assert(self.call_depth == 0);
         std.debug.assert(self.contexts.items.len == 0);
     }
     for (self.contexts.items) |ctx| {
@@ -289,6 +306,7 @@ pub fn deinit(self: *Env) void {
     allocator.free(self.templates);
     allocator.free(self.eternal_function_templates);
     self.private_symbols.deinit();
+    self._call_arena.release();
     self._local_arena.release();
 
     // This has to be before it's destroyed, since the handle has to exist to
@@ -308,10 +326,13 @@ pub fn resetLocalArena(self: *Env) void {
     _ = self._local_arena._arena.reset(if (comptime lp.IS_DEBUG) .free_all else .{ .retain_with_limit = LOCAL_ARENA_RETAIN });
 }
 
+pub fn resetCallArena(self: *Env) void {
+    _ = self._call_arena._arena.reset(if (comptime lp.IS_DEBUG) .free_all else .{ .retain_with_limit = CALL_ARENA_RETAIN });
+}
+
 const ContextParams = struct {
     identity: *js.Identity,
     identity_arena: Allocator,
-    call_arena: Allocator,
     debug_name: []const u8 = "Context",
     // For an isolated world, this is the main world of its `Frame`.
     main_world: ?*Context = null,
@@ -413,7 +434,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
         .anchor = anchor,
         .handle = context_global,
         .templates = self.templates,
-        .call_arena = params.call_arena,
+        .call_arena = self.call_arena,
         .local_arena = self.local_arena,
         .microtask_queue = microtask_queue,
         .script_manager = if (comptime is_frame) &global._script_manager.base else &global._script_manager,
@@ -431,7 +452,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
         .page_arena = if (comptime is_frame) global.page_arena else global.arena,
         .page = context.page,
         .session = page.session,
-        .call_arena = params.call_arena,
+        .call_arena = self.call_arena,
         .local_arena = self.local_arena,
         ._factory = global._factory,
         ._scheduler = &context.scheduler,
@@ -538,10 +559,8 @@ pub fn destroyContext(self: *Env, context: *Context) void {
 
 pub fn runMicrotasks(self: *Env) void {
     // Checkpoints only happen at en empty JS stack.
-    for (self.contexts.items) |ctx| {
-        if (ctx.call_depth > 0) {
-            return;
-        }
+    if (self.call_depth > 0) {
+        return;
     }
 
     if (self.microtask_queues_are_running == false) {
@@ -629,9 +648,8 @@ fn reportRejectedPromises(self: *Env, ctx: *Context) bool {
 fn reportRejectedPromise(ctx: *Context, promise: js.Promise, reason: js.Value) void {
     // Reporting calls back into Zig (the listeners, the reason's toString). At
     // call_depth 0 that resets the call_arena, which holds the location.
-    const call_depth = ctx.call_depth;
-    ctx.call_depth = call_depth + 1;
-    defer ctx.call_depth = call_depth;
+    ctx.env.call_depth += 1;
+    defer ctx.env.call_depth -= 1;
 
     ctx.page.recordJsError(error.JsException);
     ctx.page.status.noteException(reason.toStringSlice() catch "");
@@ -977,8 +995,8 @@ fn promiseRejectCallback(message_handle: v8.PromiseRejectMessage) callconv(.c) v
 
     // Called synchronously by V8, so we bypass Caller and it's call_depth
     // increment. Do it manually.
-    ctx.call_depth += 1;
-    defer ctx.call_depth -= 1;
+    ctx.env.call_depth += 1;
+    defer ctx.env.call_depth -= 1;
 
     const rejection: js.PromiseRejection = .{ .local = &local, .handle = &message_handle };
     const promise = rejection.promise();

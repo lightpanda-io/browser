@@ -380,13 +380,13 @@ fn navigate(cmd: *CDP.Command) !void {
     const session = target.session;
     const frame = try rootFrameToNavigate(target);
 
-    const encoded_url = try URL.resolveNavigation(frame.call_arena, params.url, .{});
+    const encoded_url = try URL.resolveNavigation(cmd.arena, params.url, .{});
 
     const opts: Frame.NavigateOpts = .{
         .reason = .address_bar,
         .cdp_id = cmd.input.id,
         .kind = .{ .push = null },
-        .referer = if (params.referrer) |source| try referrer.compute(frame.call_arena, policy, source, encoded_url) else null,
+        .referer = if (params.referrer) |source| try referrer.compute(cmd.arena, policy, source, encoded_url) else null,
         .referrer_policy = policy,
     };
 
@@ -1782,6 +1782,46 @@ test "cdp.frame: isolated world mutation delivers main-world observers" {
         .expression = "calls.join(',')",
     } });
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "a1,b1,c1" } }, .{ .id = 4 });
+}
+
+// A fragment navigation from the client commits without a JS call on the stack:
+// the microtasks run after each dispose event, before the next entry's.
+test "cdp.frame: fragment navigation disposes every forward entry" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-D", .url = "hi.html", .target_id = "FID-000000000X".* });
+    const target = try testing.firstTarget(bc);
+
+    try ctx.processMessage(.{ .id = 1, .method = "Runtime.evaluate", .params = .{
+        .expression =
+        \\ window.disposed = [];
+        \\ for (const name of ['a', 'b', 'c']) {
+        \\   history.pushState(null, '', '?' + name);
+        \\   navigation.currentEntry.addEventListener('dispose', () => {
+        \\     disposed.push(name);
+        \\     Promise.resolve().then(() => {
+        \\       for (let i = 0; i < 50; i++) {
+        \\         document.getElementById(name.repeat(64) + i);
+        \\       }
+        \\     });
+        \\   });
+        \\ }
+        \\ history.go(-3);
+        ,
+    } });
+    var runner = target.session.runner(.{});
+    try runner.waitForFrame(target.frame_id.?, 2000, .{ .until = .done });
+
+    try ctx.processMessage(.{ .id = 2, .method = "Page.navigate", .params = .{
+        .url = "http://127.0.0.1:9582/src/browser/tests/hi.html#there",
+    } });
+    try runner.waitForFrame(target.frame_id.?, 2000, .{ .until = .done });
+
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .params = .{
+        .expression = "disposed.join(',') + ' ' + location.hash",
+    } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "a,b,c #there" } }, .{ .id = 3 });
 }
 
 // An event caused from an isolated world reaches main-world listeners with

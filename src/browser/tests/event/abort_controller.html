@@ -406,6 +406,37 @@
   }
 </script>
 
+<script id=abortsignal_timeout_dependents_survive_microtasks type=module>
+  {
+    // Nothing is on the JS stack when a timeout aborts: the microtasks run
+    // after each abort event, before the next dependent's.
+    const state = await testing.async();
+    const timeout = AbortSignal.timeout(1);
+    const log = [];
+    const listen = (signal, name) => signal.addEventListener('abort', () => {
+      log.push(name);
+      Promise.resolve().then(() => {
+        for (let i = 0; i < 50; i++) {
+          document.getElementById(name.repeat(64) + i);
+        }
+        log.push('m' + name);
+      });
+    });
+    const dependents = [];
+    for (const name of ['a', 'b', 'c']) {
+      const signal = AbortSignal.any([timeout]);
+      listen(signal, name);
+      dependents.push(signal);
+    }
+    listen(timeout, 't');
+    timeout.addEventListener('abort', () => window.setTimeout(() => state.resolve(), 0));
+
+    await state.done(() => {
+      testing.expectEqual('t,mt,a,ma,b,mb,c,mc', log.join(','));
+    });
+  }
+</script>
+
 <script id=any_sequence>
 {
   // signals is a required sequence<AbortSignal>

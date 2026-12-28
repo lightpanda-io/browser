@@ -193,9 +193,10 @@ fn _tryCallWithThis(self: *const Function, comptime T: type, this: anytype, args
     // the duration of the function call. If we don't do this, the call_arena
     // will be reset after each statement of the function which executes Zig code.
     const ctx = local.ctx;
-    const call_depth = ctx.call_depth;
-    ctx.call_depth = call_depth + 1;
-    defer ctx.call_depth = call_depth;
+    const env = ctx.env;
+    const call_depth = env.call_depth;
+    env.call_depth = call_depth + 1;
+    defer env.call_depth = call_depth;
 
     // Event dispatch and timers enter their own task; this catches the rest.
     const task_scope = if (call_depth == 0) ctx.attribution.enterIfUntagged(.callback, "") else null;

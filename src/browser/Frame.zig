@@ -296,7 +296,6 @@ page_arena: Allocator,
 // An arena with a lifetime for at least the scope of one Zig invocation from
 // JS. Prefer local_arena where possible. Use call_arena when allocations may
 // need to call back into JS (event dispatch, forEach callback, ....)
-_call_arena: *lp.Arena,
 call_arena: Allocator,
 
 // An arena with a lifetime guaranteed to be for exactly 1 invoking of a Zig
@@ -365,9 +364,6 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     const parent = opts.parent;
 
     const session = page.session;
-    const call_arena = try session.getArena("call_arena");
-    errdefer call_arena.release();
-
     const factory = page.factory;
     const document = (try factory.document(Node.Document.HTMLDocument{
         ._proto = undefined,
@@ -385,8 +381,7 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
         .parent = parent,
         .document = document,
         .window = undefined,
-        ._call_arena = call_arena,
-        .call_arena = call_arena.allocator(),
+        .call_arena = session.browser.env.call_arena,
         .local_arena = session.browser.env.local_arena,
         ._frame_id = frame_id,
         ._session = session,
@@ -453,7 +448,6 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     self.js = try browser.env.createContext(self, .{
         .identity = &page.group.identity,
         .identity_arena = page_arena,
-        .call_arena = self.call_arena,
     });
     errdefer browser.env.destroyContext(self.js);
     self.main_js = self.js;
@@ -580,8 +574,6 @@ pub fn deinit(self: *Frame) void {
     }
 
     self._style_manager.deinit();
-
-    self._call_arena.release();
 }
 
 pub fn handle(self: *const Frame) JS.FrameHandle {
@@ -794,6 +786,10 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
             try URL.resolve(self.page_arena, "", request_url, .{});
         self._requested_url = self.url;
 
+        // The document's scripts run in the parse below. They can free
+        // request_url (often on the call_arena) and change self.url (pushState).
+        const url = self.url;
+
         // even though about:blank navigations may share the same _data_, we
         // have to do this to make sure window.location is at a unique _address_.
         // If we don't do this, multiple window._location will have the same
@@ -884,7 +880,7 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
             .req_id = req_id,
             .frame_id = self._frame_id,
             .loader_id = self._loader_id,
-            .url = request_url,
+            .url = url,
             .timestamp_us = lp.datetime.microTimestamp(.boot),
         });
 
@@ -899,13 +895,13 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
                 .reason = opts.reason,
                 .method = opts.method,
             },
-            .url = request_url,
+            .url = url,
             .timestamp_us = lp.datetime.microTimestamp(.boot),
         });
 
         // An iframe's first about:blank is the entry it was created with, which
         // its first real navigation replaces.
-        if (self.parent == null or opts.reason != .initialFrameNavigation or !URL.isAboutBlank(request_url)) {
+        if (self.parent == null or opts.reason != .initialFrameNavigation or !URL.isAboutBlank(url)) {
             const navigation = session.navigationFor(self);
             navigation._current_navigation_kind = opts.kind;
             try navigation.commitNavigation(self);
