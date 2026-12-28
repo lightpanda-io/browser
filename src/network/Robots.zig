@@ -91,6 +91,7 @@ pub const empty: Robots = .{ .rules = &.{}, .content_signals = &.{} };
 pub const RobotStore = struct {
     //a cached robots.txt SHOULD NOT be used for more than 24h.
     const max_age_s = 24 * 60 * 60;
+    pub const timed_out_max_age_s = 5 * 60;
 
     const RobotsEntry = struct {
         result: Result,
@@ -153,7 +154,7 @@ pub const RobotStore = struct {
         self.mutex.lockUncancelable(lp.io);
         defer self.mutex.unlock(lp.io);
 
-        if (try self.insert(url, .{ .present = robots })) return;
+        if (try self.insert(url, .{ .present = robots }, max_age_s)) return;
 
         var discarded = robots;
         discarded.deinit(self.allocator);
@@ -187,14 +188,20 @@ pub const RobotStore = struct {
     pub fn putAllowed(self: *RobotStore, url: []const u8) !void {
         self.mutex.lockUncancelable(lp.io);
         defer self.mutex.unlock(lp.io);
-        _ = try self.insert(url, .allowed);
+        _ = try self.insert(url, .allowed, max_age_s);
     }
 
     /// robots.txt could not be fetched or verified; crawling is denied.
     pub fn putUnreachable(self: *RobotStore, url: []const u8) !void {
         self.mutex.lockUncancelable(lp.io);
         defer self.mutex.unlock(lp.io);
-        _ = try self.insert(url, .robots_unreachable);
+        _ = try self.insert(url, .robots_unreachable, max_age_s);
+    }
+
+    pub fn putTimedOut(self: *RobotStore, url: []const u8) !void {
+        self.mutex.lockUncancelable(lp.io);
+        defer self.mutex.unlock(lp.io);
+        _ = try self.insert(url, .robots_unreachable, timed_out_max_age_s);
     }
 
     // Caller holds the mutex.
@@ -208,10 +215,10 @@ pub const RobotStore = struct {
         return null;
     }
 
-    fn insert(self: *RobotStore, url: []const u8, result: RobotsEntry.Result) !bool {
+    fn insert(self: *RobotStore, url: []const u8, result: RobotsEntry.Result, entry_max_age_s: u64) !bool {
         const entry: RobotsEntry = .{
             .result = result,
-            .expires_at = lp.datetime.timestamp(.real) + max_age_s,
+            .expires_at = lp.datetime.timestamp(.real) + entry_max_age_s,
         };
         switch (try self.map.insert(url, entry)) {
             .exists => return false,
