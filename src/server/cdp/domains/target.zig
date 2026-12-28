@@ -346,13 +346,15 @@ fn attachToBrowserTarget(cmd: *CDP.Command) !void {
     // As in Chrome, each call opens a session of its own. Browser-target
     // sessions are independent from page-target sessions and can be created
     // before a browser context exists.
-    const session_id = try cdp.browser_session_arena.allocator().dupe(u8, cdp.browser_session_id_gen.next());
-    try cdp.browser_sessions.put(cdp.allocator, session_id, {});
+    const arena = cdp.browser_session_arena.allocator();
+    const session_id = try arena.dupe(u8, cdp.browser_session_id_gen.next());
+    const parent_id = if (cmd.input.session_id) |parent| try arena.dupe(u8, parent) else null;
+    try cdp.browser_sessions.put(cdp.allocator, session_id, parent_id);
 
     try cmd.sendEvent("Target.attachedToTarget", AttachToTarget{
         .sessionId = session_id,
         .targetInfo = browserTargetInfo(),
-    }, .{ .link = cmd.link });
+    }, .{ .session_id = parent_id, .link = cmd.link });
 
     return cmd.sendResult(.{ .sessionId = session_id }, .{});
 }
@@ -401,6 +403,9 @@ fn getTargetInfo(cmd: *CDP.Command) !void {
     const params = (try cmd.params(Params)) orelse Params{};
 
     if (params.targetId) |param_target_id| {
+        if (std.mem.eql(u8, param_target_id, browser_target_id)) {
+            return cmd.sendResult(.{ .targetInfo = browserTargetInfo() }, .{});
+        }
         const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
         const target = try resolveTarget(bc, param_target_id);
         return cmd.sendResult(.{ .targetInfo = targetInfo(target).? }, .{});
@@ -416,16 +421,7 @@ fn getTargetInfo(cmd: *CDP.Command) !void {
         }
     }
 
-    return cmd.sendResult(.{
-        .targetInfo = TargetInfo{
-            .targetId = "TID-STARTUP",
-            .type = "browser",
-            .title = "",
-            .url = "about:blank",
-            .attached = true,
-            .canAccessOpener = false,
-        },
-    }, .{});
+    return cmd.sendResult(.{ .targetInfo = browserTargetInfo() }, .{});
 }
 
 fn sendMessageToTarget(cmd: *CDP.Command) !void {
@@ -463,11 +459,11 @@ fn detachFromTarget(cmd: *CDP.Command) !void {
 
     // A browser session detaches alone: the other sessions keep working.
     if (params.sessionId) |session_id| {
-        if (cmd.cdp.browser_sessions.swapRemove(session_id)) {
+        if (cmd.cdp.browser_sessions.fetchSwapRemove(session_id)) |kv| {
             cmd.cdp.browser_fetch.disableForSession(session_id);
             try cmd.sendEvent("Target.detachedFromTarget", .{
                 .sessionId = session_id,
-            }, .{});
+            }, .{ .session_id = kv.value, .link = cmd.link });
             return cmd.sendResult(null, .{});
         }
     }
@@ -1105,6 +1101,23 @@ test "cdp.target: each attachToBrowserTarget opens its own session" {
     try ctx.expectSentResult(.{ .sessionId = "SID-2" }, .{ .id = 10, .session_id = "BSID-1" });
 }
 
+test "cdp.target: a browser session's attach and detach go to its parent session" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.processMessage(.{ .id = 1, .method = "Target.attachToBrowserTarget" });
+    try ctx.expectSentResult(.{ .sessionId = "BSID-1" }, .{ .id = 1 });
+
+    try ctx.processMessage(.{ .id = 2, .method = "Target.attachToBrowserTarget", .sessionId = "BSID-1" });
+    try ctx.expectSentEvent("Target.attachedToTarget", .{ .sessionId = "BSID-2" }, .{ .session_id = "BSID-1" });
+    try ctx.processMessage(.{ .id = 3, .method = "Target.attachToTarget", .sessionId = "BSID-1", .params = .{ .targetId = "browser" } });
+    try ctx.expectSentEvent("Target.attachedToTarget", .{ .sessionId = "BSID-3" }, .{ .session_id = "BSID-1" });
+
+    try ctx.processMessage(.{ .id = 4, .method = "Target.detachFromTarget", .sessionId = "BSID-1", .params = .{ .sessionId = "BSID-2" } });
+    try ctx.expectSentEvent("Target.detachedFromTarget", .{ .sessionId = "BSID-2" }, .{ .session_id = "BSID-1" });
+    try ctx.expectSentResult(null, .{ .id = 4, .session_id = "BSID-1" });
+}
+
 test "cdp.target: detaching a browser session disables its Fetch" {
     var ctx = try testing.context();
     defer ctx.deinit();
@@ -1243,16 +1256,11 @@ test "cdp.target: getTargetInfo" {
     defer ctx.deinit();
 
     {
-        try ctx.processMessage(.{ .id = 9, .method = "Target.getTargetInfo" });
-        try ctx.expectSentResult(.{
-            .targetInfo = .{
-                .type = "browser",
-                .title = "",
-                .url = "about:blank",
-                .attached = true,
-                .canAccessOpener = false,
-            },
-        }, .{ .id = 9 });
+        const info = .{ .targetId = "browser", .type = "browser", .title = "", .url = "", .attached = true, .canAccessOpener = false };
+        try ctx.processMessage(.{ .id = 8, .method = "Target.getTargetInfo" });
+        try ctx.expectSentResult(.{ .targetInfo = info }, .{ .id = 8 });
+        try ctx.processMessage(.{ .id = 9, .method = "Target.getTargetInfo", .params = .{ .targetId = "browser" } });
+        try ctx.expectSentResult(.{ .targetInfo = info }, .{ .id = 9 });
     }
 
     {
