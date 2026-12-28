@@ -848,3 +848,29 @@
     testing.expectEqual('TypeError', failed_clone_error);
   });
 </script>
+
+<script id=query_method type=module>
+{
+  // RFC 10008 QUERY carries a request body, is not normalized to uppercase by
+  // Fetch's normalize-a-method step, and is not a CORS-safelisted method.
+  const state = await testing.async();
+  const req = new Request('https://example.com/search', { method: 'QUERY', body: 'q=1' });
+  const lower = new Request('https://example.com/search', { method: 'query', body: 'q=2' });
+  let noCorsErr = null;
+  try {
+    new Request('https://example.com/search', { method: 'QUERY', mode: 'no-cors' });
+  } catch (e) {
+    noCorsErr = e.constructor.name;
+  }
+  const body1 = await req.text();
+  const body2 = await lower.text();
+  state.resolve({ m1: req.method, m2: lower.method, body1, body2, noCorsErr });
+  await state.done((r) => {
+    testing.expectEqual('QUERY', r.m1);
+    testing.expectEqual('query', r.m2);
+    testing.expectEqual('q=1', r.body1);
+    testing.expectEqual('q=2', r.body2);
+    testing.expectEqual('TypeError', r.noCorsErr);
+  });
+}
+</script>
