@@ -581,14 +581,6 @@ fn navigateToHistoryEntry(cmd: *CDP.Command) !void {
     // An entry of the current document (pushState, fragment) is restored in
     // place, as history.back() does: same document, popstate, no reload.
     if (nav._entries.items[idx].sameDocument(frame)) {
-        var ls: js.Local.Scope = undefined;
-        frame.js.localScope(&ls);
-        defer ls.deinit();
-
-        var caller: js.Caller = undefined;
-        caller.initWithContext(frame.js, ls.local.handle);
-        defer caller.deinit();
-
         try History.traverse(idx, frame);
         return cmd.sendResult(null, .{});
     }
@@ -3632,6 +3624,8 @@ test "cdp.frame: navigateToHistoryEntry restores an entry of the same document i
             \\window.__pops = [];
             \\addEventListener('popstate', (e) => __pops.push(location.pathname + ' ' + JSON.stringify(e.state)));
             \\history.pushState({n: 1}, '', '/next');
+            \\navigation.addEventListener('navigate', (e) => __pops.push(e.navigationType + ' ' + e.destination.index));
+            \\navigation.addEventListener('navigatesuccess', () => __pops.push('success'));
         , null);
     }
 
@@ -3651,7 +3645,7 @@ test "cdp.frame: navigateToHistoryEntry restores an entry of the same document i
         frame.js.localScope(&ls);
         defer ls.deinit();
         const v = try ls.local.exec("window.__marker + '|' + __pops.join(',')", null);
-        try testing.expectEqualSlices(u8, "kept|/src/browser/tests/hi.html null", try v.toStringSlice());
+        try testing.expectEqualSlices(u8, "kept|traverse 0,/src/browser/tests/hi.html null,success", try v.toStringSlice());
     }
 }
 

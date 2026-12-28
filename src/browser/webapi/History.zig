@@ -32,12 +32,13 @@ const ScrollRestoration = enum { auto, manual };
 _frame: js.FrameHandle,
 _scroll_restoration: ScrollRestoration = .auto,
 
-// Like Chrome, a History whose frame was destroyed throws a SecurityError.
+// Like Chrome, a History whose frame was removed throws a SecurityError.
 // TODO: Chrome also throws for the History of a document that its frame has
 // navigated away from. Ours is reused with the Window, and acts on the frame's
 // next document.
 fn liveFrame(self: *const History) !*Frame {
-    return self._frame.get() orelse error.SecurityError;
+    const frame = self._frame.get() orelse return error.SecurityError;
+    return if (frame.isRemoved()) error.SecurityError else frame;
 }
 
 pub fn getLength(self: *const History) !u32 {
@@ -149,9 +150,12 @@ fn replaceState(self: *History, state: js.Value, _: ?[]const u8, _url: ?[]const 
 }
 
 fn goInner(delta: i32, frame: *Frame) !void {
-    // 0 behaves the same as no argument, both reloading the frame.
-
     const navigation = frame._session.navigationFor(frame);
+    if (delta == 0) {
+        // the same as no argument
+        return navigation.navigateInner(frame.url, .reload, .{}, frame);
+    }
+
     const current = navigation._index;
     const index_s: i64 = @intCast(@as(i64, @intCast(current)) + @as(i64, @intCast(delta)));
     if (index_s < 0 or index_s > navigation._entries.items.len - 1) {
@@ -163,7 +167,7 @@ fn goInner(delta: i32, frame: *Frame) !void {
 
 // Traverses the session history to the entry at `index`. An entry of this
 // document is restored in place, firing popstate; any other loads its
-// document. Needs an entered JS context (navigateInner creates promises).
+// document.
 pub fn traverse(index: usize, frame: *Frame) !void {
     const navigation = frame._session.navigationFor(frame);
     const entry = navigation._entries.items[index];
@@ -171,7 +175,7 @@ pub fn traverse(index: usize, frame: *Frame) !void {
     // document replaces this one instead.
     const same_document = entry.sameDocument(frame);
 
-    _ = try navigation.navigateInner(entry._url, .{ .traverse = index }, .{ .api_method = false }, frame);
+    try navigation.navigateInner(entry._url, .{ .traverse = index }, .{}, frame);
 
     // Another entry is current when the navigation was canceled. Keys, as a
     // currententrychange listener's replaceState swaps the entry but keeps it.
@@ -192,17 +196,16 @@ pub fn firePopState(frame: *Frame, state: ?[]const u8) !void {
     }
 }
 
-// Traversals still act on the injected frame, not this History's.
-pub fn back(_: *History, frame: *Frame) !void {
-    try goInner(-1, frame);
+fn back(self: *const History) !void {
+    try goInner(-1, try self.liveFrame());
 }
 
-pub fn forward(_: *History, frame: *Frame) !void {
-    try goInner(1, frame);
+fn forward(self: *const History) !void {
+    try goInner(1, try self.liveFrame());
 }
 
-pub fn go(_: *History, delta: ?i32, frame: *Frame) !void {
-    try goInner(delta orelse 0, frame);
+pub fn go(self: *const History, delta: ?i32) !void {
+    try goInner(delta orelse 0, try self.liveFrame());
 }
 
 pub const JsApi = struct {

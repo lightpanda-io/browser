@@ -617,7 +617,7 @@ pub fn removeNavigation(self: *Session, frame_id: u32) void {
     _ = self.navigations.remove(frame_id);
 }
 
-fn getOrCreateNavigation(self: *Session, frame_id: u32) !*Navigation {
+pub fn getOrCreateNavigation(self: *Session, frame_id: u32) !*Navigation {
     const gop = try self.navigations.getOrPut(self.arena.allocator(), frame_id);
     if (gop.found_existing) {
         return gop.value_ptr.*;
@@ -625,7 +625,7 @@ fn getOrCreateNavigation(self: *Session, frame_id: u32) !*Navigation {
     errdefer _ = self.navigations.remove(frame_id);
     gop.value_ptr.* = try Factory.chainedWithAllocator(self.arena.allocator(), .{
         EventTarget{ ._type = .navigation },
-        Navigation{ ._proto = undefined },
+        Navigation{ ._proto = undefined, ._frame_id = frame_id },
     });
     return gop.value_ptr.*;
 }

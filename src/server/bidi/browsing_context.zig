@@ -335,17 +335,7 @@ pub fn canTraverse(frame: *const Frame, delta: i32) bool {
 // hashchange included. A same-document entry answers right away, any other
 // once the new document loads.
 pub fn traverse(cmd: *BiDi.Command, ctx: *Context, frame: *Frame, delta: i32) !void {
-    {
-        // History expects to be called from JS, with an active local.
-        const prev_local = frame.js.local;
-        defer frame.js.local = prev_local;
-        var ls: js.Local.Scope = undefined;
-        frame.js.localScope(&ls);
-        defer ls.deinit();
-        frame.js.local = &ls.local;
-
-        try frame.window._history.go(delta, frame);
-    }
+    try frame.window._history.go(delta);
     return answerAfterNavigation(cmd, ctx, frame);
 }
 
