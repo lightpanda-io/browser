@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<script>
+  function reopen() {
+    document.open();
+    document.write('reopened');
+    document.close();
+  }
+
+  function reopenLater() {
+    setTimeout(() => {
+      reopen();
+      window.reopened();
+    }, 0);
+  }
+</script>
