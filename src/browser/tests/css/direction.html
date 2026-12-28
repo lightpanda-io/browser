@@ -15,6 +15,8 @@
   <input id=tel type=tel>
   <input id=tel-rtl type=tel dir=rtl>
   <input id=text-input>
+  <div id=auto dir=auto></div>
+  <bdi id=bdi>abc</bdi>
 </div>
 <svg><g id=svg dir=rtl></g></svg>
 <div id=ruled class=ruled><i id=in-ruled></i></div>
@@ -36,6 +38,10 @@
   testing.expectEqual('ltr', direction('#tel'));
   testing.expectEqual('rtl', direction('#tel-rtl'));
   testing.expectEqual('rtl', direction('#text-input'));
+  testing.diverges('dir=auto and <bdi> inherit, we do not look for a strong character', () => {
+    testing.expectEqual('rtl', direction('#auto'));
+    testing.expectEqual('rtl', direction('#bdi'));
+  });
   // Not an HTML element: dir means nothing
   testing.expectEqual('ltr', direction('#svg'));
 }
