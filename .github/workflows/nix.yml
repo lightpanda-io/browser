@@ -153,6 +153,8 @@ jobs:
             system: x86_64-linux
           - os: ubuntu-24.04-arm
             system: aarch64-linux
+          - os: macos-15
+            system: aarch64-darwin
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -163,3 +165,10 @@ jobs:
           persist-credentials: false
       - uses: DeterminateSystems/nix-installer-action@dbbcd8c3ec10ff26bded0022d5b9c00c1c3b687a # v23
       - run: nix build .#lightpanda -L
+      - name: Smoke test the packaged browser
+        env:
+          LIGHTPANDA_DISABLE_TELEMETRY: "true"
+        run: |
+          ./result/bin/lightpanda fetch --dump html \
+            'data:text/html,<body><script>document.body.innerText=6*7</script></body>' |
+            grep -F '<body>42</body>'
