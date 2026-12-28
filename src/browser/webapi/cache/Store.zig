@@ -118,9 +118,14 @@ pub const Origin = struct {
     }
 };
 
+pub const Header = struct {
+    name: []const u8,
+    value: []const u8,
+};
+
 pub const Query = struct {
     url: []const u8,
-    headers: []const [2][]const u8 = &.{},
+    headers: []const Header = &.{},
     ignore_search: bool = false,
     ignore_vary: bool = false,
 };
@@ -200,10 +205,10 @@ pub const Entry = struct {
     is_redirected: bool,
     url: []const u8, // without its fragment.
     url_no_search: []const u8, // slices into url, for ignoreSearch.
-    request_headers: []const [2][]const u8,
+    request_headers: []const Header,
     response_url: [:0]const u8,
     response_type: Response.Type,
-    headers: []const [2][]const u8,
+    headers: []const Header,
     body: []const u8,
 
     pub fn create(allocator: Allocator, url: []const u8) !*Entry {
@@ -232,15 +237,15 @@ pub const Entry = struct {
         self.arena.deinit();
     }
 
-    fn varyMatches(self: *const Entry, headers: []const [2][]const u8) bool {
+    fn varyMatches(self: *const Entry, headers: []const Header) bool {
         if (self.response_type == .@"opaque") {
             return true;
         }
         for (self.headers) |header| {
-            if (std.ascii.eqlIgnoreCase(header[0], "vary") == false) {
+            if (std.ascii.eqlIgnoreCase(header.name, "vary") == false) {
                 continue;
             }
-            var it = std.mem.splitScalar(u8, header[1], ',');
+            var it = std.mem.splitScalar(u8, header.value, ',');
             while (it.next()) |raw| {
                 const name = std.mem.trim(u8, raw, " \t");
                 if (name.len == 0) {
@@ -264,10 +269,10 @@ pub const Entry = struct {
     }
 };
 
-fn headerValue(headers: []const [2][]const u8, name: []const u8) ?[]const u8 {
+fn headerValue(headers: []const Header, name: []const u8) ?[]const u8 {
     for (headers) |header| {
-        if (std.ascii.eqlIgnoreCase(header[0], name)) {
-            return header[1];
+        if (std.ascii.eqlIgnoreCase(header.name, name)) {
+            return header.value;
         }
     }
     return null;
@@ -346,36 +351,36 @@ test "Cache - Store: vary" {
     const origin = try store.forOrigin("https://a.com");
     const bucket = try origin.open("v1");
 
-    try bucket.put(origin.allocator, try testVaryEntry("json", &.{.{ "accept", "application/json" }}));
-    try testing.expectEqual("json", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "Accept", "application/json" }} }).?.body);
-    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }));
+    try bucket.put(origin.allocator, try testVaryEntry("json", &.{.{ .name = "accept", .value = "application/json" }}));
+    try testing.expectEqual("json", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ .name = "Accept", .value = "application/json" }} }).?.body);
+    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ .name = "accept", .value = "text/html" }} }));
     try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x" }));
 
-    try bucket.put(origin.allocator, try testVaryEntry("html", &.{ .{ "x-other", "1" }, .{ "accept", "text/html" } }));
+    try bucket.put(origin.allocator, try testVaryEntry("html", &.{ .{ .name = "x-other", .value = "1" }, .{ .name = "accept", .value = "text/html" } }));
     try testing.expectEqual(1, bucket.entries.items.len);
-    try testing.expectEqual("html", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }).?.body);
-    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "application/json" }} }));
+    try testing.expectEqual("html", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ .name = "accept", .value = "text/html" }} }).?.body);
+    try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ .name = "accept", .value = "application/json" }} }));
 
-    try testing.expectEqual(false, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "application/json" }} }));
-    try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }));
+    try testing.expectEqual(false, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ .name = "accept", .value = "application/json" }} }));
+    try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ .name = "accept", .value = "text/html" }} }));
     try testing.expectEqual(0, bucket.entries.items.len);
 
-    try bucket.put(origin.allocator, try testVaryEntry("json", &.{.{ "accept", "application/json" }}));
+    try bucket.put(origin.allocator, try testVaryEntry("json", &.{.{ .name = "accept", .value = "application/json" }}));
     try testing.expectEqual("json", bucket.match(.{ .url = "https://a.com/x", .ignore_vary = true }).?.body);
     try testing.expectEqual(null, bucket.match(.{ .url = "https://a.com/y", .ignore_vary = true }));
-    try testing.expectEqual("json", bucket.match(.{ .url = "https://a.com/x?q=1", .headers = &.{.{ "accept", "text/html" }}, .ignore_search = true, .ignore_vary = true }).?.body);
-    try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }}, .ignore_vary = true }));
+    try testing.expectEqual("json", bucket.match(.{ .url = "https://a.com/x?q=1", .headers = &.{.{ .name = "accept", .value = "text/html" }}, .ignore_search = true, .ignore_vary = true }).?.body);
+    try testing.expectEqual(true, bucket.delete(.{ .url = "https://a.com/x", .headers = &.{.{ .name = "accept", .value = "text/html" }}, .ignore_vary = true }));
     try testing.expectEqual(0, bucket.entries.items.len);
 
-    const opaque_entry = try testVaryEntry("opaque", &.{.{ "accept", "application/json" }});
+    const opaque_entry = try testVaryEntry("opaque", &.{.{ .name = "accept", .value = "application/json" }});
     opaque_entry.response_type = .@"opaque";
     try bucket.put(origin.allocator, opaque_entry);
-    try testing.expectEqual("opaque", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ "accept", "text/html" }} }).?.body);
+    try testing.expectEqual("opaque", bucket.match(.{ .url = "https://a.com/x", .headers = &.{.{ .name = "accept", .value = "text/html" }} }).?.body);
 }
 
-fn testVaryEntry(body: []const u8, request_headers: []const [2][]const u8) !*Entry {
+fn testVaryEntry(body: []const u8, request_headers: []const Header) !*Entry {
     const entry = try testEntry("https://a.com/x", body);
-    entry.headers = &.{.{ "Vary", "Accept" }};
+    entry.headers = &.{.{ .name = "Vary", .value = "Accept" }};
     entry.request_headers = request_headers;
     return entry;
 }
