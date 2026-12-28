@@ -1,9 +1,11 @@
-name: nix-deps
+name: nix
 
 # Checks the flake, then regenerates nix/v8-deps.nix (hashes for the
 # prebuilt V8 archives pinned in .github/actions/install/action.yml) and
 # nix/zig-deps.nix (the build.zig.zon fetch hash), opening a pull request
-# with each result, every night or on demand from the Actions tab.
+# with each result. Once both succeed, builds .#lightpanda natively on every
+# supported platform. Runs every night or on demand from the Actions tab.
+# Not run on PRs: most changes don't touch anything platform-specific.
 #
 # Mirrors orderfile.yml's regen-and-PR pattern. See orderfile.yml for the
 # token/permission rationale.
@@ -16,7 +18,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   flake-check:
@@ -38,6 +40,8 @@ jobs:
     needs: flake-check
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
 
     steps:
       - name: Generate token for browser
@@ -89,6 +93,8 @@ jobs:
     needs: flake-check
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
 
     steps:
       - name: Generate token for browser
@@ -133,3 +139,27 @@ jobs:
           gh pr create --base main --head "$BRANCH" \
             --title "nix: regenerate zig-deps.nix" \
             --body "Picks up the fixed-output hash for build.zig.zon's current dependency set."
+
+  build:
+    name: nix build (${{ matrix.system }})
+
+    needs: [v8-deps, zig-deps]
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            system: x86_64-linux
+          - os: ubuntu-24.04-arm
+            system: aarch64-linux
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@dbbcd8c3ec10ff26bded0022d5b9c00c1c3b687a # v23
+      - run: nix build .#lightpanda -L
