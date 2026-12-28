@@ -1043,21 +1043,37 @@
   sh.style.boxShadow = '0 2px 4px';
   testing.expectEqual('rgb(18, 52, 86) 0px 2px 4px 0px', getComputedStyle(sh).boxShadow);
 
-  // ch, rch, ex, rex font-relative units
-  const chBox = document.createElement('div');
-  chBox.style.cssText = 'font-size: 16px; width: 64ch; max-width: 64ch;';
-  document.body.appendChild(chBox);
-  testing.expectEqual('512px', getComputedStyle(chBox).width);
-  testing.expectEqual('512px', getComputedStyle(chBox).maxWidth);
-  testing.expectEqual(512, chBox.getBoundingClientRect().width);
+  // An inherited shadow's em is of the element that declared it, its missing
+  // color of the one that inherits it
+  const inner = document.createElement('p');
+  inner.style.cssText = 'font-size: 10px; color: rgb(4, 5, 6);';
+  sh.appendChild(inner);
+  sh.style.fontSize = '40px';
+  sh.style.textShadow = '0 0 1em';
+  testing.expectEqual('rgb(4, 5, 6) 0px 0px 40px', getComputedStyle(inner).textShadow);
+  sh.style.boxShadow = '0 0 1em red';
+  inner.style.boxShadow = 'inherit';
+  testing.expectEqual('rgb(255, 0, 0) 0px 0px 40px 0px', getComputedStyle(inner).boxShadow);
 
+  // 10 digits fit in 10ch, whatever the font
+  const digits = document.createElement('div');
+  digits.style.cssText = 'font-size: 16px; width: 10ch;';
+  digits.innerHTML = '<span>0000000000</span>';
+  document.body.appendChild(digits);
+  const digits_width = digits.firstChild.getBoundingClientRect().width;
+  testing.expectTrue(Math.abs(digits.getBoundingClientRect().width - digits_width) < 1);
+
+  // The size of a ch and an ex is the font's, which depends on the host
   const sub = document.createElement('div');
-  sub.style.cssText = 'font-size: 20px; width: 10ch; height: 10ex; padding-left: 10rch; padding-top: 10rex;';
+  sub.style.cssText = 'font-size: 20px; width: 10ch; max-width: 50ch; height: 10ex; padding-left: 10rch; padding-top: 10rex;';
   document.body.appendChild(sub);
-  testing.expectEqual('100px', getComputedStyle(sub).width);
-  testing.expectEqual('100px', getComputedStyle(sub).height);
-  testing.expectEqual('80px', getComputedStyle(sub).paddingLeft);
-  testing.expectEqual('80px', getComputedStyle(sub).paddingTop);
+  if (testing.IS_TEST_RUNNER) {
+    testing.expectEqual('120px', getComputedStyle(sub).width);
+    testing.expectEqual('600px', getComputedStyle(sub).maxWidth);
+    testing.expectEqual('100px', getComputedStyle(sub).height);
+    testing.expectEqual('96px', getComputedStyle(sub).paddingLeft);
+    testing.expectEqual('80px', getComputedStyle(sub).paddingTop);
+  }
 
   // Mixed-unit multi-translate() in transform + dynamic Y change (movedAcross)
   const tr = document.createElement('div');
@@ -1071,7 +1087,7 @@
   testing.expectEqual(80, r2.y);
 
   sh.remove();
-  chBox.remove();
+  digits.remove();
   sub.remove();
   tr.remove();
 }

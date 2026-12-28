@@ -26,6 +26,7 @@ const StyleManager = @import("../../StyleManager.zig");
 
 const image = @import("../../css/image.zig");
 const escape = @import("../../css/escape.zig");
+const grammar = @import("../../css/grammar.zig");
 const lengths = @import("../../css/lengths.zig");
 const Cascade = @import("../../css/Cascade.zig");
 const CssParser = @import("../../css/Parser.zig");
@@ -153,119 +154,7 @@ pub fn getKnownPropertyValue(self: *const CSSStyleDeclaration, id: properties.Id
         return buf.written();
     }
 
-    if (id == .@"box-shadow" or id == .@"text-shadow") {
-        return self.computedShadow(id == .@"box-shadow", value, frame);
-    }
-
     return value;
-}
-
-/// Canonical Chromium serialization for `box-shadow` / `text-shadow`:
-/// color first as `rgb(...)` / `rgba(...)` (defaulting to element `color`),
-/// followed by 4 (box-shadow) or 3 (text-shadow) lengths in px, and `inset` last.
-fn computedShadow(self: *const CSSStyleDeclaration, is_box_shadow: bool, value: []const u8, frame: *Frame) []const u8 {
-    const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
-    if (trimmed.len == 0 or std.ascii.eqlIgnoreCase(trimmed, "none")) {
-        return "none";
-    }
-
-    const arena = frame.local_arena;
-    const element = self._owner.computed;
-    const owner = element.ownerFrame(frame) orelse frame;
-    const style_manager = &owner._style_manager;
-    const ctx: LengthContext = .{
-        .style_manager = style_manager,
-        .element = element,
-        .box = element,
-        .arena = arena,
-        .owner = owner,
-    };
-
-    var out = std.Io.Writer.Allocating.init(arena);
-    var pos: usize = 0;
-    var shadow_idx: usize = 0;
-    while (pos <= trimmed.len) {
-        // Split top-level comma-separated shadows (ignoring commas inside parens).
-        const start = pos;
-        var depth: usize = 0;
-        while (pos < trimmed.len) : (pos += 1) {
-            const c = trimmed[pos];
-            if (c == '(') {
-                depth += 1;
-            } else if (c == ')') {
-                depth -|= 1;
-            } else if (c == ',' and depth == 0) {
-                break;
-            }
-        }
-        const shadow = std.mem.trim(u8, trimmed[start..pos], &std.ascii.whitespace);
-        pos += 1; // step past ',' (or past end)
-        if (shadow.len == 0) return value;
-
-        var inset = false;
-        var shadow_color: ?[]const u8 = null;
-        var lens: [4]f64 = .{ 0, 0, 0, 0 };
-        var len_count: usize = 0;
-        const max_lens: usize = if (is_box_shadow) 4 else 3;
-
-        var i: usize = 0;
-        while (i < shadow.len) {
-            while (i < shadow.len and std.ascii.isWhitespace(shadow[i])) : (i += 1) {}
-            if (i >= shadow.len) break;
-            const tok_start = i;
-            var pdepth: usize = 0;
-            while (i < shadow.len) : (i += 1) {
-                const c = shadow[i];
-                if (c == '(') {
-                    pdepth += 1;
-                } else if (c == ')') {
-                    pdepth -|= 1;
-                } else if (std.ascii.isWhitespace(c) and pdepth == 0) {
-                    break;
-                }
-            }
-            const tok = shadow[tok_start..i];
-            if (is_box_shadow and std.ascii.eqlIgnoreCase(tok, "inset")) {
-                if (inset) return value;
-                inset = true;
-            } else if (lengths.toPx(tok, null, .standards, ctx)) |px| {
-                if (len_count >= max_lens) return value;
-                lens[len_count] = px;
-                len_count += 1;
-            } else {
-                if (shadow_color != null) return value;
-                if (std.ascii.eqlIgnoreCase(tok, "currentcolor")) {
-                    shadow_color = self.getKnownPropertyValue(.color, frame);
-                } else {
-                    const parsed = switch (color.parse(arena, tok) catch return value) {
-                        .value => |v| v,
-                        .invalid, .unsupported => return value,
-                    };
-                    var cbuf = std.Io.Writer.Allocating.init(arena);
-                    parsed.writeComputed(&cbuf.writer) catch return value;
-                    shadow_color = cbuf.written();
-                }
-            }
-        }
-
-        if (len_count < 2) return value;
-        const resolved_color = shadow_color orelse self.getKnownPropertyValue(.color, frame);
-        if (shadow_idx > 0) {
-            out.writer.writeAll(", ") catch return value;
-        }
-        out.writer.writeAll(resolved_color) catch return value;
-        for (0..max_lens) |k| {
-            out.writer.writeByte(' ') catch return value;
-            lengths.writeNumber(&out.writer, lens[k]) catch return value;
-            out.writer.writeAll("px") catch return value;
-        }
-        if (inset) {
-            out.writer.writeAll(" inset") catch return value;
-        }
-        shadow_idx += 1;
-    }
-
-    return if (shadow_idx > 0) out.written() else value;
 }
 
 /// `content` serialized as Chrome computes it: strings in double quotes, one
@@ -431,10 +320,85 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
         else => {},
     }
     const inherited = declaredOrInherited(frame.local_arena, style_manager, element, id, owner);
+    if (id == .@"box-shadow" or id == .@"text-shadow") {
+        return self.computedShadow(id, inherited, style_manager, owner, frame);
+    }
     if (lengths.kind(id) != null) {
         return computedLength(id, inherited, element, style_manager, owner, frame);
     }
     return inherited.value;
+}
+
+/// A box-shadow or text-shadow as Chrome computes it: each shadow's color
+/// first (the element's when it has none), then all its lengths in px, `inset`
+/// last. What doesn't parse is returned as written.
+fn computedShadow(self: *const CSSStyleDeclaration, id: properties.Id, inherited: Inherited, style_manager: *StyleManager, owner: *Frame, frame: *Frame) []const u8 {
+    const value = inherited.value;
+    if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, value, &std.ascii.whitespace), "none")) {
+        return "none";
+    }
+
+    const arena = frame.local_arena;
+    const ctx: LengthContext = .{
+        .style_manager = style_manager,
+        .element = inherited.from,
+        .box = self._owner.computed,
+        .arena = arena,
+        .owner = owner,
+    };
+    const max_lengths: usize = if (id == .@"box-shadow") 4 else 3;
+
+    var buf = std.Io.Writer.Allocating.init(arena);
+    var it: grammar.Components = .init(value);
+    while (true) {
+        var inset = false;
+        var shadow_color: ?[]const u8 = null;
+        var px: [4]f64 = @splat(0);
+        var len: usize = 0;
+        const more = while (it.next()) |component| {
+            if (component.token == .comma) {
+                break true;
+            }
+            if (id == .@"box-shadow" and component.isKeyword(&.{"inset"})) {
+                if (inset) return value;
+                inset = true;
+            } else if (lengths.toPx(component.text, null, .standards, ctx)) |component_px| {
+                if (len == max_lengths) return value;
+                px[len] = component_px;
+                len += 1;
+            } else {
+                if (shadow_color != null) return value;
+                if (component.isKeyword(&.{"currentcolor"})) {
+                    shadow_color = self.getKnownPropertyValue(.color, frame);
+                } else {
+                    const parsed = switch (color.parse(arena, component.text) catch return value) {
+                        .value => |v| v,
+                        .invalid, .unsupported => return value,
+                    };
+                    var color_buf = std.Io.Writer.Allocating.init(arena);
+                    parsed.writeComputed(&color_buf.writer) catch return value;
+                    shadow_color = color_buf.written();
+                }
+            }
+        } else false;
+
+        if (len < 2) {
+            return value;
+        }
+        buf.writer.writeAll(shadow_color orelse self.getKnownPropertyValue(.color, frame)) catch return value;
+        for (px[0..max_lengths]) |n| {
+            buf.writer.writeByte(' ') catch return value;
+            lengths.writeNumber(&buf.writer, n) catch return value;
+            buf.writer.writeAll("px") catch return value;
+        }
+        if (inset) {
+            buf.writer.writeAll(" inset") catch return value;
+        }
+        if (more == false) {
+            return buf.written();
+        }
+        buf.writer.writeAll(", ") catch return value;
+    }
 }
 
 /// A length property's value in px

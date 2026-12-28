@@ -10374,9 +10374,9 @@ const Transform = struct {
     };
 
     // What a transform's translate functions, and a matrix's, move
-    // the box by: x and y, each in one unit (a later term in another
-    // is dropped). The other functions (scale, rotate, ...) are
-    // ignored: a box stays where its translation puts it.
+    // the box by: x and y, each what a Length holds (a later term it
+    // can't, an em after a %, is dropped). The other functions (scale,
+    // rotate, ...) are ignored: a box stays where its translation puts it.
     fn transformTranslation(value: []const u8) [2]Length {
         var x: Length = .{ .unit = .px };
         var y: Length = .{ .unit = .px };

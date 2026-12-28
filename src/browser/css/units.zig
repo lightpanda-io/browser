@@ -27,9 +27,10 @@
 
 const std = @import("std");
 
-/// CSS Values §6.1.1 fallback when glyph '0' metrics are unavailable (0.5em).
-/// Matches Chromium's sans-serif/monospace 64ch = 512px at 16px.
-pub const ch_factor: f64 = 0.5;
+const text_measure = @import("../text_measure.zig");
+
+/// A ch in em: the width layout gives a "0", so 10 digits fit in 10ch
+pub const ch_factor = text_measure.char_width;
 
 pub const Unit = enum {
     none, // bare number, no suffix
