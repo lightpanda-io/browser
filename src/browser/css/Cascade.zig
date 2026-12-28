@@ -359,8 +359,10 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *
             }
         }
     }
-    if (index.tag.get(el.getTag())) |rules| {
-        lookup.check(rules.items);
+    if (StyleManager.selectorTag(el)) |tag| {
+        if (index.tag.get(tag)) |rules| {
+            lookup.check(rules.items);
+        }
     }
 
     const winner = lookup.winner;
