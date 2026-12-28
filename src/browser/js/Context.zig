@@ -56,7 +56,7 @@ page: *Page,
 
 isolate: js.Isolate,
 
-// Per-context microtask queue for isolation between contexts
+// The PageGroup's
 microtask_queue: *v8.MicrotaskQueue,
 
 // The v8::Global<v8::Context>. When necessary, we can create a v8::Local<<v8::Context>>
@@ -268,11 +268,10 @@ pub fn deinit(self: *Context) void {
     v8.v8__Context__SetAlignedPointerInEmbedderData(entered.handle, 1, null);
 
     // Detach the global so that a navigation can attach the reused Window to
-    // the frame's next context. This also nulls v8's pointer to our
-    // microtask_queue, which we free below. The v8 context can outlive us when
-    // another realm holds one of our functions, e.g. as a promise handler, and
-    // resolving that promise would enqueue onto the freed queue. With the
-    // pointer null, v8 drops the job instead.
+    // the frame's next context. This also nulls the v8 context's pointer to the
+    // microtask queue. The v8 context can outlive us when another realm holds
+    // one of our functions, e.g. as a promise handler. With the pointer null,
+    // v8 drops its jobs, those already queued included.
     v8.v8__Context__DetachGlobal(entered.handle);
 
     v8.v8__Global__Reset(&self.handle);
@@ -280,7 +279,6 @@ pub fn deinit(self: *Context) void {
     // There can be other tasks associated with this context that we need to
     // purge while the context is still alive.
     env.pumpMessageLoop();
-    v8.v8__MicrotaskQueue__DELETE(self.microtask_queue);
 }
 
 // setOrigin is called at navigation (opaque -> real origin) and again when a
@@ -1433,6 +1431,61 @@ test "Context: terminated async module completion does not re-enter V8" {
     try testing.expectEqual(null, frame.js.module_cache.get(state.specifier).?.resolver_promise);
 }
 
+test "Context: jobs queued by a destroyed context are dropped" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const env = frame.js.env;
+    env.runMicrotasks();
+
+    var identity: js.Identity = .{ .allocator = testing.allocator };
+    defer identity.deinit();
+    const doomed = try env.createContext(frame, .{
+        .identity = &identity,
+        .identity_arena = frame.page_arena,
+        .main_world = frame.main_js,
+    });
+
+    const Counter = struct {
+        var dead: usize = 0;
+        var live: usize = 0;
+        fn runDead(_: *Context) void {
+            dead += 1;
+        }
+        fn runLive(_: *Context) void {
+            live += 1;
+        }
+    };
+    Counter.dead = 0;
+    Counter.live = 0;
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    try ls.local.eval("globalThis.log = []", null);
+
+    doomed.enqueueMicrotask(Counter.runDead);
+    {
+        var doomed_ls: js.Local.Scope = undefined;
+        doomed.localScope(&doomed_ls);
+        defer doomed_ls.deinit();
+        const log_array = try ls.local.exec("log", null);
+        const queue = try doomed_ls.local.exec("(log) => { Promise.resolve().then(() => log.push('dead')); }", null);
+        const function: js.Function = .{ .local = &doomed_ls.local, .handle = @ptrCast(queue.handle) };
+        try function.call(void, .{log_array});
+    }
+    // The queue is shared, and stays.
+    frame.js.enqueueMicrotask(Counter.runLive);
+    try ls.local.eval("Promise.resolve().then(() => log.push('live'))", null);
+
+    env.destroyContext(doomed);
+    env.runMicrotasks();
+
+    try testing.expectEqual(0, Counter.dead);
+    try testing.expectEqual(1, Counter.live);
+    try testing.expectEqualSlices(u8, "live", try (try ls.local.exec("log.join()", null)).toStringSlice());
+}
+
 test "Context: a queued dynamic import dropped with its scheduler stays pending" {
     const frame = try testing.createFrame();
     defer testing.test_session.closeAllPages();
@@ -1553,19 +1606,20 @@ pub fn queueCustomElementBackupDrain(self: *Context) !void {
 
 // Helper for executing a Microtask on this Context. In V8, microtasks aren't
 // associated to a Context - they are just functions to execute in an Isolate.
-// But for these Context microtasks, we want to (a) make sure the context isn't
-// being shut down and (b) that it's entered.
+// But for these Context microtasks, we want to (a) make sure the context is
+// still alive and (b) that it's entered.
 fn enqueueMicrotask(self: *Context, callback: anytype) void {
-    // Use context-specific microtask queue instead of isolate queue
+    // The anchor outlives the queue, the context might not.
     v8.v8__MicrotaskQueue__EnqueueMicrotask(self.microtask_queue, self.isolate.handle, struct {
         fn run(data: ?*anyopaque) callconv(.c) void {
-            const ctx: *Context = @ptrCast(@alignCast(data.?));
+            const anchor: *const Anchor = @ptrCast(@alignCast(data.?));
+            const ctx = anchor.context orelse return;
             var hs: js.HandleScope = undefined;
             const entered = ctx.enter(&hs);
             defer entered.exit();
             callback(ctx);
         }
-    }.run, self);
+    }.run, self.anchor);
 }
 
 // A promise rejected with no handler. It is reported at the end of the
@@ -1597,7 +1651,6 @@ pub fn withdrawRejectedPromise(self: *Context, promise: js.Promise) bool {
 // wrapper for these callbacks which references a js.Function, on callback
 // it executes the function and then releases the global.
 pub fn queueMicrotaskFunc(self: *Context, cb: js.Function) void {
-    // Use context-specific microtask queue instead of isolate queue
     v8.v8__MicrotaskQueue__EnqueueMicrotaskFunc(self.microtask_queue, self.isolate.handle, cb.handle);
 }
 

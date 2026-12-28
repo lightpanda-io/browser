@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<body>
+<script src="../testing.js"></script>
+
+<!-- Windows that can reach each other share one microtask queue: a job can queue
+     one in another realm, and it runs in the same checkpoint, in order. -->
+
+<script>
+  function loadFrame() {
+    return new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.onload = () => resolve(frame.contentWindow);
+      frame.src = 'support/win_a.html';
+      document.body.appendChild(frame);
+    });
+  }
+</script>
+
+<script id=await_other_realms type=module>
+  const state = await testing.async();
+  const [a, b] = await Promise.all([loadFrame(), loadFrame()]);
+
+  // Each await is a job of the iframe's realm that queues one in ours. The
+  // whole loop is one checkpoint: no task runs in between.
+  let task = false;
+  const count = await new Promise((resolve) => {
+    setTimeout(async () => {
+      setTimeout(() => { task = true; }, 0);
+      let i = 0;
+      for (; i < 50 && !task; i++) {
+        await a.Promise.resolve();
+        await b.Promise.resolve();
+      }
+      resolve(i);
+    }, 0);
+  });
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(50, count);
+    testing.expectEqual(false, task);
+  });
+</script>
+
+<script id=order_across_realms type=module>
+  const state = await testing.async();
+  const [a, b] = await Promise.all([loadFrame(), loadFrame()]);
+
+  const log = await new Promise((resolve) => {
+    setTimeout(() => {
+      const log = [];
+      const queue = (w, name) => w.eval('(log, name) => { queueMicrotask(() => { log.push(name); queueMicrotask(() => log.push(name + "2")); }); }')(log, name);
+      queue(b, 'b');
+      queue(window, 'top');
+      queue(a, 'a');
+      setTimeout(() => resolve(log), 0);
+    }, 0);
+  });
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['b', 'top', 'a', 'b2', 'top2', 'a2'], log);
+  });
+</script>
+
+</body>

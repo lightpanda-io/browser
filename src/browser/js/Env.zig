@@ -365,9 +365,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
     hs.init(isolate);
     defer hs.deinit();
 
-    // Create a per-context microtask queue for isolation
-    const microtask_queue = v8.v8__MicrotaskQueue__New(isolate.handle, v8.kExplicit).?;
-    errdefer v8.v8__MicrotaskQueue__DELETE(microtask_queue);
+    const microtask_queue = global.page.group.microtask_queue;
 
     // Reuse the window's existing global proxy across an in-place navigation.
     // The same *Window keeps its identity_map entry so reattaching it to the
@@ -388,7 +386,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
     const v8_context = v8.v8__Context__FromSnapshot__Config(isolate.handle, snapshot_index, &.{
         .global_template = null,
         .global_object = reuse_global_object,
-        .microtask_queue = microtask_queue,
+        .microtask_queue = microtask_queue.handle,
     }).?;
 
     // Create the v8::Context and wrap it in a v8::Global
@@ -444,7 +442,7 @@ fn _createContext(self: *Env, global: anytype, params: ContextParams) !*Context 
         .templates = self.templates,
         .call_arena = self.call_arena,
         .local_arena = self.local_arena,
-        .microtask_queue = microtask_queue,
+        .microtask_queue = microtask_queue.handle,
         .script_manager = if (comptime is_frame) &global._script_manager.base else &global._script_manager,
         .scheduler = .init(context_arena.allocator(), &self.attribution, &page.settle),
         .identity = params.identity,
@@ -585,6 +583,8 @@ pub fn runMicrotasks(self: *Env) void {
 
         // Re-read len/items each iteration: a checkpoint can run JS that creates
         // a new context (e.g. an iframe), appending to (and reallocating) the list.
+        // The contexts of a PageGroup share a queue: the first one runs the jobs
+        // of all of them.
         var i: usize = 0;
         while (i < self.contexts.items.len) : (i += 1) {
             const ctx = self.contexts.items[i];
@@ -1079,6 +1079,12 @@ fn oomCallback(c_location: [*c]const u8, details: ?*const v8.OOMDetails) callcon
     const detail: []const u8 = if (d.detail == null) "" else std.mem.span(d.detail);
     log.fatal(.app, "V8 OOM", .{ .location = location, .detail = detail, .is_heap_oom = d.is_heap_oom });
     @import("../../crash_handler.zig").crash("V8 OOM", .{ .location = location, .detail = detail }, @returnAddress());
+}
+
+pub fn newMicrotaskQueue(self: *const Env) js.MicrotaskQueue {
+    return .{
+        .handle = v8.v8__MicrotaskQueue__New(self.isolate.handle, v8.kExplicit).?,
+    };
 }
 
 const DisabledApiNames = struct {
