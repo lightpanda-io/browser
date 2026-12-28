@@ -498,8 +498,8 @@ fn lengthPx(raw: []const u8, viewport: Viewport) ?f64 {
         return if (std.math.isFinite(size)) @max(size, 0) else null;
     }
 
-    for ([_]struct { []const u8, f64 }{ .{ "ch", 8 }, .{ "q", 96.0 / 101.6 } }) |unit| {
-        // The font-relative ones at the initial font's, 0.5em
+    // A ch is at the initial font size, 0.6em as text_measure has it
+    for ([_]struct { []const u8, f64 }{ .{ "ch", 16 * 0.6 }, .{ "q", 96.0 / 101.6 } }) |unit| {
         if (value.len > unit[0].len and std.ascii.endsWithIgnoreCase(value, unit[0])) {
             const number = std.fmt.parseFloat(f64, value[0 .. value.len - unit[0].len]) catch continue;
             return if (number < 0) null else number * unit[1];
@@ -521,9 +521,12 @@ fn lengthPx(raw: []const u8, viewport: Viewport) ?f64 {
     return if (parsed.value < 0) null else parsed.value * viewport_size / 100;
 }
 
-// raw without its escapes and with its open functions closed, in buf; null
-// when that doesn't fit
+// raw without its escapes and with its open functions closed: itself when it
+// has neither, or else in buf, null when that doesn't fit
 fn unescaped(raw: []const u8, buf: []u8) ?[]const u8 {
+    if (std.mem.findScalar(u8, raw, '\\') == null and std.mem.count(u8, raw, "(") == std.mem.count(u8, raw, ")")) {
+        return raw;
+    }
     var len: usize = 0;
     var depth: usize = 0;
     var i: usize = 0;

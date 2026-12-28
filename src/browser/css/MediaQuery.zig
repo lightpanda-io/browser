@@ -35,11 +35,12 @@
 //!     `(600px < width)`, `(400px <= width < 800px)`.
 //!   - Length values: `px` and the other absolute units, `em` / `rem`
 //!     (1em = 16px), `vw` / `vh`, and bare `0`.
-//!   - Operators: `,` (OR), `and`, `not`, `only`.
+//!     `calc()`, `min()`, `max()` and `clamp()` of those.
+//!   - Operators: `,` (OR), `and`, `or`, `not`, `only`, and nested conditions.
 //!
-//! Per spec, any unrecognized media type, unsupported feature, or malformed
-//! value evaluates the containing query to `false`. The remaining
-//! comma-separated branches are still evaluated independently.
+//! A query that ends up unknown (see Kleene) or doesn't match the grammar is
+//! `false`. The remaining comma-separated branches are still evaluated
+//! independently.
 //!
 //! See lightpanda-io/browser#2363 sibling and the surrounding discussion
 //! around C10 (inline-only narrow scope, no external CSS fetch).
@@ -251,6 +252,8 @@ const Parser = struct {
     s: []const u8,
     i: usize = 0,
     viewport: Viewport,
+    // Parentheses nest by recursion: cap them for the stack
+    depth: u8 = 0,
 
     fn atEnd(self: *Parser) bool {
         self.i = skipWsAndComments(self.s, self.i);
@@ -342,14 +345,15 @@ const Parser = struct {
         if (self.i >= self.s.len) return null;
         const s = self.s;
         if (s[self.i] == '(') {
+            if (self.depth == 32) return null;
             const end = findClosingParen(s, self.i) orelse return null;
             const inner = s[self.i + 1 .. end];
             self.i = end + 1;
-            var nested: Parser = .{ .s = inner, .viewport = self.viewport };
+            var nested: Parser = .{ .s = inner, .viewport = self.viewport, .depth = self.depth + 1 };
             if (nested.condition(true)) |result| {
                 if (nested.atEnd()) return result;
             }
-            if (hasUnmatchedClose(inner)) {
+            if (hasUnmatchedBracket(inner)) {
                 // Not even a <general-enclosed>: its <any-value> can't
                 return null;
             }
@@ -367,8 +371,8 @@ const Parser = struct {
     }
 };
 
-// A `]` or `}` that closes nothing (`(])`)
-fn hasUnmatchedClose(s: []const u8) bool {
+// A `]` or `}` that closes nothing (`(])`), or a `[` or `{` left open
+fn hasUnmatchedBracket(s: []const u8) bool {
     var square: usize = 0;
     var curly: usize = 0;
     for (s) |c| {
@@ -380,7 +384,7 @@ fn hasUnmatchedClose(s: []const u8) bool {
             else => {},
         }
     }
-    return false;
+    return square != 0 or curly != 0;
 }
 
 fn isScreen(media_type: []const u8) bool {
@@ -451,8 +455,8 @@ const unevaluated_features = std.StaticStringMapWithEql(void, std.static_string_
 });
 
 fn isUnevaluatedFeature(name: []const u8) bool {
-    if (name.len > 1 and name[0] == '-' and name[1] != '-') {
-        // -webkit-device-pixel-ratio and the like
+    if (std.ascii.startsWithIgnoreCase(name, "-webkit-")) {
+        // -webkit-device-pixel-ratio and the like. Chrome knows no other prefix
         return true;
     }
     var bare = name;
@@ -585,12 +589,13 @@ fn evalBoolean(name: []const u8, viewport: Viewport) bool {
     };
 }
 
-/// Parse a `<length>`: a single dimension or zero number token, or calc().
+/// Parse a `<length>`: a single dimension or zero number token, or a calc(),
+/// min(), max() or clamp().
 /// A negative one is valid, as in Chrome: `(min-width: -1px)` matches.
 /// Returns null on any other form.
 fn parseLengthPx(value: []const u8, viewport: Viewport) ?f64 {
     const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
-    if (std.ascii.startsWithIgnoreCase(trimmed, "calc(")) {
+    if (Calc.isCalc(trimmed)) {
         return calcPx(trimmed, viewport);
     }
     var tokenizer: Tokenizer = .{ .input = trimmed };
@@ -1135,9 +1140,30 @@ test "MediaQuery: conditions are true, false or unknown" {
     try testing.expect(matches("screen and ((min-width: 0) or (max-width: 0))", v));
     try testing.expect(!matches("not screen and (unknown-mf-name)", v));
     try testing.expect(!matches("and", v));
-    // a `]` that closes nothing isn't even unknown
+    try testing.expect(!matches("not (-moz-foo)", v));
+
+    try testing.expect(matches("(min-width: max(1px, 2px))", v));
+    try testing.expect(matches("not (max-width: clamp(1px, 2px, 3px))", v));
+
+    // a `]` that closes nothing, or a `[` left open, isn't even unknown
     try testing.expect(!matches("(min-width: 0) or (])", v));
+    try testing.expect(!matches("(min-width: 0) or ([)", v));
+    try testing.expect(matches("(min-width: 0) or ([a])", v));
     try testing.expectEqual(null, matchesCondition("(min-width: 0) or (])", v));
+}
+
+fn nestedQuery(comptime depth: usize) []const u8 {
+    const open: [depth]u8 = @splat('(');
+    const close: [depth]u8 = @splat(')');
+    return open ++ "min-width: 0" ++ close;
+}
+
+test "MediaQuery: nesting depth" {
+    const v = Viewport.default;
+    try testing.expect(matches(comptime nestedQuery(32), v));
+    try testing.expect(!matches(comptime nestedQuery(33), v));
+    try testing.expect(!matches(comptime nestedQuery(100_000), v));
+    try testing.expect(matches(comptime nestedQuery(100_000) ++ ", screen", v));
 }
 
 test "MediaQuery: matchesCondition" {
