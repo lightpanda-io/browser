@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<head></head>
+<body>
+  <meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<script src="support/navigated_realm.js"></script>
+
+<!-- The realm of the inner window went away with the document around it. Its
+     navigation is never the caller's, which it would then navigate. (Chrome
+     returns the same object as before, we throw.) -->
+<script id=dead_window_navigation type=module>
+  const state = await testing.async();
+  const get = Object.getOwnPropertyDescriptor(window, 'navigation').get;
+
+  // In an object: a promise resolved with the window itself would read its `then`.
+  const { inner } = await navigatedRealm('iframe', async (w) => {
+    const iframe = w.document.createElement('iframe');
+    iframe.src = '/echo_method';
+    const loaded = new Promise((r) => { iframe.onload = r; });
+    w.document.body.appendChild(iframe);
+    await loaded;
+    return { inner: iframe.contentWindow };
+  });
+
+  const seen = [];
+  for (const read of [() => inner.navigation, () => get.call(inner)]) {
+    try {
+      const nav = read();
+      seen.push(nav === navigation ? 'the caller' : String(nav.currentEntry));
+    } catch (e) {
+      seen.push('null');
+    }
+  }
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['null', 'null'], seen);
+  });
+</script>
+</body>
