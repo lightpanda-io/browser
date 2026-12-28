@@ -29,6 +29,10 @@ const Viewport = @import("Viewport.zig");
 const RenderTree = @import("RenderTree.zig");
 const StyleManager = @import("StyleManager.zig");
 
+const RGBA = @import("color.zig").RGBA;
+const parseRGBA = @import("color.zig").parseRGBA;
+const properties = @import("css/properties.zig");
+
 const Node = @import("webapi/Node.zig");
 const Element = @import("webapi/Element.zig");
 const Slot = @import("webapi/element/html/Slot.zig");
@@ -49,6 +53,8 @@ pub const Opts = struct {
     mode: Mode = .reader,
     // Layout mode: draw each box's edges, to see where the layout put it.
     outline: bool = false,
+    // Layout mode: resolve colors. Off when only the height is wanted.
+    colors: bool = true,
 
     const Clip = struct {
         x: f32,
@@ -193,7 +199,7 @@ pub fn png(arena: Allocator, state: RenderTree.State, opts: Opts, writer: *std.I
 
 /// The height a render at `width` would have.
 pub fn contentHeight(arena: Allocator, node: *Node, width: u32, mode: Mode, frame: *Frame) !u32 {
-    const prepared = try preparePng(arena, .{ .root = node }, .{ .width = width, .mode = mode }, frame);
+    const prepared = try preparePng(arena, .{ .root = node }, .{ .width = width, .mode = mode, .colors = false }, frame);
     return prepared.measure();
 }
 
@@ -368,12 +374,14 @@ const LpBox = extern struct {
     spans_len: usize,
     font_size: f32,
     flags: u32,
+    background: u32 = 0, // 0xAARRGGBB
 };
 
 const BOX_OUTLINE: u32 = 1 << 0;
 const BOX_CLIP: u32 = 1 << 1;
 const BOX_NOWRAP: u32 = 1 << 2;
 const BOX_CLIP_LINES: u32 = 1 << 3;
+const BOX_CANVAS: u32 = 1 << 4;
 
 const LpRenderOpts = extern struct {
     width: u32,
@@ -546,6 +554,8 @@ const LpAbi = extern struct {
     box_clip: u32,
     box_nowrap: u32,
     box_clip_lines: u32,
+    box_background: u32,
+    box_canvas: u32,
 
     opts_size: u32,
     opts_align: u32,
@@ -1211,7 +1221,9 @@ pub fn collectBoxes(arena: Allocator, state: RenderTree.State, opts: Opts, frame
         .arena = arena,
         .tree = .{ .frame = frame, .state = state },
         .box_flags = if (opts.outline) BOX_OUTLINE else 0,
+        .colors = opts.colors,
     };
+    try collector.layers.append(arena, .{ .level = 0 });
     const root = state.root;
     if (root.is(Element)) |el| {
         // A node's render starts at its own corner
@@ -1223,7 +1235,7 @@ pub fn collectBoxes(arena: Allocator, state: RenderTree.State, opts: Opts, frame
         collector.origin_y = @floatFromInt(frame.window.getScrollY());
     }
     try collector.render(root, @floatFromInt(opts.width));
-    return collector.boxes.items;
+    return collector.paintOrder();
 }
 
 // Iterative else large trees will stackoverflow
@@ -1254,7 +1266,45 @@ const BoxCollector = struct {
     pre: u8 = 0,
     hidden: bool = false,
 
+    colors: bool,
+    canvas: u32 = 0, // root/body's background
+    layers: std.ArrayList(Layer) = .empty,
+    painting: Painting = .{},
+
     const Error = Allocator.Error;
+
+    // What an element passes on to its content of how it paints
+    const Painting = struct {
+        // 0xRRGGBB, null for the renderer's default
+        color: ?u32 = null,
+        opacity: f64 = 1,
+        // In `layers`: the one the content is in, and that of the innermost
+        // stacking context, which positioned boxes go in
+        layer: u32 = 0,
+        context: u32 = 0,
+        // What the overflow of the boxes above leaves visible, for a box in
+        // the flow and for an absolutely positioned one
+        clip: Clip = .{},
+        absolute_clip: Clip = .{},
+    };
+
+    const Clip = struct {
+        left: f32 = -std.math.inf(f32),
+        top: f32 = -std.math.inf(f32),
+        right: f32 = std.math.inf(f32),
+        bottom: f32 = std.math.inf(f32),
+    };
+
+    const Layer = struct {
+        // Among its siblings: twice the z-index, FLOAT between -1 and the flow
+        level: i64,
+        background: ?LpBox = null, // of the box that makes the layer
+        backgrounds: std.ArrayList(LpBox) = .empty,
+        boxes: std.ArrayList(u32) = .empty,
+        children: std.ArrayList(u32) = .empty,
+
+        const FLOAT = -1;
+    };
 
     const Open = struct {
         iter: RenderTree.Slotted,
@@ -1272,11 +1322,13 @@ const BoxCollector = struct {
         style: Style,
         // The parent's, restored
         hidden: bool,
+        painting: Painting,
     };
 
     const BoxClose = struct {
         style: Style,
         hidden: bool,
+        painting: Painting,
         // A block: the text after it goes below it
         breaks: bool,
         index: u32,
@@ -1323,6 +1375,7 @@ const BoxCollector = struct {
         spans_start: u32,
         text_start: u32,
         text_flags: u32 = 0,
+        text_color: u32 = 0,
         pending_space: bool = false,
     };
 
@@ -1378,6 +1431,10 @@ const BoxCollector = struct {
         const content = self.tree.content(el, display == .flex or display == .grid);
         const parent_hidden = self.hidden;
         self.hidden = hidden;
+        const parent_painting = self.painting;
+        if (self.colors) {
+            self.painting.color = self.textColor(el, tag, style, style_manager);
+        }
 
         // An item of a column flex or a one-column grid is blockified,
         // whatever its display: a block of its own (flowRole and alongside
@@ -1392,7 +1449,7 @@ const BoxCollector = struct {
         };
         if (owns_box == false) {
             self.applyStyle(style, 1);
-            return self.open(.init(content), .{ .inline_element = .{ .style = style, .hidden = parent_hidden } });
+            return self.open(.init(content), .{ .inline_element = .{ .style = style, .hidden = parent_hidden, .painting = parent_painting } });
         }
 
         const breaks = role == .block or stacked;
@@ -1421,12 +1478,13 @@ const BoxCollector = struct {
         if (style_manager.whiteSpace(el).wrap == false) {
             flags |= BOX_NOWRAP;
         }
-        const index: u32 = @intCast(self.boxes.items.len);
-        try self.boxes.append(self.arena, .{
+        const height = finite(page_layout.boxHeight(el, owner));
+        try self.paintBox(el, tag, .{ .left = x, .top = y, .right = x + width, .bottom = y + height }, clips, owner);
+        const index = try self.addBox(.{
             .x = x,
             .y = y,
             .width = width,
-            .height = finite(page_layout.boxHeight(el, owner)),
+            .height = height,
             .spans = &.{},
             .spans_len = 0,
             .font_size = font_size,
@@ -1450,7 +1508,240 @@ const BoxCollector = struct {
                 self.italic -= 1;
             }
         }
-        return self.open(.init(content), .{ .box = .{ .style = style, .hidden = parent_hidden, .breaks = breaks, .index = index } });
+        return self.open(.init(content), .{ .box = .{ .style = style, .hidden = parent_hidden, .painting = parent_painting, .breaks = breaks, .index = index } });
+    }
+
+    fn addBox(self: *BoxCollector, box: LpBox) Error!u32 {
+        const index: u32 = @intCast(self.boxes.items.len);
+        try self.boxes.append(self.arena, box);
+        try self.layers.items[self.painting.layer].boxes.append(self.arena, index);
+        return index;
+    }
+
+    // Puts the element in its layer, with its background, and has its content
+    // clipped to its overflow.
+    fn paintBox(self: *BoxCollector, el: *Element, tag: Element.Tag, rect: Clip, clips: Element.ScrollAxes, owner: *Frame) Error!void {
+        const painting = &self.painting;
+        const style_manager = &owner._style_manager;
+        const facts = style_manager.hitFacts(el);
+        const positioned = facts.positioned();
+
+        const opacity = if (self.colors) self.ownOpacity(el, style_manager) else 1;
+        painting.opacity *= opacity;
+
+        const z: StyleManager.ZIndex = if (positioned or style_manager.isFlexOrGridItem(el)) style_manager.zIndex(el) else .auto;
+        const is_context = z != .auto or opacity < 1 or self.isTransformed(el, style_manager);
+        const above_flow = positioned or is_context;
+        const own_layer = above_flow or facts.line == .float;
+        if (own_layer) {
+            const level: i64 = if (above_flow == false) Layer.FLOAT else if (z == .auto) 0 else 2 * @as(i64, @backingInt(z));
+            const parent = if (above_flow) painting.context else painting.layer;
+            painting.layer = @intCast(self.layers.items.len);
+            try self.layers.append(self.arena, .{ .level = level });
+            try self.layers.items[parent].children.append(self.arena, painting.layer);
+            if (is_context) {
+                painting.context = painting.layer;
+            }
+        }
+
+        if (positioned) switch (facts.position) {
+            .fixed => painting.clip = .{},
+            .absolute => painting.clip = painting.absolute_clip,
+            else => {},
+        };
+
+        if (self.colors) {
+            const background = self.backgroundColor(el, style_manager);
+            if (background != 0 and self.hidden == false and self.takeCanvas(el, tag, background, owner) == false) {
+                const shown = intersect(rect, painting.clip);
+                if (shown.right > shown.left and shown.bottom > shown.top) {
+                    const box: LpBox = .{
+                        .x = shown.left,
+                        .y = shown.top,
+                        .width = shown.right - shown.left,
+                        .height = shown.bottom - shown.top,
+                        .spans = &.{},
+                        .spans_len = 0,
+                        .font_size = 0,
+                        .flags = 0,
+                        .background = background,
+                    };
+                    const layer = &self.layers.items[painting.layer];
+                    if (own_layer) {
+                        layer.background = box;
+                    } else {
+                        try layer.backgrounds.append(self.arena, box);
+                    }
+                }
+            }
+        }
+
+        // The root's and the body's overflow are the viewport's
+        if (tag != .html and tag != .body) {
+            painting.clip = intersect(painting.clip, .{
+                .left = if (clips.x) rect.left else -std.math.inf(f32),
+                .right = if (clips.x) rect.right else std.math.inf(f32),
+                .top = if (clips.y) rect.top else -std.math.inf(f32),
+                .bottom = if (clips.y) rect.bottom else std.math.inf(f32),
+            });
+        }
+        if (positioned) {
+            painting.absolute_clip = painting.clip;
+        }
+    }
+
+    fn intersect(a: Clip, b: Clip) Clip {
+        return .{
+            .left = @max(a.left, b.left),
+            .top = @max(a.top, b.top),
+            .right = @min(a.right, b.right),
+            .bottom = @min(a.bottom, b.bottom),
+        };
+    }
+
+    // The root element's background covers the whole canvas, and the body's
+    // does when the root has none.
+    fn takeCanvas(self: *BoxCollector, el: *Element, tag: Element.Tag, background: u32, owner: *Frame) bool {
+        if (self.tree.state.root._type != .document or owner != self.frame or self.canvas != 0) {
+            return false;
+        }
+        const root = if (tag == .body) el.asNode().parentNode() orelse return false else el.asNode();
+        const above = root.parentNode() orelse return false;
+        if (above._type != .document) {
+            return false;
+        }
+        self.canvas = background;
+        return true;
+    }
+
+    // 0xRRGGBB. Its alpha is left out, and transparent text gets the color
+    // around it: the PNG keeps it readable.
+    fn textColor(self: *BoxCollector, el: *Element, tag: Element.Tag, style: Style, style_manager: *StyleManager) ?u32 {
+        const inherited = self.painting.color;
+        const initial: ?u32 = if (style.link) LINK_COLOR else switch (tag) {
+            .button, .input, .select, .textarea => null,
+            else => inherited,
+        };
+        const value = self.declared(el, .color, style_manager) orelse return initial;
+        if (std.ascii.eqlIgnoreCase(value, "initial")) {
+            return null;
+        }
+        if (std.ascii.eqlIgnoreCase(value, "revert")) {
+            return initial;
+        }
+        const rgba = parseRGBA(value) orelse return inherited;
+        return if (rgba.a == 0) inherited else pack(rgba) & 0xffffff;
+    }
+
+    // 0xAARRGGBB, with the element's opacity in the alpha; 0 for none.
+    fn backgroundColor(self: *BoxCollector, el: *Element, style_manager: *StyleManager) u32 {
+        const value = self.declared(el, .@"background-color", style_manager) orelse return 0;
+        var rgba = parseRGBA(value) orelse blk: {
+            if (std.ascii.eqlIgnoreCase(value, "currentcolor") == false) {
+                return 0;
+            }
+            const text = self.painting.color orelse 0;
+            break :blk RGBA{ .r = @truncate(text >> 16), .g = @truncate(text >> 8), .b = @truncate(text) };
+        };
+        rgba.a = @intFromFloat(@round(@as(f64, @floatFromInt(rgba.a)) * self.painting.opacity));
+        return if (rgba.a == 0) 0 else pack(rgba);
+    }
+
+    // Only backgrounds take it: text that fades in on scroll is content.
+    fn ownOpacity(self: *BoxCollector, el: *Element, style_manager: *StyleManager) f64 {
+        const value = self.declared(el, .opacity, style_manager) orelse return 1;
+        const percent = std.mem.endsWith(u8, value, "%");
+        const number = std.fmt.parseFloat(f64, if (percent) value[0 .. value.len - 1] else value) catch return 1;
+        if (std.math.isNan(number)) {
+            return 1;
+        }
+        return std.math.clamp(if (percent) number / 100 else number, 0, 1);
+    }
+
+    fn isTransformed(self: *BoxCollector, el: *Element, style_manager: *StyleManager) bool {
+        if (self.colors == false or style_manager.mayTranslate(el) == false) {
+            return false;
+        }
+        for ([_]properties.Id{ .transform, .translate }) |id| {
+            const value = self.declared(el, id, style_manager) orelse continue;
+            for ([_][]const u8{ "none", "initial", "unset", "revert", "revert-layer" }) |keyword| {
+                if (std.ascii.eqlIgnoreCase(value, keyword)) break;
+            } else return true;
+        }
+        return false;
+    }
+
+    fn declared(self: *BoxCollector, el: *Element, id: properties.Id, style_manager: *StyleManager) ?[]const u8 {
+        const value = style_manager.cascadedValue(self.arena, el, id) orelse return null;
+        return std.mem.trim(u8, value, &std.ascii.whitespace);
+    }
+
+    fn pack(rgba: RGBA) u32 {
+        return @as(u32, rgba.a) << 24 | @as(u32, rgba.r) << 16 | @as(u32, rgba.g) << 8 | rgba.b;
+    }
+
+    // The boxes, layer by layer: the background of the box that makes it,
+    // the layers below its flow, its backgrounds, its floats, its text, the
+    // layers above.
+    fn paintOrder(self: *BoxCollector) Error![]const LpBox {
+        const Step = struct {
+            layer: u32,
+            next_child: u32 = 0,
+            stage: enum { below, floats, above } = .below,
+        };
+        const arena = self.arena;
+        const layers = self.layers.items;
+        var out: std.ArrayList(LpBox) = try .initCapacity(arena, self.boxes.items.len + 1);
+        if (self.canvas != 0) {
+            out.appendAssumeCapacity(.{ .x = 0, .y = 0, .width = 0, .height = 0, .spans = &.{}, .spans_len = 0, .font_size = 0, .flags = BOX_CANVAS, .background = self.canvas });
+        }
+
+        var steps: std.ArrayList(Step) = .empty;
+        try steps.append(arena, .{ .layer = 0 });
+        while (steps.items.len > 0) {
+            const step = &steps.items[steps.items.len - 1];
+            const layer = &layers[step.layer];
+            const children = layer.children.items;
+            if (step.stage == .below and step.next_child == 0) {
+                if (layer.background) |background| {
+                    try out.append(arena, background);
+                }
+                // Stable: tree order within a level
+                std.mem.sort(u32, children, layers, struct {
+                    fn lessThan(all: []const Layer, a: u32, b: u32) bool {
+                        return all[a].level < all[b].level;
+                    }
+                }.lessThan);
+            }
+            if (step.next_child < children.len) {
+                const child = children[step.next_child];
+                const level = layers[child].level;
+                const ready = switch (step.stage) {
+                    .below => level < Layer.FLOAT,
+                    .floats => level == Layer.FLOAT,
+                    .above => true,
+                };
+                if (ready) {
+                    step.next_child += 1;
+                    try steps.append(arena, .{ .layer = child });
+                    continue;
+                }
+            }
+            switch (step.stage) {
+                .below => {
+                    try out.appendSlice(arena, layer.backgrounds.items);
+                    step.stage = .floats;
+                },
+                .floats => {
+                    for (layer.boxes.items) |index| {
+                        try out.append(arena, self.boxes.items[index]);
+                    }
+                    step.stage = .above;
+                },
+                .above => _ = steps.pop(),
+            }
+        }
+        return out.items;
     }
 
     fn isStackedItem(el: *Element, style_manager: *StyleManager) bool {
@@ -1467,11 +1758,13 @@ const BoxCollector = struct {
             .inline_element => |inline_el| {
                 self.applyStyle(inline_el.style, -1);
                 self.hidden = inline_el.hidden;
+                self.painting = inline_el.painting;
             },
             .box => |b| {
                 self.applyStyle(b.style, -1);
                 self.hidden = b.hidden;
                 try self.endSegment(self.segment());
+                self.painting = b.painting;
                 _ = self.segments.pop();
                 if (b.breaks) {
                     const child = self.boxes.items[b.index];
@@ -1497,7 +1790,8 @@ const BoxCollector = struct {
         var flags: u32 = 0;
         if (self.bold > 0) flags |= SPAN_BOLD;
         if (self.italic > 0) flags |= SPAN_ITALIC;
-        if (self.link > 0) flags |= SPAN_UNDERLINE | SPAN_HAS_COLOR;
+        if (self.link > 0) flags |= SPAN_UNDERLINE;
+        if (self.painting.color != null) flags |= SPAN_HAS_COLOR;
         if (self.mono > 0 or self.pre > 0) flags |= SPAN_MONO;
         if (self.hidden) flags |= SPAN_HIDDEN;
         return flags;
@@ -1532,8 +1826,7 @@ const BoxCollector = struct {
     fn append(self: *BoxCollector, seg: *Segment, text: []const u8) Error!void {
         if (seg.box == null) {
             // Text after a block child: a box of its own below it
-            seg.box = @intCast(self.boxes.items.len);
-            try self.boxes.append(self.arena, .{
+            seg.box = try self.addBox(.{
                 .x = seg.x,
                 .y = seg.next_y,
                 .width = seg.width,
@@ -1545,10 +1838,12 @@ const BoxCollector = struct {
             });
         }
         const flags = self.currentFlags();
-        if (self.text.items.len > seg.text_start and flags != seg.text_flags) {
+        const text_color = self.painting.color orelse 0;
+        if (self.text.items.len > seg.text_start and (flags != seg.text_flags or text_color != seg.text_color)) {
             try self.flushSpan(seg);
         }
         seg.text_flags = flags;
+        seg.text_color = text_color;
         try self.text.appendSlice(self.arena, text);
     }
 
@@ -1559,7 +1854,7 @@ const BoxCollector = struct {
             .text = copy.ptr,
             .len = copy.len,
             .flags = seg.text_flags,
-            .color = if (seg.text_flags & SPAN_HAS_COLOR != 0) LINK_COLOR else 0,
+            .color = seg.text_color,
             .href = "",
             .href_len = 0,
         });
@@ -1639,6 +1934,8 @@ test "browser.screenshot: rust abi matches" {
         .box_clip = BOX_CLIP,
         .box_nowrap = BOX_NOWRAP,
         .box_clip_lines = BOX_CLIP_LINES,
+        .box_background = @offsetOf(LpBox, "background"),
+        .box_canvas = BOX_CANVAS,
 
         .opts_size = @sizeOf(LpRenderOpts),
         .opts_align = @alignOf(LpRenderOpts),
@@ -2579,4 +2876,179 @@ pub fn testFallbackFont(arena: Allocator) ![]const u8 {
         try w.splatByteAll(0, std.mem.alignForward(usize, t.data.len, 4) - t.data.len);
     }
     return aw.written();
+}
+
+// The backgrounds and texts of a layout render, in paint order
+fn paintedBoxes(frame: *Frame, arena: Allocator) ![]const u8 {
+    const boxes = try collectBoxes(arena, .{ .root = frame.document.asNode() }, .{ .width = 400, .mode = .layout }, frame);
+    var out: std.Io.Writer.Allocating = .init(arena);
+    for (boxes) |b| {
+        if (b.flags & BOX_CANVAS != 0) {
+            try out.writer.print("canvas {x:0>8}\n", .{b.background});
+        } else if (b.background != 0) {
+            try out.writer.print("{x:0>8} {d},{d} {d}x{d}\n", .{ b.background, b.x, b.y, b.width, b.height });
+        }
+        for (b.spans[0..b.spans_len]) |span| {
+            try out.writer.print("{s}", .{span.text[0..span.len]});
+            if (span.flags & SPAN_HAS_COLOR != 0) {
+                try out.writer.print("|{x:0>6}", .{span.color});
+            }
+            try out.writer.writeByte('\n');
+        }
+    }
+    return out.written();
+}
+
+fn expectPainted(expected: []const u8, body_style: []const u8, html: []const u8) !void {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+    const body = try layoutTestBody(frame, html);
+    try body.as(Element).setAttributeSafe(comptime .wrap("style"), .wrap(body_style), frame);
+    try testing.expectEqual(expected, try paintedBoxes(frame, testing.arena_allocator));
+}
+
+test "browser.screenshot: layout backgrounds" {
+    try expectPainted(
+        \\canvas ff101820
+        \\ffff0000 0,0 100x20
+        \\ff0000ff 0,30 40x10
+        \\8000ff00 0,20 50x10
+        \\
+    , "margin: 0; background: #101820",
+        \\<div style="width: 100px; height: 20px; background: red"></div>
+        \\<div style="width: 50px; height: 10px; background-color: lime; opacity: 0.5"></div>
+        \\<div style="width: 40px; height: 10px; color: blue; background-color: currentcolor"></div>
+        \\<div style="height: 10px; background: red; visibility: hidden"></div>
+        \\<div style="height: 10px; opacity: 0"><p style="margin: 0; height: 5px; background: red"></p></div>
+    );
+}
+
+test "browser.screenshot: layout text colors" {
+    try expectPainted(
+        \\one |ff0000
+        \\two |0000ff
+        \\three|ff0000
+        \\link|1a0dab
+        \\own|008000
+        \\same|ff0000
+        \\clear|ff0000
+        \\button
+        \\
+    , "margin: 0; color: red",
+        \\<div>one <span style="color: blue">two</span> three</div>
+        \\<div><a href="/a">link</a></div>
+        \\<div><a href="/a" style="color: green">own</a></div>
+        \\<div><a href="/a" style="color: inherit">same</a></div>
+        \\<div style="color: transparent">clear</div>
+        \\<button>button</button>
+    );
+}
+
+test "browser.screenshot: layout paint order" {
+    // z-index: -1 below the flow, a float above its backgrounds, then the
+    // text, then what's positioned
+    try expectPainted(
+        \\ff000001 0,0 10x10
+        \\ff000002 0,0 400x20
+        \\ff000003 0,0 30x10
+        \\text
+        \\ff000004 0,0 10x10
+        \\ff000005 0,0 10x10
+        \\inside
+        \\ff000006 0,0 10x10
+        \\
+    , "margin: 0",
+        \\<div style="position: absolute; top: 0; left: 0; z-index: 2; width: 10px; height: 10px; background: #000006"></div>
+        \\<div style="position: absolute; top: 0; left: 0; width: 10px; height: 10px; background: #000004"></div>
+        \\<div style="position: absolute; top: 0; left: 0; z-index: 1; width: 10px; height: 10px; background: #000005"><div style="position: relative; z-index: 9">inside</div></div>
+        \\<div style="float: left; width: 30px; height: 10px; background: #000003"></div>
+        \\<div style="width: 400px; height: 20px; background: #000002">text</div>
+        \\<div style="position: absolute; top: 0; left: 0; z-index: -1; width: 10px; height: 10px; background: #000001"></div>
+    );
+}
+
+test "browser.screenshot: layout stacking contexts without a position" {
+    // A flex item's z-index
+    try expectPainted(
+        \\ff000002 50,0 100x10
+        \\ff000001 0,0 100x10
+        \\over
+        \\
+    , "margin: 0",
+        \\<div style="display: flex">
+        \\<div style="width: 100px; height: 10px; flex-shrink: 0; z-index: 2; background: #000001">over</div>
+        \\<div style="width: 100px; height: 10px; flex-shrink: 0; margin-left: -50px; background: #000002"></div>
+        \\</div>
+    );
+    // A negative z-index stays inside an opacity or a transform
+    const inside = "width: 100px; height: 10px; background: #000001\"><div style=\"position: relative; z-index: -1; width: 10px; height: 10px; background: #000002\">in</div></div>";
+    try expectPainted(
+        \\80000001 0,0 100x10
+        \\80000002 0,0 10x10
+        \\in
+        \\
+    , "margin: 0", "<div style=\"opacity: 0.5; " ++ inside);
+    try expectPainted(
+        \\ff000001 0,0 100x10
+        \\ff000002 0,0 10x10
+        \\in
+        \\
+    , "margin: 0", "<div style=\"transform: scale(1); " ++ inside);
+    try expectPainted(
+        \\ff000002 0,0 10x10
+        \\in
+        \\ff000001 0,0 100x10
+        \\
+    , "margin: 0", "<div style=\"transform: none; " ++ inside);
+}
+
+test "browser.screenshot: layout backgrounds stay inside the overflow above them" {
+    try expectPainted(
+        \\ff000001 0,0 400x30
+        \\ff000003 0,0 20x90
+        \\
+    , "margin: 0",
+        \\<div style="width: 400px; height: 30px; overflow: hidden">
+        \\<div style="height: 100px; background: #000001"></div>
+        \\<div style="height: 50px; background: #000002"></div>
+        \\<div style="position: absolute; top: 0; left: 0; width: 20px; height: 90px; background: #000003"></div>
+        \\</div>
+        \\<div style="height: 0; overflow: hidden"><div style="height: 80px; background: #000004"></div></div>
+    );
+}
+
+test "browser.screenshot: layout png keeps text legible" {
+    const Render = struct {
+        fn draw(html: []const u8) ![]const u8 {
+            const frame = try testing.createFrame();
+            defer testing.test_session.closeAllPages();
+            _ = try layoutTestBody(frame, html);
+            var aw: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+            _ = try png(testing.arena_allocator, .{ .root = frame.document.asNode() }, .{ .width = 320, .mode = .layout }, &aw.writer, frame);
+            return aw.written();
+        }
+    };
+    // White text on the white left by an image that isn't drawn
+    const plain = try Render.draw("<div>hero</div>");
+    try testing.expectEqual(true, std.mem.eql(u8, plain, try Render.draw("<div style='color: white; background: url(a.png)'>hero</div>")));
+    try testing.expectEqual(false, std.mem.eql(u8, plain, try Render.draw("<div style='color: #999'>hero</div>")));
+
+    // Faint text stays as the page has it, but not an image's alt
+    const alt = "<div style='background: black; color: COLOR'><img alt='hero' style='width: 200px; height: 40px'></div>";
+    const faint = "<div style='background: black; color: COLOR'>hero</div>";
+    const Color = struct {
+        fn set(comptime html: []const u8, comptime value: []const u8) []const u8 {
+            const at = comptime std.mem.indexOfScalar(u8, html, 'C').?;
+            return html[0..at] ++ value ++ html[at + "COLOR".len ..];
+        }
+    };
+    try testing.expectEqual(true, std.mem.eql(u8, try Render.draw(Color.set(alt, "white")), try Render.draw(Color.set(alt, "#333"))));
+    try testing.expectEqual(false, std.mem.eql(u8, try Render.draw(Color.set(faint, "white")), try Render.draw(Color.set(faint, "#333"))));
+
+    // What's behind it is a sibling's
+    const sibling = "<div style='position: absolute; top: 0; left: 0; width: 320px; height: 60px; background: #111'></div><div style='position: absolute; top: 0; left: 0; ";
+    const text = "'>hero</div>";
+    const white = try Render.draw(sibling ++ "color: white" ++ text);
+    try testing.expectEqual(true, std.mem.eql(u8, white, try Render.draw(sibling ++ "color: #111" ++ text)));
+    try testing.expectEqual(true, std.mem.eql(u8, white, try Render.draw(sibling ++ text)));
 }

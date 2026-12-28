@@ -92,12 +92,13 @@ pub struct LpBlock {
     pub flags: u8,
 }
 
-/// The box's edges are drawn: without backgrounds or borders, the outline is
-/// what shows where the box is.
+/// The box's edges are drawn: without borders, and often without a
+/// background, the outline is what shows where the box is.
 pub const BOX_OUTLINE: u32 = 1 << 0;
 
-/// The box's text is drawn only where it fits inside the box: whole lines
-/// and glyphs, the rest left out.
+/// The box's text is an image's alt, standing in for its pixels: drawn only
+/// where it fits inside the box (whole lines and glyphs, the rest left out),
+/// and always in a color that reads well there.
 pub const BOX_CLIP: u32 = 1 << 1;
 
 /// The box's text breaks only at its newlines, not at the box's width
@@ -110,10 +111,13 @@ pub const BOX_NOWRAP: u32 = 1 << 2;
 /// shouldn't be lost).
 pub const BOX_CLIP_LINES: u32 = 1 << 3;
 
+/// Not a box: its background is the canvas's, behind everything.
+pub const BOX_CANVAS: u32 = 1 << 4;
+
 /// A box placed by the page's own layout (`lp_render_boxes_png`), in CSS px
 /// from the top-left of the output. Its text starts at the box's top-left
 /// corner and wraps at its width (unless BOX_NOWRAP), but isn't clipped to
-/// it unless BOX_CLIP or BOX_CLIP_LINES.
+/// it unless BOX_CLIP or BOX_CLIP_LINES. Boxes are drawn in the order given.
 #[repr(C)]
 pub struct LpBox {
     pub x: f32,
@@ -124,6 +128,8 @@ pub struct LpBox {
     pub spans_len: usize,
     pub font_size: f32,
     pub flags: u32,
+    /// 0xAARRGGBB
+    pub background: u32,
 }
 
 /// The bytes belong to the caller and must outlive the renderer and every
@@ -341,6 +347,8 @@ pub struct LpAbi {
     pub box_clip: u32,
     pub box_nowrap: u32,
     pub box_clip_lines: u32,
+    pub box_background: u32,
+    pub box_canvas: u32,
 
     pub opts_size: u32,
     pub opts_align: u32,
@@ -500,6 +508,8 @@ pub unsafe extern "C" fn lp_render_abi(out: *mut LpAbi) {
         box_clip: BOX_CLIP,
         box_nowrap: BOX_NOWRAP,
         box_clip_lines: BOX_CLIP_LINES,
+        box_background: offset_of!(LpBox, background) as u32,
+        box_canvas: BOX_CANVAS,
 
         opts_size: size_of::<LpRenderOpts>() as u32,
         opts_align: align_of::<LpRenderOpts>() as u32,
@@ -1100,6 +1110,8 @@ struct BoxItem {
     /// How far a glyph can reach past its line box
     slop: f32,
     outline: bool,
+    /// 0xAARRGGBB
+    background: u32,
     fit: Option<Fit>,
     text: Option<Layout<Rgba>>,
 }
@@ -1122,6 +1134,115 @@ impl Rgba {
     fn packed(self) -> u32 {
         (self.0 as u32) << 16 | (self.1 as u32) << 8 | self.2 as u32
     }
+
+    /// From 0xAARRGGBB
+    fn unpacked(argb: u32) -> Rgba {
+        Rgba(
+            (argb >> 16) as u8,
+            (argb >> 8) as u8,
+            argb as u8,
+            (argb >> 24) as u8,
+        )
+    }
+
+    /// `self` painted over an opaque color
+    fn over(self, below: Rgba) -> Rgba {
+        let a = self.3 as u32;
+        let mix =
+            |top: u8, under: u8| ((top as u32 * a + under as u32 * (255 - a) + 127) / 255) as u8;
+        Rgba(
+            mix(self.0, below.0),
+            mix(self.1, below.1),
+            mix(self.2, below.2),
+            0xff,
+        )
+    }
+
+    /// WCAG 2 relative luminance
+    fn luminance(self) -> f32 {
+        let linear = |c: u8| {
+            let c = c as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(self.0) + 0.7152 * linear(self.1) + 0.0722 * linear(self.2)
+    }
+
+    /// WCAG 2 contrast ratio, 1 to 21
+    fn contrast(self, other: Rgba) -> f32 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// The color to draw text of this color in on `backdrop`: itself, unless
+    /// it can't be told apart from it. Images and gradients aren't drawn, so
+    /// text meant for one can end up on a background of its own color.
+    fn legible_on(self, backdrop: Rgba, min_contrast: f32) -> Rgba {
+        if self.contrast(backdrop) >= min_contrast {
+            self
+        } else if TEXT_COLOR.contrast(backdrop) >= WHITE.contrast(backdrop) {
+            TEXT_COLOR
+        } else {
+            WHITE
+        }
+    }
+}
+
+/// What the backgrounds drawn so far add up to, a color per cell: what a
+/// box's text is about to be drawn on.
+struct Backdrop {
+    canvas: Rgba,
+    /// Device px per side
+    cell: f32,
+    columns: usize,
+    max_rows: usize,
+    /// Row by row, down to the lowest one filled
+    cells: Vec<Rgba>,
+}
+
+impl Backdrop {
+    fn new(raster_w: f32, raster_h: f32, scale: f32) -> Backdrop {
+        let cell = 8.0 * scale.max(1.0);
+        Backdrop {
+            canvas: WHITE,
+            cell,
+            columns: (raster_w / cell).ceil() as usize,
+            max_rows: (raster_h / cell).ceil() as usize,
+            cells: Vec::new(),
+        }
+    }
+
+    /// The cells whose center is in the box
+    fn fill(&mut self, x: f32, y: f32, width: f32, height: f32, color: Rgba) {
+        // A negative float casts to 0
+        let index = |v: f32| (v / self.cell - 0.5).ceil() as usize;
+        let columns = index(x).min(self.columns)..index(x + width).min(self.columns);
+        let rows = index(y)..index(y + height).min(self.max_rows);
+        if columns.is_empty() || rows.is_empty() {
+            return;
+        }
+        if self.cells.len() < rows.end * self.columns {
+            self.cells.resize(rows.end * self.columns, self.canvas);
+        }
+        for row in rows {
+            let start = row * self.columns;
+            for cell in &mut self.cells[start + columns.start..start + columns.end] {
+                *cell = color.over(*cell);
+            }
+        }
+    }
+
+    fn at(&self, x: f32, y: f32) -> Rgba {
+        let column = ((x / self.cell) as usize).min(self.columns - 1);
+        let row = (y / self.cell) as usize;
+        self.cells
+            .get(row * self.columns + column)
+            .copied()
+            .unwrap_or(self.canvas)
+    }
 }
 
 const BASE_SIZE: f32 = 16.0;
@@ -1130,6 +1251,12 @@ const LIST_INDENT: f32 = 24.0;
 const QUOTE_INDENT: f32 = 20.0;
 const PRE_PAD: f32 = 8.0;
 const TEXT_COLOR: Rgba = Rgba(0x1f, 0x1f, 0x1f, 0xff);
+const WHITE: Rgba = Rgba(0xff, 0xff, 0xff, 0xff);
+/// Low on purpose: faint text a page asks for stays faint
+const MIN_CONTRAST: f32 = 1.5;
+/// WCAG AA. The page expects its image to cover the alt, so the color it
+/// ends up with isn't a choice.
+const MIN_ALT_CONTRAST: f32 = 4.5;
 const RULE_COLOR: Rgba = Rgba(0xcc, 0xcc, 0xcc, 0xff);
 const PRE_BG: Rgba = Rgba(0xf4, 0xf4, 0xf4, 0xff);
 /// Box outlines in the layout render
@@ -1502,7 +1629,7 @@ impl Renderer {
 
         let slop = READER_SLOP * scale;
         let pad = PRE_PAD * scale;
-        let rc = encode_bands(Strip::new(opts, content_h), sink, |band, top| {
+        let rc = encode_bands(Strip::new(opts, content_h), WHITE, sink, |band, top| {
             let band_h = band.height() as f32;
             for p in &placed {
                 let oy = p.y * scale - top;
@@ -1584,10 +1711,15 @@ impl Renderer {
         let raster_w = limit.raster_w as f32;
         let keep_below = if measure { 0.0 } else { limit.bottom() as f32 };
 
+        let mut backdrop = Backdrop::new(raster_w, keep_below, scale);
         let mut bottom: f32 = 0.0;
         let mut items: Vec<BoxItem> = Vec::new();
         let mut spans: Vec<Span> = Vec::new();
         for b in boxes {
+            if b.flags & BOX_CANVAS != 0 {
+                backdrop.canvas = Rgba::unpacked(b.background).over(WHITE);
+                continue;
+            }
             let finite = [b.x, b.y, b.width, b.height, b.font_size]
                 .iter()
                 .all(|v| v.is_finite());
@@ -1608,6 +1740,31 @@ impl Renderer {
 
             if !spans_from_ffi(&mut spans, b.spans, b.spans_len) {
                 return (0, RC_INVALID);
+            }
+            if b.background != 0 {
+                backdrop.fill(x, y, width, height, Rgba::unpacked(b.background));
+            }
+            if !spans.is_empty() {
+                // Inside the first glyph
+                let inset = font_size * 0.5 * scale;
+                let behind = backdrop.at(x + inset, y + inset);
+                let min_contrast = if b.flags & BOX_CLIP != 0 {
+                    MIN_ALT_CONTRAST
+                } else {
+                    MIN_CONTRAST
+                };
+                for span in &mut spans {
+                    let wanted = if span.flags & SPAN_HAS_COLOR != 0 {
+                        Rgba::unpacked(span.color | 0xff00_0000)
+                    } else {
+                        TEXT_COLOR
+                    };
+                    let color = wanted.legible_on(behind, min_contrast);
+                    if color != wanted {
+                        span.flags |= SPAN_HAS_COLOR;
+                        span.color = color.packed();
+                    }
+                }
             }
             let fit = if b.flags & BOX_CLIP != 0 {
                 Some(Fit { width, height })
@@ -1649,6 +1806,7 @@ impl Renderer {
                     extent,
                     slop: font_size * BOX_LINE_HEIGHT * scale,
                     outline: b.flags & BOX_OUTLINE != 0,
+                    background: b.background,
                     fit,
                     text,
                 });
@@ -1661,12 +1819,30 @@ impl Renderer {
 
         let mut paint = Paint::default();
         paint.set_color_rgba8(BOX_COLOR.0, BOX_COLOR.1, BOX_COLOR.2, 255);
-        let rc = encode_bands(Strip::new(opts, content_h), sink, |band, top| {
+        let canvas = backdrop.canvas;
+        let rc = encode_bands(Strip::new(opts, content_h), canvas, sink, |band, top| {
             let band_h = band.height() as f32;
             for item in &items {
                 let (x, y) = (item.x, item.y - top);
                 if y - item.slop >= band_h || y + item.extent + item.slop <= 0.0 {
                     continue;
+                }
+                if item.background != 0 {
+                    // Whole pixels, on the raster like the outline's. The
+                    // edges are rounded, not the size: boxes that touch
+                    // still do.
+                    let left = x.round().max(0.0);
+                    let right = (x + item.width).round().min(band.width() as f32);
+                    let upper = (item.y.round() - top).max(0.0);
+                    let lower = ((item.y + item.height).round() - top).min(band_h);
+                    if left < right && upper < lower {
+                        if let Some(rect) = Rect::from_ltrb(left, upper, right, lower) {
+                            let c = Rgba::unpacked(item.background);
+                            let mut fill = Paint::default();
+                            fill.set_color_rgba8(c.0, c.1, c.2, c.3);
+                            band.fill_rect(rect, &fill, Transform::identity(), None);
+                        }
+                    }
                 }
                 if item.outline {
                     let (w, h) = (item.width, item.height);
@@ -1881,8 +2057,13 @@ impl Strip {
 }
 
 /// Streams `strip` to `sink` as PNG, a band of rows at a time: `draw` gets a
-/// white pixmap the raster's width and the raster row its first row is.
-fn encode_bands(strip: Strip, sink: &mut Sink, mut draw: impl FnMut(&mut Pixmap, f32)) -> i32 {
+/// pixmap filled with `canvas`, the raster's width and the raster row its first row is.
+fn encode_bands(
+    strip: Strip,
+    canvas: Rgba,
+    sink: &mut Sink,
+    mut draw: impl FnMut(&mut Pixmap, f32),
+) -> i32 {
     let Some(mut band) = Pixmap::new(strip.raster_w, strip.height.min(BAND_ROWS)) else {
         return RC_NO_RASTER;
     };
@@ -1904,7 +2085,7 @@ fn encode_bands(strip: Strip, sink: &mut Sink, mut draw: impl FnMut(&mut Pixmap,
         let columns = strip.x as usize * 4..(strip.x + strip.width) as usize * 4;
         let mut y = strip.y;
         while y < strip.bottom() {
-            band.fill(Color::WHITE);
+            band.fill(Color::from_rgba8(canvas.0, canvas.1, canvas.2, 0xff));
             draw(&mut band, y as f32);
             let rows = band.height().min(strip.bottom() - y);
             for row in band.data().chunks_exact(stride).take(rows as usize) {
