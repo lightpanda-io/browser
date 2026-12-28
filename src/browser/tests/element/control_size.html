@@ -18,6 +18,7 @@
 <div><input id=file class=bare type=file></div>
 <div><input id=files class=bare type=file multiple></div>
 <div><label id=file_label>A file <input id=file_in_label class=bare type=file></label></div>
+<div><input id=submit_go type=submit value=go><input id=submit_default type=submit><input id=button_empty type=button><input id=button_label type=button value="Click me"></div>
 <div><textarea id=cols20 class=bare></textarea></div>
 <div><textarea id=cols30 class=bare cols=30></textarea></div>
 <div><textarea id=cols40 class=bare cols=40></textarea></div>
@@ -45,6 +46,20 @@
   testing.expectEqual(300, width('percent'));
   testing.expectEqual(400, width('grows'));
   testing.expectEqual(width('wrapped'), width('wrapper'));
+}
+</script>
+
+<script id=buttons>
+{
+  // A button input is as big as its label, or a submit button's default
+  // one, in a button's padding and border: clicks find it. Chrome's are
+  // 30.8, 55.3, 16 and 67.1 wide, 21 tall, its font 13.33px (16px here).
+  for (const [id, width] of [['submit_go', 30.8], ['submit_default', 55.3], ['button_empty', 16], ['button_label', 67.1]]) {
+    const rect = document.getElementById(id).getBoundingClientRect();
+    testing.expectEqual(true, rect.width >= width && rect.width < width * 1.4);
+    testing.expectEqual(true, rect.height >= 21 && rect.height < 28);
+    testing.expectEqual(id, document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2).id);
+  }
 }
 </script>
 
