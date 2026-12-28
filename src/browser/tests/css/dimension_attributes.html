@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body style="margin:0">
+<div id=hidden style="display:none"></div>
+<div id=shown style="width:600px"></div>
+
+<script id=dimension_attributes>
+{
+  // width, height, hspace and vspace attributes map to the properties, in a
+  // display: none subtree too (computed, not laid out). Expected from Chrome.
+  const results = [];
+  const hidden = document.getElementById('hidden');
+  const make = (tag, attrs) => {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    return el;
+  };
+  for (const [tag, attrs, props] of [
+    ['img', { width: '200', height: '20.25e2' }, ['width', 'height']],
+    ['img', { width: '0', height: '50%abc' }, ['width', 'height']],
+    ['img', { hspace: '7', vspace: '10%' }, ['marginLeft', 'marginRight', 'marginTop', 'marginBottom']],
+    ['hr', { width: '   00523   ', height: '9' }, ['width', 'height']],
+    ['embed', { width: '200.7', height: '3in', hspace: '-1' }, ['width', 'height', 'marginLeft']],
+    ['object', { width: '200.%', vspace: '4' }, ['width', 'marginTop']],
+    ['marquee', { width: '12', hspace: '5' }, ['width', 'marginLeft']],
+    ['input', { type: 'image', width: '30', vspace: '2' }, ['width', 'marginTop']],
+    ['input', { width: '30', vspace: '2' }, ['width', 'marginTop']],
+    ['table', { width: '0', height: '0' }, ['width', 'height']],
+    ['td', { width: '0', height: '40' }, ['width', 'height']],
+    ['col', { width: '25%', height: '4' }, ['width', 'height']],
+    ['iframe', { width: '+200', height: '0' }, ['width', 'height']],
+    ['div', { width: '200' }, ['width']],
+  ]) {
+    const el = make(tag, attrs);
+    hidden.appendChild(el);
+    const cs = getComputedStyle(el);
+    results.push(`${tag}:${props.map((p) => cs[p]).join(',')}`);
+    el.remove();
+  }
+  // Laid out: an hr's width and an img's hspace place the boxes
+  const shown = document.getElementById('shown');
+  const hr = make('hr', { width: '200' });
+  const img = make('img', { width: '40', height: '10', hspace: '6' });
+  const span = make('span', {});
+  span.textContent = 'x';
+  shown.append(hr, img, span);
+  results.push(`hr:${getComputedStyle(hr).width},img:${img.offsetLeft - shown.offsetLeft},${getComputedStyle(img).marginLeft}`);
+  testing.expectEqual('img:200px,20.25px|img:0px,50%|img:7px,7px,10%,10%|hr:523px,auto|embed:200.7px,3px,0px|object:200%,4px|marquee:12px,5px|input:30px,2px|input:auto,2px|table:auto,0px|td:auto,40px|col:25%,4px|iframe:auto,0px|div:auto|hr:200px,img:6,6px', results.join('|'));
+}
+</script>

@@ -2774,6 +2774,36 @@
   });
 </script>
 
+<script id=hmac-length-conversion-transfers type=module>
+  const state = await testing.async();
+  // The length of an HMAC import is converted before the key's bytes are read:
+  // a valueOf that transfers keyData leaves an empty key, not the old bytes.
+  const s = crypto.subtle;
+  const keyData = new Uint8Array(64).fill(7);
+  let imported;
+  try {
+    const length = { valueOf() { keyData.buffer.transfer(0); return 512; } };
+    await s.importKey("raw", keyData, { name: "HMAC", hash: "SHA-256", length }, true, ["sign"]);
+    imported = "key";
+  } catch (e) { imported = e.name; }
+
+  // The same for unwrapKey, whose decrypted bytes native calls can overwrite.
+  const kw = await s.generateKey({ name: "AES-KW", length: 256 }, true, ["wrapKey", "unwrapKey"]);
+  const raw = new Uint8Array(64).fill(9);
+  const target = await s.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, true, ["sign"]);
+  const wrapped = await s.wrapKey("raw", target, kw, "AES-KW");
+  const length = { valueOf() { for (let i = 0; i < 10; i++) btoa("x".repeat(200)); return 512; } };
+  const unwrapped = await s.unwrapKey("raw", wrapped, kw, "AES-KW", { name: "HMAC", hash: "SHA-256", length }, true, ["sign"]);
+  const bytes = new Uint8Array(await s.exportKey("raw", unwrapped));
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(0, keyData.length);
+    testing.expectEqual("DataError", imported);
+    testing.expectEqual(raw.join(), bytes.join());
+  });
+</script>
+
 <script id="digest" type=module>
   const state = await testing.async();
   async function hash(algo, data) {

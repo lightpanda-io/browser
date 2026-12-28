@@ -259,7 +259,7 @@ pub fn navigate(cmd: *BiDi.Command, ctx: *Context, opts: NavigateOpts) !void {
     const frame = cmd.bidi.user_context.session.currentFrame() orelse {
         return cmd.sendError("unknown error", "no frame");
     };
-    const encoded_url = URL.resolveNavigation(frame.call_arena, opts.url, .{}) catch {
+    const encoded_url = URL.resolveNavigation(cmd.arena, opts.url, .{}) catch {
         return cmd.sendError("invalid argument", "invalid url");
     };
     return startNavigation(cmd, ctx, frame, encoded_url, .{ .reason = .address_bar, .kind = .{ .push = null } }, opts.wait);

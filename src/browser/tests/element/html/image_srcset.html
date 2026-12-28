@@ -127,6 +127,21 @@
   await check(testing.ORIGIN + "/w320.png");
   img.sizes = "(min-width:1px)500px";
   await check(testing.ORIGIN + "/w640.png");
+  // of any length
+  img.sizes = "calc(" + "1px + ".repeat(100) + "400px)";
+  await check(testing.ORIGIN + "/w640.png");
+  // what's before the length is a condition: a media type isn't one
+  img.sizes = "(max-width: 1px) or (min-width: 1px) 200px, 500px";
+  await check(testing.ORIGIN + "/w320.png");
+  img.sizes = "all 200px, not print 200px, 500px";
+  await check(testing.ORIGIN + "/w640.png");
+  // comments, brackets, escapes and a function left open
+  img.sizes = "[a, 200px] 200px, /* , */ 500px /**/";
+  await check(testing.ORIGIN + "/w640.png");
+  img.sizes = "500\\px, 200px";
+  await check(testing.ORIGIN + "/w640.png");
+  img.sizes = "calc(100px + 400px";
+  await check(testing.ORIGIN + "/w640.png");
   img.srcset = "/half.png " + Math.round(window.innerWidth / 2) + "w, /full.png " + window.innerWidth + "w";
   img.sizes = "50vw";
   await check(testing.ORIGIN + "/half.png");

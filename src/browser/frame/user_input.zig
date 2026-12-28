@@ -1637,11 +1637,22 @@ pub fn outermostEditingHost(target: *Element) ?*Element {
     return host;
 }
 
+/// Focuses `el` for a mouse press or click. Only a press that moves focus
+/// changes how :focus-visible matches, as in Chrome.
+fn focusFromMouse(frame: *Frame, el: *Element, caret: Element.FocusCaret) !void {
+    const owner = el.ownerFrame(frame) orelse return;
+    const doc = owner.document;
+    if (doc._active_element != el and el.isFocusable(owner)) {
+        doc._mouse_focus = true;
+    }
+    return el.focusWith(caret, frame);
+}
+
 /// Mousedown default action. A mousedown outside any focusable element moves
 /// focus to the body.
 fn focusForMouseDown(frame: *Frame, target: *Element, g: Gesture) !void {
     if (outermostEditingHost(target)) |host| {
-        try host.focusWith(.none, frame);
+        try focusFromMouse(frame, host, .none);
         try caretForMouseDown(frame, host, target, g.modifiers.shift);
         return;
     }
@@ -1652,7 +1663,7 @@ fn focusForMouseDown(frame: *Frame, target: *Element, g: Gesture) !void {
         // Unlike sequential focus navigation, a negative tabindex is still
         // mouse-focusable, so any focusable area qualifies.
         if (el.focusTabIndex() != null) {
-            try el.focus(frame);
+            try focusFromMouse(frame, el, .restore);
             if (g.click_count == 3 and g.button == mouse_button.main and g.pointer_id == mouse_pointer_id) {
                 if (el.is(Element.Html.Input)) |input| {
                     // Focus listeners can move focus or detach the input.
@@ -1819,7 +1830,8 @@ const JavascriptUrlTask = struct {
 // target is the element that's being activated. Imagine a span inside an anchor
 // the span is clicked (event_target), but it's the anchor that we're activating
 // (target).
-// user_initiated: a trusted click, for the navigate event it can start.
+// user_initiated: a trusted click, for the navigate event it can start and
+// the :focus-visible state of a label's control.
 pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initiated: bool) !void {
     // TODO: Also support <area> elements when implement
     const element = target.is(Element) orelse return;
@@ -1890,9 +1902,14 @@ pub fn handleClick(frame: *Frame, target: *Node, event_target: *Node, user_initi
                 // label (into an infinite loop)
                 return;
             }
-            try control.focus(frame);
+            if (control.isDisabled()) return;
+            if (user_initiated) {
+                try focusFromMouse(frame, control, .restore);
+            } else {
+                try control.focus(frame);
+            }
             const control_html = control.is(Element.Html) orelse return;
-            try control_html.click(frame);
+            try control_html.clickWithTrusted(frame, user_initiated);
         },
         .generic => {
             switch (html_element.subtype(Element.Html.Generic)._tag) {
@@ -1996,6 +2013,7 @@ pub fn pressKey(frame: *Frame, target: *Element, keydown: *KeyboardEvent, text: 
             .type = frame._type,
         });
     }
+    keyboardModality(frame, keydown);
     const event = keydown.asEvent();
     const t = text orelse return frame._event_manager.dispatchCancelable(target.asEventTarget(), event);
 
@@ -2010,6 +2028,15 @@ pub fn pressKey(frame: *Frame, target: *Element, keydown: *KeyboardEvent, text: 
         log.debug(.frame, "frame.keypress", .{ .err = err });
     };
     return false;
+}
+
+/// A key after a mouse press shows the focus ring again (:focus-visible), as
+/// in Chrome: not a shortcut with Ctrl, Alt or Meta.
+fn keyboardModality(frame: *Frame, keydown: *const KeyboardEvent) void {
+    const doc = frame.document;
+    if (doc._mouse_focus == false or keydown._ctrl_key or keydown._alt_key or keydown._meta_key) return;
+    doc._mouse_focus = false;
+    if (doc._active_element) |active| Frame.change.focusChanged(active, active, frame);
 }
 
 /// The text a key press produces, following Chrome's WebKeyboardEvent.text: the
@@ -2038,7 +2065,7 @@ pub fn typeChar(frame: *Frame, target: *Element, keypress: *KeyboardEvent, text:
         return;
     }
     const is_enter = text.len == 1 and (text[0] == '\r' or text[0] == '\n');
-    if (is_enter and isButton(target)) {
+    if (is_enter and clicksLikeButton(target)) {
         return dispatchKeyboardClick(frame, target);
     }
 
@@ -4879,14 +4906,14 @@ fn dispatchKeyboardClick(frame: *Frame, element: *Element) !void {
 }
 
 // Which elements act on which key, and at which step: a link follows Enter on
-// the keydown, a button clicks on Enter's keypress (typeChar) and on Space's
-// keyup, as do checkboxes and radios for Space.
+// the keydown, a button or a details' summary clicks on Enter's keypress
+// (typeChar) and on Space's keyup, as do checkboxes and radios for Space.
 fn enterFollowsLink(element: *Element) bool {
     const html_element = element.is(Element.Html) orelse return false;
     return html_element._type == .anchor and element.getAttributeInterned("href") != null;
 }
 
-fn isButton(element: *Element) bool {
+fn clicksLikeButton(element: *Element) bool {
     const html_element = element.is(Element.Html) orelse return false;
     if (html_element._type == .button) {
         return true;
@@ -4897,11 +4924,11 @@ fn isButton(element: *Element) bool {
             else => false,
         };
     }
-    return false;
+    return element.isMainSummary();
 }
 
 fn spaceActivates(element: *Element) bool {
-    if (isButton(element)) {
+    if (clicksLikeButton(element)) {
         return true;
     }
     const input = element.is(Element.Html.Input) orelse return false;
@@ -4916,16 +4943,21 @@ fn spaceActivates(element: *Element) bool {
 //   2. then elements with tabindex 0 (or a natively-focusable default), in
 //      document order.
 // Ties within a group break on document order, and Tab wraps around at the ends.
+// A focused element with a negative tabindex isn't a sequential stop; search
+// from its position in document order instead of ranking its tabindex.
 // https://html.spec.whatwg.org/multipage/interaction.html#sequential-focus-navigation
 fn moveFocus(frame: *Frame, forward: bool) !void {
     const document = frame.document;
     const current = document._active_element;
 
-    const current_tab_index = blk: {
+    const raw_tab_index: i32 = blk: {
         const cur = current orelse break :blk 0;
+        if (cur.focusTabIndex()) |tab_index| break :blk tab_index;
         const current_html = cur.is(Element.Html) orelse break :blk 0;
         break :blk current_html.getTabIndex();
     };
+    const dom_order = raw_tab_index < 0;
+    const current_tab_index = if (dom_order) 0 else raw_tab_index;
 
     // Single document-order pass tracking two candidates:
     //   edge   — the global first (forward) / last (backward) focusable element,
@@ -4957,13 +4989,16 @@ fn moveFocus(frame: *Frame, forward: bool) !void {
             continue;
         }
 
-        const past = if (forward) focusOrderBefore(cur, current_tab_index, candidate, candidate_tab_index) else focusOrderBefore(candidate, candidate_tab_index, cur, current_tab_index);
+        // Equal ordering indices select document order, while keeping the
+        // actual tabindex for the sequential wraparound edge above.
+        const order_tab_index = if (dom_order) 0 else candidate_tab_index;
+        const past = if (forward) focusOrderBefore(cur, current_tab_index, candidate, order_tab_index) else focusOrderBefore(candidate, order_tab_index, cur, current_tab_index);
         if (!past) {
             continue;
         }
-        if (chosen == null or focusOrderBefore(candidate, candidate_tab_index, chosen.?, chosen_tab_index) == forward) {
+        if (chosen == null or focusOrderBefore(candidate, order_tab_index, chosen.?, chosen_tab_index) == forward) {
             chosen = candidate;
-            chosen_tab_index = candidate_tab_index;
+            chosen_tab_index = order_tab_index;
         }
     }
 
@@ -5211,6 +5246,77 @@ test "user_input: Shift+click in an editing host extends the selection" {
         \\const s = getSelection();
         \\s.anchorNode.data === 'abc' && s.anchorOffset === 1 && s.focusNode.data === 'defgh' && s.focusOffset === 5
     , null)).isTrue());
+}
+
+test "user_input: a mouse press focuses without :focus-visible, except a text field; a key brings it back" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    var tc: js.TryCatch = undefined;
+    tc.init(&ls.local);
+    defer tc.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.insertAdjacentHTML('afterbegin', '<button id="fv-b">b</button><input id="fv-t"><input id="fv-c" type="checkbox">');
+        \\var fvb = document.getElementById('fv-b'), fvt = document.getElementById('fv-t'), fvc = document.getElementById('fv-c');
+    , null);
+    const button = frame.document.getElementById("fv-b").?;
+    const text = frame.document.getElementById("fv-t").?;
+    try triggerClick(frame, button, .{});
+    try testing.expect((try ls.local.compileAndRun("document.activeElement === fvb && fvb.matches(':focus') && !fvb.matches(':focus-visible')", null)).isTrue());
+    // A script focus after a mouse press doesn't show it either
+    try testing.expect((try ls.local.compileAndRun("fvc.focus(); fvc.matches(':focus') && !fvc.matches(':focus-visible')", null)).isTrue());
+    try triggerClick(frame, text, .{});
+    try testing.expect((try ls.local.compileAndRun("fvt.matches(':focus-visible')", null)).isTrue());
+    try triggerClick(frame, button, .{});
+    try testEditingKey(frame, .{ .key = "c", .ctrlKey = true });
+    try testing.expect((try ls.local.compileAndRun("!fvb.matches(':focus-visible')", null)).isTrue());
+    try testEditingKey(frame, .{ .key = "Shift", .shiftKey = true });
+    try testing.expect((try ls.local.compileAndRun("fvb.matches(':focus-visible') && !fvt.matches(':focus-visible')", null)).isTrue());
+}
+
+test "user_input: a mouse press that doesn't move focus leaves :focus-visible alone" {
+    const page = try testing.pageTest("mcp_actions.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    var tc: js.TryCatch = undefined;
+    tc.init(&ls.local);
+    defer tc.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.insertAdjacentHTML('afterbegin', '<style>#fv-b:focus-visible { outline-offset: 7px }</style><button id="fv-b">b</button><div id="fv-e">e</div><label id="fv-l" for="fv-c">l</label><input id="fv-c" type="checkbox"><label id="fv-hl" for="fv-h">h</label><input id="fv-h" type="checkbox" style="display: none"><select id="fv-s"><option>1</select><input id="fv-d" type="date">');
+        \\var fvb = document.getElementById('fv-b'), fvc = document.getElementById('fv-c'), fvs = document.getElementById('fv-s'), fvd = document.getElementById('fv-d');
+        \\function ring() { return document.activeElement === fvb && fvb.matches(':focus-visible') && getComputedStyle(fvb).outlineOffset === '7px'; }
+    , null);
+    const doc = frame.document;
+
+    // nothing takes focus: a later script focus still shows it
+    try triggerClick(frame, doc.getElementById("fv-e").?, .{});
+    try testing.expect((try ls.local.compileAndRun("fvb.focus(); ring()", null)).isTrue());
+
+    // already focused: matches() and the computed style both keep it
+    try triggerClick(frame, doc.getElementById("fv-b").?, .{});
+    try testing.expect((try ls.local.compileAndRun("ring()", null)).isTrue());
+
+    // a label whose control can't take focus
+    try triggerClick(frame, doc.getElementById("fv-hl").?, .{});
+    try testing.expect((try ls.local.compileAndRun("fvb.focus(); ring()", null)).isTrue());
+
+    // a script's label.click() isn't a mouse press, a user's is
+    try testing.expect((try ls.local.compileAndRun("document.getElementById('fv-l').click(); fvc.matches(':focus-visible')", null)).isTrue());
+    try triggerClick(frame, doc.getElementById("fv-l").?, .{});
+    try testing.expect((try ls.local.compileAndRun("fvc.matches(':focus') && !fvc.matches(':focus-visible')", null)).isTrue());
+
+    try triggerClick(frame, doc.getElementById("fv-s").?, .{});
+    try testing.expect((try ls.local.compileAndRun("fvs.matches(':focus-visible')", null)).isTrue());
+    try triggerClick(frame, doc.getElementById("fv-d").?, .{});
+    try testing.expect((try ls.local.compileAndRun("fvd.matches(':focus-visible')", null)).isTrue());
 }
 
 test "user_input: dispatchTouchEvent a non-passive listener makes touchstart cancelable" {
@@ -6575,6 +6681,67 @@ test "user_input: trusted mouse events stop at a disabled form control" {
     // An untrusted click propagates as usual.
     const synthetic = try (try ls.local.compileAndRun("inner.click(); take()", null)).toStringSliceWithAlloc(testing.arena_allocator);
     try testing.expectString("click@inner click@btn click@document click@window", synthetic);
+}
+
+test "user_input: Enter and Space toggle a details from its focused summary" {
+    const page = try testing.pageTest("element/html/summary_click.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\window.__clicks = [];
+        \\document.addEventListener('click', (e) => window.__clicks.push(e.target.id + ' ' + e.isTrusted + ' ' + e.target.parentElement.open));
+        \\document.getElementById('s_second').tabIndex = 0;
+        \\document.getElementById('s_closed').parentElement.open = false;
+    , null);
+
+    for ([_][:0]const u8{ "s_closed", "s_second" }) |id| {
+        try frame.document.getElementById(id).?.focus(frame);
+        for ([_][2][]const u8{ .{ "Enter", "\r" }, .{ " ", " " } }) |press| {
+            const opts: KeyboardEvent.Options = .{ .key = press[0], .bubbles = true, .cancelable = true };
+            _ = try triggerKeyDown(frame, try KeyboardEvent.initTrusted(comptime .wrap("keydown"), opts, frame), press[1]);
+            try triggerKeyUp(frame, try KeyboardEvent.initTrusted(comptime .wrap("keyup"), opts, frame));
+        }
+    }
+
+    // only the first summary clicks; the listener sees the state before the toggle
+    const clicks = try (try ls.local.compileAndRun("window.__clicks.join()", null)).toStringSliceWithAlloc(testing.arena_allocator);
+    try testing.expectString("s_closed true false,s_closed true true", clicks);
+    try testing.expect((try ls.local.compileAndRun("document.getElementById('s_closed').parentElement.open === false", null)).isTrue());
+}
+
+test "user_input: trusted label click forwards isTrusted and skips disabled control" {
+    const page = try testing.pageTest("element/html/label_click.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\window.__trustedEvents = [];
+        \\document.getElementById('cb_for').addEventListener('click', (e) => {
+        \\  window.__trustedEvents.push(e.isTrusted);
+        \\});
+        \\window.__disabledFocused = false;
+        \\document.getElementById('cb_disabled').addEventListener('focus', () => {
+        \\  window.__disabledFocused = true;
+        \\});
+    , null);
+
+    // User pointer click on label -> forwarded click on control is trusted.
+    try triggerClick(frame, frame.document.getElementById("lab_for").?, .{});
+    // Script .click() on label -> forwarded click on control stays untrusted.
+    _ = try ls.local.compileAndRun("document.getElementById('lab_for').click();", null);
+    // User pointer click on label of disabled control -> no focus, no toggle.
+    try triggerClick(frame, frame.document.getElementById("lab_disabled").?, .{});
+
+    const trusted_json = try (try ls.local.compileAndRun("JSON.stringify(window.__trustedEvents)", null)).toStringSliceWithAlloc(testing.arena_allocator);
+    try testing.expectString("[true,false]", trusted_json);
+    try testing.expect(!(try ls.local.compileAndRun("window.__disabledFocused || document.getElementById('cb_disabled').checked", null)).toBool());
 }
 
 const CaptureTest = struct {

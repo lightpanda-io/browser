@@ -291,11 +291,14 @@ fn createSnapshotContext(
     }
 
     // Re-run attachClass, but specifically targetting the global (Window or WGS)
-    // templates, so that all of these getters/functions which are already defined
-    // on their prototype will now be defined directly on the object.
+    // templates, so that all of these getters/functions are defined directly on
+    // the global object.
     inline for (comptime globalScopeChain(GlobalScopeApi)) |ScopeApi| {
-        // ScopeApi is going to be Window, EventTarget
-        // Or WorkerGlobalState, EventTarget
+        // On a window, only Window's members are the global's own: EventTarget's
+        // stay on EventTarget.prototype (window.addEventListener is inherited).
+        if (comptime isWindow(GlobalScopeApi) and !isWindow(ScopeApi)) continue;
+        // ScopeApi is going to be Window
+        // Or DedicatedWorkerGlobalScope, WorkerGlobalScope, EventTarget
         comptime {
             //
             if (hasGatedMember(ScopeApi)) {
@@ -303,8 +306,7 @@ fn createSnapshotContext(
             }
         }
         const scope_index = comptime bridge.JsApiLookup.getId(ScopeApi);
-        // So we're attaching the Window/EventTarget members (which were already attached
-        // to it's prototype), directly on the global_template.
+        // So we're attaching the members of ScopeApi directly on the global_template.
         attachClass(ScopeApi, true, isolate, templates[scope_index], global_template);
     }
 
@@ -982,10 +984,16 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
     // returns them. See https://console.spec.whatwg.org/#console-namespace.
     // Same with cross-origin objects as their prototype is null.
     const own_properties = isNamespace(JsApi) or bridge.isCrossOrigin(JsApi);
-    const member_template = if (own_properties) instance else prototype;
 
     const decl_names = @typeInfo(JsApi).@"struct".decl_names;
     var has_named_index_getter = false;
+
+    // Web IDL: a [Global] interface's regular attributes and operations are on
+    // the global object itself, not its interface prototype object
+    // (Window.prototype). The flattening pass puts them there. This pass puts
+    // them on the instance template: a Window isn't always a context's global (an
+    // isolated world can read a frame it has no context for, see Local.wrapNew).
+    const is_window_interface = comptime !flatten and isWindow(JsApi);
 
     const wpt_extensions_enabled = lp.build_config.wpt_extensions;
 
@@ -1002,6 +1010,15 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
             }
         }
 
+        // Window's members go on the instance template instead of the prototype.
+        // A context's global doesn't get these: it has its own, from the
+        // flattening pass.
+        // `console` is the exception. createSnapshotContext deletes the global's
+        // own `console` to remove V8's, so the global inherits ours from the
+        // prototype.
+        const on_instance = own_properties or comptime (is_window_interface and !std.mem.eql(u8, name, "console"));
+        const target = define_on orelse if (on_instance) instance else prototype;
+
         switch (definition) {
             bridge.Accessor => {
                 if (value.wpt_only and wpt_extensions_enabled == false) {
@@ -1013,10 +1030,10 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
                     // later in this function.
                     continue;
                 }
-                attachAccessorProperty(name, value, isolate, template, signature, define_on orelse member_template);
+                attachAccessorProperty(name, value, isolate, template, signature, target);
             },
             bridge.FastAccessor => {
-                attachAccessorProperty(name, value, isolate, template, signature, define_on orelse prototype);
+                attachAccessorProperty(name, value, isolate, template, signature, target);
             },
             bridge.Function => {
                 if (value.wpt_only and wpt_extensions_enabled == false) {
@@ -1032,7 +1049,7 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
                 } else {
                     // Web IDL: operations on the interface prototype object
                     // (and mirrored onto [Global] instances) are enumerable.
-                    attachFunctionProperty(name, value, isolate, signature, define_on orelse member_template, v8.None);
+                    attachFunctionProperty(name, value, isolate, signature, target, v8.None);
                 }
             },
             bridge.Indexed => {
@@ -1144,6 +1161,7 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
         const tag = if (@hasDecl(JsApi.Meta, "class_string")) JsApi.Meta.class_string else JsApi.Meta.name;
         const js_value = v8.v8__String__NewFromUtf8(isolate, tag.ptr, v8.kNormal, @intCast(tag.len));
         // Interfaces inherit tags from prototypes; namespaces keep own tags.
+        const member_template = if (own_properties) instance else prototype;
         v8.v8__Template__Set(@ptrCast(member_template), js_name, js_value, v8.ReadOnly + v8.DontEnum);
     }
 
@@ -1164,6 +1182,13 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
     //         v8.v8__ObjectTemplate__SetNamedHandler(instance, &configuration);
     //     }
     // }
+}
+
+// Window's members aren't on its interface prototype object. The worker global
+// scopes are [Global] too, but still have theirs on both the prototype and the
+// global.
+fn isWindow(comptime JsApi: type) bool {
+    return @hasDecl(JsApi, "Meta") and @hasDecl(JsApi.Meta, "name") and std.mem.eql(u8, JsApi.Meta.name, "Window");
 }
 
 // The chain of interface types reachable from a [Global] interface via WebIDL
@@ -1207,8 +1232,9 @@ const unforgeables: []const Unforgeable = blk: {
 // types. But, for globals (window, WGS) it's called twice. The first time, it's
 // called like any other interface. The 2nd time, it's called with flatten == true
 // and define_on != null. This is the "flattening" pass, and it defines all of
-// the functions/accessors on directly on the global instance. Thus, globals have
-// it defined on both their prototype (first pass) and their own instance (2nd pass).
+// the functions/accessors directly on the global instance. Thus, worker globals
+// have it defined on both their prototype (first pass) and their own instance (2nd
+// pass). For Window, the first pass uses the instance template, not the prototype.
 fn attachFunctionProperty(comptime name: [:0]const u8, value: bridge.Function, isolate: *v8.Isolate, signature: anytype, target: anytype, attribute: v8.PropertyAttribute) void {
     // For non-static functions, use the signature to validate the
     // receiver, unless the operation has to reject rather than throw.

@@ -94,6 +94,9 @@ _current_script: ?*Element.Html.Script = null,
 _current_script_is_module: bool = false,
 _ids: IdMap,
 _active_element: ?*Element = null,
+// Whether a mouse press last moved focus, and no key since: the focused element
+// then matches :focus-visible only for some controls, as in Chrome.
+_mouse_focus: bool = false,
 _style_sheets: ?*StyleSheetList = null,
 _implementation: ?*DOMImplementation = null,
 _fonts: ?*FontFaceSet = null,
@@ -1800,13 +1803,11 @@ fn writeInternal(self: *Document, text: []const []const u8, append_newline: bool
     const html = blk: {
         var joined: std.ArrayList(u8) = .empty;
         for (text) |str| {
-            // Scratch buffer, consumed synchronously below. Keep it on the
-            // active (calling) frame's call_arena: a script run by the parse
-            // could reset the document frame's call_arena underfoot.
-            try joined.appendSlice(call_frame.call_arena, str);
+            // Not local_arena: the parse can run scripts.
+            try joined.appendSlice(frame.call_arena, str);
         }
         if (append_newline) {
-            try joined.append(call_frame.call_arena, '\n');
+            try joined.append(frame.call_arena, '\n');
         }
         break :blk joined.items;
     };

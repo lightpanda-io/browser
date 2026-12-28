@@ -1134,10 +1134,6 @@ pub const IsolatedWorld = struct {
     const FrameContext = struct {
         frame: *const Frame,
         context: *js.Context,
-        // Per-context, not per-world: the call_arena is reset when a context's
-        // call depth returns to 0, which would free the data of another frame's
-        // in-flight call if they shared one.
-        call_arena: *lp.Arena,
     };
 
     pub fn deinit(self: *IsolatedWorld) void {
@@ -1173,13 +1169,9 @@ pub const IsolatedWorld = struct {
         lp.assert(self.contextFor(frame) == null, "IsolatedWorld.createContext duplicate", .{ .frame_id = frame._frame_id });
 
         const browser = self.browser;
-        const call_arena = try browser.arena_factory.acquire("IsolatedWorld.call_arena");
-        errdefer call_arena.release();
-
         const ctx = try browser.env.createContext(frame, .{
             .identity = &self.identity,
             .identity_arena = self.arena.allocator(),
-            .call_arena = call_arena.allocator(),
             .debug_name = "IsolatedContext",
             .main_world = frame.main_js,
         });
@@ -1189,7 +1181,6 @@ pub const IsolatedWorld = struct {
         try self.contexts.append(self.arena.allocator(), .{
             .frame = frame,
             .context = ctx,
-            .call_arena = call_arena,
         });
         return ctx;
     }
@@ -1197,7 +1188,7 @@ pub const IsolatedWorld = struct {
     pub fn removeContext(self: *IsolatedWorld, frame: *const Frame) void {
         for (self.contexts.items, 0..) |fc, i| {
             if (fc.frame == frame) {
-                self.destroyFrameContext(fc);
+                self.browser.env.destroyContext(fc.context);
                 _ = self.contexts.swapRemove(i);
                 return;
             }
@@ -1206,18 +1197,13 @@ pub const IsolatedWorld = struct {
 
     pub fn removeAllContexts(self: *IsolatedWorld) void {
         for (self.contexts.items) |fc| {
-            self.destroyFrameContext(fc);
+            self.browser.env.destroyContext(fc.context);
         }
         self.contexts.clearRetainingCapacity();
 
         // The page's objects are going away with the root frame; wrappers
         // keyed by their addresses must not survive to alias a new page's.
         self.identity.deinit();
-    }
-
-    fn destroyFrameContext(self: *IsolatedWorld, fc: FrameContext) void {
-        self.browser.env.destroyContext(fc.context);
-        fc.call_arena.release();
     }
 };
 

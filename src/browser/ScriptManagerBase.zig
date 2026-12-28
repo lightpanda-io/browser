@@ -1076,7 +1076,7 @@ pub const Script = struct {
         // checkpoint though (empty JS stack): a script executing because a
         // running script inserted it must not drain the queue mid-task -
         // e.g. its own insertion record must survive for takeRecords().
-        if (frame.js.call_depth == 0 and self.microtask_pre_execute) {
+        if (frame.js.env.call_depth == 0 and self.microtask_pre_execute) {
             local.runMicrotasks();
         }
 
@@ -1130,7 +1130,7 @@ pub const Script = struct {
             return;
         }
 
-        defer if (frame.js.call_depth == 0) {
+        defer if (frame.js.env.call_depth == 0) {
             local.runMacrotasks();
         };
 

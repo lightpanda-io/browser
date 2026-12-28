@@ -566,9 +566,9 @@ pub fn reportException(self: *Window, thrown: js.Thrown) !void {
     // or an "error" listener). At call_depth 0 that call resets the
     // call_arena, which holds the location below and may hold the reporting
     // code's own data (e.g. a dispatch's snapshot of its targets).
-    const call_depth = frame.js.call_depth;
-    frame.js.call_depth = call_depth + 1;
-    defer frame.js.call_depth = call_depth;
+    const env = frame.js.env;
+    env.call_depth += 1;
+    defer env.call_depth -= 1;
 
     const message = err.toStringSlice() catch "Unknown error";
     const location = thrown.errorLocation(frame.call_arena) catch js.Value.ErrorLocation{};
@@ -1332,9 +1332,9 @@ pub const JsApi = struct {
     pub const document = bridge.accessor(Window.getDocument, null, .{ .cache = .{ .internal = 1 }, .deletable = false });
     pub const console = bridge.accessor(Window.getConsole, Window.setConsole, .{});
 
-    pub const top = bridge.accessor(Window.getTop, null, .{});
+    pub const top = bridge.accessor(Window.getTop, null, .{ .deletable = false });
     pub const self = bridge.accessor(Window.getWindow, Window.setSelf, .{});
-    pub const window = bridge.accessor(Window.getWindow, null, .{});
+    pub const window = bridge.accessor(Window.getWindow, null, .{ .deletable = false });
     pub const parent = bridge.accessor(Window.getParent, Window.setParent, .{});
     pub const navigator = bridge.accessor(Window.getNavigator, null, .{});
     pub const clientInformation = bridge.accessor(Window.getNavigator, Window.setClientInformation, .{});

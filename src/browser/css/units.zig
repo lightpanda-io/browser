@@ -27,12 +27,20 @@
 
 const std = @import("std");
 
+const text_measure = @import("../text_measure.zig");
+
+/// A ch in em: the width layout gives a "0", so 10 digits fit in 10ch
+pub const ch_factor = text_measure.char_width;
+
 pub const Unit = enum {
     none, // bare number, no suffix
     percentage,
     em,
     rem,
     ex,
+    rex,
+    ch,
+    rch,
     px,
     cm,
     mm,
@@ -74,8 +82,11 @@ const suffixes = [_]struct { []const u8, Unit }{
     .{ "rad", .rad },
     .{ "%", .percentage },
     .{ "rem", .rem },
+    .{ "rex", .rex },
+    .{ "rch", .rch },
     .{ "em", .em },
     .{ "ex", .ex },
+    .{ "ch", .ch },
     .{ "px", .px },
     .{ "cm", .cm },
     .{ "mm", .mm },
@@ -172,6 +183,10 @@ test "css units: parse" {
     try testing.expectEqual(Parsed{ .value = 2.54, .unit = .cm }, try parse("2.54cm"));
     try testing.expectEqual(Parsed{ .value = 1.5, .unit = .em }, try parse("1.5EM"));
     try testing.expectEqual(Parsed{ .value = 2, .unit = .rem }, try parse("2rem"));
+    try testing.expectEqual(Parsed{ .value = 64, .unit = .ch }, try parse("64ch"));
+    try testing.expectEqual(Parsed{ .value = 10, .unit = .rch }, try parse("10rch"));
+    try testing.expectEqual(Parsed{ .value = 4, .unit = .ex }, try parse("4ex"));
+    try testing.expectEqual(Parsed{ .value = 6, .unit = .rex }, try parse("6rex"));
     try testing.expectEqual(Parsed{ .value = 90, .unit = .deg }, try parse("90deg"));
     try testing.expectEqual(Parsed{ .value = 100, .unit = .grad }, try parse("100grad"));
     try testing.expectEqual(Parsed{ .value = 0.5, .unit = .turn }, try parse("0.5turn"));
