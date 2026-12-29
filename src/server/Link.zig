@@ -402,22 +402,14 @@ pub fn shutdown(self: *Link) void {
 const testing = @import("../testing.zig");
 
 test "link: send gives up when the peer stops reading" {
-    if (is_windows) return error.SkipZigTest;
-
-    var pair: [2]posix.socket_t = undefined;
-    if (std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair) != 0) {
-        return error.SocketPairFailed;
-    }
+    const pair = try testing.socketPair();
     // pair[1] is the link's, closed by its deinit
     defer sys_net.close(pair[0]);
 
     const small = std.mem.toBytes(@as(c_int, 4096));
-    try posix.setsockopt(pair[0], posix.SOL.SOCKET, posix.SO.RCVBUF, &small);
-    try posix.setsockopt(pair[1], posix.SOL.SOCKET, posix.SO.SNDBUF, &small);
-
-    const nonblocking = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
-    const flags = try sys_net.fcntl(pair[1], posix.F.GETFL, 0);
-    _ = try sys_net.fcntl(pair[1], posix.F.SETFL, flags | nonblocking);
+    try sys_net.setsockopt(pair[0], posix.SOL.SOCKET, posix.SO.RCVBUF, &small);
+    try sys_net.setsockopt(pair[1], posix.SOL.SOCKET, posix.SO.SNDBUF, &small);
+    try sys_net.setNonBlocking(pair[1]);
 
     var inbox: Inbox = .{};
     defer inbox.deinit();
@@ -436,12 +428,22 @@ test "link: send gives up when the peer stops reading" {
     // Nobody drains pair[0]. send() waits for writability to finish the
     // write; unbounded, that parks the worker forever and, because shutdown
     // only half-closes the read side, hangs the whole process on SIGINT.
-    try testing.expectError(error.Timeout, link.send(payload));
+    //
+    // More than once: Windows takes a whole send, however large, while
+    // there's any room left.
+    const err = while (true) {
+        link.send(payload) catch |err| break err;
+    };
+    try testing.expectEqual(error.Timeout, err);
 
-    // and the run loop's reads share the fd: it must still be non-blocking.
-    // Bit test, not equality: macOS adds an internal bit to F_GETFL after a write.
-    const after = try sys_net.fcntl(pair[1], posix.F.GETFL, 0);
-    try testing.expect(after & nonblocking != 0);
+    // Winsock can't tell whether a socket is non-blocking.
+    if (!is_windows) {
+        // and the run loop's reads share the fd: it must still be non-blocking.
+        // Bit test, not equality: macOS adds an internal bit to F_GETFL after a write.
+        const nonblocking = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
+        const after = try sys_net.fcntl(pair[1], posix.F.GETFL, 0);
+        try testing.expect(after & nonblocking != 0);
+    }
 }
 
 test "link: nested serialization preserves complete frames and recovers from errors" {
@@ -483,18 +485,11 @@ test "link: nested serialization preserves complete frames and recovers from err
 }
 
 test "link: stops reading once the worker's inbox backs up" {
-    if (is_windows) return error.SkipZigTest;
-
-    var pair: [2]posix.socket_t = undefined;
-    if (std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair) != 0) {
-        return error.SocketPairFailed;
-    }
+    const pair = try testing.socketPair();
     // pair[1] is the link's, closed by its deinit
     defer sys_net.close(pair[0]);
 
-    const nonblocking = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
-    const flags = try sys_net.fcntl(pair[1], posix.F.GETFL, 0);
-    _ = try sys_net.fcntl(pair[1], posix.F.SETFL, flags | nonblocking);
+    try sys_net.setNonBlocking(pair[1]);
 
     var inbox: Inbox = .{};
     defer inbox.deinit();

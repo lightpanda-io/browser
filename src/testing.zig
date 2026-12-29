@@ -26,6 +26,7 @@ const libc = @import("sys/libc.zig");
 const libcurl = @import("sys/libcurl.zig");
 
 const log = lp.log;
+const posix = std.posix;
 const Allocator = std.mem.Allocator;
 
 pub const io = std.testing.io;
@@ -55,6 +56,40 @@ pub fn sleepAtLeast(ms: u64) void {
         if (now >= due) return;
         lp.io.sleep(.fromMilliseconds(@intCast(due - now)), .awake) catch {};
     }
+}
+
+/// Two connected stream sockets, both blocking. Windows has no socketpair, so
+/// there it's a TCP connection over loopback. That one delivers before the
+/// write returns too: tests can read without waiting.
+pub fn socketPair() ![2]posix.socket_t {
+    if (is_windows) {
+        const listener = try sys_net.socket(posix.AF.INET, posix.SOCK.STREAM, posix.IPPROTO.TCP);
+        defer sys_net.close(listener);
+        const any_port = sys_net.sockaddrFromAddress(&.{ .ip4 = .loopback(0) });
+        try sys_net.bind(listener, any_port.ptr(), any_port.len);
+        try sys_net.listen(listener, 1);
+
+        const client = try sys_net.connect(&try sys_net.boundAddress(listener));
+        errdefer sys_net.close(client);
+        return .{ client, try sys_net.accept(listener, null, null, 0) };
+    }
+
+    var pair: [2]posix.socket_t = undefined;
+    if (std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair) != 0) {
+        return error.SocketPairFailed;
+    }
+    return pair;
+}
+
+/// How long a read or a write on `socket` blocks at most.
+pub fn setSocketTimeout(socket: posix.socket_t, ms: u31) !void {
+    // Winsock takes milliseconds in a DWORD.
+    const timeout = if (is_windows) std.mem.toBytes(@as(u32, ms)) else std.mem.toBytes(posix.timeval{
+        .sec = ms / 1000,
+        .usec = (ms % 1000) * 1000,
+    });
+    try sys_net.setsockopt(socket, posix.SOL.SOCKET, posix.SO.RCVTIMEO, &timeout);
+    try sys_net.setsockopt(socket, posix.SOL.SOCKET, posix.SO.SNDTIMEO, &timeout);
 }
 
 /// Path of `name` inside a std.testing.tmpDir, relative to the cwd like the
@@ -567,13 +602,6 @@ var test_http_server_thread: ?std.Thread = null;
 var test_ws_server: ?TestWSServer = null;
 var test_ws_server_thread: ?std.Thread = null;
 
-/// The CDP server the tests share. Not started on Windows, where nothing can
-/// wake its loop yet, not even to stop it: see `stop` and `signal` of WSAPoll.
-pub fn cdpServer() !*Server {
-    if (is_windows) return error.SkipZigTest;
-    return test_cdp_server.?;
-}
-
 /// The real port behind 9582, for clients that bypass libcurl's remap.
 pub fn testHttpPort() u16 {
     return test_http_server.?.listener.?.socket.address.getPort();
@@ -723,12 +751,10 @@ test "tests:beforeAll" {
 
     // need to wait for the server to be listening, else tests will fail because
     // they aren't able to connect.
-    if (!is_windows) {
-        var wg: lp.WaitGroup = .{};
-        wg.start();
-        test_cdp_server_thread = try std.Thread.spawn(.{}, serveCDP, .{&wg});
-        wg.wait();
-    }
+    var wg: lp.WaitGroup = .{};
+    wg.start();
+    test_cdp_server_thread = try std.Thread.spawn(.{}, serveCDP, .{&wg});
+    wg.wait();
 }
 
 /// Fixtures address the test servers by fixed ports, but each test process

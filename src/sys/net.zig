@@ -198,12 +198,18 @@ pub fn listen(sock: socket_t, backlog: u31) !void {
     }
 }
 
-/// Windows only. There's no way to read the mode back.
-fn setNonBlocking(sock: socket_t) !void {
-    var nonblocking: windows.ULONG = 1;
-    if (ws2_32.ioctlsocket(sock, ws2_32.FIONBIO, &nonblocking) == ws2_32.SOCKET_ERROR) {
-        return wsaError(ws2_32.WSAGetLastError());
+/// On Windows there's no way to read the mode back.
+pub fn setNonBlocking(sock: socket_t) !void {
+    if (is_windows) {
+        var nonblocking: windows.ULONG = 1;
+        if (ws2_32.ioctlsocket(sock, ws2_32.FIONBIO, &nonblocking) == ws2_32.SOCKET_ERROR) {
+            return wsaError(ws2_32.WSAGetLastError());
+        }
+        return;
     }
+
+    const flags = try fcntl(sock, posix.F.GETFL, 0);
+    _ = try fcntl(sock, posix.F.SETFL, flags | @as(u32, @bitCast(posix.O{ .NONBLOCK = true })));
 }
 
 /// `flags` holds `NONBLOCK` and `CLOEXEC`.
