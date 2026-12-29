@@ -20,6 +20,7 @@ const std = @import("std");
 const lp = @import("lightpanda");
 
 const posix = std.posix;
+const is_windows = @import("builtin").os.tag == .windows;
 const sys_net = @import("sys/net.zig");
 const URL = @import("browser/URL.zig");
 
@@ -50,6 +51,12 @@ pub fn stop(self: *TestHTTPServer) void {
     if (self.listener) |*listener| {
         switch (@import("builtin").target.os.tag) {
             .linux => sys_net.shutdown(listener.socket.handle, .recv) catch {},
+            // std.Io panics when a listener is closed under a pending accept,
+            // so have it accept one last connection.
+            .windows => {
+                const client = sys_net.connect(&listener.socket.address) catch return;
+                sys_net.close(client);
+            },
             else => _ = std.c.close(listener.socket.handle),
         }
     }
@@ -71,6 +78,10 @@ pub fn run(self: *TestHTTPServer, wg: *lp.WaitGroup) !void {
             }
             return err;
         };
+        if (self.shutdown.load(.acquire)) {
+            conn.close(lp.io);
+            return;
+        }
         const thrd = try std.Thread.spawn(.{}, handleConnection, .{ self, conn });
         thrd.detach();
     }
@@ -79,7 +90,8 @@ pub fn run(self: *TestHTTPServer, wg: *lp.WaitGroup) !void {
 fn handleConnection(self: *TestHTTPServer, conn: std.Io.net.Stream) !void {
     defer conn.close(lp.io);
 
-    if (@hasDecl(posix.TCP, "NODELAY")) {
+    // Winsock doesn't know the sockets std.Io opens.
+    if (!is_windows and @hasDecl(posix.TCP, "NODELAY")) {
         posix.setsockopt(conn.socket.handle, posix.IPPROTO.TCP, posix.TCP.NODELAY, &std.mem.toBytes(@as(c_int, 1))) catch {};
     }
 
