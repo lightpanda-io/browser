@@ -1577,6 +1577,7 @@ pub const JsApi = struct {
                 .url = frame.url,
                 .message = message orelse "",
                 .dialog_type = "prompt",
+                .default_prompt = default_text orelse "",
                 .response = &response,
             });
             // Pre-armed promptText wins when present. Otherwise fall back to
