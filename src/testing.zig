@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 const zenai = @import("zenai");
 const http = @import("network/http.zig");
 const sys_net = @import("sys/net.zig");
+const is_windows = @import("builtin").os.tag == .windows;
 const libc = @import("sys/libc.zig");
 const libcurl = @import("sys/libcurl.zig");
 
@@ -553,6 +554,13 @@ var test_http_server_thread: ?std.Thread = null;
 var test_ws_server: ?TestWSServer = null;
 var test_ws_server_thread: ?std.Thread = null;
 
+/// The CDP server the tests share. Not started on Windows, where nothing can
+/// wake its loop yet, not even to stop it: see `stop` and `signal` of WSAPoll.
+pub fn cdpServer() !*Server {
+    if (is_windows) return error.SkipZigTest;
+    return test_cdp_server.?;
+}
+
 /// The real port behind 9582, for clients that bypass libcurl's remap.
 pub fn testHttpPort() u16 {
     return test_http_server.?.listener.?.socket.address.getPort();
@@ -694,10 +702,12 @@ test "tests:beforeAll" {
 
     // need to wait for the server to be listening, else tests will fail because
     // they aren't able to connect.
-    var wg: lp.WaitGroup = .{};
-    wg.start();
-    test_cdp_server_thread = try std.Thread.spawn(.{}, serveCDP, .{&wg});
-    wg.wait();
+    if (!is_windows) {
+        var wg: lp.WaitGroup = .{};
+        wg.start();
+        test_cdp_server_thread = try std.Thread.spawn(.{}, serveCDP, .{&wg});
+        wg.wait();
+    }
 }
 
 /// Fixtures address the test servers by fixed ports, but each test process

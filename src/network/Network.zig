@@ -276,6 +276,8 @@ const HostContext = struct {
 
 const testing = @import("../testing.zig");
 test "Network: easies on separate multis share one DNS cache" {
+    _ = try testing.cdpServer();
+
     const network = &testing.test_app.network;
 
     // curl_easy_perform drives each easy on its own internal multi, so without

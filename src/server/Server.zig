@@ -2385,7 +2385,7 @@ test "server: HTTP session outlives its websocket" {
 }
 
 test "server: HTTP session idle timeout" {
-    const server = testing.test_cdp_server.?;
+    const server = try testing.cdpServer();
     const original = server.session_timeout_ms;
     defer server.session_timeout_ms = original;
     server.session_timeout_ms = 50;
@@ -2411,7 +2411,7 @@ test "server: HTTP session idle timeout" {
 }
 
 test "server: HTTP session idle timeout disabled" {
-    const server = testing.test_cdp_server.?;
+    const server = try testing.cdpServer();
     const original = server.session_timeout_ms;
     defer server.session_timeout_ms = original;
     // what --http-session-timeout 0 gives us
@@ -3521,7 +3521,7 @@ fn deleteHTTPSession(session_id: *const [36]u8, expect_live: bool) !void {
 
 test "server: protocol gate" {
     // The test server serves both; --protocol picks which a real server does.
-    const protocols = &testing.test_cdp_server.?.protocols;
+    const protocols = &(try testing.cdpServer()).protocols;
     defer protocols.* = .{ .cdp = true, .webdriver = true };
 
     protocols.* = .{ .cdp = true };
@@ -3722,7 +3722,7 @@ test "Client: close message" {
 
 test "server: cdp shared browser" {
     // the server reads sharedbrowser once, at init
-    const server = testing.test_cdp_server.?;
+    const server = try testing.cdpServer();
     server.shared_browser = true;
     defer server.shared_browser = false;
     const arena = testing.arena_allocator;
@@ -3832,7 +3832,7 @@ test "server: cdp shared browser" {
 }
 
 test "server: cdp shared browser joined while it starts" {
-    const server = testing.test_cdp_server.?;
+    const server = try testing.cdpServer();
     server.shared_browser = true;
     defer server.shared_browser = false;
     try waitForNoWorkers(.cdp);
@@ -4120,6 +4120,8 @@ const MockCDP = struct {
 };
 
 fn createTestClient() !TestClient {
+    if (is_windows) return error.SkipZigTest;
+
     const address: sys_net.IpAddress = .{ .ip4 = .loopback(testing.test_cdp_port) };
     const socket = try sys_net.connect(&address);
 
@@ -4303,6 +4305,9 @@ const LoopTest = struct {
     // Connects a client and runs the accept the loop would have run,
     // returning the client's end and the Connection the loop now owns.
     fn accept(self: *LoopTest) !struct { posix.socket_t, *Connection } {
+        // needs poll, in pollReadable
+        if (is_windows) return error.SkipZigTest;
+
         const client = try sys_net.connect(&self.address);
         errdefer sys_net.close(client);
         // never block the suite on a response that isn't coming
@@ -4324,6 +4329,8 @@ const LoopTest = struct {
     // or write() returns, the peer's accept queue or read buffer can still be
     // empty. Linux processes it inline, so these tests never waited there.
     fn pollReadable(fd: posix.socket_t) !void {
+        if (is_windows) return error.SkipZigTest;
+
         var pfd = [_]posix.pollfd{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
         if (try posix.poll(&pfd, 1000) == 0) {
             return error.Timeout;

@@ -948,6 +948,9 @@ const TestServer = struct {
     port: u16,
 
     fn start(session_timeout_ms: ?u64) !TestServer {
+        // Winsock has getsockname wait for the accept pending on the same socket.
+        if (is_windows) return error.SkipZigTest;
+
         const http = try HttpServer.init(testing.allocator, testing.test_app, session_timeout_ms);
         errdefer http.deinit();
         const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
