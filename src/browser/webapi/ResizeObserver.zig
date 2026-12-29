@@ -72,7 +72,6 @@ const Size = struct {
     height: f64 = 0,
 };
 
-// TODO: No border (just padding for now)
 const Boxes = struct {
     x: f64 = 0,
     y: f64 = 0,
@@ -94,8 +93,9 @@ const Boxes = struct {
         };
         const scale: f64 = frame.page.getViewport().scale;
         return .{
-            .x = layout.contentStart(target, .width, owner),
-            .y = layout.contentStart(target, .height, owner),
+            // From the padding box
+            .x = layout.contentStart(target, .width, owner) - layout.borderStart(target, .width, owner),
+            .y = layout.contentStart(target, .height, owner) - layout.borderStart(target, .height, owner),
             .content = content,
             .border = .{
                 .width = target.boxAxis(frame, .width),

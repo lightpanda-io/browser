@@ -624,8 +624,14 @@ fn positionedScrollExtent(self: *Document, frame: *Frame) Extent {
             if (!clips.x and !clips.y) continue;
             const clip = layout.boxOrigin(box, frame, frame);
             // A clip on one axis must not hide overflow on the other.
-            if (clips.x) right = std.math.clamp(right, clip.x, clip.x + layout.boxWidth(box, frame));
-            if (clips.y) bottom = std.math.clamp(bottom, clip.y, clip.y + layout.boxHeight(box, frame));
+            if (clips.x) {
+                const start, const end = layout.paddingSpan(box, .width, clip.x, frame);
+                right = std.math.clamp(right, start, end);
+            }
+            if (clips.y) {
+                const start, const end = layout.paddingSpan(box, .height, clip.y, frame);
+                bottom = std.math.clamp(bottom, start, end);
+            }
         }
         if (right <= 0 or bottom <= 0) continue;
         size.width = @max(size.width, @ceil(right));
@@ -1385,7 +1391,7 @@ const HitLevel = struct {
         return clipped;
     }
 
-    // The point is outside the box at `index`, where its scroll containers
+    // The point is outside the padding box of the box at `index`, where its scroll containers
     // show it, on an axis it clips. A box
     // holding the point clips nothing away from it, and most do: their
     // overflow isn't read.
@@ -1396,10 +1402,12 @@ const HitLevel = struct {
         // also counts its own scroll, which moves only its children
         const moved = if (level.facts.contents) level.shift else level.shift.minus(layout.ownScroll(element, owner));
         const top = level.top - moved.y;
-        const y_out = point.y < top or point.y > top + layout.boxHeight(element, owner);
+        const from_y, const to_y = layout.paddingSpan(element, .height, top, owner);
+        const y_out = point.y < from_y or point.y > to_y;
         const x_out = if (point.ignore_x) false else blk: {
             const left = leftOfLevel(levels, index, owner, frame) - moved.x;
-            break :blk point.x < left or point.x > left + element.boxAxis(frame, .width);
+            const from_x, const to_x = layout.paddingSpan(element, .width, left, owner);
+            break :blk point.x < from_x or point.x > to_x;
         };
         if (y_out == false and x_out == false) {
             return false;

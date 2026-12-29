@@ -93,12 +93,11 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
     return width;
 }
 
-// The padding on an axis's two sides together, and the box a declared size
-// is. Borders aren't modelled, so the padding is all there is between a
-// content box and its border box. Every size here is a border box's: the
-// content sits inside it at contentStart.
+// The padding and borders on an axis's two sides together, and the box a
+// declared size is. Every size here is a border box's: the content sits
+// inside it at contentStart.
 const Edges = struct {
-    padding: f64,
+    total: f64,
     border_box: bool,
 
     // A percentage is of the containing block's width. A box's contribution
@@ -113,18 +112,18 @@ const Edges = struct {
             }
             padding = edges.padding.of(containingBlockWidth(el, owner));
         }
-        return .{ .padding = @max(0, padding), .border_box = edges.border_box };
+        return .{ .total = @max(0, padding) + edges.border, .border_box = edges.border_box };
     }
 
-    // A declared size, as the border box's: one narrower than its padding
-    // is all padding
+    // A declared size, as the border box's: one narrower than its edges
+    // is all edges
     fn outer(self: Edges, size: f64) f64 {
-        return if (self.border_box) @max(size, self.padding) else size + self.padding;
+        return if (self.border_box) @max(size, self.total) else size + self.total;
     }
 
     // A border box's size, as the content box's
     fn inner(self: Edges, size: f64) f64 {
-        return @max(0, size - self.padding);
+        return @max(0, size - self.total);
     }
 };
 
@@ -152,25 +151,50 @@ pub fn queryHeight(self: *Element, owner: *Frame) f64 {
     {
         return edges.inner(boxHeight(self, owner));
     }
-    return edges.inner(clampHeight(self, edges.padding, edges, owner));
+    return edges.inner(clampHeight(self, edges.total, edges, owner));
 }
 
 /// How far the box's children start from its left (.width) or top (.height)
-/// edge: its padding on that side. One with no box (display: contents) has
-/// no padding to put them in.
+/// edge: its border and padding on that side. One with no box (display:
+/// contents) has neither to put them in.
 pub fn contentStart(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
-    const padding = style_manager.paddingStart(self, axis);
-    if (padding.fraction == 0 and padding.px == 0) {
+    const edge = style_manager.startEdge(self, axis);
+    const padding = edge.padding;
+    const border = edge.border;
+    if (padding.fraction == 0 and padding.px == 0 and border == 0) {
         return 0;
     }
     if (style_manager.boxElement(self) != self) {
         return 0;
     }
     if (padding.fraction == 0) {
-        return padding.px;
+        return border + padding.px;
     }
-    return @max(0, padding.of(containingBlockWidth(self, owner)));
+    return border + @max(0, padding.of(containingBlockWidth(self, owner)));
+}
+
+/// The box's left (.width) or top (.height) border: how far its padding box
+/// sits inside it.
+pub fn borderStart(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
+    return owner._style_manager.borderWidth(self, if (axis == .width) .left else .top);
+}
+
+/// The size of the box's padding box: its border box less its borders. What
+/// absolutely positioned boxes sit in, and overflow is clipped to.
+pub fn paddingBoxSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
+    const size = switch (axis) {
+        .width => boxWidth(self, owner),
+        .height => boxHeight(self, owner),
+    };
+    return @max(0, size - owner._style_manager.borderSum(self, axis));
+}
+
+/// Where the padding box starts and ends on the axis, for a border box that
+/// starts at `start`
+pub fn paddingSpan(self: *Element, comptime axis: Element.Axis, start: f64, owner: *Frame) [2]f64 {
+    const from = start + borderStart(self, axis, owner);
+    return .{ from, from + paddingBoxSize(self, axis, owner) };
 }
 
 /// The box's margin on one side: its left one moves it from where the flow
@@ -491,7 +515,7 @@ fn endsAtContent(self: *Element, owner: *Frame) bool {
     if (limits.min orelse 0 == 0 and limits.max == null) {
         return true;
     }
-    return height == contentHeight(self, owner) + Edges.of(self, .height, true, owner).padding;
+    return height == contentHeight(self, owner) + Edges.of(self, .height, true, owner).total;
 }
 
 // A block narrower than its containing block: an auto left margin takes the
@@ -553,19 +577,19 @@ fn widthContribution(self: *Element, comptime mode: ContentMode, owner: *Frame) 
     const edges: Edges = .of(self, .width, false, owner);
     const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
         .fixed => |width| edges.outer(width),
-        .shrink, .grow, .intrinsic => @max(own.value, contentWidth(self, mode, owner) + edges.padding),
+        .shrink, .grow, .intrinsic => @max(own.value, contentWidth(self, mode, owner) + edges.total),
         // A control's own size counts, not its children's, except for
         // min-content, where a percentage lets it compress to nothing (CSS
         // Sizing §5.2.2)
         .percent => if (mode != .min and self.getTag().isReplacedOrControl())
-            @max(own.value, contentWidth(self, mode, owner) + edges.padding)
+            @max(own.value, contentWidth(self, mode, owner) + edges.total)
         else
-            edges.padding + if (mode != .full and mode != .clipped and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
+            edges.total + if (mode != .full and mode != .clipped and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
         // A box that clips its overflow keeps it out of what overflows, and
         // lets a flex item shrink past it (no min-content model for its
         // lines here), but a box sized by its content counts it (CSS Sizing
         // 3 §5.1)
-        .fill => edges.padding + if (mode != .full and mode != .clipped and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
+        .fill => edges.total + if (mode != .full and mode != .clipped and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
         .contents => unreachable,
     };
     return clampWidth(self, width, .contribution, edges, owner) + style_manager.inlineMargins(self, null);
@@ -593,7 +617,7 @@ fn rowContribution(self: *Element, comptime mode: ContentMode, owner: *Frame) f6
     const edges: Edges = .of(self, .width, false, owner);
     var width = widthContribution(self, mode, owner) - margins;
     // No less than its automatic minimum
-    const start = @max(edges.outer(basis.px), flexMinWidth(self, width, edges.padding, owner));
+    const start = @max(edges.outer(basis.px), flexMinWidth(self, width, edges.total, owner));
     if (style_manager.itemGrows(self) == false) {
         width = @min(width, start);
     }
@@ -663,16 +687,16 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
         // (CSS Flexbox §4.5, §9.2)
         const start = switch (basis) {
             .auto => unreachable,
-            .content => contentWidth(self, .full, owner) + edges.padding,
+            .content => contentWidth(self, .full, owner) + edges.total,
             .px => |px| edges.outer(px),
             .percent => |percent| edges.outer(percentWidth(percent, row_width)),
         };
         const limit = if (own.explicit) edges.outer(own.value) else switch (sizing) {
             .percent => |percent| edges.outer(percentWidth(percent, row_width)),
             .fixed => |width| edges.outer(width),
-            else => if (self.getTag().isReplacedOrControl()) @max(own.value, edges.padding) else std.math.inf(f64),
+            else => if (self.getTag().isReplacedOrControl()) @max(own.value, edges.total) else std.math.inf(f64),
         };
-        const min = flexMinWidth(self, limit, edges.padding, owner);
+        const min = flexMinWidth(self, limit, edges.total, owner);
         const base = clampWidth(self, @max(start, min), .box, edges, owner);
         return .{
             .base = base,
@@ -683,15 +707,15 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
     const width = if (own.explicit) edges.outer(own.value) else switch (sizing) {
         .fixed => |width| edges.outer(width),
         .percent => |percent| edges.outer(percentWidth(percent, row_width)),
-        .shrink, .grow, .intrinsic, .fill => @max(own.value, contentWidth(self, .full, owner) + edges.padding),
+        .shrink, .grow, .intrinsic, .fill => @max(own.value, contentWidth(self, .full, owner) + edges.total),
         .contents => unreachable,
     };
     const base = clampWidth(self, width, .box, edges, owner);
-    const grow_base = if (own.explicit == false and sizing == .grow) clampWidth(self, contentWidth(self, .full, owner) + edges.padding, .box, edges, owner) else base;
+    const grow_base = if (own.explicit == false and sizing == .grow) clampWidth(self, contentWidth(self, .full, owner) + edges.total, .box, edges, owner) else base;
     if (style_manager.flexShrinks(self) == false) {
         return .{ .base = base, .floor = base, .grow_base = grow_base };
     }
-    return .{ .base = base, .floor = flexMinWidth(self, base, edges.padding, owner), .grow_base = grow_base };
+    return .{ .base = base, .floor = flexMinWidth(self, base, edges.total, owner), .grow_base = grow_base };
 }
 
 // A flex item's percentage of its row, snapped to Chrome's 1/64px layout unit.
@@ -1389,8 +1413,7 @@ pub fn containingBlockWidth(self: *Element, owner: *Frame) f64 {
         return @floatFromInt(owner.page.getViewport().width);
     };
     if (style_manager.position(self) == .absolute) {
-        // Its padding box, which without borders is the whole box
-        return boxWidth(parent, owner);
+        return paddingBoxSize(parent, .width, owner);
     }
     return innerWidth(parent, owner);
 }
@@ -1903,15 +1926,16 @@ pub fn scrollSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f6
             return oracle.check("scrollSize", self, scrollSize, .{ self, axis, owner });
         }
     }
-    const padding = Edges.of(self, axis, true, owner).padding;
-    const reach = positionedReach(self, owner);
+    const padding = Edges.of(self, axis, true, owner).total - owner._style_manager.borderSum(self, axis);
+    // From the padding box's corner, as the sizes are
+    const reach = positionedReach(self, owner).minus(.{ .x = borderStart(self, .width, owner), .y = borderStart(self, .height, owner) });
     return switch (axis) {
-        .width => @max(boxWidth(self, owner), contentWidth(self, .scrollable, owner) + padding, reach.x),
+        .width => @max(paddingBoxSize(self, .width, owner), contentWidth(self, .scrollable, owner) + padding, reach.x),
         .height => blk: {
             // A list box scrolls through its options, whatever its rows
             const select = self.is(Element.Html.Select);
             const content = if (select != null and select.?.isMenuList() == false) childrenHeight(self, owner) else contentHeight(self, owner);
-            break :blk @max(boxHeight(self, owner), content + padding, reach.y);
+            break :blk @max(paddingBoxSize(self, .height, owner), content + padding, reach.y);
         },
     };
 }
@@ -1977,8 +2001,14 @@ fn positionedReach(self: *Element, owner: *Frame) Origin {
             const clips = style_manager.overflowClipAxes(box);
             if (clips.x or clips.y) {
                 const clip = boxOrigin(box, owner, owner);
-                if (clips.x) right = std.math.clamp(right, clip.x, clip.x + boxWidth(box, owner));
-                if (clips.y) bottom = std.math.clamp(bottom, clip.y, clip.y + boxHeight(box, owner));
+                if (clips.x) {
+                    const start, const end = paddingSpan(box, .width, clip.x, owner);
+                    right = std.math.clamp(right, start, end);
+                }
+                if (clips.y) {
+                    const start, const end = paddingSpan(box, .height, clip.y, owner);
+                    bottom = std.math.clamp(bottom, start, end);
+                }
             }
         } else false;
         if (inside == false) {
@@ -2259,6 +2289,11 @@ pub const Anchor = struct {
             }
         }
 
+        if (base) |b| {
+            // The insets are from its padding box
+            offset += borderStart(b, if (axis == .vertical) .height else .width, owner);
+        }
+
         if (position == .fixed) {
             // against the viewport, wherever it's scrolled to
             const window = owner.window;
@@ -2345,6 +2380,9 @@ pub fn placedInsets(el: *Element, comptime axis: Axis, owner: *Frame) [2]f64 {
         .vertical => boxTop(el, owner) - translateShift(el, .vertical, owner) - if (base) |b| boxTop(b, owner) else 0,
         .horizontal => el.horizontalPositionIn(base, owner) - translateShift(el, .horizontal, owner),
     };
+    if (base) |b| {
+        start -= borderStart(b, if (axis == .vertical) .height else .width, owner);
+    }
     if (style_manager.position(el) == .fixed) {
         // the viewport, wherever it's scrolled to
         const window = owner.window;
@@ -2372,10 +2410,10 @@ fn resolveInset(length: StyleManager.BoxLength, base: ?*Element, comptime axis: 
     };
 }
 
-// The containing block's size on the axis; the viewport's for null
+// The containing block's padding box's size on the axis; the viewport's for null
 fn containingSize(base: ?*Element, comptime axis: Axis, owner: *Frame) f64 {
     if (base) |b| {
-        return boxSize(b, axis, owner);
+        return paddingBoxSize(b, if (axis == .vertical) .height else .width, owner);
     }
     const viewport = owner.page.getViewport();
     return @floatFromInt(if (axis == .vertical) viewport.height else viewport.width);
@@ -3092,7 +3130,7 @@ fn ownHeight(self: *Element, flex: StyleManager.FlexHeight, cached_content: ?f64
     }
     if (flex == .row) {
         if (stretchedHeight(self, owner)) |height| {
-            return .{ .height = clampHeight(self, @max(height, edges.padding), edges, owner), .source = .fixed };
+            return .{ .height = clampHeight(self, @max(height, edges.total), edges, owner), .source = .fixed };
         }
     }
     if (style_manager.aspectRatio(self)) |aspect| {
@@ -3103,7 +3141,7 @@ fn ownHeight(self: *Element, flex: StyleManager.FlexHeight, cached_content: ?f64
     // Its queries don't read it, see queryHeight.
     const content = cached_content orelse measureContentHeight(self, owner);
     // The fallback stands in for an empty box, padding included
-    return .{ .height = clampHeight(self, @max(own.value, content + edges.padding), edges, owner), .source = .{ .content = content } };
+    return .{ .height = clampHeight(self, @max(own.value, content + edges.total), edges, owner), .source = .{ .content = content } };
 }
 
 // A flex column's item that its flex-basis sizes, no shorter than its content
@@ -3115,7 +3153,7 @@ fn basisHeight(self: *Element, basis: f64, edges: Edges, cached_content: ?f64, o
     }
     const content = cached_content orelse measureContentHeight(self, owner);
     const own = self.getElementAxis(owner, .height);
-    const min = @min(content + edges.padding, if (own.explicit) edges.outer(own.value) else std.math.inf(f64));
+    const min = @min(content + edges.total, if (own.explicit) edges.outer(own.value) else std.math.inf(f64));
     return .{ .height = clampHeight(self, @max(basis, min), edges, owner), .source = .{ .content = content } };
 }
 
@@ -3126,9 +3164,9 @@ fn ratioHeight(self: *Element, aspect: StyleManager.UsedAspectRatio, edges: Edge
     const style_manager = &owner._style_manager;
     style_manager.layout_memo.setHeightReadsWidth(self);
     const height = if (aspect.border_box)
-        @max(edges.padding, aspect.ratio.heightOf(boxWidth(self, owner)))
+        @max(edges.total, aspect.ratio.heightOf(boxWidth(self, owner)))
     else
-        aspect.ratio.heightOf(innerWidth(self, owner)) + edges.padding;
+        aspect.ratio.heightOf(innerWidth(self, owner)) + edges.total;
     if (self.getTag().isReplacedOrControl() or
         style_manager.sizeContainment(self) == .size or
         style_manager.isScrollContainer(self) or
@@ -3137,7 +3175,7 @@ fn ratioHeight(self: *Element, aspect: StyleManager.UsedAspectRatio, edges: Edge
         return .{ .height = clampHeight(self, height, edges, owner), .source = .fixed };
     }
     const content = cached_content orelse measureContentHeight(self, owner);
-    return .{ .height = clampHeight(self, @max(height, content + edges.padding), edges, owner), .source = .{ .content = content } };
+    return .{ .height = clampHeight(self, @max(height, content + edges.total), edges, owner), .source = .{ .content = content } };
 }
 
 // A percentage height of a containing block whose height is definite, as
@@ -3150,7 +3188,7 @@ fn percentHeight(self: *Element, percent: StyleManager.Percent, owner: *Frame) ?
     };
     const space = if (style_manager.isOutOfFlow(self)) blk: {
         if (definiteFor(self, base, .percent, owner) == false) return null;
-        break :blk boxHeight(base, owner);
+        break :blk paddingBoxSize(base, .height, owner);
     } else definiteInnerHeight(self, base, .percent, owner) orelse return null;
     return @max(0, percent.of(space));
 }
@@ -3305,7 +3343,7 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
             var reads_content = false;
             // What its height is before it flexes, and the declared one
             // (a percentage, a ratio) within it, for its minimum
-            var base = edges.padding;
+            var base = edges.total;
             var specified = std.math.inf(f64);
             const basis = style_manager.flexBasis(el);
             if (basis == .auto) {
@@ -3321,7 +3359,7 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
                     .auto => unreachable,
                     .content => {
                         reads_content = true;
-                        base = contentHeight(el, owner) + edges.padding;
+                        base = contentHeight(el, owner) + edges.total;
                     },
                     .px => |px| base = edges.outer(px),
                     .percent => |percent| base = edges.outer(@max(0, percent.of(space))),
@@ -3334,9 +3372,9 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
             const limits = heightLimits(el, owner);
             // min-height: auto is the content's height, unless the box
             // clips its overflow (CSS Flexbox 1 §4.5)
-            const min = if (limits.min) |m| edges.outer(m) else if (style_manager.overflowClipAxes(el).y) edges.padding else blk: {
+            const min = if (limits.min) |m| edges.outer(m) else if (style_manager.overflowClipAxes(el).y) edges.total else blk: {
                 reads_content = true;
-                break :blk @min(contentHeight(el, owner) + edges.padding, specified);
+                break :blk @min(contentHeight(el, owner) + edges.total, specified);
             };
             const top, const bottom = blockMargins(el, owner);
             items.append(owner.local_arena, .{
@@ -3417,7 +3455,7 @@ fn insetHeight(self: *Element, edges: Edges, owner: *Frame) ?f64 {
     const base = style_manager.containingBlock(self);
     const margin_top, const margin_bottom = blockMargins(self, owner);
     const spanned = containingSize(base, .vertical, owner) - resolveInset(top, base, .vertical, owner) - resolveInset(bottom, base, .vertical, owner) - margin_top - margin_bottom;
-    return clampHeight(self, @max(spanned, edges.padding), edges, owner);
+    return clampHeight(self, @max(spanned, edges.total), edges, owner);
 }
 
 /// min-height and max-height in px; null for none. A percentage is of the
@@ -4129,7 +4167,7 @@ fn gridItemWidth(item: *Element, grid: *Element, edges: Edges, owner: *Frame) f6
 fn intrinsicWidth(self: *Element, edges: Edges, owner: *Frame) f64 {
     // The boxes inside it take their width from its content's
     owner._style_manager.layout_memo.setSizesOthers(self);
-    return contentWidth(self, .clipped, owner) + edges.padding;
+    return contentWidth(self, .clipped, owner) + edges.total;
 }
 
 // fit-content (CSS Sizing §5.1): its content's width, but no wider than
@@ -4139,7 +4177,7 @@ fn fitContent(self: *Element, available: f64, edges: Edges, owner: *Frame) f64 {
     if (width <= available) {
         return width;
     }
-    return @max(available, contentWidth(self, .min, owner) + edges.padding);
+    return @max(available, contentWidth(self, .min, owner) + edges.total);
 }
 
 // The columns share the grid's width, less the gaps between them, evenly: fr

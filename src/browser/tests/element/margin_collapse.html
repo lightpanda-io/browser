@@ -74,6 +74,24 @@
 }
 </script>
 
+<script id=borders>
+{
+  // One keeps the margin in on its side, whatever room it takes
+  const tops = (style) => {
+    const parent = build(style);
+    return [parent.getBoundingClientRect().top, parent.getBoundingClientRect().height > 55];
+  };
+  testing.expectEqual([10, true], tops('border: 1px solid'));
+  testing.expectEqual([10, false], tops('border-top: 1px solid'));
+  testing.expectEqual([40, true], tops('border-bottom: 1px solid'));
+  testing.expectEqual([10, false], tops('border-top-style: solid; border-top-width: 1px'));
+  // No width, or no style: no border
+  testing.expectEqual([40, false], tops('border: 0 solid'));
+  testing.expectEqual([40, false], tops('border: 1px none'));
+  testing.expectEqual([40, false], tops('border-width: 1px'));
+}
+</script>
+
 <script id=heights>
 {
   // A height keeps the last margin in, not the first

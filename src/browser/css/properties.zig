@@ -137,6 +137,49 @@ pub fn sideGroup(id: Id) ?SideGroup {
     };
 }
 
+/// What a border property sets, a bit per side and kind (width, style,
+/// color); null for any other property. border-image isn't in it.
+pub fn borderParts(id: Id) ?u12 {
+    const top: u12 = 0b0001_0001_0001;
+    const right = top << 1;
+    const bottom = top << 2;
+    const left = top << 3;
+    const width: u12 = 0b0000_0000_1111;
+    const style = width << 4;
+    const color = width << 8;
+    return switch (id) {
+        .border => width | style | color,
+        .@"border-width" => width,
+        .@"border-style" => style,
+        .@"border-color" => color,
+        .@"border-block" => top | bottom,
+        .@"border-block-width" => (top | bottom) & width,
+        .@"border-block-style" => (top | bottom) & style,
+        .@"border-block-color" => (top | bottom) & color,
+        .@"border-inline" => left | right,
+        .@"border-inline-width" => (left | right) & width,
+        .@"border-inline-style" => (left | right) & style,
+        .@"border-inline-color" => (left | right) & color,
+        .@"border-top", .@"border-block-start" => top,
+        .@"border-top-width", .@"border-block-start-width" => top & width,
+        .@"border-top-style", .@"border-block-start-style" => top & style,
+        .@"border-top-color", .@"border-block-start-color" => top & color,
+        .@"border-right", .@"border-inline-end" => right,
+        .@"border-right-width", .@"border-inline-end-width" => right & width,
+        .@"border-right-style", .@"border-inline-end-style" => right & style,
+        .@"border-right-color", .@"border-inline-end-color" => right & color,
+        .@"border-bottom", .@"border-block-end" => bottom,
+        .@"border-bottom-width", .@"border-block-end-width" => bottom & width,
+        .@"border-bottom-style", .@"border-block-end-style" => bottom & style,
+        .@"border-bottom-color", .@"border-block-end-color" => bottom & color,
+        .@"border-left", .@"border-inline-start" => left,
+        .@"border-left-width", .@"border-inline-start-width" => left & width,
+        .@"border-left-style", .@"border-inline-start-style" => left & style,
+        .@"border-left-color", .@"border-inline-start-color" => left & color,
+        else => null,
+    };
+}
+
 pub const AxisLonghand = struct {
     shorthand: AxisShorthand,
     is_x: bool,

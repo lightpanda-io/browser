@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  #root { position: relative; width: 400px }
+  .edge { border: 3px solid }
+  .themed > div:first-child { border-top: 2px solid }
+  .themed > .bare.bare { border: 0 }
+  .sides { border: solid; border-width: 1px 2px 3px 4px }
+</style>
+<body>
+<div id=root></div>
+<script>
+  const root = document.getElementById('root');
+  const $id = (id) => document.getElementById(id);
+  const rect = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
+  const one = (style, inner = '') => {
+    root.innerHTML = `<div style="${style}">${inner}</div>`;
+    return root.firstChild;
+  };
+  const fill = '<div style="height: 10px"></div>';
+</script>
+
+<script id=sizes>
+{
+  let el = one('width: 100px; height: 50px; border: solid; border-width: 1px 2px 3px 4px; padding: 5px', fill);
+  testing.expectEqual([0, 0, 116, 64], rect(el));
+  testing.expectEqual([116, 64], [el.offsetWidth, el.offsetHeight]);
+  testing.expectEqual([110, 60], [el.clientWidth, el.clientHeight]);
+  testing.expectEqual([4, 1], [el.clientLeft, el.clientTop]);
+  testing.expectEqual([110, 60], [el.scrollWidth, el.scrollHeight]);
+  testing.expectEqual([9, 6, 100, 10], rect(el.firstChild));
+  testing.expectEqual(['100px', '50px'], [getComputedStyle(el).width, getComputedStyle(el).height]);
+
+  el.style.boxSizing = 'border-box';
+  testing.expectEqual([0, 0, 100, 50], rect(el));
+  testing.expectEqual([94, 46], [el.clientWidth, el.clientHeight]);
+  testing.expectEqual([9, 6, 84, 10], rect(el.firstChild));
+  testing.expectEqual(['100px', '50px'], [getComputedStyle(el).width, getComputedStyle(el).height]);
+
+  // An auto width and height hold them too
+  el = one('border: 3px solid', fill);
+  testing.expectEqual([0, 0, 400, 16], rect(el));
+  testing.expectEqual([3, 3, 394, 10], rect(el.firstChild));
+  // A triangle
+  testing.expectEqual([0, 0, 20, 15], rect(one('width: 0; height: 0; border: solid transparent; border-width: 0 10px 15px')));
+  // Narrower than its borders, a border box is all borders
+  testing.expectEqual([0, 0, 20, 20], rect(one('box-sizing: border-box; width: 5px; height: 5px; border: 10px solid')));
+}
+</script>
+
+<script id=widths>
+{
+  const width = (style) => { const el = one(style); return [el.clientTop, el.clientLeft]; };
+  testing.expectEqual([3, 3], width('border: solid'));
+  testing.expectEqual([1, 1], width('border: thin solid'));
+  testing.expectEqual([5, 5], width('border: red dashed thick'));
+  testing.expectEqual([32, 32], width('font-size: 16px; border: 2em solid'));
+  testing.expectEqual([4, 4], width('border: calc(1px + 3px) solid'));
+  // Whole pixels, and at least one
+  testing.expectEqual([1, 1], width('border: 0.2px solid'));
+  testing.expectEqual([2, 2], width('border: 2.9px solid'));
+  // It takes a width and a style
+  testing.expectEqual([0, 0], width('border-width: 5px'));
+  testing.expectEqual([0, 0], width('border: 5px'));
+  testing.expectEqual([0, 0], width('border: 5px none'));
+  testing.expectEqual([0, 0], width('border: 5px hidden'));
+  testing.expectEqual([0, 0], width('border: 0 solid'));
+  testing.expectEqual([5, 0], width('border-block-start: 5px solid'));
+  testing.expectEqual([0, 5], width('border-inline-start: 5px solid'));
+  testing.expectEqual([5, 0], width('border-style: solid; border-width: 5px 0 0'));
+  testing.expectEqual([4, 4], width('--w: 4px; border: var(--w) solid'));
+}
+</script>
+
+<script id=order>
+{
+  // The last declaration wins, whichever shorthand it's in
+  const top = (style) => {
+    const inline = one(style).clientTop;
+    const sheet = document.createElement('style');
+    sheet.textContent = `.ordered { ${style} }`;
+    document.head.appendChild(sheet);
+    root.innerHTML = '<div class=ordered></div>';
+    const ruled = root.firstChild.clientTop;
+    sheet.remove();
+    return [inline, ruled];
+  };
+  testing.expectEqual([0, 0], top('border-top: 1px solid; border: 0'));
+  testing.expectEqual([1, 1], top('border: 0; border-top: 1px solid'));
+  testing.expectEqual([7, 7], top('border-top: 1px solid; border-width: 7px'));
+  testing.expectEqual([1, 1], top('border-width: 7px; border-top: 1px solid'));
+  testing.expectEqual([0, 0], top('border: 2px solid; border-top: 1px solid; border-style: none'));
+  testing.expectEqual([2, 2], top('border-top-width: 9px; border: 2px solid'));
+  testing.expectEqual([0, 0], top('border: 0; border-top: 1px solid; border: 0'));
+  testing.expectEqual([1, 1], top('border-top: 1px solid !important; border: 0'));
+  // One that loses to an !important one doesn't move it
+  testing.expectEqual([7, 7], top('border-top: 1px solid !important; border-width: 7px !important; border-top: 3px solid'));
+}
+</script>
+
+<script id=rewritten>
+{
+  // A declaration written again is the last one, over any it overlaps
+  const el = one('');
+  const top = (text, name, value) => {
+    el.style.cssText = text;
+    el.style.setProperty(name, value);
+    return el.clientTop;
+  };
+  testing.expectEqual(2, top('border-top: 1px solid; border-width: 7px', 'border-top', '2px solid'));
+  testing.expectEqual(1, top('border-top: 1px solid; border-width: 0', 'border-top', '1px solid'));
+  testing.expectEqual(1, top('--w: 7px; border-top: 1px solid; border-width: var(--w)', 'border-top', '1px solid'));
+  testing.expectEqual(1, top('border-top: 1px solid; border-block-start: 7px solid', 'border-top', '1px solid'));
+  testing.expectEqual(2, top('border-top: 1px solid; border-block-start: 7px solid', 'border-top', '2px solid'));
+  testing.expectEqual(2, top('border-style: solid; border-top-width: 2px; border-block-start-width: 7px', 'border-top-width', '2px'));
+  testing.expectEqual(1, top('border-block: 1px solid; border-width: 7px', 'border-block', '1px solid'));
+  testing.expectEqual(7, top('border-top: 1px solid; border-left: 2px solid; border-width: 7px', 'border-left', '2px solid'));
+}
+</script>
+
+<script id=positioned>
+{
+  // The padding box is what holds them
+  let el = one('position: relative; margin-left: 10px; width: 100px; height: 60px; border: solid; border-width: 1px 2px 3px 4px',
+    '<p id=a style="position: absolute; margin: 0; top: 0; left: 0; width: 5px; height: 5px"></p>' +
+    '<p id=b style="position: absolute; margin: 0; right: 0; bottom: 0; width: 5px; height: 5px"></p>' +
+    '<p id=c style="position: absolute; margin: 0; inset: 0"></p>' +
+    '<p id=d style="position: absolute; margin: 0; top: 50%; left: 50%; width: 50%; height: 50%"></p>');
+  testing.expectEqual([14, 1, 5, 5], rect($id('a')));
+  testing.expectEqual([109, 56, 5, 5], rect($id('b')));
+  testing.expectEqual([14, 1, 100, 60], rect($id('c')));
+  testing.expectEqual([64, 31, 50, 30], rect($id('d')));
+  testing.expectEqual([0, 0], [$id('a').offsetLeft, $id('a').offsetTop]);
+  testing.expectEqual([50, 30], [$id('d').offsetLeft, $id('d').offsetTop]);
+  testing.expectEqual(['0px', '95px'], [getComputedStyle($id('a')).left, getComputedStyle($id('a')).right]);
+}
+</script>
+
+<script id=scrolling>
+{
+  const el = one('overflow: hidden; width: 100px; height: 50px; border: 5px solid; padding: 2px', '<div style="height: 200px"></div>');
+  testing.expectEqual([104, 54, 104, 204], [el.clientWidth, el.clientHeight, el.scrollWidth, el.scrollHeight]);
+  el.scrollTop = 1000;
+  testing.expectEqual(150, el.scrollTop);
+  const reach = one('position: relative; overflow: hidden; width: 100px; height: 50px; border: 5px solid', '<div style="position: absolute; top: 70px; left: 120px; width: 10px; height: 10px"></div>');
+  testing.expectEqual([130, 80], [reach.scrollWidth, reach.scrollHeight]);
+}
+</script>
+
+<script id=hit>
+{
+  // Overflow is clipped to the padding box: the border shows the box itself
+  const el = one('overflow: hidden; width: 100px; height: 50px; border: 10px solid', '<div style="margin: -10px; height: 100px"></div>');
+  testing.expectEqual(el, document.elementFromPoint(5, 5));
+  testing.expectEqual(el.firstChild, document.elementFromPoint(15, 15));
+  testing.expectEqual(el, document.elementFromPoint(50, 65));
+}
+</script>
+
+<script id=flex>
+{
+  one('display: flex; width: 300px', '<div class=edge style="flex: 1"></div><div class=edge style="width: 100px"></div>');
+  const [a, b] = root.firstChild.children;
+  testing.expectEqual([0, 194], [rect(a)[0], rect(a)[2]]);
+  testing.expectEqual([194, 106], [rect(b)[0], rect(b)[2]]);
+  one('display: flex; width: 150px', '<div class=edge style="flex: 0 1 100px"></div><div class=edge style="flex: 0 1 100px"></div>');
+  testing.expectEqual([75, 75], [...root.firstChild.children].map((c) => rect(c)[2]));
+}
+</script>
+
+<script id=rows>
+{
+  // A table's rows only have borders when they collapse
+  root.innerHTML = '<table cellspacing=0><tr style="border: 5px solid"><td style="padding: 0; height: 10px"></td></tr></table>';
+  testing.expectEqual(0, root.querySelector('tr').clientTop);
+  one('', '<div style="display: contents; border: 5px solid"><div style="height: 10px"></div></div>');
+  testing.expectEqual([0, 0, 400, 10], rect(root.firstChild));
+}
+</script>
+
+<script id=changes>
+{
+  // Each after a read of where everything was
+  root.innerHTML = '<div><div style="height: 10px"></div></div><div style="height: 5px"></div>';
+  const [el, next] = root.children;
+  const all = () => [rect(el)[3], ...rect(el.firstChild).slice(0, 3), rect(next)[1]];
+  const none = [10, 0, 0, 400, 10];
+  testing.expectEqual(none, all());
+  const then = (expected, change, undo) => {
+    change();
+    testing.expectEqual(expected, all());
+    undo();
+    testing.expectEqual(none, all());
+  };
+  then([16, 3, 3, 394, 16], () => el.className = 'edge', () => el.className = '');
+  then([14, 4, 1, 394, 14], () => el.className = 'sides', () => el.className = '');
+  then([12, 0, 0, 400, 12], () => el.style.borderBottom = '2px solid', () => el.style.borderBottom = '');
+  then([14, 2, 2, 396, 14], () => el.setAttribute('style', 'border: 2px solid'), () => el.removeAttribute('style'));
+  // A class that takes one away, and an ancestor's
+  el.style.border = '2px solid';
+  testing.expectEqual([14, 2, 2, 396, 14], all());
+  el.style.border = '';
+  testing.expectEqual(none, all());
+  root.classList.add('themed');
+  testing.expectEqual([12, 0, 2, 400, 12], all());
+  el.className = 'bare';
+  testing.expectEqual(none, all());
+  el.className = '';
+  testing.expectEqual([12, 0, 2, 400, 12], all());
+  root.classList.remove('themed');
+  testing.expectEqual(none, all());
+  el.style.borderWidth = '6px';
+  then([22, 6, 6, 388, 22], () => el.style.borderStyle = 'solid', () => el.style.borderStyle = '');
+}
+</script>
+
+<script id=resize_observer type=module>
+{
+  const el = one('width: 100px; height: 50px; border: 5px solid; padding: 2px 3px');
+  const state = await testing.async();
+  new ResizeObserver(([entry], observer) => {
+    observer.disconnect();
+    state.resolve([entry.contentRect.x, entry.contentRect.y, entry.contentRect.width, entry.contentRect.height, entry.borderBoxSize[0].inlineSize, entry.borderBoxSize[0].blockSize]);
+  }).observe(el);
+  await state.done((got) => testing.expectEqual([3, 2, 100, 50, 116, 64], got));
+}
+</script>
+</body>
