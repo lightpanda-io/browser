@@ -465,6 +465,11 @@
     testing.expectEqual(false, el.validity.patternMismatch);
     el.value = 'ABC,DEF1';
     testing.expectEqual(true, el.validity.patternMismatch);
+    // An empty address isn't matched.
+    el.value = 'ABC,';
+    testing.expectEqual(false, el.validity.patternMismatch);
+    el.value = 'ABC,,DEF';
+    testing.expectEqual(false, el.validity.patternMismatch);
   }
 </script>
 
@@ -512,6 +517,35 @@
     testing.expectEqual(true, other.validity.valueMissing);
     // A radio without a name has no group.
     testing.expectEqual(false, $('#rg-unnamed').validity.valueMissing);
+  }
+</script>
+
+<form id="radio-owner"><input type="radio" name="ro" id="ro-in"></form>
+<input type="radio" name="ro" id="ro-out" form="radio-owner" required>
+<form><input type="radio" name="ro" id="ro-no-id"></form>
+
+<script id="value_missing_radio_form_owner">
+  {
+    // A form attribute puts a radio in the group of a form it's outside of.
+    const inside = $('#ro-in');
+    const outside = $('#ro-out');
+    testing.expectEqual(true, inside.validity.valueMissing);
+    testing.expectEqual(false, $('#ro-no-id').validity.valueMissing);
+    outside.checked = true;
+    testing.expectEqual(false, inside.validity.valueMissing);
+    inside.checked = true;
+    testing.expectEqual(false, outside.checked);
+
+    // In a form without an id, only its own radios are in the group.
+    const other = document.createElement('input');
+    other.type = 'radio';
+    other.name = 'ro';
+    other.required = true;
+    $('#ro-no-id').after(other);
+    testing.expectEqual(true, $('#ro-no-id').validity.valueMissing);
+    $('#ro-no-id').checked = true;
+    testing.expectEqual(false, other.validity.valueMissing);
+    testing.expectEqual(true, inside.checked);
   }
 </script>
 

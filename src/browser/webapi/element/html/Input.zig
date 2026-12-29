@@ -526,9 +526,11 @@ pub fn suffersPatternMismatch(self: *const Input, frame: *Frame) bool {
     const re = js.RegExp.init(&ls.local, wrapped, flags) catch return false;
 
     // An email input with multiple matches each of its comma-separated values.
+    // The spec doesn't exempt an empty one ("a@b,"), but Chrome does.
     if (self._input_type == .email and self.asConstElement().getAttributeInterned("multiple") != null) {
         var it = std.mem.splitScalar(u8, value, ',');
         while (it.next()) |one| {
+            if (one.len == 0) continue;
             if (!(re.match(one) catch return false)) return true;
         }
         return false;
@@ -661,8 +663,8 @@ pub fn isInRange(self: *const Input) ?bool {
 // https://html.spec.whatwg.org/multipage/input.html#radio-button-state-(type=radio):suffering-from-being-missing
 fn radioGroupMissing(self: *Input) bool {
     if (self._checked) return false;
-    var iter = self.radioGroupIterator() orelse return false;
     const my_form = self.getForm();
+    var iter = self.radioGroupIterator(my_form) orelse return false;
     var required = self.getRequired();
     while (iter.next()) |other| {
         if (other == self) continue;
@@ -692,15 +694,22 @@ const RadioGroupIterator = struct {
     }
 };
 
-/// Walk same-named radio inputs in `self`'s tree. Returns null if the input
+/// Walk same-named radio inputs in `self`'s tree, or only in its form when the
+/// form has no id: no control outside can name it then. The caller still has to
+/// check each one's form owner. Returns null if the input
 /// has no `name` (or empty `name`) — such radios don't participate in a
 /// group. The `TreeWalker` only inspects nodes; the `@constCast` is safe
 /// because nothing in the iteration mutates the tree.
-fn radioGroupIterator(self: *const Input) ?RadioGroupIterator {
+fn radioGroupIterator(self: *const Input, my_form: ?*Form) ?RadioGroupIterator {
     const element = self.asConstElement();
     const name = element.getName() orelse return null;
     if (name.len == 0) return null;
-    const root = @constCast(element.asConstNode()).getRootNode(.{});
+    const root = blk: {
+        if (my_form) |form| {
+            if (form.asElement().getId() == null) break :blk form.asNode();
+        }
+        break :blk @constCast(element.asConstNode()).getRootNode(.{});
+    };
     return .{
         .walker = TreeWalker.Full.init(root, .{}),
         .name = name,
@@ -1662,8 +1671,8 @@ fn maxWeeksInYear(year: u32) u32 {
 }
 
 fn uncheckRadioGroup(self: *Input) void {
-    var iter = self.radioGroupIterator() orelse return;
     const my_form = self.getForm();
+    var iter = self.radioGroupIterator(my_form) orelse return;
     while (iter.next()) |other| {
         if (other == self) continue;
         if (!sameFormOwner(my_form, other)) continue;
