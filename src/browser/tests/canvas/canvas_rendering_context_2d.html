@@ -323,3 +323,52 @@
   testing.expectEqual(next.a, 1);
 }
 </script>
+
+<script id="CanvasRenderingContext2D#getTransform tracks transforms">
+{
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  const expect = (expected) => testing.expectEqual(`matrix(${expected})`, ctx.getTransform().toString());
+
+  ctx.scale(2, 3);
+  ctx.translate(10, 20);
+  expect("2, 0, 0, 3, 20, 60");
+  ctx.transform(1, 2, 3, 4, 5, 6);
+  expect("2, 6, 6, 12, 30, 78");
+
+  ctx.resetTransform();
+  ctx.rotate(1);
+  testing.expectEqual(true, Math.abs(ctx.getTransform().b - Math.sin(1)) < 1e-9);
+  testing.expectEqual(true, Math.abs(ctx.getTransform().c + Math.sin(1)) < 1e-9);
+
+  ctx.setTransform(new DOMMatrix([1, 2, 3, 4, 5, 6]));
+  expect("1, 2, 3, 4, 5, 6");
+  ctx.setTransform();
+  expect("1, 0, 0, 1, 0, 0");
+  ctx.setTransform(2, 0, 0, 2, 0, 0);
+  testing.expectError("TypeError", () => ctx.setTransform(1, 2));
+
+  // Non-finite arguments are ignored.
+  ctx.scale(NaN, 1);
+  ctx.rotate(Infinity);
+  ctx.setTransform({ a: NaN });
+  expect("2, 0, 0, 2, 0, 0");
+
+  ctx.save();
+  ctx.scale(2, 2);
+  ctx.restore();
+  expect("2, 0, 0, 2, 0, 0");
+  ctx.restore();
+  expect("2, 0, 0, 2, 0, 0");
+
+  // Setting a dimension resets the context, even to the same value.
+  ctx.save();
+  canvas.width = canvas.width;
+  expect("1, 0, 0, 1, 0, 0");
+  ctx.restore();
+  expect("1, 0, 0, 1, 0, 0");
+  ctx.scale(2, 2);
+  canvas.removeAttribute("width");
+  expect("1, 0, 0, 1, 0, 0");
+}
+</script>

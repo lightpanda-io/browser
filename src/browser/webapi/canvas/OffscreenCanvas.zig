@@ -60,6 +60,7 @@ pub fn getWidth(self: *const OffscreenCanvas) u32 {
 
 fn setWidth(self: *OffscreenCanvas, value: u32) void {
     self._width = value;
+    self.resetContext();
 }
 
 pub fn getHeight(self: *const OffscreenCanvas) u32 {
@@ -68,6 +69,16 @@ pub fn getHeight(self: *const OffscreenCanvas) u32 {
 
 fn setHeight(self: *OffscreenCanvas, value: u32) void {
     self._height = value;
+    self.resetContext();
+}
+
+// Setting a dimension resets the context, even to the same value.
+fn resetContext(self: *OffscreenCanvas) void {
+    const cached = self._cached orelse return;
+    switch (cached) {
+        .@"2d" => |ctx| ctx._state.transform.reset(),
+        .webgl, .webgl2 => {},
+    }
 }
 
 fn getContext(self: *OffscreenCanvas, context_type: []const u8, exec: *Execution) !?DrawingContext {
