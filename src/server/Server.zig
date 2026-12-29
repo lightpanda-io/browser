@@ -4160,7 +4160,7 @@ const TestClient = struct {
         var pos: usize = 0;
         var total_length: ?usize = null;
         while (true) {
-            const n = try posix.read(self.socket, self.buf[pos..]);
+            const n = try sys_net.read(self.socket, self.buf[pos..]);
             if (n == 0) {
                 return if (pos == self.buf.len) error.MessageTooLarge else error.NoMoreData;
             }
@@ -4190,7 +4190,7 @@ const TestClient = struct {
         defer response.deinit(testing.allocator);
         var total_length: ?usize = null;
         while (true) {
-            const n = try posix.read(self.socket, &self.buf);
+            const n = try sys_net.read(self.socket, &self.buf);
             if (n == 0) {
                 return error.NoMoreData;
             }
@@ -4265,7 +4265,7 @@ const TestClient = struct {
             if (try self.reader.next()) |msg| {
                 return msg;
             }
-            const n = try posix.read(self.socket, self.reader.readBuf());
+            const n = try sys_net.read(self.socket, self.reader.readBuf());
             if (n == 0) {
                 return error.Closed;
             }
@@ -4298,7 +4298,7 @@ const LoopTest = struct {
     fn expectResponse(self: *const LoopTest, client: posix.socket_t, prefix: []const u8) !void {
         _ = self;
         var buf: [512]u8 = undefined;
-        const n = try posix.read(client, &buf);
+        const n = try sys_net.read(client, &buf);
         try testing.expect(std.mem.startsWith(u8, buf[0..n], prefix));
     }
 

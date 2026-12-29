@@ -1540,7 +1540,7 @@ test "cdp: run sends a close frame on pending terminate" {
     // The client should receive a close frame (code 1001, going away), not
     // just an abrupt socket close.
     var buf: [WS.CLOSE_GOING_AWAY.len]u8 = undefined;
-    const n = try posix.read(ctx.socket, &buf);
+    const n = try sys_net.read(ctx.socket, &buf);
     try testing.expectEqualSlices(u8, &WS.CLOSE_GOING_AWAY, buf[0..n]);
 }
 

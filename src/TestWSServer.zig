@@ -96,7 +96,7 @@ fn handleClient(client: posix.socket_t) void {
     }
 
     var buf: [4096]u8 = undefined;
-    const n = posix.read(client, &buf) catch return;
+    const n = sys_net.read(client, &buf) catch return;
 
     const request = buf[0..n];
 
@@ -247,7 +247,7 @@ const RecvBuffer = struct {
                 self.end = avail;
             }
 
-            const n = posix.read(client, self.buf[self.end..]) catch return false;
+            const n = sys_net.read(client, self.buf[self.end..]) catch return false;
             if (n == 0) return false;
             self.end += n;
         }

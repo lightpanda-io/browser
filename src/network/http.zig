@@ -1441,7 +1441,7 @@ test "Connection: a proxy bearer header is sent in CONNECT and kept off the orig
         fn run(sock: sys_net.socket_t, cap: *Capture) void {
             const client_sock = sys_net.accept(sock, null, null, 0) catch return;
             defer sys_net.close(client_sock);
-            cap.len = posix.read(client_sock, &cap.bytes) catch 0;
+            cap.len = sys_net.read(client_sock, &cap.bytes) catch 0;
             // Enough for curl to consider the tunnel established; the test
             // only inspects the CONNECT request, so the tunnel is never used.
             _ = sys_net.write(client_sock, "HTTP/1.1 200 Connection Established\r\n\r\n") catch {};
