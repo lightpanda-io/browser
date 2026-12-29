@@ -230,7 +230,7 @@ fn optimizeSelector(root: *Node, selector: *const Selector.Selector, nth: *NthCa
     // ancestors match it. We construct a selector up to and including the ID segment.
     const prefix_selector: Selector.Selector = .init(selector.first(), selector.segments()[0 .. seg_idx + 1]);
 
-    if (!matches(id_node, prefix_selector, id_node, nth, frame)) {
+    if (!matches(id_node, prefix_selector, root, nth, frame)) {
         return .none;
     }
 
