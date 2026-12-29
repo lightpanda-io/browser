@@ -193,6 +193,35 @@
 }
 </script>
 
+<form id="notifications">
+  <input type="radio" name="email" value="yes">
+  <input type="radio" name="email" value="no" checked>
+  <input type="radio" name="sms" value="yes">
+  <input type="radio" name="sms" value="no">
+</form>
+
+<script id="value_getter_ignores_other_groups">
+{
+  const sms = $('#notifications').elements.namedItem('sms');
+  testing.expectEqual('', sms.value);
+}
+</script>
+
+<script id="value_setter_ignores_other_groups">
+{
+  const elements = $('#notifications').elements;
+  const email = elements.namedItem('email');
+  const sms = elements.namedItem('sms');
+
+  sms.value = 'yes';
+
+  testing.expectEqual(false, email[0].checked);
+  testing.expectEqual(true, email[1].checked);
+  testing.expectEqual(true, sms[0].checked);
+  testing.expectEqual(false, sms[1].checked);
+}
+</script>
+
 <!-- Test non-radio elements with same name -->
 <form id="mixed_form">
   <input type="text" name="mixed" value="text1">
