@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../../testing.js"></script>
+</head>
+
+<!-- A button's command and commandfor: clicking it fires a command event at
+     its target, then shows or hides the popover or the dialog -->
+<div id=pop popover>popover</div>
+<dialog id=dlg><button id=close_btn commandfor=dlg command=close value=done>close</button></dialog>
+<button id=show_btn commandfor=dlg command=show-modal>open</button>
+<button id=toggler commandfor=pop command=toggle-popover>toggle</button>
+<button id=custom commandfor=pop command=--refresh>refresh</button>
+<form id=form onsubmit="event.preventDefault(); window.submits = (window.submits || 0) + 1">
+  <button id=in_form commandfor=pop command=show-popover>in a form</button>
+  <button id=plain>plain</button>
+</form>
+<div id=host><template shadowrootmode=open><button id=shadowed command=show-popover>in a shadow tree</button></template></div>
+
+<script>
+  const events = [];
+  for (const el of [pop, dlg]) {
+    el.addEventListener('command', (e) => events.push({ target: el.id, command: e.command, source: e.source.id }));
+  }
+  const takeEvents = () => events.splice(0);
+  const popoverOpen = () => pop.matches(':popover-open');
+</script>
+
+<script id=reflection>
+{
+  testing.expectEqual('button', show_btn.type);
+  testing.expectEqual('submit', plain.type);
+  testing.expectEqual('show-modal', show_btn.command);
+  testing.expectEqual('--refresh', custom.command);
+
+  const button = document.createElement('button');
+  testing.expectEqual('', button.command);
+  button.command = 'ToGgLe-PoPoVeR';
+  testing.expectEqual('toggle-popover', button.command);
+  testing.expectEqual('ToGgLe-PoPoVeR', button.getAttribute('command'));
+  button.command = 'nonsense';
+  testing.expectEqual('', button.command);
+}
+</script>
+
+<script id=command_for_element>
+{
+  testing.expectEqual(dlg, show_btn.commandForElement);
+
+  const button = document.createElement('button');
+  document.body.append(button);
+  testing.expectEqual(null, button.commandForElement);
+
+  button.commandForElement = pop;
+  testing.expectEqual(pop, button.commandForElement);
+  testing.expectEqual('', button.getAttribute('commandfor'));
+
+  // writing the attribute replaces the element, even with the same value
+  button.setAttribute('commandfor', 'dlg');
+  testing.expectEqual(dlg, button.commandForElement);
+  button.commandForElement = pop;
+  button.setAttribute('commandfor', '');
+  testing.expectEqual(null, button.commandForElement);
+
+  button.commandForElement = pop;
+  button.removeAttribute('commandfor');
+  testing.expectEqual(null, button.commandForElement);
+
+  button.commandForElement = pop;
+  button.commandForElement = null;
+  testing.expectEqual(null, button.commandForElement);
+  testing.expectFalse(button.hasAttribute('commandfor'));
+
+  // a click goes to the attribute's target, not the replaced one
+  button.command = '--x';
+  button.commandForElement = pop;
+  button.setAttribute('commandfor', 'dlg');
+  button.click();
+  testing.expectEqual([{ target: 'dlg', command: '--x', source: '' }], takeEvents());
+  button.remove();
+}
+</script>
+
+<script id=event_properties>
+{
+  let event = null;
+  pop.addEventListener('command', (e) => { event = e; }, { once: true });
+  custom.click();
+  testing.expectTrue(event instanceof CommandEvent);
+  testing.expectTrue(event.cancelable);
+  testing.expectFalse(event.bubbles);
+  testing.expectTrue(event.composed);
+  takeEvents();
+}
+</script>
+
+<script id=toggle_popover>
+{
+  toggler.click();
+  testing.expectTrue(popoverOpen());
+  toggler.click();
+  testing.expectFalse(popoverOpen());
+  const event = { target: 'pop', command: 'toggle-popover', source: 'toggler' };
+  testing.expectEqual([event, event], takeEvents());
+}
+</script>
+
+<script id=custom_command>
+{
+  // only fires the event
+  custom.click();
+  testing.expectFalse(popoverOpen());
+  testing.expectEqual([{ target: 'pop', command: '--refresh', source: 'custom' }], takeEvents());
+}
+</script>
+
+<script id=show_modal_and_close>
+{
+  show_btn.click();
+  testing.expectTrue(dlg.open);
+  testing.expectTrue(dlg.matches(':modal'));
+
+  // closes with the button's value
+  close_btn.click();
+  testing.expectFalse(dlg.open);
+  testing.expectEqual('done', dlg.returnValue);
+  testing.expectEqual([
+    { target: 'dlg', command: 'show-modal', source: 'show_btn' },
+    { target: 'dlg', command: 'close', source: 'close_btn' },
+  ], takeEvents());
+}
+</script>
+
+<script id=canceled_event>
+{
+  dlg.addEventListener('command', (e) => e.preventDefault(), { once: true });
+  show_btn.click();
+  testing.expectFalse(dlg.open);
+  testing.expectEqual(1, takeEvents().length);
+}
+</script>
+
+<script id=request_close_command>
+{
+  dlg.showModal();
+  close_btn.command = 'request-close';
+  close_btn.value = 'asked';
+  close_btn.click();
+  testing.expectFalse(dlg.open);
+  testing.expectEqual('asked', dlg.returnValue);
+  testing.expectEqual([{ target: 'dlg', command: 'request-close', source: 'close_btn' }], takeEvents());
+}
+</script>
+
+<script id=request_close_method>
+{
+  dlg.returnValue = 'before';
+  dlg.showModal();
+  dlg.addEventListener('cancel', (e) => e.preventDefault(), { once: true });
+  dlg.requestClose('refused');
+  testing.expectTrue(dlg.open);
+  testing.expectEqual('before', dlg.returnValue);
+
+  dlg.requestClose('accepted');
+  testing.expectFalse(dlg.open);
+  testing.expectEqual('accepted', dlg.returnValue);
+}
+</script>
+
+<script id=in_a_form>
+{
+  // a command button neither submits nor runs its command
+  in_form.click();
+  testing.expectFalse(popoverOpen());
+  testing.expectEqual(undefined, window.submits);
+  testing.expectEqual([], takeEvents());
+
+  plain.click();
+  testing.expectEqual(1, window.submits);
+}
+</script>
+
+<script id=invalid_target>
+{
+  // a dialog command at a popover isn't valid: no event
+  show_btn.commandForElement = pop;
+  show_btn.click();
+  testing.expectFalse(popoverOpen());
+  testing.expectEqual([], takeEvents());
+  show_btn.commandForElement = dlg;
+}
+</script>
+
+<script id=shadow_tree_source>
+{
+  // the source seen outside a shadow tree is its host
+  const shadowed = host.shadowRoot.getElementById('shadowed');
+  shadowed.commandForElement = pop;
+  shadowed.click();
+  testing.expectTrue(popoverOpen());
+  testing.expectEqual([{ target: 'pop', command: 'show-popover', source: 'host' }], takeEvents());
+  pop.hidePopover();
+}
+</script>
+
+<script id=constructor>
+{
+  const event = new CommandEvent('command', { command: '--x', source: plain, cancelable: true });
+  testing.expectEqual('--x', event.command);
+  testing.expectEqual(plain, event.source);
+  testing.expectTrue(event.cancelable);
+
+  const empty = new CommandEvent('command');
+  testing.expectEqual('', empty.command);
+  testing.expectEqual(null, empty.source);
+
+  testing.expectError('TypeError', () => new CommandEvent('command', { source: {} }));
+}
+</script>
