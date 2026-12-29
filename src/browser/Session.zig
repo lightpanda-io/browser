@@ -1075,15 +1075,6 @@ fn _processFrameNavigation(self: *Session, frame: *Frame, qn: *QueuedNavigation)
         parent._pending_loads += 1;
     }
 
-    const frame_id = frame._frame_id;
-    const reuse_window = frame.window;
-    // The browsing context's name survives a navigation (it lives in the Page
-    // arena), but Frame.init resets the window.
-    const saved_name = reuse_window._name;
-    const page = frame.page;
-    frame.deinit();
-    frame.* = undefined;
-
     errdefer {
         // If anything fails from this point on, frame.deinit will be called
         // and we need to remove the frame from the parent's frame list.
@@ -1096,7 +1087,7 @@ fn _processFrameNavigation(self: *Session, frame: *Frame, qn: *QueuedNavigation)
         }
     }
 
-    try Frame.init(frame, frame_id, page, .{ .parent = parent, .reuse_window = reuse_window });
+    try frame.reinit();
     errdefer {
         if (starts_delaying) {
             parent._pending_loads -= 1;
@@ -1104,8 +1095,6 @@ fn _processFrameNavigation(self: *Session, frame: *Frame, qn: *QueuedNavigation)
         frame.deinit();
     }
 
-    frame.iframe = iframe;
-    frame.window._name = saved_name;
     // If we transition from was_delaying to !starts_delaying, we could potentially
     // call `parent._pending_loads -= 1;` but it's hard to reason through the
     // edge cases. So instead we carry it over, at worse delaying the parent's load
@@ -1136,11 +1125,7 @@ fn navigateRootInPlace(self: *Session, page: *Page, url_: [:0]const u8, opts_: F
     const url, const opts = try dupeNavigation(arena.allocator(), url_, opts_);
 
     const frame = &page.frame;
-    const frame_id = frame._frame_id;
-    const reuse_window = frame.window;
-    // _name lives in the group's arena and survives Frame.deinit
-    const saved_name = reuse_window._name;
-    const saved_opener = reuse_window._opener;
+    const window = frame.window;
 
     if (comptime lp.IS_DEBUG) {
         log.debug(.browser, "root navigation in place", .{ .url = url });
@@ -1148,20 +1133,16 @@ fn navigateRootInPlace(self: *Session, page: *Page, url_: [:0]const u8, opts_: F
 
     // As for a replaced Page: CDP drops the old document's contexts and nodes
     // first, then binds the new frame.
-    self.notification.dispatch(.frame_remove, .{ .frame_id = frame_id });
-    frame.deinit();
-    frame.* = undefined;
+    self.notification.dispatch(.frame_remove, .{ .frame_id = frame._frame_id });
 
-    Frame.init(frame, frame_id, page, .{ .reuse_window = reuse_window }) catch |err| {
+    frame.reinit() catch |err| {
         log.err(.browser, "root navigation in place", .{ .err = err, .url = url });
-        reuse_window._closed = true;
+        window._closed = true;
         page._frame_torn_down = true;
         self.removePageFromList(page);
         self.queuePageDestruction(page);
         return err;
     };
-    frame.window._name = saved_name;
-    frame.window._opener = saved_opener;
     self.notification.dispatch(.frame_created, frame);
 
     frame.navigate(url, opts) catch |err| {

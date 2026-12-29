@@ -478,6 +478,27 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     }
 }
 
+// Recreates the frame in place, for a new document in the same browsing
+// context: the window keeps its identity, its name and its opener.
+pub fn reinit(self: *Frame) !void {
+    const page = self.page;
+    const parent = self.parent;
+    const iframe = self.iframe;
+    const window = self.window;
+    const frame_id = self._frame_id;
+    // _name lives in the group's arena and survives deinit
+    const name = window._name;
+    const opener = window._opener;
+
+    self.deinit();
+    self.* = undefined;
+
+    try self.init(frame_id, page, .{ .parent = parent, .reuse_window = window });
+    self.iframe = iframe;
+    window._name = name;
+    window._opener = opener;
+}
+
 pub fn deinit(self: *Frame) void {
     // open/write become no-ops.
     self.document._navigated_away = true;
