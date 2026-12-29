@@ -136,6 +136,48 @@
 }
 </script>
 
+<script id=javascript_url_into_loading_iframe type=module>
+{
+  // While it loads, a cross-origin iframe is still an about:blank of our
+  // origin: we can run a script there.
+  const state = await testing.async();
+  let href;
+  await runCase(async () => {
+    const report = nextMessage((data) => data.into_loading);
+    const iframe = document.createElement('iframe');
+    iframe.src = CROSS_ORIGIN + '/src/browser/tests/window/support/frame1.html';
+    document.documentElement.appendChild(iframe);
+    iframe.contentWindow.location.href = "javascript:void parent.postMessage({into_loading: location.href}, '*')";
+    href = (await report).into_loading;
+  });
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('about:blank', href);
+  });
+}
+</script>
+
+<script id=javascript_url_origin_changes type=module>
+{
+  // The origins are compared when the script is about to run, not when the
+  // navigation starts.
+  const state = await testing.async();
+  await runCase(async () => {
+    const iframe = document.createElement('iframe');
+    document.documentElement.appendChild(iframe);
+    iframe.contentWindow.location.href = "javascript:void parent.postMessage({ran: 'changed origin'}, '*')";
+    iframe.contentDocument.domain = document.domain;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  state.resolve();
+  await state.done(() => {
+    testing.diverges('Chrome ignores document.domain by default', () => {
+      testing.expectEqual([], ran.filter((n) => n === 'changed origin'));
+    });
+  });
+}
+</script>
+
 <script id=navigate_event type=module>
 {
   // The window's navigate event only fires for an initiator of its origin,
