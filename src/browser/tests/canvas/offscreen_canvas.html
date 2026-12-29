@@ -158,3 +158,17 @@
   testing.expectEqual(next.a, 1);
 }
 </script>
+
+<script id="OffscreenCanvasRenderingContext2D#getTransform tracks transforms">
+{
+  const canvas = new OffscreenCanvas(32, 32);
+  const ctx = canvas.getContext("2d");
+  for (const dimension of ["width", "height"]) {
+    ctx.scale(2, 3);
+    testing.expectEqual("matrix(2, 0, 0, 3, 0, 0)", ctx.getTransform().toString());
+    // Setting a dimension resets the context, even to the same value.
+    canvas[dimension] = 32;
+    testing.expectEqual(true, ctx.getTransform().isIdentity);
+  }
+}
+</script>

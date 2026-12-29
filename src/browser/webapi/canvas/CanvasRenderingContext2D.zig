@@ -23,6 +23,7 @@ const js = @import("../../js/js.zig");
 const Canvas = @import("../element/html/Canvas.zig");
 const ImageData = @import("../ImageData.zig");
 const DOMMatrix = @import("../DOMMatrix.zig");
+const DOMMatrixReadOnly = @import("../DOMMatrixReadOnly.zig");
 const context2d = @import("context2d.zig");
 const TextMetrics = @import("TextMetrics.zig");
 const CanvasGradient = @import("CanvasGradient.zig");
@@ -167,19 +168,42 @@ fn createPattern(_: *const CanvasRenderingContext2D, _: js.Value, repetition_: ?
     return error.SyntaxError;
 }
 
-pub fn save(_: *CanvasRenderingContext2D) void {}
-pub fn restore(_: *CanvasRenderingContext2D) void {}
-pub fn scale(_: *CanvasRenderingContext2D, _: f64, _: f64) void {}
-pub fn rotate(_: *CanvasRenderingContext2D, _: f64) void {}
-pub fn translate(_: *CanvasRenderingContext2D, _: f64, _: f64) void {}
-pub fn transform(_: *CanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64, _: f64, _: f64) void {}
-fn setTransform(_: *CanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64, _: f64, _: f64) void {}
-fn resetTransform(_: *CanvasRenderingContext2D) void {}
-
-fn getTransform(_: *const CanvasRenderingContext2D, exec: *const Execution) !*DOMMatrix {
-    // Canvas transform operations are currently no-ops; the matrix remains identity.
-    return DOMMatrix.init(null, exec);
+pub fn save(self: *CanvasRenderingContext2D, exec: *const Execution) !void {
+    return self._state.transform.save(exec);
 }
+
+pub fn restore(self: *CanvasRenderingContext2D) void {
+    self._state.transform.restore();
+}
+
+pub fn scale(self: *CanvasRenderingContext2D, x: f64, y: f64) void {
+    self._state.transform.multiply(.{ x, 0, 0, y, 0, 0 });
+}
+
+pub fn rotate(self: *CanvasRenderingContext2D, angle: f64) void {
+    self._state.transform.multiply(.{ @cos(angle), @sin(angle), -@sin(angle), @cos(angle), 0, 0 });
+}
+
+pub fn translate(self: *CanvasRenderingContext2D, x: f64, y: f64) void {
+    self._state.transform.multiply(.{ 1, 0, 0, 1, x, y });
+}
+
+pub fn transform(self: *CanvasRenderingContext2D, a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) void {
+    self._state.transform.multiply(.{ a, b, c, d, e, f });
+}
+
+fn setTransform(self: *CanvasRenderingContext2D, args: js.Variadic(js.Value)) !void {
+    return self._state.transform.set(args.values);
+}
+
+fn resetTransform(self: *CanvasRenderingContext2D) void {
+    self._state.transform.matrix = DOMMatrixReadOnly.identity();
+}
+
+fn getTransform(self: *const CanvasRenderingContext2D, exec: *const Execution) !*DOMMatrix {
+    return DOMMatrix.create(self._state.transform.matrix, true, exec.page);
+}
+
 fn clearRect(_: *CanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64) void {}
 fn fillRect(_: *CanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64, exec: *const Execution) void {
     painted(exec);
@@ -264,14 +288,14 @@ pub const JsApi = struct {
     pub const putImageData = bridge.function(CanvasRenderingContext2D.putImageData, .{});
     pub const drawImage = bridge.function(CanvasRenderingContext2D.drawImage, .{});
     pub const getImageData = bridge.function(CanvasRenderingContext2D.getImageData, .{});
-    pub const save = bridge.function(CanvasRenderingContext2D.save, .{ .noop = true });
-    pub const restore = bridge.function(CanvasRenderingContext2D.restore, .{ .noop = true });
-    pub const scale = bridge.function(CanvasRenderingContext2D.scale, .{ .noop = true });
-    pub const rotate = bridge.function(CanvasRenderingContext2D.rotate, .{ .noop = true });
-    pub const translate = bridge.function(CanvasRenderingContext2D.translate, .{ .noop = true });
-    pub const transform = bridge.function(CanvasRenderingContext2D.transform, .{ .noop = true });
-    pub const setTransform = bridge.function(CanvasRenderingContext2D.setTransform, .{ .noop = true });
-    pub const resetTransform = bridge.function(CanvasRenderingContext2D.resetTransform, .{ .noop = true });
+    pub const save = bridge.function(CanvasRenderingContext2D.save, .{});
+    pub const restore = bridge.function(CanvasRenderingContext2D.restore, .{});
+    pub const scale = bridge.function(CanvasRenderingContext2D.scale, .{});
+    pub const rotate = bridge.function(CanvasRenderingContext2D.rotate, .{});
+    pub const translate = bridge.function(CanvasRenderingContext2D.translate, .{});
+    pub const transform = bridge.function(CanvasRenderingContext2D.transform, .{});
+    pub const setTransform = bridge.function(CanvasRenderingContext2D.setTransform, .{});
+    pub const resetTransform = bridge.function(CanvasRenderingContext2D.resetTransform, .{});
     pub const getTransform = bridge.function(CanvasRenderingContext2D.getTransform, .{});
     pub const clearRect = bridge.function(CanvasRenderingContext2D.clearRect, .{ .noop = true });
     pub const fillRect = bridge.function(CanvasRenderingContext2D.fillRect, .{});

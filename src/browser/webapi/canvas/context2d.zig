@@ -23,6 +23,7 @@ const std = @import("std");
 const js = @import("../../js/js.zig");
 const color = @import("../../color.zig");
 const text_measure = @import("../../text_measure.zig");
+const DOMMatrixReadOnly = @import("../DOMMatrixReadOnly.zig");
 const TextMetrics = @import("TextMetrics.zig");
 const CanvasGradient = @import("CanvasGradient.zig");
 const CanvasPattern = @import("CanvasPattern.zig");
@@ -61,7 +62,60 @@ pub const StyleOutput = union(enum) {
     pattern: *CanvasPattern,
 };
 
+/// The current transformation matrix, and the ones pushed by save(). Nothing is
+/// painted with it, but scripts read it back through getTransform().
+pub const Transform = struct {
+    matrix: [16]f64 = DOMMatrixReadOnly.identity(),
+    // Only the transform is saved, not the rest of the drawing state.
+    saved: std.ArrayList([16]f64) = .empty,
+
+    pub fn save(self: *Transform, exec: *const Execution) !void {
+        return self.saved.append(exec.page_arena, self.matrix);
+    }
+
+    pub fn restore(self: *Transform) void {
+        self.matrix = self.saved.pop() orelse return;
+    }
+
+    /// Resizing a canvas resets its context.
+    pub fn reset(self: *Transform) void {
+        self.matrix = DOMMatrixReadOnly.identity();
+        self.saved.clearRetainingCapacity();
+    }
+
+    pub fn multiply(self: *Transform, values: [6]f64) void {
+        const rhs = toMatrix(values) orelse return;
+        self.matrix = DOMMatrixReadOnly.multiplyMatrix(self.matrix, rhs);
+    }
+
+    /// Either setTransform(a, b, c, d, e, f) or setTransform(optional matrix).
+    pub fn set(self: *Transform, args: []const js.Value) !void {
+        var values: [6]f64 = undefined;
+        if (args.len >= values.len) {
+            for (&values, args[0..values.len]) |*value, arg| value.* = try arg.toF64();
+        } else if (args.len <= 1) {
+            const Init = DOMMatrixReadOnly.DOMMatrixInit;
+            const init: ?Init = if (args.len == 0) null else try args[0].toZig(?Init);
+            const m = (try DOMMatrixReadOnly.fixupDict(init orelse .{})).m;
+            values = .{ m[0], m[1], m[4], m[5], m[12], m[13] };
+        } else {
+            return error.TypeError;
+        }
+        self.matrix = toMatrix(values) orelse return;
+    }
+
+    /// Null when a value isn't finite: per spec, the call is then ignored.
+    fn toMatrix(v: [6]f64) ?[16]f64 {
+        for (v) |value| {
+            if (!std.math.isFinite(value)) return null;
+        }
+        return (DOMMatrixReadOnly.floatsToParsed(f64, &v) catch unreachable).m;
+    }
+};
+
 pub const State = struct {
+    transform: Transform = .{},
+
     fill_style: Style = .{ .color = color.RGBA.Named.black },
     stroke_style: Style = .{ .color = color.RGBA.Named.black },
     shadow_color: color.RGBA = color.RGBA.Named.transparent,

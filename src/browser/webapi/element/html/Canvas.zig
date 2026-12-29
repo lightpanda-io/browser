@@ -36,6 +36,7 @@ const HtmlElement = @import("../Html.zig");
 
 const js = lp.js;
 const log = lp.log;
+const String = lp.String;
 const Execution = js.Execution;
 const BlankPNG = OffscreenCanvas.BlankPNG;
 
@@ -217,6 +218,28 @@ pub const JsApi = struct {
     pub const toDataURL = bridge.function(Canvas.toDataURL, .{});
     pub const toBlob = bridge.function(Canvas.toBlob, .{});
     pub const transferControlToOffscreen = bridge.function(Canvas.transferControlToOffscreen, .{});
+};
+
+pub const Build = struct {
+    pub fn attributeChange(element: *Element, name: String, _: String, _: *Frame) !void {
+        resetContext(element, name);
+    }
+
+    pub fn attributeRemove(element: *Element, name: String, _: *Frame) !void {
+        resetContext(element, name);
+    }
+
+    // Setting a dimension resets the context, even to the same value.
+    fn resetContext(element: *Element, name: String) void {
+        if (!name.eql(comptime .wrap("width")) and !name.eql(comptime .wrap("height"))) {
+            return;
+        }
+        const cached = element.as(Canvas)._cached orelse return;
+        switch (cached) {
+            .@"2d" => |ctx| ctx._state.transform.reset(),
+            .webgl, .webgl2 => {},
+        }
+    }
 };
 
 const testing = @import("../../../../testing.zig");
