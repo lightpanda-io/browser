@@ -87,6 +87,8 @@ _reporting_error: bool = false,
 _current_event: ?*Event = null,
 _location: *Location,
 _history: History,
+// Kept by the session when the window navigates, and past its realm.
+_navigation: *Navigation,
 _timers: Timers = .{},
 _scheduler: Scheduler = .{},
 _custom_elements: CustomElementRegistry = .{},
@@ -421,8 +423,8 @@ fn getHistory(self: *Window) *History {
     return &self._history;
 }
 
-fn getNavigation(_: *Window, frame: *Frame) *Navigation {
-    return frame._session.navigationFor(frame);
+fn getNavigation(self: *Window) *Navigation {
+    return self._navigation;
 }
 
 fn setNavigation(self: *Window, value: js.Value) void {
@@ -1575,6 +1577,7 @@ pub const JsApi = struct {
                 .url = frame.url,
                 .message = message orelse "",
                 .dialog_type = "prompt",
+                .default_prompt = default_text orelse "",
                 .response = &response,
             });
             // Pre-armed promptText wins when present. Otherwise fall back to

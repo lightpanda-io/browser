@@ -222,6 +222,13 @@
   testing.expectEqual(rect('bm-grid').left + 20, rect('bm-cell-a').left);
   testing.expectEqual(rect('bm-grid').left + 120, rect('bm-cell-b').left);
 
+  // Minified, a track's closing parenthesis can be followed by the next one
+  wrap.innerHTML = '<div id="bm-min-grid" style="display: grid; grid-template-columns: minmax(0,1fr)minmax(0,1fr); width: 200px"><div id="bm-min-a" style="height: 10px"></div><div id="bm-min-b" style="height: 10px"></div></div>' +
+    '<div id="bm-rep-grid" style="display: grid; grid-template-columns: repeat(2,minmax(0,1fr))100px; width: 300px"><div id="bm-rep-a" style="height: 10px"></div><div id="bm-rep-b" style="height: 10px"></div><div id="bm-rep-c" style="height: 10px"></div></div>';
+  testing.expectEqual(rect('bm-min-a').top, rect('bm-min-b').top);
+  testing.expectEqual(rect('bm-min-grid').left + 100, rect('bm-min-b').left);
+  testing.expectEqual(rect('bm-rep-a').top, rect('bm-rep-c').top);
+
   // display: contents has no box to pad: its children sit where it would
   wrap.innerHTML = `<div id="bm-contents-parent" style="padding: 7px"><div style="display: contents; padding: 50px">${block('bm-contents-child')}</div></div>`;
   testing.expectEqual(rect('bm-contents-parent').top + 7, rect('bm-contents-child').top);

@@ -327,6 +327,7 @@ pub const JavascriptDialogOpening = struct {
     url: [:0]const u8,
     message: []const u8,
     dialog_type: []const u8,
+    default_prompt: []const u8 = "",
     // Output param. The CDP listener may set this from a pre-armed response
     // queued by Page.handleJavaScriptDialog. The dispatcher (alert/confirm/
     // prompt in Window.zig) reads it back to decide what to return to JS.

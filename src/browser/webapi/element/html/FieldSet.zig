@@ -27,12 +27,15 @@ const collections = @import("../../collections.zig");
 
 const HtmlElement = @import("../Html.zig");
 const Form = @import("Form.zig");
+const ValidityState = @import("ValidityState.zig");
 
 const FieldSet = @This();
 
 pub const Proto = HtmlElement;
 
 _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
+_custom_validity: ?[]const u8 = null,
+_validity: ?*ValidityState = null,
 
 pub fn asElement(self: *FieldSet) *Element {
     return Factory.protoOf(self).asElement();
@@ -64,6 +67,14 @@ pub const JsApi = struct {
     pub const @"type" = bridge.property("fieldset", .{ .template = false, .readonly = true });
     pub const form = bridge.accessor(FieldSet.getForm, null, .{});
     pub const elements = bridge.accessor(FieldSet.getElements, null, .{ .cache = .{ .internal = 1 } });
+
+    const cva = ValidityState.Barred(FieldSet);
+    pub const willValidate = bridge.accessor(cva.getWillValidate, null, .{});
+    pub const validity = bridge.accessor(cva.getValidity, null, .{});
+    pub const validationMessage = bridge.accessor(cva.getValidationMessage, null, .{});
+    pub const checkValidity = bridge.function(cva.checkValidity, .{});
+    pub const reportValidity = bridge.function(cva.checkValidity, .{});
+    pub const setCustomValidity = bridge.function(cva.setCustomValidity, .{});
 };
 
 const testing = @import("../../../../testing.zig");

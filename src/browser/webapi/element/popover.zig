@@ -207,7 +207,7 @@ pub fn requestClose(frame: *Frame) !void {
         const top = list.items[list.items.len - 1];
         if (top.is(HtmlElement.Dialog)) |dialog| {
             if (dialog.isModal(frame)) {
-                return dialog.requestClose(frame);
+                return dialog.requestClose(null, frame);
             }
         }
         if (isDismissable(top) and isOpen(top, frame)) {
@@ -367,15 +367,23 @@ pub fn removeFromOpen(el: *Element, frame: *Frame) void {
 // The popover targeted by an invoker (a <button>, or input button), resolving
 // the explicitly IDL-set element or the `popovertarget` IDREF content attribute.
 pub fn invokerTarget(invoker: *Node, explicit: ?*Element) ?*Element {
+    return associatedElement(invoker, explicit, "popovertarget");
+}
+
+// An element reflected by an IDREF attribute (popovertarget, commandfor): the
+// explicitly IDL-set one when it's in the invoker's tree or one around it,
+// else the element with the attribute's id.
+pub fn associatedElement(invoker: *Node, explicit: ?*Element, comptime attribute: []const u8) ?*Element {
     if (explicit) |target| {
-        if (target.asNode().getRootNode(.{}) == invoker.getRootNode(.{})) {
-            // The invoker and target must share the same root
+        // The target must be in the invoker's tree or one around it: a
+        // button in a shadow tree can point out of it, not into another
+        if (target.asNode().getRootNode(.{}).isHostIncludingInclusiveAncestorOf(invoker)) {
             return target;
         }
         return null;
     }
     const el = invoker.is(Element) orelse return null;
-    const id = el.getAttributeSafe(.wrap("popovertarget")) orelse return null;
+    const id = el.getAttributeSafe(.wrap(attribute)) orelse return null;
     return Frame.getElementByIdFromNode(el.asNode(), id);
 }
 

@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<style>
+  @layer base { .layered { direction: ltr } }
+  .ruled { direction: rtl }
+</style>
+
+<div id=rtl dir=rtl>
+  <p id=text><b id=deep></b></p>
+  <div id=ltr dir=ltr><span id=in-ltr></span></div>
+  <div id=upper dir=LTR></div>
+  <div id=invalid dir=foo></div>
+  <input id=tel type=tel>
+  <input id=tel-rtl type=tel dir=rtl>
+  <input id=text-input>
+  <div id=auto dir=auto></div>
+  <bdi id=bdi>abc</bdi>
+</div>
+<svg><g id=svg dir=rtl></g></svg>
+<div id=ruled class=ruled><i id=in-ruled></i></div>
+<div id=layered class=layered dir=rtl></div>
+<div id=styled dir=rtl></div>
+<div id=var style="--d: rtl; direction: var(--d)"></div>
+<div id=live><i id=in-live></i></div>
+
+<script id=dir_attribute>
+{
+  const direction = (id) => getComputedStyle($(id)).direction;
+  testing.expectEqual('ltr', getComputedStyle(document.documentElement).direction);
+  testing.expectEqual('rtl', direction('#rtl'));
+  testing.expectEqual('rtl', direction('#deep'));
+  testing.expectEqual('ltr', direction('#ltr'));
+  testing.expectEqual('ltr', direction('#in-ltr'));
+  testing.expectEqual('ltr', direction('#upper'));
+  testing.expectEqual('rtl', direction('#invalid'));
+  testing.expectEqual('ltr', direction('#tel'));
+  testing.expectEqual('rtl', direction('#tel-rtl'));
+  testing.expectEqual('rtl', direction('#text-input'));
+  testing.diverges('dir=auto and <bdi> inherit, we do not look for a strong character', () => {
+    testing.expectEqual('rtl', direction('#auto'));
+    testing.expectEqual('rtl', direction('#bdi'));
+  });
+  // Not an HTML element: dir means nothing
+  testing.expectEqual('ltr', direction('#svg'));
+}
+</script>
+
+<script id=cascade>
+{
+  const direction = (id) => getComputedStyle($(id)).direction;
+  testing.expectEqual('rtl', direction('#ruled'));
+  testing.expectEqual('rtl', direction('#in-ruled'));
+  testing.expectEqual('ltr', direction('#layered'));
+  testing.expectEqual('rtl', direction('#var'));
+
+  const styled = $('#styled');
+  for (const [value, expected] of [
+    ['ltr', 'ltr'],
+    ['RTL', 'rtl'],
+    ['initial', 'ltr'],
+    ['inherit', 'ltr'],
+    ['unset', 'ltr'],
+    ['revert', 'ltr'],
+    ['revert-layer', 'rtl'],
+  ]) {
+    styled.style.direction = value;
+    testing.expectEqual(expected, getComputedStyle(styled).direction);
+  }
+  styled.style.direction = '';
+  testing.expectEqual('rtl', getComputedStyle(styled).direction);
+}
+</script>
+
+<script id=changes_reach_descendants>
+{
+  const live = $('#live');
+  const inner = getComputedStyle($('#in-live'));
+  testing.expectEqual('ltr', inner.direction);
+
+  live.dir = 'rtl';
+  testing.expectEqual('rtl', inner.direction);
+  live.dir = 'ltr';
+  testing.expectEqual('ltr', inner.direction);
+  live.removeAttribute('dir');
+  live.className = 'ruled';
+  testing.expectEqual('rtl', inner.direction);
+  live.style.direction = 'ltr';
+  testing.expectEqual('ltr', inner.direction);
+  live.style.direction = '';
+  testing.expectEqual('rtl', inner.direction);
+  live.className = '';
+  testing.expectEqual('ltr', inner.direction);
+
+  // Moved under another parent
+  $('#rtl').appendChild(live);
+  testing.expectEqual('rtl', inner.direction);
+}
+</script>

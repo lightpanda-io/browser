@@ -420,6 +420,7 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
         ._document = self.document,
         ._location = undefined,
         ._history = .{ ._frame = undefined },
+        ._navigation = try session.getOrCreateNavigation(frame_id),
         ._performance = try .init(factory, page_arena),
         ._screen = screen,
         ._visual_viewport = visual_viewport,
@@ -578,6 +579,12 @@ pub fn deinit(self: *Frame) void {
 
 pub fn handle(self: *const Frame) JS.FrameHandle {
     return .{ .anchor = self.main_js.anchor };
+}
+
+// Its <iframe> left the document, or its popup was closed. The Frame and its
+// realm are kept since JS can still reference the window.
+pub fn isRemoved(self: *const Frame) bool {
+    return self.window._closed and self._session.findFrameByFrameId(self._frame_id) != self;
 }
 
 // The frame of the window that opened `window`, while it has one.

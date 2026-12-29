@@ -16,6 +16,7 @@ TEST_VERBOSE=true make test
 TEST_FAIL_FIRST=true make test
 METRICS=true make test                          # Capture allocation/duration metrics as JSON
 TEST_JOBS=1 make test                           # Run in one process (default: one per CPU up to 16, or 1 when filtered)
+TEST_HAVE_UNIX_SOCKET=false make test           # Skip tests that need a unix socket (e.g. in a sandbox)
 ```
 
 The custom test runner (`src/test_runner.zig`) detects memory leaks in debug builds. **A test that allocates without freeing fails** — not just lints.

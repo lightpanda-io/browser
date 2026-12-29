@@ -39,6 +39,7 @@ fn testLog(comptime level: std.log.Level, comptime scope: @EnumLiteral(), compti
 var current_test: ?[]const u8 = null;
 pub var v8_peak_memory: usize = 0;
 pub var tracking_allocator: Allocator = undefined;
+pub var have_unix_socket: bool = true;
 
 var RUNNER: *Runner = undefined;
 
@@ -62,6 +63,7 @@ pub fn main(init: std.process.Init) !void {
     defer std.testing.io_instance.deinit();
 
     const env = Env.init(init.environ_map);
+    have_unix_socket = env.have_unix_socket;
     if (env.claim == null and env.jobs > 1) {
         try runShards(std.testing.io_instance.io(), arena.allocator(), init.environ_map, env.jobs);
     }
@@ -566,6 +568,7 @@ const Env = struct {
     // set in a process spawned to run one share of the suite: its Claim file
     claim: ?[]const u8,
     report: ?[]const u8,
+    have_unix_socket: bool,
 
     fn init(map: *const std.process.Environ.Map) Env {
         const full_filter = readEnv(map, "TEST_FILTER");
@@ -578,6 +581,7 @@ const Env = struct {
             .metrics = metrics,
             .verbose = readEnvBool(map, "TEST_VERBOSE", false),
             .fail_first = readEnvBool(map, "TEST_FAIL_FIRST", false),
+            .have_unix_socket = readEnvBool(map, "TEST_HAVE_UNIX_SOCKET", true),
             // metrics are compared across runs, so keep them to one process
             .jobs = if (metrics) 1 else readEnvInt(map, "TEST_JOBS") orelse defaultJobs(filter, subfilter),
             .claim = readEnv(map, "TEST_CLAIM"),

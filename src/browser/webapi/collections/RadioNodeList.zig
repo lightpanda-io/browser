@@ -66,6 +66,9 @@ pub fn getAtIndex(self: *RadioNodeList, index: usize) ?*Node {
 pub fn getValue(self: *RadioNodeList) ![]const u8 {
     var it = self._form_collection.iterator();
     while (it.next()) |element| {
+        if (!self.matches(element)) {
+            continue;
+        }
         const input = element.is(Input) orelse continue;
         if (input._input_type != .radio) {
             continue;
@@ -81,6 +84,9 @@ pub fn getValue(self: *RadioNodeList) ![]const u8 {
 pub fn setValue(self: *RadioNodeList, value: []const u8, frame: *Frame) !void {
     var it = self._form_collection.iterator();
     while (it.next()) |element| {
+        if (!self.matches(element)) {
+            continue;
+        }
         const input = element.is(Input) orelse continue;
         if (input._input_type != .radio) {
             continue;

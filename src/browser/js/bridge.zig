@@ -1270,6 +1270,7 @@ pub const PageJsApis = flattenTypes(&.{
     @import("../webapi/event/FormDataEvent.zig"),
     @import("../webapi/event/ClipboardEvent.zig"),
     @import("../webapi/event/ToggleEvent.zig"),
+    @import("../webapi/event/CommandEvent.zig"),
     @import("../webapi/MessageChannel.zig"),
     @import("../webapi/MessagePort.zig"),
     @import("../webapi/BroadcastChannel.zig"),
@@ -1397,6 +1398,7 @@ pub const PageJsApis = flattenTypes(&.{
     @import("../webapi/webaudio/ConstantSourceNode.zig"),
     @import("../webapi/webaudio/OscillatorNode.zig"),
     @import("../webapi/webaudio/GainNode.zig"),
+    @import("../webapi/webaudio/AnalyserNode.zig"),
     @import("../webapi/webaudio/ConvolverNode.zig"),
     @import("../webapi/webaudio/DynamicsCompressorNode.zig"),
 });

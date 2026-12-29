@@ -2243,6 +2243,9 @@ pub const LineCursor = struct {
     // auto margins
     items: f64 = 0,
     autos: f64 = 0,
+    // Whether the row's items start from its right edge, read with gap. x is
+    // then from there.
+    reversed: bool = false,
 
     pub const Mode = enum {
         // a flex row's item, a table cell: beside every sibling before it
@@ -2321,8 +2324,13 @@ pub const LineCursor = struct {
             break :blk space;
         };
         if (self.mode == .row and self.gap == null) {
-            // A display: contents parent's children are its box parent's items
-            self.gap = if (self.text) |t| style_manager.gap(style_manager.boxElement(t.parent) orelse t.parent, .width) else 0;
+            self.gap = 0;
+            if (self.text) |t| {
+                // A display: contents parent's children are its box parent's items
+                const row = style_manager.boxElement(t.parent) orelse t.parent;
+                self.gap = style_manager.gap(row, .width);
+                self.reversed = if (style_manager.flexRow(row)) |r| r.reversed else false;
+            }
         }
         while (self.next) |s| : (self.next = s.flatNextSibling(self.frame)) {
             if (s == node) break;
@@ -2389,15 +2397,22 @@ pub const LineCursor = struct {
             self.addTextItem();
             // The node goes a gap after the item before it
             const x = if (self.items > 0) self.x + self.gap.? else self.x;
-            const placed = space orelse return x;
-            var autos = self.autos;
-            if (placed.auto != 0) {
-                if (node.is(Element)) |el| {
-                    const left = style_manager.margin(el, .left) == .auto and style_manager.takesMargins(el);
-                    autos += @floatFromInt(@intFromBool(left));
+            var from_start = x;
+            if (space) |placed| {
+                var autos = self.autos;
+                if (placed.auto != 0) {
+                    if (node.is(Element)) |el| {
+                        autos += @floatFromInt(@intFromBool(layout.startMarginAuto(el, self.reversed, owner)));
+                    }
                 }
+                from_start += placed.lead + placed.between * self.items + placed.auto * autos;
             }
-            return x + placed.lead + placed.between * self.items + placed.auto * autos;
+            if (self.reversed) {
+                // Callers only ask for elements: Range puts a row's text at
+                // the row's content start
+                return layout.reversedLeft(node.as(Element), self.text.?.parent, from_start, owner);
+            }
+            return from_start;
         }
         return self.x + if (self.text) |*t| t.widthBefore() else 0;
     }

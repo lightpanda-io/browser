@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<head></head>
+<body>
+  <meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<script src="support/navigated_realm.js"></script>
+
+<!--
+On its own page: in Chrome, a print() while another iframe navigates can leave
+that iframe loading forever.
+-->
+
+<script id=window_print type=module>
+  const state = await testing.async();
+
+  const events = [];
+  const print = await navigatedRealm('iframe', (w) => {
+    w.addEventListener('beforeprint', () => events.push('old'));
+    return w.print;
+  });
+  // Without a receiver it's called on its realm's global proxy, which is the
+  // next document's window by now.
+  const next = document.querySelector('iframe:last-of-type').contentWindow;
+  const printed = new Promise((r) => next.addEventListener('beforeprint', () => {
+    events.push('next');
+    r();
+  }));
+  print.call(undefined);
+  await printed;
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['next'], events);
+  });
+</script>
+</body>

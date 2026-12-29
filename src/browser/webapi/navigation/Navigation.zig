@@ -53,6 +53,10 @@ const NavigationCurrentEntryChangeEvent = @import("../event/NavigationCurrentEnt
 
 _proto: *EventTarget,
 
+// The browsing context this is the session history of. An id, not a handle: the
+// history is kept when the frame navigates.
+_frame_id: u32,
+
 _current_navigation_kind: ?NavigationKind = null,
 
 _index: usize = 0,
@@ -70,16 +74,28 @@ pub fn asEventTarget(self: *Navigation) *EventTarget {
     return self._proto;
 }
 
-fn getActivation(self: *const Navigation) ?NavigationActivation {
+// The frame this Navigation acts on, whatever realm the method came from. Null
+// once the frame is removed.
+pub fn targetFrame(self: *const Navigation, running: *Frame) ?*Frame {
+    if (running._frame_id == self._frame_id and running.isRemoved() == false) {
+        return running;
+    }
+    return running._session.findFrameByFrameId(self._frame_id);
+}
+
+fn getActivation(self: *const Navigation, frame: *Frame) ?NavigationActivation {
+    if (self.targetFrame(frame) == null) {
+        return null;
+    }
     return self._activation;
 }
 
-fn getCanGoBack(self: *const Navigation) bool {
-    return self._index > 0;
+fn getCanGoBack(self: *const Navigation, frame: *Frame) bool {
+    return self._index > 0 and self.targetFrame(frame) != null;
 }
 
-fn getCanGoForward(self: *const Navigation) bool {
-    return self._entries.items.len > self._index + 1;
+fn getCanGoForward(self: *const Navigation, frame: *Frame) bool {
+    return self._entries.items.len > self._index + 1 and self.targetFrame(frame) != null;
 }
 
 fn getCurrentEntryOrNull(self: *Navigation) ?*NavigationHistoryEntry {
@@ -97,6 +113,13 @@ pub fn getCurrentEntry(self: *Navigation) *NavigationHistoryEntry {
     return self.getCurrentEntryOrNull().?;
 }
 
+fn getCurrentEntryJs(self: *Navigation, frame: *Frame) ?*NavigationHistoryEntry {
+    if (self.targetFrame(frame) == null) {
+        return null;
+    }
+    return self.getCurrentEntry();
+}
+
 fn getTransition(_: *const Navigation) ?NavigationTransition {
     // For now, all transitions are just considered complete.
     return null;
@@ -111,32 +134,21 @@ const NavigationOptions = struct {
     info: ?js.Value = null,
 };
 
-pub fn back(self: *Navigation, _opts: ?NavigationOptions, frame: *Frame) !NavigationReturn {
-    if (!self.getCanGoBack()) {
-        return error.InvalidStateError;
-    }
-
-    const new_index = self._index - 1;
-    const next_entry = self._entries.items[new_index];
-
-    const opts = _opts orelse NavigationOptions{};
-    return self.navigateInner(next_entry._url, .{ .traverse = new_index }, .{ .info = opts.info }, frame);
+fn back(self: *Navigation, opts: ?NavigationOptions, frame: *Frame) !NavigationReturn {
+    const index = if (self._index > 0) self._index - 1 else null;
+    return self.traverseToIndex(index, opts, frame);
 }
 
-pub fn entries(self: *const Navigation) []*NavigationHistoryEntry {
+pub fn entries(self: *const Navigation, frame: *Frame) []*NavigationHistoryEntry {
+    if (self.targetFrame(frame) == null) {
+        return &.{};
+    }
     return self._entries.items;
 }
 
-pub fn forward(self: *Navigation, _opts: ?NavigationOptions, frame: *Frame) !NavigationReturn {
-    if (!self.getCanGoForward()) {
-        return error.InvalidStateError;
-    }
-
-    const new_index = self._index + 1;
-    const next_entry = self._entries.items[new_index];
-
-    const opts = _opts orelse NavigationOptions{};
-    return self.navigateInner(next_entry._url, .{ .traverse = new_index }, .{ .info = opts.info }, frame);
+fn forward(self: *Navigation, opts: ?NavigationOptions, frame: *Frame) !NavigationReturn {
+    const index = self._index + 1;
+    return self.traverseToIndex(if (index < self._entries.items.len) index else null, opts, frame);
 }
 
 pub fn updateEntries(
@@ -264,6 +276,7 @@ pub fn pushEntry(
         EventTarget{ ._type = .navigation_history_entry },
         NavigationHistoryEntry{
             ._proto = undefined,
+            ._navigation = self,
             ._id = id_str,
             ._key = id_str,
             ._url = url,
@@ -306,6 +319,7 @@ pub fn replaceEntry(
         EventTarget{ ._type = .navigation_history_entry },
         NavigationHistoryEntry{
             ._proto = undefined,
+            ._navigation = self,
             ._id = id_str,
             ._key = previous._key,
             ._url = url,
@@ -820,9 +834,56 @@ const ApiOptions = struct {
     info: ?js.Value = null,
     // Serialized, reload()'s. navigate()'s is in its NavigationKind.
     state: ?[]const u8 = null,
-    // false for history.back()/forward()/go(), which return no promises.
-    api_method: bool = true,
+    // null for history.back()/forward()/go(), which return none.
+    promises: ?Promises = null,
 };
+
+const Promises = struct {
+    committed: js.PromiseResolver,
+    finished: js.PromiseResolver,
+};
+
+// Runs a Navigation API method on this Navigation's frame. The promises belong
+// to that frame's realm: ones of the running realm would never settle if it
+// went away first. A null `kind` is a traversal to an entry that doesn't exist.
+fn runMethod(self: *Navigation, url: ?[:0]const u8, kind: ?NavigationKind, opts: ApiOptions, running: *Frame) !NavigationReturn {
+    const target = self.targetFrame(running);
+
+    var ls: js.Local.Scope = undefined;
+    const other_realm = target != null and target.? != running;
+    if (other_realm) {
+        target.?.main_js.localScope(&ls);
+    }
+    defer if (other_realm) ls.deinit();
+    const local = if (other_realm) &ls.local else running.js.local.?;
+
+    const promises: Promises = .{
+        .committed = local.createPromiseResolver(),
+        .finished = local.createPromiseResolver(),
+    };
+    // Per spec, a rejection is reported through the committed promise only.
+    promises.finished.promise().markAsHandled();
+
+    var api = opts;
+    api.promises = promises;
+    const result = blk: {
+        const frame = target orelse break :blk error.InvalidStateError;
+        break :blk self.navigateInner(url, kind orelse break :blk error.InvalidStateError, api, frame);
+    };
+    result catch |err| switch (err) {
+        error.InvalidStateError, error.SyntaxError => {
+            const reason = try local.zigValueToJs(DOMException.fromError(err).?, .{});
+            try promises.committed.rejectValue(reason);
+            try promises.finished.rejectValue(reason);
+        },
+        else => return err,
+    };
+
+    return .{
+        .committed = try promises.committed.promise().persist(),
+        .finished = try promises.finished.promise().persist(),
+    };
+}
 
 pub fn navigateInner(
     self: *Navigation,
@@ -830,21 +891,14 @@ pub fn navigateInner(
     kind: NavigationKind,
     api: ApiOptions,
     frame: *Frame,
-) !NavigationReturn {
+) !void {
     const arena = frame._session.arena;
     const url = _url orelse return error.MissingURL;
 
-    // https://github.com/WICG/navigation-api/issues/95
-    //
-    // These will only settle on same-origin navigation (mostly intended for SPAs).
-    // It is fine (and expected) for these to not settle on cross-origin requests :)
-    const local = frame.js.local.?;
-    const committed = local.createPromiseResolver();
-    const finished = local.createPromiseResolver();
-    // Per spec, a rejection is reported through the committed promise only.
-    finished.promise().markAsHandled();
-
-    var new_url = try URL.resolve(arena.allocator(), frame.url, url, .{});
+    var new_url = URL.resolve(arena.allocator(), frame.url, url, .{}) catch |err| switch (err) {
+        error.TypeError => return error.SyntaxError,
+        else => return err,
+    };
     const is_same_url = URL.eqlDocument(new_url, frame.url);
     // navigate() stays in the document only for a fragment change, but a
     // traversal stays in it whenever the entry belongs to it, whatever URL
@@ -877,13 +931,13 @@ pub fn navigateInner(
             .traverse => null,
         },
         .info = api.info,
-        .committed = if (api.api_method) committed else null,
-        .finished = if (api.api_method) finished else null,
+        .committed = if (api.promises) |p| p.committed else null,
+        .finished = if (api.promises) |p| p.finished else null,
     }, frame);
 
     const signal: ?*AbortSignal = switch (result) {
         // aborting the navigation rejected the promises
-        .canceled => return returnPromises(committed, finished),
+        .canceled => return,
         .not_fired => null,
         .fired => |f| f.signal,
     };
@@ -916,8 +970,8 @@ pub fn navigateInner(
 
         if (signal) |s| {
             resolveCommitted(s, frame);
-        } else {
-            committed.resolve("navigation committed", {});
+        } else if (api.promises) |p| {
+            p.committed.resolve("navigation committed", {});
         }
     }
 
@@ -925,7 +979,7 @@ pub fn navigateInner(
         .push => |state| {
             if (is_same_document) {
                 _ = try self.pushEntry(new_url, .{ .source = .navigation, .value = state }, frame, true);
-                try self.settleSameDocument(finished, signal, frame);
+                try self.settleSameDocument(api.promises, signal, frame);
             } else {
                 try frame.scheduleNavigation(url, .{ .reason = .navigation, .kind = kind }, .{ .script = frame });
             }
@@ -933,7 +987,7 @@ pub fn navigateInner(
         .replace => |state| {
             if (is_same_document) {
                 _ = try self.replaceEntry(new_url, .{ .source = .navigation, .value = state }, frame, true);
-                try self.settleSameDocument(finished, signal, frame);
+                try self.settleSameDocument(api.promises, signal, frame);
             } else {
                 try frame.scheduleNavigation(url, .{ .reason = .navigation, .kind = kind }, .{ .script = frame });
             }
@@ -943,7 +997,7 @@ pub fn navigateInner(
 
             if (is_same_document) {
                 try self.fireCurrentEntryChangeEvent(previous, kind, frame);
-                try self.settleSameDocument(finished, signal, frame);
+                try self.settleSameDocument(api.promises, signal, frame);
             } else {
                 try frame.scheduleNavigation(url, .{ .reason = .navigation, .kind = kind }, .{ .script = frame });
             }
@@ -954,7 +1008,7 @@ pub fn navigateInner(
                 try self.fireCurrentEntryChangeEvent(previous, .reload, frame);
             }
             if (is_same_document) {
-                try self.settleSameDocument(finished, signal, frame);
+                try self.settleSameDocument(api.promises, signal, frame);
             } else {
                 try frame.scheduleNavigation(url, .{ .reason = .navigation, .kind = kind }, .{ .script = frame });
             }
@@ -964,13 +1018,11 @@ pub fn navigateInner(
     if (is_same_document and is_same_url and !std.mem.eql(u8, old_url, new_url)) {
         try frame.queueHashChange(old_url, new_url);
     }
-
-    return returnPromises(committed, finished);
 }
 
 fn settleSameDocument(
     self: *Navigation,
-    finished: js.PromiseResolver,
+    promises: ?Promises,
     signal: ?*AbortSignal,
     frame: *Frame,
 ) !void {
@@ -978,17 +1030,15 @@ fn settleSameDocument(
         return self.commitSameDocument(s, frame);
     }
     // No navigate event fired, nothing can abort it.
-    finished.resolve("navigation finished", {});
+    if (promises) |p| {
+        p.finished.resolve("navigation finished", {});
+    }
     try self.fireNavigateSuccess(frame);
 }
 
-fn returnPromises(committed: js.PromiseResolver, finished: js.PromiseResolver) !NavigationReturn {
-    return .{
-        .committed = try committed.promise().persist(),
-        .finished = try finished.promise().persist(),
-    };
-}
-
+// These will only settle on same-document navigation (mostly intended for SPAs).
+// It is fine (and expected) for these to not settle on cross-document requests :)
+// https://github.com/WICG/navigation-api/issues/95
 pub fn navigate(self: *Navigation, _url: [:0]const u8, _opts: ?NavigateOptions, frame: *Frame) !NavigationReturn {
     const arena = frame._session.arena;
     const opts = _opts orelse NavigateOptions{};
@@ -999,7 +1049,7 @@ pub fn navigate(self: *Navigation, _url: [:0]const u8, _opts: ?NavigateOptions, 
     else
         .{ .push = json };
 
-    return try self.navigateInner(_url, kind, .{ .info = opts.info }, frame);
+    return self.runMethod(_url, kind, .{ .info = opts.info }, frame);
 }
 
 const ReloadOptions = struct {
@@ -1013,18 +1063,21 @@ pub fn reload(self: *Navigation, _opts: ?ReloadOptions, frame: *Frame) !Navigati
     const opts = _opts orelse ReloadOptions{};
     const state = if (opts.state) |state| try serializeState(state, arena.allocator()) else null;
 
-    return self.navigateInner(self.getCurrentEntry()._url, .reload, .{ .info = opts.info, .state = state }, frame);
+    return self.runMethod(self.getCurrentEntry()._url, .reload, .{ .info = opts.info, .state = state }, frame);
 }
 
-fn traverseTo(self: *Navigation, key: []const u8, _opts: ?NavigationOptions, frame: *Frame) !NavigationReturn {
-    const opts = _opts orelse NavigationOptions{};
-    for (self._entries.items, 0..) |entry, i| {
-        if (std.mem.eql(u8, key, entry._key)) {
-            return try self.navigateInner(entry._url, .{ .traverse = i }, .{ .info = opts.info }, frame);
-        }
-    }
+fn traverseTo(self: *Navigation, key: []const u8, opts: ?NavigationOptions, frame: *Frame) !NavigationReturn {
+    const index = for (self._entries.items, 0..) |entry, i| {
+        if (std.mem.eql(u8, key, entry._key)) break i;
+    } else null;
+    return self.traverseToIndex(index, opts, frame);
+}
 
-    return error.InvalidStateError;
+fn traverseToIndex(self: *Navigation, index: ?usize, _opts: ?NavigationOptions, frame: *Frame) !NavigationReturn {
+    const opts = _opts orelse NavigationOptions{};
+    const url = if (index) |i| self._entries.items[i]._url else null;
+    const kind: ?NavigationKind = if (index) |i| .{ .traverse = i } else null;
+    return self.runMethod(url, kind, .{ .info = opts.info }, frame);
 }
 
 const UpdateCurrentEntryOptions = struct {
@@ -1036,7 +1089,8 @@ fn updateCurrentEntry(self: *Navigation, options: UpdateCurrentEntryOptions, fra
     if (options.state.isUndefined()) {
         return error.TypeError;
     }
-    const arena = frame._session.arena;
+    const target = self.targetFrame(frame) orelse return error.InvalidStateError;
+    const arena = target._session.arena;
 
     const previous = self.getCurrentEntry();
     self.getCurrentEntry()._state = .{
@@ -1044,7 +1098,7 @@ fn updateCurrentEntry(self: *Navigation, options: UpdateCurrentEntryOptions, fra
         .value = try serializeState(options.state, arena.allocator()),
     };
 
-    try self.fireCurrentEntryChangeEvent(previous, null, frame);
+    try self.fireCurrentEntryChangeEvent(previous, null, target);
 }
 
 /// A history entry's state as JSON, null for undefined. JSON stands in for
@@ -1072,7 +1126,7 @@ pub const JsApi = struct {
     pub const activation = bridge.accessor(Navigation.getActivation, null, .{});
     pub const canGoBack = bridge.accessor(Navigation.getCanGoBack, null, .{});
     pub const canGoForward = bridge.accessor(Navigation.getCanGoForward, null, .{});
-    pub const currentEntry = bridge.accessor(Navigation.getCurrentEntry, null, .{});
+    pub const currentEntry = bridge.accessor(Navigation.getCurrentEntryJs, null, .{});
     pub const transition = bridge.accessor(Navigation.getTransition, null, .{});
     pub const back = bridge.function(Navigation.back, .{});
     pub const entries = bridge.function(Navigation.entries, .{});
