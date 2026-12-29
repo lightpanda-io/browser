@@ -475,8 +475,7 @@ const Wanted = struct {
                 len += 1;
                 bits |= idBit(shorthand);
             }
-            if (properties.borderParts(named) != null or named == .@"box-sizing") {
-                // As in layout (StyleManager.foldsInSourceOrder)
+            if (properties.resetByAll(named)) {
                 ids[len] = .all;
                 len += 1;
                 bits |= idBit(.all);

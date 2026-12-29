@@ -3088,10 +3088,10 @@ test "browser.screenshot: layout png keeps a line whole in a box sized to it" {
 
 test "browser.screenshot: layout text colors" {
     try expectPainted(
-        \\ff000000 0,100 61.6x2
-        \\ff000000 59.6,102 2x20
-        \\ff000000 0,122 61.6x2
-        \\ff000000 0,102 2x20
+        \\ff000000 0,100 73.6x2
+        \\ff000000 71.6,102 2x22
+        \\ff000000 0,124 73.6x2
+        \\ff000000 0,102 2x22
         \\one |ff0000
         \\two |0000ff
         \\three|ff0000

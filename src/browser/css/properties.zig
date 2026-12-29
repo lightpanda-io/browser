@@ -180,6 +180,16 @@ pub fn borderParts(id: Id) ?u12 {
     };
 }
 
+/// Whether `all` resets it here: those the UA gives controls. The others
+/// don't see it.
+pub fn resetByAll(id: Id) bool {
+    if (id == .@"box-sizing" or (id != .all and borderParts(id) != null)) {
+        return true;
+    }
+    const group = sideGroup(id) orelse return false;
+    return group.kind == .padding;
+}
+
 pub const AxisLonghand = struct {
     shorthand: AxisShorthand,
     is_x: bool,

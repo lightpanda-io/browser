@@ -9648,7 +9648,15 @@ pub fn uaEdges(el: *Element, frame: *const Frame) ?UaEdges {
         // Quirks mode only (HTML Rendering §15.3.3 "Flow content")
         .form => if (el.asNode().getDocument(frame).isQuirksMode()) .{ .margin = .{ zero, zero, em, zero } } else null,
         // Any input, as in Chrome, not only an image button
-        .img, .embed, .object, .marquee, .input => spaceEdges(el),
+        .img, .embed, .object, .marquee => spaceEdges(el),
+        .input => blk: {
+            const padding = inputPadding(el);
+            var edges = spaceEdges(el) orelse if (padding == null) break :blk null else UaEdges{};
+            edges.padding = padding orelse edges.padding;
+            break :blk edges;
+        },
+        .button => .{ .padding = padding_button },
+        .textarea => .{ .padding = @splat(.{ .value = 2, .unit = .px }) },
         else => null,
     };
 }
@@ -9748,6 +9756,17 @@ fn isImageInput(el: *Element) bool {
     return input._input_type == .image;
 }
 
+const padding_button = [4]Length{ .{ .value = 1, .unit = .px }, .{ .value = 6, .unit = .px }, .{ .value = 1, .unit = .px }, .{ .value = 6, .unit = .px } };
+
+fn inputPadding(el: *Element) ?[4]Length {
+    return switch ((el.is(Input) orelse return null)._input_type) {
+        .submit, .reset, .button => padding_button,
+        .date, .time, .@"datetime-local", .month, .week => .{ .{}, .{}, .{}, .{ .value = 1, .unit = .px } },
+        .checkbox, .radio, .range, .file, .image, .hidden => null,
+        .text, .password, .email, .url, .tel, .search, .number, .color => .{ .{ .value = 1, .unit = .px }, .{ .value = 2, .unit = .px }, .{ .value = 1, .unit = .px }, .{ .value = 2, .unit = .px } },
+    };
+}
+
 // hspace and vspace map to the margins (HTML Rendering §15.4.3, §15.5.15)
 fn spaceEdges(el: *Element) ?UaEdges {
     const h = Geometry.attributeDimension(el, comptime .wrap("hspace"), true);
@@ -9785,7 +9804,7 @@ fn inList(el: *Element) bool {
 /// An element's box: its size and how it scrolls.
 const Geometry = struct {
     const Declared = struct {
-        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "aspect-ratio", "clear", "all", "box-sizing" };
+        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "aspect-ratio", "clear", "all", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing" };
 
         // z-index only orders a hit. A left or a right is cached when the
         // other side pins the box too (see insetOnlyMoves).
@@ -9958,39 +9977,42 @@ const Geometry = struct {
                     }
                 },
                 .padding => {
-                    const sides = boxSides(value, Length.parseEdge) orelse return;
+                    const sides = boxSides(value, parsePadding) orelse return;
                     self.padding_top = sides.top;
                     self.padding_right = sides.right;
                     self.padding_bottom = sides.bottom;
                     self.padding_left = sides.left;
                 },
                 .@"padding-inline" => {
-                    const sides = inlineSides(value, Length.parseEdge) orelse return;
+                    const sides = inlineSides(value, parsePadding) orelse return;
                     self.padding_left = sides.left;
                     self.padding_right = sides.right;
                 },
                 .@"padding-block" => {
-                    const sides = inlineSides(value, Length.parseEdge) orelse return;
+                    const sides = inlineSides(value, parsePadding) orelse return;
                     self.padding_top = sides.left;
                     self.padding_bottom = sides.right;
                 },
                 .@"padding-top", .@"padding-block-start" => {
-                    self.padding_top = Length.parseEdge(value);
+                    self.padding_top = parsePadding(value);
                 },
                 .@"padding-right", .@"padding-inline-end" => {
-                    self.padding_right = Length.parseEdge(value);
+                    self.padding_right = parsePadding(value);
                 },
                 .@"padding-bottom", .@"padding-block-end" => {
-                    self.padding_bottom = Length.parseEdge(value);
+                    self.padding_bottom = parsePadding(value);
                 },
                 .@"padding-left", .@"padding-inline-start" => {
-                    self.padding_left = Length.parseEdge(value);
+                    self.padding_left = parsePadding(value);
                 },
                 .@"box-sizing" => {
                     self.box_sizing = .parse(value);
                 },
                 .all => {
                     self.box_sizing = .parse(value);
+                    const edge = parsePadding(value);
+                    self.padding_top, self.padding_right = .{ edge, edge };
+                    self.padding_bottom, self.padding_left = .{ edge, edge };
                 },
                 .@"aspect-ratio" => {
                     const parsed = AspectRatio.parse(value) orelse return;
@@ -9999,6 +10021,10 @@ const Geometry = struct {
                 },
                 else => {},
             }
+        }
+
+        fn parsePadding(text: []const u8) Length {
+            return if (isRevert(std.mem.trim(u8, text, &std.ascii.whitespace))) ua_padding else .parseEdge(text);
         }
 
         // top and bottom only from boxSides
@@ -10206,9 +10232,13 @@ const Geometry = struct {
                 if (priorities.get(@field(Field, "margin_" ++ side)) == 0) {
                     @field(p, "margin_" ++ side) = ua.margin[i];
                 }
-                if (priorities.get(@field(Field, "padding_" ++ side)) == 0) {
+                if (priorities.get(@field(Field, "padding_" ++ side)) == 0 or @field(p, "padding_" ++ side).unit == ua_padding.unit) {
                     @field(p, "padding_" ++ side) = ua.padding[i];
                 }
+            }
+        } else inline for (.{ "top", "right", "bottom", "left" }) |side| {
+            if (@field(p, "padding_" ++ side).unit == ua_padding.unit) {
+                @field(p, "padding_" ++ side) = .{};
             }
         }
         if (dimensionHintsOf(el)) |hints| {
@@ -10336,6 +10366,9 @@ const Geometry = struct {
     }
 
     // One field, not two bools: every matching rule pays for each field
+    // A reverted padding: until finish. A padding has no intrinsic sizes.
+    const ua_padding: Length = .{ .unit = .content };
+
     const BoxSizing = enum(u2) {
         content_box,
         border_box,
@@ -12092,9 +12125,9 @@ fn foldDeclarations(comptime Declared: type, declarations: CssParser.Declaration
 
 // The border shorthands overlap without one holding the other (border-top,
 // border-width), and `all` sets every property: the last one written wins. Of
-// what `all` sets, only the borders and box-sizing read it, for the UA's.
+// what `all` sets, only properties.resetByAll's read it, for the UA's.
 fn foldsInSourceOrder(name: []const u8) bool {
-    return std.mem.startsWith(u8, name, "border") or std.mem.eql(u8, name, "all") or std.mem.eql(u8, name, "box-sizing");
+    return std.mem.startsWith(u8, name, "border") or std.mem.startsWith(u8, name, "padding") or std.mem.eql(u8, name, "all") or std.mem.eql(u8, name, "box-sizing");
 }
 
 /// One block's winning value per property in `Declared.names`, folded in
@@ -12114,6 +12147,9 @@ fn Slots(comptime Declared: type) type {
         // When each slot from first_sourced on was last written, see inOrder
         source_order: [Declared.names.len - first_sourced]u8 = undefined,
         sourced: u8 = 0,
+        last_sourced: u8 = 0,
+        // Whether theirs isn't the order of `names`
+        reorder: bool = false,
 
         // Those come last in `names`
         const first_sourced = for (Declared.names, 0..) |name, i| {
@@ -12178,6 +12214,9 @@ fn Slots(comptime Declared: type) type {
             self.set.setValue(slot, self.slots[slot].value != null);
             if (comptime first_sourced < Declared.names.len) {
                 if (applied and slot >= first_sourced) {
+                    // Most blocks write them in the order of `names`
+                    self.reorder = self.reorder or important or slot < self.last_sourced;
+                    self.last_sourced = @intCast(slot);
                     self.source_order[slot - first_sourced] = self.sourced;
                     self.sourced +|= 1;
                 }
@@ -12206,7 +12245,7 @@ fn Slots(comptime Declared: type) type {
         fn inOrder(self: *const Self) Ordered {
             var ordered: Ordered = .{ .set = self.set };
             if (comptime first_sourced < Declared.names.len) {
-                if (self.sourced > 1) {
+                if (self.reorder) {
                     self.orderSourced(&ordered);
                 }
             }

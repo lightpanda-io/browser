@@ -1031,21 +1031,27 @@ fn removeOverridden(self: *CSSStyleDeclaration, shorthand: properties.Id, import
 
 // Between a physical side and its logical name the last declared wins, so a
 // declaration written again goes after the other name's. So does a border
-// one, after any that sets a part of what it does (border-top, border-width):
+// one, after any that sets a part of what it does (border-top, border-width),
+// and `all` and what it resets, after each other:
 // https://drafts.csswg.org/cssom/#set-a-css-declaration
 fn moveAfterAliases(self: *CSSStyleDeclaration, id: properties.Id) bool {
     const group = properties.sideGroup(id);
     const parts = properties.borderParts(id);
-    if (group == null and parts == null) {
+    const reset = properties.resetByAll(id);
+    if (group == null and parts == null and reset == false) {
         return false;
     }
     const block = self.storage();
     const index = block.findIndex(id) orelse return false;
     for (block.entries()[index + 1 ..]) |*entry| {
-        const covers = if (group) |g|
+        const covers = if (id == .all)
+            properties.resetByAll(entry._id)
+        else if (reset and entry._id == .all)
+            true
+        else if (group) |g|
             (if (properties.sideGroup(entry._id)) |other| g.aliases(other) else false)
         else
-            (properties.borderParts(entry._id) orelse 0) & parts.? != 0;
+            (properties.borderParts(entry._id) orelse 0) & (parts orelse 0) != 0;
         if (covers) {
             block.moveToEnd(index);
             return true;
