@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!--
+  A window keeps its identity when it navigates. Functions of its previous
+  document, and Window members borrowed from another window, only reach the new
+  document if they have its origin.
+-->
+<script>
+  const own = (name) => Object.getOwnPropertyDescriptor(window, name);
+
+  // Each reads something of the document that `w` shows.
+  function readers(w) {
+    const old = w.eval(`({
+      location: () => location.href,
+      name: () => name,
+      addEventListener: () => addEventListener('x', () => {}),
+      setTimeout: () => setTimeout(() => {}, 0),
+      localStorage: () => localStorage.length,
+    })`);
+    return {
+      ...old,
+      borrowed_document: () => own('document').get.call(w).getElementById('secret').textContent,
+      borrowed_name: () => own('name').get.call(w),
+      borrowed_name_setter: () => own('name').set.call(w, 'borrowed'),
+      borrowed_setTimeout: () => setTimeout.call(w, () => {}, 0),
+      borrowed_addEventListener: () => EventTarget.prototype.addEventListener.call(w, 'x', () => {}),
+    };
+  }
+
+  function outcomes(functions) {
+    const result = {};
+    for (const [name, fn] of Object.entries(functions)) {
+      try {
+        fn();
+        result[name] = 'ok';
+      } catch (e) {
+        result[name] = e.name;
+      }
+    }
+    return result;
+  }
+
+  function all(functions, outcome) {
+    return Object.fromEntries(Object.keys(functions).map((name) => [name, outcome]));
+  }
+
+  // Takes the functions of an about:blank window, which has our origin, then
+  // navigates it to `origin`.
+  async function openThenNavigate(origin, name) {
+    const w = window.open('about:blank', name);
+    const functions = { readers: readers(w), document: w.eval('() => document.getElementById("secret")'), window_document: w.eval('() => window.document.getElementById("secret").textContent') };
+    const loaded = new Promise((resolve) => {
+      window.addEventListener('message', function onMessage(e) {
+        if (e.data.loaded === name) {
+          window.removeEventListener('message', onMessage);
+          resolve();
+        }
+      });
+    });
+    w.location.href = testing.BASE_URL.replace(testing.ORIGIN, origin) + 'window/support/old_realm_target.html';
+    await loaded;
+    return { w, ...functions };
+  }
+</script>
+
+<script id=cross_origin type=module>
+{
+  const state = await testing.async();
+  const { readers, document: old_document } = await openThenNavigate(testing.ORIGIN.replace('127.0.0.1', 'localhost'), 'ora_cross');
+  const read = outcomes(readers);
+  let secret = null;
+  try {
+    // Chrome gives the old document.
+    secret = old_document();
+  } catch (e) {
+    testing.expectEqual('SecurityError', e.name);
+  }
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(all(readers, 'SecurityError'), read);
+    testing.expectEqual(null, secret);
+  });
+}
+</script>
+
+<script id=same_origin type=module>
+{
+  const state = await testing.async();
+  const { w, readers, window_document } = await openThenNavigate(testing.ORIGIN, 'ora_same');
+  const read = outcomes(readers);
+  const secret = window_document();
+  w.close();
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(all(readers, 'ok'), read);
+    testing.expectEqual('secret', secret);
+  });
+}
+</script>

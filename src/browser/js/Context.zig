@@ -272,7 +272,11 @@ pub fn deinit(self: *Context) void {
     // microtask queue. The v8 context can outlive us when another realm holds
     // one of our functions, e.g. as a promise handler. With the pointer null,
     // v8 drops its jobs, those already queued included.
+    // Detaching resets the security token. Functions of this context can still
+    // run, and their access checks need its origin.
+    const security_token = v8.v8__Context__GetSecurityToken(entered.handle);
     v8.v8__Context__DetachGlobal(entered.handle);
+    v8.v8__Context__SetSecurityToken(entered.handle, security_token);
 
     v8.v8__Global__Reset(&self.handle);
     env.isolate.notifyContextDisposed();

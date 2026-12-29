@@ -22,7 +22,9 @@ const lp = @import("lightpanda");
 const string = @import("../../string.zig");
 
 const Node = @import("../webapi/Node.zig");
+const Window = @import("../webapi/Window.zig");
 const Document = @import("../webapi/Document.zig");
+const EventTarget = @import("../webapi/EventTarget.zig");
 const HtmlElement = @import("../webapi/element/Html.zig");
 const DOMException = @import("../webapi/DOMException.zig");
 
@@ -840,7 +842,7 @@ pub const Function = struct {
         // answered before the context lookup.
         if (comptime opts.cache) |cache| {
             if (comptime cache == .internal) {
-                if (respondFromInternal(cache.internal, info, &cache_state)) {
+                if (canAccessReceiver(T, info) and respondFromInternal(cache.internal, info, &cache_state)) {
                     return;
                 }
             }
@@ -932,6 +934,30 @@ pub const Function = struct {
         return js_value;
     }
 
+    // A window's global proxy moves to the new context when it navigates, but
+    // functions of the previous context still use it as their global. V8 checks
+    // the origin when a script reads a property of the proxy, not when it calls
+    // a native function with the proxy as receiver.
+    fn canAccessReceiver(comptime T: type, info: FunctionCallbackInfo) bool {
+        if (comptime T != Window and T != EventTarget) {
+            return true;
+        }
+
+        const v8_isolate = v8.v8__FunctionCallbackInfo__GetIsolate(info.handle).?;
+        const js_this = info.getThis();
+        const tao = TaggedOpaque.fromObject(v8_isolate, js_this) orelse return true;
+        if (tao.is(Window) == false) {
+            return true;
+        }
+
+        // The function's own context, even if it's from a previous document.
+        const current = v8.v8__Isolate__GetCurrentContext(v8_isolate) orelse return false;
+        const target = v8.v8__Object__GetCreationContext(js_this) orelse return false;
+        const current_token = v8.v8__Context__GetSecurityToken(current).?;
+        const target_token = v8.v8__Context__GetSecurityToken(target).?;
+        return v8.v8__Value__StrictEquals(current_token, target_token);
+    }
+
     fn _call(comptime T: type, local: *const Local, info: FunctionCallbackInfo, func: anytype, comptime opts: Opts) !js.Value {
         const F = @TypeOf(func);
         var args: ParameterTypes(F) = undefined;
@@ -943,6 +969,9 @@ pub const Function = struct {
         } else {
             args = try getArgs(F, 1, local, info);
             @field(args, "0") = try TaggedOpaque.fromJS(*T, local.isolate.handle, info.getThis());
+            if (canAccessReceiver(T, info) == false) {
+                return error.SecurityError;
+            }
         }
         const res = @call(.auto, func, args);
         const js_value = try local.zigValueToJs(res, .{
