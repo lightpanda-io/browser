@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!--
+  A navigation through another window's Location is initiated by the calling
+  document, not by the window being navigated.
+-->
+<script>
+  const CROSS_ORIGIN = testing.ORIGIN.replace('127.0.0.1', 'localhost');
+
+  function nextMessage(accept) {
+    return new Promise((resolve) => {
+      window.addEventListener('message', function onMessage(e) {
+        if (accept(e.data)) {
+          window.removeEventListener('message', onMessage);
+          resolve(e.data);
+        }
+      });
+    });
+  }
+
+  async function openWindow(origin, name) {
+    const ready = nextMessage((data) => data.ready === name);
+    const w = window.open(testing.BASE_URL.replace(testing.ORIGIN, origin) + 'window/support/location_initiator.html', name);
+    await ready;
+    return w;
+  }
+
+  const setters = {
+    href: (w, url) => { w.location.href = url; },
+    location: (w, url) => { w.location = url; },
+    replace: (w, url) => { w.location.replace(url); },
+    // no script on the stack when replace is called
+    timer: (w, url) => { setTimeout(w.location.replace.bind(w.location), 0, url); },
+  };
+
+  // The names of the setters whose javascript: URL ran in the window.
+  async function runJavascriptUrls(origin, name) {
+    const w = await openWindow(origin, name);
+    const ran = [];
+    function onMessage(e) {
+      if (e.data.ran === name) {
+        ran.push(e.data.setter);
+      }
+    }
+    window.addEventListener('message', onMessage);
+    for (const [setter, set] of Object.entries(setters)) {
+      set(w, `javascript:void opener.postMessage({ran: '${name}', setter: '${setter}'}, '*')`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    window.removeEventListener('message', onMessage);
+    w.close();
+    return ran;
+  }
+</script>
+
+<script id=javascript_url_cross_origin type=module>
+{
+  const state = await testing.async();
+  const ran = await runJavascriptUrls(CROSS_ORIGIN, 'li_js_cross');
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual([], ran);
+  });
+}
+</script>
+
+<script id=javascript_url_same_origin type=module>
+{
+  const state = await testing.async();
+  const ran = await runJavascriptUrls(testing.ORIGIN, 'li_js_same');
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['href', 'location', 'replace', 'timer'], ran);
+  });
+}
+</script>
+
+<script id=cookie_and_referer type=module>
+{
+  const state = await testing.async();
+  const reports = {};
+  for (const [setter, set] of Object.entries(setters)) {
+    const w = await openWindow(CROSS_ORIGIN, 'li_nav_' + setter);
+    const report = nextMessage((data) => data.navigation === setter);
+    set(w, CROSS_ORIGIN + '/report_navigation?' + setter);
+    reports[setter] = await report;
+    w.close();
+  }
+
+  // A same-origin caller still sends the Strict cookie.
+  const w = await openWindow(testing.ORIGIN, 'li_nav_same');
+  const report = nextMessage((data) => data.navigation === 'same');
+  w.location.href = testing.ORIGIN + '/report_navigation?same';
+  const same = await report;
+  w.close();
+
+  state.resolve();
+  await state.done(() => {
+    for (const setter of Object.keys(setters)) {
+      testing.expectEqual(false, reports[setter].strict_cookie);
+      testing.expectEqual(testing.ORIGIN + '/', reports[setter].referer);
+    }
+    testing.expectEqual(true, same.strict_cookie);
+    testing.expectEqual(location.href, same.referer);
+  });
+}
+</script>

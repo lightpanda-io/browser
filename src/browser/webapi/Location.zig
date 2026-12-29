@@ -154,24 +154,28 @@ fn setHash(self: *const Location, hash: []const u8, frame: *Frame) !void {
 // document when a script navigates another same-origin window, as in
 // iframe.contentWindow.location.href = "page.html". V8 only exposes the
 // incumbent context, which is the entry one for a call made by a script.
-fn parseFromCaller(target: *const Frame, url: [:0]const u8, frame: *Frame) !?[]const u8 {
-    const caller = frame.js.getIncumbent() orelse return null;
+fn parseFromCaller(caller: *const Frame, target: *const Frame, url: [:0]const u8, frame: *Frame) ![]const u8 {
     if (caller == target) {
         return url;
     }
     return try U.resolve(frame.call_arena, caller.navigationBase(), url, .{ .encoding = caller.charset });
 }
 
+// The caller initiates the navigation, not the target: a cross-origin page can
+// navigate this window, but not run a javascript: URL in it, nor send its
+// SameSite=Strict cookies or its Referer.
 pub fn assign(self: *const Location, url: [:0]const u8, frame: *Frame) !void {
     const target = self._frame.get() orelse return;
-    const target_url = try parseFromCaller(target, url, frame) orelse return;
-    return target.scheduleNavigation(target_url, .{ .reason = .script, .kind = historyHandling(target) }, .{ .script = target });
+    const caller = frame.js.getIncumbent() orelse return;
+    const target_url = try parseFromCaller(caller, target, url, frame);
+    return caller.scheduleNavigation(target_url, .{ .reason = .script, .kind = historyHandling(target) }, .{ .script = target });
 }
 
 pub fn replace(self: *const Location, url: [:0]const u8, frame: *Frame) !void {
     const target = self._frame.get() orelse return;
-    const target_url = try parseFromCaller(target, url, frame) orelse return;
-    return target.scheduleNavigation(target_url, .{ .reason = .script, .kind = .{ .replace = null } }, .{ .script = target });
+    const caller = frame.js.getIncumbent() orelse return;
+    const target_url = try parseFromCaller(caller, target, url, frame);
+    return caller.scheduleNavigation(target_url, .{ .reason = .script, .kind = .{ .replace = null } }, .{ .script = target });
 }
 
 pub fn reload(self: *const Location) !void {

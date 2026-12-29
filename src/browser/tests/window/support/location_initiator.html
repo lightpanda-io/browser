@@ -1,0 +1,6 @@
+<!DOCTYPE html>
+<script>
+  window.__ran = 0;
+  document.cookie = 'location_initiator=1; Path=/report_navigation; SameSite=Strict';
+  opener.postMessage({ ready: window.name }, '*');
+</script>
