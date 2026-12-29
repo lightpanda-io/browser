@@ -657,7 +657,7 @@ fn observeSentinelChain(frame: *Frame, comptime deferred: bool) !void {
 // timers are clamped to 4ms past a nesting depth of five, so a chain needs real
 // time to pass between ticks.
 fn tick(frame: *Frame) !void {
-    lp.io.sleep(.fromMilliseconds(Frame.observers.RENDERING_MS), .awake) catch {};
+    testing.sleepAtLeast(Frame.observers.RENDERING_MS);
     frame.js.env.runMicrotasks();
     try frame.js.env.runMacrotasks();
 }

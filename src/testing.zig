@@ -46,6 +46,17 @@ pub fn reset() void {
     _ = arena_instance.reset(.retain_capacity);
 }
 
+/// Sleeps until `ms` have passed on the scheduler's clock, so that a task due in
+/// `ms` is due. On Windows a sleep alone can end up to a tick early.
+pub fn sleepAtLeast(ms: u64) void {
+    const due = lp.datetime.milliTimestamp(.boot) + ms;
+    while (true) {
+        const now = lp.datetime.milliTimestamp(.boot);
+        if (now >= due) return;
+        lp.io.sleep(.fromMilliseconds(@intCast(due - now)), .awake) catch {};
+    }
+}
+
 /// Path of `name` inside a std.testing.tmpDir, relative to the cwd like the
 /// tmpDir itself, since some tools refuse absolute paths.
 pub fn tmpPath(tmp: *const std.testing.TmpDir, name: []const u8) ![:0]const u8 {
