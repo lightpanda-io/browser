@@ -1761,8 +1761,7 @@ test "Config: wsMaxConcurrent default scales with --cdp-max-connections on serve
         .{ .argv = &.{ "lightpanda", "mcp" }, .expected = 40 },
     };
     for (cases) |case| {
-        const proc_args: std.process.Args = .{ .vector = case.argv };
-        const config = try parseArgs(arena.allocator(), proc_args);
+        const config = try parseTestArgs(arena.allocator(), case.argv);
         try std.testing.expectEqual(case.expected, config.wsMaxConcurrent());
     }
 }
@@ -1790,7 +1789,7 @@ test "Config: parseArgs --with-frames validates --dump format" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--dump", format, "--with-frames", "https://example.com" };
-        const config = try parseArgs(arena.allocator(), .{ .vector = &argv });
+        const config = try parseTestArgs(arena.allocator(), &argv);
         try std.testing.expect(config.mode.fetch.with_frames);
     }
     const rejected = [_][*:0]const u8{ "png", "pdf", "wpt", "structured_data" };
@@ -1799,14 +1798,14 @@ test "Config: parseArgs --with-frames validates --dump format" {
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--dump", format, "--with-frames", "https://example.com" };
-        try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), .{ .vector = &argv }));
+        try std.testing.expectError(error.InvalidArgument, parseTestArgs(arena.allocator(), &argv));
     }
     {
         log.expectLog(&.{.app});
         var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
         defer arena.deinit();
         const argv = [_][*:0]const u8{ "lightpanda", "fetch", "--with-frames", "https://example.com" };
-        try std.testing.expectError(error.InvalidArgument, parseArgs(arena.allocator(), .{ .vector = &argv }));
+        try std.testing.expectError(error.InvalidArgument, parseTestArgs(arena.allocator(), &argv));
     }
 }
 
