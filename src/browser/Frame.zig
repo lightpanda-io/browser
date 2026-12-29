@@ -708,17 +708,22 @@ pub fn isCompletelyLoaded(self: *const Frame) bool {
     return self._load_state == .complete and self._load_event_in_progress == false;
 }
 
+// Not for access checks, see canAccess.
 fn sameOrigin(a: *const Frame, b: *const Frame) bool {
     const a_origin = a.origin orelse return false;
     const b_origin = b.origin orelse return false;
     return std.mem.eql(u8, a_origin, b_origin);
 }
 
+// Whether `initiator` may act on `target`'s document.
 // A loading frame's `origin` is already its destination's, while its document
 // and `js.origin` are still the previous ones. Both have to match: `origin`
 // alone lets a loading initiator pass as its destination, `js.origin` alone
-// lets the script run once a loading target has committed.
-fn canRunJavascriptUrl(initiator: *const Frame, target: *const Frame) bool {
+// lets a queued action reach a loading target's next document.
+fn canAccess(initiator: *const Frame, target: *const Frame) bool {
+    if (initiator == target) {
+        return true;
+    }
     return initiator.js.origin == target.js.origin and sameOrigin(initiator, target);
 }
 
@@ -1115,7 +1120,7 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
     // document, and only for an initiator of the same origin.
     // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
     if (std.mem.startsWith(u8, resolved_url, "javascript:")) {
-        if (target == originator or canRunJavascriptUrl(originator, target)) {
+        if (canAccess(originator, target)) {
             try user_input.runJavascriptUrl(target, resolved_url["javascript:".len..]);
         }
         // don't defer this, the caller is responsible for freeing it on error
@@ -1329,7 +1334,7 @@ fn fireNavigateEvent(originator: *Frame, target: *Frame, url: [:0]const u8, same
         .anchor, .form, .script => {},
     }
     // Not shown to a document of another origin.
-    if (target != originator and sameOrigin(originator, target) == false) {
+    if (canAccess(originator, target) == false) {
         return .not_fired;
     }
     return target._session.navigationFor(target).fireNavigateEvent(.{

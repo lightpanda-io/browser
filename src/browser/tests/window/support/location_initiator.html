@@ -1,5 +1,8 @@
 <!DOCTYPE html>
 <script>
   document.cookie = 'location_initiator=1; Path=/report_navigation; SameSite=Strict';
+  navigation.addEventListener('navigate', (e) => {
+    opener.postMessage({ navigate_event: new URL(e.destination.url).search }, '*');
+  });
   opener.postMessage({ ready: window.name }, '*');
 </script>
