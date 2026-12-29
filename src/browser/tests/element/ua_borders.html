@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  /* What isn't about borders */
+  #root > * { margin: 0; padding: 0 }
+</style>
+<body>
+<div id=root></div>
+<script>
+  const root = document.getElementById('root');
+  const one = (html) => {
+    root.innerHTML = html;
+    return root.firstChild;
+  };
+  const border = (el) => {
+    const s = getComputedStyle(el);
+    return [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth, s.borderTopStyle, s.borderTopColor].join(' ');
+  };
+  const size = (el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; };
+</script>
+
+<script id=defaults>
+{
+  const gray = 'rgb(118, 118, 118)';
+  const black = 'rgb(0, 0, 0)';
+  const expected = {
+    '<input>': `2px 2px 2px 2px inset ${gray}`,
+    '<input type=search>': `2px 2px 2px 2px inset ${gray}`,
+    '<input type=date>': `2px 2px 2px 2px inset ${gray}`,
+    '<input type=submit>': `2px 2px 2px 2px outset ${black}`,
+    '<input type=button>': `2px 2px 2px 2px outset ${black}`,
+    '<input type=color>': `1px 1px 1px 1px solid ${black}`,
+    '<input type=checkbox>': `0px 0px 0px 0px none ${black}`,
+    '<input type=radio>': `0px 0px 0px 0px none ${black}`,
+    '<input type=file>': `0px 0px 0px 0px none ${black}`,
+    '<input type=image>': `0px 0px 0px 0px none ${black}`,
+    '<button>x</button>': `2px 2px 2px 2px outset ${black}`,
+    '<select></select>': `1px 1px 1px 1px solid ${gray}`,
+    '<textarea></textarea>': `1px 1px 1px 1px solid ${gray}`,
+    '<iframe></iframe>': `2px 2px 2px 2px inset ${black}`,
+    '<iframe frameborder=0></iframe>': `0px 0px 0px 0px inset ${black}`,
+    '<iframe frameborder=no></iframe>': `0px 0px 0px 0px inset ${black}`,
+    '<iframe frameborder=1></iframe>': `2px 2px 2px 2px inset ${black}`,
+    '<fieldset></fieldset>': '2px 2px 2px 2px groove rgb(239, 239, 239)',
+    '<hr>': '1px 1px 1px 1px inset rgb(128, 128, 128)',
+    '<hr size=1>': '1px 1px 0px 1px inset rgb(128, 128, 128)',
+    '<hr noshade>': '1px 1px 1px 1px solid rgb(128, 128, 128)',
+    '<dialog open></dialog>': `3px 3px 3px 3px solid ${black}`,
+    '<div></div>': `0px 0px 0px 0px none ${black}`,
+  };
+  for (const [html, value] of Object.entries(expected)) {
+    testing.expectEqual(`${html} ${value}`, `${html} ${border(one(html))}`);
+  }
+}
+</script>
+
+<script id=box_sizing>
+{
+  const sizing = (html) => getComputedStyle(one(html)).boxSizing;
+  for (const html of ['<button></button>', '<select></select>', '<input type=search>', '<input type=submit>', '<input type=checkbox>', '<input type=color>', '<table></table>', '<meter></meter>', '<progress></progress>']) {
+    testing.expectEqual(html + ' border-box', `${html} ${sizing(html)}`);
+  }
+  for (const html of ['<input>', '<input type=date>', '<input type=range>', '<textarea></textarea>', '<iframe></iframe>', '<fieldset></fieldset>', '<hr>', '<div></div>']) {
+    testing.expectEqual(html + ' content-box', `${html} ${sizing(html)}`);
+  }
+  const fixed = 'style="width: 100px; height: 40px"';
+  testing.expectEqual([100, 40], size(one(`<button ${fixed}></button>`)));
+  testing.expectEqual([100, 40], size(one(`<select ${fixed}></select>`)));
+  testing.expectEqual([100, 40], size(one(`<input type=search ${fixed}>`)));
+  testing.expectEqual([104, 44], size(one(`<input ${fixed}>`)));
+  testing.expectEqual([102, 42], size(one(`<textarea ${fixed}></textarea>`)));
+  testing.expectEqual([104, 44], size(one(`<button style="width: 100px; height: 40px; box-sizing: content-box"></button>`)));
+  testing.expectEqual([100, 40], [root.firstChild.clientWidth, root.firstChild.clientHeight]);
+  testing.expectEqual(500, size(one('<table style="width: 500px; border: 1px solid"><tr><td>x</td></tr></table>'))[0]);
+}
+</script>
+
+<script id=sizes>
+{
+  testing.expectEqual([304, 154], size(one('<iframe></iframe>')));
+  testing.expectEqual([204, 104], size(one('<iframe width=200 height=100></iframe>')));
+  testing.expectEqual([200, 100], size(one('<iframe width=200 height=100 frameborder=0></iframe>')));
+  testing.expectEqual([2, 2], [one('<iframe></iframe>').clientLeft, root.firstChild.clientTop]);
+  const width = root.getBoundingClientRect().width;
+  testing.expectEqual([width, 2], size(one('<hr>')));
+  testing.expectEqual([width, 1], size(one('<hr size=1>')));
+  // Its leading integer, 0 without one
+  for (const [value, height] of [['0', 1], ['abc', 1], ['-3', 1], ['', 1], ['2', 2], ['5px', 5], ['3.9', 3], [' 7', 7], ['+4', 4]]) {
+    testing.expectEqual(`${value}: ${height}`, `${value}: ${size(one(`<hr size="${value}">`))[1]}`);
+  }
+  for (const value of ['yes', '', 'false', 'abc', '00', '0x', 'no', '+0', '-0']) {
+    testing.expectEqual(`${value}: 300`, `${value}: ${size(one(`<iframe frameborder="${value}"></iframe>`))[0]}`);
+  }
+  for (const value of ['1', '1x', ' 2', '-1']) {
+    testing.expectEqual(`${value}: 304`, `${value}: ${size(one(`<iframe frameborder="${value}"></iframe>`))[0]}`);
+  }
+  testing.expectEqual([width, 5], size(one('<hr size=5>')));
+  testing.expectEqual('3px', getComputedStyle(root.firstChild).height);
+  testing.expectEqual([width, 3], size(one('<hr size=5 style="border: 0">')));
+  testing.expectEqual([width, 12], size(one('<hr size=5 style="height: 10px">')));
+  testing.expectEqual([width, 0], size(one('<hr style="border: 0">')));
+  testing.expectEqual([width, 1], size(one('<hr style="border: 0; border-top: 1px solid">')));
+  testing.expectEqual([width, 3], size(one('<hr style="border: 0; height: 3px">')));
+  const field = one('<fieldset><div style="height: 10px"></div></fieldset>');
+  testing.expectEqual([width, 14], size(field));
+  testing.expectEqual(2, field.firstChild.getBoundingClientRect().left);
+}
+</script>
+
+<script id=declared>
+{
+  const top = (style, tag = 'button') => one(`<${tag} style="${style}"></${tag}>`).clientTop;
+  // The style is there already: a width is enough
+  testing.expectEqual(5, top('border-width: 5px'));
+  testing.expectEqual(2, top('border-color: red'));
+  testing.expectEqual(0, top('border: 0'));
+  testing.expectEqual(0, top('border: none'));
+  testing.expectEqual(0, top('border: initial'));
+  testing.expectEqual(3, top('border: solid'));
+  testing.expectEqual(2, top('border-style: dashed'));
+  testing.expectEqual(1, top('', 'textarea'));
+
+  const sheet = document.createElement('style');
+  sheet.textContent = '.bare { border: 0 } .thick { border-width: 7px }';
+  document.head.appendChild(sheet);
+  const el = one('<button></button>');
+  testing.expectEqual(2, el.clientTop);
+  el.className = 'bare';
+  testing.expectEqual([0, '0px'], [el.clientTop, getComputedStyle(el).borderTopWidth]);
+  el.className = 'thick';
+  testing.expectEqual([7, '7px'], [el.clientTop, getComputedStyle(el).borderTopWidth]);
+  el.className = '';
+  testing.expectEqual(2, el.clientTop);
+  sheet.remove();
+}
+</script>
+
+<script id=all>
+{
+  // It resets the borders and box-sizing with the rest, wherever it is
+  const got = (style, tag = 'button') => {
+    const read = (el) => {
+      const s = getComputedStyle(el);
+      return [el.clientTop, s.borderTopWidth, s.borderTopStyle, s.boxSizing].join(' ');
+    };
+    const inline = read(one(`<${tag} style="${style}"></${tag}>`));
+    const sheet = document.createElement('style');
+    sheet.textContent = `.all { ${style} }`;
+    document.head.appendChild(sheet);
+    const ruled = read(one(`<${tag} class=all></${tag}>`));
+    sheet.remove();
+    return [inline, ruled];
+  };
+  const both = (value) => [value, value];
+  testing.expectEqual(both('0 0px none content-box'), got('all: unset'));
+  testing.expectEqual(both('0 0px none content-box'), got('all: initial'));
+  testing.expectEqual(both('2 2px outset border-box'), got('all: revert'));
+  testing.expectEqual(both('1 1px solid content-box'), got('all: unset; border: 1px solid'));
+  testing.expectEqual(both('0 0px none content-box'), got('border: 1px solid; box-sizing: border-box; all: unset'));
+  testing.expectEqual(both('0 0px none border-box'), got('all: unset; box-sizing: border-box'));
+  testing.expectEqual(both('0 0px none content-box'), got('all: unset', 'div'));
+  // A stronger rule's
+  const sheet = document.createElement('style');
+  sheet.textContent = 'button { all: unset; display: block; width: 100px; padding: 10px !important } .line { border: 3px solid }';
+  document.head.appendChild(sheet);
+  const plain = size(one('<button></button>'));
+  const line = size(one('<button class=line></button>'));
+  sheet.remove();
+  testing.expectEqual([120, 20], plain);
+  testing.expectEqual([126, 26], line);
+}
+</script>
+
+<script id=revert>
+{
+  // Back to the UA's
+  const got = (style, tag = 'button') => {
+    const el = one(`<${tag} style="${style}"></${tag}>`);
+    return [el.clientTop, getComputedStyle(el).borderTopWidth, getComputedStyle(el).borderTopStyle];
+  };
+  for (const style of ['border: revert', 'border-width: revert', 'border-style: revert', 'border-top: revert', 'border: revert-layer', 'border-top-width: revert']) {
+    testing.expectEqual([style, 2, '2px', 'outset'], [style, ...got(style)]);
+  }
+  testing.expectEqual([2, '2px', 'solid'], got('border: 5px solid; border-width: revert'));
+  testing.expectEqual([0, '0px', 'none'], got('border: revert', 'div'));
+  testing.expectEqual([3, '3px', 'solid'], got('border: solid; border-width: revert', 'div'));
+  testing.expectEqual([3, '3px', 'solid'], got('border-style: solid', 'div'));
+  testing.expectEqual([3, '3px', 'solid'], got('border-style: solid; border-width: initial', 'div'));
+  testing.expectEqual(100, size(one('<button style="box-sizing: revert; width: 100px"></button>'))[0]);
+  const sheet = document.createElement('style');
+  sheet.textContent = 'button { border: 9px solid } .back { border: revert }';
+  document.head.appendChild(sheet);
+  testing.expectEqual(9, one('<button></button>').clientTop);
+  testing.expectEqual(2, one('<button class=back></button>').clientTop);
+  sheet.remove();
+}
+</script>
+
+<script id=colors>
+{
+  const colors = (html, selector) => {
+    one(html);
+    const s = getComputedStyle(root.querySelector(selector));
+    return [s.color, s.borderTopColor];
+  };
+  const red = 'rgb(255, 0, 0)';
+  const gray = 'rgb(128, 128, 128)';
+  testing.expectEqual([red, red], colors('<div style="color: red"><iframe></iframe></div>', 'iframe'));
+  testing.expectEqual([red, red], colors('<hr style="color: red">', 'hr'));
+  testing.expectEqual([gray, gray], colors('<div style="color: red"><hr></div>', 'hr'));
+  testing.expectEqual([red, 'rgb(0, 0, 0)'], colors('<button style="color: red"></button>', 'button'));
+  testing.expectEqual([red, 'rgb(239, 239, 239)'], colors('<div style="color: red"><fieldset></fieldset></div>', 'fieldset'));
+}
+</script>
+
+<script id=shorthands>
+{
+  const got = (html) => {
+    const s = getComputedStyle(one(html));
+    return [s.borderWidth, s.borderStyle, s.borderColor];
+  };
+  testing.expectEqual(['2px', 'outset', 'rgb(0, 0, 0)'], got('<button></button>'));
+  testing.expectEqual(['1px 1px 0px', 'inset', 'rgb(128, 128, 128)'], got('<hr size=1>'));
+  testing.expectEqual(['0px', 'none', 'rgb(0, 0, 0)'], got('<div></div>'));
+  testing.expectEqual(['2px', 'solid', 'rgb(255, 0, 0)'], got('<div style="border: 2px solid red"></div>'));
+  testing.expectEqual(['1px 2px 3px 4px', 'solid', 'rgb(0, 0, 0)'], got('<div style="border: solid; border-width: 1px 2px 3px 4px"></div>'));
+  root.innerHTML = '<div><ul></ul></div>';
+  testing.expectEqual('0px 0px 0px 40px', getComputedStyle(root.querySelector('ul')).padding);
+}
+</script>
+
+<script id=attributes>
+{
+  const input = one('<input>');
+  testing.expectEqual(2, input.clientTop);
+  input.type = 'file';
+  testing.expectEqual(0, input.clientTop);
+  input.type = 'text';
+  testing.expectEqual(2, input.clientTop);
+  const frame = one('<iframe></iframe>');
+  testing.expectEqual(304, size(frame)[0]);
+  frame.setAttribute('frameborder', '0');
+  testing.expectEqual(300, size(frame)[0]);
+  // Its window's viewport is its content box
+  frame.style.cssText = 'border: 7px solid; padding: 4px; width: 120px; height: 90px';
+  testing.expectEqual([142, 112], size(frame));
+  testing.expectEqual([120, 90], [frame.contentWindow.innerWidth, frame.contentWindow.innerHeight]);
+  frame.style.cssText = '';
+  frame.removeAttribute('frameborder');
+  testing.expectEqual(304, size(frame)[0]);
+}
+</script>
+</body>

@@ -1809,6 +1809,10 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
                 .height => .{ .value = layout.textLineHeight(self, owner) },
             };
         }
+        if (tag == .hr and self._type == .html) {
+            // All border
+            return .{ .value = 0 };
+        }
         const kind = style_manager.sizeContainment(self);
         if (kind == .size or (axis == .width and kind == .inline_size)) {
             return .{ .value = 0 };

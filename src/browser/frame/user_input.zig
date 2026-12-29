@@ -5505,6 +5505,32 @@ test "user_input: mouse hit testing descends nested iframe viewports" {
     , null)).isTrue());
 }
 
+test "user_input: an iframe's border is its own, and offsets what's inside" {
+    const page = try testing.pageTest("input_mouse_frames.html", .{});
+    defer page.close();
+    const main = page.frame().?;
+    const child = main.child_frames.items[0];
+    const iframe = child.iframe.?.asElement();
+    try iframe.setAttributeSafe(comptime .wrap("style"), .wrap("width: 300px; height: 300px; border: 6px solid"), main);
+    const middle = child.document.getElementById("middle").?;
+    const rect = iframe.boundingClientRectValues(main);
+    const inner = middle.boundingClientRectValues(child);
+
+    const on_border = try mouseHitTest(main, rect.x + 5, rect.y + 5);
+    try testing.expect(on_border.frame == main);
+    try testing.expect(on_border.target == iframe);
+
+    const inside = try mouseHitTest(main, rect.x + 6 + inner.x + 1, rect.y + 6 + inner.y + 1);
+    try testing.expect(inside.frame == child);
+    try testing.expect(inside.target == middle);
+    try testing.expectEqual(inner.x + 1, inside.x);
+    try testing.expectEqual(inner.y + 1, inside.y);
+
+    const point = pointInFrame(child, main, inner.x, inner.y);
+    try testing.expectEqual(rect.x + 6 + inner.x, point.x);
+    try testing.expectEqual(rect.y + 6 + inner.y, point.y);
+}
+
 test "user_input: mouse release in another document does not click" {
     const page = try testing.pageTest("input_mouse_frames.html", .{});
     defer page.close();

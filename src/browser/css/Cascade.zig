@@ -475,6 +475,11 @@ const Wanted = struct {
                 len += 1;
                 bits |= idBit(shorthand);
             }
+            if (properties.resetByAll(named)) {
+                ids[len] = .all;
+                len += 1;
+                bits |= idBit(.all);
+            }
         }
         if (alias == null) {
             alias_at = len;

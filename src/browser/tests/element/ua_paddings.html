@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+</style>
+<body>
+<div id=root></div>
+<script>
+  const root = document.getElementById('root');
+  const one = (html) => {
+    root.innerHTML = html;
+    return root.firstChild;
+  };
+  const padding = (el) => getComputedStyle(el).padding;
+  // Its box, and what's inside its borders
+  const size = (el) => { const r = el.getBoundingClientRect(); return [r.width, r.height, el.clientWidth, el.clientHeight]; };
+</script>
+
+<script id=defaults>
+{
+  const expected = {
+    '1px 2px': ['text', 'password', 'email', 'url', 'tel', 'search', 'number', 'color'],
+    '0px 0px 0px 1px': ['date', 'time', 'datetime-local', 'month', 'week'],
+    '1px 6px': ['submit', 'reset', 'button'],
+    '0px': ['image', 'file', 'checkbox', 'radio', 'range'],
+  };
+  for (const [value, types] of Object.entries(expected)) {
+    for (const type of types) {
+      testing.expectEqual(`${type} ${value}`, `${type} ${padding(one(`<input type=${type}>`))}`);
+    }
+  }
+  testing.expectEqual('1px 6px', padding(one('<button></button>')));
+  testing.expectEqual('2px', padding(one('<textarea></textarea>')));
+  testing.expectEqual('0px', padding(one('<select></select>')));
+  testing.expectEqual('0px 1px 0px 0px', padding(one('<input type=date dir=rtl>')));
+  testing.expectEqual('0px 0px 0px 40px', padding(one('<ul></ul>')));
+}
+</script>
+
+<script id=sizes>
+{
+  const fixed = 'style="width: 100px; height: 40px"';
+  // Not clientWidth: Chrome leaves a text field's paddings out of it
+  testing.expectEqual([108, 46], size(one(`<input ${fixed}>`)).slice(0, 2));
+  testing.expectEqual([100, 40], size(one(`<input type=search ${fixed}>`)).slice(0, 2));
+  testing.expectEqual([100, 40, 96, 36], size(one(`<button ${fixed}></button>`)));
+  testing.expectEqual([106, 46, 104, 44], size(one(`<textarea ${fixed}></textarea>`)));
+  testing.expectEqual([100, 40, 98, 38], size(one('<textarea style="width: 100px; height: 40px; box-sizing: border-box"></textarea>')));
+  const button = one('<button style="display: block"><div style="width: 30px; height: 10px"></div></button>');
+  testing.expectEqual([46, 16, 42, 12], size(button));
+  testing.expectEqual([8, 3], [button.firstChild.getBoundingClientRect().left, button.firstChild.getBoundingClientRect().top]);
+}
+</script>
+
+<script id=declared>
+{
+  const both = (style, tag = 'button') => {
+    const inline = padding(one(`<${tag} style="${style}"></${tag}>`));
+    const sheet = document.createElement('style');
+    sheet.textContent = `.own { ${style} }`;
+    document.head.appendChild(sheet);
+    const el = one(`<${tag} class=own></${tag}>`);
+    const ruled = padding(el);
+    // Layout's too, not only getComputedStyle's
+    el.style.cssText = 'display: block; width: 0; height: 0; box-sizing: content-box; border: 0';
+    const used = `${el.getBoundingClientRect().height} ${el.getBoundingClientRect().width}`;
+    sheet.remove();
+    return [inline, ruled, used];
+  };
+  const check = (value, used, style, tag) => testing.expectEqual([style, value, value, used], [style, ...both(style, tag)]);
+  check('0px', '0 0', 'padding: 0');
+  check('1px 6px 1px 9px', '2 15', 'padding-left: 9px');
+  check('1px 6px 1px 9px', '2 15', 'padding-inline-start: 9px');
+  check('0px', '0 0', 'padding: initial');
+  check('0px', '0 0', 'padding: unset');
+
+  check('0px', '0 0', 'all: unset');
+  check('0px', '0 0', 'all: initial');
+  check('3px', '6 6', 'all: unset; padding: 3px');
+  check('0px', '0 0', 'padding: 3px; all: unset');
+  check('4px 0px 0px', '4 0', 'padding-left: 9px; all: unset; padding-top: 4px');
+  check('0px', '0 0', 'all: unset', 'ul');
+
+  check('1px 6px', '2 12', 'all: revert');
+  check('1px 6px', '2 12', 'padding: revert');
+  check('1px 6px', '2 12', 'padding-inline: revert');
+  check('9px 9px 9px 6px', '18 15', 'padding: 9px; padding-left: revert');
+  check('0px 0px 0px 40px', '0 40', 'padding: revert', 'ul');
+  check('0px', '0 0', 'padding: revert', 'div');
+}
+</script>
+
+<script id=rewritten>
+{
+  // `all` and what it resets go after each other
+  const el = one('<button></button>');
+  // Not the attribute: a style Chrome parsed from it keeps the old place
+  el.style.cssText = 'padding-left: 5px; box-sizing: border-box; all: unset';
+  testing.expectEqual(['0px', 'content-box'], [padding(el), getComputedStyle(el).boxSizing]);
+  el.style.paddingLeft = '7px';
+  el.style.boxSizing = 'border-box';
+  testing.expectEqual(['0px 0px 0px 7px', 'border-box'], [padding(el), getComputedStyle(el).boxSizing]);
+  el.style.all = 'initial';
+  testing.expectEqual(['0px', 'content-box'], [padding(el), getComputedStyle(el).boxSizing]);
+}
+</script>
+
+<script id=type_changes>
+{
+  const input = one('<input style="width: 100px; box-sizing: content-box">');
+  testing.expectEqual(108, size(input)[0]);
+  input.type = 'submit';
+  testing.expectEqual(116, size(input)[0]);
+  input.type = 'file';
+  testing.expectEqual(100, size(input)[0]);
+  input.type = 'text';
+  testing.expectEqual(108, size(input)[0]);
+}
+</script>
+</body>

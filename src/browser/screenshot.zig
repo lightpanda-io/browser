@@ -40,6 +40,7 @@ const Node = @import("webapi/Node.zig");
 const Element = @import("webapi/Element.zig");
 const Slot = @import("webapi/element/html/Slot.zig");
 const LengthContext = @import("webapi/css/CSSStyleDeclaration.zig").LengthContext;
+const getDefaultColor = @import("webapi/css/CSSStyleDeclaration.zig").getDefaultColor;
 
 const log = lp.log;
 const Allocator = std.mem.Allocator;
@@ -1653,8 +1654,15 @@ const BoxCollector = struct {
     }
 
     fn borderColor(self: *BoxCollector, el: *Element, comptime side: []const u8, owner: *Frame) u32 {
-        const value = self.declared(el, @field(properties.Id, "border-" ++ side ++ "-color"), &owner._style_manager) orelse "currentcolor";
-        return self.fillColor(if (isCssWide(value)) "currentcolor" else value);
+        const style_manager = &owner._style_manager;
+        const declared_color = self.declared(el, @field(properties.Id, "border-" ++ side ++ "-color"), style_manager) orelse
+            if (StyleManager.uaBorder(el)) |ua| ua.color else "currentcolor";
+        const value = if (isCssWide(declared_color)) "currentcolor" else declared_color;
+        if (el.getTag() == .hr and std.ascii.eqlIgnoreCase(value, "currentcolor") and self.declared(el, .color, style_manager) == null) {
+            // Its own, not the text's around it
+            return self.fillColor(getDefaultColor(el) orelse value);
+        }
+        return self.fillColor(value);
     }
 
     fn isCssWide(value: []const u8) bool {
@@ -3080,6 +3088,10 @@ test "browser.screenshot: layout png keeps a line whole in a box sized to it" {
 
 test "browser.screenshot: layout text colors" {
     try expectPainted(
+        \\ff000000 0,100 73.6x2
+        \\ff000000 71.6,102 2x22
+        \\ff000000 0,124 73.6x2
+        \\ff000000 0,102 2x22
         \\one |ff0000
         \\two |0000ff
         \\three|ff0000
