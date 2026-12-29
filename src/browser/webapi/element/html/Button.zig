@@ -34,6 +34,7 @@ const Dialog = @import("Dialog.zig");
 const CommandEvent = @import("../../event/CommandEvent.zig");
 const ValidityState = @import("ValidityState.zig");
 
+const String = lp.String;
 const Button = @This();
 
 pub const Proto = HtmlElement;
@@ -150,12 +151,13 @@ fn getCommandForElement(self: *Button) ?*Element {
 }
 
 fn setCommandForElement(self: *Button, value: ?*Element, frame: *Frame) !void {
-    self._command_for = value;
     if (value == null) {
         try self.asElement().removeAttribute(.wrap("commandfor"), frame);
     } else {
         try self.asElement().setAttribute(.wrap("commandfor"), .wrap(""), frame);
     }
+    // last: writing the attribute clears it
+    self._command_for = value;
 }
 
 /// The button's activation behavior, past its disabled check
@@ -402,6 +404,21 @@ pub const JsApi = struct {
 pub const Build = struct {
     pub fn created(_: *Node, _: *Frame) !void {
         // No initialization needed - disabled is lazy from attribute
+    }
+
+    pub fn attributeChange(element: *Element, name: String, _: String, _: *Frame) !void {
+        clearCommandFor(element, name);
+    }
+
+    pub fn attributeRemove(element: *Element, name: String, _: *Frame) !void {
+        clearCommandFor(element, name);
+    }
+
+    // The attribute replaces an element set through commandForElement.
+    fn clearCommandFor(element: *Element, name: String) void {
+        if (name.eql(comptime .wrap("commandfor"))) {
+            element.as(Button)._command_for = null;
+        }
     }
 };
 
