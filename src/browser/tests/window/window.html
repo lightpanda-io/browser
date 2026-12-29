@@ -225,6 +225,7 @@
   testing.expectEqual(24, screen.colorDepth);
   testing.expectEqual(24, screen.pixelDepth);
   testing.expectEqual(screen, window.screen);
+  testing.expectEqual(true, matchMedia(`(device-width: ${screen.width}px) and (device-height: ${screen.height}px)`).matches);
 </script>
 
 <script id=structuredClone>
