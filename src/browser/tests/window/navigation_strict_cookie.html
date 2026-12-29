@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!--
+  A top-level navigation only sends SameSite=Strict cookies when the document
+  that started it is same-site with the destination, new windows included.
+  /report_navigation tells its opener if it got the cookie, which
+  support/location_initiator.html sets.
+-->
+<script>
+  const CROSS_ORIGIN = testing.ORIGIN.replace('127.0.0.1', 'localhost');
+
+  function nextMessage(accept) {
+    return new Promise((resolve) => {
+      window.addEventListener('message', function onMessage(e) {
+        if (accept(e.data)) {
+          window.removeEventListener('message', onMessage);
+          resolve(e.data);
+        }
+      });
+    });
+  }
+
+  async function openWindow(origin, name) {
+    const ready = nextMessage((data) => data.ready === name);
+    const w = window.open(testing.BASE_URL.replace(testing.ORIGIN, origin) + 'window/support/location_initiator.html', name);
+    await ready;
+    return w;
+  }
+
+  function submitOrClick(tag, attribute, url) {
+    const element = document.createElement(tag);
+    element.setAttribute(attribute, url);
+    element.target = '_blank';
+    element.setAttribute('rel', 'opener');
+    document.documentElement.appendChild(element);
+    tag === 'form' ? element.submit() : element.click();
+    element.remove();
+  }
+
+  // Each starts a navigation to `url`, given a window that shows its origin.
+  const initiators = {
+    open: (url) => { window.open(url); },
+    anchor: (url) => submitOrClick('a', 'href', url),
+    form: (url) => submitOrClick('form', 'action', url),
+    // An about:blank window has our origin.
+    blank_location: (url) => { window.open('about:blank').eval(`location.href = '${url}'`); },
+    blank_open: (url) => {
+      window.open('about:blank').eval(`
+        addEventListener('message', (e) => opener.postMessage(e.data, '*'));
+        window.open('${url}');
+      `);
+    },
+  };
+
+  const cross_site_initiators = {
+    ...initiators,
+    // An opaque origin is same-site with nothing.
+    opaque: (url) => {
+      const iframe = document.createElement('iframe');
+      iframe.src = 'data:text/html,' + encodeURIComponent(`<script>
+        addEventListener('message', (e) => parent.postMessage(e.data, '*'));
+        window.open('${url}');
+      <\/script>`);
+      document.documentElement.appendChild(iframe);
+    },
+    // Until it commits, the iframe is still an about:blank of our origin.
+    loading_iframe: (url, w) => {
+      const iframe = document.createElement('iframe');
+      iframe.src = CROSS_ORIGIN + '/src/browser/tests/window/support/frame1.html';
+      document.documentElement.appendChild(iframe);
+      iframe.contentWindow.eval('(w, url) => { w.location.href = url; }')(w, url);
+    },
+  };
+
+  // The names of the initiators whose navigation sent the cookie.
+  async function sentStrictCookie(origin, name, initiators) {
+    const w = await openWindow(origin, 'nsc_' + name);
+    const sent = [];
+    for (const [initiator, navigate] of Object.entries(initiators)) {
+      const key = name + '_' + initiator;
+      // A GET form replaces the URL's query, here with nothing.
+      const report = nextMessage((data) => data.navigation === key || data.navigation === '');
+      navigate(origin + '/report_navigation?' + key, w);
+      if ((await report).strict_cookie) {
+        sent.push(initiator);
+      }
+    }
+    w.close();
+    return sent;
+  }
+
+  // One case at a time: Chrome never delivers the first messages of
+  // cross-origin popups opened together.
+  const cross_site = sentStrictCookie(CROSS_ORIGIN, 'cross', cross_site_initiators);
+  const same_site = cross_site.then(() => sentStrictCookie(testing.ORIGIN, 'same', initiators));
+</script>
+
+<script id=cross_site type=module>
+{
+  const state = await testing.async();
+  const sent = await cross_site;
+  state.resolve();
+  await state.done(() => testing.expectEqual([], sent));
+}
+</script>
+
+<script id=same_site type=module>
+{
+  const state = await testing.async();
+  const sent = await same_site;
+  state.resolve();
+  await state.done(() => testing.expectEqual(Object.keys(initiators), sent));
+}
+</script>

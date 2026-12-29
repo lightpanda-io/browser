@@ -477,6 +477,7 @@ pub const OpenPopupOpts = struct {
 // A new top-level browsing context, opened by `opener`'s script
 pub fn openPopup(self: *Session, opener: *Frame, opts: OpenPopupOpts) !*Frame {
     const opener_page = opener.page;
+    const initiator_site = try opener.initiatorSite(opener.call_arena);
     const frame_id = self.nextFrameId();
     const group = if (opts.opener != null) opener_page.group else null;
     const popup = try self.installNewActivePage(frame_id, group, null);
@@ -504,7 +505,11 @@ pub fn openPopup(self: *Session, opener: *Frame, opts: OpenPopupOpts) !*Frame {
     page.popup_owner = owner.frame._frame_id;
     self.notification.dispatch(.popup_opened, &.{ .popup = popup, .opener = opener });
 
-    popup.navigate(opts.url, .{ .reason = .script, .initiator_origin = opts.initiator_origin }) catch |err| {
+    popup.navigate(opts.url, .{
+        .reason = .script,
+        .initiator_url = initiator_site,
+        .initiator_origin = opts.initiator_origin,
+    }) catch |err| {
         log.debug(.frame, "popup navigate failure", .{ .url = opts.url, .err = err });
         return err;
     };
