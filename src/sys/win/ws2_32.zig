@@ -187,9 +187,6 @@ pub extern "ws2_32" fn closesocket(s: SOCKET) callconv(.winapi) windows.INT;
 /// https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-bind
 pub extern "ws2_32" fn bind(s: SOCKET, name: *const sockaddr, name_len: socklen_t) callconv(.winapi) windows.INT;
 
-/// For the `backlog` of `listen`: let the provider pick a reasonable maximum.
-pub const SOMAXCONN: windows.INT = 0x7fffffff;
-
 /// Places a bound socket in a state in which it is listening for incoming
 /// connections. `backlog` is how many of them can wait to be accepted.
 ///
