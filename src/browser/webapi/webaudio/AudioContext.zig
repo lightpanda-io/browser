@@ -109,7 +109,7 @@ pub fn clockState(self: *AudioContext, state: BaseAudioContext.State) void {
 }
 
 fn getBaseLatency(self: *const AudioContext) f64 {
-    return 2.0 * Bus.quantum / self._proto._sample_rate;
+    return 2.0 * Bus.quantum / @as(f64, self._proto._sample_rate);
 }
 
 fn getOutputLatency(_: *const AudioContext) f64 {
