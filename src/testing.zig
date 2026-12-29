@@ -60,7 +60,8 @@ pub fn sleepAtLeast(ms: u64) void {
 /// Path of `name` inside a std.testing.tmpDir, relative to the cwd like the
 /// tmpDir itself, since some tools refuse absolute paths.
 pub fn tmpPath(tmp: *const std.testing.TmpDir, name: []const u8) ![:0]const u8 {
-    return std.Io.Dir.path.joinZ(arena_allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path, name });
+    // "/" on Windows too: tests put it in JSON and JS strings, unescaped.
+    return arena_allocator.printSentinel(".zig-cache/tmp/{s}/{s}", .{ &tmp.sub_path, name }, 0);
 }
 
 /// Writes `data` to `name` inside a std.testing.tmpDir and returns its path
@@ -401,7 +402,8 @@ pub fn htmlRunner(comptime path: []const u8, opts: HtmlRunnerOpts) !void {
     test_session.experimental_features = opts.experimental_features;
     defer test_session.experimental_features = .{};
 
-    const root = try std.fs.path.joinZ(arena_allocator, &.{ WEB_API_TEST_ROOT, path });
+    // "/" on Windows too: these end up in the page's url.
+    const root = try arena_allocator.printSentinel("{s}{s}", .{ WEB_API_TEST_ROOT, path }, 0);
     const stat = std.Io.Dir.cwd().statFile(io, root, .{}) catch |err| {
         std.debug.print("Failed to stat file: '{s}'", .{root});
         return err;
@@ -437,7 +439,7 @@ pub fn htmlRunner(comptime path: []const u8, opts: HtmlRunnerOpts) !void {
                     continue;
                 }
 
-                const full_path = try std.fs.path.joinZ(arena_allocator, &.{ root, entry.name });
+                const full_path = try arena_allocator.printSentinel("{s}/{s}", .{ root, entry.name }, 0);
                 try @import("root").subtest(entry.name);
                 try runWebApiTest(full_path, opts.timeout_ms);
             }
