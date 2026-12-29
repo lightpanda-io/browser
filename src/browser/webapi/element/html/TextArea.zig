@@ -89,8 +89,10 @@ pub fn setValue(self: *TextArea, raw_value: []const u8, frame: *Frame) !void {
     self._value = owned;
     self._user_edited = false;
 
-    // move the text entry cursor position to the end of the text control
     if (changed) {
+        Frame.change.stateChanged(self.asElement(), .value, frame);
+
+        // move the text entry cursor position to the end of the text control
         self._selection_start = @intCast(owned.len);
         self._selection_end = @intCast(owned.len);
         self._selection_direction = .none;
@@ -120,9 +122,10 @@ fn normalizeNewlines(value: []const u8, arena: std.mem.Allocator) ![]const u8 {
     return result[0..i];
 }
 
-pub fn reset(self: *TextArea) void {
+pub fn reset(self: *TextArea, frame: *Frame) void {
     self._value = null;
     self._user_edited = false;
+    Frame.change.stateChanged(self.asElement(), .value, frame);
 }
 
 pub fn setUserValue(self: *TextArea, value: []const u8, frame: *Frame) !void {

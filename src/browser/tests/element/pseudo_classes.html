@@ -385,3 +385,32 @@
     wrap.remove();
 }
 </script>
+
+<script id="textareaValueState">
+{
+    // A sheet's rules follow a textarea's value: set, reset, or from its text
+    const s = document.createElement('style');
+    s.textContent = '#tv-a:placeholder-shown { margin-left: 7px } #tv-a:placeholder-shown + b { margin-left: 9px } #tv-a:invalid { margin-right: 5px }';
+    document.head.appendChild(s);
+    const form = document.createElement('form');
+    form.innerHTML = '<textarea id="tv-a" placeholder="p" required></textarea><b></b>';
+    document.body.appendChild(form);
+    const t = form.firstChild;
+    const margins = () => [getComputedStyle(t).marginLeft, getComputedStyle(t).marginRight, getComputedStyle(t.nextSibling).marginLeft].join(' ');
+    testing.expectEqual('7px 5px 9px', margins());
+    t.value = 'x';
+    testing.expectEqual('0px 0px 0px', margins());
+    t.value = '';
+    testing.expectEqual('7px 5px 9px', margins());
+    t.value = 'x';
+    testing.expectEqual('0px 0px 0px', margins());
+    form.reset();
+    testing.expectEqual('7px 5px 9px', margins());
+    t.textContent = 'x';
+    testing.expectEqual('0px 0px 0px', margins());
+    t.textContent = '';
+    testing.expectEqual('7px 5px 9px', margins());
+    s.remove();
+    form.remove();
+}
+</script>

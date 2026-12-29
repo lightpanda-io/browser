@@ -233,6 +233,10 @@ fn treeChanged(parent: *Node, child: *Node, previous: ?*Node, next: ?*Node, op: 
             styleChanged(frame, .tree);
         }
     }
+    if (parent.is(Element.Html.TextArea)) |textarea| {
+        // Its text is its default value
+        stateChanged(textarea.asElement(), .value, frame);
+    }
     layoutObserversChanged(frame);
 }
 
