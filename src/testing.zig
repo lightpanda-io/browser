@@ -680,6 +680,9 @@ test "tests:beforeAll" {
         lp.win.nt.raiseTimerResolution();
     }
 
+    // Before App.init, which also does it: the WebSocket server needs it first.
+    try sys_net.startup();
+
     // Before App.init: its connection pool picks up the routes as it's built.
     {
         var wg: lp.WaitGroup = .{};
@@ -787,6 +790,7 @@ test "tests:afterAll" {
     libcurl.curl_slist_free_all(http.test_connect_to);
     http.test_connect_to = null;
     test_config.deinit(@import("root").tracking_allocator);
+    sys_net.cleanup();
 }
 
 fn serveCDP(wg: *lp.WaitGroup) !void {
