@@ -12616,7 +12616,7 @@ fn ownFontWeight(self: *StyleManager, allocator: Allocator, el: *Element) FontWe
             return .inherit;
         }
     }
-    return FontWeight.uaDefault(el.getTag());
+    return FontWeight.uaDefault(el);
 }
 
 pub const FontWeight = union(enum) {
@@ -12640,11 +12640,17 @@ pub const FontWeight = union(enum) {
         return .{ .absolute = @intFromFloat(@round(number)) };
     }
 
-    // The UA style sheet's: b and strong are bolder than their parent
-    fn uaDefault(tag: Tag) FontWeight {
-        return switch (tag) {
-            .b, .strong => .bolder,
+    // The UA style sheet's: b and strong are bolder than their parent, and a
+    // form control has its own font
+    fn uaDefault(el: *const Element) FontWeight {
+        // getTag is namespace-blind: an svg <b> gets nothing
+        if (el._type != .html) {
+            return .inherit;
+        }
+        return switch (el.getTag()) {
+            .b, .strong, .optgroup => .bolder,
             .h1, .h2, .h3, .h4, .h5, .h6, .th => .{ .absolute = 700 },
+            .button, .input, .select, .textarea, .option => .{ .absolute = normal },
             else => .inherit,
         };
     }
@@ -12654,8 +12660,8 @@ pub const FontWeight = union(enum) {
         return switch (self) {
             .inherit => parent,
             .absolute => |value| value,
-            .bolder => if (parent < 350) 400 else if (parent < 550) 700 else 900,
-            .lighter => if (parent < 550) 100 else if (parent < 750) 400 else 700,
+            .bolder => if (parent < 350) 400 else if (parent < 550) 700 else @max(900, parent),
+            .lighter => if (parent < 550) @min(100, parent) else if (parent < 750) 400 else 700,
         };
     }
 };

@@ -1110,7 +1110,9 @@
     '<span id=fw-x style="font-weight: bold">x</span><span id=fw-n>n</span>' +
     '<div class=fw-var><span id=fw-v>v</span></div><div class=fw-font><b id=fw-fb>f</b></div>' +
     '<div style="font-weight: 900"><b class=fw-inherit id=fw-i>i</b><b style="font-weight: revert" id=fw-r>r</b></div>' +
-    '<b><b><b><b id=fw-deep>d</b></b></b></b>';
+    '<b><b><b><b id=fw-deep>d</b></b></b></b>' +
+    '<h1><button id=fw-btn><span id=fw-btns>s</span></button><button class=fw-inherit id=fw-btni>i</button></h1>' +
+    '<div style="font-weight: 950"><b id=fw-max>m</b></div><div style="font-weight: 50"><i style="font-weight: lighter" id=fw-min>m</i></div>';
   const weight = (id) => getComputedStyle($('#' + id)).fontWeight;
   testing.expectEqual('700', weight('fw-b'));
   testing.expectEqual('700', weight('fw-s'));
@@ -1125,6 +1127,12 @@
   testing.expectEqual('900', weight('fw-i'));
   testing.expectEqual('900', weight('fw-r'));
   testing.expectEqual('900', weight('fw-deep'));
+  // A form control has its own font, unless it's told to inherit
+  testing.expectEqual('400', weight('fw-btn'));
+  testing.expectEqual('400', weight('fw-btns'));
+  testing.expectEqual('700', weight('fw-btni'));
+  testing.expectEqual('950', weight('fw-max'));
+  testing.expectEqual('50', weight('fw-min'));
   wrap.remove();
 }
 </script>
