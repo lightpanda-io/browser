@@ -835,34 +835,29 @@ fn buildZstd(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimiz
     const lib = sectionize(b.addLibrary(.{ .name = "zstd", .root_module = mod }), section);
     lib.installHeader(dep.path("lib/zstd.h"), "zstd.h");
     lib.installHeader(dep.path("lib/zstd_errors.h"), "zstd_errors.h");
-    // The x86_64 BMI2 fast path is GNU assembly.
-    // TODO: Enable asm for Windows.
-    const use_asm = target.result.os.tag != .windows;
+    const flags = [_][]const u8{
+        // RFC 9659 caps the zstd content coding's window at 8MB, as Chrome does.
+        "-DZSTD_MAXWINDOWSIZE_DEFAULT=(1<<23)",
+        // Clang's default, except for MSVC targets where it leaves __GNUC__
+        // undefined. Without it zstd drops its assembly, and builds the BMI2
+        // code it picks at runtime without BMI2.
+        "-fgnuc-version=4.2.1",
+    };
     // curl only decodes, so the compressor is left out.
     mod.addCSourceFiles(.{
         .root = dep.path("lib"),
-        .flags = if (use_asm) &.{
-            // RFC 9659 caps the zstd content coding's window at 8MB, as Chrome does.
-            "-DZSTD_MAXWINDOWSIZE_DEFAULT=(1<<23)",
-        } else &.{
-            "-DZSTD_MAXWINDOWSIZE_DEFAULT=(1<<23)",
-            "-DZSTD_DISABLE_ASM",
-        },
+        // -O3 is only passed for fast builds.
+        .flags = if (optimize == .fast) &(flags ++ .{"-O3"}) else &flags,
         .files = &.{
-            "common/debug.c",               "common/entropy_common.c",
-            "common/error_private.c",       "common/fse_decompress.c",
-            "common/xxhash.c",              "common/zstd_common.c",
-            "decompress/huf_decompress.c",  "decompress/zstd_ddict.c",
-            "decompress/zstd_decompress.c", "decompress/zstd_decompress_block.c",
+            "common/debug.c",                    "common/entropy_common.c",
+            "common/error_private.c",            "common/fse_decompress.c",
+            "common/xxhash.c",                   "common/zstd_common.c",
+            "decompress/huf_decompress.c",       "decompress/zstd_ddict.c",
+            "decompress/zstd_decompress.c",      "decompress/zstd_decompress_block.c",
+            // Empty unless the x86_64 BMI2 fast path is enabled.
+            "decompress/huf_decompress_amd64.S",
         },
     });
-    if (use_asm) {
-        mod.addCSourceFiles(.{
-            .root = dep.path("lib"),
-            // Empty unless the x86_64 BMI2 fast path is enabled.
-            .files = &.{"decompress/huf_decompress_amd64.S"},
-        });
-    }
 
     return lib;
 }
