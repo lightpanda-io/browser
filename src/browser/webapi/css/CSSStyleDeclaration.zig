@@ -133,6 +133,17 @@ pub fn getKnownPropertyValue(self: *const CSSStyleDeclaration, id: properties.Id
         return resolvedTransform(value, frame);
     }
 
+    if (properties.boxShorthand(id)) |shorthand| {
+        // From its sides, whatever declares them
+        var sides: [4][]const u8 = undefined;
+        for (shorthand.sides, &sides) |side, *text| {
+            text.* = self.getKnownPropertyValue(side, frame);
+        }
+        var buf = std.Io.Writer.Allocating.init(frame.local_arena);
+        writeBoxSides(sides, &buf.writer) catch return value;
+        return buf.written();
+    }
+
     // A color property set to currentcolor is the element's color
     if (id != .color and isColorProperty(id) and std.ascii.eqlIgnoreCase(std.mem.trim(u8, value, &std.ascii.whitespace), "currentcolor")) {
         return self.getKnownPropertyValue(.color, frame);
@@ -403,11 +414,16 @@ fn computedShadow(self: *const CSSStyleDeclaration, id: properties.Id, inherited
 }
 
 /// A length property's value in px
-fn computedLength(id: properties.Id, inherited: Inherited, element: *Element, style_manager: *StyleManager, owner: *Frame, frame: *Frame) []const u8 {
+fn computedLength(id: properties.Id, inherited_: Inherited, element: *Element, style_manager: *StyleManager, owner: *Frame, frame: *Frame) []const u8 {
+    var inherited = inherited_;
     const arena = frame.local_arena;
     if (lengths.lineStyle(id)) |style_id| {
         if (lengths.isNoLine(declaredOrInherited(arena, style_manager, element, style_id, owner).value)) {
             return "0px";
+        }
+        if (inherited.initial) {
+            // initialValue has a line-less box's
+            inherited.value = "medium";
         }
     }
     // A line-height number is inherited as it is, then sized by each element
@@ -586,6 +602,7 @@ fn cascadedContent(style_manager: *StyleManager, element: *Element, owner: *Fram
 const Inherited = struct {
     value: []const u8,
     from: *Element, // The element whose value it is
+    initial: bool = false, // The property's initial value
 };
 
 fn declaredOrInherited(arena: Allocator, style_manager: *StyleManager, element: *Element, id: properties.Id, frame: *Frame) Inherited {
@@ -599,19 +616,19 @@ fn declaredOrInherited(arena: Allocator, style_manager: *StyleManager, element: 
             break :blk CssWideKeyword.parse(value) orelse return .{ .value = value, .from = current };
         };
         switch (keyword) {
-            .initial => return .{ .value = initialValue(id), .from = current },
+            .initial => return .{ .value = initialValue(id), .from = current, .initial = true },
             .inherit => {},
-            .unset => if (inherited == false) return .{ .value = initialValue(id), .from = current },
+            .unset => if (inherited == false) return .{ .value = initialValue(id), .from = current, .initial = true },
             .revert => {
                 if (uaDefaultValue(arena, current, id, style_manager, frame)) |value| {
                     return .{ .value = value, .from = current };
                 }
                 if (inherited == false) {
-                    return .{ .value = initialValue(id), .from = current };
+                    return .{ .value = initialValue(id), .from = current, .initial = true };
                 }
             },
         }
-        current = current.asNode().flatTreeParentElement(frame) orelse return .{ .value = initialValue(id), .from = current };
+        current = current.asNode().flatTreeParentElement(frame) orelse return .{ .value = initialValue(id), .from = current, .initial = true };
     }
 }
 
@@ -700,17 +717,21 @@ fn boxSideValues(arena: Allocator, shorthand: properties.BoxShorthand, value: []
 /// A four-side shorthand in its shortest form: "1px", "1px 2px", "1px 2px 3px"
 /// or all four.
 fn formatBoxValue(sides: [4]*const Entry, writer: *std.Io.Writer) !void {
-    const count: usize = if (!std.mem.eql(u8, sides[3].value(), sides[1].value()))
+    return writeBoxSides(.{ sides[0].value(), sides[1].value(), sides[2].value(), sides[3].value() }, writer);
+}
+
+fn writeBoxSides(sides: [4][]const u8, writer: *std.Io.Writer) !void {
+    const count: usize = if (!std.mem.eql(u8, sides[3], sides[1]))
         4
-    else if (!std.mem.eql(u8, sides[2].value(), sides[0].value()))
+    else if (!std.mem.eql(u8, sides[2], sides[0]))
         3
-    else if (!std.mem.eql(u8, sides[1].value(), sides[0].value()))
+    else if (!std.mem.eql(u8, sides[1], sides[0]))
         2
     else
         1;
     for (sides[0..count], 0..) |side, i| {
         if (i > 0) try writer.writeByte(' ');
-        try writer.writeAll(side.value());
+        try writer.writeAll(side);
     }
 }
 
@@ -1775,8 +1796,12 @@ fn isDetailsSummary(element: *const Element) bool {
 
 /// The UA stylesheet's value for `element`, when it isn't the initial value.
 fn uaDefaultValue(arena: Allocator, element: *Element, id: properties.Id, style_manager: ?*StyleManager, frame: *const Frame) ?[]const u8 {
+    if (properties.borderParts(id) != null) {
+        return uaBorderValue(arena, element, id);
+    }
     const margin: bool, var side: usize = switch (id) {
         .display => return getDefaultDisplay(element),
+        .@"box-sizing" => return if (StyleManager.uaBorderBox(element)) "border-box" else null,
         // A width or height attribute is an author-level hint, under any rule
         .width, .height => {
             const hint = (if (id == .width) StyleManager.dimensionAttribute(element, .width) else StyleManager.dimensionAttribute(element, .height)) orelse return null;
@@ -1819,6 +1844,17 @@ fn uaDefaultValue(arena: Allocator, element: *Element, id: properties.Id, style_
         .percent => arena.print("{d}%", .{edge.value}) catch null,
         // A margin's; a padding's is 0
         .auto => if (margin) "auto" else null,
+        else => null,
+    };
+}
+
+fn uaBorderValue(arena: Allocator, element: *Element, id: properties.Id) ?[]const u8 {
+    const ua = StyleManager.uaBorder(element) orelse return null;
+    return switch (id) {
+        .@"border-bottom-width", .@"border-block-end-width" => arena.print("{d}px", .{ua.bottom}) catch null,
+        .@"border-top-width", .@"border-right-width", .@"border-left-width", .@"border-block-start-width", .@"border-inline-start-width", .@"border-inline-end-width" => arena.print("{d}px", .{ua.width}) catch null,
+        .@"border-top-style", .@"border-right-style", .@"border-bottom-style", .@"border-left-style", .@"border-block-start-style", .@"border-block-end-style", .@"border-inline-start-style", .@"border-inline-end-style" => ua.style,
+        .@"border-top-color", .@"border-right-color", .@"border-bottom-color", .@"border-left-color", .@"border-block-start-color", .@"border-block-end-color", .@"border-inline-start-color", .@"border-inline-end-color" => ua.color,
         else => null,
     };
 }
@@ -1901,9 +1937,14 @@ fn getDefaultDisplay(element: *const Element) []const u8 {
     };
 }
 
-fn getDefaultColor(element: *const Element) ?[]const u8 {
+pub fn getDefaultColor(element: *const Element) ?[]const u8 {
     switch (element._type) {
         .html => {
+            switch (element.getTag()) {
+                .hr => return "rgb(128, 128, 128)",
+                .dialog => return "rgb(0, 0, 0)",
+                else => {},
+            }
             return switch (element.subtype(Element.Html)._type) {
                 // a:link, blue; an anchor without href isn't a link
                 .anchor => if (element.hasAttributeInterned("href")) "rgb(0, 0, 238)" else null,

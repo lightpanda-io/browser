@@ -33,6 +33,7 @@ const ContainerQuery = @import("css/ContainerQuery.zig");
 const supports = @import("css/supports.zig");
 const Animation = @import("css/Animation.zig");
 const grammar = @import("css/grammar.zig");
+const reflection = @import("webapi/element/reflection.zig");
 const properties = @import("css/properties.zig");
 const shorthands = @import("css/shorthands.zig");
 const DeclarationBlock = @import("css/DeclarationBlock.zig");
@@ -1165,6 +1166,7 @@ const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAs
     .{"clear"}, .{"hspace"},  .{"vspace"}, .{"dir"},
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
     .{"multiple"}, // a select's: a menu list or a list box (inMenuList)
+    .{"frameborder"}, .{"noshade"}, .{"color"}, // an iframe's and an hr's (uaBorder)
 });
 
 /// When an attribute changes, we only want to invalidate the caches if we care
@@ -5342,22 +5344,26 @@ fn boxBorder(self: *StyleManager, el: *Element, width: f64) f64 {
 inline fn isBordered(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    if (el._flags.has_inline_border == false and self.border.has_rules == false) {
+    if (self.mayHaveBorder(el) == false) {
         return false;
     }
     return self.geometry.ownProp(self.arena.allocator(), el, "bordered", self.frame);
 }
 
+inline fn mayHaveBorder(self: *const StyleManager, el: *const Element) bool {
+    return el._flags.has_inline_border or self.border.has_rules or mayHaveUaBorder(el);
+}
+
 // What Geometry.Computed.bordered holds
 fn hasBorderStyle(self: *StyleManager, el: *Element) bool {
-    if (el._flags.has_inline_border == false and self.border.has_rules == false) {
+    if (self.mayHaveBorder(el) == false) {
         return false;
     }
     return Border.isReset(self.border.ownProps(self.arena.allocator(), el, self.frame)) == false;
 }
 
 fn borderOn(self: *StyleManager, el: *Element, own: Border.Computed, comptime side: Side) f64 {
-    if (@field(own, @tagName(side) ++ "_style") == false) {
+    if (@field(own, @tagName(side) ++ "_style") != .line) {
         return 0;
     }
     const px = @field(own, @tagName(side) ++ "_width").resolve(self, el) orelse return 0;
@@ -7113,6 +7119,9 @@ fn Group(comptime Spec: type) type {
             defer fill_check.exit(previous);
 
             var p: Cascaded = .{};
+            if (@hasDecl(Spec, "startFromUa")) {
+                Spec.startFromUa(&p, el);
+            }
             var priorities: Priorities(Declared) = .initFill(0);
 
             const inline_style = inlineDeclared(Declared, el, frame);
@@ -9644,6 +9653,89 @@ pub fn uaEdges(el: *Element, frame: *const Frame) ?UaEdges {
     };
 }
 
+// revert-layer is read as revert: what earlier layers declare isn't kept
+fn isRevert(value: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(value, "revert") or std.ascii.eqlIgnoreCase(value, "revert-layer");
+}
+
+/// The borders Chrome 159's UA stylesheet gives el, the same on its four
+/// sides but for hr's. Where the platform draws the control (a checkbox, a
+/// file input), there's none.
+pub const UaBorder = struct {
+    width: f32,
+    bottom: f32,
+    style: []const u8,
+    color: []const u8,
+
+    fn of(width: f32, style: []const u8, color: []const u8) UaBorder {
+        return .{ .width = width, .bottom = width, .style = style, .color = color };
+    }
+};
+
+pub fn uaBorder(el: *Element) ?UaBorder {
+    if (mayHaveUaBorder(el) == false) {
+        return null;
+    }
+    const gray = "rgb(118, 118, 118)";
+    const black = "rgb(0, 0, 0)";
+    return switch (el.getTag()) {
+        .button => .of(2, "outset", black),
+        .select, .textarea => .of(1, "solid", gray),
+        .iframe => .of(if (hasFrameBorder(el)) 2 else 0, "inset", "currentcolor"),
+        .dialog => .of(3, "solid", "currentcolor"),
+        .fieldset => .of(2, "groove", "rgb(239, 239, 239)"),
+        .hr => .{
+            .width = 1,
+            // size counts the borders in
+            .bottom = if ((hrSize(el) orelse 2) <= 1) 0 else 1,
+            .style = if (el.hasAttributeSafe(comptime .wrap("noshade")) or el.hasAttributeSafe(comptime .wrap("color"))) "solid" else "inset",
+            .color = "currentcolor",
+        },
+        .input => switch ((el.is(Input) orelse return null)._input_type) {
+            .submit, .reset, .button => .of(2, "outset", black),
+            .color => .of(1, "solid", black),
+            .checkbox, .radio, .range, .file, .image, .hidden => null,
+            else => .of(2, "inset", gray),
+        },
+        else => null,
+    };
+}
+
+// Without the attributes: every size read asks
+inline fn mayHaveUaBorder(el: *const Element) bool {
+    return switch (el.getTag()) {
+        .input, .button, .select, .textarea, .iframe, .fieldset, .hr, .dialog => el._type == .html,
+        else => false,
+    };
+}
+
+fn hasFrameBorder(iframe: *Element) bool {
+    const value = iframe.getAttributeSafe(comptime .wrap("frameborder")) orelse return true;
+    // Not a number is 0
+    return (reflection.parseInteger(value) orelse 0) != 0;
+}
+
+// An hr's size attribute: its height, borders included. Not a number is 0.
+fn hrSize(hr: *Element) ?u32 {
+    const value = hr.getAttributeSafe(comptime .wrap("size")) orelse return null;
+    return std.math.lossyCast(u32, reflection.parseInteger(value) orelse 0);
+}
+
+/// Whether the UA stylesheet sizes el's border box
+pub fn uaBorderBox(el: *const Element) bool {
+    if (el._type != .html) {
+        return false;
+    }
+    return switch (el.getTag()) {
+        .button, .select, .table, .meter, .progress => true,
+        .input => switch ((@constCast(el).is(Input) orelse return false)._input_type) {
+            .search, .checkbox, .radio, .color, .submit, .reset, .button => true,
+            else => false,
+        },
+        else => false,
+    };
+}
+
 /// A width or height attribute's value as the property's, for an element
 /// that maps it (Geometry.finish applies it the same way).
 pub fn dimensionAttribute(el: *Element, comptime axis: Element.Axis) ?Length {
@@ -9693,7 +9785,7 @@ fn inList(el: *Element) bool {
 /// An element's box: its size and how it scrolls.
 const Geometry = struct {
     const Declared = struct {
-        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing", "aspect-ratio", "clear" };
+        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "aspect-ratio", "clear", "all", "box-sizing" };
 
         // z-index only orders a hit. A left or a right is cached when the
         // other side pins the box too (see insetOnlyMoves).
@@ -9895,13 +9987,10 @@ const Geometry = struct {
                     self.padding_left = Length.parseEdge(value);
                 },
                 .@"box-sizing" => {
-                    const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
-                    self.box_sizing = if (std.ascii.eqlIgnoreCase(trimmed, "border-box"))
-                        .border_box
-                    else if (std.ascii.eqlIgnoreCase(trimmed, "inherit"))
-                        .inherit
-                    else
-                        .content_box;
+                    self.box_sizing = .parse(value);
+                },
+                .all => {
+                    self.box_sizing = .parse(value);
                 },
                 .@"aspect-ratio" => {
                     const parsed = AspectRatio.parse(value) orelse return;
@@ -10109,6 +10198,9 @@ const Geometry = struct {
             frame._style_manager.has_percent_height_limit = true;
         }
         p.bordered = frame._style_manager.hasBorderStyle(el);
+        if (priorities.get(.box_sizing) == 0 or p.box_sizing == .ua) {
+            p.box_sizing = if (uaBorderBox(el)) .border_box else .content_box;
+        }
         if (uaEdges(el, frame)) |ua| {
             inline for (.{ "top", "right", "bottom", "left" }, 0..) |side, i| {
                 if (priorities.get(@field(Field, "margin_" ++ side)) == 0) {
@@ -10128,6 +10220,13 @@ const Geometry = struct {
             }
         }
         switch (el.getTag()) {
+            .hr => if (priorities.get(.height) == 0) {
+                // Its size counts its two borders in
+                const size = hrSize(el) orelse return;
+                if (size > 1) {
+                    p.height = .{ .value = @floatFromInt(size - 2), .unit = .px };
+                }
+            },
             .img, .video => {
                 // A loaded image's natural ratio, which `auto` prefers to a
                 // declared one, and to the attributes' (CSS Sizing 4 §5.1)
@@ -10237,7 +10336,19 @@ const Geometry = struct {
     }
 
     // One field, not two bools: every matching rule pays for each field
-    const BoxSizing = enum(u2) { content_box, border_box, inherit };
+    const BoxSizing = enum(u2) {
+        content_box,
+        border_box,
+        inherit,
+        ua, // revert: until finish
+
+        fn parse(value: []const u8) BoxSizing {
+            const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+            if (std.ascii.eqlIgnoreCase(trimmed, "border-box")) return .border_box;
+            if (std.ascii.eqlIgnoreCase(trimmed, "inherit")) return .inherit;
+            return if (isRevert(trimmed)) .ua else .content_box;
+        }
+    };
 
     const Computed = packed struct(u762) {
         // Whether a side has a border style, from the border group: most
@@ -10708,13 +10819,13 @@ const Enclosure = struct {
 const Border = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "border", "border-width", "border-style", "border-block", "border-inline", "border-block-width", "border-inline-width", "border-block-style", "border-inline-style", "border-top", "border-block-start", "border-right", "border-inline-end", "border-bottom", "border-block-end", "border-left", "border-inline-start", "border-top-width", "border-block-start-width", "border-right-width", "border-inline-end-width", "border-bottom-width", "border-block-end-width", "border-left-width", "border-inline-start-width", "border-top-style", "border-block-start-style", "border-right-style", "border-inline-end-style", "border-bottom-style", "border-block-end-style", "border-left-style", "border-inline-start-style" };
+        const names = [_][]const u8{ "all", "border", "border-width", "border-style", "border-block", "border-inline", "border-block-width", "border-inline-width", "border-block-style", "border-inline-style", "border-top", "border-block-start", "border-right", "border-inline-end", "border-bottom", "border-block-end", "border-left", "border-inline-start", "border-top-width", "border-block-start-width", "border-right-width", "border-inline-end-width", "border-bottom-width", "border-block-end-width", "border-left-width", "border-inline-start-width", "border-top-style", "border-block-start-style", "border-right-style", "border-inline-end-style", "border-bottom-style", "border-block-end-style", "border-left-style", "border-inline-start-style" };
         const reaches = [_]Reach.Field{};
 
-        top_style: ?bool = null,
-        right_style: ?bool = null,
-        bottom_style: ?bool = null,
-        left_style: ?bool = null,
+        top_style: ?Style = null,
+        right_style: ?Style = null,
+        bottom_style: ?Style = null,
+        left_style: ?Style = null,
         top_width: ?Length = null,
         right_width: ?Length = null,
         bottom_width: ?Length = null,
@@ -10722,7 +10833,7 @@ const Border = struct {
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
-                .border => {
+                .border, .all => {
                     const line = Line.parse(value);
                     inline for (.{ "top", "right", "bottom", "left" }) |side| {
                         self.setLine(side, line);
@@ -10752,8 +10863,8 @@ const Border = struct {
                         self.top_width, self.right_width = .{ width(top), width(right) };
                         self.bottom_width, self.left_width = .{ width(bottom), width(left) };
                     } else {
-                        self.top_style, self.right_style = .{ hasStyle(top), hasStyle(right) };
-                        self.bottom_style, self.left_style = .{ hasStyle(bottom), hasStyle(left) };
+                        self.top_style, self.right_style = .{ styleOf(top), styleOf(right) };
+                        self.bottom_style, self.left_style = .{ styleOf(bottom), styleOf(left) };
                     }
                 },
                 .@"border-block-width", .@"border-inline-width", .@"border-block-style", .@"border-inline-style" => {
@@ -10768,10 +10879,10 @@ const Border = struct {
                             self.left_width, self.right_width = .{ width(start), width(end) };
                         },
                         .@"border-block-style" => {
-                            self.top_style, self.bottom_style = .{ hasStyle(start), hasStyle(end) };
+                            self.top_style, self.bottom_style = .{ styleOf(start), styleOf(end) };
                         },
                         else => {
-                            self.left_style, self.right_style = .{ hasStyle(start), hasStyle(end) };
+                            self.left_style, self.right_style = .{ styleOf(start), styleOf(end) };
                         },
                     }
                 },
@@ -10801,16 +10912,50 @@ const Border = struct {
     // one away or size it (`border: 0`, on every element of many pages)
     // pub: Group looks for it with @hasDecl
     pub fn isReset(own: Computed) bool {
-        return (own.top_style or own.right_style or own.bottom_style or own.left_style) == false;
+        return own.top_style == .none and own.right_style == .none and own.bottom_style == .none and own.left_style == .none;
     }
 
+    // The UA's, which any declaration beats. Before the rules, not in finish:
+    // a reset only counts against a style. pub as isReset is.
+    pub fn startFromUa(p: *Computed, el: *Element) void {
+        const ua = uaBorder(el) orelse return;
+        p.* = .{ .top_style = .line, .right_style = .line, .bottom_style = .line, .left_style = .line };
+        const line: Length = .{ .value = ua.width, .unit = .px };
+        p.top_width, p.right_width = .{ line, line };
+        p.bottom_width, p.left_width = .{ .{ .value = ua.bottom, .unit = .px }, line };
+    }
+
+    // What's reverted takes the UA's
+    pub fn finish(p: *Computed, el: *Element, _: *Frame, _: *const Priorities(Declared)) void {
+        inline for (.{ "top", "right", "bottom", "left" }) |side| {
+            if (@field(p, side ++ "_style") == .ua) {
+                @field(p, side ++ "_style") = if (uaBorder(el) != null) .line else .none;
+            }
+            if (@field(p, side ++ "_width").unit == .auto) {
+                const ua = uaBorder(el);
+                @field(p, side ++ "_width") = if (ua) |u|
+                    .{ .value = if (comptime std.mem.eql(u8, side, "bottom")) u.bottom else u.width, .unit = .px }
+                else
+                    medium;
+            }
+        }
+    }
+
+    const Style = enum(u2) {
+        none,
+        line,
+        ua, // revert: until finish
+    };
+
     const medium: Length = .{ .value = 3, .unit = .px };
+    // A reverted width: until finish
+    const ua_width: Length = .{};
 
     const Computed = struct {
-        top_style: bool = false,
-        right_style: bool = false,
-        bottom_style: bool = false,
-        left_style: bool = false,
+        top_style: Style = .none,
+        right_style: Style = .none,
+        bottom_style: Style = .none,
+        left_style: Style = .none,
         top_width: Length = medium,
         right_width: Length = medium,
         bottom_width: Length = medium,
@@ -10819,15 +10964,18 @@ const Border = struct {
 
     // A side's `<width> || <style> || <color>`, in any order
     const Line = struct {
-        style: bool = false,
+        style: Style = .none,
         width: Length = medium,
 
         fn parse(value: []const u8) Line {
+            if (isRevert(std.mem.trim(u8, value, &std.ascii.whitespace))) {
+                return .{ .style = .ua, .width = ua_width };
+            }
             var line: Line = .{};
             var it: grammar.Components = .init(value);
             while (it.next()) |component| {
-                if (hasStyle(component)) {
-                    line.style = true;
+                if (styleOf(component) == .line) {
+                    line.style = .line;
                 } else if (component.isLength(.non_negative) or component.isKeyword(&.{ "thin", "thick" })) {
                     line.width = width(component);
                 }
@@ -10839,12 +10987,14 @@ const Border = struct {
     fn width(component: grammar.Component) Length {
         if (component.isKeyword(&.{"thin"})) return .{ .value = 1, .unit = .px };
         if (component.isKeyword(&.{"thick"})) return .{ .value = 5, .unit = .px };
+        if (isRevert(component.text)) return ua_width;
         const length = Length.parseEdge(component.text);
         return if (length.unit == .auto) medium else length;
     }
 
-    fn hasStyle(component: grammar.Component) bool {
-        return component.isKeyword(&.{ "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset" });
+    fn styleOf(component: grammar.Component) Style {
+        if (isRevert(component.text)) return .ua;
+        return if (component.isKeyword(&.{ "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset" })) .line else .none;
     }
 };
 
@@ -11589,14 +11739,19 @@ const Declarations = struct {
         const all = Visibility.Declared.names ++ Geometry.Declared.names ++ TouchAction.Declared.names ++ Text.Declared.names ++ TextWrap.Declared.names ++ Grid.Declared.names ++ Container.Declared.names ++ Transform.Declared.names ++ Enclosure.Declared.names ++ Border.Declared.names;
         var unique: [all.len][]const u8 = undefined;
         var len: usize = 0;
-        next: for (all) |name| {
-            for (unique[0..len]) |seen| {
-                if (std.mem.eql(u8, seen, name)) {
-                    continue :next;
+        for ([_]bool{ false, true }) |sourced| {
+            next: for (all) |name| {
+                if (foldsInSourceOrder(name) != sourced) {
+                    continue;
                 }
+                for (unique[0..len]) |seen| {
+                    if (std.mem.eql(u8, seen, name)) {
+                        continue :next;
+                    }
+                }
+                unique[len] = name;
+                len += 1;
             }
-            unique[len] = name;
-            len += 1;
         }
         break :blk unique[0..len].*;
     };
@@ -11935,6 +12090,13 @@ fn foldDeclarations(comptime Declared: type, declarations: CssParser.Declaration
     return slots;
 }
 
+// The border shorthands overlap without one holding the other (border-top,
+// border-width), and `all` sets every property: the last one written wins. Of
+// what `all` sets, only the borders and box-sizing read it, for the UA's.
+fn foldsInSourceOrder(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, "border") or std.mem.eql(u8, name, "all") or std.mem.eql(u8, name, "box-sizing");
+}
+
 /// One block's winning value per property in `Declared.names`, folded in
 /// declaration order.
 fn Slots(comptime Declared: type) type {
@@ -11949,18 +12111,18 @@ fn Slots(comptime Declared: type) type {
         // Whether a value applied used var(): it may have been replaced since
         uses_var: bool = false,
 
-        // When each border slot was last written, see inOrder
-        border_order: [Declared.names.len - first_border]u8 = undefined,
-        borders_written: u8 = 0,
+        // When each slot from first_sourced on was last written, see inOrder
+        source_order: [Declared.names.len - first_sourced]u8 = undefined,
+        sourced: u8 = 0,
 
-        // The border properties come last in `names`
-        const first_border = for (Declared.names, 0..) |name, i| {
-            if (std.mem.startsWith(u8, name, "border")) break i;
+        // Those come last in `names`
+        const first_sourced = for (Declared.names, 0..) |name, i| {
+            if (foldsInSourceOrder(name)) break i;
         } else Declared.names.len;
 
         comptime {
-            for (Declared.names[first_border..]) |name| {
-                std.debug.assert(std.mem.startsWith(u8, name, "border"));
+            for (Declared.names[first_sourced..]) |name| {
+                std.debug.assert(foldsInSourceOrder(name));
             }
         }
 
@@ -12014,10 +12176,10 @@ fn Slots(comptime Declared: type) type {
             }
             const applied = self.slots[slot].apply(value, important);
             self.set.setValue(slot, self.slots[slot].value != null);
-            if (comptime first_border < Declared.names.len) {
-                if (applied and slot >= first_border) {
-                    self.border_order[slot - first_border] = self.borders_written;
-                    self.borders_written +|= 1;
+            if (comptime first_sourced < Declared.names.len) {
+                if (applied and slot >= first_sourced) {
+                    self.source_order[slot - first_sourced] = self.sourced;
+                    self.sourced +|= 1;
                 }
             }
             self.uses_var = self.uses_var or uses_var;
@@ -12040,20 +12202,19 @@ fn Slots(comptime Declared: type) type {
         }
 
         // The slots holding a value, in the order they fold: that of `names`,
-        // but for the borders'. Their shorthands overlap without one holding
-        // the other (border-top, border-width), so theirs is the source's.
+        // but for those of foldsInSourceOrder, the last ones.
         fn inOrder(self: *const Self) Ordered {
             var ordered: Ordered = .{ .set = self.set };
-            if (comptime first_border < Declared.names.len) {
-                if (self.borders_written > 1) {
-                    self.orderBorders(&ordered);
+            if (comptime first_sourced < Declared.names.len) {
+                if (self.sourced > 1) {
+                    self.orderSourced(&ordered);
                 }
             }
             return ordered;
         }
 
-        noinline fn orderBorders(self: *const Self, ordered: *Ordered) void {
-            for (first_border..Declared.names.len) |slot| {
+        noinline fn orderSourced(self: *const Self, ordered: *Ordered) void {
+            for (first_sourced..Declared.names.len) |slot| {
                 if (self.set.isSet(slot)) {
                     ordered.set.unset(slot);
                     ordered.borders[ordered.len] = @intCast(slot);
@@ -12067,12 +12228,12 @@ fn Slots(comptime Declared: type) type {
             if (self.slots[a].important != self.slots[b].important) {
                 return self.slots[b].important;
             }
-            return self.border_order[a - first_border] < self.border_order[b - first_border];
+            return self.source_order[a - first_sourced] < self.source_order[b - first_sourced];
         }
 
         const Ordered = struct {
             set: std.StaticBitSet(Declared.names.len),
-            borders: [Declared.names.len - first_border]u8 = undefined,
+            borders: [Declared.names.len - first_sourced]u8 = undefined,
             len: u8 = 0,
             index: u8 = 0,
 
@@ -12080,7 +12241,7 @@ fn Slots(comptime Declared: type) type {
                 if (self.set.toggleFirstSet()) |slot| {
                     return slot;
                 }
-                if (comptime first_border == Declared.names.len) {
+                if (comptime first_sourced == Declared.names.len) {
                     return null;
                 }
                 if (self.index == self.len) {

@@ -138,7 +138,7 @@ pub fn sideGroup(id: Id) ?SideGroup {
 }
 
 /// What a border property sets, a bit per side and kind (width, style,
-/// color); null for any other property. border-image isn't in it.
+/// color); null for any other property but `all`. border-image isn't in it.
 pub fn borderParts(id: Id) ?u12 {
     const top: u12 = 0b0001_0001_0001;
     const right = top << 1;
@@ -148,7 +148,7 @@ pub fn borderParts(id: Id) ?u12 {
     const style = width << 4;
     const color = width << 8;
     return switch (id) {
-        .border => width | style | color,
+        .border, .all => width | style | color,
         .@"border-width" => width,
         .@"border-style" => style,
         .@"border-color" => color,
