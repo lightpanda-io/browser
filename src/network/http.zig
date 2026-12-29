@@ -1204,6 +1204,11 @@ fn makeSockAddrV4(ip: [4]u8) libcurl.CurlSockAddr {
     return curl_sa;
 }
 
+fn closeCurlSocket(fd: libcurl.CurlSocket) void {
+    // an integer on Windows too, see opensocketCallback
+    sys_net.close(if (is_windows) @ptrFromInt(fd) else fd);
+}
+
 const testing = @import("../testing.zig");
 
 test "errorReason" {
@@ -1370,10 +1375,8 @@ test "opensocketCallback: public IPv4 opens a real socket" {
     var sa = makeSockAddrV4(.{ 8, 8, 8, 8 });
 
     const fd = opensocketCallback(@ptrCast(@constCast(&filter)), @backingInt(libcurl.CurlSockType.ipcxn), &sa);
-    defer _ = std.c.close(fd);
-
-    // A real fd is always >= 0
-    try testing.expect(fd >= 0);
+    try testing.expect(fd != libcurl.CURL_SOCKET_BAD);
+    closeCurlSocket(fd);
 }
 
 test "opensocketCallback: null clientp returns CURL_SOCKET_BAD (fail-closed)" {
@@ -1387,9 +1390,8 @@ test "opensocketCallback: block_private=false allows private IP" {
     const filter = IpFilter.init(false, null);
     var sa = makeSockAddrV4(.{ 127, 0, 0, 1 });
     const fd = opensocketCallback(@ptrCast(@constCast(&filter)), @backingInt(libcurl.CurlSockType.ipcxn), &sa);
-    defer _ = std.c.close(fd);
-
-    try testing.expect(fd >= 0);
+    try testing.expect(fd != libcurl.CURL_SOCKET_BAD);
+    closeCurlSocket(fd);
 }
 
 test "Connection.secretHeaders: the proxy bearer token only goes on the proxy-only list, and only when a proxy is configured" {
