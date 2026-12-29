@@ -131,17 +131,51 @@
   document.body.appendChild(iframe);
   const w = iframe.contentWindow;
   const initial = iframe.contentDocument;
-  await done;
-  // A window taken before the load still works after it.
-  w.postMessage('hi', '*');
+  const planted = plant(w);
+  const event = await done;
+  const result = leaks(planted);
+  iframe.contentWindow.postMessage('hi', '*');
+  let post = 'ok';
+  try {
+    w.postMessage('hi', '*');
+  } catch (e) {
+    post = e.name;
+  }
   const same = w === iframe.contentWindow;
   state.resolve();
   await state.done(() => {
-    testing.expectEqual(true, same);
-    testing.expectEqual(false, w.closed);
-    testing.diverges('Chrome gives access to the initial document until the load', () => {
-      testing.expectEqual(null, initial);
+    // Until the load, the iframe shows an about:blank of our origin.
+    testing.expectEqual(true, initial !== null);
+    testing.expectEqual(null, initial.getElementById('secret'));
+    testing.expectEqual([], result);
+    testing.expectEqual(undefined, event.data.marker);
+    testing.expectEqual(null, iframe.contentDocument);
+    testing.diverges('a window taken before a cross-origin load should keep its cross-origin members', () => {
+      testing.expectEqual('TypeError', post);
+      testing.expectEqual(false, same);
     });
+  });
+}
+</script>
+
+<script id=iframe_redirected_back type=module>
+{
+  const state = await testing.async();
+  // A cross-origin URL, whose document has our origin.
+  const iframe = document.createElement('iframe');
+  iframe.name = 'idr_back';
+  iframe.src = CROSS + '/redirect-127' + TARGET;
+  const done = loaded('idr_back');
+  document.body.appendChild(iframe);
+  const w = iframe.contentWindow;
+  const indexed = window[window.length - 1];
+  const event = await done;
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(true, w === iframe.contentWindow);
+    testing.expectEqual(true, w === indexed);
+    testing.expectEqual(true, w === event.source);
+    testing.expectEqual('secret', w.document.getElementById('secret').textContent);
   });
 }
 </script>

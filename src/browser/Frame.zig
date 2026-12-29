@@ -2515,6 +2515,11 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
     try session.createNavigation(new_frame);
     errdefer session.removeNavigation(frame_id);
 
+    // Until the navigate commits, the iframe is about:blank and inherits the
+    // parent's origin. A document with another origin gets its own realm then,
+    // see replaceInitialRealm.
+    try new_frame.js.setOrigin(self.origin);
+
     const delays_load = iframe.isLazyLoading() == false;
     new_frame._delays_parent_load = delays_load;
     if (delays_load) {
@@ -2550,14 +2555,6 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
             .{ .encoding = self.charset },
         );
     };
-
-    // Until the navigate commits, the iframe is about:blank and inherits the
-    // parent's origin. When the document will have another one, keep the opaque
-    // origin of a new context: unlike in Chrome, the parent can't access it, and
-    // the document can use this context. A javascript: URL has no origin of its own.
-    if (self.isSameOrigin(url) or URL.isJavascriptUrl(url)) {
-        try new_frame.js.setOrigin(self.origin);
-    }
 
     // Append the new frame before navigate() so synchronous navigation paths
     // (about:blank, blob:) and the notifications they dispatch can see this
