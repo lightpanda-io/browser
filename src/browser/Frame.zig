@@ -662,6 +662,18 @@ pub fn siteForCookies(self: *const Frame) Cookie.SiteForCookies {
     return self._http_owner.siteForCookies();
 }
 
+// The site of the top-level navigations this frame starts, for SameSite checks.
+// It comes from `js.origin`: about:blank inherits it, and it's still the
+// document's own while the frame loads another one. An opaque origin has no site.
+pub fn initiatorSite(self: *const Frame, arena: Allocator) !Cookie.SiteForCookies {
+    // document.domain's marker, see Document.setDomain
+    const origin = std.mem.trimStart(u8, self.js.origin.key, "!");
+    if (std.mem.startsWith(u8, origin, "http") == false) {
+        return .none;
+    }
+    return .{ .url = try arena.dupeSentinel(u8, origin, 0) };
+}
+
 pub fn getTitle(self: *Frame) !?[]const u8 {
     if (self.window._document.is(Document.HTMLDocument)) |html_doc| {
         return try html_doc.asDocument().getTitle(self);
@@ -1279,8 +1291,12 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
     // chain, not the document that triggered the navigation; the request gets
     // that from its owner. Only a top-level navigation's initiator is another
     // document.
-    if (nav_opts.initiator_url == null and target.parent == null and std.mem.startsWith(u8, referrer_source, "http")) {
-        nav_opts.initiator_url = .{ .url = try arena.dupeSentinel(u8, referrer_source, 0) };
+    if (nav_opts.initiator_url == null and target.parent == null) {
+        const site = try originator.initiatorSite(arena.allocator());
+        // Going back from an about:blank tab isn't a cross-site navigation.
+        if (site != .none or opts.kind != .traverse) {
+            nav_opts.initiator_url = site;
+        }
     }
     if (nav_opts.initiator_origin == null) {
         if (originator.origin) |o| {
