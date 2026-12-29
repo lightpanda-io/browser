@@ -305,8 +305,11 @@ const Claim = struct {
     fn open(io: Io, path: []const u8) !Claim {
         const file = try Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
         defer file.close(io);
-        const mem = try std.posix.mmap(null, @sizeOf(u64), .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, file.handle, 0);
-        const counter: *std.atomic.Value(u64) = @ptrCast(mem.ptr);
+        const map = try Io.File.MemoryMap.create(io, file, .{ .len = @sizeOf(u64), .populate = false });
+        // Without a section it's a private copy, and every shard would run
+        // every test.
+        if (map.section == null) return error.ClaimNotShared;
+        const counter: *std.atomic.Value(u64) = @ptrCast(map.memory.ptr);
         return .{ .counter = counter, .held = counter.fetchAdd(1, .monotonic) };
     }
 
