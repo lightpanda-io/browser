@@ -402,6 +402,8 @@ pub fn shutdown(self: *Link) void {
 const testing = @import("../testing.zig");
 
 test "link: send gives up when the peer stops reading" {
+    if (is_windows) return error.SkipZigTest;
+
     var pair: [2]posix.socket_t = undefined;
     if (std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair) != 0) {
         return error.SocketPairFailed;
@@ -481,6 +483,8 @@ test "link: nested serialization preserves complete frames and recovers from err
 }
 
 test "link: stops reading once the worker's inbox backs up" {
+    if (is_windows) return error.SkipZigTest;
+
     var pair: [2]posix.socket_t = undefined;
     if (std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair) != 0) {
         return error.SocketPairFailed;

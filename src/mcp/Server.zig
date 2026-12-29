@@ -28,6 +28,8 @@ const resources = @import("resources.zig");
 const Transport = @import("Transport.zig");
 const HttpServer = @import("HttpServer.zig");
 
+const is_windows = @import("builtin").os.tag == .windows;
+
 const Self = @This();
 
 /// The session an un-scoped request lands on: the only one over stdio, and
@@ -472,6 +474,8 @@ test "MCP.Server - RequestId matches the shapes JSON-RPC ids take" {
 }
 
 test "MCP.Server - notifications/cancelled aborts the in-flight tool call" {
+    if (is_windows) return error.SkipZigTest;
+
     const allocator = testing.allocator;
     const app = testing.test_app;
 

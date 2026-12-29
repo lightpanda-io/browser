@@ -4509,6 +4509,8 @@ test "server: http connections stay ordered by deadline" {
 }
 
 test "server: unix listener accepts a client and removes owned socket on shutdown" {
+    if (is_windows) return error.SkipZigTest;
+
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const absolute_dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);

@@ -28,6 +28,7 @@ pub const base = @import("../../testing.zig");
 
 const json = std.json;
 const posix = std.posix;
+const is_windows = @import("builtin").os.tag == .windows;
 
 pub const io = base.io;
 pub const allocator = base.allocator;
@@ -337,6 +338,9 @@ pub const TestContext = struct {
 };
 
 pub fn context() !TestContext {
+    // needs socketpair
+    if (is_windows) return error.SkipZigTest;
+
     var pair: [2]posix.socket_t = undefined;
     const rc = std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair);
     if (rc != 0) {

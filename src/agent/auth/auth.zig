@@ -28,6 +28,7 @@ const lp = @import("lightpanda");
 const log = lp.log;
 const zenai = @import("zenai");
 const codex = @import("codex.zig");
+const is_windows = @import("builtin").os.tag == .windows;
 
 /// Wall-clock ms since the Unix epoch.
 pub fn nowMs() i64 {
@@ -93,7 +94,7 @@ pub fn descriptorFor(provider: zenai.provider.Tag) ?*const Descriptor {
 
 /// Owner-only. Windows has no mode bits: there the file gets the ACL of the
 /// directory it's in, which under the user's profile is the user's own.
-const store_permissions: std.Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+const store_permissions: std.Io.File.Permissions = if (is_windows) .default_file else .fromMode(0o600);
 
 const StoredToken = struct {
     access: []const u8,
@@ -271,8 +272,11 @@ test "token store save/load/delete round-trips" {
     defer t.deinit(a);
     try storeSaveAt(scratch, dir, "codex", t);
 
-    const st = try tmp.dir.statFile(lp.io, "auth.json", .{});
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), st.permissions.toMode() & 0o777);
+    // no mode bits on Windows, see store_permissions
+    if (!is_windows) {
+        const st = try tmp.dir.statFile(lp.io, "auth.json", .{});
+        try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), st.permissions.toMode() & 0o777);
+    }
 
     const loaded = (try storeLoadAt(a, dir, "codex")).?;
     defer loaded.deinit(a);

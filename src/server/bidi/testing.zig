@@ -28,6 +28,7 @@ const sys_net = @import("../../sys/net.zig");
 
 const json = std.json;
 const posix = std.posix;
+const is_windows = @import("builtin").os.tag == .windows;
 
 pub const io = base.io;
 pub const allocator = base.allocator;
@@ -285,6 +286,9 @@ const command_id_create = 9002;
 const command_id_navigate = 9003;
 
 pub fn context() !TestContext {
+    // needs socketpair
+    if (is_windows) return error.SkipZigTest;
+
     var pair: [2]posix.socket_t = undefined;
     if (std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair) != 0) {
         return error.SocketPairFailed;
