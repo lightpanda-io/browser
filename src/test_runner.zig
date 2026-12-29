@@ -177,7 +177,8 @@ const Runner = struct {
                 .canary = 0xc3a701ba,
                 .check_write_after_free = true,
             });
-            var result = t.func();
+            const returned = t.func();
+            var result = returned;
             if (after_each) |ae| {
                 // always runs, so that it can reset state, but it can only
                 // turn a passing test into a failing one.
