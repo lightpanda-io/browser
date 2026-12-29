@@ -399,7 +399,17 @@ fn writeCookie(cookie: *const Cookie, w: anytype) !void {
             }
         }
 
-        // TODO experimentals
+        // Required by Network.Cookie in CDP (and strict decoders like
+        // chromiumoxide). The jar keeps no priority, source scheme or port, so
+        // emit Chrome's default priority and unspecified scheme and port.
+        try w.objectField("priority");
+        try w.write("Medium");
+
+        try w.objectField("sourceScheme");
+        try w.write("Unset");
+
+        try w.objectField("sourcePort");
+        try w.write(-1);
     }
     try w.endObject();
 }
@@ -425,9 +435,13 @@ test "cdp.Storage: setCookies takes back the cookies getCookies gave" {
     try ctx.expectSentResult(null, .{ .id = 2 });
     try testing.expectEqual(0, ctx.cdp().browser_context.?.session.cookie_jar.len);
 
-    // getCookies reports a session cookie with expires: -1.
+    // getCookies reports a session cookie with expires: -1, priority: "Medium",
+    // sourceScheme: "Unset", and sourcePort: -1 (including for Secure cookies).
     var session = cookie;
     session.expires = -1;
+    session.priority = "Medium";
+    session.sourceScheme = .Unset;
+    session.sourcePort = -1;
     try ctx.processMessage(.{ .id = 5, .method = "Storage.setCookies", .params = .{ .cookies = &[_]CdpCookie{session} } });
     try ctx.expectSentResult(null, .{ .id = 5 });
     const jar = &ctx.cdp().browser_context.?.session.cookie_jar;
@@ -752,4 +766,7 @@ pub const ResCookie = struct {
     httpOnly: bool = false,
     secure: bool = false,
     sameSite: ?[]const u8 = null,
+    priority: []const u8 = "Medium",
+    sourceScheme: CookieSourceScheme = .Unset,
+    sourcePort: i32 = -1,
 };
