@@ -1181,6 +1181,32 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    if (std.mem.startsWith(u8, path, "/report_navigation?")) {
+        // Tells the opener what the navigation sent: its Referer, and whether
+        // the location_initiator (SameSite=Strict) cookie was there.
+        var it = req.iterateHeaders();
+        var referer: []const u8 = "NONE";
+        var strict_cookie = false;
+        while (it.next()) |h| {
+            if (std.ascii.eqlIgnoreCase(h.name, "Referer")) {
+                referer = h.value;
+            } else if (std.ascii.eqlIgnoreCase(h.name, "Cookie")) {
+                strict_cookie = std.mem.find(u8, h.value, "location_initiator=1") != null;
+            }
+        }
+        var html_buf: [1024]u8 = undefined;
+        const html = try std.mem.print(
+            &html_buf,
+            "<script>opener.postMessage({{navigation: '{s}', referer: '{s}', strict_cookie: {}}}, '*')</script>",
+            .{ path["/report_navigation?".len..], referer, strict_cookie },
+        );
+        return req.respond(html, .{
+            .extra_headers = &.{
+                .{ .name = "Content-Type", .value = "text/html; charset=utf-8" },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/echo_referer")) {
         // Echo the request's Referer header back as HTML so tests can assert
         // what Referer the navigation sent. Used by the cross-page Referer test.

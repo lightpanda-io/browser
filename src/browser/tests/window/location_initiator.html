@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!--
+  A navigation through another window's Location is initiated by the calling
+  document, not by the window being navigated.
+-->
+<script>
+  const CROSS_ORIGIN = testing.ORIGIN.replace('127.0.0.1', 'localhost');
+
+  function nextMessage(accept) {
+    return new Promise((resolve) => {
+      window.addEventListener('message', function onMessage(e) {
+        if (accept(e.data)) {
+          window.removeEventListener('message', onMessage);
+          resolve(e.data);
+        }
+      });
+    });
+  }
+
+  async function openWindow(origin, name) {
+    const ready = nextMessage((data) => data.ready === name);
+    const w = window.open(testing.BASE_URL.replace(testing.ORIGIN, origin) + 'window/support/location_initiator.html', name);
+    await ready;
+    return w;
+  }
+
+  const setters = {
+    href: (w, url) => { w.location.href = url; },
+    location: (w, url) => { w.location = url; },
+    replace: (w, url) => { w.location.replace(url); },
+    // no script on the stack when replace is called
+    promise: (w, url) => { Promise.resolve(url).then(w.location.replace.bind(w.location)).catch(() => {}); },
+  };
+
+  // A function of a cross-origin iframe that is still loading.
+  function fromLoadingIframe(source) {
+    const iframe = document.createElement('iframe');
+    iframe.src = CROSS_ORIGIN + '/src/browser/tests/window/support/frame1.html';
+    document.documentElement.appendChild(iframe);
+    return iframe.contentWindow.eval(source);
+  }
+
+  // For a cross-origin javascript: URL, Chrome throws where the spec does nothing.
+  function ignoreSecurityError(fn) {
+    try {
+      fn();
+    } catch (e) {
+      testing.expectEqual('SecurityError', e.name);
+    }
+  }
+
+  // Navigates the window and waits for what the request sent.
+  async function navigate(w, origin, name, set) {
+    const report = nextMessage((data) => data.navigation === name);
+    set(w, origin + '/report_navigation?' + name);
+    return await report;
+  }
+
+  // One case at a time: Chrome never delivers the first messages of
+  // cross-origin popups opened together.
+  let previous = Promise.resolve();
+  function runCase(fn) {
+    previous = previous.then(fn);
+    return previous;
+  }
+
+  const ran = [];
+  window.addEventListener('message', (e) => {
+    if (e.data.ran) {
+      ran.push(e.data.ran);
+    }
+  });
+
+  function javascriptUrl(name) {
+    return `javascript:void opener.postMessage({ran: '${name}'}, '*')`;
+  }
+</script>
+
+<script id=javascript_url_same_origin type=module>
+{
+  const state = await testing.async();
+  await runCase(async () => {
+    const w = await openWindow(testing.ORIGIN, 'li_js_same');
+    for (const [name, set] of Object.entries(setters)) {
+      const done = nextMessage((data) => data.ran === 'same ' + name);
+      set(w, javascriptUrl('same ' + name));
+      await done;
+    }
+    w.close();
+  });
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['same href', 'same location', 'same replace', 'same promise'], ran.filter((n) => n.startsWith('same ')));
+  });
+}
+</script>
+
+<script id=javascript_url_cross_origin type=module>
+{
+  const state = await testing.async();
+  await runCase(async () => {
+    const w = await openWindow(CROSS_ORIGIN, 'li_js_cross');
+    for (const [name, set] of Object.entries(setters)) {
+      ignoreSecurityError(() => set(w, javascriptUrl('cross ' + name)));
+    }
+    // A script that wasn't refused runs before this navigation commits.
+    await navigate(w, CROSS_ORIGIN, 'js_cross', setters.href);
+    w.close();
+  });
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual([], ran.filter((n) => n.startsWith('cross ')));
+  });
+}
+</script>
+
+<script id=javascript_url_loading_iframe type=module>
+{
+  // While it loads, a cross-origin iframe is still an about:blank of our
+  // origin: its destination's origin doesn't make it an initiator there.
+  const state = await testing.async();
+  await runCase(async () => {
+    const w = await openWindow(CROSS_ORIGIN, 'li_js_loading');
+    ignoreSecurityError(() => fromLoadingIframe('(w, url) => { w.location.href = url; }')(w, javascriptUrl('loading href')));
+    ignoreSecurityError(() => fromLoadingIframe('(w, url) => { window.open(url, "li_js_loading"); }')(w, javascriptUrl('loading open')));
+    await navigate(w, CROSS_ORIGIN, 'js_loading', setters.href);
+    w.close();
+  });
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual([], ran.filter((n) => n.startsWith('loading ')));
+  });
+}
+</script>
+
+<script id=javascript_url_into_loading_iframe type=module>
+{
+  // While it loads, a cross-origin iframe is still an about:blank of our
+  // origin: we can run a script there.
+  const state = await testing.async();
+  let href;
+  await runCase(async () => {
+    const report = nextMessage((data) => data.into_loading);
+    const iframe = document.createElement('iframe');
+    iframe.src = CROSS_ORIGIN + '/src/browser/tests/window/support/frame1.html';
+    document.documentElement.appendChild(iframe);
+    iframe.contentWindow.location.href = "javascript:void parent.postMessage({into_loading: location.href}, '*')";
+    href = (await report).into_loading;
+  });
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('about:blank', href);
+  });
+}
+</script>
+
+<script id=javascript_url_origin_changes type=module>
+{
+  // The origins are compared when the script is about to run, not when the
+  // navigation starts.
+  const state = await testing.async();
+  await runCase(async () => {
+    const iframe = document.createElement('iframe');
+    document.documentElement.appendChild(iframe);
+    iframe.contentWindow.location.href = "javascript:void parent.postMessage({ran: 'changed origin'}, '*')";
+    iframe.contentDocument.domain = document.domain;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  state.resolve();
+  await state.done(() => {
+    testing.diverges('Chrome ignores document.domain by default', () => {
+      testing.expectEqual([], ran.filter((n) => n === 'changed origin'));
+    });
+  });
+}
+</script>
+
+<script id=navigate_event type=module>
+{
+  // The window's navigate event only fires for an initiator of its origin,
+  // which a loading iframe isn't either.
+  const state = await testing.async();
+  const fired = [];
+  window.addEventListener('message', (e) => {
+    if (e.data.navigate_event?.startsWith('?event_')) {
+      fired.push(e.data.navigate_event);
+    }
+  });
+  await runCase(async () => {
+    const cases = [
+      [testing.ORIGIN, 'event_same', setters.href],
+      [CROSS_ORIGIN, 'event_cross', setters.href],
+      [CROSS_ORIGIN, 'event_loading', (w, url) => fromLoadingIframe('(w, url) => { w.location.href = url; }')(w, url)],
+    ];
+    for (const [origin, name, set] of cases) {
+      const w = await openWindow(origin, 'li_' + name);
+      await navigate(w, origin, name, set);
+      w.close();
+    }
+  });
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(['?event_same'], fired);
+  });
+}
+</script>
+
+<script id=cookie_and_referer type=module>
+{
+  const state = await testing.async();
+  const reports = {};
+  let same;
+  await runCase(async () => {
+    for (const [name, set] of Object.entries(setters)) {
+      const w = await openWindow(CROSS_ORIGIN, 'li_nav_' + name);
+      reports[name] = await navigate(w, CROSS_ORIGIN, 'nav_' + name, set);
+      w.close();
+    }
+
+    // A same-origin caller still sends the Strict cookie.
+    const w = await openWindow(testing.ORIGIN, 'li_nav_same');
+    same = await navigate(w, testing.ORIGIN, 'nav_same', setters.href);
+    w.close();
+  });
+  state.resolve();
+  await state.done(() => {
+    for (const name of Object.keys(setters)) {
+      testing.expectEqual(false, reports[name].strict_cookie);
+      testing.expectEqual(testing.ORIGIN + '/', reports[name].referer);
+    }
+    testing.expectEqual(true, same.strict_cookie);
+    testing.expectEqual(location.href, same.referer);
+  });
+}
+</script>

@@ -708,6 +708,8 @@ pub fn isCompletelyLoaded(self: *const Frame) bool {
     return self._load_state == .complete and self._load_event_in_progress == false;
 }
 
+// Not for access checks: a loading frame's `origin` is already its destination's,
+// while its document still has the previous one, `js.origin`.
 fn sameOrigin(a: *const Frame, b: *const Frame) bool {
     const a_origin = a.origin orelse return false;
     const b_origin = b.origin orelse return false;
@@ -1107,9 +1109,7 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
     // document, and only for an initiator of the same origin.
     // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
     if (std.mem.startsWith(u8, resolved_url, "javascript:")) {
-        if (target == originator or sameOrigin(originator, target)) {
-            try user_input.runJavascriptUrl(target, resolved_url["javascript:".len..]);
-        }
+        try user_input.runJavascriptUrl(originator, target, resolved_url["javascript:".len..]);
         // don't defer this, the caller is responsible for freeing it on error
         arena.release();
         return;
@@ -1321,7 +1321,7 @@ fn fireNavigateEvent(originator: *Frame, target: *Frame, url: [:0]const u8, same
         .anchor, .form, .script => {},
     }
     // Not shown to a document of another origin.
-    if (target != originator and sameOrigin(originator, target) == false) {
+    if (originator.js.origin != target.js.origin) {
         return .not_fired;
     }
     return target._session.navigationFor(target).fireNavigateEvent(.{

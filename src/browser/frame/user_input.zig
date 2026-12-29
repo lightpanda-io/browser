@@ -1776,7 +1776,8 @@ pub fn findClickActivationTarget(target: *Node, event: *Event) ?*Node {
 
 // Runs a javascript: URL's script, `source` being the URL without its scheme.
 // It is percent-decoded first, as the "evaluate a javascript: URL" steps do.
-pub fn runJavascriptUrl(frame: *Frame, source: []const u8) !void {
+// The task checks the origins: `frame` can get another document before it runs.
+pub fn runJavascriptUrl(initiator: *const Frame, frame: *Frame, source: []const u8) !void {
     const arena = try frame.getArena("javascript-url");
     errdefer arena.release();
 
@@ -1785,6 +1786,7 @@ pub fn runJavascriptUrl(frame: *Frame, source: []const u8) !void {
         .frame = frame,
         .arena = arena,
         .source = std.Uri.percentDecodeInPlace(try arena.dupe(u8, source)),
+        .initiator_origin = try arena.dupe(u8, initiator.js.origin.key),
     };
     try frame.js.scheduler.add(task, JavascriptUrlTask.run, 0, .{
         .name = "javascript-url",
@@ -1796,11 +1798,19 @@ const JavascriptUrlTask = struct {
     frame: *Frame,
     arena: *lp.Arena,
     source: []const u8,
+    // The key of the initiator's js.Origin when it navigated. An opaque origin
+    // has a unique one.
+    initiator_origin: []const u8,
 
     fn run(ptr: *anyopaque) !?u32 {
         const self: *JavascriptUrlTask = @ptrCast(@alignCast(ptr));
         const frame = self.frame;
         defer self.deinit();
+
+        // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate-to-a-javascript:-url
+        if (std.mem.eql(u8, self.initiator_origin, frame.js.origin.key) == false) {
+            return null;
+        }
 
         var ls: js.Local.Scope = undefined;
         frame.js.localScope(&ls);
