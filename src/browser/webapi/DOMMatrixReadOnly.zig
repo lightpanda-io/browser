@@ -23,6 +23,8 @@ const js = @import("../js/js.zig");
 const Page = @import("../Page.zig");
 const PageGroup = @import("../PageGroup.zig");
 const DOMMatrix = @import("DOMMatrix.zig");
+const DOMPoint = @import("DOMPoint.zig");
+const DOMPointReadOnly = @import("DOMPointReadOnly.zig");
 
 const DOMMatrixReadOnly = @This();
 
@@ -773,6 +775,10 @@ fn inverse(self: *const DOMMatrixReadOnly, page: *Page) !*DOMMatrix {
     return DOMMatrix.create(@splat(std.math.nan(f64)), false, page);
 }
 
+fn transformPoint(self: *const DOMMatrixReadOnly, point_: ?DOMPointReadOnly.DOMPointInit, page: *Page) !*DOMPoint {
+    return DOMPointReadOnly.transform(point_ orelse .{}, self._m, page);
+}
+
 fn toFloat32Array(self: *const DOMMatrixReadOnly, exec: *const js.Execution) !js.TypedArray(f32) {
     const out = try exec.local_arena.alloc(f32, 16);
     for (0..16) |i| {
@@ -1032,6 +1038,7 @@ pub const JsApi = struct {
     pub const flipX = bridge.function(DOMMatrixReadOnly.flipX, .{});
     pub const flipY = bridge.function(DOMMatrixReadOnly.flipY, .{});
     pub const inverse = bridge.function(DOMMatrixReadOnly.inverse, .{});
+    pub const transformPoint = bridge.function(DOMMatrixReadOnly.transformPoint, .{});
     pub const toFloat32Array = bridge.function(DOMMatrixReadOnly.toFloat32Array, .{});
     pub const toFloat64Array = bridge.function(DOMMatrixReadOnly.toFloat64Array, .{});
     // The stringifier depends on CSS serialization and is Window-only.

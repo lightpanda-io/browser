@@ -122,10 +122,14 @@ pub fn structuredDeserialize(reader: *js.StructuredReader, page: *Page) !*DOMPoi
 
 fn matrixTransform(self: *const DOMPointReadOnly, matrix_: ?Matrix.DOMMatrixInit, page: *Page) !*DOMPoint {
     const m = (try Matrix.fixupDict(matrix_ orelse .{})).m;
-    const x = self._x;
-    const y = self._y;
-    const z = self._z;
-    const w = self._w;
+    return transform(.{ .x = self._x, .y = self._y, .z = self._z, .w = self._w }, m, page);
+}
+
+pub fn transform(point: DOMPointInit, m: [16]f64, page: *Page) !*DOMPoint {
+    const x = point.x;
+    const y = point.y;
+    const z = point.z;
+    const w = point.w;
     return DOMPoint.create(
         m[0] * x + m[4] * y + m[8] * z + m[12] * w,
         m[1] * x + m[5] * y + m[9] * z + m[13] * w,

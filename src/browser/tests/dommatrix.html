@@ -401,3 +401,51 @@
     testing.expectEqual(4, sum); // identity has four 1s on the diagonal
   }
 </script>
+
+<script id=transform_point_identity>
+  {
+    for (const Matrix of [DOMMatrix, DOMMatrixReadOnly]) {
+      const m = new Matrix().inverse();
+      const original = new DOMPoint(3, 4);
+      const transformed = m.transformPoint(original);
+      testing.expectTrue(transformed instanceof DOMPoint);
+      testing.expectTrue(transformed !== original);
+      testing.expectEqual([3, 4, 0, 1], [transformed.x, transformed.y, transformed.z, transformed.w]);
+      transformed.x = 9;
+      testing.expectEqual(3, original.x);
+      testing.expectTrue(m.isIdentity);
+    }
+  }
+</script>
+
+<script id=transform_point_defaults_and_2d>
+  {
+    const m = new DOMMatrixReadOnly([2, 3, 4, 5, 6, 7]);
+    for (const input of [undefined, null, {}]) {
+      const p = m.transformPoint(input);
+      testing.expectEqual([6, 7, 0, 1], [p.x, p.y, p.z, p.w]);
+    }
+    const p = m.transformPoint({ y: 2 });
+    testing.expectEqual([14, 17, 0, 1], [p.x, p.y, p.z, p.w]);
+    const q = m.transformPoint(new DOMPointReadOnly(1, 2, 3, 4));
+    testing.expectEqual([34, 41, 3, 4], [q.x, q.y, q.z, q.w]);
+    testing.expectEqual([2, 3, 4, 5, 6, 7], [m.a, m.b, m.c, m.d, m.e, m.f]);
+  }
+</script>
+
+<script id=transform_point_3d>
+  {
+    const m = new DOMMatrix([
+      1, 2, 3, 4,
+      5, 6, 7, 8,
+      9, 10, 11, 12,
+      13, 14, 15, 16,
+    ]);
+    const input = new DOMPoint(2, 3, 4, 5);
+    const p = m.transformPoint(input);
+    testing.expectEqual([118, 132, 146, 160], [p.x, p.y, p.z, p.w]);
+    const q = input.matrixTransform(m);
+    testing.expectEqual([q.x, q.y, q.z, q.w], [p.x, p.y, p.z, p.w]);
+    testing.expectEqual([2, 3, 4, 5], [input.x, input.y, input.z, input.w]);
+  }
+</script>
