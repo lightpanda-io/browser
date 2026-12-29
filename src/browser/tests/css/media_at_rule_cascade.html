@@ -51,7 +51,7 @@
       #hidden-by-nested { display: none; }
     }
   }
-  /* Unsupported feature → query doesn't match → element stays visible. */
+  /* No pointing device: hover is none → query is false → element stays visible. */
   @media (hover: hover) {
     #not-hidden-unsupported { display: none; }
   }

@@ -92,7 +92,20 @@
 <script id=matchMedia_unsupported_feature>
 {
   // Unknown features evaluate to false per Media Queries Level 4.
-  testing.expectEqual(false, window.matchMedia('(hover: hover)').matches);
+  testing.expectEqual(false, window.matchMedia('(unknown-feature: x)').matches);
+}
+</script>
+
+<script id=matchMedia_device_features>
+{
+  // No pointing device and a standard screen, as in headless Chrome.
+  for (const query of ['(pointer: none)', '(any-pointer: none)', '(hover: none)', '(any-hover: none)',
+    '(color-gamut: srgb)', '(dynamic-range: standard)', '(forced-colors: none)']) {
+    testing.expectEqual(true, window.matchMedia(query).matches);
+  }
+  for (const query of ['(pointer: fine)', '(hover: hover)', '(hover)', '(color-gamut: p3)', '(forced-colors)']) {
+    testing.expectEqual(false, window.matchMedia(query).matches);
+  }
 }
 </script>
 
