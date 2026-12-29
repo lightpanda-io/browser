@@ -1360,6 +1360,7 @@ const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAs
     .{"multiple"}, // a select's: a menu list or a list box (inMenuList)
     .{"frameborder"}, .{"noshade"}, .{"color"}, // an iframe's and an hr's (uaBorder)
     .{"colspan"}, // the columns a table cell spans (layout.TableCells)
+    .{"cellspacing"}, // a table's border-spacing (StyleManager.Text)
 });
 
 /// When an attribute changes, we only want to invalidate the caches if we care
@@ -5178,6 +5179,51 @@ pub fn textTransform(self: *StyleManager, el: *Element) TextTransform {
     return .none;
 }
 
+// The border-spacing of the table a row, a row group or the table itself is in
+fn partSpacing(self: *StyleManager, part: *Element, comptime axis: Element.Axis) f64 {
+    var el: ?*Element = part;
+    for (0..3) |_| {
+        const e = el orelse return 0;
+        if (e.getTag() == .table) {
+            const spacing = self.tableSpacing(e) orelse return 0;
+            return if (axis == .width) spacing.width() else spacing.height();
+        }
+        el = e.parentElement();
+    }
+    return 0;
+}
+
+/// el's border-spacing and border-collapse, as inherited: its own or an ancestor's
+pub fn borderSpacing(self: *StyleManager, el: *Element) struct { spacing: BorderSpacing, collapse: bool } {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .{ .spacing = BorderSpacing.px(0, 0), .collapse = false };
+    var spacing: ?BorderSpacing = null;
+    var collapse: ?BorderCollapse = null;
+    var current: ?*Element = el;
+    while (current) |e| : (current = e.parentElement()) {
+        const own: Text.Computed = if (!self.text.hasRules() and !e._flags.has_inline_style) blk: {
+            // No style sheet declares it: only a table's own defaults
+            var c: Text.Computed = .{};
+            if (e.getTag() == .table) {
+                Text.finish(&c, e, self.frame, &Priorities(Text.Declared).initFill(0));
+            }
+            break :blk c;
+        } else self.text.ownProps(self.arena.allocator(), e, self.frame);
+        if (spacing == null and own.border_spacing.set) spacing = own.border_spacing;
+        if (collapse == null and own.border_collapse != .inherit) collapse = own.border_collapse;
+        if (spacing != null and collapse != null) break;
+    }
+    return .{ .spacing = spacing orelse BorderSpacing.px(0, 0), .collapse = collapse == .collapse };
+}
+
+/// The spacing around and between a table's cells (border-spacing), null when
+/// its borders collapse or there's none
+pub fn tableSpacing(self: *StyleManager, table: *Element) ?BorderSpacing {
+    const found = self.borderSpacing(table);
+    if (found.collapse) return null;
+    return if (found.spacing.across == 0 and found.spacing.down == 0) null else found.spacing;
+}
+
 /// `el`'s own cascaded text-transform; `.inherit` when it takes its parent's.
 /// For tree walks that already know the parent's value.
 pub fn ownTextTransform(self: *StyleManager, el: *Element) TextTransform {
@@ -5649,6 +5695,9 @@ pub const BoxEdges = struct {
     padding: Percent = .{ .fraction = 0 },
     border: f64 = 0,
     border_box: bool = false,
+    // Of the padding, what a declared size holds whatever box-sizing says: a
+    // table's border-spacing round its cells
+    inside: f64 = 0,
 };
 
 pub fn boxEdges(self: *StyleManager, el: *Element, comptime axis: Element.Axis) BoxEdges {
@@ -5660,11 +5709,15 @@ pub fn boxEdges(self: *StyleManager, el: *Element, comptime axis: Element.Axis) 
         .height => .{ geometry.padding_top, geometry.padding_bottom },
     };
     const border = if (geometry.bordered) self.ownBorders(el, axis) else 0;
-    if (start.isNone() and end.isNone() and border == 0) {
+    // A table's border-spacing goes round its cells too, inside its declared
+    // width (Chrome's tables size their border box)
+    const around: f64 = if (el.getTag() == .table) self.partSpacing(el, axis) else 0;
+    if (start.isNone() and end.isNone() and border == 0 and around == 0) {
         // box-sizing only matters to a box with padding or a border
         return .{};
     }
-    var edges: BoxEdges = .{ .border = border, .border_box = if (geometry.box_sizing == .inherit) self.borderBox(el) else geometry.box_sizing == .border_box };
+    var edges: BoxEdges = .{ .border = border, .border_box = if (geometry.box_sizing == .inherit) self.borderBox(el) else geometry.box_sizing == .border_box, .inside = around * 2 };
+    edges.padding.px += around * 2;
     for ([_]Length{ start, end }) |length| {
         if (length.percentage()) |percent| {
             // A negative padding is invalid, a calc() below 0 is 0: the
@@ -5762,13 +5815,15 @@ pub fn startEdge(self: *StyleManager, el: *Element, comptime axis: Element.Axis)
     // One read: a position walk asks for every box it passes
     const start, const bordered = self.geometry.ownPair(self.arena.allocator(), el, field, "bordered", self.frame);
     const border = if (bordered) self.ownBorder(el, if (axis == .width) .left else .top) else 0;
+    // A table's border-spacing before its first cells (see boxEdges)
+    const around: f64 = if (el.getTag() == .table) self.partSpacing(el, axis) else 0;
     if (start.isNone()) {
-        return .{ .border = border };
+        return .{ .padding = .{ .fraction = 0, .px = around }, .border = border };
     }
     if (start.percentage()) |percent| {
-        return .{ .padding = percent, .border = border };
+        return .{ .padding = .{ .fraction = percent.fraction, .px = percent.px + around }, .border = border };
     }
-    return .{ .padding = .{ .fraction = 0, .px = @max(0, start.resolve(self, el) orelse 0) }, .border = border };
+    return .{ .padding = .{ .fraction = 0, .px = @max(0, start.resolve(self, el) orelse 0) + around }, .border = border };
 }
 
 /// One of el's margins. A length's percentage is of the containing block's
@@ -6821,6 +6876,12 @@ pub fn hasItems(self: *StyleManager, el: *Element) bool {
 pub fn gap(self: *StyleManager, el: *Element, comptime axis: Element.Axis) f64 {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return 0;
+    // A table's border-spacing: between a row's cells, and between its rows
+    switch (el.getTag()) {
+        .tr => if (axis == .width) return self.partSpacing(el, axis),
+        .table, .tbody, .thead, .tfoot => if (axis == .height) return self.partSpacing(el, axis),
+        else => {},
+    }
     switch (self.visibilityProps(el).display) {
         .flex, .grid => {},
         .none, .other => return 0,
@@ -9376,6 +9437,73 @@ const Box = enum(u3) {
 /// The case-changing part of `text-transform`. Used by innerText.
 /// `full-width`, `full-size-kana` and `math-auto` are accepted but not
 /// applied.
+/// border-spacing, between a table's cells (and around them): across and down,
+/// in quarter px
+pub const BorderSpacing = packed struct(u33) {
+    set: bool = false,
+    across: u16 = 0,
+    down: u16 = 0,
+
+    pub const inherit: BorderSpacing = .{};
+
+    pub fn px(across: f64, down: f64) BorderSpacing {
+        const q = struct {
+            fn of(v: f64) u16 {
+                return @intFromFloat(std.math.clamp(@round(v * 4), 0, std.math.maxInt(u16)));
+            }
+        }.of;
+        return .{ .set = true, .across = q(across), .down = q(down) };
+    }
+
+    pub fn width(self: BorderSpacing) f64 {
+        return @as(f64, @floatFromInt(self.across)) / 4;
+    }
+
+    pub fn height(self: BorderSpacing) f64 {
+        return @as(f64, @floatFromInt(self.down)) / 4;
+    }
+
+    fn parse(raw: []const u8) ?BorderSpacing {
+        const value = std.mem.trim(u8, raw, " \t\r\n\x0c");
+        if (inheritsKeyword(value)) return .inherit;
+        if (std.ascii.eqlIgnoreCase(value, "initial")) return BorderSpacing.px(0, 0);
+        var lengths: [2]f64 = undefined;
+        var n: usize = 0;
+        var it = std.mem.tokenizeAny(u8, value, " \t\r\n\x0c");
+        while (it.next()) |part| {
+            if (n == 2) return null;
+            if (std.mem.eql(u8, part, "0")) {
+                lengths[n] = 0;
+            } else {
+                const parsed = units.parse(part) catch return null;
+                const factor = units.absoluteLengthFactor(parsed.unit) orelse return null;
+                if (!std.math.isFinite(parsed.value) or parsed.value < 0) return null;
+                lengths[n] = parsed.value * factor;
+            }
+            n += 1;
+        }
+        return switch (n) {
+            1 => BorderSpacing.px(lengths[0], lengths[0]),
+            2 => BorderSpacing.px(lengths[0], lengths[1]),
+            else => null,
+        };
+    }
+};
+
+pub const BorderCollapse = enum(u2) {
+    inherit,
+    separate,
+    collapse,
+
+    fn parse(raw: []const u8) ?BorderCollapse {
+        const value = std.mem.trim(u8, raw, " \t\r\n\x0c");
+        if (inheritsKeyword(value)) return .inherit;
+        if (std.ascii.eqlIgnoreCase(value, "collapse")) return .collapse;
+        if (std.ascii.eqlIgnoreCase(value, "separate") or std.ascii.eqlIgnoreCase(value, "initial")) return .separate;
+        return null;
+    }
+};
+
 pub const TextTransform = enum(u3) {
     inherit, // also means it wasn't set
     none,
@@ -11690,25 +11818,42 @@ const TouchAction = struct {
 /// value; `.inherit` means it takes its parent's.
 const Text = struct {
     const Declared = struct {
-        const names = [_][]const u8{"text-transform"};
+        const names = [_][]const u8{ "text-transform", "border-spacing", "border-collapse" };
         const reaches = [_]Reach.Field{};
 
         text_transform: ?TextTransform = null,
+        border_spacing: ?BorderSpacing = null,
+        border_collapse: ?BorderCollapse = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
-            if (id != .@"text-transform") return;
-            self.text_transform = TextTransform.parse(value);
+            switch (id) {
+                .@"text-transform" => self.text_transform = TextTransform.parse(value),
+                .@"border-spacing" => self.border_spacing = BorderSpacing.parse(value),
+                .@"border-collapse" => self.border_collapse = BorderCollapse.parse(value),
+                else => {},
+            }
         }
     };
 
-    const Computed = packed struct(u3) {
+    const Computed = packed struct(u38) {
         text_transform: TextTransform = .inherit,
+        border_spacing: BorderSpacing = .inherit,
+        border_collapse: BorderCollapse = .inherit,
     };
 
     pub fn finish(p: *Computed, el: *Element, _: *Frame, priorities: *const Priorities(Declared)) void {
         if (priorities.get(.text_transform) == 0) {
             if (TextTransform.uaDefault(el.getTag())) |ua| {
                 p.text_transform = ua;
+            }
+        }
+        if (priorities.get(.border_spacing) == 0 and el.getTag() == .table) {
+            // The UA's 2px (table { border-spacing: 2px }), or the cellspacing attribute's
+            p.border_spacing = BorderSpacing.px(2, 2);
+            if (el.getAttributeSafe(comptime .wrap("cellspacing"))) |attr| {
+                if (std.fmt.parseFloat(f64, std.mem.trim(u8, attr, &std.ascii.whitespace))) |v| {
+                    if (v >= 0) p.border_spacing = BorderSpacing.px(v, v);
+                } else |_| {}
             }
         }
     }
