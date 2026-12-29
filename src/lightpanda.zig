@@ -37,6 +37,7 @@ pub const datetime = @import("datetime.zig");
 pub const core_dump = @import("core_dump.zig");
 pub const malloc_tuning = @import("malloc_tuning.zig");
 pub const ArenaFactory = @import("ArenaFactory.zig");
+pub const win = @import("sys/win.zig");
 pub const build_config = @import("build_config");
 pub const String = @import("string.zig").String;
 pub const ToolSession = @import("ToolSession.zig");

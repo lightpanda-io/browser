@@ -66,6 +66,9 @@ fn run(allocator: Allocator, main_arena: Allocator, proc_args: std.process.Args)
     if (!comptime is_windows) {
         lp.core_dump.disableIfRequested();
     }
+    if (comptime is_windows) {
+        lp.win.nt.raiseTimerResolution();
+    }
     lp.malloc_tuning.apply();
     lp.crash_handler.attachSignalHandlers();
 

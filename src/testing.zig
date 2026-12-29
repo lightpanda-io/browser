@@ -662,6 +662,11 @@ test "tests:beforeAll" {
 
     const test_allocator = @import("root").tracking_allocator;
 
+    // As main does.
+    if (is_windows) {
+        lp.win.nt.raiseTimerResolution();
+    }
+
     // Before App.init: its connection pool picks up the routes as it's built.
     {
         var wg: lp.WaitGroup = .{};

@@ -196,3 +196,23 @@ pub fn readSync(handle: windows.HANDLE, buffer: []u8) error{ ReadFailed, WouldBl
     if (iosb.Information == 0) return error.EndOfStream;
     return iosb.Information;
 }
+
+/// What `timeBeginPeriod` of winmm does anyway. Both resolutions are in units
+/// of 100ns.
+extern "ntdll" fn NtSetTimerResolution(
+    desired: windows.ULONG,
+    set: windows.BOOLEAN,
+    current: *windows.ULONG,
+) callconv(.winapi) windows.NTSTATUS;
+
+/// Has the timer tick every 1ms for as long as the process lives.
+///
+/// Sleeps and timed waits only end on a tick, and those are 15.6ms apart by
+/// default. That's too coarse for page timers, and for SQLite, which waits for
+/// a locked database by sleeping 1ms, 2ms, 5ms...
+///
+/// Best effort: on failure the default tick stays.
+pub fn raiseTimerResolution() void {
+    var current: windows.ULONG = undefined;
+    _ = NtSetTimerResolution(10_000, .TRUE, &current);
+}
