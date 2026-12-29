@@ -474,8 +474,6 @@ test "MCP.Server - RequestId matches the shapes JSON-RPC ids take" {
 }
 
 test "MCP.Server - notifications/cancelled aborts the in-flight tool call" {
-    if (is_windows) return error.SkipZigTest;
-
     const allocator = testing.allocator;
     const app = testing.test_app;
 
@@ -488,7 +486,11 @@ test "MCP.Server - notifications/cancelled aborts the in-flight tool call" {
     // A pipe stands in for stdin: a feed thread writes the conversation
     // while processRequests runs its concurrent loop on this thread.
     var fds: [2]std.posix.fd_t = undefined;
-    if (std.c.pipe(&fds) != 0) return error.TestUnexpectedResult;
+    const piped = if (is_windows)
+        lp.win.kernel32.CreatePipe(&fds[0], &fds[1], null, 0).toBool()
+    else
+        std.c.pipe(&fds) == 0;
+    if (!piped) return error.TestUnexpectedResult;
     const input: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
     defer input.close(lp.io);
 

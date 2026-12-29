@@ -197,6 +197,36 @@ pub fn readSync(handle: windows.HANDLE, buffer: []u8) error{ ReadFailed, WouldBl
     return iosb.Information;
 }
 
+/// Resets the connection of a socket, which still has to be closed. Reads and
+/// writes on it fail from then on, those already waiting in another thread
+/// included; Winsock's `shutdown` leaves these waiting for the peer.
+///
+/// Winsock has no call for it besides closing with a zero `SO_LINGER`.
+///
+/// Best effort: a socket that isn't connected is left as it is.
+pub fn abortConnection(socket: windows.HANDLE) void {
+    const info: windows.AFD.PARTIAL_DISCONNECT_INFO = .{
+        .DisconnectMode = .{ .SEND = true, .RECEIVE = true, .ABORTIVE = true },
+        .Timeout = -1, // None.
+    };
+    var iosb: windows.IO_STATUS_BLOCK = undefined;
+    switch (ntdll.NtDeviceIoControlFile(
+        socket,
+        null, // Event.
+        null, // APC callback.
+        null, // APC userdata.
+        &iosb,
+        windows.IOCTL.AFD.PARTIAL_DISCONNECT,
+        &info,
+        @sizeOf(@TypeOf(info)),
+        null, // Nothing comes back.
+        0,
+    )) {
+        .PENDING => unreachable, // It starts the reset without waiting for it.
+        else => {},
+    }
+}
+
 /// What `timeBeginPeriod` of winmm does anyway. Both resolutions are in units
 /// of 100ns.
 extern "ntdll" fn NtSetTimerResolution(

@@ -45,11 +45,12 @@ const Queue = @import("Queue.zig").Queue;
 
 const log = lp.log;
 const posix = std.posix;
-const windows = std.os.windows;
 
 const HttpServer = @This();
 
 const ns_per_ms = std.time.ns_per_ms;
+
+const no_listener: posix.socket_t = if (is_windows) ws2_32.INVALID_SOCKET else -1;
 
 /// Cap on a single JSON-RPC request body. Generous: agent tool payloads
 /// (e.g. a `save` script) can be large, but this bounds a hostile client.
@@ -167,9 +168,9 @@ pub const SessionInfo = struct {
 allocator: std.mem.Allocator,
 app: *App,
 
-// Blocking listener owned by run(); -1 until bound. stop() unblocks the
-// accept from another thread.
-listener: std.atomic.Value(posix.socket_t) = .init(if (is_windows) win.ws2_32.INVALID_SOCKET else -1),
+// Blocking listener owned by run(); `no_listener` until bound. stop() unblocks
+// the accept from another thread.
+listener: std.atomic.Value(posix.socket_t) = .init(no_listener),
 shutting_down: std.atomic.Value(bool) = .init(false),
 
 // Registration happens in onAccept — the same (accept) thread deinit runs
@@ -231,6 +232,8 @@ pub fn deinit(self: *HttpServer) void {
         defer self.conn_mutex.unlock(lp.io);
         for (self.conns.items) |socket| {
             sys_net.shutdown(socket, .both) catch {};
+            // On Windows a read already waiting goes on until the client closes.
+            if (is_windows) win.nt.abortConnection(socket);
         }
     }
     while (self.active_conns.load(.acquire) > 0) {
@@ -424,52 +427,20 @@ fn cancel(self: *HttpServer, id: []const u8, request_id: std.json.Value) void {
 /// by its own thread doing blocking IO.
 pub fn run(self: *HttpServer, address: sys_net.IpAddress) !void {
     const backlog = self.app.config.maxPendingConnections();
-    const listener: posix.socket_t = switch (builtin.os.tag) {
-        .windows => blk: {
-            const flags = ws2_32.WSA_FLAG_NO_HANDLE_INHERIT;
-            const l = ws2_32.WSASocketW(
-                @intCast(sys_net.family(&address)),
-                windows.ws2_32.SOCK.STREAM,
-                windows.ws2_32.IPPROTO.TCP,
-                null,
-                0,
-                flags,
-            );
-            if (l == ws2_32.INVALID_SOCKET) {
-                return error.InvalidSocket;
-            }
-            errdefer _ = ws2_32.closesocket(l);
+    const listener = try sys_net.socket(sys_net.family(&address), posix.SOCK.STREAM | sys_net.CLOEXEC, posix.IPPROTO.TCP);
+    errdefer sys_net.close(listener);
 
-            // Left blocking, unlike the CDP listener: see `listener`.
-            const sa = sys_net.sockaddrFromAddress(&address);
-            if (ws2_32.bind(l, sa.ptr(), sa.len) == ws2_32.SOCKET_ERROR) {
-                return error.SocketBind;
-            }
-            if (ws2_32.listen(l, backlog) == ws2_32.SOCKET_ERROR) {
-                return error.SocketListen;
-            }
-            break :blk l;
-        },
-        else => blk: {
-            const l = try sys_net.socket(sys_net.family(&address), posix.SOCK.STREAM | posix.SOCK.CLOEXEC, posix.IPPROTO.TCP);
-            errdefer _ = std.c.close(l);
+    // On Windows this would let another process take the port over.
+    if (!is_windows) {
+        try sys_net.setsockopt(listener, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
+    }
+    if (@hasDecl(posix.TCP, "NODELAY")) {
+        try sys_net.setsockopt(listener, posix.IPPROTO.TCP, posix.TCP.NODELAY, &std.mem.toBytes(@as(c_int, 1)));
+    }
 
-            try posix.setsockopt(l, posix.SOL.SOCKET, posix.SO.REUSEADDR, &std.mem.toBytes(@as(c_int, 1)));
-            if (@hasDecl(posix.TCP, "NODELAY")) {
-                try posix.setsockopt(l, posix.IPPROTO.TCP, posix.TCP.NODELAY, &std.mem.toBytes(@as(c_int, 1)));
-            }
-
-            const sa = sys_net.sockaddrFromAddress(&address);
-            try sys_net.bind(l, sa.ptr(), sa.len);
-            try sys_net.listen(l, backlog);
-            break :blk l;
-        },
-    };
-    errdefer if (is_windows) {
-        _ = ws2_32.closesocket(listener);
-    } else {
-        _ = std.c.close(listener);
-    };
+    const sa = sys_net.sockaddrFromAddress(&address);
+    try sys_net.bind(listener, sa.ptr(), sa.len);
+    try sys_net.listen(listener, backlog);
 
     // --port 0 asks the OS for an ephemeral port; log the one we actually got.
     log.note(.mcp, "mcp http server running", .{ .address = try sys_net.boundAddress(listener) });
@@ -496,11 +467,13 @@ pub fn run(self: *HttpServer, address: sys_net.IpAddress) !void {
 }
 
 /// Make run() return. Linux wakes a blocked accept() on shutdown(); BSD/macOS
-/// only on close(), in which case run() must not close it again.
+/// and Windows only on close(), in which case run() must not close it again.
 pub fn stop(self: *HttpServer) void {
     self.shutting_down.store(true, .release);
     switch (builtin.target.os.tag) {
         .linux => sys_net.shutdown(self.listener.load(.acquire), .recv) catch {},
+        // Swapped out: a second signal must not close what reuses the handle.
+        .windows => sys_net.close(self.listener.swap(no_listener, .acq_rel)),
         else => _ = std.c.close(self.listener.load(.acquire)),
     }
 }
@@ -510,7 +483,7 @@ fn onAccept(self: *HttpServer, socket: posix.socket_t) void {
         self.conn_mutex.lockUncancelable(lp.io);
         defer self.conn_mutex.unlock(lp.io);
         self.conns.append(self.allocator, socket) catch {
-            _ = std.c.close(socket);
+            sys_net.close(socket);
             return;
         };
     }
@@ -520,7 +493,7 @@ fn onAccept(self: *HttpServer, socket: posix.socket_t) void {
         log.warn(.mcp, "mcp spawn", .{ .err = err });
         _ = self.active_conns.fetchSub(1, .monotonic);
         self.unregister(socket);
-        _ = std.c.close(socket);
+        sys_net.close(socket);
         return;
     };
     thread.detach();
@@ -646,17 +619,41 @@ fn isInitialize(arena: std.mem.Allocator, body: []const u8) bool {
     return std.mem.eql(u8, method, "initialize");
 }
 
+/// Windows only. std.Io reads underneath Winsock, and doesn't know the status
+/// of a read deinit aborts: debug builds log it with a stack trace.
+const SocketReader = struct {
+    socket: posix.socket_t,
+    interface: std.Io.Reader,
+
+    fn init(socket: posix.socket_t, buffer: []u8) SocketReader {
+        return .{
+            .socket = socket,
+            .interface = .{ .vtable = &.{ .stream = read }, .buffer = buffer, .seek = 0, .end = 0 },
+        };
+    }
+
+    fn read(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        const self: *SocketReader = @alignCast(@fieldParentPtr("interface", r));
+        const dest = limit.slice(try w.writableSliceGreedy(1));
+        const n = sys_net.read(self.socket, dest) catch return error.ReadFailed;
+        if (n == 0) return error.EndOfStream;
+        w.advance(n);
+        return n;
+    }
+};
+
 fn handleConn(self: *HttpServer, socket: posix.socket_t) void {
     defer _ = self.active_conns.fetchSub(1, .release);
     const stream: std.Io.net.Stream = .{ .socket = .{ .handle = socket, .address = .{ .ip4 = .unspecified(0) } } };
-    defer stream.close(lp.io);
+    // Not stream.close(): std.Io closes the handle behind Winsock's back.
+    defer sys_net.close(socket);
     // Runs before close (defers are LIFO): deinit's shutdown sweep must
     // never see an fd that has been closed and possibly reused.
     defer self.unregister(socket);
 
     var recv_buf: [16 * 1024]u8 = undefined;
     var send_buf: [16 * 1024]u8 = undefined;
-    var stream_reader = stream.reader(lp.io, &recv_buf);
+    var stream_reader = if (is_windows) SocketReader.init(socket, &recv_buf) else stream.reader(lp.io, &recv_buf);
     var stream_writer = stream.writer(lp.io, &send_buf);
     var http_server = std.http.Server.init(&stream_reader.interface, &stream_writer.interface);
 
@@ -948,9 +945,6 @@ const TestServer = struct {
     port: u16,
 
     fn start(session_timeout_ms: ?u64) !TestServer {
-        // Winsock has getsockname wait for the accept pending on the same socket.
-        if (is_windows) return error.SkipZigTest;
-
         const http = try HttpServer.init(testing.allocator, testing.test_app, session_timeout_ms);
         errdefer http.deinit();
         const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
@@ -959,7 +953,7 @@ const TestServer = struct {
         while (port == 0) {
             lp.io.sleep(.fromMilliseconds(5), .awake) catch {};
             const listener = http.listener.load(.acquire);
-            if (listener != -1) port = (sys_net.boundAddress(listener) catch continue).getPort();
+            if (listener != no_listener) port = (sys_net.boundAddress(listener) catch continue).getPort();
         }
         return .{ .http = http, .accept_thread = accept_thread, .port = port };
     }

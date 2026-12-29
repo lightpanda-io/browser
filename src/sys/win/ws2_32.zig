@@ -148,6 +148,9 @@ pub const WSAPROTOCOL_INFOW = opaque {};
 // Flags of `WSASocketW`, winsock2.h.
 
 /// The socket supports overlapped I/O. What `socket` always sets.
+///
+/// Without it, calls on the socket and on those accepted from it run one at a
+/// time: while a thread is blocked in one, even `closesocket` waits for it.
 pub const WSA_FLAG_OVERLAPPED: windows.DWORD = 0x01;
 /// Child processes don't inherit the socket; analogue of `SOCK_CLOEXEC`.
 pub const WSA_FLAG_NO_HANDLE_INHERIT: windows.DWORD = 0x80;
