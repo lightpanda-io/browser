@@ -42,8 +42,8 @@
             .hash = "N-V-__8AALc_rgC04POe18O0LKFRm4ouQpLtL3riscEmWp-Q",
         },
         .zenai = .{
-            .url = "git+https://github.com/lightpanda-io/zenai.git#87f214671cef73f748f438072e109a55926875f4",
-            .hash = "zenai-0.0.0-iOY_VLgICwCklP8iRvEmYusy4TfvBo23-e6JNIaL5cko",
+            .url = "git+https://github.com/lightpanda-io/zenai.git#2a57536f0bfeacd5385cc2ecd8c9cf11be1fc6d3",
+            .hash = "zenai-0.0.0-iOY_VAMPCwBOnAE__jlAQAlK7jFnbXF6fJYwZsTG3i6I",
         },
         .isocline = .{
             .url = "git+https://github.com/arrufat/isocline#41bb0c5380950b90440e74215c3e0e4821b8bbce",
