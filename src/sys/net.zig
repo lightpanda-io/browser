@@ -463,6 +463,26 @@ pub fn eventfd(initval: u32, flags: u32) !i32 {
     };
 }
 
+/// Windows only, in place of an eventfd: `WSAPoll` waits on nothing but
+/// sockets. This one is a UDP socket connected to itself, so every `write` to
+/// it makes it readable, and datagrams from anyone else are discarded.
+///
+/// `write` never waits. If the receive buffer is full the datagram is dropped,
+/// but then the socket is readable already.
+pub fn wakeSocket() !socket_t {
+    const sock = try socket(posix.AF.INET, posix.SOCK.DGRAM | NONBLOCK | CLOEXEC, posix.IPPROTO.UDP);
+    errdefer close(sock);
+
+    const any_port = sockaddrFromAddress(&.{ .ip4 = .loopback(0) });
+    try bind(sock, any_port.ptr(), any_port.len);
+
+    const bound = sockaddrFromAddress(&try boundAddress(sock));
+    if (ws2_32.connect(sock, bound.ptr(), bound.len) == ws2_32.SOCKET_ERROR) {
+        return wsaError(ws2_32.WSAGetLastError());
+    }
+    return sock;
+}
+
 pub fn epoll_ctl(epfd: i32, op: u32, fd: i32, event: ?*c.epoll_event) !void {
     const rc = c.epoll_ctl(epfd, op, fd, event);
     return switch (c.errno(rc)) {

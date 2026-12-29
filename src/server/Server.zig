@@ -1475,15 +1475,17 @@ const ws2_32 = win.ws2_32;
 /// backend.
 const WSAPoll = struct {
     allocator: Allocator,
+    close_socket: ws2_32.SOCKET, // to signal shutdown
+    signal_socket: ws2_32.SOCKET, // to signal external
     /// File descriptors + userdata contexts.
     entries: EntryList,
     /// The next entry `Iterator` looks at. Lives here, not in `Iterator`, so
     /// that `remove` can rewind it while an iteration is in progress.
     cursor: usize = 0,
 
-    /// Where `monitorListener` and `pauseListener` mutate. We also assume
-    /// `init` will allocate space for this.
-    const LISTENER_INDEX: usize = 0;
+    /// Where `monitorListener` and `pauseListener` mutate, after the two wake
+    /// sockets. We also assume `init` will allocate space for this.
+    const LISTENER_INDEX: usize = 2;
 
     /// `WSAPoll` don't have a field for context pointer in `WSAPOLLFD` struct.
     /// `MultiArrayList` allow us to update two lists together; one for
@@ -1497,23 +1499,60 @@ const WSAPoll = struct {
         var entries = try EntryList.initCapacity(allocator, 128);
         errdefer entries.deinit(allocator);
 
-        return .{ .allocator = allocator, .entries = entries };
+        const close_socket = try sys_net.wakeSocket();
+        errdefer sys_net.close(close_socket);
+
+        const signal_socket = try sys_net.wakeSocket();
+        errdefer sys_net.close(signal_socket);
+
+        // Monitored from here on, so a write that comes before `run` isn't
+        // lost.
+        entries.appendAssumeCapacity(.{
+            .pollfd = .{ .fd = close_socket, .events = ws2_32.POLLRDNORM, .revents = 0 },
+            .udata = 1,
+        });
+        entries.appendAssumeCapacity(.{
+            .pollfd = .{ .fd = signal_socket, .events = ws2_32.POLLRDNORM, .revents = 0 },
+            .udata = 2,
+        });
+
+        return .{
+            .allocator = allocator,
+            .close_socket = close_socket,
+            .signal_socket = signal_socket,
+            .entries = entries,
+        };
     }
 
     fn deinit(self: *WSAPoll) void {
+        sys_net.close(self.close_socket);
+        sys_net.close(self.signal_socket);
         self.entries.deinit(self.allocator);
     }
 
-    /// Currently no-op.
-    fn stop(_: *const WSAPoll) void {}
+    fn stop(self: *const WSAPoll) void {
+        _ = sys_net.write(self.close_socket, "w") catch |err| {
+            log.fatal(.serve, "network close", .{ .err = err, .type = "wsapoll" });
+        };
+    }
 
-    /// Currently no-op.
-    fn signal(_: *const WSAPoll) void {}
+    fn signal(self: *const WSAPoll) void {
+        _ = sys_net.write(self.signal_socket, "w") catch |err| {
+            log.err(.serve, "network signal", .{ .err = err, .type = "wsapoll" });
+        };
+    }
+
+    /// Unlike the eventfds, a wake socket is level-triggered: it has to be
+    /// emptied, before what it was written for is looked at.
+    fn drain(socket: ws2_32.SOCKET) void {
+        var byte: [1]u8 = undefined;
+        while (sys_net.read(socket, &byte)) |_| {} else |_| {}
+    }
 
     /// Assumes that this will be called at the very beginning of `run` since
     /// it doesn't grow `entries`.
     fn monitorListener(self: *WSAPoll, fd: ws2_32.SOCKET) !void {
-        // Nothing is added to interest list yet.
+        // Nothing but the wake sockets is in the interest list yet.
         if (self.entries.len == LISTENER_INDEX) {
             // `init` reserved room for this.
             return self.entries.appendAssumeCapacity(.{
@@ -1580,7 +1619,7 @@ const WSAPoll = struct {
         // It might not be monitored at all; the other backends don't mind
         // either.
         const index = self.indexOf(socket) orelse return;
-        lp.assert(index != LISTENER_INDEX, "WSAPoll.remove listener", .{});
+        lp.assert(index > LISTENER_INDEX, "WSAPoll.remove listener", .{});
 
         // The last entry takes the place of the removed one.
         self.entries.swapRemove(index);
@@ -1631,6 +1670,14 @@ const WSAPoll = struct {
 
                 switch (engine.entries.items(.udata)[index]) {
                     0 => return .{ .accept = {} },
+                    1 => {
+                        drain(pollfd.fd);
+                        return .{ .shutdown = {} };
+                    },
+                    2 => {
+                        drain(pollfd.fd);
+                        return .{ .signal = {} };
+                    },
                     else => |nptr| {
                         return .{
                             .read_write = .{
