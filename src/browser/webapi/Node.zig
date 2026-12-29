@@ -249,9 +249,9 @@ pub fn parentElement(self: *const Node) ?*Element {
 // DOM "ensure pre-insert validity" (and its replaceChild variant), with the
 // checks in spec order: parent type, cycle, child-parent (NotFoundError),
 // node type, then the document-parent structure rules.
-const PreInsertMode = enum { insert, replace };
+pub const PreInsertMode = enum { insert, replace };
 
-fn ensurePreInsertValidity(parent: *Node, node: *Node, child: ?*Node, comptime mode: PreInsertMode) !void {
+pub fn ensurePreInsertValidity(parent: *Node, node: *Node, child: ?*Node, comptime mode: PreInsertMode) !void {
     switch (parent._type) {
         .document, .document_fragment, .element => {},
         else => return error.HierarchyError,
