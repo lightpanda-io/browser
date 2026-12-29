@@ -9623,7 +9623,7 @@ fn isModalDialog(el: *Element, frame: *Frame) bool {
 // content, between both inline insets (both block ones too when modal), its
 // auto margins centering it there.
 //   dialog { inset-inline: 0; width: fit-content; height: fit-content }
-//   dialog:modal { inset-block: 0 }
+//   dialog:modal { inset-block: 0; overflow: auto }, and max sizes
 fn dialogGeometry(p: anytype, el: *Element, frame: *Frame, priorities: anytype) void {
     const zero: Length = .{ .unit = .px };
     if (priorities.get(.width) == 0) p.width = .{ .unit = .content };
@@ -9633,6 +9633,21 @@ fn dialogGeometry(p: anytype, el: *Element, frame: *Frame, priorities: anytype) 
     if (isModalDialog(el, frame)) {
         if (priorities.get(.top) == 0) p.top = zero;
         if (priorities.get(.bottom) == 0) p.bottom = zero;
+        // max-width, max-height: calc(100% - 6px - 2em). A Length has one
+        // relative term, so its em is 16px.
+        const limit: Length = .parse("calc(100% - 38px)");
+        if (priorities.get(.max_width) == 0) p.max_width = limit;
+        if (priorities.get(.max_height) == 0) {
+            p.max_height = limit;
+            frame._style_manager.has_percent_height_limit = true;
+        }
+        inline for (.{ "x", "y" }) |axis| {
+            if (priorities.get(@field(Geometry.Field, "overflow_" ++ axis ++ "_scrolls")) == 0) {
+                @field(p, "overflow_" ++ axis ++ "_scrolls") = true;
+                @field(p, "overflow_" ++ axis ++ "_clips") = true;
+                @field(p, "overflow_" ++ axis ++ "_couples") = true;
+            }
+        }
     }
 }
 

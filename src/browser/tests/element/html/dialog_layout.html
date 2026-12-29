@@ -6,6 +6,7 @@
 <!-- border: none, as a border isn't part of a box's size yet -->
 <dialog id=modal style="border: none"><div style="width: 200px; height: 50px"></div></dialog>
 <dialog id=modeless style="border: none"><div style="width: 100px; height: 20px"></div></dialog>
+<dialog id=tall style="border: none"><div style="width: 200px; height: 3000px"></div><button id=tall_ok style="width: 80px; height: 20px">OK</button></dialog>
 <dialog id=authored style="border: none; position: static; padding: 0; margin: 0" open><div style="width: 100px; height: 20px"></div></dialog>
 
 <script id=dialog_layout>
@@ -46,5 +47,21 @@
   testing.expectEqual('static', getComputedStyle($('#authored')).position);
   near(8, r.left);
   near(100, r.width);
+}
+</script>
+
+<script id=dialog_modal_limits>
+{
+  // dialog:modal is no taller than the viewport, and scrolls (HTML §15.3.3)
+  const tall = $('#tall');
+  tall.showModal();
+  const r = tall.getBoundingClientRect();
+  testing.expectEqual(true, r.top >= 0 && r.bottom <= innerHeight);
+  const ok = $('#tall_ok');
+  ok.scrollIntoView();
+  const b = ok.getBoundingClientRect();
+  testing.expectEqual(true, tall.scrollTop > 0);
+  testing.expectEqual(ok, document.elementFromPoint(b.left + 5, b.top + 5));
+  tall.close();
 }
 </script>
