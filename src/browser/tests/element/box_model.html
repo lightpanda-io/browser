@@ -639,6 +639,38 @@
 }
 </script>
 
+<script id="logicalSizes">
+{
+  // inline-size and block-size are width and height, across and down
+  const wrap = document.createElement('div');
+  wrap.style.width = '400px';
+  document.body.appendChild(wrap);
+  const rect = (id) => document.getElementById(id).getBoundingClientRect();
+  wrap.innerHTML = '<div id="ls-a" style="inline-size: 120px; block-size: 30px"></div>' +
+    '<div id="ls-b" style="inline-size: 50%; min-inline-size: 250px; block-size: 100px; max-block-size: 40px"></div>' +
+    '<div id="ls-c" style="width: 50px; inline-size: 80px; block-size: 10px; height: 20px"></div>' +
+    '<div style="height: 200px"><div id="ls-d" style="inline-size: 10px; min-block-size: 25%"></div></div>';
+  testing.expectEqual(120, rect('ls-a').width);
+  testing.expectEqual(30, rect('ls-a').height);
+  testing.expectEqual(250, rect('ls-b').width);
+  testing.expectEqual(40, rect('ls-b').height);
+  // The later of the two names wins
+  testing.expectEqual(80, rect('ls-c').width);
+  testing.expectEqual(20, rect('ls-c').height);
+  testing.expectEqual(50, rect('ls-d').height);
+  // Written again from script, a name goes after the other
+  const c = document.getElementById('ls-c');
+  c.style.width = '30px';
+  testing.expectEqual(30, rect('ls-c').width);
+  c.style.inlineSize = '60px';
+  testing.expectEqual(60, rect('ls-c').width);
+  const cs = getComputedStyle(document.getElementById('ls-a'));
+  testing.expectEqual('120px', cs.width);
+  testing.expectEqual('30px', cs.height);
+  wrap.remove();
+}
+</script>
+
 <script id="hitTest">
 {
   // A box that is all padding takes a click

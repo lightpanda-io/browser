@@ -180,6 +180,26 @@ pub fn borderParts(id: Id) ?u12 {
     };
 }
 
+/// The other name of a size: in a horizontal writing mode, inline-size is
+/// width and block-size height.
+pub fn sizeAlias(id: Id) ?Id {
+    return switch (id) {
+        .width => .@"inline-size",
+        .@"inline-size" => .width,
+        .height => .@"block-size",
+        .@"block-size" => .height,
+        .@"min-width" => .@"min-inline-size",
+        .@"min-inline-size" => .@"min-width",
+        .@"max-width" => .@"max-inline-size",
+        .@"max-inline-size" => .@"max-width",
+        .@"min-height" => .@"min-block-size",
+        .@"min-block-size" => .@"min-height",
+        .@"max-height" => .@"max-block-size",
+        .@"max-block-size" => .@"max-height",
+        else => null,
+    };
+}
+
 /// Whether `all` resets it here: those the UA gives controls. The others
 /// don't see it.
 pub fn resetByAll(id: Id) bool {
