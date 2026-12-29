@@ -1494,11 +1494,9 @@ const BoxCollector = struct {
         const height = finite(page_layout.boxHeight(el, owner));
         const text_width = finite(page_layout.innerWidth(el, owner));
         const text_height = finite(page_layout.innerHeight(el, owner));
-        const border_left, const border_top = try self.paintBox(el, tag, .{ .left = x, .top = y, .right = x + width, .bottom = y + height }, clips, owner);
-        const text_x = @max(border_left, finite(page_layout.contentStart(el, .width, owner)));
-        // Off the top border only as far as there's room for a line
-        const room = @max(0, height - font_size * text_measure.LINE_HEIGHT);
-        const text_y = @max(@min(border_top, room), finite(page_layout.contentStart(el, .height, owner)));
+        try self.paintBox(el, tag, .{ .left = x, .top = y, .right = x + width, .bottom = y + height }, clips, owner);
+        const text_x = finite(page_layout.contentStart(el, .width, owner));
+        const text_y = finite(page_layout.contentStart(el, .height, owner));
         const index = try self.addBox(.{
             .x = x,
             .y = y,
@@ -1542,8 +1540,8 @@ const BoxCollector = struct {
     }
 
     // Puts the element in its layer, with its background, and has its content
-    // clipped to its overflow. Returns its left and top border's widths.
-    fn paintBox(self: *BoxCollector, el: *Element, tag: Element.Tag, rect: Clip, clips: Element.ScrollAxes, owner: *Frame) Error![2]f32 {
+    // clipped to its overflow.
+    fn paintBox(self: *BoxCollector, el: *Element, tag: Element.Tag, rect: Clip, clips: Element.ScrollAxes, owner: *Frame) Error!void {
         const painting = &self.painting;
         const style_manager = &owner._style_manager;
         const facts = style_manager.hitFacts(el);
@@ -1573,7 +1571,6 @@ const BoxCollector = struct {
             else => {},
         };
 
-        var borders: [2]f32 = .{ 0, 0 };
         if (self.colors) {
             const background = self.backgroundColor(el, style_manager);
             const layer = &self.layers.items[painting.layer];
@@ -1582,23 +1579,26 @@ const BoxCollector = struct {
                 try self.fill(under, rect, background);
             }
             if (self.hidden == false) {
-                borders = try self.paintBorders(el, rect, under, owner);
+                try self.paintBorders(el, rect, under, owner);
             }
         }
 
         // The root's and the body's overflow are the viewport's
         if (tag != .html and tag != .body) {
-            painting.clip = intersect(painting.clip, .{
-                .left = if (clips.x) rect.left else -std.math.inf(f32),
-                .right = if (clips.x) rect.right else std.math.inf(f32),
-                .top = if (clips.y) rect.top else -std.math.inf(f32),
-                .bottom = if (clips.y) rect.bottom else std.math.inf(f32),
-            });
+            var clip: Clip = .{};
+            if (clips.x) {
+                clip.left = rect.left + borderWidth(el, .left, owner);
+                clip.right = rect.right - borderWidth(el, .right, owner);
+            }
+            if (clips.y) {
+                clip.top = rect.top + borderWidth(el, .top, owner);
+                clip.bottom = rect.bottom - borderWidth(el, .bottom, owner);
+            }
+            painting.clip = intersect(painting.clip, clip);
         }
         if (positioned) {
             painting.absolute_clip = painting.clip;
         }
-        return borders;
     }
 
     fn fill(self: *BoxCollector, under: *std.ArrayList(LpBox), rect: Clip, argb: u32) Error!void {
@@ -1619,26 +1619,19 @@ const BoxCollector = struct {
         });
     }
 
-    // Layout doesn't model borders, so they're drawn inside the box, solid
-    // whatever their style.
-    fn paintBorders(self: *BoxCollector, el: *Element, rect: Clip, under: *std.ArrayList(LpBox), owner: *Frame) Error![2]f32 {
-        const top, const top_color = self.border(el, "top", owner);
-        const right, const right_color = self.border(el, "right", owner);
-        const bottom, const bottom_color = self.border(el, "bottom", owner);
-        const left, const left_color = self.border(el, "left", owner);
+    // Drawn solid whatever their style
+    fn paintBorders(self: *BoxCollector, el: *Element, outer: Clip, under: *std.ArrayList(LpBox), owner: *Frame) Error!void {
+        const top = borderWidth(el, .top, owner);
+        const right = borderWidth(el, .right, owner);
+        const bottom = borderWidth(el, .bottom, owner);
+        const left = borderWidth(el, .left, owner);
         if (top + right + bottom + left == 0) {
-            return .{ 0, 0 };
+            return;
         }
-
-        // A box too small for them grows (a line made of an empty box), but
-        // not one with no size at all, which is how triangles are made.
-        var outer = rect;
-        if (rect.right > rect.left) {
-            outer.bottom = @max(rect.bottom, rect.top + top + bottom);
-        }
-        if (rect.bottom > rect.top) {
-            outer.right = @max(rect.right, rect.left + left + right);
-        }
+        const top_color = self.borderColor(el, "top", owner);
+        const right_color = self.borderColor(el, "right", owner);
+        const bottom_color = self.borderColor(el, "bottom", owner);
+        const left_color = self.borderColor(el, "left", owner);
         const inner: Clip = .{ .left = outer.left + left, .top = outer.top + top, .right = outer.right - right, .bottom = outer.bottom - bottom };
         for (
             [_]Clip{
@@ -1653,23 +1646,15 @@ const BoxCollector = struct {
                 try self.fill(under, side, argb);
             }
         }
-        return .{ left, top };
     }
 
-    // A side's width in px and its color
-    fn border(self: *BoxCollector, el: *Element, comptime side: []const u8, owner: *Frame) struct { f32, u32 } {
-        const style_manager = &owner._style_manager;
-        const line = self.declared(el, @field(properties.Id, "border-" ++ side ++ "-style"), style_manager) orelse return .{ 0, 0 };
-        if (lengths.isNoLine(line) or isCssWide(line)) {
-            return .{ 0, 0 };
-        }
-        const id = @field(properties.Id, "border-" ++ side ++ "-width");
-        const width = self.declared(el, id, style_manager) orelse "medium";
-        const ctx: LengthContext = .{ .owner = owner, .arena = self.arena, .element = el, .box = el, .style_manager = style_manager };
-        const computed = lengths.computed(self.arena, id, if (isCssWide(width)) "medium" else width, Cascade.grammarMode(id, owner), ctx) catch return .{ 0, 0 };
-        const px = std.fmt.parseFloat(f32, std.mem.cutSuffix(u8, computed, "px") orelse return .{ 0, 0 }) catch return .{ 0, 0 };
-        const value = self.declared(el, @field(properties.Id, "border-" ++ side ++ "-color"), style_manager) orelse "currentcolor";
-        return .{ if (std.math.isFinite(px)) @max(0, px) else 0, self.fillColor(if (isCssWide(value)) "currentcolor" else value) };
+    fn borderWidth(el: *Element, comptime side: StyleManager.Side, owner: *Frame) f32 {
+        return finite(owner._style_manager.borderWidth(el, side));
+    }
+
+    fn borderColor(self: *BoxCollector, el: *Element, comptime side: []const u8, owner: *Frame) u32 {
+        const value = self.declared(el, @field(properties.Id, "border-" ++ side ++ "-color"), &owner._style_manager) orelse "currentcolor";
+        return self.fillColor(if (isCssWide(value)) "currentcolor" else value);
     }
 
     fn isCssWide(value: []const u8) bool {
@@ -3020,15 +3005,16 @@ test "browser.screenshot: layout backgrounds" {
 
 test "browser.screenshot: layout borders" {
     try expectPainted(
-        \\ffadd8e6 0,0 100x30
-        \\ff000080 0,0 100x2
-        \\ff000080 98,2 2x26
-        \\ff000080 0,28 100x2
-        \\ff000080 0,2 2x26
-        \\ff008000 0,29 100x1
-        \\ffcccccc 0,30 100x1
+        \\ffadd8e6 0,0 104x34
+        \\ff000080 0,0 104x2
+        \\ff000080 102,2 2x30
+        \\ff000080 0,32 104x2
+        \\ff000080 0,2 2x30
+        \\ff008000 0,34 100x1
+        \\ffcccccc 0,35 100x1
         \\boxed
         \\line|008000
+        \\ffff0000 300,0 10x5
         \\
     , "margin: 0",
         \\<div style="width: 100px; height: 30px; background: lightblue; border: 2px solid navy">boxed</div>
@@ -3066,13 +3052,13 @@ test "browser.screenshot: layout text stays off the borders" {
     const boxes = try collectBoxes(arena, .{ .root = frame.document.asNode() }, .{ .width = 400, .mode = .layout }, frame);
     const texts = boxes[boxes.len - 3 ..];
     try testing.expectEqual("room", try boxText(texts[0], arena));
-    for (texts, [_]f32{ 3, 3, 10 }) |b, x| {
+    for (texts, [_]f32{ 3, 3, 13 }) |b, x| {
         try testing.expectEqual(x, b.text_x);
     }
     try testing.expectEqual(3, texts[0].text_y);
     // The line still fits, or the overflow would drop it
     try testing.expectEqual(true, texts[1].text_y + 16 * text_measure.LINE_HEIGHT <= texts[1].height);
-    try testing.expectEqual(10, texts[2].text_y);
+    try testing.expectEqual(13, texts[2].text_y);
 }
 
 test "browser.screenshot: layout png keeps a line whole in a box sized to it" {

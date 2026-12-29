@@ -609,7 +609,7 @@ fn getBoxModel(cmd: *CDP.Command) !void {
     else
         return cmd.sendError(-32000, "Could not compute box model.", .{});
 
-    // Without padding, border or margin in the layout, the four boxes coincide.
+    // TODO: the content, padding and margin quads are the border box's.
     // Drivers read `border` for boundingBox(), so it must not be zero.
     const quad = rectToQuad(rect);
 

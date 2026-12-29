@@ -162,7 +162,10 @@ pub const Flags = packed struct(u8) {
     // has_inline_style, set once: few styles do, and every position read asks.
     has_inline_transform: bool = false,
 
-    _unused: u2 = 0,
+    // Its inline style may declare a border. The same, for every size read.
+    has_inline_border: bool = false,
+
+    _unused: u1 = 0,
 };
 
 _type: Type,
@@ -1180,6 +1183,9 @@ pub fn noteInlineStyle(self: *Element, value: []const u8) void {
     if (self._flags.has_inline_transform == false and std.ascii.findIgnoreCase(value, "trans") != null) {
         self._flags.has_inline_transform = true;
     }
+    if (self._flags.has_inline_border == false and std.ascii.findIgnoreCase(value, "border") != null) {
+        self._flags.has_inline_border = true;
+    }
 }
 
 pub fn setStyle(self: *Element, value: []const u8, frame: *Frame) !void {
@@ -1823,7 +1829,8 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
             .height => layout.contentHeight(self, owner),
         } else null;
         if (natural) |size| {
-            return .{ .value = size + style_manager.boxEdges(self, axis).padding.px };
+            const edges = style_manager.boxEdges(self, axis);
+            return .{ .value = size + edges.padding.px + edges.border };
         }
     }
     return .{ .value = 5.0 };
@@ -1860,7 +1867,11 @@ fn clientAxis(self: *Element, frame: *Frame, comptime axis: Axis) f64 {
     if (!self.isVisible(frame)) {
         return 0.0;
     }
-    return self.viewportAxis(frame, axis) orelse self.boxAxis(frame, axis);
+    if (self.viewportAxis(frame, axis)) |size| {
+        return size;
+    }
+    const owner = self.ownerFrame(frame) orelse return self.boxAxis(frame, axis);
+    return layout.paddingBoxSize(self, axis, owner);
 }
 
 /// Document.scrollSize, when self is the root scroller (see viewportAxis).
@@ -2094,8 +2105,7 @@ fn offsetOrigin(self: *Element, frame: *Frame) layout.Origin {
     if (isRootBody(parent)) {
         return origin;
     }
-    // Without borders, the padding edge is the border box's
-    return origin.minus(parent.documentOrigin(frame));
+    return origin.minus(parent.documentOrigin(frame)).minus(.{ .x = parent.getClientLeft(frame), .y = parent.getClientTop(frame) });
 }
 
 fn isRootBody(self: *const Element) bool {
@@ -2141,14 +2151,21 @@ pub fn getOffsetParent(self: *Element, frame: *Frame) ?*Element {
     return null;
 }
 
-pub fn getClientTop(_: *Element) f64 {
-    // Border width - in our dummy layout, we don't apply borders to layout
-    return 0.0;
+// The width of its top and left borders
+pub fn getClientTop(self: *Element, frame: *Frame) f64 {
+    return self.clientStart(.height, frame);
 }
 
-pub fn getClientLeft(_: *Element) f64 {
-    // Border width - in our dummy layout, we don't apply borders to layout
-    return 0.0;
+pub fn getClientLeft(self: *Element, frame: *Frame) f64 {
+    return self.clientStart(.width, frame);
+}
+
+fn clientStart(self: *Element, comptime axis: Axis, frame: *Frame) f64 {
+    const owner = self.ownerFrame(frame) orelse return 0;
+    if (!self.isVisible(frame) or owner._style_manager.isPlainInline(self)) {
+        return 0;
+    }
+    return layout.borderStart(self, axis, owner);
 }
 
 // An element sits to the right of the visible element siblings before it on
