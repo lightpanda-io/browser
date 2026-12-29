@@ -11913,9 +11913,10 @@ fn substituted(self: *StyleManager, allocator: Allocator, el: *Element, id: prop
         }
     }
     // Invalid once substituted, the declaration still wins: as `unset`
+    const as = declared.as orelse id;
     const value = if (declared.shorthand) |shorthand|
-        shorthands.longhand(shorthand, id, expanded) orelse return Var.invalid
-    else if (grammar.accepts(id, expanded, Cascade.grammarMode(id, self.frame)))
+        shorthands.longhand(shorthand, as, expanded) orelse return Var.invalid
+    else if (grammar.accepts(as, expanded, Cascade.grammarMode(as, self.frame)))
         expanded
     else
         return Var.invalid;

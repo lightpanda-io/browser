@@ -96,6 +96,10 @@ pub fn removeAt(self: *DeclarationBlock, allocator: Allocator, index: usize) voi
     self._len -= 1;
 }
 
+pub fn moveToEnd(self: *DeclarationBlock, index: usize) void {
+    std.mem.rotate(Entry, self.entries()[index..], 1);
+}
+
 pub fn clear(self: *DeclarationBlock, allocator: Allocator) void {
     for (self.entries()) |*entry| {
         entry.freeValue(allocator);

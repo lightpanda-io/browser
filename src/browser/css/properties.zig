@@ -113,6 +113,30 @@ pub fn axisShorthand(id: Id) ?AxisShorthand {
     return null;
 }
 
+/// The margin and padding properties, which name the same four sides two ways:
+/// by where they are, and by the text's direction.
+pub const SideGroup = struct {
+    kind: enum { margin, padding },
+    logical: bool,
+
+    /// Whether the two can set the same side under different names.
+    pub fn aliases(self: SideGroup, other: SideGroup) bool {
+        return self.kind == other.kind and self.logical != other.logical;
+    }
+};
+
+pub fn sideGroup(id: Id) ?SideGroup {
+    return switch (id) {
+        .margin, .@"margin-top", .@"margin-right", .@"margin-bottom", .@"margin-left" => .{ .kind = .margin, .logical = false },
+        .padding, .@"padding-top", .@"padding-right", .@"padding-bottom", .@"padding-left" => .{ .kind = .padding, .logical = false },
+        .@"margin-inline", .@"margin-inline-start", .@"margin-inline-end" => .{ .kind = .margin, .logical = true },
+        .@"margin-block", .@"margin-block-start", .@"margin-block-end" => .{ .kind = .margin, .logical = true },
+        .@"padding-inline", .@"padding-inline-start", .@"padding-inline-end" => .{ .kind = .padding, .logical = true },
+        .@"padding-block", .@"padding-block-start", .@"padding-block-end" => .{ .kind = .padding, .logical = true },
+        else => null,
+    };
+}
+
 pub const AxisLonghand = struct {
     shorthand: AxisShorthand,
     is_x: bool,

@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+
+<!--
+  A logical padding or margin and the physical one of the same side are one
+  property to getComputedStyle: whichever comes last in the cascade wins, and
+  inline-start is the right side right to left.
+-->
+
+<style>
+  #logical { padding-inline-start: 40px; }
+  #physical { padding-left: 40px; }
+  #later-logical { padding-left: 5px; padding-inline-start: 7px; }
+  #later-physical { padding-inline-start: 7px; padding-left: 5px; }
+  #specific { padding-left: 3px; }
+  .specific { padding-inline-start: 9px; }
+  #pair { padding-inline: 1px 2px; padding-block: 3px 4px; }
+  #rtl-css { direction: rtl; }
+  #invalid { padding-left: 5px; padding-inline-start: bogus; }
+  #invalid-pair { padding-left: 5px; padding-inline: bogus; }
+  #negative { padding-left: 5px; padding-inline-start: -3px; }
+  .turned { padding-inline-start: 40px; }
+  #hidden { display: none; }
+  #hidden span { margin-inline-start: 6px; margin-block-start: 8px; margin-right: 2px; }
+</style>
+
+<div id=logical>a</div>
+<div id=physical>b</div>
+<div id=later-logical>c</div>
+<div id=later-physical>d</div>
+<div id=specific class=specific>e</div>
+<div id=pair>f</div>
+<div id=inline style="padding-inline-end: 4px">g</div>
+<div dir=rtl><div id=rtl style="padding-inline-start: 40px">h</div></div>
+<div id=rtl-css style="padding-inline-start: 11px">i</div>
+<div id=hidden><span>j</span></div>
+<div id=invalid>m</div>
+<div id=invalid-pair>n</div>
+<div id=negative>o</div>
+<div id=turned class=turned>p</div>
+<div id=turned-parent><div id=turned-child class=turned>q</div></div>
+<div id=again-physical style="padding-left: 5px; color: red; padding-inline-start: 1px">r</div>
+<div id=again-logical style="padding-inline-start: 1px; padding-left: 5px">s</div>
+<div id=again-pair style="padding-inline: 1px 2px; padding-left: 5px">t</div>
+<div id=again-same style="padding-left: 5px; padding-inline-start: 1px">u</div>
+<div id=again-parsed style="padding-inline-start: 1px; padding-left: 5px; padding-inline-start: 7px">v</div>
+<div id=again-other style="padding-left: 5px; margin-inline-start: 1px">w</div>
+<ul id=list><li>k</li></ul>
+<ul id=rtl-list dir=rtl><li>l</li></ul>
+
+<script id=logical_sides>
+{
+  const sides = (id, ...props) => {
+    const s = getComputedStyle(document.querySelector(id));
+    return props.map(p => s.getPropertyValue(p)).join(' ');
+  };
+  const inline = ['padding-left', 'padding-right', 'padding-inline-start', 'padding-inline-end'];
+  const got = [
+    sides('#logical', ...inline),
+    sides('#physical', ...inline),
+    sides('#later-logical', 'padding-left'),
+    sides('#later-physical', 'padding-left'),
+    sides('#specific', 'padding-left', 'padding-inline-start'),
+    sides('#pair', ...inline, 'padding-top', 'padding-bottom'),
+    sides('#inline', 'padding-right'),
+    sides('#rtl', ...inline),
+    sides('#rtl-css', ...inline),
+    sides('#hidden span', 'margin-left', 'margin-top', 'margin-inline-end', 'margin-block-start'),
+    sides('#list', ...inline),
+    sides('#rtl-list', ...inline),
+  ].join('|');
+  const want = '40px 0px 40px 0px|40px 0px 40px 0px|7px|5px|3px 3px|1px 2px 1px 2px 3px 4px|4px|0px 40px 40px 0px|0px 11px 11px 0px|6px 8px 2px 8px|40px 0px 40px 0px|0px 40px 40px 0px';
+  testing.expectEqual(want, got);
+}
+</script>
+
+<script id=invalid_values>
+{
+  for (const id of ['invalid', 'invalid-pair', 'negative']) {
+    const s = getComputedStyle(document.getElementById(id));
+    testing.expectEqual('5px', s.paddingLeft);
+    testing.expectEqual('5px', s.paddingInlineStart);
+  }
+}
+</script>
+
+<script id=direction_changes>
+{
+  const turned = document.getElementById('turned');
+  const parent = document.getElementById('turned-parent');
+  for (const [target, el] of [[turned, turned], [parent, document.getElementById('turned-child')]]) {
+    const s = getComputedStyle(el);
+    testing.expectEqual('40px 0px', s.paddingLeft + ' ' + s.paddingRight);
+    target.style.direction = 'rtl';
+    testing.expectEqual('0px 40px', s.paddingLeft + ' ' + s.paddingRight);
+    target.style.direction = '';
+    testing.expectEqual('40px 0px', s.paddingLeft + ' ' + s.paddingRight);
+  }
+}
+</script>
+
+<script id=declared_again>
+{
+  const again = (id, prop, value) => {
+    const el = document.getElementById(id);
+    if (prop) el.style.setProperty(prop, value);
+    return getComputedStyle(el).paddingLeft + ' | ' + el.style.cssText;
+  };
+  testing.expectEqual('9px | color: red; padding-inline-start: 1px; padding-left: 9px;', again('again-physical', 'padding-left', '9px'));
+  testing.expectEqual('7px | padding-left: 5px; padding-inline-start: 7px;', again('again-logical', 'padding-inline-start', '7px'));
+  testing.expectEqual('3px | padding-left: 5px; padding-inline: 3px 4px;', again('again-pair', 'padding-inline', '3px 4px'));
+  testing.expectEqual('5px | padding-inline-start: 1px; padding-left: 5px;', again('again-same', 'padding-left', '5px'));
+  testing.expectEqual('7px | padding-left: 5px; padding-inline-start: 7px;', again('again-parsed'));
+  testing.expectEqual('6px | padding-left: 6px; margin-inline-start: 1px;', again('again-other', 'padding-left', '6px'));
+}
+</script>

@@ -271,7 +271,7 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
     }
     const element = self._owner.computed;
     const owner = element.ownerFrame(frame) orelse {
-        return uaDefaultValue(frame.local_arena, element, id, frame) orelse initialValue(id);
+        return uaDefaultValue(frame.local_arena, element, id, null, frame) orelse initialValue(id);
     };
     const style_manager = &owner._style_manager;
 
@@ -603,7 +603,7 @@ fn declaredOrInherited(arena: Allocator, style_manager: *StyleManager, element: 
             .inherit => {},
             .unset => if (inherited == false) return .{ .value = initialValue(id), .from = current },
             .revert => {
-                if (uaDefaultValue(arena, current, id, frame)) |value| {
+                if (uaDefaultValue(arena, current, id, style_manager, frame)) |value| {
                     return .{ .value = value, .from = current };
                 }
                 if (inherited == false) {
@@ -941,11 +941,12 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
     };
 
     const allocator = frame.page_group.recycling;
+    const moved = self.moveAfterAliases(id);
     if (self.findProperty(id)) |existing| {
         if (!std.mem.eql(u8, existing.value(), normalized_value)) {
             try existing.setValue(allocator, normalized_value);
         } else if (existing._important == important) {
-            return overrode;
+            return overrode or moved;
         }
         existing._important = important;
         return true;
@@ -1005,6 +1006,23 @@ fn removeOverridden(self: *CSSStyleDeclaration, shorthand: properties.Id, import
         i += 1;
     }
     return removed;
+}
+
+// Between a physical side and its logical name the last declared wins, so a
+// declaration written again goes after the other name's:
+// https://drafts.csswg.org/cssom/#set-a-css-declaration
+fn moveAfterAliases(self: *CSSStyleDeclaration, id: properties.Id) bool {
+    const group = properties.sideGroup(id) orelse return false;
+    const block = self.storage();
+    const index = block.findIndex(id) orelse return false;
+    for (block.entries()[index + 1 ..]) |*entry| {
+        const other = properties.sideGroup(entry._id) orelse continue;
+        if (group.aliases(other)) {
+            block.moveToEnd(index);
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Removes the declaration of exactly `id`, without expanding a shorthand.
@@ -1748,8 +1766,8 @@ fn isDetailsSummary(element: *const Element) bool {
 }
 
 /// The UA stylesheet's value for `element`, when it isn't the initial value.
-fn uaDefaultValue(arena: Allocator, element: *Element, id: properties.Id, frame: *const Frame) ?[]const u8 {
-    const margin: bool, const side: usize = switch (id) {
+fn uaDefaultValue(arena: Allocator, element: *Element, id: properties.Id, style_manager: ?*StyleManager, frame: *const Frame) ?[]const u8 {
+    const margin: bool, var side: usize = switch (id) {
         .display => return getDefaultDisplay(element),
         // A width or height attribute is an author-level hint, under any rule
         .width, .height => {
@@ -1765,9 +1783,27 @@ fn uaDefaultValue(arena: Allocator, element: *Element, id: properties.Id, frame:
         .@"padding-right" => .{ false, 1 },
         .@"padding-bottom" => .{ false, 2 },
         .@"padding-left" => .{ false, 3 },
+        .@"margin-block-start" => .{ true, 0 },
+        .@"margin-block-end" => .{ true, 2 },
+        .@"padding-block-start" => .{ false, 0 },
+        .@"padding-block-end" => .{ false, 2 },
+        // left to right; swapped below
+        .@"margin-inline-start" => .{ true, 3 },
+        .@"margin-inline-end" => .{ true, 1 },
+        .@"padding-inline-start" => .{ false, 3 },
+        .@"padding-inline-end" => .{ false, 1 },
         else => return null,
     };
     const ua = StyleManager.uaEdges(element, frame) orelse return null;
+    if (side % 2 == 1 and isPhysical(id)) {
+        // The UA sheet's inline sides are logical (padding-inline-start:
+        // 40px), uaEdges' left to right
+        if (style_manager) |sm| {
+            if (sm.isRtl(element)) {
+                side = 4 - side;
+            }
+        }
+    }
     const edge = if (margin) ua.margin[side] else ua.padding[side];
     return switch (edge.unit) {
         .px => if (edge.value == 0) null else arena.print("{d}px", .{edge.value}) catch null,
@@ -1776,6 +1812,13 @@ fn uaDefaultValue(arena: Allocator, element: *Element, id: properties.Id, frame:
         // A margin's; a padding's is 0
         .auto => if (margin) "auto" else null,
         else => null,
+    };
+}
+
+fn isPhysical(id: properties.Id) bool {
+    return switch (id) {
+        .@"margin-left", .@"margin-right", .@"padding-left", .@"padding-right" => true,
+        else => false,
     };
 }
 
@@ -1916,6 +1959,10 @@ test "WebApi: CSSStyleDeclaration computed content" {
 
 test "WebApi: CSSStyleDeclaration computed display" {
     try testing.htmlRunner("css/computed_display.html", .{});
+}
+
+test "WebApi: CSSStyleDeclaration logical and physical sides" {
+    try testing.htmlRunner("css/logical_sides.html", .{});
 }
 
 test "WebApi: CSSStyleDeclaration computed inheritance" {
