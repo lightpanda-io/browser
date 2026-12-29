@@ -26,6 +26,7 @@ const URL = "https://telemetry.lightpanda.io/v2";
 const OS_CODE = switch (builtin.target.os.tag) {
     .linux => "L",
     .macos => "M",
+    .windows => "W",
     .ios => "I",
     else => "O",
 };
