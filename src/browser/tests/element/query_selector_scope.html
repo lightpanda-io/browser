@@ -127,6 +127,32 @@
 }
 </script>
 
+<div id="scope-with-id">
+  <div id="scope-nested">
+    <span class="item">A</span>
+    <p><span class="item">B</span></p>
+  </div>
+</div>
+
+<script id="scope_with_id">
+{
+  const container = $('#scope-with-id');
+  const items = container.querySelectorAll('.item');
+
+  // the id isn't the subject: :scope is still the element queried from
+  testing.expectEqual([...items], [...container.querySelectorAll(':scope > #scope-nested .item')]);
+  testing.expectEqual(items[0], container.querySelector(':scope > #scope-nested > .item'));
+  testing.expectEqual(items[1], container.querySelector(':scope #scope-nested p .item'));
+
+  // #scope-nested isn't a child of body
+  testing.expectEqual(0, document.body.querySelectorAll(':scope > #scope-nested .item').length);
+
+  // :scope after the id
+  testing.expectEqual(2, container.querySelectorAll('#scope-nested .item:not(:scope > .item)').length);
+  testing.expectEqual(2, container.querySelectorAll('div #scope-nested .item:not(:scope > .item)').length);
+}
+</script>
+
 <script id="scope_document">
 {
   // On a document, :scope is the root element
