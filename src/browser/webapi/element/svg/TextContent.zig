@@ -27,6 +27,7 @@ const StyleManager = @import("../../../StyleManager.zig");
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
 const Factory = @import("../../../Factory.zig");
+const DOMPoint = @import("../../DOMPoint.zig");
 const TreeWalker = @import("../../TreeWalker.zig");
 
 const Length = @import("../../svg/Length.zig");
@@ -90,7 +91,16 @@ pub fn asNode(self: *TextContent) *Node {
 }
 
 fn text(self: *TextContent, frame: *Frame) []const u8 {
-    const raw = self.asNode().getTextContentAlloc(frame.local_arena) catch return "";
+    const element = self.asElement();
+    if (element.asNode().isConnected() == false) {
+        // without a layout box, there is no rendered text
+        return "";
+    }
+    const owner = element.ownerFrame(frame) orelse return "";
+    if (owner._style_manager.rendering(element) == .none) {
+        return "";
+    }
+    const raw = element.asNode().getTextContentAlloc(frame.local_arena) catch return "";
     return collapseSpaces(raw, self.preservesSpaces(), .both, frame.local_arena) catch "";
 }
 
@@ -132,16 +142,6 @@ fn preservesSpaces(self: *TextContent) bool {
 /// along the baseline. Per-glyph positions, textPath geometry and bidi are not
 /// modelled.
 pub fn getBounds(self: *TextContent, frame: *Frame) PathData.Bounds {
-    const element = self.asElement();
-    if (element.asNode().isConnected() == false) {
-        // without a layout box, there is no geometry
-        return .{};
-    }
-    const owner = element.ownerFrame(frame) orelse return .{};
-    if (owner._style_manager.rendering(element) == .none) {
-        return .{};
-    }
-
     const content = self.text(frame);
     if (content.len == 0) {
         return .{};
@@ -272,6 +272,14 @@ fn getSubStringLength(self: *TextContent, charnum: u32, nchars: u32, frame: *Fra
     return text_measure.substringWidth(self.text(frame), charnum, nchars, self.fontSize(frame));
 }
 
+fn getStartPositionOfChar(self: *TextContent, charnum: u32, frame: *Frame) !*DOMPoint {
+    const content = self.text(frame);
+    const font_size = self.fontSize(frame);
+    const offset = try text_measure.charStartOffset(content, charnum, font_size);
+    const origin = self.baselineOrigin(text_measure.width(content, font_size), frame);
+    return DOMPoint.create(origin.x + offset, origin.y, 0, 1, frame.page);
+}
+
 pub const JsApi = struct {
     pub const bridge = js.Bridge(TextContent);
     pub const Meta = struct {
@@ -288,4 +296,5 @@ pub const JsApi = struct {
     pub const getNumberOfChars = bridge.function(TextContent.getNumberOfChars, .{});
     pub const getComputedTextLength = bridge.function(TextContent.getComputedTextLength, .{});
     pub const getSubStringLength = bridge.function(TextContent.getSubStringLength, .{});
+    pub const getStartPositionOfChar = bridge.function(TextContent.getStartPositionOfChar, .{});
 };

@@ -71,6 +71,24 @@ pub fn substringWidth(text: []const u8, charnum: u32, nchars: u32, font_size: f6
     return result;
 }
 
+/// Horizontal offset from the start of the text run to the glyph containing
+/// UTF-16 code unit `charnum`. Addressing either half of a surrogate pair or a
+/// zero-width combining mark returns the start of that glyph, matching Chrome.
+pub fn charStartOffset(text: []const u8, charnum: u32, font_size: f64) !f64 {
+    var iterator = std.unicode.Utf8Iterator{ .bytes = text, .i = 0 };
+    var unit: u32 = 0;
+    var offset: f64 = 0;
+    var glyph_start: f64 = 0;
+    while (iterator.nextCodepoint()) |codepoint| {
+        const units = unitLength(codepoint);
+        if (isZeroWidth(codepoint) == false) glyph_start = offset;
+        if (charnum < unit + units) return glyph_start;
+        offset += advance(codepoint, font_size);
+        unit += units;
+    }
+    return error.IndexSizeError;
+}
+
 /// Line height for `line-height: normal`, in em.
 pub const LINE_HEIGHT = 1.2;
 
@@ -258,6 +276,18 @@ test "fallback metrics count utf-16 units and ignore combining marks" {
     try std.testing.expectError(error.IndexSizeError, substringWidth("A", 2, 1, 10));
     try std.testing.expectError(error.IndexSizeError, substringWidth("A", 1, 0, 10));
     try std.testing.expectError(error.IndexSizeError, substringWidth("", 0, 0, 10));
+
+    try std.testing.expectApproxEqAbs(@as(f64, 0), try charStartOffset("A🌍B", 0, 10), 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f64, 6), try charStartOffset("A🌍B", 1, 10), 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f64, 6), try charStartOffset("A🌍B", 2, 10), 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f64, 16), try charStartOffset("A🌍B", 3, 10), 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), try charStartOffset("A\u{0301}界", 0, 10), 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), try charStartOffset("A\u{0301}界", 1, 10), 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f64, 6), try charStartOffset("A\u{0301}界", 2, 10), 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), try charStartOffset("\u{0301}A", 0, 10), 0.0001);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), try charStartOffset("\u{0301}A", 1, 10), 0.0001);
+    try std.testing.expectError(error.IndexSizeError, charStartOffset("A🌍B", 4, 10));
+    try std.testing.expectError(error.IndexSizeError, charStartOffset("", 0, 10));
 }
 
 test "LineWrap: collapses whitespace and breaks between words" {
