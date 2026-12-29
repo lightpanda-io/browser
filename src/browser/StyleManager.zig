@@ -6985,6 +6985,13 @@ pub fn isTableCell(self: *StyleManager, el: *Element) bool {
     return vis.position.outOfFlow() == false and vis.floated == false;
 }
 
+/// A table with table-layout: fixed, its columns sized by its first row
+pub fn tableFixed(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    return self.visibilityProps(el).table_fixed;
+}
+
 /// The part of a table an in-flow box is, for its column widths (layout.TableCells)
 pub const TablePart = enum { table, group, row, cell, other };
 
@@ -10192,7 +10199,7 @@ pub const Calc = struct {
 const Visibility = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "place-content", "justify-content", "place-items", "align-items", "place-self", "align-self", "position", "float", "content-visibility", "direction" };
+        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "place-content", "justify-content", "place-items", "align-items", "place-self", "align-self", "position", "float", "content-visibility", "direction", "table-layout" };
 
         const reaches = [_]Reach.Field{
             .{ .field = "visibility_hidden", .reach = .none, .properties = &.{"visibility"} },
@@ -10205,6 +10212,7 @@ const Visibility = struct {
         flex_column: ?bool = null,
         flex_reverse: ?bool = null,
         flex_wrap: ?bool = null,
+        table_fixed: ?bool = null,
         justify: ?Justify = null,
         align_items: ?SelfAlignment = null,
         align_self: ?SelfAlignment = null,
@@ -10233,6 +10241,14 @@ const Visibility = struct {
                 },
                 .@"flex-wrap" => {
                     self.flex_wrap = isWrap(value);
+                },
+                .@"table-layout" => {
+                    const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+                    if (std.ascii.eqlIgnoreCase(trimmed, "fixed")) {
+                        self.table_fixed = true;
+                    } else if (std.ascii.eqlIgnoreCase(trimmed, "auto")) {
+                        self.table_fixed = false;
+                    }
                 },
                 .@"align-items" => self.align_items = SelfAlignment.parse(value),
                 .@"place-items" => self.align_items = SelfAlignment.parse(placeParts(value)[0]),
@@ -10324,6 +10340,7 @@ const Visibility = struct {
         flex_column: bool = false,
         flex_reverse: bool = false,
         flex_wrap: bool = false,
+        table_fixed: bool = false,
         justify: Justify = .flex_start,
         align_items: SelfAlignment = .stretch,
         align_self: SelfAlignment = .auto,
@@ -10366,6 +10383,8 @@ const Visibility = struct {
         flex_column: bool = false,
         flex_reverse: bool = false,
         flex_wrap: bool = false,
+        // table-layout: fixed, which only a table reads
+        table_fixed: bool = false,
         justify: Justify = .flex_start,
         align_items: SelfAlignment = .stretch,
         align_self: SelfAlignment = .auto,
@@ -10393,7 +10412,7 @@ const Visibility = struct {
         // A <br> that breaks its line (see FlowRole.line_break): not in a
         // flex or grid container, whose items are blockified
         line_break: bool = false,
-        _: u22 = 0,
+        _: u21 = 0,
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
@@ -10409,6 +10428,7 @@ const Visibility = struct {
                 .flex_column = own.flex_column,
                 .flex_reverse = own.flex_reverse,
                 .flex_wrap = own.flex_wrap,
+                .table_fixed = own.table_fixed,
                 .justify = own.justify,
                 .align_items = own.align_items,
                 .align_self = own.align_self,

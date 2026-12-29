@@ -639,6 +639,72 @@
 }
 </script>
 
+<script id="tableRows">
+{
+  // A row is as tall as its tallest cell, and every cell in it as tall as
+  // the row: a cell's height is a least one, as is the row's own
+  const wrap = document.createElement('div');
+  wrap.style.width = '800px';
+  document.body.appendChild(wrap);
+  const rect = (id) => document.getElementById(id).getBoundingClientRect();
+  const cell = (id, style) => `<td id="${id}" style="padding: 0; ${style}"></td>`;
+  wrap.innerHTML = `<table style="border-spacing: 0"><tr>${cell('tr-a', 'width: 40px; height: 10px')}${cell('tr-b', 'width: 40px; height: 30px')}</tr>` +
+    `<tr>${cell('tr-c', 'height: 15px')}<td style="padding: 0"></td></tr><tr style="height: 25px">${cell('tr-d', 'height: 5px')}<td style="padding: 0"></td></tr></table>`;
+  testing.expectEqual(30, rect('tr-a').height);
+  testing.expectEqual(30, rect('tr-b').height);
+  testing.expectEqual(30, rect('tr-c').top - rect('tr-a').top);
+  testing.expectEqual(15, rect('tr-c').height);
+  testing.expectEqual(25, rect('tr-d').height);
+  wrap.remove();
+}
+</script>
+
+<script id="tableFixed">
+{
+  // table-layout: fixed: the first row's cells size the columns, the rest
+  // share what's left of the table's width
+  const wrap = document.createElement('div');
+  wrap.style.width = '800px';
+  document.body.appendChild(wrap);
+  const rect = (id) => document.getElementById(id).getBoundingClientRect();
+  const cell = (id, style, attrs = '') => `<td id="${id}" ${attrs} style="padding: 0; height: 10px; ${style}"></td>`;
+  wrap.innerHTML = `<table style="border-spacing: 0; table-layout: fixed; width: 400px"><tr>${cell('tf-a', '')}${cell('tf-b', 'width: 100px')}</tr>` +
+    `<tr>${cell('tf-c', 'width: 300px')}${cell('tf-d', '')}</tr></table>` +
+    `<table style="border-spacing: 0; table-layout: fixed; width: 600px"><tr>${cell('tf-e', 'width: 25%')}${cell('tf-f', '')}${cell('tf-g', '')}</tr><tr>${cell('tf-h', '', 'colspan="2"')}${cell('tf-i', '')}</tr></table>` +
+    `<table style="border-spacing: 0; table-layout: fixed; width: 300px"><tr>${cell('tf-j', 'width: 50px')}${cell('tf-k', 'width: 100px')}</tr></table>`;
+  testing.expectEqual(300, rect('tf-a').width);
+  testing.expectEqual(100, rect('tf-b').width);
+  testing.expectEqual(300, rect('tf-b').left - rect('tf-a').left);
+  // A later row's widths don't count
+  testing.expectEqual(300, rect('tf-c').width);
+  testing.expectEqual(100, rect('tf-d').width);
+  testing.expectEqual(150, rect('tf-e').width);
+  testing.expectEqual(225, rect('tf-f').width);
+  testing.expectEqual(375, rect('tf-h').width);
+  testing.expectEqual(225, rect('tf-i').width);
+  // No column left: the extra goes to all in proportion
+  testing.expectEqual(100, rect('tf-j').width);
+  testing.expectEqual(200, rect('tf-k').width);
+  wrap.remove();
+}
+</script>
+
+<script id="tableCellsAlone">
+{
+  // Cells straight in a table, without a row, are in one of their own
+  const wrap = document.createElement('div');
+  wrap.style.width = '800px';
+  document.body.appendChild(wrap);
+  const rect = (id) => document.getElementById(id).getBoundingClientRect();
+  wrap.innerHTML = '<div style="display: table; table-layout: fixed; width: 300px"><div id="ta-a" style="display: table-cell; height: 20px"></div><div id="ta-b" style="display: table-cell; width: 100px; height: 30px"></div></div>';
+  testing.expectEqual(200, rect('ta-a').width);
+  testing.expectEqual(100, rect('ta-b').width);
+  testing.expectEqual(200, rect('ta-b').left - rect('ta-a').left);
+  testing.expectEqual(30, rect('ta-a').height);
+  wrap.remove();
+}
+</script>
+
 <script id="hitTest">
 {
   // A box that is all padding takes a click
