@@ -1309,6 +1309,15 @@
   testing.expectEqual(a, range.endContainer);
   testing.expectEqual(2, range.endOffset);
 
+  // Removing the node collapses a range around it: the end still goes past it
+  [a, b] = fresh();
+  range = at(a, 1, 2);
+  range.insertNode(a.childNodes[1]);
+  testing.expectEqual(a, range.startContainer);
+  testing.expectEqual(1, range.startOffset);
+  testing.expectEqual(a, range.endContainer);
+  testing.expectEqual(2, range.endOffset);
+
   // Nothing is split when the insert is invalid
   [a, b] = fresh();
   testing.expectEqual('HierarchyRequestError', thrown(() => at(a.firstChild, 1).insertNode(a)));
@@ -1316,8 +1325,14 @@
 
   // surroundContents empties the new parent, then inserts it
   [a, b] = fresh();
-  at(a.firstChild, 1, 2).surroundContents(b);
+  range = at(a.firstChild, 1, 2);
+  range.surroundContents(b);
   testing.expectEqual('<p id="a">a<p id="b">b</p>c<b>de</b>f</p>', markup());
+  // The range then selects the new parent itself, not its contents
+  testing.expectEqual(a, range.startContainer);
+  testing.expectEqual(1, range.startOffset);
+  testing.expectEqual(a, range.endContainer);
+  testing.expectEqual(2, range.endOffset);
 
   // An ancestor of the range is emptied before inserting it throws
   [a, b] = fresh();

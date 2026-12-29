@@ -381,7 +381,6 @@ fn insertNode(self: *Range, node: *Node, frame: *Frame) !void {
 
     // 9-11. Where a collapsed range's end goes: past what's inserted, as the
     // parent's children are once node leaves its own
-    const was_collapsed = self._proto.getCollapsed();
     if (node.parentNode()) |old_parent| {
         _ = try old_parent.removeChild(node, frame);
     }
@@ -392,7 +391,7 @@ fn insertNode(self: *Range, node: *Node, frame: *Frame) !void {
     _ = try parent.insertBefore(node, reference, frame);
 
     // 13
-    if (was_collapsed) {
+    if (self._proto.getCollapsed()) {
         try self.setEnd(parent, new_offset);
     }
 }
@@ -713,8 +712,8 @@ fn surroundContents(self: *Range, new_parent: *Node, frame: *Frame) !void {
     // Move contents into new parent
     _ = try new_parent.appendChild(contents.asNode(), frame);
 
-    // Select the new parent's contents
-    try self.selectNodeContents(new_parent);
+    // Select the new parent
+    try self.selectNode(new_parent);
 }
 
 fn createContextualFragment(self: *const Range, html: []const u8, frame: *Frame) !*DocumentFragment {
