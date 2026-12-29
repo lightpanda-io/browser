@@ -39,7 +39,7 @@
     element.remove();
   }
 
-  // Each starts a navigation to `url`, given a window that shows its origin.
+  // Each starts a navigation to `url`.
   const initiators = {
     open: (url) => { window.open(url); },
     anchor: (url) => submitOrClick('a', 'href', url),
@@ -66,11 +66,12 @@
       document.documentElement.appendChild(iframe);
     },
     // Until it commits, the iframe is still an about:blank of our origin.
-    loading_iframe: (url, w) => {
-      const iframe = document.createElement('iframe');
+    loading_iframe: (url) => {
+      const doc = window.open('about:blank').document;
+      const iframe = doc.createElement('iframe');
       iframe.src = CROSS_ORIGIN + '/src/browser/tests/window/support/frame1.html';
-      document.documentElement.appendChild(iframe);
-      iframe.contentWindow.eval('(w, url) => { w.location.href = url; }')(w, url);
+      doc.documentElement.appendChild(iframe);
+      iframe.contentWindow.eval(`window.open('${url}', '_top')`);
     },
   };
 
@@ -82,7 +83,7 @@
       const key = name + '_' + initiator;
       // A GET form replaces the URL's query, here with nothing.
       const report = nextMessage((data) => data.navigation === key || data.navigation === '');
-      navigate(origin + '/report_navigation?' + key, w);
+      navigate(origin + '/report_navigation?' + key);
       if ((await report).strict_cookie) {
         sent.push(initiator);
       }
