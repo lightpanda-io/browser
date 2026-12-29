@@ -21,6 +21,7 @@ const std = @import("std");
 const js = @import("../../js/js.zig");
 
 const ImageData = @import("../ImageData.zig");
+const DOMMatrix = @import("../DOMMatrix.zig");
 const context2d = @import("context2d.zig");
 const TextMetrics = @import("TextMetrics.zig");
 const OffscreenCanvas = @import("OffscreenCanvas.zig");
@@ -167,6 +168,11 @@ pub fn translate(_: *OffscreenCanvasRenderingContext2D, _: f64, _: f64) void {}
 pub fn transform(_: *OffscreenCanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64, _: f64, _: f64) void {}
 fn setTransform(_: *OffscreenCanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64, _: f64, _: f64) void {}
 fn resetTransform(_: *OffscreenCanvasRenderingContext2D) void {}
+
+fn getTransform(_: *const OffscreenCanvasRenderingContext2D, exec: *const Execution) !*DOMMatrix {
+    // Canvas transform operations are currently no-ops; the matrix remains identity.
+    return DOMMatrix.init(null, exec);
+}
 fn clearRect(_: *OffscreenCanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64) void {}
 fn fillRect(_: *OffscreenCanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64, exec: *const Execution) void {
     painted(exec);
@@ -258,6 +264,7 @@ pub const JsApi = struct {
     pub const transform = bridge.function(OffscreenCanvasRenderingContext2D.transform, .{ .noop = true });
     pub const setTransform = bridge.function(OffscreenCanvasRenderingContext2D.setTransform, .{ .noop = true });
     pub const resetTransform = bridge.function(OffscreenCanvasRenderingContext2D.resetTransform, .{ .noop = true });
+    pub const getTransform = bridge.function(OffscreenCanvasRenderingContext2D.getTransform, .{});
     pub const clearRect = bridge.function(OffscreenCanvasRenderingContext2D.clearRect, .{ .noop = true });
     pub const fillRect = bridge.function(OffscreenCanvasRenderingContext2D.fillRect, .{});
     pub const strokeRect = bridge.function(OffscreenCanvasRenderingContext2D.strokeRect, .{});

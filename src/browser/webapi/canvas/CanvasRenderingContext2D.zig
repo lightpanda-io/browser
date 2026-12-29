@@ -22,6 +22,7 @@ const js = @import("../../js/js.zig");
 
 const Canvas = @import("../element/html/Canvas.zig");
 const ImageData = @import("../ImageData.zig");
+const DOMMatrix = @import("../DOMMatrix.zig");
 const context2d = @import("context2d.zig");
 const TextMetrics = @import("TextMetrics.zig");
 const CanvasGradient = @import("CanvasGradient.zig");
@@ -174,6 +175,11 @@ pub fn translate(_: *CanvasRenderingContext2D, _: f64, _: f64) void {}
 pub fn transform(_: *CanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64, _: f64, _: f64) void {}
 fn setTransform(_: *CanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64, _: f64, _: f64) void {}
 fn resetTransform(_: *CanvasRenderingContext2D) void {}
+
+fn getTransform(_: *const CanvasRenderingContext2D, exec: *const Execution) !*DOMMatrix {
+    // Canvas transform operations are currently no-ops; the matrix remains identity.
+    return DOMMatrix.init(null, exec);
+}
 fn clearRect(_: *CanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64) void {}
 fn fillRect(_: *CanvasRenderingContext2D, _: f64, _: f64, _: f64, _: f64, exec: *const Execution) void {
     painted(exec);
@@ -266,6 +272,7 @@ pub const JsApi = struct {
     pub const transform = bridge.function(CanvasRenderingContext2D.transform, .{ .noop = true });
     pub const setTransform = bridge.function(CanvasRenderingContext2D.setTransform, .{ .noop = true });
     pub const resetTransform = bridge.function(CanvasRenderingContext2D.resetTransform, .{ .noop = true });
+    pub const getTransform = bridge.function(CanvasRenderingContext2D.getTransform, .{});
     pub const clearRect = bridge.function(CanvasRenderingContext2D.clearRect, .{ .noop = true });
     pub const fillRect = bridge.function(CanvasRenderingContext2D.fillRect, .{});
     pub const strokeRect = bridge.function(CanvasRenderingContext2D.strokeRect, .{});
