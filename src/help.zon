@@ -262,7 +262,7 @@
     \\  {0s} agent [SCRIPT] [OPTIONS] [COMMON_OPTIONS]
     \\
     \\Examples:
-    \\  {0s} agent                                (auto-detects API key from env)
+    \\  {0s} agent                                (auto-detects provider)
     \\  {0s} agent --provider anthropic --model claude-sonnet-4-6
     \\  {0s} agent --provider huggingface         (HF serverless router, HF_TOKEN)
     \\  {0s} agent --provider openrouter --model anthropic/claude-sonnet-5
@@ -292,6 +292,7 @@
     \\          provider's standard endpoint.
     \\          Ollama default: http://localhost:11434/v1.
     \\          llama.cpp default: http://localhost:8080/v1.
+    \\          LLMD default: http://localhost:8000/v1.
     \\          Hugging Face default is the serverless router
     \\              (https://router.huggingface.co/v1);
     \\              point this at a dedicated Inference Endpoint to use one.
@@ -304,28 +305,38 @@
     \\          Allowed values: none, minimal, low, medium, high, xhigh.
     \\  --list-models
     \\          Print the model IDs usable with `agent` for --provider, one per
-    \\          line, sorted, and exit. Auto-detects the provider from env when
+    \\          line, sorted, and exit. Auto-detects the provider when
     \\          --provider is omitted.
     \\  --model <MODEL>
     \\          The model name to use. Defaults to a sensible default per
     \\          provider. In the REPL, use /model to list and change models for
     \\          the active provider.
     \\  --no-llm
-    \\          Force the basic REPL even when an API key is present or
-    \\          --provider is set. Useful for testing slash commands without
-    \\          burning tokens, or for disabling the LLM in a saved command
-    \\          without editing the existing flags. Wins over --provider.
+    \\          Start the basic REPL (slash commands only, no LLM calls).
+    \\          Required to open the basic REPL in a fresh session with no
+    \\          configured provider; also overrides any API key, local server,
+    \\          or --provider flag.
     \\  --provider <PROVIDER>
-    \\          The AI provider. When omitted, lightpanda auto-detects an API
-    \\          key from your environment (ANTHROPIC_API_KEY, OPENAI_API_KEY,
-    \\          GOOGLE_API_KEY/GEMINI_API_KEY, HF_TOKEN, AI_GATEWAY_API_KEY,
-    \\          MISTRAL_API_KEY, OPENROUTER_API_KEY, VERTEX_API_KEY). With
-    \\          exactly one key set:
-    \\          that provider is used. With multiple keys on a TTY: you'll be
-    \\          prompted to pick; in non-interactive contexts, pass --provider
-    \\          explicitly. With no keys set: falls back to the basic REPL
-    \\          (slash commands only, no natural-language input, no LOGIN /
-    \\          ACCEPT_COOKIES keywords).
+    \\          The AI provider. When omitted, lightpanda uses the provider
+    \\          remembered in .lp-agent.zon, or else auto-detects credentials
+    \\          from the environment (LIGHTPANDA_TOKEN, ANTHROPIC_API_KEY,
+    \\          GOOGLE_API_KEY/GEMINI_API_KEY, VERTEX_API_KEY, OPENAI_API_KEY,
+    \\          HF_TOKEN, AI_GATEWAY_API_KEY, MISTRAL_API_KEY,
+    \\          OPENROUTER_API_KEY, XAI_API_KEY) or a stored Codex OAuth
+    \\          session. LIGHTPANDA_TOKEN wins over other keys without
+    \\          prompting. With one other candidate, that provider is used.
+    \\          With multiple candidates in the interactive REPL on a TTY,
+    \\          you'll be prompted to pick; in non-interactive runs (--task,
+    \\          --list-models, or no TTY), the first candidate is used (pass
+    \\          --provider to choose explicitly).
+    \\
+    \\          With no usable remembered provider and no credentials above,
+    \\          startup probes local servers (ollama, llama_cpp, llmd) at their
+    \\          default URLs (or --base-url) and selects the first that returns
+    \\          at least one model ID. If none responds with a model, startup
+    \\          exits with an error; pass --no-llm (or run /provider null in
+    \\          the REPL to persist basic mode in .lp-agent.zon) to start the
+    \\          basic REPL instead.
     \\
     \\          openai_compatible targets any OpenAI-style server via
     \\          OPENAI_BASE_URL + OPENAI_API_KEY; it is auto-detected when
@@ -335,15 +346,14 @@
     \\          works with --provider vertex; it is only auto-detected when
     \\          GOOGLE_GENAI_USE_VERTEXAI=1 is set too.
     \\
-    \\          Local servers (ollama, llama_cpp) are never auto-detected (they
-    \\          need no key); select them explicitly with --provider ollama /
-    \\          --provider llama_cpp. Same for codex, which uses a ChatGPT
-    \\          subscription (OAuth) instead of an API key.
+    \\          codex uses a ChatGPT subscription (OAuth) instead of an API
+    \\          key; sign in via /provider codex in the REPL, after which the
+    \\          stored session joins auto-detection.
     \\
-    \\          Allowed values: "anthropic", "openai", "gemini", "huggingface",
-    \\                          "vercel", "mistral", "openrouter", "ollama",
-    \\                          "llama_cpp", "vertex", "codex",
-    \\                          "openai_compatible".
+    \\          Allowed values: "lightpanda", "anthropic", "openai", "gemini",
+    \\                          "huggingface", "vercel", "mistral",
+    \\                          "openrouter", "xai", "ollama", "llama_cpp",
+    \\                          "llmd", "vertex", "codex", "openai_compatible".
     \\          In the REPL, use /provider to list and change providers.
     \\  --save <PATH>
     \\          Synthesize a replayable .js script from the --task run and write
@@ -399,7 +409,7 @@
     \\remembered per-directory in .lp-agent.zon and reused on the next run.
     \\
     \\API keys are read from the environment; see --provider for the full list.
-    \\The local servers (Ollama, llama.cpp) do not require an API key.
+    \\The local servers (Ollama, llama.cpp, LLMD) do not require an API key.
     ,
     .run =
     \\run command
