@@ -714,6 +714,14 @@ fn sameOrigin(a: *const Frame, b: *const Frame) bool {
     return std.mem.eql(u8, a_origin, b_origin);
 }
 
+// A loading frame's `origin` is already its destination's, while its document
+// and `js.origin` are still the previous ones. Both have to match: `origin`
+// alone lets a loading initiator pass as its destination, `js.origin` alone
+// lets the script run once a loading target has committed.
+fn canRunJavascriptUrl(initiator: *const Frame, target: *const Frame) bool {
+    return initiator.js.origin == target.js.origin and sameOrigin(initiator, target);
+}
+
 pub fn isSameOrigin(self: *const Frame, url: [:0]const u8) bool {
     const current_origin = self.origin orelse return false;
     return URL.isSameOrigin(url, current_origin);
@@ -1107,7 +1115,7 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
     // document, and only for an initiator of the same origin.
     // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate
     if (std.mem.startsWith(u8, resolved_url, "javascript:")) {
-        if (target == originator or sameOrigin(originator, target)) {
+        if (target == originator or canRunJavascriptUrl(originator, target)) {
             try user_input.runJavascriptUrl(target, resolved_url["javascript:".len..]);
         }
         // don't defer this, the caller is responsible for freeing it on error

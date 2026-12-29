@@ -77,6 +77,38 @@
 }
 </script>
 
+<script id=javascript_url_loading_iframe type=module>
+{
+  // While it loads, a cross-origin iframe is still an about:blank of our
+  // origin: its destination's origin doesn't make it an initiator there.
+  const state = await testing.async();
+  const w = await openWindow(CROSS_ORIGIN, 'li_js_loading');
+  const ran = [];
+  window.addEventListener('message', (e) => {
+    if (e.data.loading_iframe) {
+      ran.push(e.data.loading_iframe);
+    }
+  });
+
+  const initiators = {
+    href: '(w, url) => { w.location.href = url; }',
+    open: '(w, url) => { window.open(url, "li_js_loading"); }',
+  };
+  for (const [name, source] of Object.entries(initiators)) {
+    const iframe = document.createElement('iframe');
+    iframe.src = CROSS_ORIGIN + '/src/browser/tests/window/support/frame1.html';
+    document.documentElement.appendChild(iframe);
+    iframe.contentWindow.eval(source)(w, `javascript:void opener.postMessage({loading_iframe: '${name}'}, '*')`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  w.close();
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual([], ran);
+  });
+}
+</script>
+
 <script id=cookie_and_referer type=module>
 {
   const state = await testing.async();
