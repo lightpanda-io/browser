@@ -61,6 +61,10 @@ const PageGroup = @This();
 
 session: *Session,
 
+// Shared by all the realms that can reach each other. A job can queue one for
+// another realm, and they run in the order they were queued.
+microtask_queue: js.MicrotaskQueue,
+
 // The Pages in this group (Page._group_node).
 pages: std.DoublyLinkedList = .{},
 
@@ -229,10 +233,15 @@ pub fn init(session: *Session) !*PageGroup {
     errdefer arena.release();
 
     const self = try arena.allocator().create(PageGroup);
+
+    const microtask_queue = session.browser.env.newMicrotaskQueue();
+    errdefer microtask_queue.deinit();
+
     self.* = .{
         .factory = undefined,
         .recycling = undefined,
         .session = session,
+        .microtask_queue = microtask_queue,
         ._arena = arena,
         .arena = arena.allocator(),
         ._recycling = .init(arena.allocator()),
@@ -374,6 +383,7 @@ fn deinit(self: *PageGroup) void {
     }
 
     self.factory.deinit();
+    self.microtask_queue.deinit();
     self._arena.release();
 }
 

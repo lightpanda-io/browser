@@ -38,6 +38,7 @@ pub const Proto = EventTarget;
 _proto: *EventTarget,
 _engine: *Engine,
 _database_id: i64,
+_generation: u32, // the engine's when we were opened, see Engine.deleteAllDatabases
 _name: []const u8,
 _version: i64,
 _txn: ?*IDBTransaction = null, // only set during upgradeneeded
@@ -48,6 +49,7 @@ pub fn init(exec: *Execution, engine: *Engine, database_id: i64, name: []const u
         ._proto = undefined,
         ._engine = engine,
         ._database_id = database_id,
+        ._generation = engine._generation,
         ._name = name,
         ._version = version,
     });
@@ -164,7 +166,7 @@ pub fn transaction(
     options: ?TransactionOptions,
     exec: *Execution,
 ) !*IDBTransaction {
-    if (self._closed) {
+    if (self._closed or self._generation != self._engine._generation) {
         return error.InvalidStateError;
     }
     if (self._txn) |upgrade| {

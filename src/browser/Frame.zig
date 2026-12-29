@@ -296,7 +296,6 @@ page_arena: Allocator,
 // An arena with a lifetime for at least the scope of one Zig invocation from
 // JS. Prefer local_arena where possible. Use call_arena when allocations may
 // need to call back into JS (event dispatch, forEach callback, ....)
-_call_arena: *lp.Arena,
 call_arena: Allocator,
 
 // An arena with a lifetime guaranteed to be for exactly 1 invoking of a Zig
@@ -365,9 +364,6 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     const parent = opts.parent;
 
     const session = page.session;
-    const call_arena = try session.getArena("call_arena");
-    errdefer call_arena.release();
-
     const factory = page.factory;
     const document = (try factory.document(Node.Document.HTMLDocument{
         ._proto = undefined,
@@ -385,8 +381,7 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
         .parent = parent,
         .document = document,
         .window = undefined,
-        ._call_arena = call_arena,
-        .call_arena = call_arena.allocator(),
+        .call_arena = session.browser.env.call_arena,
         .local_arena = session.browser.env.local_arena,
         ._frame_id = frame_id,
         ._session = session,
@@ -425,6 +420,7 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
         ._document = self.document,
         ._location = undefined,
         ._history = .{ ._frame = undefined },
+        ._navigation = try session.getOrCreateNavigation(frame_id),
         ._performance = try .init(factory, page_arena),
         ._screen = screen,
         ._visual_viewport = visual_viewport,
@@ -453,7 +449,6 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
     self.js = try browser.env.createContext(self, .{
         .identity = &page.group.identity,
         .identity_arena = page_arena,
-        .call_arena = self.call_arena,
     });
     errdefer browser.env.destroyContext(self.js);
     self.main_js = self.js;
@@ -580,12 +575,16 @@ pub fn deinit(self: *Frame) void {
     }
 
     self._style_manager.deinit();
-
-    self._call_arena.release();
 }
 
 pub fn handle(self: *const Frame) JS.FrameHandle {
     return .{ .anchor = self.main_js.anchor };
+}
+
+// Its <iframe> left the document, or its popup was closed. The Frame and its
+// realm are kept since JS can still reference the window.
+pub fn isRemoved(self: *const Frame) bool {
+    return self.window._closed and self._session.findFrameByFrameId(self._frame_id) != self;
 }
 
 // The frame of the window that opened `window`, while it has one.
@@ -794,6 +793,10 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
             try URL.resolve(self.page_arena, "", request_url, .{});
         self._requested_url = self.url;
 
+        // The document's scripts run in the parse below. They can free
+        // request_url (often on the call_arena) and change self.url (pushState).
+        const url = self.url;
+
         // even though about:blank navigations may share the same _data_, we
         // have to do this to make sure window.location is at a unique _address_.
         // If we don't do this, multiple window._location will have the same
@@ -884,7 +887,7 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
             .req_id = req_id,
             .frame_id = self._frame_id,
             .loader_id = self._loader_id,
-            .url = request_url,
+            .url = url,
             .timestamp_us = lp.datetime.microTimestamp(.boot),
         });
 
@@ -899,13 +902,13 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
                 .reason = opts.reason,
                 .method = opts.method,
             },
-            .url = request_url,
+            .url = url,
             .timestamp_us = lp.datetime.microTimestamp(.boot),
         });
 
         // An iframe's first about:blank is the entry it was created with, which
         // its first real navigation replaces.
-        if (self.parent == null or opts.reason != .initialFrameNavigation or !URL.isAboutBlank(request_url)) {
+        if (self.parent == null or opts.reason != .initialFrameNavigation or !URL.isAboutBlank(url)) {
             const navigation = session.navigationFor(self);
             navigation._current_navigation_kind = opts.kind;
             try navigation.commitNavigation(self);
@@ -1857,6 +1860,15 @@ pub fn metaRefresh(self: *Frame, target: []const u8) !void {
 
 fn frameHeaderDoneCallback(transfer: *HttpClient.Transfer) !HttpClient.Transfer.HeaderResult {
     var self: *Frame = @ptrCast(@alignCast(transfer.req.ctx));
+
+    // Per HTML §7.4.2.2, HTTP 204 (No Content) and 205 (Reset Content)
+    // responses to a document navigation abort the navigation without
+    // replacing the active document, keeping the current URL and DOM intact.
+    if (transfer.responseStatus()) |status| {
+        if ((status == 204 or status == 205) and self.page.replaces != null) {
+            return error.TransferCanceled;
+        }
+    }
 
     // Commit point for a pending root navigation. The session has been
     // holding the OLD page alive during the round-trip; now that response
@@ -3362,26 +3374,6 @@ fn adoptedSheetsMoved(self: *Frame, shadow: *ShadowRoot) void {
     }
 }
 
-// TreeWalker doesn't enter shadow trees. So when we connect a subtree, this
-// function lets us reach through it. `shadow_roots` is a list to visit (and we
-// might discover new ones while visiting those).
-fn collectShadowReady(self: *Frame, shadow_roots: *std.ArrayList(*ShadowRoot), out: *std.ArrayList(*Node)) !void {
-    var i: usize = 0;
-    while (i < shadow_roots.items.len) : (i += 1) {
-        self.adoptedSheetsMoved(shadow_roots.items[i]);
-        var tw = TreeWalker.FullExcludeSelf.Elements.init(shadow_roots.items[i].asNode(), .{});
-        while (tw.next()) |el| {
-            // Not its scripts: those aren't run from here
-            if (el.is(IFrame) != null or el.is(Element.Html.Style) != null or el.is(Element.Html.Link) != null) {
-                try out.append(self.call_arena, el.asNode());
-            }
-            if (el.hostedShadowRoot(self)) |shadow| {
-                try shadow_roots.append(self.call_arena, shadow);
-            }
-        }
-    }
-}
-
 // The TreeWalker isn't shadow DOM aware, so this is correctly scoped to direct
 // descendants (ids nested under a shadow DOM are owned by that shadow DOM).
 fn unregisterSubtreeIds(node: *Node, id_map: *IdMap) void {
@@ -3898,17 +3890,26 @@ pub fn nodeIsReadySubtree(self: *Frame, node: *Node) !void {
     // Scripts can mutate the tree. Safe to do this since nodeIsReady re-checks
     // connectivity.
     var elements: std.ArrayList(*Node) = .empty;
-    var shadow_roots: std.ArrayList(*ShadowRoot) = .empty;
-    var tw = TreeWalker.Full.Elements.init(node, .{});
-    while (tw.next()) |el| {
-        if (hasReadyWork(el.asNode())) {
+    // TreeWalker doesn't enter shadow trees, so each gets a walker of its own,
+    // run when its host is reached: a host's shadow tree comes before its
+    // children.
+    var walkers: std.ArrayList(TreeWalker.Full.Elements) = .empty;
+    try walkers.append(self.call_arena, .init(node, .{}));
+    while (walkers.items.len > 0) {
+        const in_shadow = walkers.items.len > 1;
+        const el = walkers.items[walkers.items.len - 1].next() orelse {
+            _ = walkers.pop();
+            continue;
+        };
+        const has_ready = if (in_shadow) hasShadowReadyWork(el) else hasReadyWork(el.asNode());
+        if (has_ready) {
             try elements.append(self.call_arena, el.asNode());
         }
         if (el.hostedShadowRoot(self)) |shadow| {
-            try shadow_roots.append(self.call_arena, shadow);
+            self.adoptedSheetsMoved(shadow);
+            try walkers.append(self.call_arena, .init(shadow.asNode(), .{}));
         }
     }
-    try self.collectShadowReady(&shadow_roots, &elements);
     for (elements.items) |el| {
         try self.nodeIsReady(false, el);
     }
@@ -3921,6 +3922,14 @@ fn hasReadyWork(node: *Node) bool {
     return switch (el.getTag()) {
         // base: its Build.connected
         .script, .iframe, .meta, .link, .style, .base => true,
+        else => false,
+    };
+}
+
+// A <meta> or <base> has no effect in a shadow tree.
+fn hasShadowReadyWork(el: *Element) bool {
+    return switch (el.getTag()) {
+        .script, .iframe, .link, .style => true,
         else => false,
     };
 }

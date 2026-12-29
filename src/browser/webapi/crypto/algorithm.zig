@@ -52,6 +52,27 @@ pub const Hash = union(enum) {
     }
 };
 
+/// HmacKeyGenParams and HmacImportParams, which have the same members.
+/// https://developer.mozilla.org/en-US/docs/Web/API/HmacKeyGenParams
+pub const HmacParams = struct {
+    /// Checked by fromJs: its canonical name is known.
+    hash: Hash,
+    /// In bits, null when absent, 0 for null. Converted by fromJs, as it can
+    /// run the page's valueOf: nothing may do so once an operation has read
+    /// the key's bytes.
+    length: ?u32,
+    /// Always HMAC.
+    name: []const u8,
+
+    /// The members are converted first, then the hash is checked.
+    fn fromJs(value: js.Value, name: []const u8, local: *const js.Local) !HmacParams {
+        const params = try convert(struct { hash: Hash, length: ?js.Value = null, name: []const u8 }, value, name, local);
+        const length = try rangeMember(u32, params.length, local);
+        _ = try params.hash.canonical(local);
+        return .{ .hash = params.hash, .length = length, .name = params.name };
+    }
+};
+
 /// Algorithm for `generateKey()`, normalized as the spec does: its name picks
 /// the algorithm (an unknown one is NotSupportedError), then the value is
 /// converted to that algorithm's params dictionary (a TypeError without a
@@ -63,7 +84,7 @@ pub const Init = union(enum) {
     rsa_hashed_key_gen: RsaHashedKeyGen,
     ec_key_gen: EcKeyGen,
     /// For HMAC: pass an HmacKeyGenParams object.
-    hmac_key_gen: HmacKeyGen,
+    hmac_key_gen: HmacParams,
     /// For AES variants: pass an AesKeyGenParams object.
     aes_key_gen: AesKeyGen,
     /// An algorithm whose params are just its name (Ed25519, X25519, Ed448,
@@ -81,9 +102,7 @@ pub const Init = union(enum) {
             return .{ .ec_key_gen = try convert(EcKeyGen, value, name, local) };
         }
         if (isOneOf(name, &.{"HMAC"})) {
-            const params = try convert(HmacKeyGen, value, name, local);
-            _ = try params.hash.canonical(local);
-            return .{ .hmac_key_gen = params };
+            return .{ .hmac_key_gen = try HmacParams.fromJs(value, name, local) };
         }
         if (isOneOf(name, &.{ "AES-CTR", "AES-CBC", "AES-GCM", "AES-KW" })) {
             return .{ .aes_key_gen = try convert(AesKeyGen, value, name, local) };
@@ -117,17 +136,6 @@ pub const Init = union(enum) {
         namedCurve: []const u8,
     };
 
-    /// https://developer.mozilla.org/en-US/docs/Web/API/HmacKeyGenParams
-    pub const HmacKeyGen = struct {
-        /// Its also possible to pass this in an object.
-        hash: Hash,
-        /// If omitted, default is the block size of the chosen hash function.
-        /// An [EnforceRange] unsigned long, kept as a value for HMAC.lengthParam,
-        /// which converts null to 0 as WebIDL does rather than to no length.
-        length: ?js.Value = null,
-        /// Always HMAC.
-        name: []const u8,
-    };
     const EcdhKeyDeriveParams = struct {
         /// ECDH or X25519.
         name: []const u8,
@@ -195,9 +203,7 @@ pub const Derive = union(enum) {
 /// has no key length, so it's NotSupportedError.
 pub const DerivedKey = union(enum) {
     aes: struct { length: js.EnforceRange(u16), name: []const u8 },
-    /// `length` converted as Import.hmac's is (HMAC.lengthParam): null when
-    /// absent, 0 for null.
-    hmac: struct { hash: Hash, length: ?u32, name: []const u8 },
+    hmac: HmacParams,
     /// HKDF or PBKDF2, whose key length is null: the whole derivation.
     named: []const u8,
 
@@ -207,10 +213,7 @@ pub const DerivedKey = union(enum) {
             return .{ .aes = try convert(@FieldType(DerivedKey, "aes"), value, name, local) };
         }
         if (isOneOf(name, &.{"HMAC"})) {
-            const params = try convert(struct { hash: Hash, length: ?js.Value = null, name: []const u8 }, value, name, local);
-            const length = try rangeMember(u32, params.length, local);
-            _ = try params.hash.canonical(local);
-            return .{ .hmac = .{ .hash = params.hash, .length = length, .name = params.name } };
+            return .{ .hmac = try HmacParams.fromJs(value, name, local) };
         }
         if (isOneOf(name, &.{ "HKDF", "PBKDF2" })) {
             return .{ .named = name };
@@ -225,12 +228,7 @@ pub const DerivedKey = union(enum) {
 /// unknown); EC a namedCurve; the others only their name.
 pub const Import = union(enum) {
     rsa: struct { hash: Hash, name: []const u8 },
-    hmac: struct {
-        hash: Hash,
-        /// As HmacKeyGen's, converted by HMAC.lengthParam.
-        length: ?js.Value = null,
-        name: []const u8,
-    },
+    hmac: HmacParams,
     ec: struct { name: []const u8, namedCurve: []const u8 },
     /// AES, HKDF, PBKDF2, Ed25519, X25519, Ed448, X448.
     named: []const u8,
@@ -243,9 +241,7 @@ pub const Import = union(enum) {
             return .{ .rsa = params };
         }
         if (isOneOf(name, &.{"HMAC"})) {
-            const params = try convert(@FieldType(Import, "hmac"), value, name, local);
-            _ = try params.hash.canonical(local);
-            return .{ .hmac = params };
+            return .{ .hmac = try HmacParams.fromJs(value, name, local) };
         }
         if (isOneOf(name, &.{ "ECDSA", "ECDH" })) {
             return .{ .ec = try convert(@FieldType(Import, "ec"), value, name, local) };
@@ -282,8 +278,8 @@ pub const Import = union(enum) {
         };
     }
 
-    /// The unconverted `length` of an HMAC import (HMAC.lengthParam).
-    pub fn length(self: Import) ?js.Value {
+    /// The `length` of an HMAC import, in bits.
+    pub fn length(self: Import) ?u32 {
         return switch (self) {
             .hmac => |h| h.length,
             else => null,

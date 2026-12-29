@@ -248,6 +248,7 @@ pub fn collectStructuredData(
     var tw = TreeWalker.Full.init(root, .{});
     while (tw.next()) |node| {
         const el = node.is(Element) orelse continue;
+        if (el._namespace != .html) continue;
 
         // Top-level items; the ones with itemprop are values of another item.
         if (isItem(el) and !el.hasAttributeSafe(comptime .wrap("itemprop"))) {
@@ -742,9 +743,14 @@ fn findProperty(props: []const Property, key: []const u8) ?[]const u8 {
 
 test "structured_data: json-ld" {
     const data = try testStructuredData(
+        \\<svg>
+        \\<script type="application/ld+json">{"@type":"ImageObject"}</script>
+        \\<foreignObject>
         \\<script type="application/ld+json">
         \\{"@context":"https://schema.org","@type":"Article","headline":"Test"}
         \\</script>
+        \\</foreignObject>
+        \\</svg>
     );
     defer testing.test_session.closeAllPages();
 
@@ -935,14 +941,17 @@ test "structured_data: meta tags" {
         \\<meta name="author" content="Test Author">
         \\<meta name="keywords" content="test, example">
         \\<meta name="robots" content="index, follow">
+        \\<svg><title>Search</title></svg>
     );
     defer testing.test_session.closeAllPages();
 
-    try testing.expectEqual("Page Title", findProperty(data.meta, "title").?);
-    try testing.expectEqual("A test page", findProperty(data.meta, "description").?);
-    try testing.expectEqual("Test Author", findProperty(data.meta, "author").?);
-    try testing.expectEqual("test, example", findProperty(data.meta, "keywords").?);
-    try testing.expectEqual("index, follow", findProperty(data.meta, "robots").?);
+    try testing.expectJson(.{ .meta = .{
+        .title = "Page Title",
+        .description = "A test page",
+        .author = "Test Author",
+        .keywords = "test, example",
+        .robots = "index, follow",
+    } }, data);
 }
 
 test "structured_data: link elements" {

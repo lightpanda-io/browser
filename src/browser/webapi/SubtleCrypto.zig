@@ -220,9 +220,8 @@ fn importNormalized(
             return AES.importJwk(name, jwk, extractable, key_usages, exec);
         }
         if (eqlIgnoreCase(name, "HMAC")) {
-            const length = try HMAC.lengthParam(algo.length(), local);
             const hash_name = (try algo.hash(local)).?;
-            return HMAC.importJwk(hash_name, jwk, length, extractable, key_usages, exec);
+            return HMAC.importJwk(hash_name, jwk, algo.length(), extractable, key_usages, exec);
         }
         // HKDF and PBKDF2 keys only come in "raw".
         log.debug(.not_implemented, "SubtleCrypto.importKey", .{ .name = name, .format = format });
@@ -263,9 +262,8 @@ fn importNormalized(
         }
     }
     if (eqlIgnoreCase(name, "HMAC")) {
-        const length = try HMAC.lengthParam(algo.length(), local);
         const hash_name = (try algo.hash(local)).?;
-        return HMAC.import(hash_name, raw, length, extractable, key_usages, exec);
+        return HMAC.import(hash_name, raw, algo.length(), extractable, key_usages, exec);
     }
 
     log.debug(.not_implemented, "SubtleCrypto.importKey", .{ .name = name });

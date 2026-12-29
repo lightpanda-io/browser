@@ -75,7 +75,6 @@ _identity: JS.Identity,
 _http_owner: HttpClient.Owner,
 
 arena: Allocator,
-_call_arena: *lp.Arena,
 call_arena: Allocator,
 local_arena: Allocator,
 url: [:0]const u8,
@@ -145,9 +144,6 @@ pub fn init(
 ) !*@TypeOf(leaf_value) {
     const session = frame._session;
 
-    const call_arena = try session.getArena("WorkerGlobalScope.call_arena");
-    errdefer call_arena.release();
-
     const factory = frame._factory;
     const leaf = try Factory.chainedWithAllocator(arena, .{
         EventTarget{ ._type = .worker_global_scope },
@@ -157,8 +153,7 @@ pub fn init(
             .origin = frame.origin,
             ._secure_context = tag == .service or frame.isSecureContext(),
             .js = undefined,
-            ._call_arena = call_arena,
-            .call_arena = call_arena.allocator(),
+            .call_arena = session.browser.env.call_arena,
             .local_arena = session.browser.env.local_arena,
             ._frame = frame.handle(),
             .page = frame.page,
@@ -192,7 +187,6 @@ pub fn init(
     );
 
     self.js = try session.browser.env.createWorkerContext(self, .{
-        .call_arena = call_arena.allocator(),
         .identity_arena = arena,
         .identity = &self._identity,
     });
@@ -230,7 +224,6 @@ pub fn deinit(self: *WorkerGlobalScope) void {
 
     page.revokeBlobUrlsFor(self._frame_id);
     browser.env.destroyContext(self.js);
-    self._call_arena.release();
 }
 
 pub fn base(self: *const WorkerGlobalScope) [:0]const u8 {
@@ -443,9 +436,9 @@ pub fn reportException(self: *WorkerGlobalScope, thrown: JS.Thrown) !void {
     }
 
     // See Window.reportException: keeps the call_arena alive while reporting.
-    const call_depth = self.js.call_depth;
-    self.js.call_depth = call_depth + 1;
-    defer self.js.call_depth = call_depth;
+    const env = self.js.env;
+    env.call_depth += 1;
+    defer env.call_depth -= 1;
 
     self.page.recordJsError(error.JsException);
     self.page.status.noteException(err.toStringSlice() catch "");

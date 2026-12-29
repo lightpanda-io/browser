@@ -17,11 +17,15 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
-const NavigationState = @import("root.zig").NavigationState;
+
+const js = @import("../../js/js.zig");
+const Frame = @import("../../Frame.zig");
+
 const Event = @import("../Event.zig");
 const EventTarget = @import("../EventTarget.zig");
-const Frame = @import("../../Frame.zig");
-const js = @import("../../js/js.zig");
+
+const Navigation = @import("Navigation.zig");
+const NavigationState = @import("root.zig").NavigationState;
 
 const NavigationHistoryEntry = @This();
 
@@ -29,6 +33,7 @@ pub const Proto = EventTarget;
 
 // https://developer.mozilla.org/en-US/docs/Web/API/NavigationHistoryEntry
 _proto: *EventTarget,
+_navigation: *Navigation,
 _id: []const u8,
 _key: []const u8,
 _url: ?[:0]const u8,
@@ -42,14 +47,20 @@ pub fn asEventTarget(self: *NavigationHistoryEntry) *EventTarget {
     return self._proto;
 }
 
-pub fn id(self: *const NavigationHistoryEntry) []const u8 {
+// Null once the entry's frame is removed: its getters then return empty values.
+fn targetFrame(self: *const NavigationHistoryEntry, running: *Frame) ?*Frame {
+    return self._navigation.targetFrame(running);
+}
+
+fn id(self: *const NavigationHistoryEntry, frame: *Frame) []const u8 {
+    if (self.targetFrame(frame) == null) {
+        return "";
+    }
     return self._id;
 }
 
 pub fn index(self: *const NavigationHistoryEntry, frame: *Frame) i32 {
-    const navigation = frame._session.navigationFor(frame);
-
-    for (navigation._entries.items, 0..) |entry, i| {
+    for (self._navigation.entries(frame), 0..) |entry, i| {
         if (std.mem.eql(u8, entry._id, self._id)) {
             return @intCast(i);
         }
@@ -58,7 +69,10 @@ pub fn index(self: *const NavigationHistoryEntry, frame: *Frame) i32 {
     return -1;
 }
 
-pub fn key(self: *const NavigationHistoryEntry) []const u8 {
+fn key(self: *const NavigationHistoryEntry, frame: *Frame) []const u8 {
+    if (self.targetFrame(frame) == null) {
+        return "";
+    }
     return self._key;
 }
 
@@ -70,7 +84,11 @@ pub fn sameDocument(self: *const NavigationHistoryEntry, frame: *Frame) bool {
     return self._document_id == frame._history_document_id;
 }
 
-pub fn url(self: *const NavigationHistoryEntry) ?[:0]const u8 {
+fn url(self: *const NavigationHistoryEntry, frame: *Frame) ?[:0]const u8 {
+    if (self.targetFrame(frame) == null) {
+        // The spec says null. Chrome returns an empty string.
+        return "";
+    }
     return self._url;
 }
 
@@ -85,6 +103,9 @@ pub fn navigationState(self: *const NavigationHistoryEntry) ?[]const u8 {
 const StateReturn = union(enum) { value: ?js.Value, undefined: void };
 
 pub fn getState(self: *const NavigationHistoryEntry, frame: *Frame) !StateReturn {
+    if (self.targetFrame(frame) == null) {
+        return .undefined;
+    }
     const state = self.navigationState() orelse return .undefined;
     return .{ .value = try frame.js.local.?.parseJSON(state) };
 }
@@ -107,7 +128,12 @@ pub const JsApi = struct {
     pub const id = bridge.accessor(NavigationHistoryEntry.id, null, .{});
     pub const index = bridge.accessor(NavigationHistoryEntry.index, null, .{});
     pub const key = bridge.accessor(NavigationHistoryEntry.key, null, .{});
-    pub const sameDocument = bridge.accessor(NavigationHistoryEntry.sameDocument, null, .{});
+    pub const sameDocument = bridge.accessor(struct {
+        fn wrap(self: *const NavigationHistoryEntry, frame: *Frame) bool {
+            const target = self.targetFrame(frame) orelse return false;
+            return self.sameDocument(target);
+        }
+    }.wrap, null, .{});
     pub const url = bridge.accessor(NavigationHistoryEntry.url, null, .{});
     pub const getState = bridge.function(NavigationHistoryEntry.getState, .{});
     pub const ondispose = EventTarget.handlerAccessor(NavigationHistoryEntry, "dispose");

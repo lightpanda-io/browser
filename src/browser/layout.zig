@@ -773,7 +773,7 @@ pub const RowSpace = struct {
 pub fn rowSpace(self: *Element, owner: *Frame) ?RowSpace {
     const style_manager = &owner._style_manager;
     const row = style_manager.flexRow(self) orelse return null;
-    if (row.wraps and row.justify == .start) {
+    if (row.wraps and row.justify == .flex_start) {
         return null;
     }
     const fit = rowFit(self, owner);
@@ -785,11 +785,12 @@ pub fn rowSpace(self: *Element, owner: *Frame) ?RowSpace {
     }
     const space = fit - 1;
     return switch (row.justify) {
-        .start => null,
-        .center, .end => .{ .lead = space },
+        .flex_start => null,
+        .center, .flex_end => .{ .lead = space },
         .space_between => .{ .between = space },
         .space_around => .{ .lead = space / 2, .between = space },
         .space_evenly => .{ .lead = space, .between = space },
+        .start, .end, .left, .right => unreachable, // see flexRow
     };
 }
 
@@ -806,7 +807,7 @@ fn rowFit(self: *Element, owner: *Frame) f64 {
     }
     const row = style_manager.flexRow(self) orelse return 0;
     const wraps = row.wraps;
-    if (wraps and row.justify == .start) {
+    if (wraps and row.justify == .flex_start) {
         // Nothing to shrink, and measuring its items (often many) would
         // only find their auto margins: they don't size each other
         style_manager.layout_memo.setCacheLayout(self, .row_fit, 0);
@@ -858,12 +859,13 @@ fn rowFit(self: *Element, owner: *Frame) f64 {
             break :blk -(free / autos);
         }
         const space = switch (row.justify) {
-            .start => break :blk 0,
+            .flex_start => break :blk 0,
             .center => free / 2,
-            .end => free,
+            .flex_end => free,
             .space_between => if (count > 1) free / (count - 1) else break :blk 0,
             .space_around => free / count,
             .space_evenly => free / (count + 1),
+            .start, .end, .left, .right => unreachable, // see flexRow
         };
         break :blk 1 + space;
     };
@@ -1291,19 +1293,43 @@ pub fn wrappedLeft(el: *Element, row: *Element, owner: *Frame) ?f64 {
     }
     const line = item.line;
     const free = @max(0, item.available - line.width);
-    if (line.autos > 0) {
-        const left_auto: f64 = @floatFromInt(@intFromBool(style_manager.margin(el, .left) == .auto));
-        return s.left + free * (s.autos_before + left_auto) / line.autos;
-    }
     const row_style = style_manager.flexRow(row) orelse return s.left;
-    return s.left + switch (row_style.justify) {
-        .start => @as(f64, 0),
-        .center => free / 2,
-        .end => free,
-        .space_between => if (line.count > 1) free * s.index / (line.count - 1) else 0,
-        .space_evenly => free * (s.index + 1) / (line.count + 1),
-        .space_around => free * (s.index + 0.5) / line.count,
+    const from_start = s.left + blk: {
+        if (line.autos > 0) {
+            const start_auto: f64 = @floatFromInt(@intFromBool(startMarginAuto(el, row_style.reversed, owner)));
+            break :blk free * (s.autos_before + start_auto) / line.autos;
+        }
+        break :blk switch (row_style.justify) {
+            .flex_start => @as(f64, 0),
+            .center => free / 2,
+            .flex_end => free,
+            .space_between => if (line.count > 1) free * s.index / (line.count - 1) else 0,
+            .space_evenly => free * (s.index + 1) / (line.count + 1),
+            .space_around => free * (s.index + 0.5) / line.count,
+            .start, .end, .left, .right => unreachable, // see flexRow
+        };
     };
+    if (row_style.reversed == false) {
+        return from_start;
+    }
+    return item.available - from_start - boxWidth(el, owner) - flexItemMargins(el, item.available, style_manager);
+}
+
+/// Whether the margin on the side a flex row's items start from is auto.
+pub fn startMarginAuto(el: *Element, reversed: bool, owner: *Frame) bool {
+    const style_manager = &owner._style_manager;
+    const margin = if (reversed) style_manager.margin(el, .right) else style_manager.margin(el, .left);
+    return margin == .auto and style_manager.takesMargins(el);
+}
+
+/// The left edge of a child of a flex row whose items start from the right,
+/// `from_start` away from there. A display: contents child has no box: it's
+/// put where its children start, and theirs are from there.
+pub noinline fn reversedLeft(el: *Element, parent: *Element, from_start: f64, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const start = if (style_manager.generatesBox(parent)) innerWidth(parent, owner) else 0;
+    const outer = if (style_manager.generatesBox(el)) boxWidth(el, owner) + inlineMargins(el, owner) else 0;
+    return start - from_start - outer;
 }
 
 // The next child of a flex row that is one of its items: rendered and in flow.
@@ -1542,6 +1568,14 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     }
     const fill = StyleManager.fill_check.enter(style_manager);
     defer StyleManager.fill_check.exit(fill);
+
+    if (mode != .scrollable) {
+        if (self.is(Element.Html.Select)) |select| {
+            const width = select.naturalSize(.width, style_manager.computedFontSize(self), owner);
+            style_manager.layout_memo.setCacheLayout(self, kind, width);
+            return width;
+        }
+    }
 
     const child_flow = style_manager.childFlow(self);
     const in_row = child_flow != .block;
@@ -1873,7 +1907,12 @@ pub fn scrollSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f6
     const reach = positionedReach(self, owner);
     return switch (axis) {
         .width => @max(boxWidth(self, owner), contentWidth(self, .scrollable, owner) + padding, reach.x),
-        .height => @max(boxHeight(self, owner), contentHeight(self, owner) + padding, reach.y),
+        .height => blk: {
+            // A list box scrolls through its options, whatever its rows
+            const select = self.is(Element.Html.Select);
+            const content = if (select != null and select.?.isMenuList() == false) childrenHeight(self, owner) else contentHeight(self, owner);
+            break :blk @max(boxHeight(self, owner), content + padding, reach.y);
+        },
     };
 }
 
@@ -2383,7 +2422,7 @@ fn columnShifts(el: *Element, role: StyleManager.FlowRole, justify: StyleManager
         else => {},
     }
     const autos = style_manager.autoBlockMargins(el);
-    const shifts = justify != .start or auto_above.* or autos.top;
+    const shifts = justify != .flex_start or auto_above.* or autos.top;
     auto_above.* = auto_above.* or autos.top or autos.bottom;
     return shifts;
 }
@@ -2400,9 +2439,10 @@ noinline fn mainShift(self: *Element, column: *Element, owner: *Frame) f64 {
         const above, const below = blockMargins(self, owner);
         const free = inner - above - boxHeight(self, owner) - below;
         return switch (justify) {
-            .start, .space_between => 0,
+            .flex_start, .space_between => 0,
             .center, .space_around, .space_evenly => free / 2,
-            .end => free,
+            .flex_end => free,
+            .start, .end, .left, .right => unreachable, // see flexColumnJustify
         };
     }
     const free = inner - contentHeight(column, owner);
@@ -2411,7 +2451,7 @@ noinline fn mainShift(self: *Element, column: *Element, owner: *Frame) f64 {
         // back to the start
         return switch (justify) {
             .center => free / 2,
-            .end => free,
+            .flex_end => free,
             else => 0,
         };
     }
@@ -2446,12 +2486,13 @@ noinline fn mainShift(self: *Element, column: *Element, owner: *Frame) f64 {
         return free * autos_above / autos;
     }
     return switch (justify) {
-        .start => 0,
+        .flex_start => 0,
         .center => free / 2,
-        .end => free,
+        .flex_end => free,
         .space_between => if (items > 1) free * before / (items - 1) else 0,
         .space_around => free * (before + 0.5) / items,
         .space_evenly => free * (before + 1) / (items + 1),
+        .start, .end, .left, .right => unreachable, // see flexColumnJustify
     };
 }
 
@@ -3454,7 +3495,7 @@ fn clampHeight(self: *Element, height: f64, edges: Edges, owner: *Frame) f64 {
     return clamped;
 }
 
-/// The height the children take
+/// The height the children take, or a select's own: its options don't size it
 pub fn contentHeight(self: *Element, owner: *Frame) f64 {
     if (comptime lp.IS_DEBUG) {
         if (StyleManager.Oracle.top(owner)) |oracle| {
@@ -3475,6 +3516,13 @@ pub fn contentHeight(self: *Element, owner: *Frame) f64 {
 
 // contentHeight, without the memo: the caller caches it
 fn measureContentHeight(self: *Element, owner: *Frame) f64 {
+    if (self.is(Element.Html.Select)) |select| {
+        return select.naturalSize(.height, owner._style_manager.computedFontSize(self), owner);
+    }
+    return childrenHeight(self, owner);
+}
+
+fn childrenHeight(self: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
 
     if (style_manager.flexRow(self)) |row| {

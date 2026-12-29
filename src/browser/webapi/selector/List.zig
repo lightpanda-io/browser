@@ -683,6 +683,19 @@ fn attributeContainsWord(value: []const u8, word: []const u8) bool {
     return false;
 }
 
+// What Chrome shows a focus ring on even after a mouse press: a text or date
+// field, a select, a textarea, an editing host.
+fn showsMouseFocus(el: *Node.Element) bool {
+    if (el.is(Node.Element.Html.Input)) |input| {
+        return switch (input._input_type) {
+            .text, .password, .email, .url, .tel, .search, .number => true,
+            .date, .time, .@"datetime-local", .month, .week => true,
+            else => false,
+        };
+    }
+    return el.is(Node.Element.Html.TextArea) != null or el.is(Node.Element.Html.Select) != null or el.isEditable();
+}
+
 // https://html.spec.whatwg.org/multipage/semantics-other.html#selector-read-write
 fn isReadWrite(el: *Node.Element) bool {
     if (el.is(Node.Element.Html.Input)) |input| {
@@ -837,7 +850,11 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, ctx: Cont
             const active = doc._active_element orelse return false;
             return node.contains(active.asNode());
         },
-        .focus_visible => return false,
+        .focus_visible => {
+            const doc = node.ownerDocument(frame) orelse return false;
+            const active = doc._active_element orelse return false;
+            return active == el and (doc._mouse_focus == false or showsMouseFocus(el));
+        },
 
         // Link states. In a headless browser no link is ever visited, so
         // :link matches every hyperlink (a or area with an href attribute)

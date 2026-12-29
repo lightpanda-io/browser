@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- History and Navigation methods act on their own window, whatever realm the
+     method was taken from, and do nothing once that window's frame is removed. -->
+
+<script>
+  function loadFrame() {
+    return new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.onload = () => {
+        // Skip the load of the initial about:blank document.
+        if (frame.contentWindow.location.pathname !== '/echo_method') return;
+        frame.onload = null;
+        resolve(frame);
+      };
+      frame.src = '/echo_method';
+      document.body.appendChild(frame);
+    });
+  }
+
+  function loaded(frame) {
+    return new Promise((resolve) => {
+      frame.onload = () => {
+        frame.onload = null;
+        resolve();
+      };
+    });
+  }
+</script>
+
+<!-- One block: Chrome's history is joint across frames, so blocks running at
+     the same time would traverse each other's entries. -->
+<script id=borrowed_traversal type=module>
+  {
+    const state = await testing.async();
+    const start = location.href;
+    const frame = await loadFrame();
+    const w = frame.contentWindow;
+    const N = Navigation.prototype;
+    const H = History.prototype;
+    const own_navigation = (win) => Object.getOwnPropertyDescriptor(win, 'navigation').get;
+
+    const getters = [
+      own_navigation(w).call(window) === navigation,
+      own_navigation(window).call(w) === w.navigation,
+    ];
+
+    let top_pops = 0;
+    const count = () => { top_pops += 1; };
+    window.addEventListener('popstate', count);
+    const traverse = (method, ...args) => new Promise((resolve) => {
+      w.addEventListener('popstate', () => resolve(w.location.hash), { once: true });
+      method.apply(w.history, args);
+    });
+
+    w.history.pushState(null, '', '#a');
+    w.history.pushState(null, '', '#b');
+    const history_hashes = [
+      await traverse(H.back),
+      await traverse(H.forward),
+      await traverse(H.go, -2),
+    ];
+
+    const hashes = [];
+    const step = async (result) => {
+      const realm = result.committed instanceof w.Promise && result.finished instanceof w.Promise;
+      await result.finished;
+      hashes.push([w.location.hash, realm]);
+    };
+    await step(N.navigate.call(w.navigation, '#c'));
+    await step(N.navigate.call(w.navigation, '#d'));
+    await step(N.back.call(w.navigation));
+    await step(N.forward.call(w.navigation));
+    await step(N.traverseTo.call(w.navigation, w.navigation.entries()[0].key));
+    N.updateCurrentEntry.call(w.navigation, { state: 'child' });
+    const entry_states = [w.navigation.currentEntry.getState(), navigation.currentEntry.getState()];
+    window.removeEventListener('popstate', count);
+
+    const E = NavigationHistoryEntry.prototype;
+    const get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+    const entries = w.navigation.entries();
+    const entry_getters = [entries[1], entries[2]].map((e) => [get(E, 'index').call(e), get(E, 'sameDocument').call(e)]);
+
+    // Rejected, not thrown.
+    const failed = [];
+    for (const result of [w.navigation.traverseTo('nope'), N.back.call(w.navigation), N.navigate.call(w.navigation, 'http://[')]) {
+      const name = (e) => e instanceof w.DOMException ? e.name : 'other realm';
+      failed.push([await result.committed.catch(name), await result.finished.catch(name)].join());
+    }
+
+    // To another document, relative to the iframe's.
+    let load = loaded(frame);
+    N.navigate.call(w.navigation, '/echo_method?navigated');
+    await load;
+    const navigated = w.location.search;
+
+    load = loaded(frame);
+    w.marker = 1;
+    N.reload.call(w.navigation);
+    await load;
+    const reloaded = [w.location.search, w.marker];
+
+    load = loaded(frame);
+    w.marker = 1;
+    H.go.call(w.history, 0);
+    await load;
+    const gone = [w.location.search, w.marker];
+
+    state.resolve();
+    await state.done(() => {
+      testing.expectEqual([true, true], getters);
+      testing.expectEqual(['#a', '#b', ''], history_hashes);
+      testing.expectEqual([['#c', true], ['#d', true], ['#c', true], ['#d', true], ['', true]], hashes);
+      testing.expectEqual(['child', undefined], entry_states);
+      testing.expectEqual([[1, true], [2, true]], entry_getters);
+      testing.expectEqual(['InvalidStateError,InvalidStateError', 'InvalidStateError,InvalidStateError', 'SyntaxError,SyntaxError'], failed);
+      testing.expectEqual('?navigated', navigated);
+      testing.expectEqual(['?navigated', undefined], reloaded);
+      testing.expectEqual(['?navigated', undefined], gone);
+      testing.expectEqual(0, top_pops);
+      testing.expectEqual(start, location.href);
+    });
+  }
+</script>
+
+<script id=removed_window type=module>
+  {
+    const state = await testing.async();
+    const start = location.href;
+    const results = [];
+    const child_promises = [];
+    for (const lender of ['own', 'top']) {
+      const frame = await loadFrame();
+      const w = frame.contentWindow;
+      const nav = w.navigation;
+      const hist = w.history;
+      nav.updateCurrentEntry({ state: 'kept' });
+      const kept = nav.currentEntry;
+      const key = kept.key;
+      const N = (lender === 'own' ? w : window).Navigation.prototype;
+      const H = (lender === 'own' ? w : window).History.prototype;
+      const E = (lender === 'own' ? w : window).NavigationHistoryEntry.prototype;
+      const ChildPromise = w.Promise;
+      const get = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+      frame.remove();
+
+      const thrown = (fn) => {
+        try {
+          fn();
+          return 'ok';
+        } catch (e) {
+          return e.name;
+        }
+      };
+      const rejected = async (result) => {
+        const name = (e) => e.name;
+        return [await result.committed.catch(name), await result.finished.catch(name)].join();
+      };
+      const reload = N.reload.call(nav);
+      reload.committed.catch(() => {});
+      child_promises.push(reload.finished instanceof ChildPromise);
+      results.push({
+        same: w.navigation === nav,
+        history: [
+          thrown(() => H.back.call(hist)),
+          thrown(() => H.forward.call(hist)),
+          thrown(() => H.go.call(hist)),
+          thrown(() => get(H, 'length').call(hist)),
+        ],
+        entry: get(N, 'currentEntry').call(nav),
+        entries: N.entries.call(nav).length,
+        can_go: [get(N, 'canGoBack').call(nav), get(N, 'canGoForward').call(nav)],
+        activation: get(N, 'activation').call(nav),
+        kept: ['url', 'key', 'id', 'index', 'sameDocument'].map((name) => get(E, name).call(kept)),
+        kept_state: E.getState.call(kept),
+        update: thrown(() => N.updateCurrentEntry.call(nav, { state: 1 })),
+        methods: [
+          await rejected(N.navigate.call(nav, '#x')),
+          await rejected(N.back.call(nav)),
+          await rejected(N.forward.call(nav)),
+          await rejected(N.reload.call(nav)),
+          await rejected(N.traverseTo.call(nav, key)),
+        ],
+      });
+    }
+
+    state.resolve();
+    await state.done(() => {
+      const security = 'SecurityError';
+      const invalid = 'InvalidStateError,InvalidStateError';
+      const expected = {
+        same: true,
+        history: [security, security, security, security],
+        entry: null,
+        entries: 0,
+        can_go: [false, false],
+        activation: null,
+        kept: ['', '', '', -1, false],
+        kept_state: undefined,
+        update: 'InvalidStateError',
+        methods: [invalid, invalid, invalid, invalid, invalid],
+      };
+      testing.expectEqual(expected, results[0]);
+      testing.expectEqual(expected, results[1]);
+      testing.expectEqual(true, child_promises[0]);
+      testing.diverges("a borrowed method on a removed window rejects in the caller's realm", () => {
+        testing.expectEqual(false, child_promises[1]);
+      });
+      testing.expectEqual(start, location.href);
+    });
+  }
+</script>

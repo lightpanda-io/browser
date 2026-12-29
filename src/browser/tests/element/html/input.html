@@ -264,6 +264,46 @@
   }
 </script>
 
+<script id="select_event_on_change" type=module>
+  // A select event when the selection APIs change the selection, not when
+  // they leave it as it is or a value is set (Chrome's)
+  const state = await testing.async();
+  // Chrome fires it after a frame
+  const tick = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve))));
+  const fired = [];
+  for (const el of [document.createElement('input'), document.createElement('textarea')]) {
+    el.value = 'foobar';
+    let count = 0;
+    el.addEventListener('select', () => count++);
+    const step = async (name, action) => {
+      action();
+      await tick();
+      fired.push(name + ':' + count);
+      count = 0;
+    };
+    await step('value', () => el.value = 'abcdef');
+    await step('select', () => el.select());
+    await step('select again', () => el.select());
+    await step('direction', () => el.selectionDirection = 'backward');
+    await step('direction again', () => el.selectionDirection = 'backward');
+    await step('range', () => el.setSelectionRange(1, 1));
+    await step('range again', () => el.setSelectionRange(1, 1));
+    await step('start', () => el.selectionStart = 2);
+    await step('end', () => el.selectionEnd = 1000);
+    await step('rangeText, same selection', () => el.setRangeText('x', el.value.length, el.value.length));
+    await step('rangeText', () => el.setRangeText('y', 0, 1, 'select'));
+    await step('two changes', () => { el.selectionStart = 1; el.selectionEnd = 3; });
+    // setting a value leaves the caret at its end
+    await step('rangeText, fewer bytes', () => { el.value = 'éabc'; el.setRangeText('e', 0, 1); });
+    await step('rangeText, same bytes', () => { el.value = 'ab'; el.setRangeText('é', 0, 2, 'end'); });
+  }
+  state.resolve(fired.join(','));
+  await state.done((result) => {
+    const one = 'value:0,select:1,select again:0,direction:1,direction again:0,range:1,range again:0,start:1,end:1,rangeText, same selection:0,rangeText:1,two changes:2,rangeText, fewer bytes:0,rangeText, same bytes:1';
+    testing.expectEqual(one + ',' + one, result);
+  });
+</script>
+
 <script id="defaultChecked">
   testing.expectEqual(true, $('#check1').defaultChecked)
   testing.expectEqual(false, $('#check2').defaultChecked)
@@ -746,5 +786,31 @@
     testing.expectEqual('é|1|1', state());
     input.setRangeText('X');
     testing.expectEqual('éX|1|1', state());
+  }
+</script>
+
+<script id="focus_visible_type_change">
+  {
+    // A script focus with no mouse press matches :focus-visible, and an input
+    // keeps focus and :focus-visible through a type change, as in Chrome.
+    const states = [];
+    for (const [from, to] of [['button', 'text'], ['text', 'checkbox'], ['range', 'text']]) {
+      const input = document.createElement('input');
+      input.type = from;
+      document.body.appendChild(input);
+      let events = 0;
+      input.addEventListener('focus', () => events++);
+      input.addEventListener('blur', () => events++);
+      input.focus();
+      const before = input.matches(':focus-visible');
+      input.type = to;
+      states.push(`${from}>${to}:${before},${document.activeElement === input},${input.matches(':focus-visible')},${events}`);
+      input.blur();
+      states.push(`${input.matches(':focus')},${input.matches(':focus-visible')}`);
+      input.remove();
+    }
+    testing.expectEqual('button>text:true,true,true,1|false,false|text>checkbox:true,true,true,1|false,false|range>text:true,true,true,1|false,false', states.join('|'));
+    // A detached element or nothing focused never matches
+    testing.expectEqual(0, document.querySelectorAll(':focus-visible').length);
   }
 </script>

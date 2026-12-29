@@ -39,7 +39,7 @@ const Self = @This();
 
 dom_node: *Node,
 registry: Registry,
-frame: *Frame, // we never visit iframes, every node we visit is in the same frame as dom_node
+frame: *Frame,
 arena: std.mem.Allocator,
 prune: bool,
 interactive_only: bool,
@@ -47,6 +47,10 @@ max_depth: u32,
 max_bytes: ?u32,
 ids: bool,
 link_urls: bool,
+with_frames: bool,
+frame_depth: u8 = 0,
+
+const max_frame_depth: u8 = 16;
 
 pub const Registry = union(enum) {
     // ids a client can later resolve back to their node
@@ -68,6 +72,8 @@ pub const Opts = struct {
     /// Text form: follow each link with ` -> ` and where it goes, without the
     /// query or fragment, and as a bare path when it stays on this site.
     link_urls: bool = false,
+    /// Descend into loaded iframe content documents under their `Iframe` node.
+    with_frames: bool = false,
 };
 
 /// `frame` only seeds the owner lookup; the tree is walked with the frame
@@ -86,6 +92,7 @@ pub fn init(arena: std.mem.Allocator, node: *Node, registry: Registry, frame: *F
         .max_bytes = opts.max_bytes,
         .ids = opts.ids,
         .link_urls = opts.link_urls,
+        .with_frames = opts.with_frames,
     };
 }
 
@@ -130,7 +137,6 @@ pub fn textStringify(self: @This(), writer: *std.Io.Writer) error{WriteFailed}!v
     var collector: LineCollector = .{
         .tree = self,
         .text = .init(self.arena),
-        .focused = if (self.frame.document._active_element) |el| el.asNode() else null,
     };
     try self.visitAll(&collector);
     const text = collector.text.written();
@@ -201,7 +207,6 @@ const Line = struct {
 const LineCollector = struct {
     tree: Self,
     text: std.Io.Writer.Allocating,
-    focused: ?*Node,
     lines: std.ArrayList(Line) = .empty,
     current: ?u32 = null,
 
@@ -213,7 +218,7 @@ const LineCollector = struct {
         try self.append(node, data, start, .{
             .hidden = false,
             .contentful = line.contentful,
-            .priority = linePriority(node, data, self.focused),
+            .priority = linePriority(node, data, self.tree.frame),
         });
         return line.children;
     }
@@ -286,9 +291,9 @@ const chrome_roles = std.StaticStringMap(void).initComptime(.{
     .{ "contentinfo", {} },
 });
 
-fn linePriority(node: *Node, data: *const NodeData, focused: ?*Node) Priority {
-    if (focused == node) return .critical;
+fn linePriority(node: *Node, data: *const NodeData, frame: *Frame) Priority {
     if (node.is(Element)) |el| {
+        if (frame.document._active_element == el) return .critical;
         if (std.mem.eql(u8, el.getAttributeSafe(comptime .wrap("aria-invalid")) orelse "", "true")) return .critical;
     }
     if (data.value != null or data.options != null or data.checked != null or data.aria.expanded != null or data.aria.checked != null) return .named;
@@ -485,6 +490,7 @@ const Open = struct {
     name: ?NameRange, // The children's parent_name
     names_len: usize,
     invisible: bool, // visibility:hidden, so its text children are too
+    aria_disabled: bool, // effective aria-disabled state inherited by descendants
     controls_only: bool, // Walk.controls from it or an ancestor
     xpath_len: usize,
     children_xpath: ChildrenXPath,
@@ -517,7 +523,8 @@ fn walk(self: @This(), ctx: *WalkContext, visitor: anytype) !void {
     var stack: std.ArrayList(Open) = .empty;
     defer stack.deinit(self.arena);
 
-    try self.visitNode(ctx, &stack, self.dom_node, null, false, false, visitor, 1);
+    const parent_aria_disabled = if (self.dom_node.flatTreeParent(self.frame)) |p| p.isAriaDisabled(self.frame) else false;
+    try self.visitNode(ctx, &stack, self.dom_node, null, false, parent_aria_disabled, false, visitor, 1);
     while (stack.items.len > 0) {
         // Everything read from `top` is read before visitNode, which can grow (move) the stack.
         const top = &stack.items[stack.items.len - 1];
@@ -542,7 +549,7 @@ fn walk(self: @This(), ctx: *WalkContext, visitor: anytype) !void {
                 },
             };
 
-            try self.visitNode(ctx, &stack, child, top.name, top.invisible, top.controls_only, visitor, index);
+            try self.visitNode(ctx, &stack, child, top.name, top.invisible, top.aria_disabled, top.controls_only, visitor, index);
             continue;
         }
 
@@ -563,6 +570,7 @@ fn visitNode(
     node: *Node,
     parent_name_range: ?NameRange,
     parent_invisible: bool,
+    parent_aria_disabled: bool,
     controls_only: bool,
     visitor: anytype,
     // Its xpath index, null when it has no xpath.
@@ -610,6 +618,8 @@ fn visitNode(
 
     var is_interactive = false;
     var is_disabled = false;
+    const own_aria_disabled = if (node.is(Element)) |el| el.ariaDisabledState() else null;
+    const aria_disabled = own_aria_disabled orelse parent_aria_disabled;
     var value: ?[]const u8 = null;
     var options: ?[]OptionData = null;
     var checked: ?bool = null;
@@ -645,7 +655,7 @@ fn visitNode(
             }
         }
 
-        is_disabled = el.isDisabled();
+        is_disabled = el.isDisabled() or (own_aria_disabled orelse (parent_aria_disabled and (el.focusTabIndex() != null or el.getTag() == .option)));
     } else if (node._type == .document or node._type == .document_fragment) {
         tag_name = "root";
     }
@@ -742,6 +752,32 @@ fn visitNode(
         opened = try visitor.visitPruned(node, &data);
     }
 
+    // visibility: hidden on the iframe hides its whole document, whatever that sets.
+    if (self.with_frames and !invisible and children != .none and
+        self.frame_depth < max_frame_depth and current_depth < self.max_depth)
+    {
+        if (node.is(Element.Html.IFrame)) |iframe| {
+            if (iframe.getContentDocument()) |doc| {
+                if (doc.asNode().ownerFrame(self.frame)) |child_frame| {
+                    var child_st = self;
+                    child_st.dom_node = doc.asNode();
+                    child_st.frame = child_frame;
+                    child_st.max_depth = self.max_depth - @as(u32, @intCast(current_depth)) - 1;
+                    child_st.frame_depth = self.frame_depth + 1;
+                    // Links and focus resolve against the document being written.
+                    const parent_st = visitor.tree;
+                    visitor.tree = child_st;
+                    defer visitor.tree = parent_st;
+                    try child_st.visitAll(visitor);
+                    if (opened) try visitor.leave();
+                    ctx.xpath_buffer.shrinkRetainingCapacity(initial_xpath_len);
+                    ctx.names.shrinkRetainingCapacity(names_len);
+                    return;
+                }
+            }
+        }
+    }
+
     // Its text is the only thing saying what it is, as outside a heading.
     const nameless_control = should_visit and (name == null or name.?.len == 0);
     if (current_depth < ctx.tag_counts.items.len) {
@@ -757,6 +793,7 @@ fn visitNode(
         .name = name_range,
         .names_len = names_len,
         .invisible = invisible,
+        .aria_disabled = aria_disabled,
         .controls_only = children == .controls or (controls_only and !nameless_control),
         .xpath_len = initial_xpath_len,
         .children_xpath = childrenXPath(node, index != null, self.frame),
@@ -1279,7 +1316,6 @@ pub fn nodeDetails(self: Self) !NodeDetails {
 
     if (node.is(Element)) |el| {
         tag_name = el.getTagNameLower();
-        is_disabled = el.isDisabled();
         id_attr = el.getId();
         class_attr = el.getClassName();
         selector = try SelectorPath.init(arena, frame).build(el);
@@ -1314,6 +1350,8 @@ pub fn nodeDetails(self: Self) !NodeDetails {
                 is_interactive = true;
             }
         }
+
+        is_disabled = el.isDisabled() or el.isAriaDisabled(frame);
     }
 
     return .{
@@ -1784,4 +1822,206 @@ test "SemanticTree: maxBytes ranks headings first and navigation last" {
     try testing.expect(std.mem.find(u8, out, "'$3,879.00'") != null);
     try testing.expect(std.mem.find(u8, out, "Category 1'") == null);
     try testing.expect(std.mem.find(u8, out, "Footer link 1'") == null);
+}
+
+test "SemanticTree: with_frames descends into nested iframe content" {
+    var page = try testing.pageTest("dump_frames.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    var without_id: NodeRegistry.Id = 0;
+    const st_without: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .ephemeral = &without_id }, frame, .{});
+    var without: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer without.deinit();
+    try st_without.textStringify(&without.writer);
+    try testing.expect(std.mem.find(u8, without.written(), "'before'") != null);
+    try testing.expect(std.mem.find(u8, without.written(), "'inner'") == null);
+    try testing.expect(std.mem.find(u8, without.written(), "'deep'") == null);
+
+    var with_id: NodeRegistry.Id = 0;
+    const st_with: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .ephemeral = &with_id }, frame, .{ .with_frames = true });
+    var with: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer with.deinit();
+    try st_with.textStringify(&with.writer);
+    try testing.expect(std.mem.find(u8, with.written(), "'before'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'inner'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'deep'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'after'") != null);
+    try testing.expect(std.mem.find(u8, with.written(), "'ignored'") == null);
+}
+
+test "SemanticTree: with_frames skips a visibility:hidden iframe and stops at max_depth" {
+    var page = try testing.pageTest("dump_frames_styled.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    const doc = frame.window._document.asNode();
+
+    const full = try framesText(doc, frame, .{ .with_frames = true, .link_urls = true });
+    try testing.expect(std.mem.find(u8, full, "'unseen'") == null);
+    try testing.expect(std.mem.find(u8, full, "'cell'") != null);
+    // Resolved against the frame's own <base>.
+    try testing.expect(std.mem.find(u8, full, "https://frame.example/dir/page") != null);
+
+    // document > html > body > iframe: the frame's document is one level further.
+    const at_iframe = try framesText(doc, frame, .{ .with_frames = true, .max_depth = 3 });
+    try testing.expectEqual(1, std.mem.count(u8, at_iframe, "RootWebArea"));
+    const at_document = try framesText(doc, frame, .{ .with_frames = true, .max_depth = 4 });
+    try testing.expectEqual(2, std.mem.count(u8, at_document, "RootWebArea"));
+}
+
+test "SemanticTree: with_frames keeps a frame's focused element under maxBytes" {
+    var page = try testing.pageTest("dump_frames_styled.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const child = frame.child_frames.items[0];
+    const link = child.document.getElementById("link").?;
+    child.document._active_element = link;
+
+    var data: NodeData = .{
+        .axn = .fromNode(link.asNode()),
+        .role = "StaticText",
+        .name = null,
+        .value = null,
+        .xpath = null,
+        .interactive = false,
+        .disabled = false,
+        .tag_name = "a",
+    };
+    try testing.expectEqual(.critical, linePriority(link.asNode(), &data, child));
+    try testing.expectEqual(.text, linePriority(link.asNode(), &data, frame));
+}
+
+fn framesText(node: *Node, frame: *Frame, opts: Opts) ![]const u8 {
+    var id: NodeRegistry.Id = 0;
+    const st: Self = try .init(testing.arena_allocator, node, .{ .ephemeral = &id }, frame, opts);
+    var aw: std.Io.Writer.Allocating = .init(testing.arena_allocator);
+    try st.textStringify(&aw.writer);
+    return aw.written();
+}
+
+test "SemanticTree: aria-disabled marks focusable descendants, own attributes, and overrides" {
+    var registry: NodeRegistry = .init(testing.allocator);
+    defer registry.deinit();
+
+    var page = try testing.pageTest("cdp/aria_disabled.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+
+    const st: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .persisted = &registry }, frame, .{});
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try st.textStringify(&aw.writer);
+    const out = aw.written();
+
+    for ([_][]const u8{
+        "[i:disabled] button 'Aria Disabled'",
+        "[i:disabled] button 'Custom Disabled'",
+        "[i:disabled] button 'Nested Disabled'",
+        "[i:disabled] button 'Nested Empty'",
+        // Child aria-disabled="false" overrides ancestor aria-disabled="true".
+        "[i] button 'Nested False'",
+        "[i] button 'Reset Enabled'",
+        "[i:disabled] button 'Re-Disabled'",
+        "[i] button 'After Re-Disabled'",
+        "[i:disabled] button 'After Reset'",
+        "[i] button 'Explicitly Enabled'",
+        // Shadow DOM host propagates aria-disabled and respects shadow overrides.
+        "[i:disabled] button 'Shadow Disabled'",
+        "[i] button 'Shadow False'",
+    }) |needle| {
+        try testing.expect(std.mem.find(u8, out, needle) != null);
+    }
+    // Non-widget elements inside <div aria-disabled="true"> are not marked disabled.
+    for ([_][]const u8{
+        ":disabled] heading 'Disabled Section'",
+        ":disabled] paragraph 'Disabled Paragraph'",
+        ":disabled] listitem",
+        ":disabled] image 'Disabled Image'",
+    }) |needle| {
+        try testing.expect(std.mem.find(u8, out, needle) == null);
+    }
+
+    // Scoped subtree still inherits aria-disabled from its ancestor.
+    const nested = frame.document.getElementById("nestedBtn").?;
+    const scoped: Self = try .init(testing.arena_allocator, nested.asNode(), .{ .persisted = &registry }, frame, .{});
+    var scoped_aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer scoped_aw.deinit();
+    try scoped.textStringify(&scoped_aw.writer);
+    try testing.expect(std.mem.find(u8, scoped_aw.written(), "[i:disabled] button 'Nested Disabled'") != null);
+
+    // JsonVisitor: "isDisabled": true on disabled controls, absent on non-widgets and overrides.
+    const st_unpruned: Self = try .init(testing.arena_allocator, frame.window._document.asNode(), .{ .persisted = &registry }, frame, .{ .prune = false });
+    const json_str = try std.json.Stringify.valueAlloc(testing.allocator, st_unpruned, .{});
+    defer testing.allocator.free(json_str);
+    const json_root = try std.json.parseFromSliceLeaky(std.json.Value, testing.arena_allocator, json_str, .{});
+
+    const findJsonById = struct {
+        fn call(val: std.json.Value, target_id: []const u8) ?std.json.ObjectMap {
+            const obj = val.object;
+            if (obj.get("attributes")) |attrs| {
+                if (attrs.object.get("id")) |id_val| {
+                    if (std.mem.eql(u8, id_val.string, target_id)) return obj;
+                }
+            }
+            if (obj.get("children")) |children| {
+                for (children.array.items) |child| {
+                    if (call(child, target_id)) |hit| return hit;
+                }
+            }
+            return null;
+        }
+    }.call;
+
+    for ([_]struct { []const u8, ?bool }{
+        .{ "ariaBtn", true },
+        .{ "nestedBtn", true },
+        .{ "nestedFalse", null },
+        .{ "shadowBtn", true },
+        .{ "shadowFalse", null },
+        // Own aria-disabled="true" disables regardless of role.
+        .{ "group", true },
+        .{ "explicitDisabledPara", true },
+        .{ "headingBtn", true },
+        // Inherited aria-disabled="true" applies only to focusable descendants.
+        .{ "disabledHeading", null },
+        .{ "disabledPara", null },
+        .{ "disabledLi", null },
+        .{ "disabledImg", null },
+        .{ "shadowPara", null },
+        .{ "inhRoleBtnNoTab", null },
+        .{ "inhRow", null },
+        .{ "inhHeader", null },
+        .{ "inhTabRow", true },
+        .{ "inhTabHeader", true },
+        .{ "inhTabPara", true },
+        // Date, month, color and file inputs honor aria-disabled.
+        .{ "ariaDate", true },
+        .{ "ariaMonth", true },
+        .{ "ariaColor", true },
+        .{ "ariaFile", true },
+    }) |case| {
+        const id, const expected = case;
+        const node_obj = findJsonById(json_root, id) orelse return error.JsonNodeNotFound;
+        if (expected) |b| {
+            try testing.expectEqual(b, node_obj.get("isDisabled").?.bool);
+        } else {
+            try testing.expectEqual(null, node_obj.get("isDisabled"));
+        }
+    }
+
+    // nodeDetails: own aria-disabled="true" disables unconditionally; inherited requires focusability.
+    for ([_]struct { []const u8, bool }{
+        .{ "nestedBtn", true },
+        .{ "nestedFalse", false },
+        .{ "disabledPara", false },
+        .{ "explicitDisabledPara", true },
+        .{ "inhRoleBtnNoTab", false },
+        .{ "inhTabPara", true },
+    }) |case| {
+        const id, const expected = case;
+        const el = frame.document.getElementById(id).?;
+        const details = try (try Self.init(testing.arena_allocator, el.asNode(), .{ .persisted = &registry }, frame, .{})).nodeDetails();
+        try testing.expectEqual(expected, details.disabled);
+    }
 }

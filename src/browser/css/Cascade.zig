@@ -362,8 +362,10 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *
             }
         }
     }
-    if (index.tag.get(el.getTag())) |rules| {
-        lookup.check(rules.items);
+    if (StyleManager.selectorTag(el)) |tag| {
+        if (index.tag.get(tag)) |rules| {
+            lookup.check(rules.items);
+        }
     }
 
     const winner = lookup.winner;
@@ -789,6 +791,10 @@ test "Cascade: a quirks mode document's unitless lengths" {
 
 test "Cascade: a sheet's transform translations move the box" {
     try testing.htmlRunner("css/transform_translate.html", .{});
+}
+
+test "Cascade: width, height, hspace and vspace attributes map to the properties" {
+    try testing.htmlRunner("css/dimension_attributes.html", .{});
 }
 
 test "Cascade: numbers past a float's range" {

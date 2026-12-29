@@ -821,6 +821,29 @@ pub fn hasInertAttribute(self: *const Element) bool {
     return self._namespace == .html and self.hasAttributeSafe(comptime .wrap("inert"));
 }
 
+/// Tri-state `aria-disabled` on this element alone: `null` when absent or
+/// empty (inherits from ancestors), `false` for ASCII `"false"` (overrides
+/// an ancestor's `aria-disabled="true"`), and `true` for any other
+/// non-empty value (matching Chrome / `AXNode.parseAriaState`).
+/// Node.isAriaDisabled resolves inheritance across flat-tree ancestors.
+pub fn ariaDisabledState(self: *const Element) ?bool {
+    const raw = self.getAttributeInterned("aria-disabled") orelse return null;
+    if (raw.len == 0) return null;
+    return !std.ascii.eqlIgnoreCase(raw, "false");
+}
+
+/// Whether `aria-disabled` makes this element disabled in the accessibility
+/// tree (matching Chrome/Blink's `AXObject::Restriction()`): an element's own
+/// `aria-disabled="true"` disables it unconditionally, own `"false"` overrides
+/// ancestors, and an inherited `"true"` applies only to focusable descendants
+/// (plus `<option>`).
+pub fn isAriaDisabled(self: *Element, frame: *const Frame) bool {
+    if (self.ariaDisabledState()) |state| return state;
+    if (self.focusTabIndex() == null and self.getTag() != .option) return false;
+    const parent = self.asNode().flatTreeParent(frame) orelse return false;
+    return parent.isAriaDisabled(frame);
+}
+
 // Per HTML "concept-fe-disabled", only listed elements participate in the
 // disabled concept. Anything else (e.g. <div disabled>) has no disabled
 // state and never matches :disabled / :enabled.
@@ -1331,6 +1354,14 @@ fn inheritsEditability(self: *Element, rich_only: bool) bool {
     return false;
 }
 
+/// First `<summary>` child of a `<details>` element (HTML §4.11.1.2).
+pub fn isMainSummary(self: *Element) bool {
+    if (self.getTag() != .summary) return false;
+    const parent_el = self.asNode().parentElement() orelse return false;
+    const details = parent_el.is(Html.Details) orelse return false;
+    return details.summary() == self;
+}
+
 /// Focusable without a tabindex attribute.
 fn isNativelyFocusable(self: *Element) bool {
     const html = self.is(Html) orelse return self.isSvgLink();
@@ -1338,6 +1369,7 @@ fn isNativelyFocusable(self: *Element) bool {
         .button, .select, .textarea, .iframe => true,
         .input => html.subtype(Html.Input)._input_type != .hidden,
         .anchor, .area => self.hasAttributeInterned("href"),
+        .generic => self.isMainSummary(),
         else => false,
     };
 }
@@ -1785,8 +1817,11 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
             break :blk input.naturalSize(axis, style_manager.computedFontSize(self));
         } else if (self.is(Html.TextArea)) |textarea|
             textarea.naturalSize(axis, style_manager.computedFontSize(self))
-        else
-            null;
+        else if (self.is(Html.Select) != null) switch (axis) {
+            // Memoized: the width reads every option
+            .width => layout.contentWidth(self, .full, owner),
+            .height => layout.contentHeight(self, owner),
+        } else null;
         if (natural) |size| {
             return .{ .value = size + style_manager.boxEdges(self, axis).padding.px };
         }
@@ -2208,6 +2243,9 @@ pub const LineCursor = struct {
     // auto margins
     items: f64 = 0,
     autos: f64 = 0,
+    // Whether the row's items start from its right edge, read with gap. x is
+    // then from there.
+    reversed: bool = false,
 
     pub const Mode = enum {
         // a flex row's item, a table cell: beside every sibling before it
@@ -2286,8 +2324,13 @@ pub const LineCursor = struct {
             break :blk space;
         };
         if (self.mode == .row and self.gap == null) {
-            // A display: contents parent's children are its box parent's items
-            self.gap = if (self.text) |t| style_manager.gap(style_manager.boxElement(t.parent) orelse t.parent, .width) else 0;
+            self.gap = 0;
+            if (self.text) |t| {
+                // A display: contents parent's children are its box parent's items
+                const row = style_manager.boxElement(t.parent) orelse t.parent;
+                self.gap = style_manager.gap(row, .width);
+                self.reversed = if (style_manager.flexRow(row)) |r| r.reversed else false;
+            }
         }
         while (self.next) |s| : (self.next = s.flatNextSibling(self.frame)) {
             if (s == node) break;
@@ -2354,15 +2397,22 @@ pub const LineCursor = struct {
             self.addTextItem();
             // The node goes a gap after the item before it
             const x = if (self.items > 0) self.x + self.gap.? else self.x;
-            const placed = space orelse return x;
-            var autos = self.autos;
-            if (placed.auto != 0) {
-                if (node.is(Element)) |el| {
-                    const left = style_manager.margin(el, .left) == .auto and style_manager.takesMargins(el);
-                    autos += @floatFromInt(@intFromBool(left));
+            var from_start = x;
+            if (space) |placed| {
+                var autos = self.autos;
+                if (placed.auto != 0) {
+                    if (node.is(Element)) |el| {
+                        autos += @floatFromInt(@intFromBool(layout.startMarginAuto(el, self.reversed, owner)));
+                    }
                 }
+                from_start += placed.lead + placed.between * self.items + placed.auto * autos;
             }
-            return x + placed.lead + placed.between * self.items + placed.auto * autos;
+            if (self.reversed) {
+                // Callers only ask for elements: Range puts a row's text at
+                // the row's content start
+                return layout.reversedLeft(node.as(Element), self.text.?.parent, from_start, owner);
+            }
+            return from_start;
         }
         return self.x + if (self.text) |*t| t.widthBefore() else 0;
     }

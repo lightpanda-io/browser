@@ -380,13 +380,13 @@ fn navigate(cmd: *CDP.Command) !void {
     const session = target.session;
     const frame = try rootFrameToNavigate(target);
 
-    const encoded_url = try URL.resolveNavigation(frame.call_arena, params.url, .{});
+    const encoded_url = try URL.resolveNavigation(cmd.arena, params.url, .{});
 
     const opts: Frame.NavigateOpts = .{
         .reason = .address_bar,
         .cdp_id = cmd.input.id,
         .kind = .{ .push = null },
-        .referer = if (params.referrer) |source| try referrer.compute(frame.call_arena, policy, source, encoded_url) else null,
+        .referer = if (params.referrer) |source| try referrer.compute(cmd.arena, policy, source, encoded_url) else null,
         .referrer_policy = policy,
     };
 
@@ -581,14 +581,6 @@ fn navigateToHistoryEntry(cmd: *CDP.Command) !void {
     // An entry of the current document (pushState, fragment) is restored in
     // place, as history.back() does: same document, popstate, no reload.
     if (nav._entries.items[idx].sameDocument(frame)) {
-        var ls: js.Local.Scope = undefined;
-        frame.js.localScope(&ls);
-        defer ls.deinit();
-
-        var caller: js.Caller = undefined;
-        caller.initWithContext(frame.js, ls.local.handle);
-        defer caller.deinit();
-
         try History.traverse(idx, frame);
         return cmd.sendResult(null, .{});
     }
@@ -1740,6 +1732,72 @@ test "cdp.frame: createIsolatedWorld targets the requested frame" {
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "Parent jobs" } }, .{ .id = 37 });
 }
 
+// The child frame has no context in the world, so its Window isn't a context's
+// global there: it's an object made from Window's template. It must have
+// Window's members all the same.
+test "cdp.frame: isolated world reads the window of a child frame outside the world" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-IW", .url = "cdp/isolated_world.html", .target_id = "FID-000000000X".* });
+    const root = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    try testing.expectEqual(1, root.child_frames.items.len);
+
+    try ctx.processMessage(.{ .id = 30, .method = "Page.createIsolatedWorld", .params = .{
+        .frameId = &id.toFrameId(root._frame_id),
+        .worldName = "utility",
+        .grantUniveralAccess = true,
+    } });
+    const root_ctx = try isolatedWorldContextId(bc, root);
+
+    // Attributes, [LegacyUnforgeable] ones, operations, a fast accessor
+    // and a member inherited from EventTarget.
+    try ctx.processMessage(.{ .id = 31, .method = "Runtime.evaluate", .sessionId = "SID-X", .params = .{
+        .expression =
+        \\(() => {
+        \\  const w = document.querySelector('iframe').contentWindow;
+        \\  return [w.document?.title, w.parent === window, w.top === window, typeof w.location,
+        \\    typeof w.setTimeout, typeof w.getComputedStyle, w.closed, typeof w.addEventListener].join();
+        \\})()
+        ,
+        .contextId = root_ctx,
+    } });
+    try ctx.expectSentResult(.{ .result = .{
+        .type = "string",
+        .value = "Jobs page one,true,true,object,function,function,false,function",
+    } }, .{ .id = 31 });
+}
+
+// Same, from the child: here the parent has no context in the world.
+test "cdp.frame: isolated world reads the window of a parent frame outside the world" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-IW", .url = "cdp/isolated_world.html", .target_id = "FID-000000000X".* });
+    const root = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    try testing.expectEqual(1, root.child_frames.items.len);
+    const child = root.child_frames.items[0];
+
+    try ctx.processMessage(.{ .id = 30, .method = "Page.createIsolatedWorld", .params = .{
+        .frameId = &id.toFrameId(child._frame_id),
+        .worldName = "utility",
+        .grantUniveralAccess = true,
+    } });
+    const child_ctx = try isolatedWorldContextId(bc, child);
+
+    try ctx.processMessage(.{ .id = 31, .method = "Runtime.evaluate", .sessionId = "SID-X", .params = .{
+        .expression =
+        \\[parent === top, parent.document?.title, parent.window === parent, typeof top.location,
+        \\  typeof parent.setTimeout, typeof parent.getComputedStyle, parent.closed, typeof parent.addEventListener].join()
+        ,
+        .contextId = child_ctx,
+    } });
+    try ctx.expectSentResult(.{ .result = .{
+        .type = "string",
+        .value = "true,Parent jobs,true,object,function,function,false,function",
+    } }, .{ .id = 31 });
+}
+
 // A DOM change made from an isolated world queues the MutationObserver
 // delivery while the world's context is the frame's current one. The
 // main-world callbacks then call natives, and must not reset the frame's
@@ -1782,6 +1840,46 @@ test "cdp.frame: isolated world mutation delivers main-world observers" {
         .expression = "calls.join(',')",
     } });
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "a1,b1,c1" } }, .{ .id = 4 });
+}
+
+// A fragment navigation from the client commits without a JS call on the stack:
+// the microtasks run after each dispose event, before the next entry's.
+test "cdp.frame: fragment navigation disposes every forward entry" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-D", .url = "hi.html", .target_id = "FID-000000000X".* });
+    const target = try testing.firstTarget(bc);
+
+    try ctx.processMessage(.{ .id = 1, .method = "Runtime.evaluate", .params = .{
+        .expression =
+        \\ window.disposed = [];
+        \\ for (const name of ['a', 'b', 'c']) {
+        \\   history.pushState(null, '', '?' + name);
+        \\   navigation.currentEntry.addEventListener('dispose', () => {
+        \\     disposed.push(name);
+        \\     Promise.resolve().then(() => {
+        \\       for (let i = 0; i < 50; i++) {
+        \\         document.getElementById(name.repeat(64) + i);
+        \\       }
+        \\     });
+        \\   });
+        \\ }
+        \\ history.go(-3);
+        ,
+    } });
+    var runner = target.session.runner(.{});
+    try runner.waitForFrame(target.frame_id.?, 2000, .{ .until = .done });
+
+    try ctx.processMessage(.{ .id = 2, .method = "Page.navigate", .params = .{
+        .url = "http://127.0.0.1:9582/src/browser/tests/hi.html#there",
+    } });
+    try runner.waitForFrame(target.frame_id.?, 2000, .{ .until = .done });
+
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .params = .{
+        .expression = "disposed.join(',') + ' ' + location.hash",
+    } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "a,b,c #there" } }, .{ .id = 3 });
 }
 
 // An event caused from an isolated world reaches main-world listeners with
@@ -3592,6 +3690,8 @@ test "cdp.frame: navigateToHistoryEntry restores an entry of the same document i
             \\window.__pops = [];
             \\addEventListener('popstate', (e) => __pops.push(location.pathname + ' ' + JSON.stringify(e.state)));
             \\history.pushState({n: 1}, '', '/next');
+            \\navigation.addEventListener('navigate', (e) => __pops.push(e.navigationType + ' ' + e.destination.index));
+            \\navigation.addEventListener('navigatesuccess', () => __pops.push('success'));
         , null);
     }
 
@@ -3611,7 +3711,7 @@ test "cdp.frame: navigateToHistoryEntry restores an entry of the same document i
         frame.js.localScope(&ls);
         defer ls.deinit();
         const v = try ls.local.exec("window.__marker + '|' + __pops.join(',')", null);
-        try testing.expectEqualSlices(u8, "kept|/src/browser/tests/hi.html null", try v.toStringSlice());
+        try testing.expectEqualSlices(u8, "kept|traverse 0,/src/browser/tests/hi.html null,success", try v.toStringSlice());
     }
 }
 
@@ -4010,4 +4110,41 @@ fn expectDialogEvents(ctx: *testing.TestContext, frame_id: []const u8, message: 
     try testing.expectEqualSlices(u8, frame_id, params.get("frameId").?.string);
     try testing.expectEqual(result, params.get("result").?.bool);
     try testing.expectEqualSlices(u8, user_input, params.get("userInput").?.string);
+}
+
+test "cdp.frame: HTTP 204 and 205 document navigation keeps live document intact" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-204", .session_id = "SID-204", .target_id = "TID-204-000000".*, .url = "hi.html" });
+    const target = try testing.firstTarget(bc);
+
+    // Mutate live DOM state so we can prove 204/205 preserves the exact live document.
+    {
+        const f = target.mainFrame() orelse unreachable;
+        var ls: js.Local.Scope = undefined;
+        f.js.localScope(&ls);
+        defer ls.deinit();
+        _ = try ls.local.exec("window.__kept = 42; document.body.dataset.live = 'yes';", null);
+    }
+
+    for ([_][]const u8{ "/download_tool/no_content", "/status/205" }) |url| {
+        {
+            const f = target.mainFrame() orelse unreachable;
+            var ls: js.Local.Scope = undefined;
+            f.js.localScope(&ls);
+            defer ls.deinit();
+            const expr = try std.fmt.allocPrint(testing.arena_allocator, "location.href = '{s}'", .{url});
+            _ = try ls.local.exec(expr, null);
+        }
+        try testing.waitForPage(bc);
+
+        const f = target.mainFrame() orelse unreachable;
+        try std.testing.expectEqualStrings("http://127.0.0.1:9582/src/browser/tests/hi.html", f.url);
+        var ls: js.Local.Scope = undefined;
+        f.js.localScope(&ls);
+        defer ls.deinit();
+        const ok = try ls.local.exec("window.__kept === 42 && document.body.dataset.live === 'yes'", null);
+        try testing.expect(ok.toBool());
+    }
 }

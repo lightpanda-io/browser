@@ -185,6 +185,7 @@ pub fn init(self: *Page, session: *Session, frame_id: u32, group_: ?*PageGroup) 
 
     const group = try PageGroup.init(session);
     errdefer group._arena.release();
+    errdefer group.microtask_queue.deinit();
 
     self.* = .{
         .session = session,
@@ -196,6 +197,7 @@ pub fn init(self: *Page, session: *Session, frame_id: u32, group_: ?*PageGroup) 
     };
     errdefer group.identity.deinit();
     group.factory = Factory.init(group, &session.browser.documents);
+    errdefer group.factory.deinit();
     group.pages.append(&self._group_node);
     self.queued_navigation = &self.queued_navigation_1;
 
@@ -204,6 +206,7 @@ pub fn init(self: *Page, session: *Session, frame_id: u32, group_: ?*PageGroup) 
 
 // A root navigation's replacement keeps listing the popups `old` opened
 pub fn inheritPopups(self: *Page, old: *const Page) !void {
+    self.popup_owner = old.popup_owner;
     try self.popups.appendSlice(self.arena, old.popups.items);
 }
 

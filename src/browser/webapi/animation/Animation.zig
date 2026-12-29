@@ -53,8 +53,8 @@ _target: *Element,
 _document: *Document,
 _ready_resolver: ?js.PromiseResolver.Global = null,
 _finished_resolver: ?js.PromiseResolver.Global = null,
-_startTime: ?f64 = null,
-_playState: PlayState = .idle,
+_start_time: ?f64 = null,
+_play_state: PlayState = .idle,
 
 // Fake the animation by passing the states:
 // .idle => .running once play() is called.
@@ -102,12 +102,12 @@ pub fn asEventTarget(self: *Animation) *EventTarget {
 }
 
 pub fn play(self: *Animation, frame: *Frame) !void {
-    if (self._playState == .running) {
+    if (self._play_state == .running) {
         return;
     }
 
     // transition to running.
-    self._playState = .running;
+    self._play_state = .running;
 
     // Schedule the transition from .running => .finished in 10ms.
     self.acquireRef();
@@ -127,17 +127,17 @@ fn cancelled(ctx: *anyopaque) void {
 }
 
 pub fn pause(self: *Animation) void {
-    self._playState = .paused;
+    self._play_state = .paused;
 }
 
 pub fn cancel(self: *Animation, frame: *Frame) !void {
-    if (self._playState == .idle) {
+    if (self._play_state == .idle) {
         return;
     }
     // Transition to idle. If the animation was .running, the already-scheduled
     // update() callback will fire but see .idle state, skip the finish
     // transition, and release the strong ref via weakRef() as normal.
-    self._playState = .idle;
+    self._play_state = .idle;
 
     if (self._finished_resolver) |global| {
         // reject the current finished promised
@@ -152,11 +152,11 @@ pub fn cancel(self: *Animation, frame: *Frame) !void {
 }
 
 pub fn finish(self: *Animation, frame: *Frame) !void {
-    if (self._playState == .finished) {
+    if (self._play_state == .finished) {
         return;
     }
 
-    self._playState = .finished;
+    self._play_state = .finished;
 
     // resolve finished
     if (self._finished_resolver) |resolver| {
@@ -233,11 +233,11 @@ fn setTimeline(self: *Animation, timeline: ?*DocumentTimeline) void {
 }
 
 pub fn getStartTime(self: *const Animation) ?f64 {
-    return self._startTime;
+    return self._start_time;
 }
 
 fn setStartTime(self: *Animation, value: ?f64, frame: *Frame) !void {
-    self._startTime = value;
+    self._start_time = value;
 
     // if the startTime is null, don't play the animation.
     if (value == null) {
@@ -252,12 +252,12 @@ fn update(ctx: *anyopaque) !?u32 {
     const self: *Animation = @ptrCast(@alignCast(ctx));
     defer self.releaseRef(self._frame.pageGroup());
 
-    switch (self._playState) {
+    switch (self._play_state) {
         .running => {
             const context = self._frame.js() orelse return null;
 
             // transition to finished.
-            self._playState = .finished;
+            self._play_state = .finished;
 
             var ls: js.Local.Scope = undefined;
             context.localScope(&ls);
@@ -275,7 +275,7 @@ fn update(ctx: *anyopaque) !?u32 {
 }
 
 fn playState(self: *const Animation) []const u8 {
-    return @tagName(self._playState);
+    return @tagName(self._play_state);
 }
 
 pub const JsApi = struct {

@@ -2069,8 +2069,8 @@ fn recordSlashToolCall(
 
     // capToolOutput returns its input unchanged under the cap; dupe so content
     // doesn't alias the caller's per-iteration arena.
-    const capped = capToolOutput(ma, tool_name, result.text);
-    const content = if (capped.ptr == result.text.ptr) try ma.dupe(u8, capped) else capped;
+    const formatted = try formatToolContent(ma, tool_name, result);
+    const content = if (formatted.ptr == result.text.ptr) try ma.dupe(u8, formatted) else formatted;
 
     const tool_results = try ma.alloc(zenai.provider.ToolResult, 1);
     tool_results[0] = .{
@@ -2375,6 +2375,12 @@ fn toolOutputCap(tool_name: []const u8) usize {
     return if (std.mem.eql(u8, tool_name, "extract")) extract_output_max_bytes else tool_output_max_bytes;
 }
 
+fn formatToolContent(allocator: std.mem.Allocator, tool_name: []const u8, result: browser_tools.ToolResult) ![]const u8 {
+    const capped = capToolOutput(allocator, tool_name, result.text);
+    const note = result.truncated_note orelse return capped;
+    return std.mem.concat(allocator, u8, &.{ capped, "\n", note });
+}
+
 fn capToolOutput(allocator: std.mem.Allocator, tool_name: []const u8, output: []const u8) []const u8 {
     const cap = toolOutputCap(tool_name);
     if (output.len <= cap) return output;
@@ -2487,7 +2493,7 @@ fn toolOutcome(self: *Agent, allocator: std.mem.Allocator, tool_name: []const u8
         t.done = true;
         if (t.cmd.tool.producesData()) t.data = try t.arena.dupe(u8, result.text);
     }
-    const content = capToolOutput(allocator, tool_name, result.text);
+    const content = try formatToolContent(allocator, tool_name, result);
     return .{
         .content = content,
         .is_error = result.is_error,
@@ -2682,6 +2688,19 @@ test "capToolOutput: extract is exempt from the default cap" {
 
     try std.testing.expectEqual(extract_output_max_bytes, toolOutputCap("extract"));
     try std.testing.expectEqual(tool_output_max_bytes, toolOutputCap("html"));
+}
+
+test "formatToolContent: keeps truncated_note when tool output exceeds cap" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const aa = arena.allocator();
+
+    const buf = try aa.alloc(u8, tool_output_max_bytes + 8);
+    @memset(buf, 'a');
+
+    const note = "[truncated: maxBytes=65536 reached]";
+    const out = try formatToolContent(aa, "detectForms", .{ .text = buf, .truncated_note = note });
+    try std.testing.expect(std.mem.endsWith(u8, out, "\n" ++ note));
 }
 
 test "pinArgs: the result outlives the model's args" {

@@ -87,16 +87,19 @@ pub fn collect(
 
     var pinned: usize = 0;
     for (elements) |*el| {
-        if (!el.disabled and el.overlay.any()) pinned += 1;
+        const element = el.node.is(Element) orelse continue;
+        if (!element.isDisabled() and el.overlay.any()) pinned += 1;
     }
     var others: usize = max_options -| pinned;
 
     var out: std.ArrayList(Candidate) = try .initCapacity(arena, @min(elements.len, max_options));
     for (elements) |el| {
-        // Not a decision: a disabled control cannot be clicked at all.
-        if (el.disabled) continue;
-        if (out.items.len == max_options) break;
         const element = el.node.is(Element) orelse continue;
+        // Not a decision: a natively disabled control cannot be clicked at all.
+        // aria-disabled controls still fire click and are often toggled on once
+        // the user fills the form, so keep them as candidates.
+        if (element.isDisabled()) continue;
+        if (out.items.len == max_options) break;
         if (!el.overlay.any()) {
             if (others == 0) continue;
             others -= 1;
@@ -331,4 +334,18 @@ test "browser.choose: over the budget, a control over the page keeps its place" 
     try testing.expectEqual("Reject", candidates[max_options - 1].name);
     try testing.expectEqual("page 0", candidates[0].name);
     try testing.expectEqual("page 1", candidates[1].name);
+}
+
+test "browser.choose: aria-disabled controls stay candidates while native disabled are dropped" {
+    defer testing.test_session.closeAllPages();
+
+    const candidates = try testCollect(
+        \\<button disabled>Native Disabled</button>
+        \\<button aria-disabled="true">Sign in</button>
+        \\<div aria-disabled="true"><input type="email" aria-label="Email"></div>
+    );
+
+    try testing.expectEqual(2, candidates.len);
+    try testing.expectEqual("Sign in", candidates[0].name);
+    try testing.expectEqual("Email", candidates[1].name);
 }

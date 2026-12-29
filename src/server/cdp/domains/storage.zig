@@ -33,12 +33,14 @@ pub fn processMessage(cmd: *CDP.Command) !void {
         clearCookies,
         setCookies,
         getCookies,
+        clearDataForOrigin,
     }, cmd.input.action) orelse return error.UnknownMethod;
 
     switch (action) {
         .clearCookies => return clearCookies(cmd),
         .getCookies => return getCookies(cmd),
         .setCookies => return setCookies(cmd),
+        .clearDataForOrigin => return clearDataForOrigin(cmd),
     }
 }
 
@@ -108,6 +110,81 @@ fn setCookies(cmd: *CDP.Command) !void {
     };
 
     try cmd.sendResult(null, .{});
+}
+
+// The types Chrome's clearDataForOrigin accepts. Any other, including the rest
+// of the protocol's StorageType, is ignored.
+const StorageType = enum {
+    all,
+    cookies,
+    local_storage,
+    indexeddb,
+    cache_storage,
+    // Nothing is stored for these.
+    file_systems,
+    shader_cache,
+    service_workers,
+};
+
+fn clearDataForOrigin(cmd: *CDP.Command) !void {
+    const params = (try cmd.params(struct {
+        origin: []const u8,
+        storageTypes: []const u8, // comma separated
+    })) orelse return error.InvalidParams;
+
+    var types: std.EnumSet(StorageType) = .empty;
+    var it = std.mem.splitScalar(u8, params.storageTypes, ',');
+    while (it.next()) |name| {
+        const trimmed = std.mem.trim(u8, name, &std.ascii.whitespace);
+        types.insert(std.meta.stringToEnum(StorageType, trimmed) orelse continue);
+    }
+    if (types.count() == 0) {
+        return cmd.sendError(-32602, "No valid storage type specified", .{});
+    }
+    const all = types.contains(.all);
+
+    // Any url of the origin will do. Chrome clears the data of every origin when
+    // this isn't one; we'd rather refuse than wipe what wasn't asked for.
+    const origin = try parseOrigin(cmd.arena, params.origin) orelse {
+        return cmd.sendError(-32602, "Invalid origin", .{});
+    };
+
+    const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
+    const session = bc.session;
+
+    if (all or types.contains(.cookies)) {
+        session.cookie_jar.removeWhere(URL.getOriginHostname(origin), isHostCookieOf);
+    }
+    if (all or types.contains(.local_storage)) {
+        if (session.storage_shed.get(origin)) |bucket| {
+            // Chrome's local_storage covers both.
+            bucket.local.clear();
+            bucket.session.clear();
+        }
+    }
+    if (all or types.contains(.cache_storage)) {
+        try session.cache_store.clearOrigin(origin);
+    }
+    if (all or types.contains(.indexeddb)) {
+        try session.idb.clearOrigin(origin);
+    }
+
+    return cmd.sendResult(null, .{});
+}
+
+fn parseOrigin(arena: Allocator, raw: []const u8) !?[]const u8 {
+    const url = URL.resolve(arena, "", raw, .{}) catch |err| switch (err) {
+        error.TypeError => return null,
+        else => return err,
+    };
+    return URL.getOrigin(arena, url);
+}
+
+// As in Chrome, an origin only owns the host-only cookies of its host, whatever
+// the scheme and port. One with a Domain attribute (a leading dot here) stays,
+// even when the domain is that host.
+fn isHostCookieOf(host: []const u8, cookie: *const Cookie) bool {
+    return std.mem.eql(u8, cookie.domain, host);
 }
 
 const CookieSourceScheme = enum {
@@ -465,6 +542,204 @@ test "cdp.Storage: cookies of the default context before any target" {
     try ctx.expectSentResult(.{
         .cookies = &[_]ResCookie{.{ .name = "a", .value = "b", .domain = "example.com", .path = "/", .size = 2 }},
     }, .{ .id = 7 });
+}
+
+const js = @import("../../../browser/js/js.zig");
+const Frame = @import("../../../browser/Frame.zig");
+
+const test_origin = "http://127.0.0.1:9582";
+
+fn evalJs(frame: *Frame, script: [:0]const u8) !bool {
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    return (try ls.local.compileAndRun(script, null)).isTrue();
+}
+
+// Runs the page's tasks until `script` is true.
+fn waitJs(bc: *CDP.BrowserContext, frame: *Frame, script: [:0]const u8) !void {
+    const frame_id = (try testing.firstTarget(bc)).frame_id.?;
+    var runner = bc.session.runner(.{});
+    const deadline = lp.datetime.milliTimestamp(.awake) + 5000;
+    while (lp.datetime.milliTimestamp(.awake) < deadline) {
+        if (try evalJs(frame, script)) return;
+        _ = try runner.tickForFrame(frame_id, 10, .{ .until = .done });
+    }
+    return error.Timeout;
+}
+
+fn expectCookies(bc: *CDP.BrowserContext, expected: []const []const u8) !void {
+    const jar = &bc.session.cookie_jar;
+    try testing.expectEqual(expected.len, jar.len);
+    for (expected) |name| {
+        var it = jar.iterator();
+        while (it.next()) |cookie| {
+            if (std.mem.eql(u8, cookie.name, name)) break;
+        } else {
+            std.debug.print("missing cookie: {s}\n", .{name});
+            return error.MissingCookie;
+        }
+    }
+}
+
+test "cdp.Storage: clearDataForOrigin clears what the origin stored" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .url = "cdp/dom_storage.html" });
+    const frame = (try testing.firstTarget(bc)).mainFrame().?;
+    const child = frame.child_frames.items[0]; // http://localhost:9582
+
+    const seed = "localStorage.setItem('k', 'v'); sessionStorage.setItem('k', 'v'); document.cookie = 'c=1'; true";
+    const cleared = "localStorage.length === 0 && sessionStorage.length === 0 && document.cookie === ''";
+    try testing.expect(try evalJs(frame, seed));
+    const caches = try bc.session.cache_store.forOrigin(test_origin);
+    _ = try caches.open("v1");
+    _ = try caches.open("v2");
+    const other_caches = try bc.session.cache_store.forOrigin("http://localhost:9582");
+    _ = try other_caches.open("v1");
+    try testing.expect(try evalJs(child, "localStorage.setItem('k', 'child'); true"));
+
+    // Only the types asked for. Unknown ones are ignored.
+    try ctx.processMessage(.{ .id = 1, .method = "Storage.clearDataForOrigin", .params = .{ .origin = test_origin, .storageTypes = "nope, cookies" } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try testing.expect(try evalJs(frame, "document.cookie === '' && localStorage.length === 1 && sessionStorage.length === 1"));
+    try testing.expectEqual(2, caches.buckets.count());
+
+    try testing.expect(try evalJs(frame, seed));
+    try ctx.processMessage(.{ .id = 2, .method = "Storage.clearDataForOrigin", .params = .{ .origin = test_origin, .storageTypes = "local_storage,cache_storage" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try testing.expect(try evalJs(frame, "document.cookie === 'c=1' && localStorage.length === 0 && sessionStorage.length === 0"));
+    try testing.expectEqual(0, caches.buckets.count());
+
+    // Any url of the origin names it.
+    try testing.expect(try evalJs(frame, seed));
+    _ = try caches.open("v1");
+    try ctx.processMessage(.{ .id = 3, .method = "Storage.clearDataForOrigin", .params = .{ .origin = "HTTP://127.0.0.1:9582/a?b", .storageTypes = "all" } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try testing.expect(try evalJs(frame, cleared));
+    try testing.expectEqual(0, caches.buckets.count());
+
+    try testing.expect(try evalJs(child, "localStorage.getItem('k') === 'child'"));
+    try testing.expectEqual(1, other_caches.buckets.count());
+
+    // An origin that stored nothing.
+    try ctx.processMessage(.{ .id = 4, .method = "Storage.clearDataForOrigin", .params = .{ .origin = "https://example.com", .storageTypes = "all" } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+}
+
+test "cdp.Storage: clearDataForOrigin only deletes the host's own cookies" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-S" });
+
+    try ctx.processMessage(.{ .id = 1, .method = "Storage.setCookies", .params = .{ .cookies = &[_]CdpCookie{
+        .{ .name = "host", .value = "1", .domain = "www.example.com" },
+        .{ .name = "path", .value = "1", .domain = "www.example.com", .path = "/a" },
+        .{ .name = "httponly", .value = "1", .domain = "www.example.com", .httpOnly = true },
+        .{ .name = "secure", .value = "1", .domain = "www.example.com", .secure = true },
+        .{ .name = "domain-self", .value = "1", .domain = ".www.example.com" },
+        .{ .name = "domain-parent", .value = "1", .domain = ".example.com" },
+        .{ .name = "parent", .value = "1", .domain = "example.com" },
+        .{ .name = "sub", .value = "1", .domain = "a.www.example.com" },
+    } } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    // Cookies ignore the scheme and the port. Checked against Chrome.
+    try ctx.processMessage(.{ .id = 2, .method = "Storage.clearDataForOrigin", .params = .{ .origin = "http://www.example.com:81", .storageTypes = "all" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try expectCookies(bc, &.{ "domain-self", "domain-parent", "parent", "sub" });
+}
+
+test "cdp.Storage: clearDataForOrigin invalid params" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-S" });
+    try ctx.processMessage(.{ .id = 1, .method = "Storage.setCookies", .params = .{ .cookies = &[_]CdpCookie{.{ .name = "a", .value = "1", .domain = "example.com" }} } });
+
+    for ([_][]const u8{ "", "nope", "All", "websql" }) |types| {
+        try ctx.processMessage(.{ .id = 2, .method = "Storage.clearDataForOrigin", .params = .{ .origin = "https://example.com", .storageTypes = types } });
+        try ctx.expectSentError(-32602, "No valid storage type specified", .{ .id = 2 });
+    }
+    for ([_][]const u8{ "", "null", "example.com", "about:blank" }) |origin| {
+        try ctx.processMessage(.{ .id = 3, .method = "Storage.clearDataForOrigin", .params = .{ .origin = origin, .storageTypes = "all" } });
+        try ctx.expectSentError(-32602, "Invalid origin", .{ .id = 3 });
+    }
+    try expectCookies(bc, &.{"a"});
+}
+
+test "cdp.Storage: clearDataForOrigin aborts IndexedDB transactions" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .url = "cdp/dom_storage.html" });
+    const frame = (try testing.firstTarget(bc)).mainFrame().?;
+
+    try testing.expect(try evalJs(frame,
+        \\window.log = [];
+        \\function openDb(done) {
+        \\  const req = indexedDB.open('db');
+        \\  req.onupgradeneeded = () => req.result.createObjectStore('s');
+        \\  req.onsuccess = () => done(req.result);
+        \\}
+        \\// A transaction kept open by a new request from each request's event.
+        \\function start(name) {
+        \\  const tx = db.transaction('s', 'readwrite');
+        \\  tx.oncomplete = () => log.push(name + ' complete');
+        \\  tx.onabort = () => log.push(name + ' abort ' + tx.error.name);
+        \\  const next = () => { window[name] = (window[name] || 0) + 1; tx.objectStore('s').put(1, name).onsuccess = next; };
+        \\  next();
+        \\}
+        \\openDb((d) => { window.db = d; start('owner'); start('parked'); });
+        \\true
+    ));
+    try waitJs(bc, frame, "window.owner > 3");
+
+    // `fresh` hasn't run yet when its database is deleted.
+    try testing.expect(try evalJs(frame, "start('fresh'); true"));
+    try ctx.processMessage(.{ .id = 1, .method = "Storage.clearDataForOrigin", .params = .{ .origin = test_origin, .storageTypes = "indexeddb" } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    // The page's connection is dead, even once the name exists again.
+    try testing.expect(try evalJs(frame,
+        \\window.isDead = () => { try { db.transaction('s'); return false } catch (e) { return e.name === 'InvalidStateError' } };
+        \\openDb((d) => {
+        \\  const req = d.transaction('s').objectStore('s').count();
+        \\  req.onsuccess = () => { window.count = req.result };
+        \\});
+        \\isDead()
+    ));
+    try waitJs(bc, frame, "window.count !== undefined && log.length === 3");
+    try testing.expect(try evalJs(frame,
+        \\count === 0 && isDead() &&
+        \\log.sort().join() === 'fresh abort UnknownError,owner abort UnknownError,parked abort UnknownError'
+    ));
+}
+
+test "cdp.Storage: clearDataForOrigin aborts an IndexedDB upgrade" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .url = "cdp/dom_storage.html" });
+    const frame = (try testing.firstTarget(bc)).mainFrame().?;
+
+    try testing.expect(try evalJs(frame,
+        \\window.turns = 0;
+        \\const req = indexedDB.open('db', 1);
+        \\req.onupgradeneeded = () => {
+        \\  const store = req.result.createObjectStore('s');
+        \\  const next = () => { turns++; store.put(1, 1).onsuccess = next; };
+        \\  next();
+        \\};
+        \\req.onsuccess = () => { window.outcome = 'success' };
+        \\req.onerror = () => { window.outcome = req.error.name };
+        \\true
+    ));
+    try waitJs(bc, frame, "turns > 3");
+
+    try ctx.processMessage(.{ .id = 1, .method = "Storage.clearDataForOrigin", .params = .{ .origin = test_origin, .storageTypes = "all" } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+
+    try waitJs(bc, frame, "window.outcome !== undefined");
+    try testing.expect(try evalJs(frame, "indexedDB.databases().then((dbs) => { window.dbs = dbs.length }); outcome === 'AbortError'"));
+    try waitJs(bc, frame, "window.dbs === 0");
 }
 
 pub const ResCookie = struct {
