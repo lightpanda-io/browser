@@ -130,6 +130,21 @@ pub fn setUserValue(self: *TextArea, value: []const u8, frame: *Frame) !void {
     self._user_edited = true;
 }
 
+/// Whether its value is empty, without reading its text out.
+pub fn valueIsEmpty(self: *const TextArea) bool {
+    if (self._value) |value| {
+        return value.len == 0;
+    }
+    var child = self.asConstNode().firstChild();
+    while (child) |c| : (child = c.nextSibling()) {
+        const text = c.is(Node.CData.Text) orelse continue;
+        if (text.ownData().len != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 fn childText(self: *const TextArea, arena: std.mem.Allocator) ![]const u8 {
     const node = self.asConstNode();
     const first = node.firstChild() orelse return "";

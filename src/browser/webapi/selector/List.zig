@@ -719,6 +719,21 @@ fn isRequired(el: *Node.Element) bool {
     return el.is(Node.Element.Html.Select) != null or el.is(Node.Element.Html.TextArea) != null;
 }
 
+// An input or textarea with a placeholder, empty: the hint shows
+fn isPlaceholderShown(el: *Node.Element) bool {
+    // An empty placeholder too, as Chrome has it
+    if (el.hasAttributeInterned("placeholder") == false) {
+        return false;
+    }
+    if (el.is(Node.Element.Html.Input)) |input| {
+        return input.placeholderApplies() and input.getValue().len == 0;
+    }
+    if (el.is(Node.Element.Html.TextArea)) |textarea| {
+        return textarea.valueIsEmpty();
+    }
+    return false;
+}
+
 fn isOptional(el: *Node.Element) bool {
     if (el.is(Node.Element.Html.Input) == null and
         el.is(Node.Element.Html.Select) == null and
@@ -832,7 +847,7 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, ctx: Cont
         .optional => return isOptional(el),
         .in_range => return isInRange(el) == true,
         .out_of_range => return isInRange(el) == false,
-        .placeholder_shown => return false,
+        .placeholder_shown => return isPlaceholderShown(el),
         .read_only => return !isReadWrite(el),
         .read_write => return isReadWrite(el),
         .default => return isDefault(el, frame),
