@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<script id=defaults>
+  const ctx = new OfflineAudioContext(1, 5000, 44100);
+  const node = ctx.createAnalyser();
+  testing.expectEqual(true, node instanceof AnalyserNode);
+  testing.expectEqual('[object AnalyserNode]', String(node));
+  testing.expectEqual(
+    [2048, 1024, -100, -30, 0.8, 1, 1, 2, 'max', 'speakers'],
+    [node.fftSize, node.frequencyBinCount, node.minDecibels, node.maxDecibels, node.smoothingTimeConstant,
+      node.numberOfInputs, node.numberOfOutputs, node.channelCount, node.channelCountMode, node.channelInterpretation],
+  );
+</script>
+
+<script id=limits>
+  {
+    const a = ctx.createAnalyser();
+    a.fftSize = 32;
+    testing.expectEqual(16, a.frequencyBinCount);
+    a.fftSize = 32768;
+    for (const size of [16, 33, 65536, 0, -1]) {
+      testing.expectError('IndexSizeError', () => { a.fftSize = size });
+    }
+    testing.expectEqual(32768, a.fftSize);
+
+    testing.expectError('IndexSizeError', () => { a.minDecibels = -30 });
+    testing.expectError('IndexSizeError', () => { a.maxDecibels = -100 });
+    testing.expectError('TypeError', () => { a.minDecibels = NaN });
+    testing.expectError('IndexSizeError', () => { a.smoothingTimeConstant = 1.1 });
+    testing.expectError('IndexSizeError', () => { a.smoothingTimeConstant = -0.1 });
+    a.smoothingTimeConstant = 1;
+
+    testing.expectError('TypeError', () => a.getFloatFrequencyData(new Uint8Array(4)));
+    testing.expectError('TypeError', () => a.getByteFrequencyData(new Float32Array(4)));
+  }
+</script>
+
+<script id=constructor>
+  {
+    const a = new AnalyserNode(ctx, { fftSize: 256, minDecibels: -10, maxDecibels: 0, smoothingTimeConstant: 0.5, channelCount: 1 });
+    testing.expectEqual([256, -10, 0, 0.5, 1], [a.fftSize, a.minDecibels, a.maxDecibels, a.smoothingTimeConstant, a.channelCount]);
+    testing.expectError('IndexSizeError', () => new AnalyserNode(ctx, { fftSize: 100 }));
+    testing.expectError('IndexSizeError', () => new AnalyserNode(ctx, { minDecibels: -20 }));
+  }
+</script>
+
+<script id=silence>
+  {
+    const a = ctx.createAnalyser();
+    a.fftSize = 32;
+    const f = new Float32Array(18).fill(7), b = new Uint8Array(2).fill(7);
+    a.getFloatFrequencyData(f);
+    a.getByteFrequencyData(b);
+    // 16 bins; the rest of the array isn't touched
+    testing.expectEqual([-Infinity, -Infinity, 7, 7], [f[0], f[15], f[16], f[17]]);
+    testing.expectEqual([0, 0], [...b]);
+    a.getFloatTimeDomainData(f);
+    a.getByteTimeDomainData(b);
+    testing.expectEqual([0, 0], [f[0], f[17]]);
+    testing.expectEqual([128, 128], [...b]);
+  }
+</script>
+
+<script id=byte_rounding type=module>
+  const state = await testing.async();
+  const bytes = [];
+  for (const offset of [-1e-9, -1e-3]) {
+    const c = new OfflineAudioContext(1, 128, 44100);
+    const source = c.createConstantSource();
+    source.offset.value = offset;
+    const a = c.createAnalyser();
+    a.fftSize = 32;
+    source.connect(a);
+    source.start();
+    await c.startRendering();
+    const b = new Uint8Array(1);
+    a.getByteTimeDomainData(b);
+    bytes.push(b[0]);
+  }
+  state.resolve();
+
+  await state.done(() => {
+    // Chrome 159's values: 1 - 1e-9 is 1 in f32
+    testing.expectEqual([128, 127], bytes);
+  });
+</script>
+
+<script id=spectrum type=module>
+  const state = await testing.async();
+  const c = new OfflineAudioContext(1, 5000, 44100);
+  const osc = c.createOscillator();
+  osc.type = 'triangle';
+  osc.frequency.value = 1000;
+  const a = c.createAnalyser();
+  a.fftSize = 256;
+  // not connected to the destination: it listens anyway
+  osc.connect(a);
+  osc.start(0);
+  await c.startRendering();
+  const f = new Float32Array(a.frequencyBinCount), b = new Uint8Array(a.frequencyBinCount);
+  const t = new Float32Array(3), tb = new Uint8Array(3), again = new Float32Array(a.frequencyBinCount);
+  a.getFloatFrequencyData(f);
+  a.getByteFrequencyData(b);
+  a.getFloatTimeDomainData(t);
+  a.getByteTimeDomainData(tb);
+  a.getFloatFrequencyData(again);
+  state.resolve();
+
+  await state.done(() => {
+    // Chrome 159's values
+    const near = (expected, actual) => testing.expectEqual(true, Math.abs(expected - actual) < 0.001);
+    near(-45.403167724609375, f[4]);
+    near(-32.243614196777344, f[5]);
+    near(-29.52314567565918, f[6]);
+    near(-35.891136169433594, f[7]);
+    testing.expectEqual([24, 28, 34, 50, 198, 246, 255, 233], [...b.slice(0, 8)]);
+    near(0.8173936605453491, t[0]);
+    near(0.7317059636116028, t[1]);
+    testing.expectEqual([232, 221, 209], [...tb]);
+    // the smoothing applies once per time
+    testing.expectEqual([...f], [...again]);
+  });
+</script>

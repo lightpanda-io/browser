@@ -185,10 +185,10 @@ pub fn waveData(self: *PeriodicWave, fundamental: f32) !WaveData {
     };
 }
 
-const Complex = struct { re: f64, im: f64 };
+pub const Complex = struct { re: f64, im: f64 };
 
 // e^(2 pi i k / N) for k < N/2; computed once, the trig dominated the FFTs.
-fn initTwiddles(twiddles: []Complex) void {
+pub fn initTwiddles(twiddles: []Complex) void {
     const angle = std.math.pi / @as(f64, @floatFromInt(twiddles.len));
     for (twiddles, 0..) |*w, k| {
         const theta = angle * @as(f64, @floatFromInt(k));
@@ -197,7 +197,7 @@ fn initTwiddles(twiddles: []Complex) void {
 }
 
 // In-place radix-2 inverse DFT, unscaled: x[n] = sum X[k] e^(2 pi i k n / N).
-fn inverseFft(data: []Complex, twiddles: []const Complex) void {
+pub fn inverseFft(data: []Complex, twiddles: []const Complex) void {
     const n = data.len;
     std.debug.assert(std.math.isPowerOfTwo(n));
     std.debug.assert(twiddles.len * 2 == n);
