@@ -318,7 +318,7 @@ test "WebApi: ResizeObserver" {
 
 // Checks run at the next rendering opportunity
 fn tick(frame: *Frame) !void {
-    lp.io.sleep(.fromMilliseconds(Frame.observers.RENDERING_MS), .awake) catch {};
+    testing.sleepAtLeast(Frame.observers.RENDERING_MS);
     frame.js.env.runMicrotasks();
     try frame.js.env.runMacrotasks();
 }

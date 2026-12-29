@@ -831,7 +831,9 @@ pub fn idleSlice(self: *Session) u31 {
 pub fn pumpUntil(self: *Session, event: *std.Io.Event) void {
     while (!event.isSet()) {
         const idle_ms = self.idleSlice();
-        event.waitTimeout(lp.io, .{ .duration = .{ .raw = .fromMilliseconds(idle_ms), .clock = .awake } }) catch {};
+        // Windows can end a wait a few µs early, and std then waits the whole
+        // duration again.
+        event.waitTimeout(lp.io, .{ .deadline = .fromNow(lp.io, .{ .raw = .fromMilliseconds(idle_ms), .clock = .awake }) }) catch {};
     }
 }
 

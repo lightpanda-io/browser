@@ -201,7 +201,7 @@ pub fn init(app: *App, opts: InitOpts) !Env {
     errdefer isolate.deinit();
     const isolate_handle = isolate.handle;
 
-    v8.v8__Isolate__SetHostImportModuleDynamicallyCallback(isolate_handle, Context.dynamicModuleCallback);
+    v8.v8__Isolate__SetHostImportModuleDynamicallyCallback(isolate_handle, Context.dynamic_module_callback);
     v8.v8__Isolate__SetPromiseRejectCallback(isolate_handle, promiseRejectCallback);
     // Also set on the snapshot isolate, see Snapshot.create.
     v8.v8__Isolate__SetWasmStreamingCallback(isolate_handle, WasmStreaming.callback);

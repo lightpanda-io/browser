@@ -61,8 +61,8 @@ pub const TestContext = struct {
             self.bidi_.deinit();
         }
         self.inbox.deinit();
-        _ = std.c.close(self.socket);
-        _ = std.c.close(self.bidi_socket);
+        sys_net.close(self.socket);
+        sys_net.close(self.bidi_socket);
         base.reset();
     }
 
@@ -227,7 +227,7 @@ pub const TestContext = struct {
     // Reads what was sent so far into `received`.
     pub fn read(self: *TestContext) !void {
         while (true) {
-            const n = posix.read(self.socket, self.read_buf[self.read_at..]) catch |err| switch (err) {
+            const n = sys_net.read(self.socket, self.read_buf[self.read_at..]) catch |err| switch (err) {
                 error.WouldBlock => return,
                 else => return err,
             };
@@ -285,28 +285,20 @@ const command_id_create = 9002;
 const command_id_navigate = 9003;
 
 pub fn context() !TestContext {
-    var pair: [2]posix.socket_t = undefined;
-    if (std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair) != 0) {
-        return error.SocketPairFailed;
-    }
-
+    const pair = try base.socketPair();
     errdefer {
-        _ = std.c.close(pair[0]);
-        _ = std.c.close(pair[1]);
+        sys_net.close(pair[0]);
+        sys_net.close(pair[1]);
     }
 
     // Replies are written synchronously, so reads never need to wait for data.
-    const flags = try sys_net.fcntl(pair[0], posix.F.GETFL, 0);
-    _ = try sys_net.fcntl(pair[0], posix.F.SETFL, flags | @as(u32, @bitCast(posix.O{ .NONBLOCK = true })));
-
-    const timeout = std.mem.toBytes(posix.timeval{ .sec = 0, .usec = 5_000 });
-    try posix.setsockopt(pair[1], posix.SOL.SOCKET, posix.SO.RCVTIMEO, &timeout);
-    try posix.setsockopt(pair[1], posix.SOL.SOCKET, posix.SO.SNDTIMEO, &timeout);
+    try sys_net.setNonBlocking(pair[0]);
+    try base.setSocketTimeout(pair[1], 5);
 
     const buffer_size = std.mem.toBytes(@as(c_int, 32_768));
     for (pair) |socket| {
-        try posix.setsockopt(socket, posix.SOL.SOCKET, posix.SO.RCVBUF, &buffer_size);
-        try posix.setsockopt(socket, posix.SOL.SOCKET, posix.SO.SNDBUF, &buffer_size);
+        try sys_net.setsockopt(socket, posix.SOL.SOCKET, posix.SO.RCVBUF, &buffer_size);
+        try sys_net.setsockopt(socket, posix.SOL.SOCKET, posix.SO.SNDBUF, &buffer_size);
     }
 
     return .{

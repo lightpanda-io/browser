@@ -39,6 +39,7 @@ const v8 = js.v8;
 const log = lp.log;
 const Caller = js.Caller;
 const Allocator = std.mem.Allocator;
+const is_windows = @import("builtin").os.tag == .windows;
 
 // Loosely maps to a Browser Page or Worker.
 const Context = @This();
@@ -400,7 +401,7 @@ pub fn module(self: *Context, comptime want_result: bool, local: *const js.Local
                         // is a no-op, and the second evaluation returns the same
                         // promise.
                         const mod = local.toLocal(cache_mod);
-                        if (mod.getStatus() == .kUninstantiated and try mod.instantiate(resolveModuleCallback) == false) {
+                        if (mod.getStatus() == .kUninstantiated and try mod.instantiate(resolve_module_callback) == false) {
                             return error.ModuleInstantiationError;
                         }
                         return self.evaluateModule(want_result, mod, url, true);
@@ -430,7 +431,7 @@ pub fn module(self: *Context, comptime want_result: bool, local: *const js.Local
 
     try self.postCompileModule(mod, owned_url, local);
 
-    if (try mod.instantiate(resolveModuleCallback) == false) {
+    if (try mod.instantiate(resolve_module_callback) == false) {
         return error.ModuleInstantiationError;
     }
 
@@ -800,8 +801,41 @@ fn newFunctionWithData(local: *const js.Local, comptime callback: *const fn (?*c
 }
 
 // == Callbacks ==
-// Callback from V8, asking us to load a module. The "specifier" is
-// the src of the module to load.
+
+/// V8 calls these two as C++ functions returning a MaybeLocal. Elsewhere that's
+/// the same as returning the pointer, but Win64 returns it through a hidden first
+/// argument, which the binding's typedefs don't show.
+const resolve_module_callback: v8.ResolveModuleCallback =
+    if (is_windows) @ptrCast(&resolveModuleCallbackWindows) else resolveModuleCallback;
+/// See `resolve_module_callback`.
+pub const dynamic_module_callback: v8.HostImportModuleDynamicallyCallback =
+    if (is_windows) @ptrCast(&dynamicModuleCallbackWindows) else dynamicModuleCallback;
+
+fn resolveModuleCallbackWindows(
+    out: *?*const v8.Module,
+    c_context: ?*const v8.Context,
+    c_specifier: ?*const v8.String,
+    import_attributes: ?*const v8.FixedArray,
+    c_referrer: ?*const v8.Module,
+) callconv(.c) *?*const v8.Module {
+    out.* = resolveModuleCallback(c_context, c_specifier, import_attributes, c_referrer);
+    return out;
+}
+
+fn dynamicModuleCallbackWindows(
+    out: *?*v8.Promise,
+    c_context: ?*const v8.Context,
+    host_defined_options: ?*const v8.Data,
+    resource_name: ?*const v8.Value,
+    v8_specifier: ?*const v8.String,
+    import_attrs: ?*const v8.FixedArray,
+) callconv(.c) *?*v8.Promise {
+    out.* = dynamicModuleCallback(c_context, host_defined_options, resource_name, v8_specifier, import_attrs);
+    return out;
+}
+
+/// Callback from V8, asking us to load a module. The "specifier" is the src of
+/// the module to load.
 fn resolveModuleCallback(
     c_context: ?*const v8.Context,
     c_specifier: ?*const v8.String,
@@ -1202,7 +1236,7 @@ fn startDynamicImport(self: *Context, specifier: [:0]const u8, referrer: []const
         } else {
             // the module was loaded, but not evaluated, we _have_ to evaluate it now
             if (status == .kUninstantiated) {
-                if (try mod.instantiate(resolveModuleCallback) == false) {
+                if (try mod.instantiate(resolve_module_callback) == false) {
                     _ = resolver.reject("module instantiation", "Module instantiation failed");
                     return;
                 }

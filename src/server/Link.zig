@@ -18,11 +18,15 @@
 
 const std = @import("std");
 const lp = @import("lightpanda");
+const builtin = @import("builtin");
+const is_windows = builtin.os.tag == .windows;
 
 const App = @import("../App.zig");
 const Inbox = @import("../Inbox.zig");
 const sys_net = @import("../sys/net.zig");
 const ArenaFactory = @import("../ArenaFactory.zig");
+const win = @import("../sys/win.zig");
+const ws2_32 = win.ws2_32;
 const repeat = @import("../string.zig").repeat;
 
 const WS = @import("WS.zig");
@@ -78,7 +82,9 @@ pub fn init(
     // The Link owns the socket from here on
     errdefer sys_net.close(socket);
 
-    if (lp.IS_TEST == false) {
+    // Winsock can't tell whether a socket is non-blocking. There, it is one
+    // because `accept` gives it the mode of the listener, which is.
+    if (lp.IS_TEST == false and !is_windows) {
         const socket_flags = try sys_net.fcntl(socket, posix.F.GETFL, 0);
         const nonblocking = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
         lp.assert(socket_flags & nonblocking == nonblocking, "Link.init blocking", .{});
@@ -161,8 +167,28 @@ pub fn send(self: *Link, data: []const u8) !void {
                 // then we'd need to allocate the message and hook that back into
                 // the main thread, so...we'll just pull until the we can write
                 // or we hit our send timeout
-                var fds = [_]posix.pollfd{.{ .fd = socket, .events = posix.POLL.OUT, .revents = 0 }};
-                if ((try posix.poll(&fds, self.send_timeout_ms)) == 0) {
+                const writable = if (is_windows) blk: {
+                    var fds = [_]ws2_32.WSAPOLLFD{.{ .fd = socket, .events = ws2_32.POLLOUT, .revents = 0 }};
+                    const rc = ws2_32.WSAPoll(&fds, fds.len, self.send_timeout_ms);
+                    if (rc == ws2_32.SOCKET_ERROR) {
+                        return error.Unexpected;
+                    }
+                    // POLLHUP is reported whether asked for or not, and right
+                    // away: a peer that's done sending while our send buffer
+                    // is full would have us spin here, never reaching the
+                    // timeout. It isn't going to take what we have.
+                    if (rc != 0 and fds[0].revents & (ws2_32.POLLOUT | ws2_32.POLLERR | ws2_32.POLLNVAL) == 0) {
+                        lp.log.debug(.app, "link peer closed", .{ .err = error.PeerHangup });
+                        self.peer_closed = true;
+                        return;
+                    }
+                    // With POLLERR or POLLNVAL, the write says what's wrong.
+                    break :blk rc != 0;
+                } else blk: {
+                    var fds = [_]posix.pollfd{.{ .fd = socket, .events = posix.POLL.OUT, .revents = 0 }};
+                    break :blk (try posix.poll(&fds, self.send_timeout_ms)) != 0;
+                };
+                if (writable == false) {
                     if (self.guest) {
                         // Is the guest stuck? Should we block everything for it?
                         // For now, we close it, as the safest option to keep
@@ -255,7 +281,7 @@ pub fn readAvailable(self: *Link, budget: usize) !Read {
             return error.TooLarge;
         }
         const want = dst[0..@min(dst.len, remaining)];
-        const n = posix.read(self.socket, want) catch |err| switch (err) {
+        const n = sys_net.read(self.socket, want) catch |err| switch (err) {
             error.WouldBlock => break,
             else => return err,
         };
@@ -376,20 +402,14 @@ pub fn shutdown(self: *Link) void {
 const testing = @import("../testing.zig");
 
 test "link: send gives up when the peer stops reading" {
-    var pair: [2]posix.socket_t = undefined;
-    if (std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair) != 0) {
-        return error.SocketPairFailed;
-    }
+    const pair = try testing.socketPair();
     // pair[1] is the link's, closed by its deinit
     defer sys_net.close(pair[0]);
 
     const small = std.mem.toBytes(@as(c_int, 4096));
-    try posix.setsockopt(pair[0], posix.SOL.SOCKET, posix.SO.RCVBUF, &small);
-    try posix.setsockopt(pair[1], posix.SOL.SOCKET, posix.SO.SNDBUF, &small);
-
-    const nonblocking = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
-    const flags = try sys_net.fcntl(pair[1], posix.F.GETFL, 0);
-    _ = try sys_net.fcntl(pair[1], posix.F.SETFL, flags | nonblocking);
+    try sys_net.setsockopt(pair[0], posix.SOL.SOCKET, posix.SO.RCVBUF, &small);
+    try sys_net.setsockopt(pair[1], posix.SOL.SOCKET, posix.SO.SNDBUF, &small);
+    try sys_net.setNonBlocking(pair[1]);
 
     var inbox: Inbox = .{};
     defer inbox.deinit();
@@ -408,12 +428,22 @@ test "link: send gives up when the peer stops reading" {
     // Nobody drains pair[0]. send() waits for writability to finish the
     // write; unbounded, that parks the worker forever and, because shutdown
     // only half-closes the read side, hangs the whole process on SIGINT.
-    try testing.expectError(error.Timeout, link.send(payload));
+    //
+    // More than once: Windows takes a whole send, however large, while
+    // there's any room left.
+    const err = while (true) {
+        link.send(payload) catch |err| break err;
+    };
+    try testing.expectEqual(error.Timeout, err);
 
-    // and the run loop's reads share the fd: it must still be non-blocking.
-    // Bit test, not equality: macOS adds an internal bit to F_GETFL after a write.
-    const after = try sys_net.fcntl(pair[1], posix.F.GETFL, 0);
-    try testing.expect(after & nonblocking != 0);
+    // Winsock can't tell whether a socket is non-blocking.
+    if (!is_windows) {
+        // and the run loop's reads share the fd: it must still be non-blocking.
+        // Bit test, not equality: macOS adds an internal bit to F_GETFL after a write.
+        const nonblocking = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
+        const after = try sys_net.fcntl(pair[1], posix.F.GETFL, 0);
+        try testing.expect(after & nonblocking != 0);
+    }
 }
 
 test "link: nested serialization preserves complete frames and recovers from errors" {
@@ -455,16 +485,11 @@ test "link: nested serialization preserves complete frames and recovers from err
 }
 
 test "link: stops reading once the worker's inbox backs up" {
-    var pair: [2]posix.socket_t = undefined;
-    if (std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair) != 0) {
-        return error.SocketPairFailed;
-    }
+    const pair = try testing.socketPair();
     // pair[1] is the link's, closed by its deinit
     defer sys_net.close(pair[0]);
 
-    const nonblocking = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
-    const flags = try sys_net.fcntl(pair[1], posix.F.GETFL, 0);
-    _ = try sys_net.fcntl(pair[1], posix.F.SETFL, flags | nonblocking);
+    try sys_net.setNonBlocking(pair[1]);
 
     var inbox: Inbox = .{};
     defer inbox.deinit();

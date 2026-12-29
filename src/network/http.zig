@@ -17,6 +17,8 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const is_windows = builtin.os.tag == .windows;
 const lp = @import("lightpanda");
 
 const URL = @import("../browser/URL.zig");
@@ -25,6 +27,7 @@ const sys_net = @import("../sys/net.zig");
 const brotli = @import("../sys/brotli.zig");
 const libcurl = @import("../sys/libcurl.zig");
 const crypto = @import("../sys/libcrypto.zig");
+const win = @import("../sys/win.zig");
 
 const IpFilter = @import("IpFilter.zig");
 const Certificates = @import("Certificates.zig");
@@ -315,12 +318,30 @@ fn opensocketCallback(
         return libcurl.CURL_SOCKET_BAD;
     }
 
-    const fd = sys_net.socket(
-        @intCast(address.family),
-        @intCast(address.socktype),
-        @intCast(address.protocol),
-    ) catch return libcurl.CURL_SOCKET_BAD;
-    return fd;
+    return switch (builtin.os.tag) {
+        .windows => {
+            // FIXME: Should we set this?
+            const flags = win.ws2_32.WSA_FLAG_NO_HANDLE_INHERIT | win.ws2_32.WSA_FLAG_OVERLAPPED;
+            const fd = win.ws2_32.WSASocketW(
+                @intCast(address.family),
+                @intCast(address.socktype),
+                @intCast(address.protocol),
+                null,
+                0,
+                flags,
+            );
+            if (fd == win.ws2_32.INVALID_SOCKET) {
+                return libcurl.CURL_SOCKET_BAD;
+            }
+            // curl follows winsock2.h, where a socket is an integer.
+            return @intFromPtr(fd);
+        },
+        else => sys_net.socket(
+            @intCast(address.family),
+            @intCast(address.socktype),
+            @intCast(address.protocol),
+        ) catch return libcurl.CURL_SOCKET_BAD,
+    };
 }
 
 pub const Connection = struct {
@@ -712,8 +733,8 @@ pub const Connection = struct {
     }
 
     // -1 when the transfer used no connection.
-    pub fn getConnId(self: *const Connection) !c_long {
-        var conn_id: c_long = undefined;
+    pub fn getConnId(self: *const Connection) !libcurl.CurlOffT {
+        var conn_id: libcurl.CurlOffT = undefined;
         try libcurl.curl_easy_getinfo(self._easy, .conn_id, &conn_id);
         return conn_id;
     }
@@ -725,8 +746,8 @@ pub const Connection = struct {
     }
 
     // Total transfer time (name lookup to completion) in microseconds.
-    pub fn getTotalTimeMicros(self: *const Connection) !c_long {
-        var micros: c_long = undefined;
+    pub fn getTotalTimeMicros(self: *const Connection) !libcurl.CurlOffT {
+        var micros: libcurl.CurlOffT = undefined;
         try libcurl.curl_easy_getinfo(self._easy, .total_time_t, &micros);
         return micros;
     }
@@ -756,13 +777,13 @@ pub const Connection = struct {
     }
 
     fn getInfoMicros(self: *const Connection, comptime info: libcurl.CurlInfo) !u64 {
-        var micros: c_long = undefined;
+        var micros: libcurl.CurlOffT = undefined;
         try libcurl.curl_easy_getinfo(self._easy, info, &micros);
         return @intCast(@max(0, micros));
     }
 
     pub fn getDownloadSize(self: *const Connection) !u64 {
-        var size: c_long = undefined;
+        var size: libcurl.CurlOffT = undefined;
         try libcurl.curl_easy_getinfo(self._easy, .size_download_t, &size);
         return @intCast(@max(0, size));
     }
@@ -1183,6 +1204,11 @@ fn makeSockAddrV4(ip: [4]u8) libcurl.CurlSockAddr {
     return curl_sa;
 }
 
+fn closeCurlSocket(fd: libcurl.CurlSocket) void {
+    // an integer on Windows too, see opensocketCallback
+    sys_net.close(if (is_windows) @ptrFromInt(fd) else fd);
+}
+
 const testing = @import("../testing.zig");
 
 test "errorReason" {
@@ -1349,10 +1375,8 @@ test "opensocketCallback: public IPv4 opens a real socket" {
     var sa = makeSockAddrV4(.{ 8, 8, 8, 8 });
 
     const fd = opensocketCallback(@ptrCast(@constCast(&filter)), @backingInt(libcurl.CurlSockType.ipcxn), &sa);
-    defer _ = std.c.close(fd);
-
-    // A real fd is always >= 0
-    try testing.expect(fd >= 0);
+    try testing.expect(fd != libcurl.CURL_SOCKET_BAD);
+    closeCurlSocket(fd);
 }
 
 test "opensocketCallback: null clientp returns CURL_SOCKET_BAD (fail-closed)" {
@@ -1366,9 +1390,8 @@ test "opensocketCallback: block_private=false allows private IP" {
     const filter = IpFilter.init(false, null);
     var sa = makeSockAddrV4(.{ 127, 0, 0, 1 });
     const fd = opensocketCallback(@ptrCast(@constCast(&filter)), @backingInt(libcurl.CurlSockType.ipcxn), &sa);
-    defer _ = std.c.close(fd);
-
-    try testing.expect(fd >= 0);
+    try testing.expect(fd != libcurl.CURL_SOCKET_BAD);
+    closeCurlSocket(fd);
 }
 
 test "Connection.secretHeaders: the proxy bearer token only goes on the proxy-only list, and only when a proxy is configured" {
@@ -1420,7 +1443,7 @@ test "Connection: a proxy bearer header is sent in CONNECT and kept off the orig
         fn run(sock: sys_net.socket_t, cap: *Capture) void {
             const client_sock = sys_net.accept(sock, null, null, 0) catch return;
             defer sys_net.close(client_sock);
-            cap.len = posix.read(client_sock, &cap.bytes) catch 0;
+            cap.len = sys_net.read(client_sock, &cap.bytes) catch 0;
             // Enough for curl to consider the tunnel established; the test
             // only inspects the CONNECT request, so the tunnel is never used.
             _ = sys_net.write(client_sock, "HTTP/1.1 200 Connection Established\r\n\r\n") catch {};

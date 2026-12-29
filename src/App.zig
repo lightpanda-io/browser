@@ -220,6 +220,12 @@ pub fn getAppDataDir(allocator: Allocator, appname: []const u8) ![]const u8 {
             const home = std.c.getenv("HOME") orelse return error.AppDataDirUnavailable;
             return std.fs.path.join(allocator, &.{ std.mem.span(home), "Library", "Application Support", appname });
         },
+        .windows => {
+            const local = zenai.provider.envGet(lp.environ(), "LOCALAPPDATA") orelse return error.AppDataDirUnavailable;
+            // Empty included. Telemetry only opens absolute paths.
+            if (!std.fs.path.isAbsolute(local)) return error.AppDataDirUnavailable;
+            return std.fs.path.join(allocator, &.{ local, appname });
+        },
         else => {
             if (std.c.getenv("XDG_DATA_HOME")) |xdg| {
                 const x = std.mem.span(xdg);

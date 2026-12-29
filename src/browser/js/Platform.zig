@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const js = @import("js.zig");
+const libc = @import("../../sys/libc.zig");
 const v8 = js.v8;
 
 const Platform = @This();
@@ -60,7 +61,7 @@ pub fn init(opts: Options) !Platform {
     }
 
     if (opts.timezone) |id| {
-        _ = setenv("TZ", id, 1);
+        _ = libc.setenv("TZ", id, 1);
     }
 
     if (v8.v8__V8__InitializeICU() == false) {
@@ -88,5 +89,3 @@ pub fn setDefaultTimeZone(id: [:0]const u8) error{UnknownTimeZone}!void {
         return error.UnknownTimeZone;
     }
 }
-
-extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, override: c_int) c_int;

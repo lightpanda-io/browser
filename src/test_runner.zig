@@ -177,7 +177,8 @@ const Runner = struct {
                 .canary = 0xc3a701ba,
                 .check_write_after_free = true,
             });
-            var result = t.func();
+            const returned = t.func();
+            var result = returned;
             if (after_each) |ae| {
                 // always runs, so that it can reset state, but it can only
                 // turn a passing test into a failing one.
@@ -305,8 +306,11 @@ const Claim = struct {
     fn open(io: Io, path: []const u8) !Claim {
         const file = try Io.Dir.cwd().openFile(io, path, .{ .mode = .read_write });
         defer file.close(io);
-        const mem = try std.posix.mmap(null, @sizeOf(u64), .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED }, file.handle, 0);
-        const counter: *std.atomic.Value(u64) = @ptrCast(mem.ptr);
+        const map = try Io.File.MemoryMap.create(io, file, .{ .len = @sizeOf(u64), .populate = false });
+        // Without a section it's a private copy, and every shard would run
+        // every test.
+        if (map.section == null) return error.ClaimNotShared;
+        const counter: *std.atomic.Value(u64) = @ptrCast(map.memory.ptr);
         return .{ .counter = counter, .held = counter.fetchAdd(1, .monotonic) };
     }
 

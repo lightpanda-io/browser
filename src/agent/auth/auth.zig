@@ -28,6 +28,7 @@ const lp = @import("lightpanda");
 const log = lp.log;
 const zenai = @import("zenai");
 const codex = @import("codex.zig");
+const is_windows = @import("builtin").os.tag == .windows;
 
 /// Wall-clock ms since the Unix epoch.
 pub fn nowMs() i64 {
@@ -91,6 +92,10 @@ pub fn descriptorFor(provider: zenai.provider.Tag) ?*const Descriptor {
 // The `*At` variants take a scratch arena and an explicit dir (unit-testable);
 // the public wrappers build the arena and resolve the app data dir themselves.
 
+/// Owner-only. Windows has no mode bits: there the file gets the ACL of the
+/// directory it's in, which under the user's profile is the user's own.
+const store_permissions: std.Io.File.Permissions = if (is_windows) .default_file else .fromMode(0o600);
+
 const StoredToken = struct {
     access: []const u8,
     refresh: []const u8,
@@ -126,14 +131,14 @@ fn storeSaveAt(arena: std.mem.Allocator, dir: []const u8, id: []const u8, tokens
         .account_id = tokens.account_id,
     });
     // Secrets file: owner-only perms.
-    try zenai.json.writeFileAtomic(lp.io, path, map, .fromMode(0o600));
+    try zenai.json.writeFileAtomic(lp.io, path, map, store_permissions);
 }
 
 fn storeDeleteAt(arena: std.mem.Allocator, dir: []const u8, id: []const u8) !void {
     const path = try storePath(arena, dir);
     var map = readStoreFile(arena, path);
     if (!map.map.swapRemove(id)) return;
-    try zenai.json.writeFileAtomic(lp.io, path, map, .fromMode(0o600));
+    try zenai.json.writeFileAtomic(lp.io, path, map, store_permissions);
 }
 
 /// Remove the stored token for `id`. No-op when absent.
@@ -267,8 +272,11 @@ test "token store save/load/delete round-trips" {
     defer t.deinit(a);
     try storeSaveAt(scratch, dir, "codex", t);
 
-    const st = try tmp.dir.statFile(lp.io, "auth.json", .{});
-    try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), st.permissions.toMode() & 0o777);
+    // no mode bits on Windows, see store_permissions
+    if (!is_windows) {
+        const st = try tmp.dir.statFile(lp.io, "auth.json", .{});
+        try std.testing.expectEqual(@as(std.posix.mode_t, 0o600), st.permissions.toMode() & 0o777);
+    }
 
     const loaded = (try storeLoadAt(a, dir, "codex")).?;
     defer loaded.deinit(a);

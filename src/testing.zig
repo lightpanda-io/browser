@@ -21,9 +21,12 @@ const lp = @import("lightpanda");
 const zenai = @import("zenai");
 const http = @import("network/http.zig");
 const sys_net = @import("sys/net.zig");
+const is_windows = @import("builtin").os.tag == .windows;
+const libc = @import("sys/libc.zig");
 const libcurl = @import("sys/libcurl.zig");
 
 const log = lp.log;
+const posix = std.posix;
 const Allocator = std.mem.Allocator;
 
 pub const io = std.testing.io;
@@ -44,10 +47,56 @@ pub fn reset() void {
     _ = arena_instance.reset(.retain_capacity);
 }
 
+/// Sleeps until `ms` have passed on the scheduler's clock, so that a task due in
+/// `ms` is due. On Windows a sleep alone can end up to a tick early.
+pub fn sleepAtLeast(ms: u64) void {
+    const due = lp.datetime.milliTimestamp(.boot) + ms;
+    while (true) {
+        const now = lp.datetime.milliTimestamp(.boot);
+        if (now >= due) return;
+        lp.io.sleep(.fromMilliseconds(@intCast(due - now)), .awake) catch {};
+    }
+}
+
+/// Two connected stream sockets, both blocking. Windows has no socketpair, so
+/// there it's a TCP connection over loopback. That one delivers before the
+/// write returns too: tests can read without waiting.
+pub fn socketPair() ![2]posix.socket_t {
+    if (is_windows) {
+        const listener = try sys_net.socket(posix.AF.INET, posix.SOCK.STREAM, posix.IPPROTO.TCP);
+        defer sys_net.close(listener);
+        const any_port = sys_net.sockaddrFromAddress(&.{ .ip4 = .loopback(0) });
+        try sys_net.bind(listener, any_port.ptr(), any_port.len);
+        try sys_net.listen(listener, 1);
+
+        const client = try sys_net.connect(&try sys_net.boundAddress(listener));
+        errdefer sys_net.close(client);
+        return .{ client, try sys_net.accept(listener, null, null, 0) };
+    }
+
+    var pair: [2]posix.socket_t = undefined;
+    if (std.c.socketpair(posix.AF.LOCAL, posix.SOCK.STREAM, 0, &pair) != 0) {
+        return error.SocketPairFailed;
+    }
+    return pair;
+}
+
+/// How long a read or a write on `socket` blocks at most.
+pub fn setSocketTimeout(socket: posix.socket_t, ms: u31) !void {
+    // Winsock takes milliseconds in a DWORD.
+    const timeout = if (is_windows) std.mem.toBytes(@as(u32, ms)) else std.mem.toBytes(posix.timeval{
+        .sec = ms / 1000,
+        .usec = (ms % 1000) * 1000,
+    });
+    try sys_net.setsockopt(socket, posix.SOL.SOCKET, posix.SO.RCVTIMEO, &timeout);
+    try sys_net.setsockopt(socket, posix.SOL.SOCKET, posix.SO.SNDTIMEO, &timeout);
+}
+
 /// Path of `name` inside a std.testing.tmpDir, relative to the cwd like the
 /// tmpDir itself, since some tools refuse absolute paths.
 pub fn tmpPath(tmp: *const std.testing.TmpDir, name: []const u8) ![:0]const u8 {
-    return std.Io.Dir.path.joinZ(arena_allocator, &.{ ".zig-cache", "tmp", &tmp.sub_path, name });
+    // "/" on Windows too: tests put it in JSON and JS strings, unescaped.
+    return arena_allocator.printSentinel(".zig-cache/tmp/{s}/{s}", .{ &tmp.sub_path, name }, 0);
 }
 
 /// Writes `data` to `name` inside a std.testing.tmpDir and returns its path
@@ -388,7 +437,8 @@ pub fn htmlRunner(comptime path: []const u8, opts: HtmlRunnerOpts) !void {
     test_session.experimental_features = opts.experimental_features;
     defer test_session.experimental_features = .{};
 
-    const root = try std.fs.path.joinZ(arena_allocator, &.{ WEB_API_TEST_ROOT, path });
+    // "/" on Windows too: these end up in the page's url.
+    const root = try arena_allocator.printSentinel("{s}{s}", .{ WEB_API_TEST_ROOT, path }, 0);
     const stat = std.Io.Dir.cwd().statFile(io, root, .{}) catch |err| {
         std.debug.print("Failed to stat file: '{s}'", .{root});
         return err;
@@ -424,7 +474,7 @@ pub fn htmlRunner(comptime path: []const u8, opts: HtmlRunnerOpts) !void {
                     continue;
                 }
 
-                const full_path = try std.fs.path.joinZ(arena_allocator, &.{ root, entry.name });
+                const full_path = try arena_allocator.printSentinel("{s}/{s}", .{ root, entry.name }, 0);
                 try @import("root").subtest(entry.name);
                 try runWebApiTest(full_path, opts.timeout_ms);
             }
@@ -578,9 +628,9 @@ pub const MockDecisions = struct {
     pub fn startAs(arena: std.mem.Allocator, provider: Provider) !MockDecisions {
         const mock: MockDecisions = .{ .provider = provider };
         mock.stop();
-        _ = setenv(@constCast(App.decision_provider_env_var_name), @constCast(@tagName(provider)), 1);
+        _ = libc.setenv(@constCast(App.decision_provider_env_var_name), @constCast(@tagName(provider)), 1);
         const base_url = try arena.printSentinel("http://127.0.0.1:{d}", .{testHttpPort()}, 0);
-        _ = setenv(@constCast(mock.baseUrlEnvVarName()), base_url, 1);
+        _ = libc.setenv(@constCast(mock.baseUrlEnvVarName()), base_url, 1);
         mock.setKey("test-key");
         return mock;
     }
@@ -612,7 +662,7 @@ pub const MockDecisions = struct {
     pub fn startWithoutKey() MockDecisions {
         const mock: MockDecisions = .{ .provider = .typesafe };
         mock.stop();
-        _ = setenv(@constCast(App.decision_provider_env_var_name), @constCast("typesafe"), 1);
+        _ = libc.setenv(@constCast(App.decision_provider_env_var_name), @constCast("typesafe"), 1);
         return mock;
     }
 
@@ -621,7 +671,7 @@ pub const MockDecisions = struct {
             .typesafe => zenai.typesafe.env_var_name,
             .gemini => gemini_key_env_var_name,
         };
-        _ = setenv(@constCast(name), @constCast(key), 1);
+        _ = libc.setenv(@constCast(name), @constCast(key), 1);
     }
 
     fn baseUrlEnvVarName(self: MockDecisions) [:0]const u8 {
@@ -641,12 +691,9 @@ pub const MockDecisions = struct {
             "GOOGLE_GENAI_USE_VERTEXAI",
             zenai.decisions.gemini_base_url_env_var_name,
         };
-        for (names) |name| _ = unsetenv(@constCast(name));
+        for (names) |name| _ = libc.unsetenv(@constCast(name));
     }
 };
-
-pub extern fn setenv(name: [*:0]u8, value: [*:0]u8, override: c_int) c_int;
-pub extern fn unsetenv(name: [*:0]u8) c_int;
 
 pub var test_config: Config = undefined;
 
@@ -655,6 +702,14 @@ test "tests:beforeAll" {
     log.opts.format = .pretty;
 
     const test_allocator = @import("root").tracking_allocator;
+
+    // As main does.
+    if (is_windows) {
+        lp.win.nt.raiseTimerResolution();
+    }
+
+    // Before App.init, which also does it: the WebSocket server needs it first.
+    try sys_net.startup();
 
     // Before App.init: its connection pool picks up the routes as it's built.
     {
@@ -761,6 +816,7 @@ test "tests:afterAll" {
     libcurl.curl_slist_free_all(http.test_connect_to);
     http.test_connect_to = null;
     test_config.deinit(@import("root").tracking_allocator);
+    sys_net.cleanup();
 }
 
 fn serveCDP(wg: *lp.WaitGroup) !void {
@@ -812,3 +868,6 @@ test "tests:afterEach" {
         return error.UnmetLogExpectation;
     }
 }
+
+pub const setenv = libc.setenv;
+pub const unsetenv = libc.unsetenv;
