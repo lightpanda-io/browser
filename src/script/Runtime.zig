@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const lp = @import("lightpanda");
+const is_windows = @import("builtin").os.tag == .windows;
 
 const Schema = @import("Schema.zig");
 const NodeRegistry = @import("../NodeRegistry.zig");
@@ -3113,6 +3114,8 @@ test "agent script runtime: page.evaluate with url navigates and rebinds the han
         \\if (normPath !== "/src/browser/tests/mcp_actions.html") throw new Error("Url normalization failed: " + normPath);
     );
 
+    // On Windows, `setenv` removes a variable that is set to an empty value.
+    if (is_windows) return;
     _ = testing.setenv(@constCast("LP_EVAL_EMPTY"), @constCast(""), 1);
     defer _ = testing.unsetenv(@constCast("LP_EVAL_EMPTY"));
     try runTestScript(runtime,
