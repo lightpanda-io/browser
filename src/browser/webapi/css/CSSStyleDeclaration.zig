@@ -941,11 +941,12 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
     };
 
     const allocator = frame.page_group.recycling;
+    const moved = self.moveAfterAliases(id);
     if (self.findProperty(id)) |existing| {
         if (!std.mem.eql(u8, existing.value(), normalized_value)) {
             try existing.setValue(allocator, normalized_value);
         } else if (existing._important == important) {
-            return overrode;
+            return overrode or moved;
         }
         existing._important = important;
         return true;
@@ -1005,6 +1006,23 @@ fn removeOverridden(self: *CSSStyleDeclaration, shorthand: properties.Id, import
         i += 1;
     }
     return removed;
+}
+
+// Between a physical side and its logical name the last declared wins, so a
+// declaration written again goes after the other name's:
+// https://drafts.csswg.org/cssom/#set-a-css-declaration
+fn moveAfterAliases(self: *CSSStyleDeclaration, id: properties.Id) bool {
+    const group = properties.sideGroup(id) orelse return false;
+    const block = self.storage();
+    const index = block.findIndex(id) orelse return false;
+    for (block.entries()[index + 1 ..]) |*entry| {
+        const other = properties.sideGroup(entry._id) orelse continue;
+        if (group.aliases(other)) {
+            block.moveToEnd(index);
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Removes the declaration of exactly `id`, without expanding a shorthand.

@@ -145,6 +145,9 @@ const RuleIds = std.ArrayList(u32);
 const WinnerKey = struct {
     el: *Element,
     id: properties.Id,
+    // Follows the element's direction, which an inline style can change
+    // without moving a version
+    alias: ?properties.Id,
 };
 
 const Winner = struct {
@@ -314,10 +317,11 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
             return null;
         };
     }
-    const winner = self.sheetWinner(el, id, style_manager);
+    const alias = sideAlias(el, id, style_manager);
+    const winner = self.sheetWinner(el, id, alias, style_manager);
     if (el.inlineStyle(frame)) |style| {
         const entries = style.asCSSStyleDeclaration().declarationBlock().entries();
-        const wanted: Wanted = .init(id, sideAlias(el, id, style_manager), frame);
+        const wanted: Wanted = .init(id, alias, frame);
         if (wanted.find(entries)) |first| {
             if (pick(entries[first..], wanted, INLINE_PRIORITY, INLINE_IMPORTANT_PRIORITY, winner.priority)) |inline_winner| {
                 return inline_winner.declared;
@@ -328,13 +332,13 @@ pub fn declared(self: *Cascade, el: *Element, id: properties.Id, style_manager: 
 }
 
 // The inline style apart: a write to it moves no version.
-fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *StyleManager) Winner {
+fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, alias: ?properties.Id, style_manager: *StyleManager) Winner {
     const version = matchVersion(style_manager.frame.page);
     if (self.winners_version != version) {
         self.winners_version = version;
         self.winners.clearRetainingCapacity();
     }
-    const key: WinnerKey = .{ .el = el, .id = id };
+    const key: WinnerKey = .{ .el = el, .id = id, .alias = alias };
     if (self.winners.get(key)) |winner| {
         return winner;
     }
@@ -343,7 +347,7 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, style_manager: *
         .cascade = self,
         .style_manager = style_manager,
         .el = el,
-        .wanted = .init(id, sideAlias(el, id, style_manager), style_manager.frame),
+        .wanted = .init(id, alias, style_manager.frame),
         .nth = style_manager.nthCache(),
         .trees = style_manager.elementTrees(el),
     };
@@ -463,11 +467,9 @@ const Wanted = struct {
         for ([_]?properties.Id{ id, alias }) |maybe| {
             const named = maybe orelse break;
             alias_at = len;
-            for ([_]properties.Id{named}) |one| {
-                ids[len] = one;
-                len += 1;
-                bits |= idBit(one);
-            }
+            ids[len] = named;
+            len += 1;
+            bits |= idBit(named);
             for (shorthands.covering(named)) |shorthand| {
                 ids[len] = shorthand;
                 len += 1;
