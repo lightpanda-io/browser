@@ -2280,7 +2280,7 @@ test "cdp.frame: isolated world follows the in-place first navigation's origin" 
 
 // A child's world is created while its load is in flight (drivers do it on
 // Page.frameAttached). A cross-origin redirect then moves frame.origin before
-// frame_navigated: the kept context must follow, as the root's does.
+// frame_navigated: the document gets a new realm, and the world a new context.
 test "cdp.frame: isolated world follows a child's redirected origin" {
     var ctx = try testing.context();
     defer ctx.deinit();
@@ -2315,15 +2315,15 @@ test "cdp.frame: isolated world follows a child's redirected origin" {
     try testing.expectEqual(child, root.child_frames.items[0]);
     try testing.expectEqualSlices(u8, "http://localhost:9582", child.origin.?);
 
-    // Same context (the child keeps its id), now on the navigated origin.
-    try testing.expectEqual(child_ctx, try isolatedWorldContextId(bc, child));
+    const new_child_ctx = try isolatedWorldContextId(bc, child);
+    try testing.expect(new_child_ctx != child_ctx);
     const world_context = world.contextFor(child) orelse return error.ContextNotFound;
     try testing.expectEqual(child.js.origin, world_context.origin);
     try testing.expectEqualSlices(u8, "http://localhost:9582", world_context.origin.key);
 
     try ctx.processMessage(.{ .id = 73, .method = "Runtime.evaluate", .sessionId = "SID-X", .params = .{
         .expression = "document.title",
-        .contextId = child_ctx,
+        .contextId = new_child_ctx,
     } });
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "Jobs page one" } }, .{ .id = 73 });
 }

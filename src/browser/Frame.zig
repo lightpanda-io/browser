@@ -1908,6 +1908,10 @@ fn frameHeaderDoneCallback(transfer: *HttpClient.Transfer) !HttpClient.Transfer.
         self.origin = try URL.getOrigin(self.page_arena, self.url);
     }
 
+    if (self.hasForeignInitialRealm()) {
+        self.replaceInitialRealm(transfer);
+    }
+
     if (self.parent != null and framing.allowed(self, transfer) == false) {
         log.debug(.frame, "x-frame-options blocked", .{ .url = self.url });
         // give this an opaque origin so that any request to the error page
@@ -1991,6 +1995,52 @@ fn frameHeaderDoneCallback(transfer: *HttpClient.Transfer) !HttpClient.Transfer.
     };
     self._parse_state = .{ .download = download };
     return .proceed;
+}
+
+// Until its first document commits, a popup or an iframe shows an about:blank
+// that scripts of its origin can reach. The document can only take over that
+// realm if it has the same origin, which a redirect can change.
+fn hasForeignInitialRealm(self: *const Frame) bool {
+    const initial = self.main_js.origin.key;
+    if (self.page_group.origins.contains(initial) == false) {
+        // An opaque origin: no other window could reach it
+        return false;
+    }
+    const origin = self.origin orelse return true;
+    return std.mem.eql(u8, initial, origin) == false;
+}
+
+// Moves the navigation that `transfer` is committing to a new realm. No JS is
+// running: a document is never delivered on a sync pump.
+fn replaceInitialRealm(self: *Frame, transfer: *HttpClient.Transfer) void {
+    const old = self.*;
+    const perf = old.window._performance;
+
+    // deinit must abort neither this navigation nor the one a script queued
+    self._http_owner.transfers.remove(&transfer.owner_node);
+    transfer.owner = null;
+    self._queued_navigation = null;
+    self.reinit() catch @panic("OOM");
+
+    self._http_owner.transfers.append(&transfer.owner_node);
+    transfer.owner = &self._http_owner;
+    self._http_owner.loader_id = old._loader_id;
+    self._queued_navigation = old._queued_navigation;
+
+    self.window._performance._time_origin = perf._time_origin;
+    self.window._performance._time_origin_unix = perf._time_origin_unix;
+
+    self._delays_parent_load = old._delays_parent_load;
+    self._loader_id = old._loader_id;
+    self._history_document_id = old._history_document_id;
+    self._load_state = old._load_state;
+    self.document._ready_state = .loading;
+    self.url = old.url;
+    self._requested_url = old._requested_url;
+    self.origin = old.origin;
+    self._req_id = old._req_id;
+    self._referrer = old._referrer;
+    self._navigated_options = old._navigated_options;
 }
 
 fn frameDoneCallback(transfer: *HttpClient.Transfer) !void {
@@ -2465,9 +2515,6 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
     try session.createNavigation(new_frame);
     errdefer session.removeNavigation(frame_id);
 
-    // until the navigate commits, the iframe is about:blank and inherits the parent's origin
-    try new_frame.js.setOrigin(self.origin);
-
     const delays_load = iframe.isLazyLoading() == false;
     new_frame._delays_parent_load = delays_load;
     if (delays_load) {
@@ -2503,6 +2550,14 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
             .{ .encoding = self.charset },
         );
     };
+
+    // Until the navigate commits, the iframe is about:blank and inherits the
+    // parent's origin. When the document will have another one, keep the opaque
+    // origin of a new context: unlike in Chrome, the parent can't access it, and
+    // the document can use this context. A javascript: URL has no origin of its own.
+    if (self.isSameOrigin(url) or URL.isJavascriptUrl(url)) {
+        try new_frame.js.setOrigin(self.origin);
+    }
 
     // Append the new frame before navigate() so synchronous navigation paths
     // (about:blank, blob:) and the notifications they dispatch can see this

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
 <p id=secret>secret</p>
 <script>
-  opener.postMessage({ loaded: window.name }, '*');
+  (opener ?? parent).postMessage({ loaded: window.name, marker: window.marker }, '*');
 </script>

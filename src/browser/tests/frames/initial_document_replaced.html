@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!--
+  A new window shows an initial about:blank with its creator's origin. A first
+  document with another origin gets its own realm: nothing taken from the
+  initial one reaches it.
+-->
+<script>
+  const CROSS = testing.ORIGIN.replace('127.0.0.1', 'localhost');
+  const TARGET = testing.BASE_URL.replace(testing.ORIGIN, '') + 'window/support/old_realm_target.html';
+  // A URL of our origin, whose document has another one.
+  const REDIRECTED = '/redirect-cross-origin' + TARGET;
+
+  // Takes what it can from the initial document of `w`.
+  function plant(w) {
+    w.marker = 'initial';
+    const functions = w.eval(`({
+      secret: () => document.getElementById('secret').textContent,
+      location: () => location.href,
+    })`);
+    const initial = w.document;
+    return {
+      ...functions,
+      document: () => initial.getElementById('secret').textContent,
+      view: () => initial.defaultView.location.href,
+    };
+  }
+
+  function leaks(planted) {
+    const result = [];
+    for (const [name, fn] of Object.entries(planted)) {
+      try {
+        const value = fn();
+        if (value.includes('secret') || value.includes('old_realm_target')) {
+          result.push(name);
+        }
+      } catch (e) {}
+    }
+    return result;
+  }
+
+  function loaded(name) {
+    return new Promise((resolve) => {
+      window.addEventListener('message', function onMessage(e) {
+        if (e.data.loaded === name) {
+          window.removeEventListener('message', onMessage);
+          resolve(e);
+        }
+      });
+    });
+  }
+</script>
+
+<script id=iframe_redirected_cross_origin type=module>
+{
+  const state = await testing.async();
+  const iframe = document.createElement('iframe');
+  iframe.name = 'idr_cross';
+  iframe.src = REDIRECTED;
+  const done = loaded('idr_cross');
+  document.body.appendChild(iframe);
+  const w = iframe.contentWindow;
+  const planted = plant(w);
+  const event = await done;
+  const result = leaks(planted);
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual([], result);
+    testing.expectEqual(undefined, event.data.marker);
+    testing.expectEqual(CROSS, event.origin);
+    // The window is the same one.
+    testing.expectEqual(true, iframe.contentWindow === event.source);
+    testing.expectEqual(null, iframe.contentDocument);
+  });
+}
+</script>
+
+<script id=iframe_other_ways_in type=module>
+{
+  const state = await testing.async();
+  // Each reaches the initial document its own way.
+  const ways = {
+    contentDocument: (iframe) => iframe.contentDocument,
+    index: () => window[window.length - 1].document,
+    name: (iframe) => window[iframe.name].document,
+  };
+  const result = {};
+  for (const [way, reach] of Object.entries(ways)) {
+    const iframe = document.createElement('iframe');
+    iframe.name = 'idr_' + way;
+    iframe.src = REDIRECTED;
+    const done = loaded(iframe.name);
+    document.body.appendChild(iframe);
+    const initial = reach(iframe);
+    await done;
+    result[way] = initial.getElementById('secret');
+  }
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual({ contentDocument: null, index: null, name: null }, result);
+  });
+}
+</script>
+
+<script id=popup_redirected_cross_origin type=module>
+{
+  const state = await testing.async();
+  const done = loaded('idr_popup');
+  const w = window.open(REDIRECTED, 'idr_popup');
+  const planted = plant(w);
+  const event = await done;
+  const result = leaks(planted);
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual([], result);
+    testing.expectEqual(undefined, event.data.marker);
+    testing.expectEqual(CROSS, event.origin);
+  });
+}
+</script>
+
+<script id=iframe_cross_origin type=module>
+{
+  const state = await testing.async();
+  const iframe = document.createElement('iframe');
+  iframe.name = 'idr_direct';
+  iframe.src = CROSS + TARGET;
+  const done = loaded('idr_direct');
+  document.body.appendChild(iframe);
+  const w = iframe.contentWindow;
+  const initial = iframe.contentDocument;
+  await done;
+  // A window taken before the load still works after it.
+  w.postMessage('hi', '*');
+  const same = w === iframe.contentWindow;
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(true, same);
+    testing.expectEqual(false, w.closed);
+    testing.diverges('Chrome gives access to the initial document until the load', () => {
+      testing.expectEqual(null, initial);
+    });
+  });
+}
+</script>
+
+<script id=javascript_url_inherits_origin type=module>
+{
+  const iframe = document.createElement('iframe');
+  iframe.src = "javascript:''";
+  document.body.appendChild(iframe);
+  testing.expectEqual(true, iframe.contentWindow.document === iframe.contentDocument);
+  testing.expectEqual(true, iframe.contentDocument !== null);
+}
+</script>
+
+<script id=same_origin_keeps_window type=module>
+{
+  const state = await testing.async();
+  const iframe = document.createElement('iframe');
+  iframe.name = 'idr_same';
+  iframe.src = TARGET;
+  const done = loaded('idr_same');
+  document.body.appendChild(iframe);
+  const planted = plant(iframe.contentWindow);
+  const event = await done;
+  const secret = planted.secret();
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('initial', event.data.marker);
+    testing.expectEqual('secret', secret);
+  });
+}
+</script>
