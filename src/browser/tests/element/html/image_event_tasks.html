@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<head></head>
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+
+<!--
+  Each image's event is a task of its own: what the first one queues runs
+  before the second. The second image loads later in a browser that fetches it.
+-->
+<script id=image_event_tasks type=module>
+  const state = await testing.async();
+  if (document.readyState !== 'complete') {
+    await new Promise((resolve) => window.addEventListener('load', resolve));
+  }
+
+  const events = [];
+  const first = new Image();
+  const second = new Image();
+  const third = new Image();
+  const base = testing.BASE_URL + 'fixtures/images/320x240.png';
+
+  first.onload = () => {
+    events.push('first');
+    setTimeout(() => events.push('timeout'), 0);
+    // Queued while the second one waits, so it fires after it
+    third.src = base + '?delay_ms=600';
+  };
+  second.onload = () => events.push('second');
+  third.onload = () => {
+    events.push('third');
+    state.resolve();
+  };
+  first.src = base;
+  second.src = base + '?delay_ms=300';
+
+  await state.done(() => testing.expectEqual(['first', 'timeout', 'second', 'third'], events));
+</script>
+
+<script id=image_events_before_load>
+{
+  let fired = 0;
+  for (let i = 0; i < 3; i++) {
+    const img = new Image();
+    img.onload = () => fired += 1;
+    img.src = testing.BASE_URL + 'fixtures/images/320x240.png?' + i;
+  }
+
+  let at_load = null;
+  window.addEventListener('load', () => at_load = fired);
+  testing.onload(() => testing.expectEqual(3, at_load));
+}
+</script>
