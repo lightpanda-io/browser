@@ -168,7 +168,7 @@ pub const DownloadBehavior = enum {
     stream,
 };
 
-const CancelHook = struct {
+pub const CancelHook = struct {
     context: *anyopaque,
     check: *const fn (*anyopaque) bool,
 };

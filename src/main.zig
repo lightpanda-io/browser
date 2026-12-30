@@ -369,6 +369,12 @@ fn agentThread(
 const FetchTerminator = struct {
     mutex: std.Io.Mutex = .init,
     browser: ?*lp.Browser = null,
+    terminated: std.atomic.Value(bool) = .init(false),
+
+    fn isTerminated(ctx: *anyopaque) bool {
+        const self: *FetchTerminator = @ptrCast(@alignCast(ctx));
+        return self.terminated.load(.acquire);
+    }
 
     fn storeBrowser(self: *FetchTerminator, browser: *lp.Browser) void {
         self.mutex.lockUncancelable(lp.io);
@@ -385,6 +391,7 @@ const FetchTerminator = struct {
     }
 
     fn terminate(self: *FetchTerminator) void {
+        self.terminated.store(true, .release);
         self.mutex.lockUncancelable(lp.io);
         defer self.mutex.unlock(lp.io);
         const b = self.browser orelse return;
@@ -403,12 +410,14 @@ fn fetchThread(app: *App, ft: *FetchTerminator, urls: []const [:0]const u8, fetc
     defer browser.deinit();
 
     ft.storeBrowser(&browser);
+    var opts = fetch_opts;
+    opts.cancel_hook = .{ .context = @ptrCast(ft), .check = FetchTerminator.isTerminated };
     // if this exits normally, we want to disarm the FetchTerminator so that
     // any subsequent sighandlers don't try to shutdown an already (or in-the-
     // process-of) shutting down browser/env
     defer ft.releaseBrowser();
 
-    lp.fetch(app, &browser, urls, fetch_opts) catch |err| {
+    lp.fetch(app, &browser, urls, opts) catch |err| {
         err_out.* = err;
         // Both are already reported per url by fetch itself.
         if (err == error.PageFailed or err == error.HttpError) return;
