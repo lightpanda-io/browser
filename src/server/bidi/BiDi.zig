@@ -407,6 +407,7 @@ fn dispatch(self: *BiDi, json: []const u8, input_: ?InputMessage) anyerror!void 
         // An implementation may define extension modules. These must have a
         // module name that contains a single colon ":" character.
         // https://www.w3.org/TR/webdriver-bidi/#protocol-modules
+        @"lp:browser",
         @"lp:browsingContext",
         @"lp:network",
         @"lp:session",
@@ -428,6 +429,7 @@ fn dispatch(self: *BiDi, json: []const u8, input_: ?InputMessage) anyerror!void 
         .storage => @import("storage.zig").processMessage(&cmd, action),
         .emulation => @import("emulation.zig").processMessage(&cmd, action),
         .network => @import("network.zig").processMessage(&cmd, action),
+        .@"lp:browser" => @import("lp.zig").processBrowserMessage(&cmd, action),
         .@"lp:browsingContext" => @import("lp.zig").processMessage(&cmd, action),
         .@"lp:network" => @import("lp.zig").processNetworkMessage(&cmd, action),
         .@"lp:session" => @import("lp.zig").processSessionMessage(&cmd, action),
