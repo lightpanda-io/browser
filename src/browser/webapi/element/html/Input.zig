@@ -156,7 +156,26 @@ pub fn naturalSize(self: *const Input, comptime axis: Element.Axis, font_size: f
             .width => text_measure.width("Choose File", font_size) + text_measure.width("No file chosen", font_size) + font_size * 1.25,
             .height => font_size * text_measure.LINE_HEIGHT,
         },
+        // A button of its label, its padding and border from the UA's, as
+        // Chrome draws it: clicks find it there
+        .submit, .reset, .button => switch (axis) {
+            .width => text_measure.width(self.buttonLabel(), font_size),
+            .height => font_size * text_measure.LINE_HEIGHT,
+        },
         else => null,
+    };
+}
+
+// What a button input shows: its value, or a submit or reset button's
+// default label
+fn buttonLabel(self: *const Input) []const u8 {
+    if (self._default_value) |value| {
+        return value;
+    }
+    return switch (self._input_type) {
+        .submit => "Submit",
+        .reset => "Reset",
+        else => "",
     };
 }
 
