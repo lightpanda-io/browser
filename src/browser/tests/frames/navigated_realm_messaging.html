@@ -84,12 +84,19 @@ Their realm is gone: nothing can be delivered to it, and nothing comes from it.
 
   const worker_url = new URL('../worker/echo-worker.js', location.href).href;
   const kept = await navigatedRealm('iframe', async (w) => {
-    const worker = new w.Worker(worker_url);
-    const echo = await new Promise((r) => {
-      worker.onmessage = (e) => r(e.data.echo);
-      worker.postMessage('ping');
-    });
-    return { worker, echo };
+    // Chrome sometimes never starts a worker created from an iframe: try another.
+    while (true) {
+      const worker = new w.Worker(worker_url);
+      const echo = await new Promise((r) => {
+        worker.onmessage = (e) => r(e.data.echo);
+        worker.postMessage('ping');
+        setTimeout(r, 300);
+      });
+      if (echo !== undefined) {
+        return { worker, echo };
+      }
+      worker.terminate();
+    }
   });
 
   // The worker went away with the document that started it.
