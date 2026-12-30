@@ -6089,17 +6089,41 @@ pub const Alongside = enum {
     float,
 };
 
+pub const Place = struct {
+    alongside: Alongside,
+    // The element whose children el sits among: its parent, or where that's
+    // a display: contents one in a block flow, the box whose flow it's in.
+    // Null for the root element.
+    parent: ?*Element,
+};
+
+/// Where el's left comes from.
+pub fn placeOf(self: *StyleManager, el: *Element) Place {
+    const parent = el.asNode().flatTreeParentElement(self.frame);
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .{ .alongside = .line, .parent = parent };
+    const box = self.boxParent(el);
+    return .{
+        .alongside = self.alongsideIn(el, box),
+        .parent = if (box != null and box != parent and self.childFlow(box.?) == .block) box else parent,
+    };
+}
+
 /// How el sits among its siblings, for its left (see Element.LineCursor):
 /// isFlexRowItem, isTableCell, isBlockLevel and gridOf in one read of its
 /// props and its parent's.
 pub fn alongside(self: *StyleManager, el: *Element) Alongside {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .line;
+    return self.alongsideIn(el, self.boxParent(el));
+}
+
+inline fn alongsideIn(self: *StyleManager, el: *Element, box: ?*Element) Alongside {
     const vis = self.visibilityProps(el);
     if (vis.position.outOfFlow()) {
         return .line;
     }
-    if (self.boxParent(el)) |parent| {
+    if (box) |parent| {
         const parent_vis = self.visibilityProps(parent);
         switch (parent_vis.display) {
             .flex => if (parent_vis.flex_column == false) return .row,
@@ -6418,7 +6442,9 @@ pub fn flowRole(self: *StyleManager, el: *Element) FlowRole {
         return .none;
     }
     if (visibility.position.outOfFlow()) {
-        return .out_of_flow;
+        // Tested in here: one more test on every read costs a walk over many
+        // siblings 3%
+        return if (visibility.box == .contents) .line else .out_of_flow;
     }
     if (visibility.floated and visibility.box != .contents) {
         return .float;
@@ -6491,11 +6517,13 @@ pub fn isBlockified(self: *StyleManager, el: *Element) bool {
     return vis.item_of != .none or vis.floated or vis.position.outOfFlow();
 }
 
-/// position: absolute or fixed
+/// position: absolute or fixed. Not for display: contents, which has no box
+/// to take out of the flow.
 pub fn isOutOfFlow(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
-    return self.visibilityProps(el).position.outOfFlow();
+    const vis = self.visibilityProps(el);
+    return vis.position.outOfFlow() and vis.box != .contents;
 }
 
 /// Own property, not inherited.
@@ -6503,6 +6531,14 @@ pub fn position(self: *StyleManager, el: *Element) Position {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return .static;
     return self.visibilityProps(el).position;
+}
+
+/// position, for layout: display: contents has no box to position.
+pub fn boxPosition(self: *StyleManager, el: *Element) Position {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .static;
+    const vis = self.visibilityProps(el);
+    return if (vis.box == .contents) .static else vis.position;
 }
 
 /// `position: fixed` on `el` or on a box above it.
@@ -17246,6 +17282,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.row { display: flex; border-left: 4px solid } .on { border: solid; border-width: 5px 0 1px; margin: 7px 0 } .same { height: 50%; border-top: 2px solid }
         \\.wide { position: relative; height: 90px; border: 6px solid } .on.wide { border-style: none } .ib { display: inline-block; height: 12px; border-right: 2px solid }
         \\.abs { position: absolute; top: 10%; left: 3px; bottom: 5px } .hid { display: none } .on + .row { border: 0 }
+        ,
+        // Lines through display: contents boxes, some of them positioned
+        \\.blk { height: 10px } .tall { height: 30px; font-size: 30px } .box { width: 260px; padding-left: 10px }
+        \\.row, .same { display: contents } .ib { display: inline-block; width: 40px; height: 12px } .on { display: inline-block; width: 25px; margin-left: 5px }
+        \\.wide { float: left; width: 20px; height: 8px } .abs { position: absolute } .hid { display: none } .row > .row { position: absolute; left: 9px }
+        \\.same > .same { position: relative; top: 3px; left: 7px; transform: translate(4px, 2px) } .on + .blk { display: contents; white-space: pre }
         ,
         // Tables: the cells of every row share the columns' widths
         \\.box, .row { display: table; width: 400px } .row { width: auto } :is(.box, .row) > div { display: table-row } :is(.box, .row) > div > div { display: table-cell }

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  #root { position: relative; width: 400px }
+  .c { display: contents }
+  .i { display: inline-block; width: 50px; height: 20px; vertical-align: top }
+  .b { height: 20px }
+  .f { float: left; width: 30px; height: 20px }
+</style>
+<body>
+<div id=root></div>
+
+<script id=children_are_on_the_parents_line>
+  const root = document.getElementById('root');
+  const i = '<a class=i></a>';
+  const b = '<div class=b></div>';
+  const f = '<div class=f></div>';
+  const wrap = (...items) => `<span class=c>${items.join('')}</span>`;
+  // Each box's [left, top]
+  const places = (...items) => {
+    root.innerHTML = items.join('');
+    return Array.from(root.querySelectorAll('.i, .b, .f'), (el) => {
+      const rect = el.getBoundingClientRect();
+      return [rect.left, rect.top];
+    });
+  };
+
+  testing.expectEqual([[0, 0], [50, 0], [100, 0]], places(wrap(i), wrap(i), wrap(i)));
+  testing.expectEqual([[0, 0], [50, 0], [100, 0], [150, 0]], places(i, wrap(i, i), i));
+  testing.expectEqual([[0, 0], [50, 0], [100, 0]], places(wrap(wrap(i), i), wrap(), i));
+  // A block or a <br> in one ends the line
+  testing.expectEqual([[0, 0], [50, 0], [0, 20], [0, 40], [50, 40]], places(i, wrap(i, b, i), i));
+  testing.expectEqual([[0, 0], [0, 20], [50, 20]], places(wrap(i, '<br>', i), i));
+  // In an inline box
+  testing.expectEqual([[0, 0], [50, 0], [100, 0]], places('<b>', wrap(i), i, '</b>', i));
+  // Beside floats
+  testing.expectEqual([[0, 0], [30, 0], [60, 0], [110, 0]], places(wrap(f), wrap(f, i), i));
+  // One with no place in the flow is where it would have been
+  testing.expectEqual([[0, 0], [50, 0], [50, 0]], places(i, wrap('<a class=i style="position: absolute"></a>', i)));
+  root.innerHTML = '';
+</script>
+
+<script id=box_properties_do_nothing>
+  for (const style of ['width: 80px; padding: 9px; margin: 9px', 'position: absolute; left: 90px; top: 9px', 'position: relative; left: 90px; top: 9px', 'transform: translate(5px, 5px)']) {
+    testing.expectEqual([[0, 0], [50, 0], [100, 0]], places(i, `<span class=c style="${style}">${i}</span>`, i));
+    testing.expectEqual(root.children[1].firstChild, document.elementFromPoint(75, 10));
+  }
+  root.innerHTML = '';
+</script>
+
+<script id=text>
+  // As far as the same text outside of one
+  const left = (html) => {
+    root.innerHTML = html + i;
+    return root.querySelector('.i').getBoundingClientRect().left;
+  };
+  testing.expectEqual(true, left(wrap('hello')) > 0);
+  testing.expectEqual(left('hello world'), left('hello ' + wrap('world')));
+  testing.expectEqual(left('hello world'), left(wrap('hello') + ' world'));
+  testing.expectEqual(left('<span style="font-size: 40px">hello</span>'), left('<span class=c style="font-size: 40px">hello</span>'));
+  root.innerHTML = '';
+</script>
+
+<script id=hit_test>
+  places(wrap(i), wrap(i), wrap(b), i, wrap(i));
+  const boxes = Array.from(root.querySelectorAll('.i, .b'));
+  testing.expectEqual(boxes, [[25, 10], [75, 10], [75, 30], [25, 50], [75, 50]].map(([x, y]) => document.elementFromPoint(x, y)));
+  root.innerHTML = '';
+</script>
+
+<script id=follows_changes>
+  const lefts = () => Array.from(root.querySelectorAll('.i'), (el) => el.getBoundingClientRect().left);
+  places(wrap(i), wrap(i));
+  root.firstChild.insertAdjacentHTML('beforeend', i);
+  testing.expectEqual([0, 50, 100], lefts());
+  root.querySelector('.i').style.width = '10px';
+  testing.expectEqual([0, 10, 60], lefts());
+  // Read last to first
+  testing.expectEqual([60, 10, 0], Array.from(root.querySelectorAll('.i')).reverse().map((el) => el.getBoundingClientRect().left));
+  root.innerHTML = '';
+</script>

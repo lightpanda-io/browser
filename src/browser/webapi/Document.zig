@@ -1485,7 +1485,8 @@ const HitLevel = struct {
             x += layout.marginOn(element, .left, owner);
         }
 
-        const level = &levels[index];
+        const placing = flowLevel(levels, index, owner);
+        const level = &levels[placing];
         const parent = level.element orelse return x;
         x += level.content_left orelse blk: {
             const start = layout.contentStart(parent, .width, owner);
@@ -1494,7 +1495,7 @@ const HitLevel = struct {
         };
         if (level.facts.grid and facts.position != .absolute and facts.position != .fixed) {
             // StyleManager.gridOf: in one of its parent's columns
-            return x + layout.gridItemLeft(element, parent, owner) + leftOfLevel(levels, index, owner, frame);
+            return x + layout.gridItemLeft(element, parent, owner) + leftOfLevel(levels, placing, owner, frame);
         }
         // Element.LineCursor.Mode.of, from what the walk already read
         const line_mode: ?Element.LineCursor.Mode = switch (facts.position) {
@@ -1521,7 +1522,21 @@ const HitLevel = struct {
                 x += cursor.offsetOf(element.asNode(), owner);
             }
         }
-        return x + leftOfLevel(levels, index, owner, frame);
+        return x + leftOfLevel(levels, placing, owner, frame);
+    }
+
+    // The level whose children a child of the element at `index` sits among
+    // (see StyleManager.Place)
+    fn flowLevel(levels: []const HitLevel, index: u32, owner: *Frame) u32 {
+        if (levels[index].facts.contents == false or levels[index].row) {
+            return index;
+        }
+        var i = index;
+        while (levels[i].facts.contents) {
+            i = levels[i].up;
+        }
+        const box = levels[i].element orelse return index;
+        return if (owner._style_manager.childFlow(box) == .block) i else index;
     }
 
     fn leftOfLevel(levels: []HitLevel, index: u32, owner: *Frame, frame: *Frame) f64 {
