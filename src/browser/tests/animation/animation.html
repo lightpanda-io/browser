@@ -221,3 +221,11 @@
     testing.expectEqual(null, d.timelineTime);
   }
 </script>
+
+<script id=animateArguments>
+{
+  const el = document.createElement('div');
+  testing.expectEqual('running', el.animate(null, 500).playState);
+  testing.expectError('TypeError', () => el.animate(5));
+}
+</script>

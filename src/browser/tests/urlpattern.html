@@ -262,6 +262,7 @@
     testing.expectError('TypeError', () => new URLPattern({ pathname: '/:foo' }).generate('pathname', { foo: 'bar/baz' }));
     testing.expectError('TypeError', () => new URLPattern({ pathname: '/*' }).generate('pathname', {}));
     testing.expectError('TypeError', () => new URLPattern({ pathname: '/foo' }).generate('invalid', {}));
+    testing.expectError('TypeError', () => new URLPattern({ pathname: '/foo' }).generate('pathname', 5));
   });
 </script>
 

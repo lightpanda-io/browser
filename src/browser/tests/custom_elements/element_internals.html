@@ -306,3 +306,26 @@
   testing.expectEqual(null, el.role);
 }
 </script>
+
+<script id="statesForEachPrimitiveThisArg">
+{
+  customElements.define('ei-states-this-arg', class extends HTMLElement {
+    constructor() {
+      super();
+      this.i = this.attachInternals();
+    }
+  });
+  const states = document.createElement('ei-states-this-arg').i.states;
+  states.add('a');
+
+  // thisArg can be any value, not only an object.
+  for (const expected of [5, 's', true, null]) {
+    let actual = 'not called';
+    states.forEach(function() {
+      'use strict';
+      actual = this;
+    }, expected);
+    testing.expectEqual(expected, actual);
+  }
+}
+</script>

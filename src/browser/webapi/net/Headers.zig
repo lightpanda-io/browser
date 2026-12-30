@@ -323,7 +323,7 @@ pub fn entries(self: *Headers, exec: *const js.Execution) !*EntryIterator {
     return EntryIterator.init(.{ .headers = self }, exec);
 }
 
-pub fn forEach(self: *Headers, cb_: js.Function, js_this_: ?js.Object, exec: *const Execution) !void {
+pub fn forEach(self: *Headers, cb_: js.Function, js_this_: ?js.Value, exec: *const Execution) !void {
     const cb = if (js_this_) |js_this| try cb_.withThis(js_this) else cb_;
 
     var it = Iterator{ .headers = self };

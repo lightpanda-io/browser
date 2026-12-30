@@ -738,3 +738,17 @@
   testing.expectEqual('B'.repeat(2000), url.searchParams.get('a'));
 }
 </script>
+
+<script id=forEachPrimitiveThisArg>
+{
+  // thisArg can be any value, not only an object.
+  for (const expected of [5, 's', true, null]) {
+    let actual = 'not called';
+    new URLSearchParams('a=1').forEach(function() {
+      'use strict';
+      actual = this;
+    }, expected);
+    testing.expectEqual(expected, actual);
+  }
+}
+</script>

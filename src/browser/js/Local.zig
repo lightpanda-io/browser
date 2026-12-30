@@ -527,16 +527,16 @@ fn zigJsonToJs(self: *const Local, value: std.json.Value) !js.Value {
 pub fn jsValueToZig(self: *const Local, comptime T: type, js_val: js.Value) !T {
     switch (@typeInfo(T)) {
         .optional => |o| {
-            // If type type is a ?js.Value or a ?js.Object, then we want to pass
-            // a js.Object, not null. Consider a function,
-            //    _doSomething(arg: ?Env.JsObject) void { ... }
+            // If the type is a ?js.Value, then we want to pass a js.Value, not
+            // null. Consider a function,
+            //    doSomething(arg: ?js.Value) void { ... }
             //
             // And then these two calls:
             //   doSomething();
             //   doSomething(null);
             //
             // In the first case, we'll pass `null`. But in the
-            // second, we'll pass a js.Object which represents
+            // second, we'll pass a js.Value which represents
             // null.
             // If we don't have this code, both cases will
             // pass in `null` and the the doSomething won't
@@ -551,17 +551,6 @@ pub fn jsValueToZig(self: *const Local, comptime T: type, js_val: js.Value) !T {
                     return null;
                 }
                 return .{ .value = try self.jsValueToZig([]const u8, js_val) };
-            }
-
-            if (comptime o.child == js.Object) {
-                if (!js_val.isObject()) {
-                    return null;
-                }
-
-                return js.Object{
-                    .local = self,
-                    .handle = @ptrCast(js_val.handle),
-                };
             }
 
             if (js_val.isNullOrUndefined()) {
