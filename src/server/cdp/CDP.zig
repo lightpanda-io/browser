@@ -171,10 +171,10 @@ pub fn deinit(self: *CDP) void {
 // fatal frame error) so the loop drops the link from its poll set.
 //
 // Called in the Worker to dispatch a single CDP message bubbled up by
-// HttpClient.drainInbox. The Server run loop already parsed the JSON
+// Driver.drain. The Server run loop already parsed the JSON
 // when it pushed the message to the inbox, so we skip straight to
 // dispatchParsed without re-parsing. `c.raw` and `c.arena` outlive
-// this call (they're owned by the inbox Message which drainInbox
+// this call (they're owned by the inbox Message which the drain
 // frees right after we return), so `c.input`'s string slices stay
 // valid for the duration of dispatch.
 pub fn onMessage(self: *CDP, c: *Inbox.Message.Cdp) anyerror!void {
@@ -186,6 +186,33 @@ pub fn onMessage(self: *CDP, c: *Inbox.Message.Cdp) anyerror!void {
     const arena = &self.message_arena;
     defer _ = arena.reset(.{ .retain_with_limit = 1024 * 16 });
     return self.dispatchParsed(arena.allocator(), .{ .link = c.link }, c.link, c.raw, c.input, null);
+}
+
+// See Driver.runsDuringSync. The Fetch commands: they mutate transfer state via
+// the interception gate, they don't touch page / session / V8 state.
+pub fn runsDuringSync(c: *const Inbox.Message.Cdp) bool {
+    const method = c.input.method;
+    // If we're going to allow Fetch.disable (which we should), then we kind
+    // of need to allow Fetch.enable to make sure they are processed in the
+    // intended order.
+    return std.mem.eql(u8, method, "Fetch.enable") or
+        std.mem.eql(u8, method, "Fetch.disable") or
+        std.mem.eql(u8, method, "Fetch.continueRequest") or
+        std.mem.eql(u8, method, "Fetch.continueResponse") or
+        std.mem.eql(u8, method, "Fetch.getResponseBody") or
+        std.mem.eql(u8, method, "Fetch.failRequest") or
+        std.mem.eql(u8, method, "Fetch.fulfillRequest") or
+        std.mem.eql(u8, method, "Fetch.continueWithAuth");
+}
+
+// See Driver.interruptsSync.
+pub fn interruptsSync(c: *const Inbox.Message.Cdp) bool {
+    const method = c.input.method;
+    const teardown = std.mem.eql(u8, method, "Target.closeTarget") or
+        std.mem.eql(u8, method, "Target.disposeBrowserContext") or
+        std.mem.eql(u8, method, "Page.close");
+    // a guest's is refused (guest_commands): it mustn't cut a fetch short
+    return teardown and c.link.guest == false;
 }
 
 // Parse + dispatch a raw JSON CDP message. Used by tests (which
@@ -1544,6 +1571,24 @@ test "cdp: run sends a close frame on pending terminate" {
     try testing.expectEqualSlices(u8, &WS.CLOSE_GOING_AWAY, buf[0..n]);
 }
 
+test "cdp: a disconnect drained by a pending terminate latches" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const cdp = ctx.cdp();
+    const client = &cdp.browser.http_client;
+    {
+        const arena = try client.arena_factory.acquire("test disconnect");
+        ctx.inbox.push(arena, .{ .disconnect = null });
+    }
+    cdp.browser.env.requestTerminate();
+    // see "run sends a close frame on pending terminate"
+    defer cdp.browser.env.cancelTerminate();
+
+    ctx.driver.run();
+    try testing.expectError(error.ClientDisconnected, client.tick(0));
+}
+
 test "cdp: syncRequest short-circuits after disconnect" {
     var ctx = try testing.context();
     defer ctx.deinit();
@@ -1572,6 +1617,86 @@ test "cdp: syncRequest short-circuits after disconnect" {
         .shutdown_callback = HttpClient.noopShutdown,
     }, null);
     try testing.expectError(error.ClientDisconnected, transfer.submitSync(.{}));
+}
+
+test "cdp: runsDuringSync" {
+    for ([_][]const u8{
+        "Fetch.enable",
+        "Fetch.disable",
+        "Fetch.continueRequest",
+        "Fetch.continueResponse",
+        "Fetch.getResponseBody",
+        "Fetch.failRequest",
+        "Fetch.fulfillRequest",
+        "Fetch.continueWithAuth",
+    }) |method| {
+        try testing.expectEqual(true, runsDuringSync(&.{ .raw = "", .input = .{ .method = method }, .link = undefined }));
+    }
+
+    for ([_][]const u8{
+        "",
+        "Page.navigate",
+        "Runtime.evaluate",
+        "Target.createTarget",
+        "Target.detachFromTarget",
+        // strict-equality check: a prefix of a valid name, trailing space
+        "Fetch.continueReq",
+        "Fetch.continueRequest ",
+    }) |method| {
+        try testing.expectEqual(false, runsDuringSync(&.{ .raw = "", .input = .{ .method = method }, .link = undefined }));
+    }
+}
+
+test "cdp: interruptsSync" {
+    // only its guest flag is read
+    var link: Link = undefined;
+
+    for ([_]struct { []const u8, bool }{
+        .{ "Target.closeTarget", true },
+        .{ "Target.disposeBrowserContext", true },
+        .{ "Page.close", true },
+        .{ "Page.navigate", false },
+        .{ "Runtime.evaluate", false },
+        .{ "Target.createTarget", false },
+        .{ "Fetch.continueRequest", false },
+        .{ "", false },
+    }) |case| {
+        const c: Inbox.Message.Cdp = .{ .raw = "", .input = .{ .method = case[0] }, .link = &link };
+        link.guest = false;
+        try testing.expectEqual(case[1], interruptsSync(&c));
+        // a guest's is refused, so it doesn't interrupt
+        link.guest = true;
+        try testing.expectEqual(false, interruptsSync(&c));
+    }
+}
+
+test "cdp: a sync drain leaves what it can't handle in the inbox, in order" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-SD", .session_id = "SID-SD" });
+    const client = &ctx.cdp().browser.http_client;
+
+    try ctx.queueMessage(.{ .id = 1, .method = "Target.getTargets" });
+    try ctx.queueMessage(.{ .id = 2, .method = "Fetch.disable", .sessionId = "SID-SD" });
+    {
+        const arena = try client.arena_factory.acquire("test ping");
+        ctx.inbox.push(arena, .{ .ping = .{ .link = &ctx.cdp().link, .body = "" } });
+    }
+    try ctx.queueMessage(.{ .id = 3, .method = "Target.getBrowserContexts" });
+    {
+        const arena = try client.arena_factory.acquire("test disconnect");
+        ctx.inbox.push(arena, .{ .disconnect = null });
+    }
+
+    try testing.expectError(error.ClientDisconnected, client._tick(0, .sync_wait));
+
+    for ([_][]const u8{ "Target.getTargets", "Target.getBrowserContexts" }) |method| {
+        const msg = ctx.inbox.pop().?;
+        defer msg.deinit();
+        try testing.expectEqualSlices(u8, method, msg.payload.cdp.input.method);
+    }
+    try testing.expectEqual(true, ctx.inbox.isEmpty());
+    try testing.expectEqual(0, ctx.inbox.queuedBytes());
 }
 
 test "cdp: --cookie-jar saves on dispose and --cookie loads it back" {
