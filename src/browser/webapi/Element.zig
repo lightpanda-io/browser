@@ -2208,19 +2208,20 @@ pub fn horizontalPositionIn(self: *Element, ancestor: ?*Element, frame: *Frame) 
             }
             x += layout.relativeShift(el, .horizontal, owner) + layout.marginOn(el, .left, owner);
         }
-        const parent = current.flatParent(frame) orelse return x;
+        var parent = current.flatParent(frame) orelse return x;
         if (current.is(Element)) |el| {
-            if (parent.is(Element)) |parent_el| {
+            const place = owner._style_manager.placeOf(el);
+            if (place.parent) |parent_el| {
+                parent = parent_el.asNode();
                 x += layout.contentStart(parent_el, .width, owner);
             }
-            const alongside = owner._style_manager.alongside(el);
-            if (alongside == .grid) {
+            if (place.alongside == .grid) {
                 x += layout.gridItemLeft(el, parent.as(Element), owner);
-            } else if (alongside == .float) {
-                if (parent.is(Element)) |parent_el| {
+            } else if (place.alongside == .float) {
+                if (place.parent) |parent_el| {
                     x += layout.floatLeft(el, parent_el, owner);
                 }
-            } else if (LineCursor.Mode.from(alongside)) |mode| {
+            } else if (LineCursor.Mode.from(place.alongside)) |mode| {
                 if (el == self) {
                     // Its own line is the one a caller reads child after
                     // child; an ancestor's would take the one slot from it
@@ -2248,6 +2249,8 @@ pub fn translateX(self: *Element, frame: *Frame) f64 {
 /// for many children of one parent).
 pub const LineCursor = struct {
     mode: Mode,
+    // Null for the document
+    parent: ?*Element,
     next: ?*Node,
     frame: *Frame,
     x: f64 = 0,
@@ -2256,6 +2259,9 @@ pub const LineCursor = struct {
     text: ?layout.LineText(.full) = null,
     // Whether the parent's white-space keeps newlines (see layout.ForcedLines)
     keeps_newlines: ?bool = null,
+    // Whether the line went into a display: contents child, whose text has
+    // its own style (see textOf)
+    through: bool = false,
     // A flex row's free space, read at the first offset; null for none
     space: ??layout.RowSpace = null,
     // A row's gap between its items, read at the first offsetOf
@@ -2287,11 +2293,14 @@ pub const LineCursor = struct {
     };
 
     pub fn init(parent: *Node, mode: Mode, frame: *Frame) LineCursor {
-        var self: LineCursor = .{ .mode = mode, .next = parent.flatFirstChild(frame), .frame = frame };
-        if (parent.is(Element)) |p| {
-            self.text = .{ .parent = p };
-        }
-        return self;
+        const el = parent.is(Element);
+        return .{
+            .mode = mode,
+            .parent = el,
+            .next = parent.flatFirstChild(frame),
+            .frame = frame,
+            .text = if (el) |p| .{ .parent = p } else null,
+        };
     }
 
     /// offsetOf, going on from the last read of this line when `node` is a
@@ -2299,7 +2308,7 @@ pub const LineCursor = struct {
     pub fn resumed(parent: *Node, mode: Mode, node: *Node, owner: *Frame, frame: *Frame) f64 {
         const style_manager = &owner._style_manager;
         if (style_manager.layout_memo.lineResume(parent)) |saved| {
-            if (saved.mode == mode and saved.reaches(node, frame)) {
+            if (saved.mode == mode and saved.reaches(node, owner)) {
                 saved.frame = frame;
                 return saved.offsetOf(node, owner);
             }
@@ -2313,19 +2322,64 @@ pub const LineCursor = struct {
     // Whether `node` is among the next few siblings. Bounded, so a read
     // behind the cursor (children read last to first) costs little more
     // than the walk from the first child it then takes.
-    fn reaches(self: *const LineCursor, node: *Node, frame: *Frame) bool {
+    fn reaches(self: *const LineCursor, node: *Node, owner: *Frame) bool {
+        // The parent's own child that node is, or is in (display: contents)
+        var child = node;
+        if (self.parent) |parent| {
+            while (child.flatParent(owner)) |up| {
+                if (up == parent.asNode()) break;
+                child = up;
+            }
+        }
         var next = self.next;
         for (0..64) |_| {
             const sibling = next orelse return false;
-            if (sibling == node) {
+            if (sibling == node or sibling == child) {
                 return true;
             }
-            next = sibling.flatNextSibling(frame);
+            next = self.after(sibling, false, owner);
         }
         return false;
     }
 
-    /// `node` is a child of the parent, at or after the last one asked for.
+    // The node after `node`: on a line, into a display: contents element
+    // (`through`), whose children are on it in its place, and back out
+    inline fn after(self: *const LineCursor, node: *Node, through: bool, owner: *Frame) ?*Node {
+        if (through == false) {
+            if (node.flatNextSibling(self.frame)) |next| {
+                return next;
+            }
+        }
+        return self.throughNext(node, through, owner);
+    }
+
+    // noinline: most steps go to the next sibling
+    noinline fn throughNext(self: *const LineCursor, node: *Node, through: bool, owner: *Frame) ?*Node {
+        const parent = self.parent orelse return null;
+        return if (self.mode == .line) layout.flowNext(node, parent, through, owner) else null;
+    }
+
+    // Before measuring `node`, a text on the line: in the style of the element
+    // it's in, a display: contents one or the line's parent. The text so far
+    // goes on when both have the same.
+    noinline fn textOf(self: *LineCursor, node: *Node, owner: *Frame) void {
+        const parent = (node.flatParent(owner) orelse return).is(Element) orelse return;
+        const t = &self.text.?;
+        if (t.parent == parent) {
+            return;
+        }
+        t.parent = parent;
+        self.keeps_newlines = null;
+        const wrap = t.wrap orelse return;
+        const style_manager = &owner._style_manager;
+        if (wrap.font_size != style_manager.computedFontSize(parent) or std.meta.eql(wrap.white_space, style_manager.whiteSpace(parent)) == false) {
+            self.x += t.widthBefore();
+            t.wrap = null;
+        }
+    }
+
+    /// `node` is a child of the parent, or on a line of a display: contents
+    /// one, at or after the last one asked for.
     pub fn offsetOf(self: *LineCursor, node: *Node, owner: *Frame) f64 {
         const style_manager = &owner._style_manager;
         if (self.mode == .row) {
@@ -2353,11 +2407,16 @@ pub const LineCursor = struct {
                 self.reversed = if (style_manager.flexRow(row)) |r| r.reversed else false;
             }
         }
-        while (self.next) |s| : (self.next = s.flatNextSibling(self.frame)) {
+        var through = false;
+        while (self.next) |s| : (self.next = self.after(s, through, owner)) {
+            through = false;
             if (s == node) break;
             const sibling = s.is(Element) orelse {
                 if (self.text) |*t| {
                     if (s.is(Node.CData.Text)) |data| {
+                        if (self.through) {
+                            self.textOf(s, owner);
+                        }
                         // A row's text is one item, whatever its newlines
                         var lines: layout.ForcedLines = if (self.mode == .line) .init(data.ownData(), t.parent, &self.keeps_newlines, owner) else .whole(data.ownData());
                         var first = true;
@@ -2410,6 +2469,11 @@ pub const LineCursor = struct {
                 } else {
                     self.addItem(width + layout.inlineMargins(sibling, owner));
                 }
+                continue;
+            }
+            if (width == 0 and self.parent != null and style_manager.flowsThrough(sibling)) {
+                through = true;
+                self.through = true;
                 continue;
             }
             self.x += width + layout.inlineMargins(sibling, owner);

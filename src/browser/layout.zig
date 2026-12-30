@@ -2508,15 +2508,15 @@ fn originStep(el: *Element, self: *Element, owner: *Frame, frame: *Frame) Origin
     delta = delta.plus(moved);
     delta.x += marginOn(el, .left, owner);
 
-    const parent = el.asNode().flatTreeParentElement(owner) orelse return .{ .delta = .{ .origin = delta, .moved = moved }, .up = null };
+    const place = style_manager.placeOf(el);
+    const parent = place.parent orelse return .{ .delta = .{ .origin = delta, .moved = moved }, .up = null };
     delta.y += boxOffset(el, parent, owner);
     delta.x += contentStart(parent, .width, owner);
-    const alongside = style_manager.alongside(el);
-    if (alongside == .grid) {
+    if (place.alongside == .grid) {
         delta.x += gridItemLeft(el, parent, owner);
-    } else if (alongside == .float) {
+    } else if (place.alongside == .float) {
         delta.x += floatLeft(el, parent, owner);
-    } else if (Element.LineCursor.Mode.from(alongside)) |mode| {
+    } else if (Element.LineCursor.Mode.from(place.alongside)) |mode| {
         if (el == self) {
             // Its own line is the one a caller reads child after child; an
             // ancestor's would take the one slot from it
@@ -2566,7 +2566,7 @@ pub const Anchor = struct {
 
     fn anchor(el: *Element, comptime axis: Axis, owner: *Frame) ?Anchor {
         const style_manager = &owner._style_manager;
-        const position = style_manager.position(el);
+        const position = style_manager.boxPosition(el);
         if (position != .absolute and position != .fixed) {
             return null;
         }
@@ -2643,6 +2643,9 @@ pub inline fn translateShift(el: *Element, comptime axis: Axis, owner: *Frame) f
 // translateShift on both axes, from one read
 noinline fn translateShifts(el: *Element, owner: *Frame) Origin {
     const shift = owner._style_manager.translation(el) orelse return .{};
+    if (owner._style_manager.flowsThrough(el)) {
+        return .{};
+    }
     return .{
         .x = if (shift[0].fraction == 0) shift[0].px else shift[0].of(boxSize(el, .horizontal, owner)),
         .y = if (shift[1].fraction == 0) shift[1].px else shift[1].of(boxSize(el, .vertical, owner)),
@@ -2652,7 +2655,7 @@ noinline fn translateShifts(el: *Element, owner: *Frame) Origin {
 /// How far a relatively positioned box moves from where the flow put it
 pub fn relativeShift(el: *Element, comptime axis: Axis, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
-    if (style_manager.position(el) != .relative) {
+    if (style_manager.boxPosition(el) != .relative) {
         return 0;
     }
     const start, const end = switch (axis) {
@@ -2939,14 +2942,9 @@ fn flowPrevious(node: *Node, parent: *Element) ?FlowStep {
 }
 
 /// A float's left edge, its margin's, from its parent's content left (see
-/// Floats). Not cached: the walk to it places the floats before it.
+/// Floats). Not cached: the walk to it places the floats before it. parent
+/// is the one whose flow it's in (see StyleManager.Place).
 pub fn floatLeft(self: *Element, parent: *Element, owner: *Frame) f64 {
-    if (throughBox(parent, owner)) |box| {
-        // The box's flow places it, beside the floats there (see
-        // placeOffset): from where the display: contents parent sits in it
-        const parent_left = parent.horizontalPositionIn(box, owner) - contentStart(box, .width, owner);
-        return placeChild(self, box, owner).left - parent_left;
-    }
     return placeChild(self, parent, owner).left;
 }
 
@@ -4308,7 +4306,7 @@ const Flow = struct {
         const style_manager = &owner._style_manager;
         var block = parent;
         while (style_manager.isPlainInline(block)) {
-            block = block.asNode().flatTreeParentElement(owner) orelse break;
+            block = style_manager.boxParent(block) orelse break;
         }
         if (block == parent) {
             return .{ .width = innerWidth(parent, owner), .origin = 0 };
