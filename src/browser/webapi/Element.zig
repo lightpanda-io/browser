@@ -1660,7 +1660,7 @@ fn getAnimations(self: *Element, opts_: ?GetAnimationsOpts, frame: *Frame) ![]*A
     return node.getDocument(frame).animationsIn(node, opts.subtree, frame);
 }
 
-pub fn animate(self: *Element, _: ?js.Object, _: ?js.Object, frame: *Frame) !*Animation {
+pub fn animate(self: *Element, _: ?js.Object, _: ?js.Value, frame: *Frame) !*Animation {
     const timeline = try self.asNode().getDocument(frame).getTimeline(frame);
     const animation = try Animation.init(self, timeline, frame);
     try animation.play(frame);

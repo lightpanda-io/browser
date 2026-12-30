@@ -382,7 +382,7 @@ pub fn entries(self: *FormData, exec: *const js.Execution) !*EntryIterator {
     return EntryIterator.init(.{ .fd = self }, exec);
 }
 
-pub fn forEach(self: *FormData, cb_: js.Function, js_this_: ?js.Object, exec: *const Execution) !void {
+pub fn forEach(self: *FormData, cb_: js.Function, js_this_: ?js.Value, exec: *const Execution) !void {
     const cb = if (js_this_) |js_this| try cb_.withThis(js_this) else cb_;
 
     // Index-based: the callback may append, which can reallocate the list.

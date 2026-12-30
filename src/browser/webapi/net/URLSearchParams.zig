@@ -159,7 +159,7 @@ pub fn format(self: *const URLSearchParams, writer: *std.Io.Writer) !void {
     return self.toString(writer);
 }
 
-pub fn forEach(self: *URLSearchParams, cb_: js.Function, js_this_: ?js.Object) !void {
+pub fn forEach(self: *URLSearchParams, cb_: js.Function, js_this_: ?js.Value) !void {
     const cb = if (js_this_) |js_this| try cb_.withThis(js_this) else cb_;
 
     // Index-based on purpose: the callback can mutate the list (delete,

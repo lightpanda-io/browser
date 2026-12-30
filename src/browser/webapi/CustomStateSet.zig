@@ -98,7 +98,7 @@ fn entries(self: *CustomStateSet, exec: *const Execution) !*EntryIterator {
     return EntryIterator.init(.{ .set = self }, exec);
 }
 
-fn forEach(self: *CustomStateSet, cb_: js.Function, js_this_: ?js.Object, exec: *const Execution) !void {
+fn forEach(self: *CustomStateSet, cb_: js.Function, js_this_: ?js.Value, exec: *const Execution) !void {
     const cb = if (js_this_) |js_this| try cb_.withThis(js_this) else cb_;
 
     var it = Iterator{ .set = self };

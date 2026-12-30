@@ -118,7 +118,7 @@ pub fn entries(self: *EventCounts, frame: *Frame) !*EntryIterator {
     return .init(.{ .event_counts = self }, frame);
 }
 
-pub fn forEach(self: *EventCounts, cb_: js.Function, js_this_: ?js.Object) !void {
+pub fn forEach(self: *EventCounts, cb_: js.Function, js_this_: ?js.Value) !void {
     const cb = if (js_this_) |js_this| try cb_.withThis(js_this) else cb_;
 
     for (tracked_event_types, self._counts) |event_type, count| {

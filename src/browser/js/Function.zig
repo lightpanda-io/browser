@@ -38,6 +38,9 @@ pub fn withThis(self: *const Function, value: anytype) !Function {
     const local = self.local;
     const this_obj = if (@TypeOf(value) == js.Object)
         value.handle
+    else if (@TypeOf(value) == js.Value)
+        // `this` can be any value, V8 only needs a v8::Value.
+        @as(*const v8.Object, @ptrCast(value.handle))
     else
         (try local.zigValueToJs(value, .{})).handle;
 
