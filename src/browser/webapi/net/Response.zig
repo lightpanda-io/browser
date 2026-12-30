@@ -60,6 +60,9 @@ _type: Type,
 _status_text: []const u8,
 _url: [:0]const u8,
 _is_redirected: bool,
+// The internal response's Vary, for a cors response whose _headers had it
+// filtered out. The Cache API matches on it.
+_vary: ?[]const u8 = null,
 _http_transfer: ?*Transfer = null,
 _body_used: bool = false,
 _body_stream: ?*ReadableStream = null,
@@ -526,6 +529,7 @@ pub fn clone(self: *Response, exec: *const Execution) !*Response {
         ._body = body,
         ._type = self._type,
         ._is_redirected = self._is_redirected,
+        ._vary = if (self._vary) |v| try arena.dupe(u8, v) else null,
         ._headers = try .initGuarded(.{ .obj = self._headers }, self._headers._guard, exec),
         ._http_transfer = null,
         ._signal = self._signal,

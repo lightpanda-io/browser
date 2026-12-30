@@ -271,6 +271,7 @@ fn httpHeaderDoneCallback(transfer: *Transfer) !Transfer.HeaderResult {
             }
             try res._headers.append(hdr.name, hdr.value, exec);
         }
+        res._vary = try combinedVary(arena.allocator(), transfer.responseHeaders());
     } else {
         for (transfer.responseHeaders()) |hdr| {
             try res._headers.append(hdr.name, hdr.value, exec);
@@ -279,6 +280,23 @@ fn httpHeaderDoneCallback(transfer: *Transfer) !Transfer.HeaderResult {
 
     self._headers_done = true;
     return .proceed;
+}
+
+// All of the response's Vary values, joined, or null if it has none.
+fn combinedVary(allocator: std.mem.Allocator, headers: []const HttpClient.Header) !?[]const u8 {
+    var vary: std.ArrayList(u8) = .empty;
+    var found = false;
+    for (headers) |hdr| {
+        if (std.ascii.eqlIgnoreCase(hdr.name, "vary") == false) {
+            continue;
+        }
+        if (found) {
+            try vary.appendSlice(allocator, ", ");
+        }
+        try vary.appendSlice(allocator, hdr.value);
+        found = true;
+    }
+    return if (found) vary.items else null;
 }
 
 fn httpDoneCallback(transfer: *Transfer) !void {

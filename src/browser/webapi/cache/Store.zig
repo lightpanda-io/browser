@@ -213,6 +213,9 @@ pub const Entry = struct {
     response_url: [:0]const u8,
     response_type: Response.Type,
     headers: []const Header,
+    // The internal response's Vary values, joined. Not read from headers,
+    // which are CORS filtered for a cors response.
+    vary: []const u8,
     body: []const u8,
 
     pub fn create(allocator: Allocator, url: []const u8) !*Entry {
@@ -232,6 +235,7 @@ pub const Entry = struct {
             .response_type = .default,
             .is_redirected = false,
             .headers = &.{},
+            .vary = "",
             .body = "",
         };
         return self;
@@ -245,28 +249,23 @@ pub const Entry = struct {
         if (self.response_type == .@"opaque") {
             return true;
         }
-        for (self.headers) |header| {
-            if (std.ascii.eqlIgnoreCase(header.name, "vary") == false) {
+        var it = std.mem.splitScalar(u8, self.vary, ',');
+        while (it.next()) |raw| {
+            const name = std.mem.trim(u8, raw, " \t");
+            if (name.len == 0) {
                 continue;
             }
-            var it = std.mem.splitScalar(u8, header.value, ',');
-            while (it.next()) |raw| {
-                const name = std.mem.trim(u8, raw, " \t");
-                if (name.len == 0) {
-                    continue;
-                }
-                if (std.mem.eql(u8, name, "*")) {
+            if (std.mem.eql(u8, name, "*")) {
+                return false;
+            }
+            const wanted = headerValue(headers, name);
+            const stored = headerValue(self.request_headers, name);
+            if (wanted == null or stored == null) {
+                if (wanted != null or stored != null) {
                     return false;
                 }
-                const wanted = headerValue(headers, name);
-                const stored = headerValue(self.request_headers, name);
-                if (wanted == null or stored == null) {
-                    if (wanted != null or stored != null) {
-                        return false;
-                    }
-                } else if (std.mem.eql(u8, wanted.?, stored.?) == false) {
-                    return false;
-                }
+            } else if (std.mem.eql(u8, wanted.?, stored.?) == false) {
+                return false;
             }
         }
         return true;
@@ -384,7 +383,7 @@ test "Cache - Store: vary" {
 
 fn testVaryEntry(body: []const u8, request_headers: []const Header) !*Entry {
     const entry = try testEntry("https://a.com/x", body);
-    entry.headers = &.{.{ .name = "Vary", .value = "Accept" }};
+    entry.vary = "Accept";
     entry.request_headers = request_headers;
     return entry;
 }

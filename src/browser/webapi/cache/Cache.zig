@@ -323,18 +323,45 @@ fn unstorable(response: *const Response) ?[]const u8 {
     if (response._body == .errored) {
         return "Response body is errored";
     }
+    if (response._vary) |vary| {
+        if (varyHasStar(vary)) {
+            return "Vary header contains *";
+        }
+    }
+    for (response._headers._list._entries.items) |*header| {
+        if (std.ascii.eqlIgnoreCase(header.name.str(), "vary") and varyHasStar(header.value.str())) {
+            return "Vary header contains *";
+        }
+    }
+    return null;
+}
+
+fn varyHasStar(vary: []const u8) bool {
+    var it = std.mem.splitScalar(u8, vary, ',');
+    while (it.next()) |value| {
+        if (std.mem.eql(u8, std.mem.trim(u8, value, " \t"), "*")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The internal response's Vary: _headers can be CORS filtered, so _vary wins.
+fn varyOf(allocator: Allocator, response: *const Response) ![]const u8 {
+    if (response._vary) |vary| {
+        return allocator.dupe(u8, vary);
+    }
+    var vary: std.ArrayList(u8) = .empty;
     for (response._headers._list._entries.items) |*header| {
         if (std.ascii.eqlIgnoreCase(header.name.str(), "vary") == false) {
             continue;
         }
-        var it = std.mem.splitScalar(u8, header.value.str(), ',');
-        while (it.next()) |value| {
-            if (std.mem.eql(u8, std.mem.trim(u8, value, " \t"), "*")) {
-                return "Vary header contains *";
-            }
+        if (vary.items.len > 0) {
+            try vary.appendSlice(allocator, ", ");
         }
+        try vary.appendSlice(allocator, header.value.str());
     }
-    return null;
+    return vary.items;
 }
 
 fn combinedHeaders(allocator: Allocator, headers_: ?*const Headers) ![]const Store.Header {
@@ -389,6 +416,7 @@ fn toEntry(allocator: Allocator, url: []const u8, request_headers: []const Store
     entry.response_type = response._type;
     entry.is_redirected = response._is_redirected;
     entry.headers = headers;
+    entry.vary = try varyOf(arena, response);
     entry.request_headers = try dupeHeaders(arena, request_headers);
     entry.body = try arena.dupe(u8, body);
     return entry;
@@ -407,6 +435,7 @@ fn toResponse(entry: *const Store.Entry, exec: *const Execution) !*Response {
         ._body = .{ .bytes = try arena.dupe(u8, entry.body) },
         ._type = entry.response_type,
         ._is_redirected = entry.is_redirected,
+        ._vary = if (entry.response_type == .cors) try arena.dupe(u8, entry.vary) else null,
         // pretty sure, by the spec, this should be .immutable, but both Firefox
         // and Chrome allow mutation to the header, and I found no WPT tests that
         // checks either way.

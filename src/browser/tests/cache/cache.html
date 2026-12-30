@@ -284,6 +284,41 @@
   });
 </script>
 
+<script id=cors_vary type=module>
+  const state = await testing.async();
+
+  await caches.delete('cors-vary');
+  const cache = await caches.open('cors-vary');
+
+  const url = 'http://localhost:9582/cors_vary';
+  const json_req = new Request(url, { headers: { Accept: 'application/json' } });
+  const html_req = new Request(url, { headers: { Accept: 'text/html' } });
+
+  const response = await fetch(json_req);
+  const type = response.type;
+  const visible_vary = response.headers.get('vary');
+  await cache.put(json_req, response);
+
+  const hit = await (await cache.match(json_req)).text();
+  const miss = await cache.match(html_req);
+
+  // a matched response keeps its hidden Vary when stored again
+  await cache.put(json_req, await cache.match(json_req));
+  const miss_again = await cache.match(html_req);
+
+  const star = await cache.put(url + '_star', await fetch(url + '_star')).then(() => null, (e) => e.name);
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('cors', type);
+    testing.expectEqual(null, visible_vary);
+    testing.expectEqual('vary', hit);
+    testing.expectEqual(undefined, miss);
+    testing.expectEqual(undefined, miss_again);
+    testing.expectEqual('TypeError', star);
+  });
+</script>
+
 <script id=ignore_vary type=module>
   const state = await testing.async();
 
