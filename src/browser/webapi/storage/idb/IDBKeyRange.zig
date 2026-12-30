@@ -166,6 +166,9 @@ pub fn resolveGetAllOptions(arena: Allocator, options: ?js.Value, exec: *Executi
     if (v.isNullOrUndefined()) {
         return .{ .bounds = Engine.Bounds.unbounded() };
     }
+    if (!v.isObject()) {
+        return error.TypeError;
+    }
     return resolveOptions(arena, v, exec);
 }
 
@@ -184,6 +187,7 @@ fn isOptionsDictionary(v: js.Value, exec: *Execution) bool {
     return true;
 }
 
+// Requires v.isObject().
 fn resolveOptions(arena: Allocator, v: js.Value, exec: *Execution) !GetAllArgs {
     const obj = v.toObject();
     var args: GetAllArgs = .{ .bounds = try resolveQuery(arena, try obj.get("query"), exec) };

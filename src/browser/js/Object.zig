@@ -39,6 +39,15 @@ pub fn has(self: Object, key: anytype) bool {
     return false;
 }
 
+// Like has, but ignores the prototype chain.
+pub fn hasOwn(self: Object, key: []const u8) bool {
+    const key_handle = self.local.isolate.initStringHandle(key) catch return false;
+
+    var out: v8.MaybeBool = undefined;
+    v8.v8__Object__HasOwnProperty(self.handle, self.local.handle, key_handle, &out);
+    return out.has_value and out.value;
+}
+
 pub fn get(self: Object, key: anytype) !js.Value {
     const ctx = self.local.ctx;
 

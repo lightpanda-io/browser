@@ -391,37 +391,48 @@ pub fn canInjectKey(value: js.Value, key_path: []const u8) bool {
         if (!current.isObject()) {
             return false;
         }
-        const next = current.toObject().get(component) catch return false;
-        if (next.isUndefined()) {
+        const obj = current.toObject();
+        if (!obj.hasOwn(component)) {
             // injectKey will create the rest
             return true;
         }
-        current = next;
+        current = obj.get(component) catch return false;
     }
     return current.isObject();
 }
 
 // Inject a key into a value at a (non-empty) key path, creating intermediate
-// objects as needed. Requires canInjectKey(value, key_path).
+// objects as needed. Only looks at own properties, and defines them, so that
+// accessors on Object.prototype don't run.
+//
+// canInjectKey checked the caller's object, `value` is its clone. A getter can
+// make them differ, so check each segment again.
 pub fn injectKey(local: *const Local, value: js.Value, key_path: []const u8, key: js.Value) !void {
     const last_dot = std.mem.findScalarLast(u8, key_path, '.');
     const final = if (last_dot) |i| key_path[i + 1 ..] else key_path;
+
+    if (!value.isObject()) {
+        return error.DataError;
+    }
 
     var current = value.toObject();
     if (last_dot) |i| {
         var it = std.mem.splitScalar(u8, key_path[0..i], '.');
         while (it.next()) |component| {
-            const next = try current.get(component);
-            if (next.isUndefined()) {
+            if (!current.hasOwn(component)) {
                 const created = local.newObject();
-                _ = try current.set(component, created.toValue(), .{});
+                _ = current.defineOwnProperty(component, created.toValue(), 0) orelse return error.DataError;
                 current = created;
-            } else {
-                current = next.toObject();
+                continue;
             }
+            const next = try current.get(component);
+            if (!next.isObject()) {
+                return error.DataError;
+            }
+            current = next.toObject();
         }
     }
-    _ = try current.set(final, key, .{});
+    _ = current.defineOwnProperty(final, key, 0) orelse return error.DataError;
 }
 
 // Convenience: validate+encode a JS value straight to its byte key.
