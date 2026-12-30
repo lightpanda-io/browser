@@ -554,6 +554,10 @@ pub fn jsValueToZig(self: *const Local, comptime T: type, js_val: js.Value) !T {
             }
 
             if (comptime o.child == js.Object) {
+                if (!js_val.isObject()) {
+                    return null;
+                }
+
                 return js.Object{
                     .local = self,
                     .handle = @ptrCast(js_val.handle),
