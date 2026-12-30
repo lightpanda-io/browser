@@ -33,9 +33,28 @@ _rc: lp.RC = .{},
 _arena: *lp.Arena,
 _value: Value,
 
-pub const Primaries = enum { bt709, bt470bg, smpte170m, bt2020, smpte432 };
-pub const Transfer = enum { bt709, smpte170m, @"iec61966-2-1", linear, pq, hlg };
-pub const Matrix = enum { rgb, bt709, bt470bg, smpte170m, @"bt2020-ncl" };
+pub const Primaries = enum(u8) {
+    bt709 = 0,
+    bt470bg = 1,
+    smpte170m = 2,
+    bt2020 = 3,
+    smpte432 = 4,
+};
+pub const Transfer = enum(u8) {
+    bt709 = 0,
+    smpte170m = 1,
+    @"iec61966-2-1" = 2,
+    linear = 3,
+    pq = 4,
+    hlg = 5,
+};
+pub const Matrix = enum(u8) {
+    rgb = 0,
+    bt709 = 1,
+    bt470bg = 2,
+    smpte170m = 3,
+    @"bt2020-ncl" = 4,
+};
 
 // Also what VideoFrame stores: it hands out a new VideoColorSpace each time.
 pub const Value = struct {

@@ -40,15 +40,15 @@ _number_of_frames: u32,
 _number_of_channels: u32,
 _timestamp: i64,
 
-pub const Format = enum {
-    u8,
-    s16,
-    s32,
-    f32,
-    @"u8-planar",
-    @"s16-planar",
-    @"s32-planar",
-    @"f32-planar",
+pub const Format = enum(u8) {
+    u8 = 0,
+    s16 = 1,
+    s32 = 2,
+    f32 = 3,
+    @"u8-planar" = 4,
+    @"s16-planar" = 5,
+    @"s32-planar" = 6,
+    @"f32-planar" = 7,
 
     pub fn bytesPerSample(self: Format) u32 {
         return switch (self) {
