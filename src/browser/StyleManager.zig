@@ -9987,8 +9987,10 @@ pub fn uaEdges(el: *Element, frame: *const Frame) ?UaEdges {
         .img, .embed, .object, .marquee => spaceEdges(el),
         .input => blk: {
             const padding = inputPadding(el);
-            var edges = spaceEdges(el) orelse if (padding == null) break :blk null else UaEdges{};
+            const ua_margin = inputMargin(el);
+            var edges = spaceEdges(el) orelse if (padding == null and ua_margin == null) break :blk null else UaEdges{};
             edges.padding = padding orelse edges.padding;
+            edges.margin = ua_margin orelse edges.margin;
             break :blk edges;
         },
         .button => .{ .padding = padding_button },
@@ -10100,6 +10102,21 @@ fn inputPadding(el: *Element) ?[4]Length {
         .date, .time, .@"datetime-local", .month, .week => .{ .{}, .{}, .{}, .{ .value = 1, .unit = .px } },
         .checkbox, .radio, .range, .file, .image, .hidden => null,
         .text, .password, .email, .url, .tel, .search, .number, .color => .{ .{ .value = 1, .unit = .px }, .{ .value = 2, .unit = .px }, .{ .value = 1, .unit = .px }, .{ .value = 2, .unit = .px } },
+    };
+}
+
+// Chrome's for a checkbox and a radio button (top, right, bottom, left), which
+// hspace and vspace don't change
+fn inputMargin(el: *Element) ?[4]Length {
+    const px = struct {
+        fn of(value: f32) Length {
+            return .{ .value = value, .unit = .px };
+        }
+    }.of;
+    return switch ((el.is(Input) orelse return null)._input_type) {
+        .checkbox => .{ px(3), px(3), px(3), px(4) },
+        .radio => .{ px(3), px(3), px(0), px(5) },
+        else => null,
     };
 }
 

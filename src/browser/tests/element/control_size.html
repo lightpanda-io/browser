@@ -15,6 +15,8 @@
 <div style="display:flex; width:600px"><input id=grows class=bare style="flex:1"><div style="width:200px"></div></div>
 <div id=wrapper style="display:inline-block"><input id=wrapped class=bare></div>
 <div><input id=checkbox class=bare type=checkbox><input id=radio class=bare type=radio></div>
+<div id=marks style="display:flow-root"><input id=mark_check type=checkbox style="display:block"><input id=mark_radio type=radio style="display:block"></div>
+<div id=bars><progress id=bar_progress style="display:block"></progress><meter id=bar_meter style="display:block"></meter></div>
 <div><input id=file class=bare type=file></div>
 <div><input id=files class=bare type=file multiple></div>
 <div><label id=file_label>A file <input id=file_in_label class=bare type=file></label></div>
@@ -55,6 +57,41 @@
     testing.expectEqual(13, rect.width);
     testing.expectEqual(13, rect.height);
   }
+}
+</script>
+
+<script id=widget_margins>
+{
+  // Chrome's margins round a checkbox (3px 3px 3px 4px) and a radio button
+  // (3px 3px 0 5px), the two between them collapsed: a click at its middle
+  // finds it
+  const at = (id) => {
+    const rect = document.getElementById(id).getBoundingClientRect();
+    const box = document.getElementById('marks').getBoundingClientRect();
+    return [rect.left - box.left, rect.top - box.top, rect.width, rect.height];
+  };
+  testing.expectEqual('4,3,13,13', at('mark_check').join());
+  testing.expectEqual('5,19,13,13', at('mark_radio').join());
+  testing.expectEqual(32, document.getElementById('marks').getBoundingClientRect().height);
+  const style = getComputedStyle(document.getElementById('mark_radio'));
+  testing.expectEqual('3px 3px 0px 5px', [style.marginTop, style.marginRight, style.marginBottom, style.marginLeft].join(' '));
+  for (const id of ['mark_check', 'mark_radio']) {
+    const rect = document.getElementById(id).getBoundingClientRect();
+    testing.expectEqual(id, document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2).id);
+  }
+}
+</script>
+
+<script id=bars>
+{
+  // A progress is 10em by 1em, a meter 5em by 1em, as in Chrome
+  const rect = (id) => document.getElementById(id).getBoundingClientRect();
+  testing.expectEqual('160x16', rect('bar_progress').width + 'x' + rect('bar_progress').height);
+  testing.expectEqual('80x16', rect('bar_meter').width + 'x' + rect('bar_meter').height);
+  testing.expectEqual(16, Math.round(rect('bar_meter').top - rect('bar_progress').top));
+  document.getElementById('bar_meter').style.fontSize = '20px';
+  testing.expectEqual('100x20', rect('bar_meter').width + 'x' + rect('bar_meter').height);
+  testing.expectEqual('bar_progress', document.elementFromPoint(rect('bar_progress').left + 80, rect('bar_progress').top + 8).id);
 }
 </script>
 
