@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<meta charset="UTF-8">
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<script id=image_document_url_escaped type=module>
+  // An image document wraps the response in <img src="URL">. A frame that
+  // navigates itself hands that URL over raw, so a fragment holding `">`
+  // must not break out of the attribute and inject markup.
+  {
+    const url = 'http://127.0.0.1:9582/images/small.png#"><script>parent.injected=1<\/script>&amp;';
+
+    const state = await testing.async();
+    const f = document.createElement('iframe');
+    f.addEventListener('load', () => {
+      if (f.contentDocument.querySelector('img')) state.resolve();
+    });
+    f.srcdoc = '<script>location.href = ' + JSON.stringify(url).replaceAll('</', '<\\/') + '<\/script>';
+    document.documentElement.appendChild(f);
+
+    await state.done(() => {
+      const doc = f.contentDocument;
+      testing.expectEqual(undefined, window.injected);
+      testing.expectEqual(0, doc.querySelectorAll('script').length);
+      const imgs = doc.querySelectorAll('img');
+      testing.expectEqual(1, imgs.length);
+      testing.expectEqual(url, imgs[0].getAttribute('src'));
+    });
+  }
+</script>
