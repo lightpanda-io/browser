@@ -542,6 +542,7 @@ const ScriptTruthy = struct {
     session: *Session,
     frame_id: u32,
     compiled: *const js.Script.Unbound.Global,
+    logged_throw: bool = false,
 
     fn met(self: *ScriptTruthy) !bool {
         const page = self.session.pendingOrLivePage(self.frame_id) orelse return error.FrameNotFound;
@@ -557,9 +558,18 @@ const ScriptTruthy = struct {
 
         const script = self.compiled.get(ls.local.isolate).bindToCurrentContext(&ls.local);
         const value = script.run() catch |err| {
-            const caught = try_catch.caughtOrError(frame.local_arena, err);
-            log.err(.app, "wait script error", .{ .err = caught });
-            return error.ScriptError;
+            // A throwing expression is not met yet, not a failed wait: the
+            // element or variable it reads may only appear on a later tick
+            // (a lone --wait-script starts polling before the page has
+            // parsed). Syntax errors already failed at compile time in
+            // waitForScript. Keep polling until the timeout; log the first
+            // throw so a genuinely broken expression stays visible.
+            if (self.logged_throw == false) {
+                self.logged_throw = true;
+                const caught = try_catch.caughtOrError(frame.local_arena, err);
+                log.debug(.app, "wait script threw, still waiting", .{ .err = caught });
+            }
+            return false;
         };
         return value.toBool();
     }
@@ -631,6 +641,20 @@ test "Runner: waitForScript" {
 
     var runner = page.session.runner(.{});
     try runner.waitForScript(page.frame_id, "document.querySelector('#sel1')", 10);
+}
+
+test "Runner: waitForScript throwing expression keeps waiting" {
+    const page = try testing.pageTest("runner/runner1.html", .{});
+    defer page.close();
+
+    var runner = page.session.runner(.{});
+    // Throws on the first evaluations, then returns truthy: the wait must
+    // not fail on the throw, the way it would for an element or variable
+    // that only appears after the wait has started.
+    try runner.waitForScript(page.frame_id, "window.__wait_n = (window.__wait_n || 0) + 1; if (window.__wait_n < 3) { throw new Error('not yet'); } true", 1000);
+    // An expression that never stops throwing times out instead of
+    // failing with ScriptError.
+    try testing.expectError(error.Timeout, runner.waitForScript(page.frame_id, "document.querySelector('#nope').textContent", 50));
 }
 
 fn expectRunsLikeHtml(url: [:0]const u8) !void {
