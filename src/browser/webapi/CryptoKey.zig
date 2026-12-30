@@ -77,12 +77,20 @@ pub const Pair = struct {
     publicKey: *CryptoKey,
 };
 
-pub const Type = enum(u8) { hmac, rsa, x25519, aes, derive, ec, ed25519 };
+pub const Type = enum(u8) {
+    hmac = 0,
+    rsa = 1,
+    x25519 = 2,
+    aes = 3,
+    derive = 4,
+    ec = 5,
+    ed25519 = 6,
+};
 
-pub const Kind = enum {
-    secret,
-    public,
-    private,
+pub const Kind = enum(u8) {
+    secret = 0,
+    public = 1,
+    private = 2,
 
     pub fn toString(self: Kind) []const u8 {
         return @tagName(self);

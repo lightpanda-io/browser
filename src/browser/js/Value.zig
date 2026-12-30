@@ -567,37 +567,49 @@ pub fn deserializeTransfer(local: *const js.Local, bytes: []const u8, ports: []c
 }
 
 // Host object types that support structured cloning via structuredSerialize /
-// structuredDeserialize hooks. The serialized payload tags each host object
-// with its position in this list; buffers never outlive the process, so the
-// order only has to be consistent within a build.
-const cloneable_types = .{
-    @import("../webapi/Blob.zig"),
-    @import("../webapi/File.zig"),
-    @import("../webapi/FileList.zig"),
-    @import("../webapi/ImageData.zig"),
-    @import("../webapi/DOMPointReadOnly.zig"),
-    @import("../webapi/DOMPoint.zig"),
-    @import("../webapi/DOMRectReadOnly.zig"),
-    @import("../webapi/DOMRect.zig"),
-    @import("../webapi/DOMException.zig"),
-    @import("../webapi/webcodecs/encoded_chunk.zig").EncodedAudioChunk,
-    @import("../webapi/webcodecs/encoded_chunk.zig").EncodedVideoChunk,
-    @import("../webapi/webcodecs/AudioData.zig"),
-    @import("../webapi/webcodecs/VideoFrame.zig"),
-    @import("../webapi/CryptoKey.zig"),
+// structuredDeserialize hooks. The tag identifies the type in the serialized
+// payload, which can be persisted (IndexedDB) and read by another build: never
+// change a tag, or reuse one from a removed type. The same goes for the values
+// of any enum that a hook writes.
+const cloneable_types = [_]Cloneable{
+    .{ .tag = 0, .type = @import("../webapi/Blob.zig") },
+    .{ .tag = 1, .type = @import("../webapi/File.zig") },
+    .{ .tag = 2, .type = @import("../webapi/FileList.zig") },
+    .{ .tag = 3, .type = @import("../webapi/ImageData.zig") },
+    .{ .tag = 4, .type = @import("../webapi/DOMPointReadOnly.zig") },
+    .{ .tag = 5, .type = @import("../webapi/DOMPoint.zig") },
+    .{ .tag = 6, .type = @import("../webapi/DOMRectReadOnly.zig") },
+    .{ .tag = 7, .type = @import("../webapi/DOMRect.zig") },
+    .{ .tag = 8, .type = @import("../webapi/DOMException.zig") },
+    .{ .tag = 9, .type = @import("../webapi/webcodecs/encoded_chunk.zig").EncodedAudioChunk },
+    .{ .tag = 10, .type = @import("../webapi/webcodecs/encoded_chunk.zig").EncodedVideoChunk },
+    .{ .tag = 11, .type = @import("../webapi/webcodecs/AudioData.zig") },
+    .{ .tag = 12, .type = @import("../webapi/webcodecs/VideoFrame.zig") },
+    .{ .tag = 13, .type = @import("../webapi/CryptoKey.zig") },
+};
+
+const Cloneable = struct {
+    tag: u32,
+    type: type,
 };
 
 const MessagePort = @import("../webapi/MessagePort.zig");
 
-// Tag for a transferred MessagePort, after the cloneable_types tags.
-const transferred_port_tag: u32 = cloneable_types.len;
+// Shares the tag space of cloneable_types.
+const transferred_port_tag: u32 = std.math.maxInt(u32);
 
 comptime {
     // writeHostObject relies on subtypes coming after their prototypes.
-    for (0..cloneable_types.len) |i| {
-        for (i + 1..cloneable_types.len) |j| {
-            if (bridge.inheritsOrIs(cloneable_types[i].JsApi, cloneable_types[j].JsApi)) {
-                @compileError(@typeName(cloneable_types[i]) ++ " must come after " ++ @typeName(cloneable_types[j]));
+    for (cloneable_types, 0..) |a, i| {
+        if (a.tag == transferred_port_tag) {
+            @compileError(@typeName(a.type) ++ " uses the tag of a transferred MessagePort");
+        }
+        for (cloneable_types[i + 1 ..]) |b| {
+            if (a.tag == b.tag) {
+                @compileError(@typeName(a.type) ++ " and " ++ @typeName(b.type) ++ " have the same tag");
+            }
+            if (bridge.inheritsOrIs(a.type.JsApi, b.type.JsApi)) {
+                @compileError(@typeName(a.type) ++ " must come after " ++ @typeName(b.type));
             }
         }
     }
@@ -697,9 +709,9 @@ const CloneDelegate = struct {
             // Serialize as the closest cloneable type: subtypes are listed
             // after their prototypes, so the last match is the closest.
             inline for (0..cloneable_types.len) |i| {
-                const tag = cloneable_types.len - 1 - i;
-                if (tao.as(cloneable_types[tag])) |instance| {
-                    return writeCloneable(ctx, tag, instance);
+                const cloneable = cloneable_types[cloneable_types.len - 1 - i];
+                if (tao.as(cloneable.type)) |instance| {
+                    return writeCloneable(ctx, cloneable.tag, instance);
                 }
             }
         }
@@ -733,9 +745,9 @@ const CloneDelegate = struct {
                 };
             }
             var reader = StructuredReader{ .local = local, .deserializer = ctx.deserializer };
-            inline for (cloneable_types, 0..) |T, i| {
-                if (tag == i) {
-                    return readCloneable(T, &reader) orelse {
+            inline for (cloneable_types) |cloneable| {
+                if (tag == cloneable.tag) {
+                    return readCloneable(cloneable.type, &reader) orelse {
                         throwDataCloneException(local, null);
                         return null;
                     };

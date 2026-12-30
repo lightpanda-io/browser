@@ -36,7 +36,10 @@ pub fn registerTypes() []const type {
     return &.{ EncodedAudioChunk, EncodedVideoChunk };
 }
 
-pub const Type = enum { key, delta };
+pub const Type = enum(u8) {
+    key = 0,
+    delta = 1,
+};
 
 fn EncodedChunk(comptime interface_name: [:0]const u8) type {
     return struct {
