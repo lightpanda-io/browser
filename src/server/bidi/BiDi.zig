@@ -409,6 +409,7 @@ fn dispatch(self: *BiDi, json: []const u8, input_: ?InputMessage) anyerror!void 
         // https://www.w3.org/TR/webdriver-bidi/#protocol-modules
         @"lp:browsingContext",
         @"lp:network",
+        @"lp:session",
     }, method[0..i]) orelse return unknownCommand(&cmd, method);
 
     // Only the session module is reachable without a session (it's what
@@ -429,6 +430,7 @@ fn dispatch(self: *BiDi, json: []const u8, input_: ?InputMessage) anyerror!void 
         .network => @import("network.zig").processMessage(&cmd, action),
         .@"lp:browsingContext" => @import("lp.zig").processMessage(&cmd, action),
         .@"lp:network" => @import("lp.zig").processNetworkMessage(&cmd, action),
+        .@"lp:session" => @import("lp.zig").processSessionMessage(&cmd, action),
     };
     result catch |err| {
         if (err == error.UnknownCommand and cmd.answered == false) {

@@ -58,6 +58,17 @@ pub fn processNetworkMessage(cmd: *BiDi.Command, action: []const u8) !void {
     }
 }
 
+// The "lp:session" module.
+pub fn processSessionMessage(cmd: *BiDi.Command, action: []const u8) !void {
+    const command = std.meta.stringToEnum(enum {
+        configure,
+    }, action) orelse return error.UnknownCommand;
+
+    switch (command) {
+        .configure => return configure(cmd),
+    }
+}
+
 // The BiDi version of CDP's LP.dump: the page, or one node of it, as html,
 // markdown, png or pdf. png and pdf come back base64.
 //
@@ -277,6 +288,30 @@ fn getContentSignal(cmd: *BiDi.Command) !void {
         .available = signals != null,
         .contentSignals = signals orelse empty,
     });
+}
+
+// The BiDi version of CDP's LP.configureCDP: network settings for the whole
+// session. A setting left out keeps its value.
+//
+// CDP's disableSetCacheDisabled has no equivalent, because
+// network.setCacheBehavior isn't implemented.
+fn configure(cmd: *BiDi.Command) !void {
+    const p = try cmd.params(struct {
+        obeyRobots: ?bool = null,
+        httpVersion: ?lp.Config.HttpVersion = null,
+    });
+
+    const client = &cmd.bidi.browser.http_client;
+    // First, because it can fail: an error changes nothing.
+    if (p.obeyRobots) |value| {
+        client.obeyRobots(value) catch |err| switch (err) {
+            error.InflightConnection => return cmd.sendError("unsupported operation", "obeyRobots can't change while a request or WebSocket is open"),
+        };
+    }
+    if (p.httpVersion) |value| {
+        client.setHttpVersion(value);
+    }
+    return cmd.sendDone();
 }
 
 // The BiDi version of CDP's LP.handleJavaScriptDialog.
@@ -651,6 +686,57 @@ test "bidi.lp: getContentSignal" {
     try ctx.expectSentError("invalid argument", null, .{ .id = 3 });
     try ctx.processMessage(.{ .id = 4, .method = "lp:network.nope", .params = .{} });
     try ctx.expectSentError("unknown command", null, .{ .id = 4 });
+}
+
+test "bidi.lp: configure" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    try ctx.processMessage(.{ .id = 1, .method = "lp:session.configure", .params = .{ .httpVersion = "1.1" } });
+    try ctx.expectSentError("invalid session id", null, .{ .id = 1 });
+
+    try ctx.startSession();
+    const client = &ctx.bidi().browser.http_client;
+    const obey_robots = client.obey_robots;
+    try testing.expectEqual(.auto, client.http_version);
+
+    try ctx.processMessage(.{ .id = 2, .method = "lp:session.configure", .params = .{ .httpVersion = "1.1" } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try testing.expectEqual(.@"1.1", client.http_version);
+    try testing.expectEqual(obey_robots, client.obey_robots);
+
+    // Unsupported versions are rejected, not silently ignored.
+    try ctx.processMessage(.{ .id = 3, .method = "lp:session.configure", .params = .{ .httpVersion = "3" } });
+    try ctx.expectSentError("invalid argument", null, .{ .id = 3 });
+    try testing.expectEqual(.@"1.1", client.http_version);
+
+    try ctx.processMessage(.{ .id = 4, .method = "lp:session.configure", .params = .{ .obeyRobots = !obey_robots } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try testing.expectEqual(!obey_robots, client.obey_robots);
+
+    // A setting left out keeps its value.
+    try ctx.processMessage(.{ .id = 5, .method = "lp:session.configure", .params = struct {}{} });
+    try ctx.expectSentResult(null, .{ .id = 5 });
+    try testing.expectEqual(.@"1.1", client.http_version);
+    try testing.expectEqual(!obey_robots, client.obey_robots);
+
+    // obeyRobots can't change during a request, and then nothing changes.
+    {
+        client.http_active += 1;
+        defer client.http_active -= 1;
+        try ctx.processMessage(.{ .id = 6, .method = "lp:session.configure", .params = .{ .obeyRobots = obey_robots, .httpVersion = "auto" } });
+        try ctx.expectSentError("unsupported operation", null, .{ .id = 6 });
+        try testing.expectEqual(.@"1.1", client.http_version);
+        try testing.expectEqual(!obey_robots, client.obey_robots);
+    }
+
+    try ctx.processMessage(.{ .id = 7, .method = "lp:session.configure", .params = .{ .obeyRobots = obey_robots, .httpVersion = "auto" } });
+    try ctx.expectSentResult(null, .{ .id = 7 });
+    try testing.expectEqual(.auto, client.http_version);
+    try testing.expectEqual(obey_robots, client.obey_robots);
+
+    try ctx.processMessage(.{ .id = 8, .method = "lp:session.nope", .params = struct {}{} });
+    try ctx.expectSentError("unknown command", null, .{ .id = 8 });
 }
 
 fn nodeDetails(ctx: *testing.TestContext, id: i64) !std.json.ObjectMap {
