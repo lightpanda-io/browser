@@ -344,7 +344,14 @@ const NetscapeFormat = struct {
                 .expires = fields.expires,
                 .secure = fields.secure,
                 .http_only = is_http_only,
-                .same_site = .none,
+                // The Netscape format has no SameSite column, so the cookie
+                // is unspecified and Lax by default, like a Set-Cookie
+                // header without the attribute. `.none` would send it on
+                // cross-site sub-resource requests, and saving it back to
+                // JSON would spell out sameSite "none", which `addJson`
+                // then rejects for an insecure cookie.
+                .same_site = .lax,
+                .same_site_default = true,
             };
 
             jar.add(cookie, now, true) catch |err| {
@@ -468,6 +475,26 @@ test "cookies: netscape 0 and empty expires load as session cookies" {
 
     try std.testing.expectEqualStrings("future", nthCookie(&jar, 2).name);
     try std.testing.expectEqual(@as(?f64, 4102444800), nthCookie(&jar, 2).expires);
+}
+
+test "cookies: netscape cookies are Lax by default" {
+    var jar = Cookie.Jar.init(std.testing.allocator, null);
+    defer jar.deinit();
+
+    // No SameSite column exists in the Netscape format. The cookie must
+    // load as unspecified (Lax by default), not SameSite=None: None would
+    // ride along on cross-site sub-resource requests, and a JSON save
+    // would write sameSite "none" next to secure false, which addJson
+    // rejects on the next load.
+    const content =
+        "example.com\tFALSE\t/\tFALSE\t4102444800\ta\t1\n" ++
+        "example.com\tFALSE\t/\tTRUE\t4102444800\tb\t2\n";
+
+    try std.testing.expectEqual(@as(usize, 2), try NetscapeFormat.parse(&jar, content));
+    for ([_]usize{ 0, 1 }) |i| {
+        try std.testing.expectEqual(Cookie.SameSite.lax, nthCookie(&jar, i).same_site);
+        try std.testing.expect(nthCookie(&jar, i).same_site_default);
+    }
 }
 
 test "cookies: load JSON accepts CDP SameSite casing" {
