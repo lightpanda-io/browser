@@ -42,6 +42,8 @@ single_flight: SingleFlight,
 
 pub const Result = enum { allowed, blocked, robots_unreachable, pending };
 
+const fetch_timeout_ms = 5000;
+
 pub fn deinit(self: *RobotsGate) void {
     self.single_flight.deinit();
 }
@@ -110,8 +112,9 @@ fn fetchThenResume(self: *RobotsGate, robots_url: [:0]const u8, transfer: *Trans
 
     log.debug(.browser, "fetching robots.txt", .{ .robots_url = owned_url });
 
-    // Ownerless: no cookies, credentials, headers, or timeout. We attribute to
-    // the parent for CDP correlation
+    // Ownerless: no cookies, credentials, or headers. We attribute to the
+    // parent for CDP correlation
+    const http_timeout_ms = client.network.config.httpTimeout();
     const fetch_transfer = try client.newRequest(.{
         .url = owned_url,
         .method = .GET,
@@ -125,6 +128,7 @@ fn fetchThenResume(self: *RobotsGate, robots_url: [:0]const u8, transfer: *Trans
         .origin = null,
         .credentials_mode = .omit,
         .request_mode = .no_cors,
+        .timeout_ms = if (http_timeout_ms == 0) fetch_timeout_ms else @min(fetch_timeout_ms, http_timeout_ms),
         .ctx = robots_ctx,
         .header_callback = RobotsContext.headerCallback,
         .done_callback = RobotsContext.doneCallback,
@@ -143,6 +147,7 @@ fn fetchThenResume(self: *RobotsGate, robots_url: [:0]const u8, transfer: *Trans
 const Outcome = union(enum) {
     allowed,
     robots_unreachable,
+    robots_timed_out,
     robots: Robots.Robots,
     challenged,
 };
@@ -159,7 +164,7 @@ fn flushPending(self: *RobotsGate, robots_url: []const u8, outcome: Outcome) voi
 
         const decision: Robots.RobotStore.Decision = switch (outcome) {
             .allowed => .allowed,
-            .robots_unreachable => .robots_unreachable,
+            .robots_unreachable, .robots_timed_out => .robots_unreachable,
             .robots => |r| blk: {
                 const path = robotsPath(transfer.arena.allocator(), transfer.req.url) catch |err| {
                     transfer.failAsync(err);
@@ -296,6 +301,12 @@ const RobotsContext = struct {
     fn errorCallback(ctx_ptr: *anyopaque, err: anyerror) void {
         const self: *RobotsContext = @ptrCast(@alignCast(ctx_ptr));
 
+        if (err == error.OperationTimedout) {
+            log.debug(.http, "robots fetch timed out", .{ .url = self.robots_url });
+            self.settle(.{ .outcome = .robots_timed_out });
+            return;
+        }
+
         log.debug(.http, "robots fetch failed", .{ .err = err });
         self.settle(.{
             .outcome = .allowed,
@@ -333,6 +344,9 @@ const RobotsContext = struct {
                     log.warn(.browser, "cache robots decision", .{ .url = self.robots_url, .err = err });
                 },
                 .robots_unreachable => network.robot_store.putUnreachable(self.robots_url) catch |err| {
+                    log.warn(.browser, "cache robots decision", .{ .url = self.robots_url, .err = err });
+                },
+                .robots_timed_out => network.robot_store.putTimedOut(self.robots_url) catch |err| {
                     log.warn(.browser, "cache robots decision", .{ .url = self.robots_url, .err = err });
                 },
                 .robots => |r| network.robot_store.put(self.robots_url, r) catch |err| {
