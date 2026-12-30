@@ -317,6 +317,9 @@ pub fn classAttributeContainsCase(class_attr: []const u8, class_name: []const u8
     return false;
 }
 
+/// What a selector's pseudo-element is, of those with a box layout knows.
+pub const PseudoElement = enum { before, after, other };
+
 pub const Part = union(enum) {
     id: []const u8,
     class: []const u8,
@@ -325,7 +328,7 @@ pub const Part = union(enum) {
     universal, // '*' any element
     pseudo_class: PseudoClass,
     attribute: *const Attribute, // Boxed, else every Part becomes @sizeOf(Attribute)
-    pseudo_element, // Matches no element.
+    pseudo_element: PseudoElement, // Matches no element.
     never, // never maches (and doesn't carry additional meaning like pseudo_element)
 };
 
@@ -512,7 +515,11 @@ pub const Compound = struct {
                 }
                 try writer.writeByte(']');
             },
-            .pseudo_element => try writer.writeAll("::pseudo-element"),
+            .pseudo_element => |pseudo| try writer.writeAll(switch (pseudo) {
+                .before => "::before",
+                .after => "::after",
+                .other => "::pseudo-element",
+            }),
             .never => try writer.writeAll("[never]"),
         };
     }
