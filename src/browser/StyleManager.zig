@@ -1161,7 +1161,7 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
 /// inline style, the UA hidden-element rules (matchesUaDisplayNoneRule),
 /// img/iframe sizes (Element.getElementAxis), SVG's font-size presentation
 /// attribute (computedFontSizeAt), a <br>'s clear (Geometry.finish), dir
-/// (Direction.fromAttribute) and a cell's colspan (layout.tableColumns).
+/// (Direction.fromAttribute) and a cell's colspan (layout.TableCells).
 const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
     .{"class"}, .{"id"},      .{"style"},  .{"hidden"}, .{"type"},
     .{"open"},  .{"popover"}, .{"width"},  .{"height"}, .{"font-size"},
@@ -1169,7 +1169,7 @@ const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAs
     .{"size"}, .{"cols"}, .{"rows"}, // all 3 are used for a control's natural size
     .{"multiple"}, // a select's: a menu list or a list box (inMenuList)
     .{"frameborder"}, .{"noshade"}, .{"color"}, // an iframe's and an hr's (uaBorder)
-    .{"colspan"}, // the columns a table cell spans (layout.tableColumns)
+    .{"colspan"}, // the columns a table cell spans (layout.TableCells)
 });
 
 /// When an attribute changes, we only want to invalidate the caches if we care
@@ -6164,7 +6164,7 @@ pub fn isTableCell(self: *StyleManager, el: *Element) bool {
     return vis.position.outOfFlow() == false and vis.floated == false;
 }
 
-/// The part of a table an in-flow box is, for its column widths (layout.tableColumns)
+/// The part of a table an in-flow box is, for its column widths (layout.TableCells)
 pub const TablePart = enum { table, group, row, cell, other };
 
 pub fn tablePart(self: *StyleManager, el: *Element) TablePart {
@@ -16778,6 +16778,11 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.row { display: flex; border-left: 4px solid } .on { border: solid; border-width: 5px 0 1px; margin: 7px 0 } .same { height: 50%; border-top: 2px solid }
         \\.wide { position: relative; height: 90px; border: 6px solid } .on.wide { border-style: none } .ib { display: inline-block; height: 12px; border-right: 2px solid }
         \\.abs { position: absolute; top: 10%; left: 3px; bottom: 5px } .hid { display: none } .on + .row { border: 0 }
+        ,
+        // Tables: the cells of every row share the columns' widths
+        \\.box, .row { display: table; width: 400px } .row { width: auto } :is(.box, .row) > div { display: table-row } :is(.box, .row) > div > div { display: table-cell }
+        \\.blk { height: 10px; width: 60px } .tall { width: 90px; height: 30px } .ib { width: 25%; padding: 1px 4px } .wide { min-width: 80px }
+        \\.on { padding: 3px } .same { display: inline-block; width: 70px } .abs { position: absolute } .hid { display: none } .on + div { width: 45px }
         ,
         // The UA's margins and paddings (see ua_tags), and declarations that
         // beat them
