@@ -46,6 +46,7 @@ const Node = @import("webapi/Node.zig");
 const Event = @import("webapi/Event.zig");
 const EventTarget = @import("webapi/EventTarget.zig");
 const Element = @import("webapi/Element.zig");
+const Attribute = @import("webapi/element/Attribute.zig");
 const HtmlElement = @import("webapi/element/Html.zig");
 const Window = @import("webapi/Window.zig");
 const Cookie = @import("webapi/storage/Cookie.zig");
@@ -2219,13 +2220,14 @@ fn frameDone(self: *Frame, body: []const u8) !void {
         .image => {
             self._parse_state = .raw_done;
 
-            // Use empty an HTML containing the image.
-            const html = try std.mem.concat(parse_arena.allocator(), u8, &.{
-                "<html><head><meta charset=\"utf-8\"></head><body><img src=\"",
-                self.url,
-                "\"></body></html>",
-            });
-            parser.parse(html);
+            // An HTML document containing the image. A script-driven
+            // navigation can hand the URL over raw (location.href =
+            // '...#"><script>'), so it goes through attribute escaping.
+            var html: std.Io.Writer.Allocating = .init(parse_arena.allocator());
+            try html.writer.writeAll("<html><head><meta charset=\"utf-8\"></head><body><img ");
+            try Attribute.formatAttribute("src", self.url, &html.writer);
+            try html.writer.writeAll("></body></html>");
+            parser.parse(html.written());
             self.documentIsComplete();
         },
         .raw => {
