@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  *, ::before, ::after { box-sizing: border-box }
+  section { width: 200px; display: flow-root }
+  section > div { display: flex; flex-direction: column }
+  p { margin: 0; height: 10px; flex-shrink: 0 }
+
+  .above::before { content: ""; height: 20px }
+  .below::after { content: ""; height: 20px }
+  .empty::before, .empty::after { content: "" }
+  .ratio::after { content: ""; display: block; padding-bottom: 56.25% }
+  .margins::before { content: ""; height: 20px; margin: 5px 0 7px }
+  .floated::before { content: ""; float: left; height: 20px }
+  .gap { gap: 6px }
+  .tall { height: 100px }
+  .between { justify-content: space-between }
+  .around { justify-content: space-around }
+  .evenly { justify-content: space-evenly }
+  .center { justify-content: center }
+  .end { justify-content: flex-end }
+  .push::before { content: ""; margin-bottom: auto }
+  .pull::after { content: ""; margin-top: auto }
+  .grow p { flex-grow: 1 }
+
+  .no-content::before { height: 20px }
+  .none::before { content: none; height: 20px }
+  .hidden::before { content: ""; display: none; height: 20px }
+  .out::before { content: ""; height: 20px; position: absolute }
+  .off { display: block !important }
+</style>
+<body></body>
+
+<script>
+  // The column's height, and its children's tops and heights
+  function box(name, inner = '<p></p>') {
+    document.body.innerHTML = `<section><div class="${name}">${inner}</div></section>`;
+    return measure();
+  }
+  function measure() {
+    const el = document.querySelector('section').firstChild;
+    const top = el.getBoundingClientRect().top;
+    return [el.getBoundingClientRect().height].concat([...el.children].map((c) => {
+      const rect = c.getBoundingClientRect();
+      return `${rect.top - top}+${rect.height}`;
+    })).join(' ');
+  }
+</script>
+
+<script id=takes_space>
+{
+  testing.expectEqual('30 20+10', box('above'));
+  testing.expectEqual('30 0+10', box('below'));
+  testing.expectEqual('50 20+10', box('above below'));
+  testing.expectEqual('40', box('above below', ''));
+  testing.expectEqual('112.5', box('ratio', ''));
+  testing.expectEqual('122.5 0+10', box('ratio'));
+  testing.expectEqual('42 32+10', box('margins'));
+  testing.expectEqual('30 20+10', box('floated'));
+}
+</script>
+
+<script id=gap>
+{
+  testing.expectEqual('36 26+10', box('gap above'));
+  testing.expectEqual('36 0+10', box('gap below'));
+  testing.expectEqual('62 26+10', box('gap above below'));
+  testing.expectEqual('46', box('gap above below', ''));
+  testing.expectEqual('20', box('gap above', ''));
+  // An empty one is an item too
+  testing.expectEqual('22 6+10', box('gap empty'));
+  testing.expectEqual('38 6+10 22+10', box('gap empty', '<p></p><p></p>'));
+}
+</script>
+
+<script id=free_space>
+{
+  testing.expectEqual('100 90+10', box('tall between above'));
+  testing.expectEqual('100 0+10', box('tall between below'));
+  testing.expectEqual('100 45+10', box('tall between empty'));
+  testing.expectEqual('100 45+10', box('tall center empty'));
+  testing.expectEqual('100 55+10', box('tall center above'));
+  testing.expectEqual('100 70+10', box('tall end below'));
+  testing.expectEqual('100 45+10', box('tall around empty'));
+  testing.expectEqual('100 45+10', box('tall evenly above below'));
+  testing.expectEqual('100 90+10', box('tall push'));
+  testing.expectEqual('100 0+10', box('tall center pull'));
+}
+</script>
+
+<script id=flexed_items>
+{
+  testing.expectEqual('100 20+80', box('tall grow above'));
+  testing.expectEqual('100 26+48', box('tall grow gap above below'));
+  testing.expectEqual('100 6+41 53+41', box('tall grow gap empty', '<p></p><p></p>'));
+}
+</script>
+
+<script id=no_item>
+{
+  for (const name of ['no-content', 'none', 'hidden', 'out']) {
+    testing.expectEqual('10 0+10', box(name));
+  }
+}
+</script>
+
+<script id=changes>
+{
+  const el = () => document.querySelector('section').firstChild;
+  // Read as a block first, then a flex column
+  testing.expectEqual('10 0+10', box('above off'));
+  el().classList.remove('off');
+  testing.expectEqual('30 20+10', measure());
+  el().style.flexDirection = 'row';
+  testing.expectEqual(0, el().firstChild.getBoundingClientRect().top - el().getBoundingClientRect().top);
+  el().style.flexDirection = '';
+  testing.expectEqual('30 20+10', measure());
+  el().className = 'gap empty';
+  testing.expectEqual('22 6+10', measure());
+
+  // A rule with a content only, inserted once the column was read
+  const sheet = document.styleSheets[0];
+  testing.expectEqual('10 0+10', box('gap late'));
+  sheet.insertRule('.late::after { content: "" }', sheet.cssRules.length);
+  testing.expectEqual('16 0+10', measure());
+  sheet.deleteRule(sheet.cssRules.length - 1);
+  testing.expectEqual('10 0+10', measure());
+}
+</script>

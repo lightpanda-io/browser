@@ -81,9 +81,15 @@ enclosure: Group(Enclosure) = .{},
 border: Group(Border) = .{},
 generated: Group(Generated) = .{},
 // The elements read since the rebuild that have a block for a ::before or
-// ::after: a rule that doesn't make one only matters to them. Null once they
-// couldn't be kept.
+// ::after, or are a flex column: a rule that doesn't make a block only matters
+// to them. Null once they couldn't be kept.
 generated_blocks: ?std.AutoArrayHashMapUnmanaged(*Element, void) = .empty,
+// Whether a rule gives a ::before or ::after a content: without one, flex
+// columns aren't looked at for theirs
+generated_content: bool = false,
+// Whether a flex column was read while there was no such rule: they aren't in
+// generated_blocks
+unlisted_columns: bool = false,
 
 layout_memo: LayoutMemo = .{},
 
@@ -1063,7 +1069,7 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
 // A rule for an element's ::before or ::after, filed under the element.
 // Whether it can change what was read: CSS-in-JS inserts many that only set a
 // `content`, which matters to an element with a block for one (see
-// Generated.isReset).
+// Generated.isReset), and to a flex column.
 fn addGeneratedRule(self: *StyleManager, comptime side: []const u8, selector: Selector.Selector, props: *const Declarations, important: *const Declarations, content: GeneratedContent, layer: u16) !bool {
     const arena = self.arena.allocator();
     const normal_declared: Generated.Declared = .of(side, props, content.normal);
@@ -1097,12 +1103,17 @@ fn addGeneratedRule(self: *StyleManager, comptime side: []const u8, selector: Se
             });
         }
     }
+    self.generated_content = self.generated_content or content.makesBox();
+    if (self.generated_content and self.unlisted_columns) {
+        self.unlisted_columns = false;
+        return true;
+    }
     const makes_block = (@field(normal_declared, side ++ "_block") orelse false) or (@field(important_declared, side ++ "_block") orelse false);
     return makes_block or self.matchesGeneratedBlock(matched);
 }
 
 // Whether a rule just added matches an element that was read with a block for a
-// ::before or ::after. During a rebuild none was.
+// ::before or ::after, or a flex column that was. During a rebuild none was.
 fn matchesGeneratedBlock(self: *StyleManager, selector: Selector.Selector) bool {
     const blocks = self.generated_blocks orelse return true;
     if (blocks.count() == 0) {
@@ -1160,6 +1171,10 @@ const GeneratedContent = struct {
 
     fn isEmpty(self: GeneratedContent) bool {
         return self.normal == null and self.important == null;
+    }
+
+    fn makesBox(self: GeneratedContent) bool {
+        return (self.normal orelse .none) != .none or (self.important orelse .none) != .none;
     }
 
     fn of(lazy: *const LazyDeclarations, selector_text: []const u8) GeneratedContent {
@@ -4325,6 +4340,8 @@ fn rebuild(self: *StyleManager) !void {
     self.arena.resetRetain();
     self.selectors.startRebuild();
     self.generated_blocks = .empty;
+    self.generated_content = false;
+    self.unlisted_columns = false;
     self.nth = .{ .allocator = self.arena.allocator(), .walk_only = true };
     self.layout_memo = .{};
     self.hit_bands = .{};
@@ -5850,6 +5867,10 @@ pub fn flexColumnJustify(self: *StyleManager, el: *Element) ?Justify {
 pub const AutoBlockMargins = struct {
     top: bool = false,
     bottom: bool = false,
+
+    pub fn count(self: AutoBlockMargins) f64 {
+        return @floatFromInt(@as(u2, @intFromBool(self.top)) + @intFromBool(self.bottom));
+    }
 };
 
 /// Which of el's top and bottom margins are auto: in a flex column, they
@@ -7373,7 +7394,8 @@ fn Group(comptime Spec: type) type {
                 applyRules(&self.document, self.shadows.items, &p, &priorities, el, frame);
             }
             if (comptime has_resets) {
-                if (Spec.isReset(p) == false) {
+                const takes_resets = if (comptime @hasDecl(Spec, "takesResets")) Spec.takesResets(&p, el, frame) else Spec.isReset(p) == false;
+                if (takes_resets) {
                     applyRules(&self.resets.document, self.resets.shadows.items, &p, &priorities, el, frame);
                 }
             }
@@ -11132,14 +11154,15 @@ const Enclosure = struct {
     }
 };
 
-/// The ::before and ::after of an element that are blocks in its flow: what
-/// layout needs for the height they take. Read off the rules' other groups.
+/// The ::before and ::after of an element that are blocks in its flow, or a
+/// flex column's items: what layout needs for the height they take. Read off the rules' other groups.
 const Generated = struct {
     const Declared = struct {
         const names = [_][]const u8{};
         const reaches = [_]Reach.Field{};
 
         before_block: ?bool = null,
+        before_hidden: ?bool = null,
         before_context: ?bool = null,
         before_content: ?GeneratedContent.Kind = null,
         before_out_of_flow: ?bool = null,
@@ -11157,6 +11180,7 @@ const Generated = struct {
         before_margin_bottom: ?Length = null,
 
         after_block: ?bool = null,
+        after_hidden: ?bool = null,
         after_context: ?bool = null,
         after_content: ?GeneratedContent.Kind = null,
         after_out_of_flow: ?bool = null,
@@ -11185,6 +11209,7 @@ const Generated = struct {
                 };
                 @field(self, side ++ "_block") = block;
                 @field(self, side ++ "_context") = context;
+                @field(self, side ++ "_hidden") = keyword == .none or keyword == .contents;
             }
             @field(self, side ++ "_content") = content;
             if (visibility.position) |value| {
@@ -11221,8 +11246,23 @@ const Generated = struct {
         return own.before_block == false and own.after_block == false;
     }
 
+    // Whether el's resets count without a block: a flex column's ::before and
+    // ::after are items whatever their display. pub as isReset is.
+    pub fn takesResets(p: *Computed, el: *Element, frame: *Frame) bool {
+        if (isReset(p.*) and frame._style_manager.isFlexColumn(el) == false) {
+            return false;
+        }
+        p.with_resets = true;
+        return true;
+    }
+
     const Computed = struct {
+        // Whether the resets are in: without a block, only for what was a flex
+        // column then (see takesResets)
+        with_resets: bool = false,
+
         before_block: bool = false,
+        before_hidden: bool = false,
         before_context: bool = false,
         before_content: GeneratedContent.Kind = .none,
         before_out_of_flow: bool = false,
@@ -11236,10 +11276,11 @@ const Generated = struct {
         before_padding_bottom: Length = .{},
         before_border_top: Length = .{},
         before_border_bottom: Length = .{},
-        before_margin_top: Length = .{},
-        before_margin_bottom: Length = .{},
+        before_margin_top: Length = .{ .unit = .px },
+        before_margin_bottom: Length = .{ .unit = .px },
 
         after_block: bool = false,
+        after_hidden: bool = false,
         after_context: bool = false,
         after_content: GeneratedContent.Kind = .none,
         after_out_of_flow: bool = false,
@@ -11253,12 +11294,13 @@ const Generated = struct {
         after_padding_bottom: Length = .{},
         after_border_top: Length = .{},
         after_border_bottom: Length = .{},
-        after_margin_top: Length = .{},
-        after_margin_bottom: Length = .{},
+        after_margin_top: Length = .{ .unit = .px },
+        after_margin_bottom: Length = .{ .unit = .px },
     };
 };
 
-/// An element's ::before or ::after that is a block in its flow.
+/// An element's ::before or ::after that is a block in its flow, or an item of
+/// the flex column it is.
 pub const GeneratedBox = struct {
     // Its declared height, null for its content's
     height: ?f64,
@@ -11268,6 +11310,7 @@ pub const GeneratedBox = struct {
     edges: Percent,
     margin_top: f64,
     margin_bottom: f64,
+    auto_margins: AutoBlockMargins,
     clear: Clear,
     // Whether it holds a line of text
     text: bool,
@@ -11280,26 +11323,69 @@ pub const GeneratedBox = struct {
     }
 };
 
-pub fn generatedBox(self: *StyleManager, el: *Element, comptime side: enum { before, after }) ?GeneratedBox {
+const GeneratedSide = enum { before, after };
+
+pub fn generatedBox(self: *StyleManager, el: *Element, comptime side: GeneratedSide) ?GeneratedBox {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
     if (self.generated.hasRules() == false) {
         return null;
     }
-    const fills = self.generated.fills;
-    const own = self.generated.ownProps(self.arena.allocator(), el, self.frame);
-    if (Generated.isReset(own)) {
+    const own = self.generatedProps(el);
+    const name = @tagName(side);
+    if (@field(own, name ++ "_block") == false or @field(own, name ++ "_floated")) {
         return null;
     }
-    if (self.generated.fills != fills) {
+    return self.generatedBoxOf(el, side, &own);
+}
+
+/// The first or last item of el, a flex column: its ::before or ::after,
+/// whatever its display or float (CSS Flexbox 1 §4).
+pub fn generatedColumnItem(self: *StyleManager, el: *Element, comptime side: GeneratedSide) ?GeneratedBox {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return null;
+    if (self.isFlexColumn(el) == false) {
+        return null;
+    }
+    if (self.generated_content == false) {
+        self.unlisted_columns = true;
+        return null;
+    }
+    var own = self.generatedProps(el);
+    if (own.with_resets == false) {
+        // Read before it was a flex column
+        _ = self.generated.memo.remove(el);
+        own = self.generatedProps(el);
+    }
+    if (@field(own, @tagName(side) ++ "_hidden")) {
+        return null;
+    }
+    return self.generatedBoxOf(el, side, &own);
+}
+
+pub fn isFlexColumn(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    const visibility = self.visibilityProps(el);
+    return visibility.display == .flex and visibility.flex_column;
+}
+
+fn generatedProps(self: *StyleManager, el: *Element) Generated.Computed {
+    const fills = self.generated.fills;
+    const own = self.generated.ownProps(self.arena.allocator(), el, self.frame);
+    if (self.generated.fills != fills and own.with_resets) {
         if (self.generated_blocks) |*blocks| {
             blocks.put(self.arena.allocator(), el, {}) catch {
                 self.generated_blocks = null;
             };
         }
     }
+    return own;
+}
+
+fn generatedBoxOf(self: *StyleManager, el: *Element, comptime side: GeneratedSide, own: *const Generated.Computed) ?GeneratedBox {
     const name = @tagName(side);
-    if (@field(own, name ++ "_block") == false or @field(own, name ++ "_content") == .none or @field(own, name ++ "_out_of_flow") or @field(own, name ++ "_floated")) {
+    if (@field(own, name ++ "_content") == .none or @field(own, name ++ "_out_of_flow")) {
         return null;
     }
     var edges: Percent = .{ .fraction = 0 };
@@ -11314,13 +11400,16 @@ pub fn generatedBox(self: *StyleManager, el: *Element, comptime side: enum { bef
     }
     const left = @field(own, name ++ "_clear_left");
     const right = @field(own, name ++ "_clear_right");
+    const margin_top = @field(own, name ++ "_margin_top");
+    const margin_bottom = @field(own, name ++ "_margin_bottom");
     return .{
         .height = @field(own, name ++ "_height").resolve(self, el),
         .min_height = @field(own, name ++ "_min_height").resolve(self, el) orelse 0,
         .border_box = @field(own, name ++ "_border_box"),
         .edges = edges,
-        .margin_top = @field(own, name ++ "_margin_top").resolve(self, el) orelse 0,
-        .margin_bottom = @field(own, name ++ "_margin_bottom").resolve(self, el) orelse 0,
+        .margin_top = margin_top.resolve(self, el) orelse 0,
+        .margin_bottom = margin_bottom.resolve(self, el) orelse 0,
+        .auto_margins = .{ .top = margin_top.unit == .auto, .bottom = margin_bottom.unit == .auto },
         .clear = if (left and right) .both else if (left) .left else if (right) .right else .none,
         .text = @field(own, name ++ "_content") == .text,
         .context = @field(own, name ++ "_context"),
@@ -17258,6 +17347,13 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.wide::before { content: ""; display: block; margin: 5px 0 3px; border-top: 2px solid } .same > .tall::before { display: none }
         \\.ib { float: left; width: 50px; height: 12px } .row { display: flex } .abs { position: absolute; top: 3px } .hid { display: none }
         \\.on > .blk::after { content: "x"; display: block; clear: both } .same + .same::before { content: ""; display: block; height: 6px }
+        ,
+        // ::before and ::after as the items of flex columns
+        \\.blk { height: 10px; margin: 2px 0 } .tall { height: 90px } .tall::before { content: ""; height: 30px } .box { width: 200px; height: 150px }
+        \\.row, .box, .on { display: flex; flex-direction: column; gap: 4px } .box { justify-content: space-between } .row::after { content: ""; padding-bottom: 25% }
+        \\.on::before { content: "x"; margin-bottom: auto } .on::after { content: ""; float: left; margin-top: 3px } .same > .on::before { display: none }
+        \\.wide { width: 300px; min-height: 60px; justify-content: center } .ib { flex: 1; min-height: 5px } .same { display: contents }
+        \\.abs { position: absolute; top: 3px } .hid { display: none } .on + .row { height: 80px } .same + .box::after { content: ""; height: 6px }
         ,
         // The UA's margins and paddings (see ua_tags), and declarations that
         // beat them

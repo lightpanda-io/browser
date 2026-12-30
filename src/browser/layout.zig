@@ -2788,6 +2788,11 @@ fn columnShifts(el: *Element, role: StyleManager.FlowRole, justify: StyleManager
     return shifts;
 }
 
+fn generatedAutoMargins(column: *Element, comptime side: @EnumLiteral(), style_manager: *StyleManager) f64 {
+    const box = style_manager.generatedColumnItem(column, side) orelse return 0;
+    return box.auto_margins.count();
+}
+
 // How far down a flex column's free space moves an item from where its flow
 // stacks it: its items' auto margins take it in equal shares, else
 // justify-content places it (CSS Flexbox 1 §8.1, §8.2). An out-of-flow
@@ -2822,6 +2827,10 @@ noinline fn mainShift(self: *Element, column: *Element, owner: *Frame) f64 {
     var before: f64 = 0;
     var autos: f64 = 0;
     var autos_above: f64 = 0;
+    if (style_manager.generatedColumnItem(column, .before) != null) {
+        items += 1;
+        autos += generatedAutoMargins(column, .before, style_manager);
+    }
     var next = column.asNode().flatFirstChild(owner);
     var through = false;
     while (next) |node| : (next = flowNext(node, column, through, owner)) {
@@ -2841,7 +2850,11 @@ noinline fn mainShift(self: *Element, column: *Element, owner: *Frame) f64 {
             autos_above = autos + @as(f64, @floatFromInt(@intFromBool(margins.top)));
         }
         items += 1;
-        autos += @floatFromInt(@as(u2, @intFromBool(margins.top)) + @intFromBool(margins.bottom));
+        autos += margins.count();
+    }
+    if (style_manager.generatedColumnItem(column, .after) != null) {
+        items += 1;
+        autos += generatedAutoMargins(column, .after, style_manager);
     }
     if (autos > 0) {
         return free * autos_above / autos;
@@ -2985,7 +2998,7 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
     // collapse), and whether an item's auto margin is above the next one
     // (see columnShifts)
     const justify = if (flow.mode == .block and flow.collapses == false) style_manager.flexColumnJustify(parent) else null;
-    var auto_above = false;
+    var auto_above = if (justify != null) generatedAutoMargins(parent, .before, style_manager) != 0 else false;
     // Whether the walk started within a line: it doesn't know its height
     var within_line = false;
     const resume_point = switch (flow.mode) {
@@ -3713,8 +3726,15 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
             taken += top + bottom;
         }
 
-        if (items.items.len > 1) {
-            taken += style_manager.gap(column, .height) * @as(f64, @floatFromInt(items.items.len - 1));
+        var count_all = items.items.len;
+        inline for (.{ .before, .after }) |side| {
+            if (generatedColumnItem(column, side, owner)) |generated| {
+                taken += generated.outer();
+                count_all += 1;
+            }
+        }
+        if (count_all > 1) {
+            taken += style_manager.gap(column, .height) * @as(f64, @floatFromInt(count_all - 1));
         }
         // Within their limits, which decide whether there's room to grow
         var limited_bases: f64 = 0;
@@ -4136,6 +4156,10 @@ const Floats = struct {
 const GeneratedHeight = struct {
     box: StyleManager.GeneratedBox,
     height: f64,
+
+    fn outer(self: *const GeneratedHeight) f64 {
+        return self.box.margin_top + self.height + self.box.margin_bottom;
+    }
 };
 
 // self's ::before or ::after in its block flow. Null for none, and for one
@@ -4146,6 +4170,18 @@ fn generatedHeight(self: *Element, comptime side: @EnumLiteral(), owner: *Frame)
     if (box.stopsMargins() == false) {
         return null;
     }
+    return .{ .box = box, .height = generatedBoxHeight(self, &box, owner) };
+}
+
+// A flex column's ::before or ::after, an item even when it takes no space. It
+// keeps its own height: its flex-grow and flex-shrink aren't modelled.
+fn generatedColumnItem(column: *Element, comptime side: @EnumLiteral(), owner: *Frame) ?GeneratedHeight {
+    const box = owner._style_manager.generatedColumnItem(column, side) orelse return null;
+    return .{ .box = box, .height = generatedBoxHeight(column, &box, owner) };
+}
+
+fn generatedBoxHeight(self: *Element, box: *const StyleManager.GeneratedBox, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
     var edges = box.edges.px;
     if (box.edges.fraction != 0) {
         style_manager.layout_memo.setHeightReadsWidth(self);
@@ -4154,7 +4190,7 @@ fn generatedHeight(self: *Element, comptime side: @EnumLiteral(), owner: *Frame)
     const content = if (box.text) textLineHeight(self, owner) else 0;
     const least = if (box.border_box) @max(box.min_height, edges) else box.min_height + edges;
     const height = if (box.height) |height| (if (box.border_box) @max(height, edges) else height + edges) else content + edges;
-    return .{ .box = box, .height = @max(least, height) };
+    return @max(least, height);
 }
 
 // A parent's children, laid out top to bottom.
@@ -4225,6 +4261,9 @@ const Flow = struct {
                         flow.offset = @max(0, before.box.margin_top + before.height);
                         flow.margin = .of(before.box.margin_bottom);
                     }
+                } else if (generatedColumnItem(parent, .before, owner)) |before| {
+                    flow.offset = before.outer() + flow.gap;
+                    flow.trailing_gap = true;
                 }
                 break :blk flow;
             },
@@ -4246,6 +4285,14 @@ const Flow = struct {
                     total += self.margin.with(.of(after.box.margin_top)).size();
                     total = @max(total, self.floats.clearance(after.box.clear));
                     return @max(0, total + after.height + after.box.margin_bottom, self.floats.bottom());
+                }
+            }
+        } else if (self.mode == .block) {
+            if (self.parent) |parent| {
+                if (generatedColumnItem(parent, .after, owner)) |after| {
+                    // A box above it left its gap, a text didn't
+                    const above = if (self.line == 0) 0 else self.gap;
+                    return @max(0, total + above + after.outer());
                 }
             }
         }
