@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  table { border-spacing: 0 }
+  td { padding: 0 }
+  .s { width: 50px; height: 10px }
+  .l { width: 120px; height: 10px }
+</style>
+<body></body>
+<script>
+  const s = '<div class=s></div>';
+  const l = '<div class=l></div>';
+  // The table's width, then each cell's left+width
+  function table(rows, attributes = 'style="width:400px"') {
+    document.body.innerHTML = `<table ${attributes}>${rows}</table>`;
+    return boxes();
+  }
+  function boxes() {
+    const el = document.querySelector('table');
+    const left = el.getBoundingClientRect().left;
+    return [Math.round(el.getBoundingClientRect().width)].concat([...el.querySelectorAll('td')].map((td) => {
+      const r = td.getBoundingClientRect();
+      return `${Math.round(r.left - left)}+${Math.round(r.width)}`;
+    })).join(' ');
+  }
+</script>
+
+<script id=content>
+{
+  // Its widest cells can be in different rows
+  testing.expectEqual('240 0+120 120+120 0+120 120+120', table(`<tr><td>${s}<td>${l}<tr><td>${l}<td>${s}`, ''));
+  testing.expectEqual('400 0+118 118+282', table(`<tr><td>${s}<td>${l}`));
+  testing.expectEqual('400 0+400 0+118 118+282', table(`<tr><td colspan=2>${l}<tr><td>${s}<td>${l}`));
+  testing.expectEqual('300 0+300', table(`<caption><div style="width:300px"></div></caption><tr><td>${s}`, ''));
+  testing.expectEqual('400 0+200 200+200', table('<tr><td><td>'));
+}
+</script>
+
+<script id=declared_widths>
+{
+  testing.expectEqual('400 0+100 100+300', table(`<tr><td style="width:100px">${s}<td>${s}`));
+  testing.expectEqual('400 0+100 100+300', table(`<tr><td style="width:25%">${s}<td>${s}`));
+  testing.expectEqual('400 0+100 100+100 200+200', table(`<tr><td width=100>${s}<td>${s}<td width="50%">${s}`));
+  // None left to take the rest: all of them do
+  testing.expectEqual('400 0+250 250+150', table(`<tr><td style="width:100px">${s}<td style="width:60px">${s}`));
+  // More than the table has
+  testing.expectEqual('200 0+80 80+120', table(`<tr><td style="width:300px">${s}<td>${l}`, 'style="width:200px"'));
+  // Sized by its percentage
+  testing.expectEqual('200 0+50 50+150', table(`<tr><td style="width:25%">${s}<td>${l}`, ''));
+  testing.expectEqual('140 0+90 90+50', table(`<tr><td style="min-width:90px">${s}<td>${s}`, ''));
+}
+</script>
+
+<script id=changes>
+{
+  // A cell's content, width or span resizes the cells of every row
+  testing.expectEqual('400 0+200 200+200 0+200 200+200', table(`<tr><td>${s}<td>${s}<tr><td>${s}<td>${s}`));
+  const cells = document.querySelectorAll('td');
+  cells[3].firstChild.style.width = '150px';
+  testing.expectEqual('400 0+100 100+300 0+100 100+300', boxes());
+  cells[2].style.width = '240px';
+  testing.expectEqual('400 0+240 240+160 0+240 240+160', boxes());
+  cells[2].style.width = '';
+  cells[3].innerHTML = s;
+  testing.expectEqual('400 0+200 200+200 0+200 200+200', boxes());
+  cells[1].remove();
+  cells[0].colSpan = 2;
+  testing.expectEqual('400 0+400 0+200 200+200', boxes());
+  document.querySelector('tr').remove();
+  cells[2].firstChild.className = 'l';
+  testing.expectEqual('400 0+282 282+118', boxes());
+}
+</script>
