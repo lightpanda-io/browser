@@ -1198,7 +1198,9 @@ fn hitWalk(self: *Document, comptime scrolled: bool, scrollers: ?[]const layout.
     // stack of their own: one is done once an entry of a shallower one pops.
     const Entry = struct { node: *Node, level: u32 };
     var levels: std.ArrayList(HitLevel) = .empty;
-    try levels.append(frame.local_arena, .{ .element = null, .facts = .{}, .row = false, .top = 0, .left = 0, .up = 0, .stacking = &.{} });
+    try levels.append(frame.local_arena, .{ .element = null, .facts = .{}, .row = false, .top = 0, .left = 0, .up = 0, .stacking = &.{}, .at = .{ .x = x, .y = y } });
+    // Whether a box can scale, rotate or skew (see turnedAt): read once
+    const turns = style_manager.rulesMayTurnBoxes();
     var stack: std.ArrayList(Entry) = .empty;
     try stack.append(frame.local_arena, .{ .node = root, .level = 0 });
 
@@ -1208,14 +1210,14 @@ fn hitWalk(self: *Document, comptime scrolled: bool, scrollers: ?[]const layout.
         HitLevel.close(&levels, entry.level + 1, recording, style_manager);
         var level = entry.level;
         if (node.is(Element)) |element| {
+            const above = &levels.items[level];
             if (recording == false) {
                 if (style_manager.getHitBand(element)) |band| {
-                    if (band.holds(y) == false) {
+                    if (band.holds(above.at.y) == false) {
                         continue;
                     }
                 }
             }
-            const above = &levels.items[level];
             if (comptime lp.IS_DEBUG) {
                 std.debug.assert(above.element == element.asNode().flatTreeParentElement(owner));
             }
@@ -1238,24 +1240,38 @@ fn hitWalk(self: *Document, comptime scrolled: bool, scrollers: ?[]const layout.
             }
             // Recording needs it for every box, a hit only once y is past the top
             const recorded_height: ?f64 = if (recording) layout.boxHeight(element, owner) else null;
-            const band: StyleManager.HitBand = if (recorded_height) |height| .of(shown_top, height) else .none;
+            var left: ?f64 = null;
+            // The point where element and its subtree are laid out: its
+            // parent's, turned back by element's own scale, rotation or skew
+            var at = above.at;
+            var turned = false;
+            if (turns or element._flags.has_inline_transform) {
+                if (style_manager.transformLinear(element)) |own| {
+                    const l = HitLevel.leftOf(levels.items, element, facts, level, owner, frame);
+                    left = l;
+                    at = turnedAt(at, own, l - shift.x, shown_top, element.boxAxis(frame, .width), recorded_height orelse layout.boxHeight(element, owner));
+                    turned = true;
+                }
+            }
+            // A turned subtree can reach out of where it's laid out: no band
+            // skips it
+            const band: StyleManager.HitBand = if (turned) .all else if (recorded_height) |height| .of(shown_top, height) else .none;
             // Unlike display:none, visibility and pointer-events let a child
             // opt back in, so the subtree is still walked. So is a subtree
             // that starts below y: a positioned box in it can sit higher.
-            var left: ?f64 = null;
             var stacking: ?*const StyleManager.Stacking = null;
-            if (inert == false and facts.hittable and y >= shown_top and y <= shown_top + (recorded_height orelse layout.boxHeight(element, owner))) {
+            if (inert == false and facts.hittable and at.y >= shown_top and at.y <= shown_top + (recorded_height orelse layout.boxHeight(element, owner))) {
                 var inside = true;
                 if (ignore_x == false) {
                     // only bother calculating the horiziontal position for
                     // elements contained by the vertical band
-                    const l = HitLevel.leftOf(levels.items, element, facts, level, owner, frame);
+                    const l = left orelse HitLevel.leftOf(levels.items, element, facts, level, owner, frame);
                     const shown_left = l - shift.x;
-                    inside = x >= shown_left and x <= shown_left + element.boxAxis(frame, .width);
+                    inside = at.x >= shown_left and at.x <= shown_left + element.boxAxis(frame, .width);
                     left = l;
                 }
                 // Read for a hit only: most boxes the walk visits aren't
-                if (inside and HitLevel.clippedAt(levels.items, level, element, facts, .{ .x = x, .y = y, .ignore_x = ignore_x }, owner, frame) == false) {
+                if (inside and HitLevel.clippedAt(levels.items, level, element, facts, .{ .x = at.x, .y = at.y, .ignore_x = ignore_x }, owner, frame) == false) {
                     const own = try HitLevel.stackingOf(frame.local_arena, levels.items, level, element, facts, style_manager);
                     const order = own.order(element, style_manager);
                     if (hit == null or order.covers(hit_order, owner)) {
@@ -1285,6 +1301,7 @@ fn hitWalk(self: *Document, comptime scrolled: bool, scrollers: ?[]const layout.
                 .stacking = stacking,
                 .shift = if (own_scroll) |by| shift.plus(by) else shift,
                 .under_scroller = above.under_scroller or own_scroll != null,
+                .at = at,
             });
             level = @intCast(levels.items.len - 1);
         }
@@ -1304,6 +1321,23 @@ fn hitWalk(self: *Document, comptime scrolled: bool, scrollers: ?[]const layout.
     }
     style_manager.setLastHit(point, hit);
     return hit;
+}
+
+// Where `at` is before a box's scale, rotation or skew, which turn it round
+// the box's transform-origin (its border box at left, top, width, height): a
+// point in the box hits it where the box is drawn. One flattened to a line
+// holds no point.
+fn turnedAt(at: HitLevel.At, own: anytype, left: f64, top: f64, width: f64, height: f64) HitLevel.At {
+    const m = own.linear;
+    const det: f64 = @as(f64, m.a) * m.d - @as(f64, m.b) * m.c;
+    if (det == 0) {
+        return .{ .x = std.math.nan(f64), .y = std.math.nan(f64) };
+    }
+    const ox = left + own.origin[0].of(width);
+    const oy = top + own.origin[1].of(height);
+    const dx = at.x - ox;
+    const dy = at.y - oy;
+    return .{ .x = ox + (m.d * dx - m.c * dy) / det, .y = oy + (m.a * dy - m.b * dx) / det };
 }
 
 // An element whose children hitTestImpl is walking: where they are placed
@@ -1339,6 +1373,12 @@ const HitLevel = struct {
     under_scroller: bool = false,
     // childrenClipped's answer. Null: not read yet, like stacking.
     clipped: ?bool = null,
+    // The point where element's box and its children are laid out: the
+    // walk's, unless a box down to element scales, rotates or skews (see
+    // turnedAt)
+    at: At,
+
+    const At = struct { x: f64, y: f64 };
 
     // The level of the box whose content holds `element`, `index` its
     // parent's level: what clips it and what its scroll moves it with. Null
@@ -1403,11 +1443,14 @@ const HitLevel = struct {
         const moved = if (level.facts.contents) level.shift else level.shift.minus(layout.ownScroll(element, owner));
         const top = level.top - moved.y;
         const from_y, const to_y = layout.paddingSpan(element, .height, top, owner);
-        const y_out = point.y < from_y or point.y > to_y;
+        // Where its box is laid out, the point is: it and what it clips
+        // turn together
+        const at = level.at;
+        const y_out = at.y < from_y or at.y > to_y;
         const x_out = if (point.ignore_x) false else blk: {
             const left = leftOfLevel(levels, index, owner, frame) - moved.x;
             const from_x, const to_x = layout.paddingSpan(element, .width, left, owner);
-            break :blk point.x < from_x or point.x > to_x;
+            break :blk at.x < from_x or at.x > to_x;
         };
         if (y_out == false and x_out == false) {
             return false;

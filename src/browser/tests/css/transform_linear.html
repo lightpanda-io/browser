@@ -2,7 +2,7 @@
 <meta name=lp-mode content=test>
 <script src="../testing.js"></script>
 <style>
-  body { margin: 0 }
+  body { margin: 0; height: 1000px }
   .at { position: absolute; width: 50px; height: 10px }
   #sc { top: 100px; left: 100px; transform: scale(2) }
   #ro { top: 200px; left: 100px; transform: rotate(90deg) }
@@ -51,6 +51,30 @@
   const sc = document.getElementById('sc');
   testing.expectEqual(50, sc.offsetWidth);
   testing.expectEqual(100, sc.offsetLeft);
+}
+</script>
+<script id=hits>
+{
+  // A point hits a box where it's drawn, scaled, rotated or skewed, its
+  // subtree with it, and not where it's laid out
+  const hit = (x, y) => {
+    const el = document.elementFromPoint(x, y);
+    return el.id || el.localName;
+  };
+  testing.expectEqual('sc', hit(80, 100));
+  testing.expectEqual('sc', hit(170, 112));
+  testing.expectEqual('body', hit(180, 100));
+  testing.expectEqual('ro', hit(125, 225));
+  testing.expectEqual('body', hit(140, 205));
+  testing.expectEqual('or', hit(190, 315));
+  // A skew's slant: inside its bounds is not inside it
+  testing.expectEqual('sk', hit(97, 501));
+  testing.expectEqual('body', hit(153, 501));
+  testing.expectEqual('child', hit(330, 130));
+  testing.expectEqual('parent', hit(370, 170));
+  testing.expectEqual('body', hit(390, 190));
+  testing.expectEqual('corner', hit(190, 815));
+  testing.expectEqual('body', hit(120, 805));
 }
 </script>
 <script id=changes>

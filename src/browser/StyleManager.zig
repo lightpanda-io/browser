@@ -6805,6 +6805,8 @@ pub const HitBand = struct {
     hi: i32,
 
     pub const none: HitBand = .{ .lo = std.math.maxInt(i32), .hi = std.math.minInt(i32) };
+    // Holds every point
+    pub const all: HitBand = .{ .lo = std.math.minInt(i32), .hi = std.math.maxInt(i32) };
 
     pub fn of(top: f64, height: f64) HitBand {
         // saturates, and widening is always safe
