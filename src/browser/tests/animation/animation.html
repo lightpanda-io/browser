@@ -226,6 +226,26 @@
 {
   const el = document.createElement('div');
   testing.expectEqual('running', el.animate(null, 500).playState);
+  testing.expectEqual(1, el.animate.length);
+
+  // keyframes is required, and is an object or null.
+  testing.expectError('TypeError', () => el.animate());
   testing.expectError('TypeError', () => el.animate(5));
+  testing.expectEqual('running', el.animate(undefined, 500).playState);
+
+  // The duration is a number, zero or more, or 'auto'.
+  for (const duration of [0, 500, Infinity, 'auto']) {
+    testing.expectEqual(true, el.animate(null, { duration }) instanceof Animation);
+  }
+  testing.expectEqual('running', el.animate(null, '500').playState);
+  for (const duration of [-1, NaN, -Infinity, 'x', '100']) {
+    testing.expectError('TypeError', () => el.animate(null, { duration }));
+  }
+  for (const duration of [-1, NaN, 'x', 'auto', Symbol('x')]) {
+    testing.expectError('TypeError', () => el.animate(null, duration));
+  }
+
+  // An error thrown by a getter reaches the caller.
+  testing.expectError('Error: boom', () => el.animate(null, { get duration() { throw new Error('boom'); } }));
 }
 </script>

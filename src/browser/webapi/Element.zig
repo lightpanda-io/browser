@@ -1660,11 +1660,53 @@ fn getAnimations(self: *Element, opts_: ?GetAnimationsOpts, frame: *Frame) ![]*A
     return node.getDocument(frame).animationsIn(node, opts.subtree, frame);
 }
 
-pub fn animate(self: *Element, _: ?js.Object, _: ?js.Value, frame: *Frame) !*Animation {
+const KeyframeAnimationOpts = struct {
+    duration: ?js.Value = null,
+};
+
+// keyframes is nullable but required, so it can't be a ?js.Object: that would
+// accept a missing argument.
+pub fn animate(self: *Element, keyframes: js.Value, options_: ?js.Value, frame: *Frame) !*Animation {
+    if (!keyframes.isNullOrUndefined() and !keyframes.isObject()) {
+        return error.TypeError;
+    }
+    if (options_) |options| {
+        try validateAnimationOptions(options);
+    }
+
     const timeline = try self.asNode().getDocument(frame).getTimeline(frame);
     const animation = try Animation.init(self, timeline, frame);
     try animation.play(frame);
     return animation;
+}
+
+// options is a duration or a dictionary. The timing is not used, but an invalid
+// duration throws.
+fn validateAnimationOptions(options: js.Value) !void {
+    if (options.isNullOrUndefined()) {
+        return;
+    }
+    if (!options.isObject()) {
+        return validateAnimationDuration(try options.toF64());
+    }
+
+    const opts = try options.local.jsValueToZig(KeyframeAnimationOpts, options);
+    const duration = opts.duration orelse return;
+    if (duration.isUndefined()) {
+        return;
+    }
+    if (duration.isNumber()) {
+        return validateAnimationDuration(try duration.toF64());
+    }
+    if (!std.mem.eql(u8, try duration.toStringSlice(), "auto")) {
+        return error.TypeError;
+    }
+}
+
+fn validateAnimationDuration(duration: f64) !void {
+    if (std.math.isNan(duration) or duration < 0) {
+        return error.TypeError;
+    }
 }
 
 pub fn closest(self: *Element, input: []const u8, frame: *Frame) !?*Element {
