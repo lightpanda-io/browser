@@ -43,7 +43,7 @@ privatecache: bool,
 
 // When the schema changes, change this value, and the DB will be deleted and
 // re-created with the schema
-const schema_version = 5;
+const schema_version = 6;
 
 // body stays last so that reading columns before it hopefully doesn't visit
 // overflow pages.
@@ -63,6 +63,7 @@ const schema = [_][:0]const u8{
     \\      headers           blob not null,
     \\      script_cache      blob,
     \\      script_cache_muted integer not null default 0,
+    \\      body_digest       blob not null,
     \\      body              blob not null
     \\ ) strict
     ,
@@ -98,11 +99,11 @@ const select_sql =
 const insert_sql =
     \\ insert or replace into cache
     \\     (url, private, status, stored_at, age_at_store, max_age, must_revalidate,
-    \\     content_type, etag, last_modified, vary_headers, headers, body)
-    \\ values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+    \\     content_type, etag, last_modified, vary_headers, headers, body_digest, body)
+    \\ values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ;
 
-const put_script_cache_sql = "update cache set script_cache = $1, script_cache_muted = $2 where url = $3 and body = $4";
+const put_script_cache_sql = "update cache set script_cache = $1, script_cache_muted = $2 where url = $3 and body_digest = $4";
 const delete_sql = "delete from cache where url = $1";
 const keep_stored_headers_sql = "select headers from cache where url = $1 and (private = 0 or $2)";
 const renew_update_sql =
@@ -359,6 +360,7 @@ pub fn put(self: *SqliteCache, req: CachePutRequest, body: []const u8) !void {
     defer encoded.deinit();
     try HeaderEncoder.all(&encoded.writer, req.headers);
     const vary_digest = varyDigest(req.headers, req.request_headers);
+    const body_digest = bodyDigest(body);
 
     var conn = try self.pool.acquire();
     defer self.pool.release(conn);
@@ -376,6 +378,7 @@ pub fn put(self: *SqliteCache, req: CachePutRequest, body: []const u8) !void {
         req.last_modified,
         Blob{ .data = &vary_digest },
         Blob{ .data = encoded.written() },
+        Blob{ .data = &body_digest },
         Blob{ .data = body },
     });
 
@@ -383,6 +386,8 @@ pub fn put(self: *SqliteCache, req: CachePutRequest, body: []const u8) !void {
 }
 
 pub fn putScriptCache(self: *SqliteCache, url: []const u8, body: []const u8, bytes: []const u8, muted: bool) !void {
+    const body_digest = bodyDigest(body);
+
     var conn = try self.pool.acquire();
     defer self.pool.release(conn);
 
@@ -390,7 +395,7 @@ pub fn putScriptCache(self: *SqliteCache, url: []const u8, body: []const u8, byt
     // the right body. It is possible, though unlikely, that this row has been
     // updated since we read it with a new body. If so, our cached script would
     // no longer be valid.
-    try conn.exec(.put_script_cache, .{ Blob{ .data = bytes }, muted, url, Blob{ .data = body } });
+    try conn.exec(.put_script_cache, .{ Blob{ .data = bytes }, muted, url, Blob{ .data = &body_digest } });
 }
 
 pub fn clear(self: *SqliteCache) !void {
@@ -508,6 +513,12 @@ fn decodeHeaders(arena: std.mem.Allocator, blob: []const u8) ![]Http.Header {
     }
     try it.end();
     return headers;
+}
+
+fn bodyDigest(body: []const u8) [Sha256.digest_length]u8 {
+    var digest: [Sha256.digest_length]u8 = undefined;
+    Sha256.hash(body, &digest, .{});
+    return digest;
 }
 
 // One digest of the request's values for the names the response's Vary lists,
