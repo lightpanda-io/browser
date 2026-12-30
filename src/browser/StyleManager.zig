@@ -48,6 +48,7 @@ const SelectorParser = @import("webapi/selector/Parser.zig");
 const SelectorList = @import("webapi/selector/List.zig");
 
 const RuleStore = @import("css/RuleStore.zig");
+const SelectorCache = @import("css/SelectorCache.zig");
 const CSSStyleSheet = @import("webapi/css/CSSStyleSheet.zig");
 
 const log = lp.log;
@@ -137,6 +138,9 @@ animation_rules: std.enums.EnumArray(Animation.Property, LazyRules) = .initFill(
 
 // Every rule's declarations
 cascade: Cascade = .{},
+
+// The tracked and lazy rules' selectors. Kept across rebuilds, unlike `arena`.
+selectors: SelectorCache,
 
 // The @keyframes names. An animation-name without keyframes runs nothing.
 keyframes: std.StringHashMapUnmanaged(void) = .empty,
@@ -325,9 +329,11 @@ retired: std.ArrayList(RuleStore.Entry) = .empty,
 
 pub fn init(frame: *Frame) !StyleManager {
     const arena = try frame.getArena("StyleManager");
+    errdefer arena.release();
     var self: StyleManager = .{
         .frame = frame,
         .arena = arena,
+        .selectors = .init(try frame.getArena("StyleManager.selectors")),
         .nth = .{ .allocator = arena.allocator(), .walk_only = true },
     };
     if (comptime lp.IS_DEBUG) {
@@ -503,6 +509,7 @@ pub fn deinit(self: *StyleManager) void {
     self.cascade.kept.deinit();
     self.freeRetired();
     self.retired.deinit(self.frame.page_group.recycling);
+    self.selectors.deinit();
     self.arena.release();
 }
 
@@ -918,7 +925,7 @@ fn addSelectorRules(
         const reach = self.varReach(declaration.id);
         if (reach.count() != 0) {
             changed = true;
-            for (SelectorParser.parseList(arena, selector_text) catch &.{}) |selector| {
+            for (try self.selectors.parse(selector_text)) |selector| {
                 try self.trackVarSelector(selector, reach);
             }
         }
@@ -947,8 +954,7 @@ fn addSelectorRules(
 
     if (relevant) {
         const before = self.next_doc_order;
-        const selectors = SelectorParser.parseList(arena, selector_text) catch &.{};
-        for (selectors) |selector| {
+        for (try self.selectors.parse(selector_text)) |selector| {
             try self.addTrackedRule(selector, props, important, unresolved, layer);
         }
         changed = changed or self.next_doc_order != before;
@@ -1057,7 +1063,8 @@ fn collectAttributeNames(self: *StyleManager, selector: Selector.Selector, neste
 
 fn collectCompoundAttributeNames(self: *StyleManager, compound: Selector.Compound, nested: bool, deep: bool, hover: HoverPosition) Allocator.Error!void {
     // By pointer: a short name's str() points into its String, which would be
-    // an issue, except these are all on the same self.arena, so we can copy the pointer.
+    // an issue, except these are all in self.selectors, which keeps them until
+    // the next rebuild, so we can copy the pointer.
     const allocator = self.arena.allocator();
     for (compound.parts) |*part| {
         const arguments: []const Selector.Selector = switch (part.*) {
@@ -4168,6 +4175,7 @@ fn rebuild(self: *StyleManager) !void {
     const class_reach_count = self.class_reach.count();
 
     self.arena.resetRetain();
+    self.selectors.startRebuild();
     self.nth = .{ .allocator = self.arena.allocator(), .walk_only = true };
     self.layout_memo = .{};
     self.hit_bands = .{};
@@ -4326,12 +4334,33 @@ fn rulesHash(self: *StyleManager, sheets: []const *CSSStyleSheet) !u64 {
             continue;
         }
         try sheet.ensureParsed(self.frame);
-        hashStore(&hasher, &sheet._store);
+        hasher.update(std.mem.asBytes(&sheetHash(sheet)));
         // the url its rules' url()s resolve against
         hasher.update(sheet._href orelse "");
-        // a sheet's end
+        // the url's end
         hasher.update(&.{0});
     }
+    return hasher.final();
+}
+
+// A page of components has hundreds of sheets, few of which change between two
+// rebuilds.
+fn sheetHash(sheet: *CSSStyleSheet) u64 {
+    if (sheet._rules_hash) |hash| {
+        if (comptime lp.IS_DEBUG) {
+            // Something changed a rule without resetting _rules_hash
+            std.debug.assert(hash == computeSheetHash(sheet));
+        }
+        return hash;
+    }
+    const hash = computeSheetHash(sheet);
+    sheet._rules_hash = hash;
+    return hash;
+}
+
+fn computeSheetHash(sheet: *const CSSStyleSheet) u64 {
+    var hasher = std.hash.Wyhash.init(0);
+    hashStore(&hasher, &sheet._store);
     return hasher.final();
 }
 
@@ -13106,8 +13135,7 @@ fn parsedRules(self: *StyleManager, maybe_property: ?*LazyRules) ![]const Parsed
     var parsed: std.ArrayList(ParsedRule) = .empty;
 
     for (property.rules.items) |rule| {
-        const selectors = SelectorParser.parseList(arena, rule.selector_text) catch continue;
-        for (selectors) |selector| {
+        for (try self.selectors.parse(rule.selector_text)) |selector| {
             {
                 // we don't use buckets for custom properties (are property name
                 // lookup is more efficient), but we still want to skip dynamic

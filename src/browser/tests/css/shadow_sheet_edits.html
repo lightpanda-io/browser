@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<body></body>
+
+<script>
+  // Trees with the same rules share them. Each edit is made in one tree once
+  // the rules were read: it has to reach that tree and no other.
+  const CSS = '.a{display:none}.b{color:rgb(1,1,1);.n &{color:rgb(2,2,2)}}@media all{.c{display:none}}';
+  function component() {
+    const host = document.body.appendChild(document.createElement('div'));
+    host.attachShadow({ mode: 'open' }).innerHTML =
+      `<style>${CSS}</style><p class="a"></p><p class="b"></p><p class="c"></p><p class="d"></p>`;
+    return host;
+  }
+  function read(host) {
+    return ['a', 'b', 'c', 'd'].map((name) => {
+      const style = getComputedStyle(host.shadowRoot.querySelector('.' + name));
+      return name === 'b' ? style.color : style.display;
+    }).join(' ');
+  }
+  const BEFORE = 'none rgb(1, 1, 1) none block';
+
+  function check(expected, edit) {
+    const hosts = [component(), component(), component()];
+    hosts.forEach((host) => testing.expectEqual(BEFORE, read(host)));
+    const style = hosts[1].shadowRoot.querySelector('style');
+    edit(style.sheet, style);
+    testing.expectEqual(BEFORE, read(hosts[0]));
+    testing.expectEqual(expected, read(hosts[1]));
+    testing.expectEqual(BEFORE, read(hosts[2]));
+
+    // and one added after shares with those that weren't edited
+    const added = component();
+    testing.expectEqual(BEFORE, read(added));
+    testing.expectEqual(expected, read(hosts[1]));
+    hosts.concat(added).forEach((host) => host.remove());
+  }
+</script>
+
+<script id="insert_and_delete">
+{
+  check('none rgb(1, 1, 1) none none', (sheet) => sheet.insertRule('.d{display:none}', 0));
+  check('block rgb(1, 1, 1) none block', (sheet) => sheet.deleteRule(0));
+  check('none rgb(1, 1, 1) none none', (sheet) => sheet.cssRules[2].insertRule('.d{display:none}', 0));
+  check('none rgb(1, 1, 1) block block', (sheet) => sheet.cssRules[2].deleteRule(0));
+}
+</script>
+
+<script id="edit_a_rule">
+{
+  check('block rgb(1, 1, 1) none none', (sheet) => { sheet.cssRules[0].selectorText = '.d'; });
+  check('inline rgb(1, 1, 1) none block', (sheet) => { sheet.cssRules[0].style.display = 'inline'; });
+  check('block rgb(1, 1, 1) none block', (sheet) => { sheet.cssRules[0].style.removeProperty('display'); });
+  check('block rgb(1, 1, 1) none block', (sheet) => { sheet.cssRules[0].style.cssText = ''; });
+  check('none rgb(1, 1, 1) inline block', (sheet) => { sheet.cssRules[2].cssRules[0].style.display = 'inline'; });
+  check('none rgb(1, 1, 1) block block', (sheet) => { sheet.cssRules[2].media.mediaText = 'print'; });
+}
+</script>
+
+<script id="nested_rules">
+{
+  check('none rgb(3, 3, 3) none block', (sheet) => { sheet.cssRules[1].cssRules[0].selectorText = '&'; sheet.cssRules[1].cssRules[0].style.color = 'rgb(3,3,3)'; });
+  check('none rgb(4, 4, 4) none block', (sheet) => sheet.cssRules[1].insertRule('&{color:rgb(4,4,4)}', 0));
+  // Only looking at the rules changes nothing
+  check(BEFORE, (sheet) => testing.expectEqual(0, sheet.cssRules[0].cssRules.length));
+}
+</script>
+
+<script id="replace_the_text">
+{
+  check('block rgb(0, 0, 0) block none', (sheet, style) => { style.textContent = '.d{display:none}'; });
+  check('none rgb(1, 1, 1) none none', (sheet, style) => style.append('.d{display:none}'));
+  check('block rgb(0, 0, 0) block block', (sheet) => { sheet.disabled = true; });
+}
+</script>
+
+<script id="same_selector_again">
+{
+  // A selector that goes and comes back, with others in between
+  const style = document.head.appendChild(document.createElement('style'));
+  const el = document.body.appendChild(document.createElement('div'));
+  el.className = 'again';
+  for (let i = 0; i < 300; i++) {
+    style.sheet.insertRule(`.gone${i} > .x${i}{display:none}`, 0);
+    if (i % 3 === 0) {
+      testing.expectEqual('block', getComputedStyle(el).display);
+    }
+    style.sheet.deleteRule(0);
+    if (i % 50 === 0) {
+      style.sheet.insertRule('.again{display:inline}', 0);
+      testing.expectEqual('inline', getComputedStyle(el).display);
+      style.sheet.deleteRule(0);
+    }
+  }
+  testing.expectEqual('block', getComputedStyle(el).display);
+  style.remove();
+  el.remove();
+}
+</script>
