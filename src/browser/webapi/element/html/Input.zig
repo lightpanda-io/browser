@@ -872,6 +872,14 @@ pub fn requiredApplies(self: *const Input) bool {
     };
 }
 
+/// Whether its placeholder attribute shows as a hint while it's empty.
+pub fn placeholderApplies(self: *const Input) bool {
+    return switch (self._input_type) {
+        .text, .search, .url, .tel, .email, .password, .number => true,
+        else => false,
+    };
+}
+
 pub fn selectionAvailable(self: *const Input) bool {
     switch (self._input_type) {
         .text, .search, .url, .tel, .password => return true,

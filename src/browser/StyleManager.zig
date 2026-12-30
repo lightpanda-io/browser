@@ -1142,6 +1142,8 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
         .checked => &.{ "checked", "selected" },
         .default => &.{ "checked", "selected", "form", "command", "commandfor" },
         .required, .optional => &.{ "required", "readonly", "disabled" },
+        // The value is element state (State.value)
+        .placeholder_shown => &.{ "placeholder", "type", "value" },
         .read_only, .read_write => &.{ "readonly", "disabled", "contenteditable" },
         // Constraint validation (ValidityState); a form or fieldset checks
         // the controls under it, name groups radios. checked, selected and
@@ -1149,7 +1151,7 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
         // command and commandfor make a button no submit button.
         .valid, .invalid, .in_range, .out_of_range => &.{ "required", "readonly", "disabled", "pattern", "min", "max", "step", "minlength", "maxlength", "multiple", "value", "checked", "selected", "form", "name", "command", "commandfor" },
         // Element state, the tree, or always_read (:target reads id)
-        .modal, .popover_open, .indeterminate, .placeholder_shown, .hover, .active, .focus, .focus_within, .focus_visible, .visited, .host, .target, .root, .scope, .empty, .first_child, .last_child, .only_child, .first_of_type, .last_of_type, .only_of_type, .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .defined => &.{},
+        .modal, .popover_open, .indeterminate, .hover, .active, .focus, .focus_within, .focus_visible, .visited, .host, .target, .root, .scope, .empty, .first_child, .last_child, .only_child, .first_of_type, .last_of_type, .only_of_type, .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .defined => &.{},
         // Walked by collectCompoundAttributeNames
         .not, .is, .where, .has, .nth_child_of, .nth_last_child_of, .host_matching => unreachable,
     };

@@ -356,3 +356,61 @@
     testing.expectEqual('def-submit def-checked def-radio def-b', ids());
 }
 </script>
+
+<script id="placeholderShown">
+{
+    // An empty input or textarea with a placeholder shows it, an empty one too
+    const wrap = document.createElement('div');
+    wrap.innerHTML = '<input id="ps-a" placeholder="p"><input id="ps-b" placeholder="p" value="v"><input id="ps-c" placeholder="">' +
+        '<input id="ps-d" type="checkbox" placeholder="p"><textarea id="ps-e" placeholder="p"></textarea><textarea id="ps-f" placeholder="p">t</textarea><input id="ps-g">';
+    document.body.appendChild(wrap);
+    const shown = () => [...wrap.querySelectorAll(':placeholder-shown')].map((e) => e.id).join(',');
+    testing.expectEqual('ps-a,ps-c,ps-e', shown());
+    // Typed into, or the placeholder removed, it no longer shows
+    document.getElementById('ps-a').value = 'x';
+    document.getElementById('ps-f').value = '';
+    testing.expectEqual('ps-c,ps-e,ps-f', shown());
+    document.getElementById('ps-e').removeAttribute('placeholder');
+    document.getElementById('ps-g').setAttribute('placeholder', 'q');
+    testing.expectEqual('ps-c,ps-f,ps-g', shown());
+    // And a sheet's rule follows it
+    const s = document.createElement('style');
+    s.textContent = '#ps-g:placeholder-shown { margin-left: 7px }';
+    document.head.appendChild(s);
+    const g = document.getElementById('ps-g');
+    testing.expectEqual('7px', getComputedStyle(g).marginLeft);
+    g.value = 'y';
+    testing.expectEqual('0px', getComputedStyle(g).marginLeft);
+    s.remove();
+    wrap.remove();
+}
+</script>
+
+<script id="textareaValueState">
+{
+    // A sheet's rules follow a textarea's value: set, reset, or from its text
+    const s = document.createElement('style');
+    s.textContent = '#tv-a:placeholder-shown { margin-left: 7px } #tv-a:placeholder-shown + b { margin-left: 9px } #tv-a:invalid { margin-right: 5px }';
+    document.head.appendChild(s);
+    const form = document.createElement('form');
+    form.innerHTML = '<textarea id="tv-a" placeholder="p" required></textarea><b></b>';
+    document.body.appendChild(form);
+    const t = form.firstChild;
+    const margins = () => [getComputedStyle(t).marginLeft, getComputedStyle(t).marginRight, getComputedStyle(t.nextSibling).marginLeft].join(' ');
+    testing.expectEqual('7px 5px 9px', margins());
+    t.value = 'x';
+    testing.expectEqual('0px 0px 0px', margins());
+    t.value = '';
+    testing.expectEqual('7px 5px 9px', margins());
+    t.value = 'x';
+    testing.expectEqual('0px 0px 0px', margins());
+    form.reset();
+    testing.expectEqual('7px 5px 9px', margins());
+    t.textContent = 'x';
+    testing.expectEqual('0px 0px 0px', margins());
+    t.textContent = '';
+    testing.expectEqual('7px 5px 9px', margins());
+    s.remove();
+    form.remove();
+}
+</script>

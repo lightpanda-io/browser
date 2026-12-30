@@ -198,7 +198,7 @@ pub fn reset(self: *Form, frame: *Frame) !void {
         } else if (element.is(Select)) |select| {
             select.reset(frame);
         } else if (element.is(TextArea)) |textarea| {
-            textarea.reset();
+            textarea.reset(frame);
         } else if (element.is(Output)) |output| {
             try output.reset(frame);
         } else if (element.is(Custom)) |custom| {
