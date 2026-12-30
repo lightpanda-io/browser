@@ -804,6 +804,10 @@ test "Cascade: a sheet's transform translations move the box" {
     try testing.htmlRunner("css/transform_translate.html", .{});
 }
 
+test "Cascade: a transform's scales, rotations and skews take the box's corners round its origin" {
+    try testing.htmlRunner("css/transform_linear.html", .{});
+}
+
 test "Cascade: width, height, hspace and vspace attributes map to the properties" {
     try testing.htmlRunner("css/dimension_attributes.html", .{});
 }

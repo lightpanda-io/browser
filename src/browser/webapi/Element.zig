@@ -1180,7 +1180,9 @@ pub fn noteStyleAttribute(self: *Element) void {
 
 pub fn noteInlineStyle(self: *Element, value: []const u8) void {
     self._flags.has_inline_style = true;
-    if (self._flags.has_inline_transform == false and std.ascii.findIgnoreCase(value, "trans") != null) {
+    if (self._flags.has_inline_transform == false and (std.ascii.findIgnoreCase(value, "trans") != null or
+        std.ascii.findIgnoreCase(value, "scale") != null or std.ascii.findIgnoreCase(value, "rotate") != null))
+    {
         self._flags.has_inline_transform = true;
     }
     if (self._flags.has_inline_border == false and std.ascii.findIgnoreCase(value, "border") != null) {
@@ -1945,6 +1947,16 @@ pub fn boundingClientRectValues(self: *Element, frame: *Frame) DOMRect.Data {
 
 // Some cases need the bounding rect but have already done the visibility check.
 pub fn boundingClientRectValuesForVisible(self: *Element, frame: *Frame) DOMRect.Data {
+    const rect = self.untransformedRect(frame);
+    const owner = self.ownerFrame(frame) orelse return rect;
+    if (owner._style_manager.mayTranslate(self) == false) {
+        return rect;
+    }
+    return transformedRect(self, rect, owner, frame);
+}
+
+// The box where layout put it, its translations included
+fn untransformedRect(self: *Element, frame: *Frame) DOMRect.Data {
     const origin = self.clientOrigin(frame);
     return .{
         .x = origin.x,
@@ -1952,6 +1964,51 @@ pub fn boundingClientRectValuesForVisible(self: *Element, frame: *Frame) DOMRect
         .width = self.boxAxis(frame, .width),
         .height = self.boxAxis(frame, .height),
     };
+}
+
+// The rect round where the scales, rotations and skews of el and of its
+// ancestors take its corners, each round its own transform-origin; its
+// translations are in the rect already (layout.translateShift)
+fn transformedRect(el: *Element, rect: DOMRect.Data, owner: *Frame, frame: *Frame) DOMRect.Data {
+    const style_manager = &owner._style_manager;
+    var corners = [4][2]f64{
+        .{ rect.x, rect.y },
+        .{ rect.x + rect.width, rect.y },
+        .{ rect.x, rect.y + rect.height },
+        .{ rect.x + rect.width, rect.y + rect.height },
+    };
+    var moved = false;
+    const rules = style_manager.rulesMayTurnBoxes();
+    var current: ?*Element = el;
+    while (current) |box| : (current = box.asNode().flatTreeParentElement(frame)) {
+        if (box.isRootContainer()) break;
+        if (rules == false and box._flags.has_inline_transform == false) continue;
+        const own = style_manager.transformLinear(box) orelse continue;
+        const at = if (box == el) rect else box.untransformedRect(frame);
+        const ox = at.x + own.origin[0].of(at.width);
+        const oy = at.y + own.origin[1].of(at.height);
+        const m = own.linear;
+        for (&corners) |*corner| {
+            const dx = corner[0] - ox;
+            const dy = corner[1] - oy;
+            corner.* = .{ ox + m.a * dx + m.c * dy, oy + m.b * dx + m.d * dy };
+        }
+        moved = true;
+    }
+    if (moved == false) {
+        return rect;
+    }
+    var left = corners[0][0];
+    var right = left;
+    var top = corners[0][1];
+    var bottom = top;
+    for (corners[1..]) |corner| {
+        left = @min(left, corner[0]);
+        right = @max(right, corner[0]);
+        top = @min(top, corner[1]);
+        bottom = @max(bottom, corner[1]);
+    }
+    return .{ .x = left, .y = top, .width = right - left, .height = bottom - top };
 }
 
 // Client rects are viewport-relative: offset the faux-layout document
