@@ -52,13 +52,13 @@ let
         cp -r "$ZIG_GLOBAL_CACHE_DIR/p" "$out"
       '';
 
-  # On macOS, let Zig discover the native SDK for curl's framework headers
-  # and libobjc. Match release.yml's CPU baseline even on newer Macs.
+  # Baseline CPU, never the builder's. macOS keeps a native OS so Zig finds the SDK.
   zigTargetFlag =
-    if stdenv.hostPlatform.isDarwin then
-      "-Dcpu=apple_m1"
-    else
-      "-Dtarget=${stdenv.hostPlatform.parsed.cpu.name}-${stdenv.hostPlatform.parsed.kernel.name}-${stdenv.hostPlatform.parsed.abi.name}.${pkgs.glibc.version}";
+    let
+      inherit (stdenv.hostPlatform.parsed) cpu kernel abi;
+      linuxTarget = "-Dtarget=${cpu.name}-${kernel.name}-${abi.name}.${pkgs.glibc.version}";
+    in
+    "-Dcpu=baseline" + lib.optionalString stdenv.hostPlatform.isLinux " ${linuxTarget}";
 
   mkZigDerivation =
     extraArgs:
