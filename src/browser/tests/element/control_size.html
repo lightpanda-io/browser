@@ -54,11 +54,12 @@
 {
   // A button input is as big as its label, or a submit button's default
   // one, in a button's padding and border: clicks find it. Chrome's are
-  // 30.83, 55.27, 16 and 67.11 wide, 21 tall, its font 13.33px (16px here).
+  // 30.83, 55.27, 16 and 67.11 wide, 21 tall, its font 13.33px (16px here),
+  // on a Mac; how much they differ depends on the font used
   for (const [id, width] of [['submit_go', 30.8], ['submit_default', 55.2], ['button_empty', 16], ['button_label', 67.1]]) {
     const rect = document.getElementById(id).getBoundingClientRect();
-    testing.expectEqual(true, rect.width >= width && rect.width < width * 1.4);
-    testing.expectEqual(true, rect.height >= 21 && rect.height < 28);
+    testing.expectEqual(true, rect.width >= width * 0.8 && rect.width < width * 1.5);
+    testing.expectEqual(true, rect.height >= 18 && rect.height < 30);
     testing.expectEqual(id, document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2).id);
   }
   // An empty <button> is its padding and border, 16x6 in Chrome
