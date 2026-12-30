@@ -51,6 +51,34 @@
 }
 </script>
 
+<script id=prefixedAnimationHandlers>
+{
+  const seen = [];
+  const types = {
+    onwebkitanimationend: 'webkitAnimationEnd',
+    onwebkitanimationiteration: 'webkitAnimationIteration',
+    onwebkitanimationstart: 'webkitAnimationStart',
+    onwebkittransitionend: 'webkitTransitionEnd',
+  };
+  for (const [name, type] of Object.entries(types)) {
+    for (const target of [window, document, document.createElement('div')]) {
+      testing.expectEqual(null, target[name]);
+      target[name] = (e) => seen.push(e.type);
+      target.dispatchEvent(new Event(type));
+      target.dispatchEvent(new Event(type.toLowerCase()));
+      target[name] = null;
+      testing.expectEqual([type], seen.splice(0));
+    }
+  }
+
+  window.seenPrefixed = seen;
+  const div = document.createElement('div');
+  div.setAttribute('onwebkitanimationend', 'seenPrefixed.push("attr")');
+  div.dispatchEvent(new Event('webkitAnimationEnd'));
+  testing.expectEqual(['attr'], seen);
+}
+</script>
+
 <script id=handlersRunForBubblingEvents>
 {
   const seen = [];

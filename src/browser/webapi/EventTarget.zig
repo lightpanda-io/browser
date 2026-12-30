@@ -287,18 +287,21 @@ pub const HandlerValue = union(enum) {
     }
 };
 
-// Create a get and set accessor for on* handlers
+// Create a get and set accessor for on* handlers. The callbacks take any
+// EventTarget, so that they're compiled once per type rather than once per type
+// and interface. V8 has already checked that the receiver is a T.
 pub fn handlerAccessor(comptime T: type, comptime typ: []const u8) js.bridge.Accessor {
+    comptime std.debug.assert(js.bridge.inheritsOrIs(T.JsApi, JsApi));
     const H = struct {
-        fn get(self: *T, exec: *js.Execution) ?js.Function.Global {
-            return exec.getHandler(self.asEventTarget(), typ);
+        fn get(self: *EventTarget, exec: *js.Execution) ?js.Function.Global {
+            return exec.getHandler(self, typ);
         }
 
-        fn set(self: *T, value: ?HandlerValue, exec: *js.Execution) !void {
-            return exec.setHandler(self.asEventTarget(), typ, HandlerValue.function(value));
+        fn set(self: *EventTarget, value: ?HandlerValue, exec: *js.Execution) !void {
+            return exec.setHandler(self, typ, HandlerValue.function(value));
         }
     };
-    return js.Bridge(T).accessor(H.get, H.set, .{});
+    return js.Bridge(EventTarget).accessor(H.get, H.set, .{});
 }
 
 const AddEventListenerOptions = union(enum) {

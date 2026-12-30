@@ -263,6 +263,30 @@ pub const Accessor = struct {
     }
 };
 
+// A Web IDL interface mixin: every interface that declares one in its JsApi,
+// under any name, gets the members as accessors of its own. Their callbacks take
+// a type that all of these interfaces inherit from; V8 checks that the receiver
+// implements the interface itself (the signature in attachClass).
+pub const Mixin = struct {
+    members: []const Member,
+
+    pub const Member = struct {
+        name: [:0]const u8,
+        accessor: Accessor,
+    };
+
+    pub fn init(comptime members: []const Member) Mixin {
+        for (members) |member| {
+            // Snapshot.zig looks for options on an interface's own declarations.
+            const plain: Accessor = .{ .getter = member.accessor.getter, .setter = member.accessor.setter };
+            if (std.meta.eql(member.accessor, plain) == false) {
+                @compileError("options aren't supported on a mixin's member: " ++ member.name);
+            }
+        }
+        return .{ .members = members };
+    }
+};
+
 // An accessor whose getter reads a field of T, which lets it have a V8 Fast
 // API variant (see Caller.FastFunction). The setter is a regular one.
 pub const FastAccessor = struct {

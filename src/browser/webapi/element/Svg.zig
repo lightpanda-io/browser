@@ -42,6 +42,8 @@ pub const ClipPath = @import("svg/ClipPath.zig");
 pub const GradientElement = @import("svg/GradientElement.zig");
 
 const HtmlElement = @import("Html.zig");
+const EventTarget = @import("../EventTarget.zig");
+const global_event_handlers = @import("../global_event_handlers.zig");
 const DOMStringMap = @import("DOMStringMap.zig");
 
 const String = lp.String;
@@ -213,6 +215,11 @@ pub const JsApi = struct {
         pub const name = "SVGElement";
         pub var class_id: bridge.ClassId = undefined;
     };
+
+    pub const GlobalEventHandlers = global_event_handlers.mixin;
+    pub const oncopy = EventTarget.handlerAccessor(Svg, "copy");
+    pub const oncut = EventTarget.handlerAccessor(Svg, "cut");
+    pub const onpaste = EventTarget.handlerAccessor(Svg, "paste");
 
     //  Overrides el.className to return a readonly AnimatedString
     pub const className = bridge.accessor(_className, null, .{});

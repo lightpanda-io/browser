@@ -593,6 +593,13 @@ fn countExternalReferences() comptime_int {
                 if (value.setter != null) {
                     count += 1;
                 }
+            } else if (T == bridge.Mixin) {
+                for (value.members) |member| {
+                    count += 1;
+                    if (member.accessor.setter != null) {
+                        count += 1;
+                    }
+                }
             } else if (T == bridge.FastAccessor) {
                 // getter + v8.CFunction
                 count += 2;
@@ -695,6 +702,15 @@ fn collectExternalReferences() *const ExternalReferences {
                 if (value.setter) |setter| {
                     references[idx] = @bitCast(@intFromPtr(setter));
                     idx += 1;
+                }
+            } else if (T == bridge.Mixin) {
+                for (value.members) |member| {
+                    references[idx] = @bitCast(@intFromPtr(member.accessor.getter));
+                    idx += 1;
+                    if (member.accessor.setter) |setter| {
+                        references[idx] = @bitCast(@intFromPtr(setter));
+                        idx += 1;
+                    }
                 }
             } else if (T == bridge.FastAccessor) {
                 references[idx] = @bitCast(@intFromPtr(value.getter));
@@ -1005,7 +1021,7 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
             // [Global] flattening only mirrors non-static accessors/methods onto itself
             switch (definition) {
                 bridge.Accessor, bridge.Function => if (value.static) continue,
-                bridge.FastAccessor => {},
+                bridge.FastAccessor, bridge.Mixin => {},
                 else => continue,
             }
         }
@@ -1034,6 +1050,9 @@ fn attachClass(comptime JsApi: type, comptime flatten: bool, isolate: *v8.Isolat
             },
             bridge.FastAccessor => {
                 attachAccessorProperty(name, value, isolate, template, signature, target);
+            },
+            bridge.Mixin => inline for (value.members) |member| {
+                attachAccessorProperty(member.name, member.accessor, isolate, template, signature, target);
             },
             bridge.Function => {
                 if (value.wpt_only and wpt_extensions_enabled == false) {

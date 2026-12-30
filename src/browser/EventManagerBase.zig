@@ -709,6 +709,9 @@ pub const Listener = struct {
                 // window.onerror (incl. <body onerror>) gets the decomposed
                 // ErrorEvent: see runHandler.
                 const is_window_error = target._type == .window and self.typ.eql(comptime .wrap("error"));
+                // SVG names the parameter evt.
+                // https://svgwg.org/svg2-draft/interact.html#EventAttributes
+                const is_svg = if (target.is(Node)) |node| node.is(Node.Element.Svg) != null else false;
                 var scope_buf: [3]*const js.v8.Object = undefined;
 
                 const handler: ?js.Function.Global = blk: {
@@ -718,6 +721,8 @@ pub const Listener = struct {
                     };
                     const compiled = if (is_window_error)
                         ls.local.compileFunction(source, &.{ "event", "source", "lineno", "colno", "error" }, scopes)
+                    else if (is_svg)
+                        ls.local.compileFunction(source, &.{"evt"}, scopes)
                     else
                         ls.local.compileFunction(source, &.{"event"}, scopes);
 
@@ -751,7 +756,8 @@ pub const Listener = struct {
             buf[n] = @ptrCast((try local.zigValueToJs(document, .{})).handle);
             n += 1;
         }
-        const form_associated = switch (element.getTag()) {
+        // An SVG element named "button" has the same tag.
+        const form_associated = element._namespace == .html and switch (element.getTag()) {
             .button, .fieldset, .img, .input, .object, .output, .select, .textarea => true,
             .custom => if (element.is(Node.Element.Html.Custom)) |custom| custom.isFormAssociated() else false,
             else => false,

@@ -18,7 +18,11 @@
 
 const std = @import("std");
 
-/// The event handler content attributes (onclick="...") of HTML elements.
+const js = @import("../js/js.zig");
+const EventTarget = @import("EventTarget.zig");
+
+/// The event handler content attributes (onclick="...") of elements. `mixin` has
+/// the matching properties.
 pub const Handler = enum {
     onabort,
     onanimationcancel,
@@ -48,7 +52,6 @@ pub const Handler = enum {
     ondrag,
     ondragend,
     ondragenter,
-    ondragexit,
     ondragleave,
     ondragover,
     ondragstart,
@@ -110,8 +113,6 @@ pub const Handler = enum {
     onsuspend,
     ontimeupdate,
     ontoggle,
-    // Chrome without a touch screen hides the IDL attributes but still
-    // compiles the content attributes.
     ontouchcancel,
     ontouchend,
     ontouchmove,
@@ -122,6 +123,10 @@ pub const Handler = enum {
     ontransitionstart,
     onvolumechange,
     onwaiting,
+    onwebkitanimationend,
+    onwebkitanimationiteration,
+    onwebkitanimationstart,
+    onwebkittransitionend,
     onwheel,
 };
 
@@ -145,11 +150,11 @@ const WindowHandler = enum {
     onunload,
 };
 
-fn nameMap(comptime E: type) std.StaticStringMap(void) {
+fn nameMap(comptime E: type) std.StaticStringMap(E) {
     const names = @typeInfo(E).@"enum".field_names;
-    var entries: [names.len]struct { []const u8 } = undefined;
+    var entries: [names.len]struct { []const u8, E } = undefined;
     for (names, 0..) |name, i| {
-        entries[i] = .{name};
+        entries[i] = .{ name, @field(E, name) };
     }
     return .initComptime(entries);
 }
@@ -157,10 +162,45 @@ fn nameMap(comptime E: type) std.StaticStringMap(void) {
 const handlers = nameMap(Handler);
 const window_handlers = nameMap(WindowHandler);
 
-/// Whether `name` (e.g. "onclick") is an event handler content attribute.
-pub fn isEventHandler(name: []const u8) bool {
-    return handlers.has(name);
+fn typeOf(handler: Handler) []const u8 {
+    return switch (handler) {
+        .onwebkitanimationend => "webkitAnimationEnd",
+        .onwebkitanimationiteration => "webkitAnimationIteration",
+        .onwebkitanimationstart => "webkitAnimationStart",
+        .onwebkittransitionend => "webkitTransitionEnd",
+        else => @tagName(handler)["on".len..],
+    };
 }
+
+/// The event type of the event handler content attribute `name` ("click" for
+/// "onclick"), or null if it isn't one.
+pub fn eventType(name: []const u8) ?[]const u8 {
+    return typeOf(handlers.get(name) orelse return null);
+}
+
+/// The GlobalEventHandlers that HTMLElement, SVGElement, Document and Window have
+/// in common.
+pub const mixin: js.bridge.Mixin = blk: {
+    @setEvalBranchQuota(10_000);
+    var members: []const js.bridge.Mixin.Member = &.{};
+    for (std.enums.values(Handler)) |handler| {
+        switch (handler) {
+            // Chrome's Window doesn't have these
+            .oncopy, .oncut, .onpaste => continue,
+            // Element and Document declare these
+            .onfullscreenchange, .onfullscreenerror => continue,
+            // Chrome without a touch screen hides the IDL attributes but still
+            // compiles the content attributes.
+            .ontouchcancel, .ontouchend, .ontouchmove, .ontouchstart => continue,
+            else => {},
+        }
+        members = members ++ .{js.bridge.Mixin.Member{
+            .name = @tagName(handler),
+            .accessor = EventTarget.handlerAccessor(EventTarget, typeOf(handler)),
+        }};
+    }
+    break :blk .init(members);
+};
 
 /// Whether `name` (e.g. "onpagehide") is a WindowEventHandlers attribute.
 pub fn isWindowEventHandler(name: []const u8) bool {
@@ -168,14 +208,16 @@ pub fn isWindowEventHandler(name: []const u8) bool {
 }
 
 const testing = @import("../../testing.zig");
-test "GlobalEventHandlers: isEventHandler" {
-    try testing.expectEqual(true, isEventHandler("onabort"));
-    try testing.expectEqual(true, isEventHandler("onselect"));
-    try testing.expectEqual(false, isEventHandler("abort"));
-    try testing.expectEqual(false, isEventHandler("on"));
-    try testing.expectEqual(false, isEventHandler(""));
-    try testing.expectEqual(false, isEventHandler("onunknown"));
-    try testing.expectEqual(false, isEventHandler("onpagehide"));
+test "GlobalEventHandlers: eventType" {
+    try testing.expectEqual("abort", eventType("onabort").?);
+    try testing.expectEqual("select", eventType("onselect").?);
+    try testing.expectEqual("webkitAnimationEnd", eventType("onwebkitanimationend").?);
+    try testing.expectEqual("webkitTransitionEnd", eventType("onwebkittransitionend").?);
+    try testing.expectEqual(null, eventType("abort"));
+    try testing.expectEqual(null, eventType("on"));
+    try testing.expectEqual(null, eventType(""));
+    try testing.expectEqual(null, eventType("onunknown"));
+    try testing.expectEqual(null, eventType("onpagehide"));
 }
 
 test "GlobalEventHandlers: isWindowEventHandler" {

@@ -3771,9 +3771,8 @@ pub fn attributeChange(self: *Frame, element: *Element, name: String, value: Str
         self.scheduleFocusFixup() catch |err| {
             log.err(.frame, "scheduleFocusFixup", .{ .err = err, .type = self._type, .url = self.url });
         };
-    } else if (element.is(Element.Html)) |html| {
-        // the stored value: `value` holds a short one inline
-        html.eventHandlerAttributeChanged(name.str(), element.getAttributeSafe(name), self) catch |err| {
+    } else {
+        element.eventHandlerAttributeChanged(name.str(), self) catch |err| {
             log.err(.frame, "event handler attribute", .{ .err = err, .type = self._type, .url = self.url });
         };
     }
@@ -3803,8 +3802,8 @@ pub fn attributeRemove(self: *Frame, element: *Element, name: String, old_value:
         popover.attributeChanged(element, old_value.str(), null, self);
     } else if (name.eql(comptime .wrap("style"))) {
         self.styleAttributeChanged(element, null);
-    } else if (element.is(Element.Html)) |html| {
-        html.eventHandlerAttributeChanged(name.str(), null, self) catch |err| {
+    } else {
+        element.eventHandlerAttributeChanged(name.str(), self) catch |err| {
             log.err(.frame, "event handler attribute", .{ .err = err, .type = self._type, .url = self.url });
         };
     }
