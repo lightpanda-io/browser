@@ -2449,6 +2449,59 @@ test "cdp.input: Tab from editing host without tabindex uses document order" {
     try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'first'", null)).isTrue());
 }
 
+test "cdp.input: dispatchKeyEvent Tab skips elements focus() refuses" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{});
+    const page = try bc.session.createPage();
+    const frame = page.frame().?;
+
+    const url = "http://localhost:9582/src/browser/tests/mcp_actions.html";
+    try frame.navigate(url, .{ .reason = .address_bar, .kind = .{ .push = null } });
+    try testing.waitForPage(bc);
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    var try_catch: lp.js.TryCatch = undefined;
+    try_catch.init(&ls.local);
+    defer try_catch.deinit();
+
+    _ = try ls.local.compileAndRun(
+        \\document.body.innerHTML =
+        \\  '<button id="a">a</button>' +
+        \\  '<button id="hidden" style="display:none">h</button>' +
+        \\  '<div inert><button id="inert">i</button></div>' +
+        \\  '<button id="b">b</button>' +
+        \\  '<button id="hidden_last" style="display:none">h</button>';
+        \\document.getElementById('a').focus();
+    , null);
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'a'", null)).isTrue());
+
+    try ctx.processMessage(.{
+        .id = 1,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyDown", .key = "Tab", .code = "Tab" },
+    });
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'b'", null)).isTrue());
+
+    try ctx.processMessage(.{
+        .id = 2,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyDown", .key = "Tab", .code = "Tab" },
+    });
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'a'", null)).isTrue());
+
+    try ctx.processMessage(.{
+        .id = 3,
+        .method = "Input.dispatchKeyEvent",
+        .params = .{ .type = "keyDown", .key = "Tab", .code = "Tab", .modifiers = 8 },
+    });
+    try testing.expect((try ls.local.compileAndRun("document.activeElement.id === 'b'", null)).isTrue());
+}
+
 test "cdp.input: dispatchKeyEvent beforeinput can veto the edit" {
     var ctx = try testing.context();
     defer ctx.deinit();
