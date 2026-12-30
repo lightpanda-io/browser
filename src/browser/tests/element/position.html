@@ -624,6 +624,45 @@
 }
 </script>
 
+<script id="minContentBreaksRoundBoxes">
+{
+  // width: min-content breaks its lines wherever it can: between words and
+  // round inline boxes, and is the widest piece (CSS Sizing §5.1).
+  // max-content keeps them on one line.
+  const section = document.createElement('div');
+  section.style.cssText = 'width: 700px; font-size: 0';
+  document.body.appendChild(section);
+  const width = (css, html) => {
+    section.innerHTML = `<div style="${css}">${html}</div>`;
+    return section.firstChild.offsetWidth;
+  };
+  const a = '<div style="display: inline-block; width: 50px; height: 10px"></div>';
+  const b = '<div style="display: inline-block; width: 70px; height: 10px"></div>';
+  testing.expectEqual(70, width('width: min-content', `${a} ${b}`));
+  testing.expectEqual(70, width('width: min-content', `${b}\n${a} ${a}`));
+  testing.expectEqual(120, width('width: max-content', `${a} ${b}`));
+  testing.expectEqual(70, width('width: min-content', `${a}${b}`));
+  testing.expectEqual(70, width('width: min-content', `<img style="width: 50px; height: 5px"><img style="width: 70px; height: 5px">`));
+  // Round the boxes in an inline, and in an inline-block inside
+  testing.expectEqual(70, width('width: min-content', `<span>${a}${b}</span>`));
+  testing.expectEqual(70, width('width: min-content', `<div style="display: inline-block">${a} ${b}</div>`));
+  testing.expectEqual(120, width('width: min-content; white-space: nowrap', `${a} ${b}`));
+  // Its padding and borders go round the widest piece
+  testing.expectEqual(90, width('width: min-content; padding: 0 5px; border: 5px solid', `${a} ${b}`));
+  // Its words break as ever: the longest is the widest piece
+  section.style.fontSize = '16px';
+  const word = width('width: max-content', 'abcdefghij');
+  testing.expectEqual(word, width('width: min-content', 'ab abcdefghij abc'));
+  testing.expectEqual(word, width('width: min-content', `ab ${a.replace('50px', '10px')} abcdefghij`));
+  testing.expectEqual(word, width('width: min-content', `abcdefghij${a.replace('50px', '10px')}`));
+  testing.expectEqual(word, width('width: min-content', `${a.replace('50px', '10px')}abcdefghij`));
+  // Its children keep their own widths
+  section.innerHTML = `<div style="width: min-content">${a} ${b}</div>`;
+  testing.expectEqual(70, section.firstChild.lastElementChild.offsetWidth);
+  section.remove();
+}
+</script>
+
 <script id="positionedBoxStretchesBetweenVerticalOffsets">
 {
   // The height's twin of positionedBoxStretchesBetweenOffsets: with an auto
