@@ -80,9 +80,10 @@ transform: Group(Transform) = .{},
 enclosure: Group(Enclosure) = .{},
 border: Group(Border) = .{},
 generated: Group(Generated) = .{},
-// Whether an element read since the rebuild has a block for a ::before or
-// ::after
-generated_read: bool = false,
+// The elements read since the rebuild that have a block for a ::before or
+// ::after: a rule that doesn't make one only matters to them. Null once they
+// couldn't be kept.
+generated_blocks: ?std.AutoArrayHashMapUnmanaged(*Element, void) = .empty,
 
 layout_memo: LayoutMemo = .{},
 
@@ -377,6 +378,9 @@ pub fn releaseSlot(self: *StyleManager, el: *Element) void {
     // must find nothing of el's
     inline for (memo_fields) |field| {
         _ = @field(self, field).memo.remove(el);
+    }
+    if (self.generated_blocks) |*blocks| {
+        _ = blocks.swapRemove(el);
     }
     _ = self.layout_memo.map.remove(el);
     _ = self.hit_bands.map.remove(el);
@@ -1063,7 +1067,8 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
 fn addGeneratedRule(self: *StyleManager, comptime side: []const u8, selector: Selector.Selector, props: *const Declarations, important: *const Declarations, content: GeneratedContent, layer: u16) !bool {
     const arena = self.arena.allocator();
     const normal_declared: Generated.Declared = .of(side, props, content.normal);
-    const important_declared: Generated.Declared = .of(side, important, content.important);
+    // Few rules have one
+    const important_declared: Generated.Declared = if (important == &no_declarations and content.important == null) .{} else .of(side, important, content.important);
     if (declaresAny(&normal_declared) == false and declaresAny(&important_declared) == false) {
         return false;
     }
@@ -1093,7 +1098,27 @@ fn addGeneratedRule(self: *StyleManager, comptime side: []const u8, selector: Se
         }
     }
     const makes_block = (@field(normal_declared, side ++ "_block") orelse false) or (@field(important_declared, side ++ "_block") orelse false);
-    return makes_block or self.generated_read;
+    return makes_block or self.matchesGeneratedBlock(matched);
+}
+
+// Whether a rule just added matches an element that was read with a block for a
+// ::before or ::after. During a rebuild none was.
+fn matchesGeneratedBlock(self: *StyleManager, selector: Selector.Selector) bool {
+    const blocks = self.generated_blocks orelse return true;
+    if (blocks.count() == 0) {
+        return false;
+    }
+    if (self.current_tree != 0) {
+        // Its context isn't the document's
+        return true;
+    }
+    const nth = self.nthCache();
+    for (blocks.keys()) |el| {
+        if (matchesSelector(el, selector, .{ .scope = self.frame.document.asNode() }, nth, self.frame)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // The element's part of `a > b::before`: `a > b`
@@ -4299,7 +4324,7 @@ fn rebuild(self: *StyleManager) !void {
 
     self.arena.resetRetain();
     self.selectors.startRebuild();
-    self.generated_read = false;
+    self.generated_blocks = .empty;
     self.nth = .{ .allocator = self.arena.allocator(), .walk_only = true };
     self.layout_memo = .{};
     self.hit_bands = .{};
@@ -11261,11 +11286,18 @@ pub fn generatedBox(self: *StyleManager, el: *Element, comptime side: enum { bef
     if (self.generated.hasRules() == false) {
         return null;
     }
+    const fills = self.generated.fills;
     const own = self.generated.ownProps(self.arena.allocator(), el, self.frame);
     if (Generated.isReset(own)) {
         return null;
     }
-    self.generated_read = true;
+    if (self.generated.fills != fills) {
+        if (self.generated_blocks) |*blocks| {
+            blocks.put(self.arena.allocator(), el, {}) catch {
+                self.generated_blocks = null;
+            };
+        }
+    }
     const name = @tagName(side);
     if (@field(own, name ++ "_block") == false or @field(own, name ++ "_content") == .none or @field(own, name ++ "_out_of_flow") or @field(own, name ++ "_floated")) {
         return null;
@@ -18037,6 +18069,41 @@ test "StyleManager: animations aren't kept without the experimental feature" {
     try testing.expectEqual(0, sm.animation(probe).count());
     try testing.expectEqual(0, sm.animation_rules.get(.shorthand).rules.items.len);
     try testing.expectEqual(0, sm.keyframes.count());
+}
+
+test "StyleManager: ruleInserted: a rule for a block ::before drops the memos it changes" {
+    const layout = @import("layout.zig");
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div class=\"a\"></div><div class=\"b\"></div>");
+    const a = body.firstChild().?.as(Element);
+    const b = a.asNode().nextSibling().?.as(Element);
+
+    const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
+    try style_el.asNode().setTextContent(".a::before { content: \"\"; display: block; height: 20px }", frame);
+    _ = try body.appendChild(style_el.asNode(), frame);
+    const sheet = style_el._sheet orelse return error.NoSheet;
+    try testing.expectEqual(20, layout.boxHeight(a, frame));
+    const empty = layout.boxHeight(b, frame);
+
+    const version = frame.page_group.style_version;
+    _ = try sheet.insertRule(".b::before { content: \"b\" }", 1, frame);
+    _ = try sheet.insertRule(".b::before { height: 30px }", 2, frame);
+    try testing.expectEqual(version, frame.page_group.style_version);
+    try testing.expectEqual(20, layout.boxHeight(a, frame));
+    try testing.expectEqual(empty, layout.boxHeight(b, frame));
+
+    _ = try sheet.insertRule(".a::before { height: 40px }", 3, frame);
+    try testing.expectEqual(40, layout.boxHeight(a, frame));
+    // Its content and height were already there
+    _ = try sheet.insertRule(".b::before { display: block }", 4, frame);
+    try testing.expectEqual(30, layout.boxHeight(b, frame));
 }
 
 test "StyleManager: ruleInserted: a content rule keeps the memos" {
