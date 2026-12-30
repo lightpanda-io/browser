@@ -306,7 +306,10 @@
   await cache.put(json_req, await cache.match(json_req));
   const miss_again = await cache.match(html_req);
 
+  // a hidden Vary: * doesn't reject the put, but the entry never matches
   const star = await cache.put(url + '_star', await fetch(url + '_star')).then(() => null, (e) => e.name);
+  const star_match = await cache.match(url + '_star');
+  const star_ignore = await (await cache.match(url + '_star', { ignoreVary: true })).text();
 
   state.resolve();
   await state.done(() => {
@@ -315,7 +318,9 @@
     testing.expectEqual('vary', hit);
     testing.expectEqual(undefined, miss);
     testing.expectEqual(undefined, miss_again);
-    testing.expectEqual('TypeError', star);
+    testing.expectEqual(null, star);
+    testing.expectEqual(undefined, star_match);
+    testing.expectEqual('vary', star_ignore);
   });
 </script>
 

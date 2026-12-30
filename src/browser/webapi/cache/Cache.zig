@@ -323,11 +323,8 @@ fn unstorable(response: *const Response) ?[]const u8 {
     if (response._body == .errored) {
         return "Response body is errored";
     }
-    if (response._vary) |vary| {
-        if (varyHasStar(vary)) {
-            return "Vary header contains *";
-        }
-    }
+    // Only the visible headers: Chrome stores a cors response whose Vary: *
+    // was filtered out (it then never matches, unless ignoreVary is set).
     for (response._headers._list._entries.items) |*header| {
         if (std.ascii.eqlIgnoreCase(header.name.str(), "vary") and varyHasStar(header.value.str())) {
             return "Vary header contains *";
