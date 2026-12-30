@@ -1861,6 +1861,62 @@ fn expectSyncFetchCompletes(ctx: anytype, bc: *CDP.BrowserContext) !void {
     try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001" }, .{ .session_id = "SID-SW" });
 }
 
+test "cdp.Fetch: a command whose error callback pumps the inbox is dispatched once" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-SW", .session_id = "SID-SW" });
+    try enablePageFetch(&ctx, "Request");
+    const client = &bc.cdp.browser.http_client;
+
+    // like an XHR's onerror doing a sync XHR
+    const Pump = struct {
+        client: *HttpClient,
+        errors: usize = 0,
+
+        fn errorCallback(raw: *anyopaque, _: anyerror) void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.errors += 1;
+            _ = self.client._tick(0, .sync_wait) catch {};
+        }
+    };
+    var pump: Pump = .{ .client = client };
+    try client.request(.{
+        .frame_id = (try bc.session.createPage()).frame_id,
+        .loader_id = 7,
+        .method = .GET,
+        .url = "http://127.0.0.1:9582/xhr",
+        .origin = (try testing.firstTarget(bc)).security_origin,
+        .credentials_mode = .omit,
+        .request_mode = .no_cors,
+        .resource_type = .xhr,
+        .notification = bc.session.notification,
+        .ctx = &pump,
+        .error_callback = Pump.errorCallback,
+        .shutdown_callback = HttpClient.noopShutdown,
+    }, null);
+    try ResponseStageProbe.tickUntilPaused(bc, 1);
+
+    // the redirect can't be followed, which fails the request inline
+    try ctx.queueMessage(.{ .id = 2, .method = "Fetch.fulfillRequest", .sessionId = "SID-SW", .params = .{
+        .requestId = "INT-0000000001",
+        .responseCode = 302,
+        .responseHeaders = .{.{ .name = "Location", .value = "http://[" }},
+    } });
+    try ctx.queueMessage(.{ .id = 3, .method = "Fetch.disable", .sessionId = "SID-SW" });
+    _ = try client._tick(0, .sync_wait);
+
+    try testing.expectEqual(1, pump.errors);
+    try testing.expectEqual(true, ctx.inbox.isEmpty());
+    try testing.expectEqual(0, ctx.inbox.queuedBytes());
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    var replies: usize = 0;
+    for (ctx.received.items) |message| {
+        const id_ = message.object.get("id") orelse continue;
+        if (id_.integer == 2) replies += 1;
+    }
+    try testing.expectEqual(1, replies);
+}
+
 fn enableAuthHandling(ctx: anytype) !void {
     try ctx.processMessage(.{
         .id = 1,

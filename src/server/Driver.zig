@@ -95,16 +95,123 @@ fn link(self: *const Driver) ?*Link {
     };
 }
 
+// Worker thread. Dispatches everything in the inbox. Must not be called with JS
+// on the stack, see drainSync.
+pub fn drain(self: *const Driver) error{ClientDisconnected}!void {
+    while (self.inbox.pop()) |msg| {
+        defer msg.deinit();
+        try self.dispatch(msg);
+    }
+}
+
+// Worker thread. The drain of a synchronous fetch: what can't be dispatched with
+// JS on the stack stays in the inbox for the next drain(). Can be re-entered: a
+// command can fail a request, whose error callback starts another synchronous
+// fetch.
+pub fn drainSync(self: *const Driver) error{ClientDisconnected}!void {
+    while (self.inbox.popIf(runsDuringSync)) |msg| {
+        defer msg.deinit();
+        try self.dispatch(msg);
+    }
+}
+
+// Worker thread. The connection is going away and nothing else may be
+// dispatched, but the peer still gets its close reason.
+fn drainTerminal(self: *const Driver) error{ClientDisconnected}!void {
+    while (self.inbox.popIf(isTerminal)) |msg| {
+        defer msg.deinit();
+        try self.dispatch(msg);
+    }
+}
+
+fn isTerminal(msg: *Inbox.Message) bool {
+    return switch (msg.payload) {
+        .close, .disconnect, .quit => true,
+        .ping, .cdp, .bidi, .link, .bidi_http, .guest_gone => false,
+    };
+}
+
+fn dispatch(self: *const Driver, msg: *Inbox.Message) error{ClientDisconnected}!void {
+    const done = switch (msg.payload) {
+        .cdp, .bidi => blk: {
+            self.onMessage(msg) catch |err| {
+                // A single malformed/failed dispatch shouldn't poison
+                // the rest of the batch — log and continue.
+                log.err(.app, "client dispatch", .{ .err = err });
+            };
+            break :blk false;
+        },
+        .ping => |ping| blk: {
+            self.onPing(ping);
+            break :blk false;
+        },
+        .link => |l| blk: {
+            self.onLink(l);
+            break :blk false;
+        },
+        .bidi_http => |command| blk: {
+            self.onHttp(command);
+            break :blk false;
+        },
+        .guest_gone => |gone| blk: {
+            self.onGuestGone(gone);
+            break :blk false;
+        },
+        .quit => blk: {
+            self.onQuit();
+            break :blk true; // quit always shutsdown
+        },
+        .close => self.onClose(), // close is up to the driver if it shutsdown
+        .disconnect => |err| self.onDisconnect(err), // same with disconnect
+    };
+    if (done) {
+        self.browser.http_client.disconnected = true;
+        return error.ClientDisconnected;
+    }
+}
+
 // Worker thread. We're processing messages from the inbox.
-pub fn onMessage(self: *const Driver, msg: *Inbox.Message) anyerror!void {
+fn onMessage(self: *const Driver, msg: *Inbox.Message) anyerror!void {
     return switch (self.impl) {
         .cdp => |cdp| cdp.onMessage(&msg.payload.cdp),
         .bidi => |bidi| bidi.onMessage(&msg.payload.bidi),
     };
 }
 
+// Whether a message can be dispatched from inside a synchronous fetch, so with JS
+// on the stack: it must not reach any code path that frees
+// Page/Session/Frame/Worker state the unwinding eval frame will dereference.
+// Called with the inbox locked.
+fn runsDuringSync(msg: *Inbox.Message) bool {
+    return switch (msg.payload) {
+        // about the connection, not the page
+        .ping, .close, .disconnect, .quit, .link => true,
+        .cdp => |*c| CDP.runsDuringSync(c),
+        .bidi => |*b| BiDi.runsDuringSync(b),
+        // HTTP WebDriver has no request interception.
+        .bidi_http => false,
+        // detaches the guest's sessions, which JS on the stack may be using
+        .guest_gone => false,
+    };
+}
+
+// True for inbox messages that mean "this page/connection is going away".
+// submitSync uses this to bail out of a blocking wait promptly, rather than
+// holding the worker for the per-request timeout while a teardown command that
+// runsDuringSync refuses sits in the inbox. Called with the inbox locked.
+pub fn interruptsSync(msg: *Inbox.Message) bool {
+    return switch (msg.payload) {
+        .close, .disconnect, .quit => true,
+        .ping, .link, .guest_gone => false,
+        .cdp => |*c| CDP.interruptsSync(c),
+        .bidi => |*b| BiDi.interruptsSync(b),
+        // DELETE /session arrives as .quit.
+        .bidi_http => |command| command == .close_window,
+    };
+}
+
 // Worker Thread. We're processing messages from the inbox.
-pub fn onPing(self: *const Driver, ping: Inbox.Message.Ping) void {
+fn onPing(self: *const Driver, ping: Inbox.Message.Ping) void {
     ping.link.sendPong(ping.body) catch |err| {
         log.debug(self.scope, "pong", .{ .err = err });
     };
@@ -112,7 +219,7 @@ pub fn onPing(self: *const Driver, ping: Inbox.Message.Ping) void {
 
 // Worker Thread. The worker is being given a link: BiDi's replaces the one it
 // had, CDP's is a connection joining its browser (sharedbrowser).
-pub fn onLink(self: *const Driver, l: *Link) void {
+fn onLink(self: *const Driver, l: *Link) void {
     switch (self.impl) {
         .cdp => |cdp| cdp.addGuest(l),
         .bidi => |bidi| bidi.adoptLink(l),
@@ -120,7 +227,7 @@ pub fn onLink(self: *const Driver, l: *Link) void {
 }
 
 // Worker Thread. A guest left; the worker carries on.
-pub fn onGuestGone(self: *const Driver, gone: Inbox.Message.GuestGone) void {
+fn onGuestGone(self: *const Driver, gone: Inbox.Message.GuestGone) void {
     switch (self.impl) {
         .cdp => |cdp| cdp.removeGuest(gone.link, gone.err),
         .bidi => {
@@ -132,7 +239,7 @@ pub fn onGuestGone(self: *const Driver, gone: Inbox.Message.GuestGone) void {
 }
 
 // Worker Thread. An HTTP WebDriver command; its connection waits on our answer.
-pub fn onHttp(self: *const Driver, command: http_command.Command) void {
+fn onHttp(self: *const Driver, command: http_command.Command) void {
     switch (self.impl) {
         .bidi => |bidi| bidi.onHttpCommand(command),
         .cdp => {
@@ -146,7 +253,7 @@ pub fn onHttp(self: *const Driver, command: http_command.Command) void {
 // Worker Thread. The websocket is closing. Should we kill the worker? That's
 // up to the implementation (hint: for CDP, it's always "yes" and for WebDriver
 // it's "yes" for a BiDi-only session)
-pub fn onClose(self: *const Driver) bool {
+fn onClose(self: *const Driver) bool {
     if (self.link()) |l| {
         l.send(&WS.CLOSE_NORMAL) catch |err| {
             log.debug(self.scope, "close reply", .{ .err = err });
@@ -157,7 +264,7 @@ pub fn onClose(self: *const Driver) bool {
 
 // Worker Thread. Unlike onClose, this is an unconditional termination.
 // (Currently only comes from WebDriver endpoints (HTTP or WS))
-pub fn onQuit(self: *const Driver) void {
+fn onQuit(self: *const Driver) void {
     if (self.link()) |l| {
         l.send(&WS.CLOSE_NORMAL) catch |err| {
             log.debug(self.scope, "quit close", .{ .err = err });
@@ -167,7 +274,7 @@ pub fn onQuit(self: *const Driver) void {
 }
 
 // Worker Thread. Returns true when the worker is done.
-pub fn onDisconnect(self: *const Driver, err: ?anyerror) bool {
+fn onDisconnect(self: *const Driver, err: ?anyerror) bool {
     if (err) |e| {
         if (WS.errorReply(e)) |close_frame| {
             if (self.link()) |l| {
@@ -214,7 +321,7 @@ fn tick(self: *const Driver) !bool {
         // sent garbage. Report it with its own close code, nothing to warn
         // about. Pops close/disconnect only: nothing else may be dispatched
         // in a shutting-down state.
-        self.browser.http_client.drainTerminal() catch |err| switch (err) {
+        self.drainTerminal() catch |err| switch (err) {
             error.ClientDisconnected => return false,
         };
 
@@ -277,5 +384,45 @@ fn pageWait(self: *const Driver) ?PageWait {
             const context = bidi.browsing_context orelse return null;
             return .{ .session = bidi.user_context.session, .frame_id = context.frame_id };
         },
+    }
+}
+
+const testing = @import("../testing.zig");
+test "Driver: runsDuringSync" {
+    const test_arena = try testing.test_app.arena_factory.acquire("Driver test");
+    defer test_arena.release();
+
+    const cases = [_]struct { Inbox.Message.Payload, bool }{
+        .{ .close, true },
+        .{ .quit, true },
+        .{ .{ .disconnect = null }, true },
+        .{ .{ .disconnect = error.PeerClosed }, true },
+        .{ .{ .ping = .{ .link = undefined, .body = "" } }, true },
+        .{ .{ .guest_gone = .{ .link = undefined, .err = null } }, false },
+        .{ .{ .bidi_http = .close_window }, false },
+    };
+    for (cases) |case| {
+        var msg = Inbox.Message{ .arena = test_arena, .payload = case[0] };
+        try testing.expectEqual(case[1], runsDuringSync(&msg));
+    }
+}
+
+test "Driver: interruptsSync" {
+    const test_arena = try testing.test_app.arena_factory.acquire("Driver test");
+    defer test_arena.release();
+
+    const cases = [_]struct { Inbox.Message.Payload, bool }{
+        .{ .close, true },
+        .{ .quit, true },
+        .{ .{ .disconnect = null }, true },
+        .{ .{ .disconnect = error.PeerClosed }, true },
+        .{ .{ .ping = .{ .link = undefined, .body = "" } }, false },
+        // HTTP WebDriver: closing the window does, other commands don't.
+        .{ .{ .bidi_http = .close_window }, true },
+        .{ .{ .bidi_http = .get_title }, false },
+    };
+    for (cases) |case| {
+        var msg = Inbox.Message{ .arena = test_arena, .payload = case[0] };
+        try testing.expectEqual(case[1], interruptsSync(&msg));
     }
 }
