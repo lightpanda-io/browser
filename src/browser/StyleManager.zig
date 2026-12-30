@@ -11668,17 +11668,34 @@ const Grid = struct {
     };
 };
 
-/// A flex-grow or flex-shrink factor in hundredths, up to 163.83: in the
-/// bits Grid.Computed has spare.
+/// A flex-grow or flex-shrink factor, in the bits Grid.Computed has spare: a
+/// float with 5 exponent and 9 mantissa bits, 0.00003 to 131,000. A factor above
+/// 0 stays above it: layout divides by the sum of the factors of items that flex.
 const FlexFactor = enum(u14) {
+    zero = 0,
     _,
 
+    // From and to an f32's bits. An f16 would do, but reading one is a function
+    // call on x86.
+    const shift = 23 - 9;
+    const bias = (127 - 15) << 23;
+
     fn of(factor: f64) FlexFactor {
-        return @fromBackingInt(@intCast(@as(u14, @intFromFloat(std.math.clamp(@round(factor * 100), 0, std.math.maxInt(u14))))));
+        if (factor <= 0) {
+            return .zero;
+        }
+        const least: f64 = fromBits(1);
+        const most: f64 = fromBits(std.math.maxInt(u14));
+        const bits: u32 = @bitCast(@as(f32, @floatCast(std.math.clamp(factor, least, most))));
+        return @fromBackingInt(@intCast((bits - bias + (1 << (shift - 1))) >> shift));
     }
 
     fn value(self: FlexFactor) f64 {
-        return @as(f64, @floatFromInt(@backingInt(self))) / 100;
+        return if (self == .zero) 0 else fromBits(@backingInt(self));
+    }
+
+    fn fromBits(bits: u14) f32 {
+        return @bitCast((@as(u32, bits) << shift) + bias);
     }
 };
 
@@ -14044,6 +14061,19 @@ test "StyleManager: memo: reuse and invalidation" {
     sm.sheetModified();
     try testing.expectEqual(false, sm.isHidden(p, .{}));
     try testing.expectEqual(2, sm.visibility.memo.count());
+}
+
+test "StyleManager: FlexFactor" {
+    for ([_]f64{ 0, 0.25, 0.5, 1, 1.5, 2, 3, 12, 100, 1024 }) |factor| {
+        try testing.expectEqual(factor, FlexFactor.of(factor).value());
+    }
+    for ([_]f64{ 0.001, 0.1, 0.3333, 1.618, 33.33, 999, 9999, 99999 }) |factor| {
+        try testing.expectDelta(factor, FlexFactor.of(factor).value(), factor * 0.001);
+    }
+    // Too small or too large to hold
+    try testing.expectEqual(true, FlexFactor.of(1e-30).value() > 0);
+    try testing.expectEqual(true, FlexFactor.of(1e30).value() > 130_000);
+    try testing.expectEqual(FlexFactor.of(1e30), FlexFactor.of(std.math.inf(f64)));
 }
 
 test "StyleManager: memo: an inline write it doesn't cascade keeps it" {
@@ -16779,9 +16809,9 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         ,
         // Rows and columns whose items have a flex-basis, with and without a
         // declared size of their own
-        \\.blk { height: 10px; flex: 1 1 50px } .tall { height: 90px; flex-basis: 40px } .box { width: 200px; height: 150px }
+        \\.blk { height: 10px; flex: 1 1 50px } .tall { height: 90px; flex-basis: 40px; flex-shrink: 2.5 } .box { width: 200px; height: 150px }
         \\.row { display: flex } .on.row { flex-direction: column } .same { flex: 0 0 30%; min-width: 0 }
-        \\.wide { width: 200px; flex-basis: 120px } .on { flex: 1 } .ib { width: 70px; height: 12px } .same.row { flex-wrap: wrap }
+        \\.wide { width: 200px; flex-basis: 120px } .on { flex: 3 } .ib { width: 70px; height: 12px } .same.row { flex-wrap: wrap }
         \\.abs { position: absolute } .hid { display: none } .on + .tall { flex: none } .wide > .ib { flex-basis: content }
         ,
         // Wrapping rows whose items are in display: contents boxes

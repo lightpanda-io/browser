@@ -1554,7 +1554,7 @@ const GrowLine = struct {
         self.count = 0;
     }
 
-    // Splits the free space evenly. Those their share would leave under
+    // Splits the free space by grow factor. Those their share would leave under
     // their minimum or put over their maximum stay there, and the others
     // share again what that takes or leaves.
     fn share(growers: []Grower, line_free: f64) void {

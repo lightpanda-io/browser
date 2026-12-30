@@ -8,6 +8,7 @@
   .column { display: flex; flex-direction: column; height: 400px; width: 10px }
   .column > * { width: 10px }
   .sheet-grow { flex-grow: 2 }
+  .bare > * { min-width: 0; min-height: 0; flex-basis: 0 }
 </style>
 <!-- Free space and overflow go to the items by their factors (CSS Flexbox §9.7):
      grow in proportion to flex-grow, shrink to flex-shrink times the base -->
@@ -24,6 +25,11 @@
 <div class=row id=shrink-half style="width: 200px"><div style="width: 300px; flex-shrink: 0.5; min-width: 0"></div></div>
 <div class=column id=column-grow><div style="flex: 1"></div><div style="flex: 3"></div></div>
 <div class=column id=column-shrink style="height: 200px"><div style="height: 150px; flex-shrink: 1; min-height: 0"></div><div style="height: 150px; flex-shrink: 3; min-height: 0"></div></div>
+<div class="row bare" id=tiny><div style="flex-grow: 0.001"></div><div style="flex-basis: 50px"></div></div>
+<div class="row bare" id=tiny-sum><div style="flex-grow: 0.004"></div><div style="flex-grow: 0.004"></div></div>
+<div class="row bare" id=huge><div style="flex-grow: 1"></div><div style="flex-grow: 9999"></div></div>
+<div class="row bare" id=tiny-shrink><div style="flex: 0 0.001 300px"></div><div style="flex: 0 1 300px"></div></div>
+<div class="column bare" id=column-tiny><div style="flex-grow: 0.001"></div><div style="flex-grow: 3"></div></div>
 <script id=factors>
   const widths = (id) => [...document.getElementById(id).children].map(el => Math.round(el.getBoundingClientRect().width)).join(',');
   const heights = (id) => [...document.getElementById(id).children].map(el => Math.round(el.getBoundingClientRect().height)).join(',');
@@ -41,6 +47,12 @@
   testing.expectEqual('250', widths('shrink-half'));
   testing.expectEqual('100,300', heights('column-grow'));
   testing.expectEqual('125,75', heights('column-shrink'));
+  // Neither rounded to 0 nor capped
+  testing.expectEqual('0,50', widths('tiny'));
+  testing.expectEqual('2,2', widths('tiny-sum'));
+  testing.expectEqual('0,400', widths('huge'));
+  testing.expectEqual('300,100', widths('tiny-shrink'));
+  testing.expectEqual('0,400', heights('column-tiny'));
 </script>
 <script id=factor-changes>
 {
