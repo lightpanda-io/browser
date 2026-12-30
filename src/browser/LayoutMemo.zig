@@ -522,6 +522,12 @@ pub fn setCacheItemHeight(self: *LayoutMemo, el: *Element, height: f64, content:
     if (content and entry.heights.read) {
         self.dropReaders(el);
     }
+    if (self.styleManager().visibilityProps(el).display == .flex) {
+        // Its own items found it not definite without marking it (see
+        // layout.definiteFor), whether or not this column read its content
+        entry.drop(.content_height);
+        self.itemsRedefined(el);
+    }
     entry.put(.box_height, height);
     entry.heights.fixed = content == false;
     entry.heights.definite = .yes;
@@ -868,6 +874,7 @@ fn itemsRedefined(self: *LayoutMemo, container: *Element) void {
     }
     self.forgetOffsetsFrom(container, 0, container.asNode().flatFirstChild(sm.frame), null);
     var children: TreeWalker.FlatChildren = .init(container.asNode(), .{ .frame = sm.frame });
+    const in_row = sm.visibilityProps(container).flex_column == false;
     while (children.next()) |node| {
         const el = node.is(Element) orelse continue;
         const item = self.map.getPtr(el) orelse continue;
@@ -875,6 +882,12 @@ fn itemsRedefined(self: *LayoutMemo, container: *Element) void {
         item.heights.definite = .unknown;
         if (item.heights.read) {
             self.dropReaders(el);
+        }
+        if (in_row and sm.visibilityProps(el).display == .flex) {
+            // The row can give it a height (layout.stretchedHeight). A column
+            // sizes its items, which redefines theirs: setCacheItemHeight.
+            item.drop(.content_height);
+            self.itemsRedefined(el);
         }
     }
 }

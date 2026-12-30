@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .column { display: flex; flex-direction: column }
+  .row { display: flex }
+  .outer { width: 200px; height: 200px }
+  .grow { flex: 1 }
+  .least { min-height: 0 }
+  .bar { height: 30px; flex-shrink: 0 }
+</style>
+<body></body>
+
+<script>
+  // The heights of the marked boxes, whichever box is read first: a column's
+  // height isn't known while the one around it sizes its items
+  function heights(html) {
+    const read = (reverse) => {
+      document.body.innerHTML = html;
+      const els = [...document.body.querySelectorAll('*')];
+      const sizes = new Map();
+      for (const el of reverse ? els.reverse() : els) {
+        sizes.set(el, el.getBoundingClientRect().height);
+      }
+      return [...document.querySelectorAll('.x')].map((el) => sizes.get(el)).join(' ');
+    };
+    const outer = read(false);
+    testing.expectEqual(outer, read(true));
+    return outer;
+  }
+  const bar = '<div class=bar></div>';
+</script>
+
+<script id=nested>
+{
+  testing.expectEqual('170 140', heights(`<div class="column outer">${bar}<div class="column grow x">${bar}<div class="grow x"></div></div></div>`));
+  testing.expectEqual('170 140', heights(`<div class="column outer">${bar}<div class="column grow least x">${bar}<div class="grow least x"></div></div></div>`));
+  // Three deep
+  testing.expectEqual('170 140 110', heights(`<div class="column outer">${bar}<div class="column grow x">${bar}<div class="column grow x">${bar}<div class="grow x"></div></div></div></div>`));
+  testing.expectEqual('170 140 110', heights(`<div class="column outer">${bar}<div class="column grow least x">${bar}<div class="column grow least x">${bar}<div class="grow least x"></div></div></div></div>`));
+}
+</script>
+
+<script id=row_between>
+{
+  testing.expectEqual('170 170 140', heights(`<div class="column outer">${bar}<div class="row grow x"><div class="column grow x">${bar}<div class="grow x"></div></div></div></div>`));
+}
+</script>
+
+<script id=changes>
+{
+  heights(`<div class="column outer">${bar}<div class="column grow x">${bar}<div class="grow x"></div></div></div>`);
+  const [inner, item] = document.querySelectorAll('.x');
+  testing.expectEqual(140, item.offsetHeight);
+  document.querySelector('.bar').style.height = '50px';
+  testing.expectEqual(120, item.offsetHeight);
+  document.querySelector('.outer').style.height = '300px';
+  testing.expectEqual(220, item.offsetHeight);
+  testing.expectEqual(250, inner.scrollHeight);
+  document.querySelector('.outer').style.height = '';
+  testing.expectEqual(150, inner.offsetHeight);
+  testing.expectEqual(120, item.offsetHeight);
+}
+</script>
+
+<script id=content_changes>
+{
+  // The inner column is as tall as what's in its item, whose own height
+  // doesn't follow it
+  document.body.innerHTML = `<div class="column outer"><div class="column x"><div class="grow x" style="min-height: 5px"><div id=content style="height: 170px"></div></div></div><div class="x" style="height: 90px"></div></div>`;
+  const measure = () => [...document.querySelectorAll('.x')].map((el) => el.offsetHeight).join(' ');
+  testing.expectEqual('170 170 30', measure());
+  document.getElementById('content').style.height = '20px';
+  testing.expectEqual('20 20 90', measure());
+  document.getElementById('content').style.height = '170px';
+  testing.expectEqual('170 170 30', measure());
+}
+</script>
