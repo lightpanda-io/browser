@@ -171,6 +171,8 @@ pub fn childStore(self: *CSSRule, frame: *Frame) !*RuleStore {
         const store = try RuleStore.init(frame.page_group.recycling, self._store._sheet, self._store._depth + 1);
         store._detached = self._store._detached;
         own._children = store;
+        // Whether a rule has a list is part of the hash
+        self._store._sheet._rules_hash = null;
         break :blk store;
     };
     store._owner = self;

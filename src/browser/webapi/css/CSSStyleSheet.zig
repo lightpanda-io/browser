@@ -61,6 +61,9 @@ _parsed: bool,
 // internal compact representation of the rules. Like Attribute.List.
 _store: RuleStore,
 
+// StyleManager.sheetHash's hash of _store. Null once anything in it changes.
+_rules_hash: ?u64 = null,
+
 // Rules removed from the sheet that JS still holds.
 _detached_store: RuleStore,
 
@@ -113,7 +116,8 @@ fn ownerStyleManager(self: *const CSSStyleSheet, frame: *Frame) ?*StyleManager {
 }
 
 /// A rule in the sheet changed through its view.
-pub fn rulesModified(self: *const CSSStyleSheet, frame: *Frame) void {
+pub fn rulesModified(self: *CSSStyleSheet, frame: *Frame) void {
+    self._rules_hash = null;
     if (self.ownerStyleManager(frame)) |style_manager| {
         style_manager.sheetModified();
     }
@@ -229,6 +233,7 @@ pub fn insertRule(self: *CSSStyleSheet, rule: []const u8, maybe_index: ?u32, fra
         log.debug(.not_implemented, "insertRule clamped index", .{});
     }
     try self._store.insert(frame.page_group.recycling, index, entry);
+    self._rules_hash = null;
     if (self.ownerStyleManager(frame)) |style_manager| {
         style_manager.ruleInserted(self, index);
     }
@@ -365,6 +370,7 @@ fn parseInto(self: *CSSStyleSheet, text: []const u8, mode: enum { append, replac
         try self.removeAll(self.rulesReplacing(frame), frame);
     }
     try self._store.appendSlice(frame.page_group.recycling, parsed.items);
+    self._rules_hash = null;
 }
 
 /// Null for a rule that is dropped when parsed.
@@ -499,6 +505,7 @@ fn removeRule(self: *CSSStyleSheet, store: *RuleStore, index: u32, frame: *Frame
 // `keeper`: see rulesReplacing
 fn removeAll(self: *CSSStyleSheet, keeper: ?*StyleManager, frame: *Frame) !void {
     const store = &self._store;
+    self._rules_hash = null;
 
     const rule_views_count = self._rule_views.count();
     if (rule_views_count == 0) {
@@ -589,6 +596,10 @@ test "WebApi: CSSStyleSheet" {
 
 test "WebApi: CSSStyleSheet adopted" {
     try testing.htmlRunner("css/adopted_style_sheets.html", .{});
+}
+
+test "WebApi: CSSStyleSheet edits in shadow trees" {
+    try testing.htmlRunner("css/shadow_sheet_edits.html", .{});
 }
 
 test "WebApi: StyleSheetList order" {
