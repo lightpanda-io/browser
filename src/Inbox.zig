@@ -122,10 +122,28 @@ pub fn popIf(self: *Inbox, predicate: *const fn (*Message) bool) ?*Message {
     return null;
 }
 
+pub fn peekAfter(self: *Inbox, prev: ?*Message) ?*Message {
+    self.mutex.lockUncancelable(lp.io);
+    defer self.mutex.unlock(lp.io);
+    const node = (if (prev) |msg| msg.node.next else self.queue.first) orelse return null;
+    return @fieldParentPtr("node", node);
+}
+
+pub fn remove(self: *Inbox, msg: *Message) void {
+    self.mutex.lockUncancelable(lp.io);
+    defer self.mutex.unlock(lp.io);
+    self.queue.remove(&msg.node);
+    self.queued_bytes -= msg.payload.size();
+}
+
 pub const Message = struct {
     arena: *lp.Arena,
     payload: Payload,
     node: DoublyLinkedList.Node = .{},
+
+    // A sync drain has seen it, and left it for the next full drain. Only used
+    // by the consumer.
+    deferred: bool = false,
 
     pub const Payload = union(enum) {
         // A CDP text/binary frame, parsed on the Network thread. `raw`

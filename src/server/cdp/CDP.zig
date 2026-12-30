@@ -188,6 +188,48 @@ pub fn onMessage(self: *CDP, c: *Inbox.Message.Cdp) anyerror!void {
     return self.dispatchParsed(arena.allocator(), .{ .link = c.link }, c.link, c.raw, c.input, null);
 }
 
+// A detach has to wait for the end of a sync wait: JS on the stack may be using
+// the session. The wait can itself be for a request that session paused, so its
+// Fetch ends now.
+pub fn onDeferred(self: *CDP, msg: *const Inbox.Message) void {
+    if (self.browser.env.terminatePending()) {
+        return;
+    }
+    // no context, no paused request
+    const bc = &(self.browser_context orelse return);
+    switch (msg.payload) {
+        .guest_gone => |gone| {
+            // By index: releasing a request can run JS, which can open a page
+            // and so attach a session.
+            var i: usize = 0;
+            while (i < bc.attached_sessions.count()) : (i += 1) {
+                const attached = bc.attached_sessions.values()[i];
+                if (attached.link == gone.link) {
+                    attached.target.fetchDisableForSession(attached.id);
+                }
+            }
+        },
+        .cdp => |c| {
+            if (std.mem.eql(u8, c.input.method, "Target.detachFromTarget") == false) {
+                // currently we don't pre-handle any other message during a sync
+                // request
+                return;
+            }
+            if (c.input.sessionId) |session_id| {
+                if (std.mem.eql(u8, session_id, "STARTUP") or self.canRouteTo(session_id, c.link) == false) {
+                    return;
+                }
+            }
+            // The message_arena can be in use by the command that's waiting.
+            const arena = bc.acquireNotificationArena();
+            defer bc.releaseNotificationArena();
+            const command = self.newCommand(arena, .{ .link = c.link }, c.link, c.raw, c.input, null);
+            @import("domains/target.zig").releaseDetachingFetch(&command);
+        },
+        else => {},
+    }
+}
+
 // See Driver.runsDuringSync. The Fetch commands: they mutate transfer state via
 // the interception gate, they don't touch page / session / V8 state.
 pub fn runsDuringSync(c: *const Inbox.Message.Cdp) bool {
@@ -322,21 +364,7 @@ pub fn dispatch(self: *CDP, arena: Allocator, sender: Command.Sender, link: *Lin
 fn dispatchParsed(self: *CDP, arena: Allocator, sender: Command.Sender, link: *Link, str: []const u8, input: InputMessage, target_session_id: ?[]const u8) !void {
     lp.metrics.serve_commands.incr(.cdp);
 
-    var command = Command{
-        .input = .{
-            .json = str,
-            .id = input.id,
-            .action = "",
-            .params = input.params,
-            .session_id = input.sessionId,
-        },
-        .cdp = self,
-        .link = link,
-        .arena = arena,
-        .sender = sender,
-        .browser_context = if (self.browser_context) |*bc| bc else null,
-        .routing_session_id = input.sessionId orelse target_session_id,
-    };
+    var command = self.newCommand(arena, sender, link, str, input, target_session_id);
 
     if (link != &self.link and self.guestAllowed(&command, input.method) == false) {
         return command.sendError(-32000, "Not allowed on a connection that joined the browser", .{});
@@ -347,7 +375,7 @@ fn dispatchParsed(self: *CDP, arena: Allocator, sender: Command.Sender, link: *L
     if (input.sessionId) |input_session_id| {
         if (std.mem.eql(u8, input_session_id, "STARTUP")) {
             is_startup = true;
-        } else if (self.isValidSessionId(input_session_id) == false or self.attachedElsewhere(input_session_id, link)) {
+        } else if (self.canRouteTo(input_session_id, link) == false) {
             // as in Chrome, a connection only reaches the sessions it attached
             return command.sendError(-32001, "Unknown sessionId", .{});
         }
@@ -370,6 +398,28 @@ fn dispatchParsed(self: *CDP, arena: Allocator, sender: Command.Sender, link: *L
             }
         };
     }
+}
+
+fn newCommand(self: *CDP, arena: Allocator, sender: Command.Sender, link: *Link, str: []const u8, input: InputMessage, target_session_id: ?[]const u8) Command {
+    return .{
+        .input = .{
+            .json = str,
+            .id = input.id,
+            .action = "",
+            .params = input.params,
+            .session_id = input.sessionId,
+        },
+        .cdp = self,
+        .link = link,
+        .arena = arena,
+        .sender = sender,
+        .browser_context = if (self.browser_context) |*bc| bc else null,
+        .routing_session_id = input.sessionId orelse target_session_id,
+    };
+}
+
+fn canRouteTo(self: *const CDP, session_id: []const u8, link: *const Link) bool {
+    return self.isValidSessionId(session_id) and self.attachedElsewhere(session_id, link) == false;
 }
 
 // A CDP session isn't 100% fully driven by the driver. There's are

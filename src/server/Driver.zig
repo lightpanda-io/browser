@@ -109,7 +109,23 @@ pub fn drain(self: *const Driver) error{ClientDisconnected}!void {
 // command can fail a request, whose error callback starts another synchronous
 // fetch.
 pub fn drainSync(self: *const Driver) error{ClientDisconnected}!void {
-    while (self.inbox.popIf(runsDuringSync)) |msg| {
+    const inbox = self.inbox;
+
+    // Resume from the last deferred message: a nested drain can remove any other.
+    var last: ?*Inbox.Message = null;
+    while (inbox.peekAfter(last)) |msg| {
+        if (msg.deferred) {
+            last = msg;
+            continue;
+        }
+        if (runsDuringSync(msg) == false) {
+            // set first, onDeferred can re-enter this drain
+            msg.deferred = true;
+            self.onDeferred(msg);
+            last = msg;
+            continue;
+        }
+        inbox.remove(msg);
         defer msg.deinit();
         try self.dispatch(msg);
     }
@@ -178,10 +194,18 @@ fn onMessage(self: *const Driver, msg: *Inbox.Message) anyerror!void {
     };
 }
 
+// Worker thread. A synchronous fetch leaves `msg` in the inbox for the next full
+// drain. Called once per message.
+fn onDeferred(self: *const Driver, msg: *const Inbox.Message) void {
+    switch (self.impl) {
+        .cdp => |cdp| cdp.onDeferred(msg),
+        .bidi => {},
+    }
+}
+
 // Whether a message can be dispatched from inside a synchronous fetch, so with JS
 // on the stack: it must not reach any code path that frees
 // Page/Session/Frame/Worker state the unwinding eval frame will dereference.
-// Called with the inbox locked.
 fn runsDuringSync(msg: *Inbox.Message) bool {
     return switch (msg.payload) {
         // about the connection, not the page
@@ -191,6 +215,7 @@ fn runsDuringSync(msg: *Inbox.Message) bool {
         // HTTP WebDriver has no request interception.
         .bidi_http => false,
         // detaches the guest's sessions, which JS on the stack may be using
+        // (see CDP.onDeferred)
         .guest_gone => false,
     };
 }

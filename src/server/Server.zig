@@ -3606,6 +3606,36 @@ test "server: cdp shared browser" {
     try expectClose(&g);
 }
 
+test "server: cdp shared browser, a guest leaves while its Fetch pauses a blocking script" {
+    const server = testing.test_cdp_server.?;
+    server.shared_browser = true;
+    defer server.shared_browser = false;
+    try waitForNoWorkers(.cdp);
+
+    var a = try createTestClient();
+    defer a.deinit();
+    const page = try startPage(&a);
+    _ = try cdpCommand(&a, 3, "Page.enable", "{}", page.session_id, null);
+
+    var b = try createTestClient();
+    defer b.deinit();
+    try b.handshake("/");
+    const attach = try testing.arena_allocator.print("{{\"targetId\":\"{s}\",\"flatten\":true}}", .{page.target_id});
+    const b_session = (try cdpCommand(&b, 1, "Target.attachToTarget", attach, null, null)).get("sessionId").?.string;
+    _ = try cdpCommand(&b, 2, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"*\",\"resourceType\":\"Script\"}]}", b_session, null);
+
+    const navigate = try testing.arena_allocator.print(
+        "{{\"id\":4,\"method\":\"Page.navigate\",\"params\":{{\"url\":\"http://127.0.0.1:9582/src/browser/tests/page/load_event.html\"}},\"sessionId\":\"{s}\"}}",
+        .{page.session_id},
+    );
+    try a.bidiCommand(navigate);
+    _ = try readUntil(&b, "Fetch.requestPaused", null);
+
+    try sys_net.writeAll(b.socket, &.{ 136, 128, 0, 0, 0, 0 });
+    _ = try readUntil(&a, "Page.loadEventFired", null);
+    try expectClose(&b);
+}
+
 test "server: cdp shared browser joined while it starts" {
     const server = testing.test_cdp_server.?;
     server.shared_browser = true;

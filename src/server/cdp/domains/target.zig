@@ -450,32 +450,32 @@ fn sendMessageToTarget(cmd: *CDP.Command) !void {
     }, .{ .link = cmd.link });
 }
 
-fn detachFromTarget(cmd: *CDP.Command) !void {
+// The session a Target.detachFromTarget is for.
+const DetachSession = union(enum) {
+    // its id
+    browser: []const u8,
+    page: *CDP.BrowserContext.AttachedSession,
+};
+
+fn detachSession(cmd: *const CDP.Command) !?DetachSession {
     const Params = struct {
         sessionId: ?[]const u8 = null,
         targetId: ?[]const u8 = null,
     };
     const params = (try cmd.params(Params)) orelse Params{};
 
-    // A browser session detaches alone: the other sessions keep working.
     if (params.sessionId) |session_id| {
-        if (cmd.cdp.browser_sessions.fetchSwapRemove(session_id)) |kv| {
-            cmd.cdp.browser_fetch.disableForSession(session_id);
-            try cmd.sendEvent("Target.detachedFromTarget", .{
-                .sessionId = session_id,
-            }, .{ .session_id = kv.value, .link = cmd.link });
-            return cmd.sendResult(null, .{});
+        if (cmd.cdp.browser_sessions.getKey(session_id)) |key| {
+            return .{ .browser = key };
         }
     }
 
-    const bc = cmd.browser_context orelse {
-        return cmd.sendResult(null, .{});
-    };
+    const bc = cmd.browser_context orelse return null;
 
     // Without a sessionId, detach the target's primary session (if any).
     // Without a targetId either, the target is the command's: the one of
     // the session it was sent through, else the first one.
-    const requested_session_id: ?[]const u8 = blk: {
+    const requested = blk: {
         // params.sessionId is set, ignore targetId.
         if (params.sessionId) |session_id| {
             break :blk session_id;
@@ -488,25 +488,48 @@ fn detachFromTarget(cmd: *CDP.Command) !void {
 
         const target = cmd.target() catch break :blk null;
         break :blk target.session_id;
-    };
+    } orelse return null;
 
-    if (requested_session_id) |requested| {
-        const session = bc.attached_sessions.get(requested) orelse return error.UnknownSessionId;
-        if (session.link != cmd.link) {
-            // another connection's (via -experimental-features sharedbrowser)
-            return error.UnknownSessionId;
-        }
-        const session_id = session.id;
-        const parent_id = session.parent_id;
-
-        session.target.fetchDisableForSession(session_id);
-        try cmd.sendEvent("Target.detachedFromTarget", .{
-            .sessionId = session_id,
-        }, .{ .session_id = parent_id, .link = session.link });
-        _ = bc.detachSession(session_id);
+    const session = bc.attached_sessions.get(requested) orelse return error.UnknownSessionId;
+    if (session.link != cmd.link) {
+        // another connection's (via -experimental-features sharedbrowser)
+        return error.UnknownSessionId;
     }
+    return .{ .page = session };
+}
 
+fn detachFromTarget(cmd: *CDP.Command) !void {
+    const detaching = (try detachSession(cmd)) orelse return cmd.sendResult(null, .{});
+    switch (detaching) {
+        // A browser session detaches alone: the other sessions keep working.
+        .browser => |session_id| {
+            cmd.cdp.browser_fetch.disableForSession(session_id);
+            const kv = cmd.cdp.browser_sessions.fetchSwapRemove(session_id).?;
+            try cmd.sendEvent("Target.detachedFromTarget", .{
+                .sessionId = session_id,
+            }, .{ .session_id = kv.value, .link = cmd.link });
+        },
+        .page => |session| {
+            const session_id = session.id;
+            session.target.fetchDisableForSession(session_id);
+            try cmd.sendEvent("Target.detachedFromTarget", .{
+                .sessionId = session_id,
+            }, .{ .session_id = session.parent_id, .link = session.link });
+            _ = cmd.browser_context.?.detachSession(session_id);
+        },
+    }
     return cmd.sendResult(null, .{});
+}
+
+// The part of a detachFromTarget that can run during a sync wait, see
+// CDP.onDeferred.
+pub fn releaseDetachingFetch(cmd: *const CDP.Command) void {
+    // an error is the client's to get, when the command runs
+    const detaching = (detachSession(cmd) catch return) orelse return;
+    switch (detaching) {
+        .browser => |session_id| cmd.cdp.browser_fetch.disableForSession(session_id),
+        .page => |session| session.target.fetchDisableForSession(session.id),
+    }
 }
 
 fn setDiscoverTargets(cmd: *CDP.Command) !void {
