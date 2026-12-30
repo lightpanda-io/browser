@@ -259,19 +259,15 @@ fn compareComponent(name: ComponentName, left: *const URLPattern, right: *const 
 
 // Tentative (Chromium-only, WPT urlpattern-generate.tentative): builds a
 // component value by filling the pattern's named groups from `groups`.
-pub fn generate(self: *const URLPattern, name: ComponentName, groups_: ?js.Object, exec: *const Execution) ![]const u8 {
+pub fn generate(self: *const URLPattern, name: ComponentName, js_groups: js.Object, exec: *const Execution) ![]const u8 {
     const env: Env = .{ .arena = exec.local_arena, .local = exec.js.local.? };
 
     var groups: std.StringHashMapUnmanaged([]const u8) = .empty;
-    if (groups_) |obj| {
-        if (!obj.isNullOrUndefined()) {
-            const names = try obj.getOwnPropertyNames();
-            for (0..names.len()) |i| {
-                const key = try (try names.get(@intCast(i))).toStringSlice();
-                const value = try (try obj.get(key)).toStringSlice();
-                try groups.put(env.arena, key, value);
-            }
-        }
+    const names = try js_groups.getOwnPropertyNames();
+    for (0..names.len()) |i| {
+        const key = try (try names.get(@intCast(i))).toStringSlice();
+        const value = try (try js_groups.get(key)).toStringSlice();
+        try groups.put(env.arena, key, value);
     }
     return self.getComponent(name).generate(env, &groups);
 }

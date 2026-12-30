@@ -262,7 +262,12 @@
     testing.expectError('TypeError', () => new URLPattern({ pathname: '/:foo' }).generate('pathname', { foo: 'bar/baz' }));
     testing.expectError('TypeError', () => new URLPattern({ pathname: '/*' }).generate('pathname', {}));
     testing.expectError('TypeError', () => new URLPattern({ pathname: '/foo' }).generate('invalid', {}));
-    testing.expectError('TypeError', () => new URLPattern({ pathname: '/foo' }).generate('pathname', 5));
+    // groups is required and must be an object, even when the pattern has no group.
+    for (const groups of [5, 'ab', null, undefined]) {
+      testing.expectError('TypeError', () => new URLPattern({ pathname: '/foo' }).generate('pathname', groups));
+    }
+    testing.expectError('TypeError', () => new URLPattern({ pathname: '/foo' }).generate('pathname'));
+    testing.expectEqual('/foo', new URLPattern({ pathname: '/foo' }).generate('pathname', {}));
   });
 </script>
 
