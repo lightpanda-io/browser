@@ -21,6 +21,7 @@
   <text id=displayNone x=10 y=50 style="display:none">hello</text>
   <text id=invisible x=10 y=50 style="visibility:hidden">hello</text>
   <text id=blank x=10 y=50>   </text>
+  <text id=combining x=10 y=50>A&#x0301;B</text>
   <text x=10 y=50>he<tspan id=span>llo</tspan></text>
   <g id=group><text x=10 y=50 transform="translate(100,0)">hello</text></g>
 </svg>
@@ -61,12 +62,18 @@
     testing.expectEqual(32, text.getSubStringLength(4, 99));
     testing.expectEqual(20, $('#tspan').getComputedTextLength());
     testing.expectEqual(9.6, $('#invalidFont').getComputedTextLength());
+    testing.expectEqual(12, text.getStartPositionOfChar(1).x);
+    testing.expectEqual(60, text.getStartPositionOfChar(5).x);
+    testing.expectEqual(60, text.getStartPositionOfChar(6).x);
+    testing.expectEqual(60, $('#tspan').getStartPositionOfChar(0).x);
     // Chrome answers an absent textLength with the computed (shaped) text
     // length; without shaping we default to 0.
     testing.expectEqual(0, text.textLength.baseVal.value);
   });
   testing.expectError('IndexSizeError', () => text.getSubStringLength(7, 1));
   testing.expectError('IndexSizeError', () => text.getSubStringLength(7, 0));
+  testing.expectError('IndexSizeError', () => text.getStartPositionOfChar(7));
+  testing.expectError('IndexSizeError', () => text.getStartPositionOfChar(-1));
   testing.expectEqual(2, $('#tspan').getNumberOfChars());
 
 
@@ -125,6 +132,88 @@
   const detached = document.createElementNS('http://www.w3.org/2000/svg', 'text');
   detached.textContent = 'hello';
   testing.expectEqual(0, detached.getBBox().width);
+}
+</script>
+
+<script id=startPositionOfChar>
+{
+  const near = (a, b) => Math.abs(a - b) < 1;
+
+  // Returns a fresh mutable point on the baseline at (x, y).
+  const plain = $('#plain');
+  const p0 = plain.getStartPositionOfChar(0);
+  testing.expectEqual(true, p0 instanceof (window.SVGPoint ?? DOMPoint));
+  testing.expectEqual(10, p0.x);
+  testing.expectEqual(50, p0.y);
+  testing.diverges('SVG 2 aliases; Chrome keeps the legacy SVGPoint', () => {
+    testing.expectEqual(true, p0 instanceof DOMPoint);
+    testing.expectEqual(0, p0.z);
+    testing.expectEqual(1, p0.w);
+  });
+  p0.x = 999;
+  testing.expectEqual(10, plain.getStartPositionOfChar(0).x);
+
+  // Subsequent characters advance along the baseline.
+  const p1 = plain.getStartPositionOfChar(1);
+  testing.expectEqual(true, p1.x > 10);
+  testing.expectEqual(50, p1.y);
+  testing.expectEqual(true, plain.getStartPositionOfChar(4).x > p1.x);
+
+  // First x/y and dx/dy entries shift the baseline origin.
+  const moved = $('#moved').getStartPositionOfChar(0);
+  testing.expectEqual(15, moved.x);
+  testing.expectEqual(53, moved.y);
+
+  // text-anchor shifts the starting x back from the anchor coordinate.
+  const middle = $('#middle');
+  const middlePos = middle.getStartPositionOfChar(0);
+  testing.expectEqual(true, near(middle.getBBox().x, middlePos.x));
+  testing.expectEqual(50, middlePos.y);
+
+  const end = $('#end');
+  const endPos = end.getStartPositionOfChar(0);
+  testing.expectEqual(true, near(end.getBBox().x, endPos.x));
+  testing.expectEqual(50, endPos.y);
+
+  // A <tspan> continues where its parent's preceding text left off.
+  const span = $('#span');
+  const parentPos = span.parentElement.getStartPositionOfChar(2);
+  const spanPos = span.getStartPositionOfChar(0);
+  testing.expectEqual(true, near(parentPos.x, spanPos.x));
+  testing.expectEqual(parentPos.y, spanPos.y);
+  testing.expectError('IndexSizeError', () => span.getStartPositionOfChar(3));
+
+  // Addressing either half of a surrogate pair returns the same start position.
+  const text = $('#text');
+  testing.expectEqual(text.getStartPositionOfChar(5).x, text.getStartPositionOfChar(6).x);
+  testing.expectEqual(text.getStartPositionOfChar(5).y, text.getStartPositionOfChar(6).y);
+
+  // A combining mark shares the start position of its base character.
+  const combining = $('#combining');
+  testing.expectEqual(combining.getStartPositionOfChar(0).x, combining.getStartPositionOfChar(1).x);
+  testing.expectEqual(true, combining.getStartPositionOfChar(2).x > combining.getStartPositionOfChar(0).x);
+
+  // visibility:hidden keeps geometry; display:none and detached elements have none.
+  const invisiblePos = $('#invisible').getStartPositionOfChar(0);
+  testing.expectEqual(10, invisiblePos.x);
+  testing.expectEqual(50, invisiblePos.y);
+
+  const displayNone = $('#displayNone');
+  testing.expectEqual(0, displayNone.getNumberOfChars());
+  testing.expectEqual(0, displayNone.getComputedTextLength());
+  testing.expectError('IndexSizeError', () => displayNone.getStartPositionOfChar(0));
+
+  const detached = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+  detached.textContent = 'hello';
+  testing.expectEqual(0, detached.getNumberOfChars());
+  testing.expectEqual(0, detached.getComputedTextLength());
+  testing.expectError('IndexSizeError', () => detached.getStartPositionOfChar(0));
+
+  // Empty / whitespace-only text and out-of-bounds indices throw IndexSizeError;
+  // missing argument throws TypeError.
+  testing.expectError('IndexSizeError', () => $('#blank').getStartPositionOfChar(0));
+  testing.expectError('IndexSizeError', () => plain.getStartPositionOfChar(5));
+  testing.expectError('TypeError', () => plain.getStartPositionOfChar());
 }
 </script>
 
