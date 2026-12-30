@@ -1831,11 +1831,11 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
             // Memoized: the width reads every option
             .width => layout.contentWidth(self, .full, owner),
             .height => layout.contentHeight(self, owner),
-        } else if (self.is(Html.Button) != null and emptyButton(self)) switch (axis) {
-            // A browser's 1px 6px padding and 2px border: clicks find it
-            .width => 16,
-            .height => 6,
-        } else null;
+        } else if (self.is(Html.Button) != null and emptyButton(self))
+            // Only its padding and border: clicks find it
+            0
+        else
+            null;
         if (natural) |size| {
             const edges = style_manager.boxEdges(self, axis);
             return .{ .value = size + edges.padding.px + edges.border };

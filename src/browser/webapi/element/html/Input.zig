@@ -156,11 +156,11 @@ pub fn naturalSize(self: *const Input, comptime axis: Element.Axis, font_size: f
             .width => text_measure.width("Choose File", font_size) + text_measure.width("No file chosen", font_size) + font_size * 1.25,
             .height => font_size * text_measure.LINE_HEIGHT,
         },
-        // A button of its label, in a browser's 1px 6px padding and 2px
-        // border: clicks find it (an empty element has no size)
+        // A button of its label, its padding and border from the UA's: clicks
+        // find it (an empty element has no size)
         .submit, .reset, .button => switch (axis) {
-            .width => text_measure.width(self.buttonLabel(), font_size) + 16,
-            .height => font_size * text_measure.LINE_HEIGHT + 6,
+            .width => text_measure.width(self.buttonLabel(), font_size),
+            .height => font_size * text_measure.LINE_HEIGHT,
         },
         else => null,
     };
