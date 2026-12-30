@@ -54,7 +54,7 @@ const MatchOptions = struct {
     cacheName: ?[]const u8 = null,
     ignoreMethod: bool = false,
     ignoreSearch: bool = false,
-    ignoreVary: bool = false, // TODO
+    ignoreVary: bool = false,
 };
 
 fn match(_: *CacheStorage, input: Request.Input, opts_: ?MatchOptions, exec: *const Execution) !js.Promise {

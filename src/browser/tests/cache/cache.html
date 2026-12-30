@@ -239,3 +239,124 @@
     testing.expectTrue(not_get instanceof TypeError);
   });
 </script>
+
+<script id=vary type=module>
+  const state = await testing.async();
+
+  await caches.delete('vary');
+  const cache = await caches.open('vary');
+
+  const json_req = new Request('/v', { headers: { Accept: 'application/json' } });
+  const html_req = new Request('/v', { headers: { Accept: 'text/html' } });
+  await cache.put(json_req, new Response('json', { headers: { Vary: 'Accept' } }));
+  await cache.put('/plain', new Response('plain'));
+
+  const json = await (await cache.match(new Request('/v', { headers: { accept: 'application/json' } }))).text();
+  const no_accept = await cache.match('/v');
+  const other = await cache.match(html_req);
+  const plain = await (await cache.match(new Request('/plain', { headers: { Accept: 'image/png' } }))).text();
+  const from_storage = await (await caches.match(json_req)).text();
+
+  await cache.put(html_req, new Response('html', { headers: { Vary: 'accept' } }));
+  const html = await (await cache.match(html_req)).text();
+  const json_gone = await cache.match(json_req);
+  const keys = await cache.keys();
+  const key_accepts = keys.map((k) => k.headers.get('accept')).join(',');
+
+  const miss_delete = await cache.delete(json_req);
+  const deleted = await cache.delete(html_req);
+  const html_after = await cache.match(html_req);
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('json', json);
+    testing.expectEqual(undefined, no_accept);
+    testing.expectEqual(undefined, other);
+    testing.expectEqual('plain', plain);
+    testing.expectEqual('json', from_storage);
+    testing.expectEqual('html', html);
+    testing.expectEqual(undefined, json_gone);
+    testing.expectEqual(2, keys.length);
+    testing.expectEqual(',text/html', key_accepts);
+    testing.expectEqual(false, miss_delete);
+    testing.expectEqual(true, deleted);
+    testing.expectEqual(undefined, html_after);
+  });
+</script>
+
+<script id=cors_vary type=module>
+  const state = await testing.async();
+
+  await caches.delete('cors-vary');
+  const cache = await caches.open('cors-vary');
+
+  const url = 'http://localhost:9582/cors_vary';
+  const json_req = new Request(url, { headers: { Accept: 'application/json' } });
+  const html_req = new Request(url, { headers: { Accept: 'text/html' } });
+
+  const response = await fetch(json_req);
+  const type = response.type;
+  const visible_vary = response.headers.get('vary');
+  await cache.put(json_req, response);
+
+  const hit = await (await cache.match(json_req)).text();
+  const miss = await cache.match(html_req);
+
+  // a matched response keeps its hidden Vary when stored again
+  await cache.put(json_req, await cache.match(json_req));
+  const miss_again = await cache.match(html_req);
+
+  // a hidden Vary: * doesn't reject the put, but the entry never matches
+  const star = await cache.put(url + '_star', await fetch(url + '_star')).then(() => null, (e) => e.name);
+  const star_match = await cache.match(url + '_star');
+  const star_ignore = await (await cache.match(url + '_star', { ignoreVary: true })).text();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual('cors', type);
+    testing.expectEqual(null, visible_vary);
+    testing.expectEqual('vary', hit);
+    testing.expectEqual(undefined, miss);
+    testing.expectEqual(undefined, miss_again);
+    testing.expectEqual(null, star);
+    testing.expectEqual(undefined, star_match);
+    testing.expectEqual('vary', star_ignore);
+  });
+</script>
+
+<script id=ignore_vary type=module>
+  const state = await testing.async();
+
+  await caches.delete('ignore-vary');
+  const cache = await caches.open('ignore-vary');
+
+  const json_req = new Request('/iv?x=1', { headers: { Accept: 'application/json' } });
+  const html_req = new Request('/iv?x=1', { headers: { Accept: 'text/html' } });
+  await cache.put(json_req, new Response('json', { headers: { Vary: 'Accept' } }));
+
+  const miss = await cache.match(html_req);
+  const bare_miss = await cache.match('/iv?x=1');
+  const hit = await (await cache.match(html_req, { ignoreVary: true })).text();
+  const bare_hit = await (await cache.match('/iv?x=1', { ignoreVary: true })).text();
+  const with_search = await (await cache.match('/iv', { ignoreVary: true, ignoreSearch: true })).text();
+  const storage_miss = await caches.match(html_req, { cacheName: 'ignore-vary' });
+  const storage_hit = await (await caches.match(html_req, { cacheName: 'ignore-vary', ignoreVary: true })).text();
+
+  const delete_miss = await cache.delete(html_req);
+  const deleted = await cache.delete(html_req, { ignoreVary: true });
+  const keys = await cache.keys();
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual(undefined, miss);
+    testing.expectEqual(undefined, bare_miss);
+    testing.expectEqual('json', hit);
+    testing.expectEqual('json', bare_hit);
+    testing.expectEqual('json', with_search);
+    testing.expectEqual(undefined, storage_miss);
+    testing.expectEqual('json', storage_hit);
+    testing.expectEqual(false, delete_miss);
+    testing.expectEqual(true, deleted);
+    testing.expectEqual(0, keys.length);
+  });
+</script>

@@ -1391,6 +1391,17 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    if (std.mem.eql(u8, path, "/cors_vary") or std.mem.eql(u8, path, "/cors_vary_star")) {
+        // Cross-origin response with a Vary that CORS filtering hides from
+        // JS. The Cache API must still honor it.
+        return req.respond("vary", .{
+            .extra_headers = &.{
+                .{ .name = "Access-Control-Allow-Origin", .value = origin(req) orelse "*" },
+                .{ .name = "Vary", .value = if (std.mem.endsWith(u8, path, "_star")) "*" else "Accept" },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/set_cookie")) {
         return req.respond("", .{
             .extra_headers = &.{
