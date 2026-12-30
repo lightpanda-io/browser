@@ -2995,6 +2995,7 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
     if (resume_point) |point| {
         // From cached offsets, which include the padding
         flow.offset = point.offset - start;
+        flow.margin = .{};
         flow.pend(point.margin);
         next = point.next;
         position = point.position;
@@ -4132,6 +4133,30 @@ const Floats = struct {
     }
 };
 
+const GeneratedHeight = struct {
+    box: StyleManager.GeneratedBox,
+    height: f64,
+};
+
+// self's ::before or ::after in its block flow. Null for none, and for one
+// that takes no space and that margins collapse through.
+fn generatedHeight(self: *Element, comptime side: @EnumLiteral(), owner: *Frame) ?GeneratedHeight {
+    const style_manager = &owner._style_manager;
+    const box = style_manager.generatedBox(self, side) orelse return null;
+    if (box.stopsMargins() == false) {
+        return null;
+    }
+    var edges = box.edges.px;
+    if (box.edges.fraction != 0) {
+        style_manager.layout_memo.setHeightReadsWidth(self);
+        edges = @max(0, box.edges.of(innerWidth(self, owner)));
+    }
+    const content = if (box.text) textLineHeight(self, owner) else 0;
+    const least = if (box.border_box) @max(box.min_height, edges) else box.min_height + edges;
+    const height = if (box.height) |height| (if (box.border_box) @max(height, edges) else height + edges) else content + edges;
+    return .{ .box = box, .height = @max(least, height) };
+}
+
 // A parent's children, laid out top to bottom.
 const Flow = struct {
     mode: Mode,
@@ -4188,13 +4213,20 @@ const Flow = struct {
         return switch (style_manager.childFlow(parent)) {
             .block => blk: {
                 const collapses = style_manager.collapsesMargins(parent);
-                break :blk .{
+                var flow: Flow = .{
                     .mode = .block,
                     .gap = style_manager.gap(parent, .height),
                     .collapses = collapses,
                     .parent = parent,
                     .top_child = if (collapses) escapingChild(parent, .top, owner) else null,
                 };
+                if (collapses) {
+                    if (generatedHeight(parent, .before, owner)) |before| {
+                        flow.offset = @max(0, before.box.margin_top + before.height);
+                        flow.margin = .of(before.box.margin_bottom);
+                    }
+                }
+                break :blk flow;
             },
             .row => .{ .mode = .row },
             .grid => .{ .mode = .{ .grid = gridTrackCount(parent, owner) }, .gap = style_manager.gap(parent, .height) },
@@ -4208,6 +4240,15 @@ const Flow = struct {
     // which isn't modelled.
     fn height(self: *const Flow, owner: *Frame) f64 {
         var total = self.offset + self.line;
+        if (self.collapses and self.mode == .block) {
+            if (self.parent) |parent| {
+                if (generatedHeight(parent, .after, owner)) |after| {
+                    total += self.margin.with(.of(after.box.margin_top)).size();
+                    total = @max(total, self.floats.clearance(after.box.clear));
+                    return @max(0, total + after.height + after.box.margin_bottom, self.floats.bottom());
+                }
+            }
+        }
         if (self.margin.isNone() == false and self.lastMarginEscapes(owner) == false) {
             total += self.margin.size();
         }

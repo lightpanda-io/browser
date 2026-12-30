@@ -336,8 +336,7 @@ fn parsePart(self: *Parser, arena: Allocator) !Part {
         },
         '[' => try self.attribute(arena),
         ':' => if (self.isPseudoElementStart()) blk: {
-            try self.pseudoElement();
-            break :blk .pseudo_element;
+            break :blk .{ .pseudo_element = try self.pseudoElement() };
         } else .{ .pseudo_class = try self.pseudoClass(arena) },
         'a'...'z', 'A'...'Z', '_', '\\', 0x80...0xFF => blk: {
             // Use parseIdentifier for full escape support
@@ -465,9 +464,12 @@ fn inList(name: []const u8, list: []const []const u8) bool {
     return false;
 }
 
-fn pseudoElement(self: *Parser) !void {
+fn pseudoElement(self: *Parser) !Selector.PseudoElement {
     var current = try self.onePseudoElement();
+    var kind: Selector.PseudoElement = if (current.is("before")) .before else if (current.is("after")) .after else .other;
     while (self.peek() == ':') {
+        // ::before::marker, ::before:hover: not that box, or not always
+        kind = .other;
         if (self.isPseudoElementStart()) {
             const next = try self.onePseudoElement();
             if (!current.allowsPseudoElement(next)) return error.InvalidSelector;
@@ -489,6 +491,7 @@ fn pseudoElement(self: *Parser) !void {
         }
     }
     if (self.skipSpaces()) return error.InvalidSelector;
+    return kind;
 }
 
 fn isUnknownWebkit(name: []const u8) bool {

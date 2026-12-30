@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  *, ::before, ::after { box-sizing: border-box }
+  section { width: 200px; display: flow-root }
+  p { margin: 0; height: 10px }
+  .margins p { margin: 12px 0 }
+  .float { float: left; width: 30px; height: 40px }
+
+  .ratio::after { content: " "; display: block; padding-bottom: 56.25% }
+  .above::before { content: ""; display: block; height: 20px }
+  .below::after { content: ""; display: block; height: 20px }
+  .padded::before { content: ""; display: block; height: 20px; padding: 15px 0 }
+  .line::after { content: ""; display: block; border-bottom: 3px solid }
+  .table::before, .table::after { content: ""; display: table }
+  .empty::before, .empty::after { content: ""; display: block }
+  .clear::after { content: ""; display: block; clear: both; height: 5px }
+  .legacy:after { content: ""; display: block; height: 7px }
+
+  .no-content::before { display: block; height: 20px }
+  .none::before { content: none; display: block; height: 20px }
+  .inline::before { content: ""; height: 20px }
+  .out::before { content: ""; display: block; height: 20px; position: absolute }
+  .marker::before { content: ""; display: block; height: 20px }
+  .marker.off::before { display: none }
+  .on > .child::before { content: ""; display: block; height: 30px }
+</style>
+<body></body>
+
+<script>
+  // The box's height, and its children's tops
+  function box(name, inner = '<p></p>') {
+    document.body.innerHTML = `<section><div class="${name}">${inner}</div></section>`;
+    return measure();
+  }
+  function measure() {
+    const el = document.querySelector('section').firstChild;
+    const top = el.parentNode.getBoundingClientRect().top;
+    return [el.parentNode.getBoundingClientRect().height].concat([...el.children].map((c) => c.getBoundingClientRect().top - top)).join(' ');
+  }
+</script>
+
+<script id=takes_space>
+{
+  testing.expectEqual('112.5', box('ratio', ''));
+  testing.expectEqual('122.5 0', box('ratio'));
+  testing.expectEqual('30 20', box('above'));
+  testing.expectEqual('30 0', box('below'));
+  testing.expectEqual('50 20', box('above below'));
+  testing.expectEqual('40 30', box('padded'));
+  testing.expectEqual('13 0', box('line'));
+  testing.expectEqual('17 0', box('legacy'));
+  testing.expectEqual('60 20 30', box('above below', '<p></p><p></p>'));
+}
+</script>
+
+<script id=margins>
+{
+  // They stop at a box with a height, or one that is a formatting context
+  testing.expectEqual('54 32', box('above margins'));
+  testing.expectEqual('54 12', box('below margins'));
+  testing.expectEqual('34 12', box('table margins'));
+  testing.expectEqual('34 12', box('empty margins'));
+  const height = () => document.querySelector('section').firstChild.getBoundingClientRect().height;
+  box('margins');
+  testing.expectEqual(10, height());
+  box('empty margins');
+  testing.expectEqual(10, height());
+  box('table margins');
+  testing.expectEqual(34, height());
+}
+</script>
+
+<script id=clears_floats>
+{
+  testing.expectEqual('45 0', box('clear', '<div class=float></div>'));
+}
+</script>
+
+<script id=no_box>
+{
+  for (const name of ['no-content', 'none', 'inline', 'out']) {
+    testing.expectEqual('10 0', box(name));
+  }
+}
+</script>
+
+<script id=changes>
+{
+  testing.expectEqual('30 20', box('marker'));
+  const el = document.querySelector('section').firstChild;
+  el.classList.add('off');
+  testing.expectEqual('10 0', measure());
+  el.className = 'ratio';
+  testing.expectEqual('122.5 0', measure());
+  // Its percentage follows the width
+  document.querySelector('section').style.width = '400px';
+  testing.expectEqual('235 0', measure());
+
+  testing.expectEqual('10 0', box('', '<div class=child><p></p></div>'));
+  document.querySelector('section').firstChild.className = 'on';
+  testing.expectEqual('40 0', measure());
+
+  const sheet = document.styleSheets[0];
+  testing.expectEqual('10 0', box('late'));
+  sheet.insertRule('.late::after { content: ""; display: block; height: 6px }', sheet.cssRules.length);
+  testing.expectEqual('16 0', measure());
+  sheet.cssRules[sheet.cssRules.length - 1].style.height = '9px';
+  testing.expectEqual('19 0', measure());
+  sheet.deleteRule(sheet.cssRules.length - 1);
+  testing.expectEqual('10 0', measure());
+}
+</script>

@@ -79,6 +79,11 @@ container: Group(Container) = .{},
 transform: Group(Transform) = .{},
 enclosure: Group(Enclosure) = .{},
 border: Group(Border) = .{},
+generated: Group(Generated) = .{},
+// The elements read since the rebuild that have a block for a ::before or
+// ::after: a rule that doesn't make one only matters to them. Null once they
+// couldn't be kept.
+generated_blocks: ?std.AutoArrayHashMapUnmanaged(*Element, void) = .empty,
 
 layout_memo: LayoutMemo = .{},
 
@@ -371,8 +376,11 @@ pub fn releaseSlot(self: *StyleManager, el: *Element) void {
     }
     // Usually dropped already (see treeChanged), but the slot's next element
     // must find nothing of el's
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         _ = @field(self, field).memo.remove(el);
+    }
+    if (self.generated_blocks) |*blocks| {
+        _ = blocks.swapRemove(el);
     }
     _ = self.layout_memo.map.remove(el);
     _ = self.hit_bands.map.remove(el);
@@ -849,7 +857,7 @@ fn finalizeLayerRanks(self: *StyleManager, build_arena: Allocator) Allocator.Err
         }
     }
 
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         @field(self, field).stampRules(self);
     }
 
@@ -905,6 +913,7 @@ fn addSelectorRules(
     if (self.animationsEnabled() == false) {
         lazy.animation = .{};
     }
+    const content: GeneratedContent = .of(&lazy, selector_text);
     if ((lazy.declares(.content) or lazy.animation.isEmpty() == false) and selectsOnlyPseudoElements(selector_text)) {
         // Icon fonts declare `content` on hundreds of `::before` rules, spinners
         // an animation, and no element matches one.
@@ -912,7 +921,8 @@ fn addSelectorRules(
         lazy.animation = .{};
     }
 
-    const relevant = props.isRelevant() or important.isRelevant() or unresolved != null;
+    const relevant_to_elements = props.isRelevant() or important.isRelevant() or unresolved != null;
+    const relevant = relevant_to_elements or content.isEmpty() == false;
     if (relevant == false and lazy.isEmpty()) {
         return false;
     }
@@ -953,11 +963,22 @@ fn addSelectorRules(
     }
 
     if (relevant) {
-        const before = self.next_doc_order;
         for (try self.selectors.parse(selector_text)) |selector| {
-            try self.addTrackedRule(selector, props, important, unresolved, layer);
+            const parts = selector.rightmost().parts;
+            switch (parts[parts.len - 1]) {
+                .pseudo_element => |pseudo| changed = switch (pseudo) {
+                    .before => try self.addGeneratedRule("before", selector, props, important, content, layer),
+                    .after => try self.addGeneratedRule("after", selector, props, important, content, layer),
+                    .other => false,
+                } or changed,
+                // An element's `content` is only a lazy rule
+                else => if (relevant_to_elements) {
+                    const before = self.next_doc_order;
+                    try self.addTrackedRule(selector, props, important, unresolved, layer);
+                    changed = changed or self.next_doc_order != before;
+                },
+            }
         }
-        changed = changed or self.next_doc_order != before;
     }
     return changed;
 }
@@ -1038,6 +1059,128 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
         }
     }
 }
+
+// A rule for an element's ::before or ::after, filed under the element.
+// Whether it can change what was read: CSS-in-JS inserts many that only set a
+// `content`, which matters to an element with a block for one (see
+// Generated.isReset).
+fn addGeneratedRule(self: *StyleManager, comptime side: []const u8, selector: Selector.Selector, props: *const Declarations, important: *const Declarations, content: GeneratedContent, layer: u16) !bool {
+    const arena = self.arena.allocator();
+    const normal_declared: Generated.Declared = .of(side, props, content.normal);
+    // Few rules have one
+    const important_declared: Generated.Declared = if (important == &no_declarations and content.important == null) .{} else .of(side, important, content.important);
+    if (declaresAny(&normal_declared) == false and declaresAny(&important_declared) == false) {
+        return false;
+    }
+    const matched = try withoutPseudoElement(arena, selector);
+    const placement = placeSelector(matched) orelse return false;
+    const deep = siblingsReachDescendants(matched);
+    try self.collectAttributeNames(matched, false, deep, true);
+    self.siblings.addNext(nextReach(matched), deep);
+    try self.collectClassReach(matched, .subtree, true, matched.rightmost(), .{ .boxes = .layout, .groups = .initOne(.generated), .values = true });
+    const rank_and_order = try self.nextPriority(layer);
+    const rank_order_spec = rank_and_order | (@as(u64, computeSpecificity(selector)) << SPEC_SHIFT);
+    const parent_needs = if (parentCompound(matched)) |compound| KeyBits.needed(compound) else 0;
+    const ancestor_needs = try self.ancestors.needed(arena, matched);
+    inline for (.{ &normal_declared, &important_declared }, .{
+        rank_order_spec | contextBit(matched, false),
+        IMPORTANT_BIT | (rank_order_spec & ~RANK_MASK) | contextBit(matched, true),
+    }) |declared, priority| {
+        if (declaresAny(declared)) {
+            try self.generated.bucket(arena, self.current_tree, placement, .{
+                .props = .init(declared),
+                .selector = matched,
+                .priority = priority,
+                .parent_needs = parent_needs,
+                .ancestor_needs = ancestor_needs,
+                .container = self.current_container,
+            });
+        }
+    }
+    const makes_block = (@field(normal_declared, side ++ "_block") orelse false) or (@field(important_declared, side ++ "_block") orelse false);
+    return makes_block or self.matchesGeneratedBlock(matched);
+}
+
+// Whether a rule just added matches an element that was read with a block for a
+// ::before or ::after. During a rebuild none was.
+fn matchesGeneratedBlock(self: *StyleManager, selector: Selector.Selector) bool {
+    const blocks = self.generated_blocks orelse return true;
+    if (blocks.count() == 0) {
+        return false;
+    }
+    if (self.current_tree != 0) {
+        // Its context isn't the document's
+        return true;
+    }
+    const nth = self.nthCache();
+    for (blocks.keys()) |el| {
+        if (matchesSelector(el, selector, .{ .scope = self.frame.document.asNode() }, nth, self.frame)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The element's part of `a > b::before`: `a > b`
+fn withoutPseudoElement(arena: Allocator, selector: Selector.Selector) !Selector.Selector {
+    const parts = selector.rightmost().parts;
+    const subject: Selector.Compound = .{ .parts = if (parts.len == 1) &.{.universal} else parts[0 .. parts.len - 1] };
+    const segments = selector.segments();
+    if (segments.len == 0) {
+        return .init(subject, &.{});
+    }
+    const copy = try arena.dupe(Selector.Segment, segments);
+    copy[copy.len - 1] = .init(copy[copy.len - 1].combinator, subject);
+    return .init(selector.first(), copy);
+}
+
+/// What a rule for a ::before or ::after says of its `content`.
+const GeneratedContent = struct {
+    normal: ?Kind = null,
+    important: ?Kind = null,
+
+    const Kind = enum(u2) {
+        none, // no box
+        empty, // a box with nothing in it
+        text,
+
+        fn of(value: []const u8) Kind {
+            const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+            if (std.ascii.eqlIgnoreCase(trimmed, "none") or std.ascii.eqlIgnoreCase(trimmed, "normal")) {
+                return .none;
+            }
+            // Only a string's text is known; Tailwind's `var(--tw-content)`
+            // is mostly ''
+            if (trimmed.len < 2 or (trimmed[0] != '"' and trimmed[0] != '\'')) {
+                return .empty;
+            }
+            return if (isAllWhitespace(trimmed[1 .. trimmed.len - 1])) .empty else .text;
+        }
+    };
+
+    fn isEmpty(self: GeneratedContent) bool {
+        return self.normal == null and self.important == null;
+    }
+
+    fn of(lazy: *const LazyDeclarations, selector_text: []const u8) GeneratedContent {
+        var self: GeneratedContent = .{};
+        for (lazy.declared) |declaration| {
+            if (declaration.id != .content) {
+                continue;
+            }
+            // Cheaper than parsing the selector of every rule with a content
+            if (std.ascii.findIgnoreCase(selector_text, "before") == null and std.ascii.findIgnoreCase(selector_text, "after") == null) {
+                break;
+            }
+            if (declaration.important) {
+                self.important = .of(declaration.value);
+            } else {
+                self.normal = .of(declaration.value);
+            }
+        }
+        return self;
+    }
+};
 
 // `nested`: an argument of :not(), :is()..., not a rule's own selector.
 // `deep`: the rule's siblingsReachDescendants.
@@ -1238,9 +1381,9 @@ pub const Oracle = struct {
     hit_bands: HitBands = .{},
 
     const Kept = struct {
-        memo_versions: [group_fields.len]usize,
-        fills: [group_fields.len]usize,
-        detached: [group_fields.len]bool,
+        memo_versions: [memo_fields.len]usize,
+        fills: [memo_fields.len]usize,
+        detached: [memo_fields.len]bool,
         counters: if (lp.IS_TEST) Counters else void,
     };
 
@@ -1250,8 +1393,8 @@ pub const Oracle = struct {
         hit_walks: usize,
         offset_steps: usize,
         line_steps: usize,
-        cascades: [group_fields.len]usize,
-        work: [group_fields.len]Work,
+        cascades: [memo_fields.len]usize,
+        work: [memo_fields.len]Work,
     };
 
     /// The oracle, for a read that is no part of another: not one a check is
@@ -1321,7 +1464,7 @@ pub const Oracle = struct {
                 .work = undefined,
             } else {},
         };
-        inline for (group_fields, 0..) |field, i| {
+        inline for (memo_fields, 0..) |field, i| {
             const group = &@field(sm, field);
             kept.memo_versions[i] = group.memo_version;
             kept.fills[i] = group.fills;
@@ -1344,7 +1487,7 @@ pub const Oracle = struct {
     }
 
     fn putBack(self: *Oracle, sm: *StyleManager, kept: Kept) void {
-        inline for (group_fields, 0..) |field, i| {
+        inline for (memo_fields, 0..) |field, i| {
             const group = &@field(sm, field);
             std.mem.swap(@TypeOf(group.memo), &group.memo, &group.shadow);
             group.memo_version = kept.memo_versions[i];
@@ -1917,7 +2060,7 @@ pub fn detachedChanged(self: *StyleManager, node: *Node) bool {
     }
     var memos: Memos = .empty;
     var budget: usize = 0;
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         const group = &@field(self, field);
         if (group.detached and group.fresh(self.frame)) {
             memos.insert(@field(Memo, field));
@@ -2028,7 +2171,7 @@ const Reach = enum(u8) {
 
     fn ofComputed(comptime group: []const u8, comptime field: []const u8) Reach {
         @setEvalBranchQuota(100_000);
-        for (@FieldType(Declarations, group).reaches) |listed| {
+        for (@FieldType(StyleManager, group).Declared.reaches) |listed| {
             if (std.mem.eql(u8, listed.computed orelse listed.field, field)) {
                 return listed.reach;
             }
@@ -2325,12 +2468,14 @@ const OwnChange = struct {
 fn ownValuesChanged(self: *StyleManager, el: *Element, groups: Memos) ?OwnChange {
     const frame = self.frame;
     const parent = el.asNode().flatTreeParentElement(frame);
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         const group = &@field(self, field);
         // Not read since the last full style change: nothing holds its values
         if (groups.contains(@field(Memo, field)) and group.fresh(frame)) {
             const G = @TypeOf(group.*);
-            if (group.memo.contains(el) == false) {
+            // Without an entry, `generated` wasn't read: only what sizes el from
+            // its content does
+            if (group.memo.contains(el) == false and (comptime std.mem.eql(u8, field, "generated") == false)) {
                 return null;
             }
             if (G.inherits and parent != null and group.memo.contains(parent.?) == false) {
@@ -2340,9 +2485,10 @@ fn ownValuesChanged(self: *StyleManager, el: *Element, groups: Memos) ?OwnChange
     }
 
     var change: OwnChange = .{};
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         const group = &@field(self, field);
-        if (groups.contains(@field(Memo, field)) and group.fresh(frame)) {
+        const read = (comptime std.mem.eql(u8, field, "generated") == false) or group.memo.contains(el);
+        if (groups.contains(@field(Memo, field)) and group.fresh(frame) and read) {
             const G = @TypeOf(group.*);
             const old = G.load(group.memo.get(el).?);
             _ = group.memo.remove(el);
@@ -2359,6 +2505,7 @@ fn ownValuesChanged(self: *StyleManager, el: *Element, groups: Memos) ?OwnChange
                 .transform => self.transform.ownProps(self.arena.allocator(), el, frame),
                 .enclosure => self.enclosure.ownProps(self.arena.allocator(), el, frame),
                 .border => self.border.ownProps(self.arena.allocator(), el, frame),
+                .generated => self.generated.ownProps(self.arena.allocator(), el, frame),
                 .layout, .heights => comptime unreachable,
             };
             const changed = if (@typeInfo(G.Computed).@"struct".backing_integer) |Bits|
@@ -2385,13 +2532,13 @@ fn ownValuesChanged(self: *StyleManager, el: *Element, groups: Memos) ?OwnChange
 // when one couldn't be stored: what's under it can't be told apart then.
 // Not Records.put: a second caller would take it out of the fills' loops.
 fn dropInheritors(self: *StyleManager, el: *Element, change: *const OwnChange) bool {
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         const group = &@field(self, field);
         if (change.reach.contains(@field(Memo, field)) and group.memo.contains(el) == false) {
             return false;
         }
     }
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         const group = &@field(self, field);
         const G = @TypeOf(group.*);
         if (G.inherits and change.reach.contains(@field(Memo, field))) {
@@ -2706,7 +2853,7 @@ pub fn parserInserted(self: *StyleManager, parent: *Node, child: *Node) bool {
     self.markQueriesStale();
     // The elements with something to keep, near enough
     var kept: usize = 0;
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         const group = &@field(self, field);
         if (group.fresh(self.frame)) {
             kept = @max(kept, group.memo.count());
@@ -2843,7 +2990,7 @@ const Drop = struct {
     fn init(style_manager: *StyleManager, groups: Memos) ?Drop {
         var memos: Memos = .empty;
         var budget: usize = 0;
-        inline for (group_fields) |field| {
+        inline for (memo_fields) |field| {
             const group = &@field(style_manager, field);
             if (groups.contains(@field(Memo, field)) and group.memo.count() != 0 and group.fresh(style_manager.frame)) {
                 memos.insert(@field(Memo, field));
@@ -3078,7 +3225,7 @@ fn dropRestyled(self: *StyleManager, node: *Node, subtree: bool, drop: *Drop) bo
 /// have kept.
 pub fn memoEntries(self: *StyleManager) usize {
     var entries: usize = 0;
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         const group = &@field(self, field);
         if (group.fresh(self.frame)) {
             entries += group.memo.count();
@@ -3092,7 +3239,7 @@ pub fn memoEntries(self: *StyleManager) usize {
 
 fn memoFills(self: *const StyleManager) usize {
     var fills: usize = 0;
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         fills += @field(self, field).fills;
     }
     return fills;
@@ -3272,19 +3419,19 @@ fn dropSubtree(self: *StyleManager, root: *Node, memos: Memos, budget: *usize) b
 
 /// The memos an inline write can invalidate on its own, one per Group. Plus
 /// the layout memos comes from several groups.
-const Memo = enum { visibility, geometry, touch_action, text, text_wrap, grid, container, transform, enclosure, border, layout, heights };
+const Memo = enum { visibility, geometry, touch_action, text, text_wrap, grid, container, transform, enclosure, border, generated, layout, heights };
 const Memos = std.EnumSet(Memo);
 
 const all_groups: Memos = blk: {
     var memos: Memos = .empty;
-    for (group_fields) |field| {
+    for (memo_fields) |field| {
         memos.insert(@field(Memo, field));
     }
     break :blk memos;
 };
 
 comptime {
-    for (group_fields) |field| {
+    for (memo_fields) |field| {
         _ = @field(Memo, field);
     }
 }
@@ -3474,7 +3621,7 @@ fn nextReaching(it: *CssParser.DeclarationsIterator, memo: Memo) ?Reaching {
 
 fn invalidateInline(self: *StyleManager, el: *Element, reach_: Memos, moves_box: bool) void {
     const reach = self.ratioReach(el, reach_);
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         const group = &@field(self, field);
         // A stale memo: the next read clears it
         if (reach.contains(@field(Memo, field)) and group.fresh(self.frame)) {
@@ -4086,7 +4233,7 @@ fn sheetPosition(self: *const StyleManager, sheet: *const CSSStyleSheet) ?usize 
 
 // Drops the document's rules from doc order `cut` on: last_rule_sheet's
 fn truncateRules(self: *StyleManager, cut: u32) void {
-    inline for (group_fields) |field| {
+    inline for (memo_fields) |field| {
         @field(self, field).truncate(cut);
     }
     var it = self.lazy_rules.valueIterator();
@@ -4167,8 +4314,8 @@ fn rebuild(self: *StyleManager) !void {
     self.class_attribute_unlisted = false;
     self.has = .{};
     self.dropped_len = 0;
-    var caps: [group_fields.len]Capacities = undefined;
-    inline for (group_fields, &caps) |field, *c| {
+    var caps: [memo_fields.len]Capacities = undefined;
+    inline for (memo_fields, &caps) |field, *c| {
         c.* = @field(self, field).capacities();
     }
     const lazy_rules_count = self.lazy_rules.count();
@@ -4177,6 +4324,7 @@ fn rebuild(self: *StyleManager) !void {
 
     self.arena.resetRetain();
     self.selectors.startRebuild();
+    self.generated_blocks = .empty;
     self.nth = .{ .allocator = self.arena.allocator(), .walk_only = true };
     self.layout_memo = .{};
     self.hit_bands = .{};
@@ -4198,7 +4346,7 @@ fn rebuild(self: *StyleManager) !void {
 
     const arena = self.arena.allocator();
 
-    inline for (group_fields, caps) |field, c| {
+    inline for (memo_fields, caps) |field, c| {
         try @field(self, field).reset(arena, c);
     }
 
@@ -6533,7 +6681,7 @@ pub fn makesMarginFlow(self: *StyleManager, el: *Element) bool {
 }
 
 /// Whether the rest of el's style keeps a margin on that edge in: a padding,
-/// a border, containment or columns.
+/// a border, a ::before or ::after, containment or columns.
 pub fn enclosesMargin(self: *StyleManager, el: *Element, comptime edge: LayoutMemo.Edge) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return true;
@@ -6543,6 +6691,11 @@ pub fn enclosesMargin(self: *StyleManager, el: *Element, comptime edge: LayoutMe
     }
     if (self.borderWidth(el, @field(Side, @tagName(edge))) != 0) {
         return true;
+    }
+    if (self.generatedBox(el, if (edge == .top) .before else .after)) |box| {
+        if (box.stopsMargins()) {
+            return true;
+        }
     }
     if (self.enclosure.hasRules() or el._flags.has_inline_style) {
         const own = self.enclosure.ownProps(allocator, el, self.frame);
@@ -7201,14 +7354,16 @@ fn Group(comptime Spec: type) type {
             }
             var priorities: Priorities(Declared) = .initFill(0);
 
-            const inline_style = inlineDeclared(Declared, el, frame);
-            if (inline_style.isEmpty() == false) {
-                inline for (.{ .normal, .important }, .{ INLINE_PRIORITY, INLINE_IMPORTANT_PRIORITY }) |importance, priority| {
-                    const inline_declared = inline_style.resolved(importance, .{ .style_manager = &frame._style_manager, .el = el });
-                    inline for (fields) |field| {
-                        if (@field(inline_declared, field)) |value| {
-                            @field(p, field) = value;
-                            priorities.set(@field(Field, field), priority);
+            if (comptime Declared.names.len != 0) {
+                const inline_style = inlineDeclared(Declared, el, frame);
+                if (inline_style.isEmpty() == false) {
+                    inline for (.{ .normal, .important }, .{ INLINE_PRIORITY, INLINE_IMPORTANT_PRIORITY }) |importance, priority| {
+                        const inline_declared = inline_style.resolved(importance, .{ .style_manager = &frame._style_manager, .el = el });
+                        inline for (fields) |field| {
+                            if (@field(inline_declared, field)) |value| {
+                                @field(p, field) = value;
+                                priorities.set(@field(Field, field), priority);
+                            }
                         }
                     }
                 }
@@ -10977,6 +11132,201 @@ const Enclosure = struct {
     }
 };
 
+/// The ::before and ::after of an element that are blocks in its flow: what
+/// layout needs for the height they take. Read off the rules' other groups.
+const Generated = struct {
+    const Declared = struct {
+        const names = [_][]const u8{};
+        const reaches = [_]Reach.Field{};
+
+        before_block: ?bool = null,
+        before_context: ?bool = null,
+        before_content: ?GeneratedContent.Kind = null,
+        before_out_of_flow: ?bool = null,
+        before_floated: ?bool = null,
+        before_clear_left: ?bool = null,
+        before_clear_right: ?bool = null,
+        before_border_box: ?bool = null,
+        before_height: ?Length = null,
+        before_min_height: ?Length = null,
+        before_padding_top: ?Length = null,
+        before_padding_bottom: ?Length = null,
+        before_border_top: ?Length = null,
+        before_border_bottom: ?Length = null,
+        before_margin_top: ?Length = null,
+        before_margin_bottom: ?Length = null,
+
+        after_block: ?bool = null,
+        after_context: ?bool = null,
+        after_content: ?GeneratedContent.Kind = null,
+        after_out_of_flow: ?bool = null,
+        after_floated: ?bool = null,
+        after_clear_left: ?bool = null,
+        after_clear_right: ?bool = null,
+        after_border_box: ?bool = null,
+        after_height: ?Length = null,
+        after_min_height: ?Length = null,
+        after_padding_top: ?Length = null,
+        after_padding_bottom: ?Length = null,
+        after_border_top: ?Length = null,
+        after_border_bottom: ?Length = null,
+        after_margin_top: ?Length = null,
+        after_margin_bottom: ?Length = null,
+
+        fn of(comptime side: []const u8, props: *const Declarations, content: ?GeneratedContent.Kind) Declared {
+            var self: Declared = .{};
+            const visibility = &props.visibility;
+            const geometry = &props.geometry;
+            if (visibility.keyword) |keyword| {
+                const block, const context = switch (keyword) {
+                    .block, .list_item, .block_ruby => .{ true, false },
+                    .flow_root, .flow_root_list_item, .table, .flex, .grid, .webkit_box => .{ true, true },
+                    else => .{ false, false },
+                };
+                @field(self, side ++ "_block") = block;
+                @field(self, side ++ "_context") = context;
+            }
+            @field(self, side ++ "_content") = content;
+            if (visibility.position) |value| {
+                @field(self, side ++ "_out_of_flow") = value.outOfFlow();
+            }
+            if (visibility.float) |float| {
+                @field(self, side ++ "_floated") = float != .none;
+            }
+            if (geometry.box_sizing) |box_sizing| {
+                @field(self, side ++ "_border_box") = box_sizing == .border_box;
+            }
+            inline for (.{ "clear_left", "clear_right", "height", "min_height", "padding_top", "padding_bottom", "margin_top", "margin_bottom" }) |field| {
+                @field(self, side ++ "_" ++ field) = @field(geometry, field);
+            }
+            // A rule that sets a border's style without its width, or the
+            // other way around, isn't put together with the one that does
+            inline for (.{ "top", "bottom" }) |edge| {
+                if (@field(props.border, edge ++ "_style")) |style| {
+                    @field(self, side ++ "_border_" ++ edge) = if (style == .line) @field(props.border, edge ++ "_width") else .{};
+                }
+            }
+            return self;
+        }
+
+        // An element's own style isn't its pseudo-elements'
+        fn apply(_: *Declared, _: properties.Id, _: []const u8) void {}
+    };
+
+    // Whether neither is a block: only a display makes one, its content and
+    // sizes don't matter without it. Few rules do, against the
+    // `*::before { box-sizing: border-box }` of most pages.
+    // pub: Group looks for it with @hasDecl
+    pub fn isReset(own: Computed) bool {
+        return own.before_block == false and own.after_block == false;
+    }
+
+    const Computed = struct {
+        before_block: bool = false,
+        before_context: bool = false,
+        before_content: GeneratedContent.Kind = .none,
+        before_out_of_flow: bool = false,
+        before_floated: bool = false,
+        before_clear_left: bool = false,
+        before_clear_right: bool = false,
+        before_border_box: bool = false,
+        before_height: Length = .{},
+        before_min_height: Length = .{},
+        before_padding_top: Length = .{},
+        before_padding_bottom: Length = .{},
+        before_border_top: Length = .{},
+        before_border_bottom: Length = .{},
+        before_margin_top: Length = .{},
+        before_margin_bottom: Length = .{},
+
+        after_block: bool = false,
+        after_context: bool = false,
+        after_content: GeneratedContent.Kind = .none,
+        after_out_of_flow: bool = false,
+        after_floated: bool = false,
+        after_clear_left: bool = false,
+        after_clear_right: bool = false,
+        after_border_box: bool = false,
+        after_height: Length = .{},
+        after_min_height: Length = .{},
+        after_padding_top: Length = .{},
+        after_padding_bottom: Length = .{},
+        after_border_top: Length = .{},
+        after_border_bottom: Length = .{},
+        after_margin_top: Length = .{},
+        after_margin_bottom: Length = .{},
+    };
+};
+
+/// An element's ::before or ::after that is a block in its flow.
+pub const GeneratedBox = struct {
+    // Its declared height, null for its content's
+    height: ?f64,
+    min_height: f64,
+    border_box: bool,
+    // Its paddings and borders. A percentage is of the element's inner width.
+    edges: Percent,
+    margin_top: f64,
+    margin_bottom: f64,
+    clear: Clear,
+    // Whether it holds a line of text
+    text: bool,
+    // Whether margins can't go through it whatever its height
+    context: bool,
+
+    /// Whether margins stop at it. They collapse through an empty one.
+    pub fn stopsMargins(self: *const GeneratedBox) bool {
+        return self.context or self.text or self.min_height > 0 or self.edges.px > 0 or self.edges.fraction > 0 or (self.height orelse 0) > 0;
+    }
+};
+
+pub fn generatedBox(self: *StyleManager, el: *Element, comptime side: enum { before, after }) ?GeneratedBox {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return null;
+    if (self.generated.hasRules() == false) {
+        return null;
+    }
+    const fills = self.generated.fills;
+    const own = self.generated.ownProps(self.arena.allocator(), el, self.frame);
+    if (Generated.isReset(own)) {
+        return null;
+    }
+    if (self.generated.fills != fills) {
+        if (self.generated_blocks) |*blocks| {
+            blocks.put(self.arena.allocator(), el, {}) catch {
+                self.generated_blocks = null;
+            };
+        }
+    }
+    const name = @tagName(side);
+    if (@field(own, name ++ "_block") == false or @field(own, name ++ "_content") == .none or @field(own, name ++ "_out_of_flow") or @field(own, name ++ "_floated")) {
+        return null;
+    }
+    var edges: Percent = .{ .fraction = 0 };
+    inline for (.{ "_padding_top", "_padding_bottom", "_border_top", "_border_bottom" }) |field| {
+        const length = @field(own, name ++ field);
+        if (length.percentage()) |percent| {
+            edges.fraction += percent.fraction;
+            edges.px += percent.px;
+        } else {
+            edges.px += @max(0, length.resolve(self, el) orelse 0);
+        }
+    }
+    const left = @field(own, name ++ "_clear_left");
+    const right = @field(own, name ++ "_clear_right");
+    return .{
+        .height = @field(own, name ++ "_height").resolve(self, el),
+        .min_height = @field(own, name ++ "_min_height").resolve(self, el) orelse 0,
+        .border_box = @field(own, name ++ "_border_box"),
+        .edges = edges,
+        .margin_top = @field(own, name ++ "_margin_top").resolve(self, el) orelse 0,
+        .margin_bottom = @field(own, name ++ "_margin_bottom").resolve(self, el) orelse 0,
+        .clear = if (left and right) .both else if (left) .left else if (right) .right else .none,
+        .text = @field(own, name ++ "_content") == .text,
+        .context = @field(own, name ++ "_context"),
+    };
+}
+
 /// The widths of a box's borders, and whether each has a style: without one
 /// it has no width. Own values.
 const Border = struct {
@@ -12010,6 +12360,17 @@ const Declarations = struct {
 };
 
 const group_fields = @typeInfo(Declarations).@"struct".field_names;
+
+// Every group with a memo: `generated`'s values are read off a rule's others,
+// for the few rules that need it (see addGeneratedRule)
+const memo_fields = blk: {
+    var names: [group_fields.len + 1][]const u8 = undefined;
+    for (group_fields, 0..) |field, i| {
+        names[i] = field;
+    }
+    names[group_fields.len] = "generated";
+    break :blk names;
+};
 
 // Each group's memo, by its index in group_fields
 const group_memos = blk: {
@@ -16891,6 +17252,13 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.blk { height: 10px; width: 60px } .tall { width: 90px; height: 30px } .ib { width: 25%; padding: 1px 4px } .wide { min-width: 80px }
         \\.on { padding: 3px } .same { display: inline-block; width: 70px } .abs { position: absolute } .hid { display: none } .on + div { width: 45px }
         ,
+        // ::before and ::after boxes: around margins, floats and wrapped text
+        \\.blk { height: 10px; margin: 7px 0 9px } .tall::before { content: ""; display: block; height: 30px } .box { width: 200px }
+        \\.box::after { content: ""; display: block; padding-bottom: 25% } .on::before, .on::after { content: ""; display: table }
+        \\.wide::before { content: ""; display: block; margin: 5px 0 3px; border-top: 2px solid } .same > .tall::before { display: none }
+        \\.ib { float: left; width: 50px; height: 12px } .row { display: flex } .abs { position: absolute; top: 3px } .hid { display: none }
+        \\.on > .blk::after { content: "x"; display: block; clear: both } .same + .same::before { content: ""; display: block; height: 6px }
+        ,
         // The UA's margins and paddings (see ua_tags), and declarations that
         // beat them
         \\.blk { height: 10px } .tall { height: 30px; margin-top: 0 } .box { padding: 1px 0 }
@@ -17701,6 +18069,41 @@ test "StyleManager: animations aren't kept without the experimental feature" {
     try testing.expectEqual(0, sm.animation(probe).count());
     try testing.expectEqual(0, sm.animation_rules.get(.shorthand).rules.items.len);
     try testing.expectEqual(0, sm.keyframes.count());
+}
+
+test "StyleManager: ruleInserted: a rule for a block ::before drops the memos it changes" {
+    const layout = @import("layout.zig");
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    const doc = frame.document;
+    const html = (try doc.createElement("html", null, frame)).asNode();
+    _ = try doc.asNode().appendChild(html, frame);
+    const body = (try doc.createElement("body", null, frame)).asNode();
+    _ = try html.appendChild(body, frame);
+    try Frame.parse.htmlAsChildren(frame, body, "<div class=\"a\"></div><div class=\"b\"></div>");
+    const a = body.firstChild().?.as(Element);
+    const b = a.asNode().nextSibling().?.as(Element);
+
+    const style_el = (try doc.createElement("style", null, frame)).as(Element.Html.Style);
+    try style_el.asNode().setTextContent(".a::before { content: \"\"; display: block; height: 20px }", frame);
+    _ = try body.appendChild(style_el.asNode(), frame);
+    const sheet = style_el._sheet orelse return error.NoSheet;
+    try testing.expectEqual(20, layout.boxHeight(a, frame));
+    const empty = layout.boxHeight(b, frame);
+
+    const version = frame.page_group.style_version;
+    _ = try sheet.insertRule(".b::before { content: \"b\" }", 1, frame);
+    _ = try sheet.insertRule(".b::before { height: 30px }", 2, frame);
+    try testing.expectEqual(version, frame.page_group.style_version);
+    try testing.expectEqual(20, layout.boxHeight(a, frame));
+    try testing.expectEqual(empty, layout.boxHeight(b, frame));
+
+    _ = try sheet.insertRule(".a::before { height: 40px }", 3, frame);
+    try testing.expectEqual(40, layout.boxHeight(a, frame));
+    // Its content and height were already there
+    _ = try sheet.insertRule(".b::before { display: block }", 4, frame);
+    try testing.expectEqual(30, layout.boxHeight(b, frame));
 }
 
 test "StyleManager: ruleInserted: a content rule keeps the memos" {
