@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0; font-size: 0 }
+  #parent { width: 300px }
+  #first, #second { display: inline-block; vertical-align: top; width: 50px }
+  #first { height: 110px }
+  #first.float { float: left; height: 80px }
+  #second { height: 50px }
+  #last { height: 5px }
+  .on { margin-left: 1px }
+  .on > #last { height: 6px }
+</style>
+<body><div id=parent><span id=first class=float></span><span id=second></span><div id=last></div></div></body>
+
+<script id=float_restyled_parent>
+{
+  const top = (id) => document.getElementById(id).getBoundingClientRect().top;
+  const parent = document.getElementById('parent');
+  testing.expectEqual(0, top('second'));
+
+  // Every box in the parent is placed anew, now without a float
+  parent.className = 'on';
+  document.getElementById('first').className = '';
+  testing.expectEqual(0, top('second'));
+  testing.expectEqual(110, top('last'));
+  testing.expectEqual(116, parent.getBoundingClientRect().height);
+}
+</script>

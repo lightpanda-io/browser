@@ -388,7 +388,7 @@ pub fn releaseSlot(self: *StyleManager, el: *Element) void {
     if (self.generated_blocks) |*blocks| {
         _ = blocks.swapRemove(el);
     }
-    _ = self.layout_memo.map.remove(el);
+    self.layout_memo.remove(el);
     _ = self.hit_bands.map.remove(el);
     _ = self.ancestors.memo.remove(el);
 
@@ -3412,7 +3412,7 @@ fn dropSubtree(self: *StyleManager, root: *Node, memos: Memos, budget: *usize) b
         var it = memos.iterator();
         while (it.next()) |memo| {
             switch (memo) {
-                .layout, .heights => _ = self.layout_memo.map.remove(el),
+                .layout, .heights => self.layout_memo.remove(el),
                 inline else => |group| _ = @field(self, @tagName(group)).memo.remove(el),
             }
         }

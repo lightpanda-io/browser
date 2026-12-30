@@ -257,6 +257,18 @@ pub fn forgetLast(self: *LayoutMemo) void {
     self.reach_memo = null;
 }
 
+/// Drops el's entry, and with it the offsets of its children
+pub fn remove(self: *LayoutMemo, el: *Element) void {
+    _ = self.map.remove(el);
+    if (self.flow_resume) |saved| {
+        // Its state came from children that can be placed anew, at the same
+        // positions
+        if (saved.state.parent == el) {
+            self.flow_resume = null;
+        }
+    }
+}
+
 // Whether it holds entries the next read keeps
 pub fn live(self: *LayoutMemo) bool {
     return self.map.count() != 0 and self.version == self.styleManager().layoutVersion();
@@ -1141,6 +1153,8 @@ const Dropped = struct { widths: bool, heights: bool };
 fn dropLayout(self: *LayoutMemo, root: *Node, dropped: Dropped) void {
     const sm = self.styleManager();
     self.bottom_margin = null;
+    // The floats it holds were placed by their widths
+    self.flow_resume = null;
     var tw = TreeWalker.Full.Elements.init(root, .{});
     while (tw.next()) |el| {
         if (comptime lp.IS_TEST) {
