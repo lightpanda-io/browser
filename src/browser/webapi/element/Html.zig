@@ -26,7 +26,6 @@ const StyleManager = @import("../../StyleManager.zig");
 const text_measure = @import("../../text_measure.zig");
 
 const Node = @import("../Node.zig");
-const Window = @import("../Window.zig");
 const Element = @import("../Element.zig");
 const EventTarget = @import("../EventTarget.zig");
 const ElementInternals = @import("../ElementInternals.zig");
@@ -707,29 +706,6 @@ pub fn setContentEditable(self: *HtmlElement, value: []const u8, frame: *Frame) 
 
 pub fn getIsContentEditable(self: *HtmlElement) bool {
     return self.asElement().isEditable();
-}
-
-// An event handler content attribute (onclick="...") sets the handler to its
-// uncompiled source; removing the attribute (a null value) removes the
-// handler. `value` must be the element's stored attribute value: the handler
-// keeps it, uncopied.
-pub fn eventHandlerAttributeChanged(self: *HtmlElement, name: []const u8, value: ?[]const u8, frame: *Frame) !void {
-    if (name.len < 3 or name[0] != 'o' or name[1] != 'n') {
-        return;
-    }
-    const element = self.asElement();
-    switch (element.getTag()) {
-        // These belong to the Window (see Window.reflectingHandlerAccessor)
-        .body, .frameset => if (Window.isWindowReflectingHandler(name)) {
-            const owner = element.ownerFrame(frame) orelse return;
-            return owner._event_manager.setHandlerSource(owner.window.asEventTarget(), name[2..], value);
-        },
-        else => {},
-    }
-    if (global_event_handlers.isEventHandler(name) == false) {
-        return;
-    }
-    return frame._event_manager.setHandlerSource(element.asEventTarget(), global_event_handlers.eventType(name), value);
 }
 
 // HTML "rules for parsing integers", for callers that want an i32 (tabindex);
@@ -1483,106 +1459,10 @@ pub const JsApi = struct {
     pub const tabIndex = bridge.accessor(HtmlElement.getTabIndex, HtmlElement.setTabIndex, .{ .ce_reactions = true });
     pub const title = bridge.accessor(HtmlElement.getTitle, HtmlElement.setTitle, .{ .ce_reactions = true });
 
-    pub const onabort = EventTarget.handlerAccessor(HtmlElement, "abort");
-    pub const onanimationcancel = EventTarget.handlerAccessor(HtmlElement, "animationcancel");
-    pub const onanimationend = EventTarget.handlerAccessor(HtmlElement, "animationend");
-    pub const onanimationiteration = EventTarget.handlerAccessor(HtmlElement, "animationiteration");
-    pub const onanimationstart = EventTarget.handlerAccessor(HtmlElement, "animationstart");
-    pub const onauxclick = EventTarget.handlerAccessor(HtmlElement, "auxclick");
-    pub const onbeforeinput = EventTarget.handlerAccessor(HtmlElement, "beforeinput");
-    pub const onbeforematch = EventTarget.handlerAccessor(HtmlElement, "beforematch");
-    pub const onbeforetoggle = EventTarget.handlerAccessor(HtmlElement, "beforetoggle");
-    pub const onblur = EventTarget.handlerAccessor(HtmlElement, "blur");
-    pub const oncancel = EventTarget.handlerAccessor(HtmlElement, "cancel");
-    pub const oncanplay = EventTarget.handlerAccessor(HtmlElement, "canplay");
-    pub const oncanplaythrough = EventTarget.handlerAccessor(HtmlElement, "canplaythrough");
-    pub const onchange = EventTarget.handlerAccessor(HtmlElement, "change");
-    pub const onclick = EventTarget.handlerAccessor(HtmlElement, "click");
-    pub const onclose = EventTarget.handlerAccessor(HtmlElement, "close");
-    pub const oncommand = EventTarget.handlerAccessor(HtmlElement, "command");
-    pub const oncontentvisibilityautostatechange = EventTarget.handlerAccessor(HtmlElement, "contentvisibilityautostatechange");
-    pub const oncontextlost = EventTarget.handlerAccessor(HtmlElement, "contextlost");
-    pub const oncontextmenu = EventTarget.handlerAccessor(HtmlElement, "contextmenu");
-    pub const oncontextrestored = EventTarget.handlerAccessor(HtmlElement, "contextrestored");
+    pub const GlobalEventHandlers = global_event_handlers.mixin;
     pub const oncopy = EventTarget.handlerAccessor(HtmlElement, "copy");
-    pub const oncuechange = EventTarget.handlerAccessor(HtmlElement, "cuechange");
     pub const oncut = EventTarget.handlerAccessor(HtmlElement, "cut");
-    pub const ondblclick = EventTarget.handlerAccessor(HtmlElement, "dblclick");
-    pub const ondrag = EventTarget.handlerAccessor(HtmlElement, "drag");
-    pub const ondragend = EventTarget.handlerAccessor(HtmlElement, "dragend");
-    pub const ondragenter = EventTarget.handlerAccessor(HtmlElement, "dragenter");
-    pub const ondragleave = EventTarget.handlerAccessor(HtmlElement, "dragleave");
-    pub const ondragover = EventTarget.handlerAccessor(HtmlElement, "dragover");
-    pub const ondragstart = EventTarget.handlerAccessor(HtmlElement, "dragstart");
-    pub const ondrop = EventTarget.handlerAccessor(HtmlElement, "drop");
-    pub const ondurationchange = EventTarget.handlerAccessor(HtmlElement, "durationchange");
-    pub const onemptied = EventTarget.handlerAccessor(HtmlElement, "emptied");
-    pub const onended = EventTarget.handlerAccessor(HtmlElement, "ended");
-    pub const onerror = EventTarget.handlerAccessor(HtmlElement, "error");
-    pub const onfocus = EventTarget.handlerAccessor(HtmlElement, "focus");
-    pub const onformdata = EventTarget.handlerAccessor(HtmlElement, "formdata");
-    pub const onfullscreenchange = EventTarget.handlerAccessor(HtmlElement, "fullscreenchange");
-    pub const onfullscreenerror = EventTarget.handlerAccessor(HtmlElement, "fullscreenerror");
-    pub const ongotpointercapture = EventTarget.handlerAccessor(HtmlElement, "gotpointercapture");
-    pub const oninput = EventTarget.handlerAccessor(HtmlElement, "input");
-    pub const oninvalid = EventTarget.handlerAccessor(HtmlElement, "invalid");
-    pub const onkeydown = EventTarget.handlerAccessor(HtmlElement, "keydown");
-    pub const onkeypress = EventTarget.handlerAccessor(HtmlElement, "keypress");
-    pub const onkeyup = EventTarget.handlerAccessor(HtmlElement, "keyup");
-    pub const onload = EventTarget.handlerAccessor(HtmlElement, "load");
-    pub const onloadeddata = EventTarget.handlerAccessor(HtmlElement, "loadeddata");
-    pub const onloadedmetadata = EventTarget.handlerAccessor(HtmlElement, "loadedmetadata");
-    pub const onloadstart = EventTarget.handlerAccessor(HtmlElement, "loadstart");
-    pub const onlostpointercapture = EventTarget.handlerAccessor(HtmlElement, "lostpointercapture");
-    pub const onmousedown = EventTarget.handlerAccessor(HtmlElement, "mousedown");
-    pub const onmouseenter = EventTarget.handlerAccessor(HtmlElement, "mouseenter");
-    pub const onmouseleave = EventTarget.handlerAccessor(HtmlElement, "mouseleave");
-    pub const onmousemove = EventTarget.handlerAccessor(HtmlElement, "mousemove");
-    pub const onmouseout = EventTarget.handlerAccessor(HtmlElement, "mouseout");
-    pub const onmouseover = EventTarget.handlerAccessor(HtmlElement, "mouseover");
-    pub const onmouseup = EventTarget.handlerAccessor(HtmlElement, "mouseup");
     pub const onpaste = EventTarget.handlerAccessor(HtmlElement, "paste");
-    pub const onpause = EventTarget.handlerAccessor(HtmlElement, "pause");
-    pub const onplay = EventTarget.handlerAccessor(HtmlElement, "play");
-    pub const onplaying = EventTarget.handlerAccessor(HtmlElement, "playing");
-    pub const onpointercancel = EventTarget.handlerAccessor(HtmlElement, "pointercancel");
-    pub const onpointerdown = EventTarget.handlerAccessor(HtmlElement, "pointerdown");
-    pub const onpointerenter = EventTarget.handlerAccessor(HtmlElement, "pointerenter");
-    pub const onpointerleave = EventTarget.handlerAccessor(HtmlElement, "pointerleave");
-    pub const onpointermove = EventTarget.handlerAccessor(HtmlElement, "pointermove");
-    pub const onpointerout = EventTarget.handlerAccessor(HtmlElement, "pointerout");
-    pub const onpointerover = EventTarget.handlerAccessor(HtmlElement, "pointerover");
-    pub const onpointerrawupdate = EventTarget.handlerAccessor(HtmlElement, "pointerrawupdate");
-    pub const onpointerup = EventTarget.handlerAccessor(HtmlElement, "pointerup");
-    pub const onprogress = EventTarget.handlerAccessor(HtmlElement, "progress");
-    pub const onratechange = EventTarget.handlerAccessor(HtmlElement, "ratechange");
-    pub const onreset = EventTarget.handlerAccessor(HtmlElement, "reset");
-    pub const onresize = EventTarget.handlerAccessor(HtmlElement, "resize");
-    pub const onscroll = EventTarget.handlerAccessor(HtmlElement, "scroll");
-    pub const onscrollend = EventTarget.handlerAccessor(HtmlElement, "scrollend");
-    pub const onsecuritypolicyviolation = EventTarget.handlerAccessor(HtmlElement, "securitypolicyviolation");
-    pub const onseeked = EventTarget.handlerAccessor(HtmlElement, "seeked");
-    pub const onseeking = EventTarget.handlerAccessor(HtmlElement, "seeking");
-    pub const onselect = EventTarget.handlerAccessor(HtmlElement, "select");
-    pub const onselectionchange = EventTarget.handlerAccessor(HtmlElement, "selectionchange");
-    pub const onselectstart = EventTarget.handlerAccessor(HtmlElement, "selectstart");
-    pub const onslotchange = EventTarget.handlerAccessor(HtmlElement, "slotchange");
-    pub const onstalled = EventTarget.handlerAccessor(HtmlElement, "stalled");
-    pub const onsubmit = EventTarget.handlerAccessor(HtmlElement, "submit");
-    pub const onsuspend = EventTarget.handlerAccessor(HtmlElement, "suspend");
-    pub const ontimeupdate = EventTarget.handlerAccessor(HtmlElement, "timeupdate");
-    pub const ontoggle = EventTarget.handlerAccessor(HtmlElement, "toggle");
-    pub const ontransitioncancel = EventTarget.handlerAccessor(HtmlElement, "transitioncancel");
-    pub const ontransitionend = EventTarget.handlerAccessor(HtmlElement, "transitionend");
-    pub const ontransitionrun = EventTarget.handlerAccessor(HtmlElement, "transitionrun");
-    pub const ontransitionstart = EventTarget.handlerAccessor(HtmlElement, "transitionstart");
-    pub const onvolumechange = EventTarget.handlerAccessor(HtmlElement, "volumechange");
-    pub const onwaiting = EventTarget.handlerAccessor(HtmlElement, "waiting");
-    pub const onwebkitanimationend = EventTarget.handlerAccessor(HtmlElement, "webkitAnimationEnd");
-    pub const onwebkitanimationiteration = EventTarget.handlerAccessor(HtmlElement, "webkitAnimationIteration");
-    pub const onwebkitanimationstart = EventTarget.handlerAccessor(HtmlElement, "webkitAnimationStart");
-    pub const onwebkittransitionend = EventTarget.handlerAccessor(HtmlElement, "webkitTransitionEnd");
-    pub const onwheel = EventTarget.handlerAccessor(HtmlElement, "wheel");
 };
 
 pub const Build = struct {

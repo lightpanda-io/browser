@@ -28,10 +28,12 @@ const StyleManager = @import("../StyleManager.zig");
 const user_input = @import("../frame/user_input.zig");
 
 const Node = @import("Node.zig");
+const Window = @import("Window.zig");
 const ShadowRoot = @import("ShadowRoot.zig");
 const EventTarget = @import("EventTarget.zig");
 const collections = @import("collections.zig");
 const Sanitizer = @import("Sanitizer.zig");
+const global_event_handlers = @import("global_event_handlers.zig");
 
 const Selector = @import("selector/Selector.zig");
 const Animation = @import("animation/Animation.zig");
@@ -246,19 +248,29 @@ pub fn asNode(self: *Element) *Node {
     return Factory.protoOf(self);
 }
 
-/// An event handler content attribute (onclick="...") of an HTML or SVG
-/// element changed: `value` is its stored value, null once removed.
-pub fn eventHandlerAttributeChanged(self: *Element, name: []const u8, value: ?[]const u8, frame: *Frame) !void {
-    if (self.is(Html)) |html| {
-        return html.eventHandlerAttributeChanged(name, value, frame);
-    }
-    if (self.is(Svg)) |svg| {
-        return svg.eventHandlerAttributeChanged(name, value, frame);
-    }
-}
-
 pub fn asEventTarget(self: *Element) *EventTarget {
     return self.asNode().asEventTarget();
+}
+
+// An event handler content attribute (onclick="...") sets the handler to its
+// uncompiled source; removing the attribute removes the handler.
+pub fn eventHandlerAttributeChanged(self: *Element, name: []const u8, frame: *Frame) !void {
+    if (name.len < 3 or name[0] != 'o' or name[1] != 'n') {
+        return;
+    }
+    // The handler keeps this slice, so it has to be the stored value.
+    const value = self.getAttributeSafe(.wrap(name));
+
+    // Not getTag(): an SVG element named "body" has the same tag.
+    const is_body = self.is(Html.Body) != null or self.is(Html.FrameSet) != null;
+    if (is_body and Window.isWindowReflectingHandler(name)) {
+        // These belong to the Window (see Window.reflectingHandlerAccessor)
+        const owner = self.ownerFrame(frame) orelse return;
+        return owner._event_manager.setHandlerSource(owner.window.asEventTarget(), name[2..], value);
+    }
+
+    const typ = global_event_handlers.eventType(name) orelse return;
+    return frame._event_manager.setHandlerSource(self.asEventTarget(), typ, value);
 }
 
 pub fn asConstNode(self: *const Element) *const Node {
@@ -3440,6 +3452,8 @@ pub const JsApi = struct {
     pub const animate = bridge.function(Element.animate, .{});
     pub const checkVisibility = bridge.function(Element.checkVisibility, .{});
     pub const requestFullscreen = bridge.function(Element.requestFullscreen, .{});
+    pub const onfullscreenchange = EventTarget.handlerAccessor(Element, "fullscreenchange");
+    pub const onfullscreenerror = EventTarget.handlerAccessor(Element, "fullscreenerror");
     pub const clientWidth = bridge.accessor(Element.getClientWidth, null, .{});
     pub const clientHeight = bridge.accessor(Element.getClientHeight, null, .{});
     pub const clientTop = bridge.accessor(Element.getClientTop, null, .{});

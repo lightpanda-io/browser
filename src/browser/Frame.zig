@@ -3772,8 +3772,7 @@ pub fn attributeChange(self: *Frame, element: *Element, name: String, value: Str
             log.err(.frame, "scheduleFocusFixup", .{ .err = err, .type = self._type, .url = self.url });
         };
     } else {
-        // the stored value: `value` holds a short one inline
-        element.eventHandlerAttributeChanged(name.str(), element.getAttributeSafe(name), self) catch |err| {
+        element.eventHandlerAttributeChanged(name.str(), self) catch |err| {
             log.err(.frame, "event handler attribute", .{ .err = err, .type = self._type, .url = self.url });
         };
     }
@@ -3804,7 +3803,7 @@ pub fn attributeRemove(self: *Frame, element: *Element, name: String, old_value:
     } else if (name.eql(comptime .wrap("style"))) {
         self.styleAttributeChanged(element, null);
     } else {
-        element.eventHandlerAttributeChanged(name.str(), null, self) catch |err| {
+        element.eventHandlerAttributeChanged(name.str(), self) catch |err| {
             log.err(.frame, "event handler attribute", .{ .err = err, .type = self._type, .url = self.url });
         };
     }
