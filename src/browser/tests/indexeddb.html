@@ -1765,4 +1765,112 @@
     });
 }
 </script>
+
+<!-- getAllRecords takes a dictionary: any other value, except null and
+     undefined, is a TypeError. -->
+<script id="get_all_records_invalid_options" type=module>
+{
+    const state = await testing.async();
+    const open = indexedDB.open("records-invalid-options-db", 1);
+    open.onupgradeneeded = (e) => {
+        const store = e.target.result.createObjectStore("s");
+        const index = store.createIndex("i", "k");
+        const results = [];
+        for (const source of [store, index]) {
+            for (const options of [5, "a", true]) {
+                try {
+                    source.getAllRecords(options);
+                    results.push("no error");
+                } catch (err) {
+                    results.push(err.name);
+                }
+            }
+            source.getAllRecords(null);
+            source.getAllRecords(undefined);
+        }
+        state.resolve(results);
+    };
+    await state.done((results) => {
+        testing.expectEqual(Array(6).fill("TypeError"), results);
+    });
+}
+</script>
+
+<!-- The generated key goes into own properties of the clone: accessors on
+     Object.prototype are ignored. -->
+<script id="inject_key_prototype_accessor" type=module>
+{
+    const state = await testing.async();
+    const open = indexedDB.open("inject-prototype-db", 1);
+    open.onupgradeneeded = (e) => {
+        const store = e.target.result.createObjectStore("s", { keyPath: "a.b", autoIncrement: true });
+        const out = { setters: 0 };
+        let calls = 0;
+        Object.defineProperty(Object.prototype, "a", {
+            configurable: true,
+            // An object for the checks, then a number for the injection.
+            get() { return ++calls >= 3 ? 5 : {}; },
+            set() { out.setters++; },
+        });
+        Object.defineProperty(Object.prototype, "b", {
+            configurable: true,
+            get() { return undefined; },
+            set() { out.setters++; },
+        });
+        try {
+            store.add({});
+        } catch (err) {
+            out.error = err.name;
+        } finally {
+            delete Object.prototype.a;
+            delete Object.prototype.b;
+        }
+        const get = store.get(1);
+        get.onsuccess = () => {
+            out.value = get.result;
+            state.resolve(out);
+        };
+    };
+    await state.done((out) => {
+        testing.expectEqual(undefined, out.error);
+        testing.expectEqual(0, out.setters);
+        testing.expectEqual({ a: { b: 1 } }, out.value);
+    });
+}
+</script>
+
+<!-- The clone reads the getter first and stores 5, so the key can't be
+     injected, whatever the getter returns later. -->
+<script id="inject_key_changing_getter" type=module>
+{
+    const state = await testing.async();
+    const open = indexedDB.open("inject-getter-db", 1);
+    open.onupgradeneeded = (e) => {
+        const store = e.target.result.createObjectStore("s", { keyPath: "a.b", autoIncrement: true });
+        let calls = 0;
+        const value = { get a() { return ++calls === 1 ? 5 : {}; } };
+        const out = {};
+        try {
+            const add = store.add(value);
+            add.onsuccess = () => { out.error = "none"; };
+            add.onerror = (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                out.error = add.error.name;
+            };
+        } catch (err) {
+            out.error = err.name;
+        }
+        const count = store.count();
+        count.onsuccess = () => {
+            out.count = count.result;
+            state.resolve(out);
+        };
+    };
+    await state.done((out) => {
+        testing.expectEqual("DataError", out.error);
+        testing.expectEqual(0, out.count);
+    });
+}
+</script>
 </body>
