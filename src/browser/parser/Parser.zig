@@ -732,7 +732,7 @@ fn _addAttrsIfMissingCallback(self: *Parser, node: *Node, attributes: h5e.Attrib
     while (attributes.next()) |attr| {
         const name = attr.name.local.slice();
         const value = attr.value.slice();
-        if (try attr_list.putNew(name, value, frame)) {
+        if (try attr_list.putNew(.none, name, value, frame)) {
             // attribute didn't previously exist
             if (std.mem.eql(u8, name, "id") and node.isConnected()) {
                 try frame.addElementId(node._parent.?, element, element.getId().?);

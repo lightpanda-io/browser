@@ -41,8 +41,80 @@ pub const Attribute = @This();
 
 pub const Proto = Node;
 
+// Longest attribute name we store, see List.Entry.
+pub const max_name_len = std.math.maxInt(u20);
+
+// An attribute's namespace. The values that aren't named here index
+// PageGroup.attribute_namespaces.
+pub const Namespace = enum(u12) {
+    none,
+    xlink,
+    xml,
+    xmlns,
+    _,
+
+    const reserved = @typeInfo(Namespace).@"enum".field_names.len;
+    const max_custom = std.math.maxInt(u12) + 1 - reserved;
+
+    // null when no attribute can have this namespace, because it was never
+    // interned.
+    fn find(uri_: ?[]const u8, frame: *const Frame) ?Namespace {
+        const uri = uri_ orelse return .none;
+        return wellKnown(uri) orelse {
+            const index = frame.page_group.attribute_namespaces.getIndex(uri) orelse return null;
+            return fromIndex(index);
+        };
+    }
+
+    pub fn intern(uri_: ?[]const u8, frame: *Frame) !Namespace {
+        const uri = uri_ orelse return .none;
+        if (wellKnown(uri)) |namespace| {
+            return namespace;
+        }
+        const page = frame.page;
+        const namespaces = &page.group.attribute_namespaces;
+        if (namespaces.getIndex(uri)) |index| {
+            return fromIndex(index);
+        }
+        if (namespaces.count() == max_custom) {
+            // No legitimate page gets here. The attribute still works by name.
+            return .none;
+        }
+        const index = namespaces.count();
+        try namespaces.put(page.arena, try page.arena.dupe(u8, uri), {});
+        return fromIndex(index);
+    }
+
+    fn toUri(self: Namespace, frame: *const Frame) ?[]const u8 {
+        return switch (self) {
+            .none => null,
+            .xlink => "http://www.w3.org/1999/xlink",
+            .xml => "http://www.w3.org/XML/1998/namespace",
+            .xmlns => "http://www.w3.org/2000/xmlns/",
+            _ => frame.page_group.attribute_namespaces.keys()[@backingInt(self) - reserved],
+        };
+    }
+
+    fn wellKnown(uri: []const u8) ?Namespace {
+        if (uri.len == 0) {
+            return .none;
+        }
+        inline for (.{ Namespace.xlink, Namespace.xml, Namespace.xmlns }) |namespace| {
+            if (std.mem.eql(u8, uri, comptime namespace.toUri(undefined).?)) {
+                return namespace;
+            }
+        }
+        return null;
+    }
+
+    fn fromIndex(index: usize) Namespace {
+        return @fromBackingInt(@intCast(index + reserved));
+    }
+};
+
 _name: String,
 _value: String,
+_namespace: Namespace = .none,
 _element: ?*Element,
 _proto_canary: if (lp.IS_DEBUG) *Node else void = undefined,
 
@@ -69,11 +141,34 @@ pub fn setValue(self: *Attribute, data_: ?String, frame: *Frame) !void {
         return;
     };
     // this takes ownership of the data
-    try el.setAttribute(self._name, data, frame);
+    try el.setAttributeSafe(self._name, data, frame);
 }
 
-pub fn getNamespaceURI(_: *const Attribute) ?[]const u8 {
-    return null;
+pub fn getNamespaceURI(self: *const Attribute, frame: *const Frame) ?[]const u8 {
+    return self._namespace.toUri(frame);
+}
+
+pub fn getLocalName(self: *const Attribute) []const u8 {
+    return localName(self._name.str(), self._namespace);
+}
+
+pub fn getPrefix(self: *const Attribute) ?[]const u8 {
+    const name = self._name.str();
+    const local_name = self.getLocalName();
+    if (local_name.len == name.len) {
+        return null;
+    }
+    return name[0 .. name.len - local_name.len - 1];
+}
+
+// Without a namespace there's no prefix: setAttribute("a:b") has "a:b" as its
+// local name.
+fn localName(name: []const u8, namespace: Namespace) []const u8 {
+    if (namespace == .none) {
+        return name;
+    }
+    const colon = std.mem.findScalar(u8, name, ':') orelse return name;
+    return name[colon + 1 ..];
 }
 
 pub fn getOwnerElement(self: *const Attribute) ?*Element {
@@ -87,7 +182,9 @@ pub fn getSpecified(_: *const Attribute) bool {
 }
 
 pub fn isEqualNode(self: *const Attribute, other: *const Attribute) bool {
-    return self.getName().eql(other.getName()) and self.getValue().eql(other.getValue());
+    return self._namespace == other._namespace and
+        std.mem.eql(u8, self.getLocalName(), other.getLocalName()) and
+        self.getValue().eql(other.getValue());
 }
 
 pub fn clone(self: *const Attribute, document: *const Node.Document, frame: *Frame) !*Attribute {
@@ -95,6 +192,7 @@ pub fn clone(self: *const Attribute, document: *const Node.Document, frame: *Fra
         ._element = null,
         ._name = self._name,
         ._value = self._value,
+        ._namespace = self._namespace,
     });
 }
 
@@ -107,7 +205,8 @@ pub const JsApi = struct {
     };
 
     pub const name = bridge.accessor(Attribute.getName, null, .{});
-    pub const localName = bridge.accessor(Attribute.getName, null, .{});
+    pub const localName = bridge.accessor(Attribute.getLocalName, null, .{});
+    pub const prefix = bridge.accessor(Attribute.getPrefix, null, .{});
     pub const value = bridge.accessor(Attribute.getValue, Attribute.setValue, .{ .ce_reactions = true });
     pub const namespaceURI = bridge.accessor(Attribute.getNamespaceURI, null, .{});
     pub const ownerElement = bridge.accessor(Attribute.getOwnerElement, null, .{});
@@ -220,6 +319,16 @@ pub const List = struct {
         return self.getOrCreateAttribute(entry, element, frame);
     }
 
+    pub fn getNS(self: *const List, namespace: ?[]const u8, local_name: []const u8, frame: *const Frame) ?String {
+        const entry = self.getEntryNS(namespace, local_name, frame) orelse return null;
+        return .wrap(entry.value());
+    }
+
+    pub fn getAttributeNS(self: *const List, namespace: ?[]const u8, local_name: []const u8, element: *Element, frame: *Frame) !?*Attribute {
+        const entry = self.getEntryNS(namespace, local_name, frame) orelse return null;
+        return try self.getOrCreateAttribute(entry, element, frame);
+    }
+
     // Identity map access: a given (list, name) always yields the same
     // *Attribute until the attribute is removed.
     pub fn getOrCreateAttribute(self: *const List, entry: *const Entry, element: *Element, frame: *Frame) !*Attribute {
@@ -239,6 +348,27 @@ pub const List = struct {
     pub fn putSafe(self: *List, name: String, value: String, element: *Element, frame: *Frame) ![]const u8 {
         const entry = self.getEntryWithNormalizedName(name);
         return self._put(.{ .entry = entry, .normalized = name }, value, element, frame, .dom);
+    }
+
+    // Names are unique in a List. In a browser, an element can have two
+    // attributes with the same qualified name in different namespaces: here,
+    // the last one set replaces the other.
+    pub fn putNS(self: *List, namespace: Namespace, name: String, value: String, element: *Element, frame: *Frame) ![]const u8 {
+        if (self.findEntryNS(namespace, localName(name.str(), namespace))) |entry| {
+            return self._put(.{ .entry = entry, .normalized = .wrap(entry.name()) }, value, element, frame, .dom);
+        }
+
+        const entry = self.getEntryWithNormalizedName(name);
+        if (entry) |e| {
+            e._name_bits.namespace = namespace;
+            if (frame.page_group.attribute_lookup.get(.{ .list = self, .name = e._name_ptr })) |attr| {
+                // putAttribute already detached the Attr it replaces
+                if (attr._element != null) {
+                    attr._namespace = namespace;
+                }
+            }
+        }
+        return self._put(.{ .entry = entry, .normalized = name, .namespace = namespace }, value, element, frame, .dom);
     }
 
     // A style attribute whose change no selector can see.
@@ -280,10 +410,14 @@ pub const List = struct {
                 }
             }
         } else {
+            if (result.normalized.len > max_name_len) {
+                return error.InvalidCharacterError;
+            }
             try self.ensureUnusedCapacity(1, owner);
             entry = &self._entries[self._len];
             entry.* = .init(
                 try canonicalizeName(result.normalized.str(), owner),
+                result.namespace,
                 try owner.dupeString(value.str()),
             );
             self._len += 1;
@@ -324,7 +458,9 @@ pub const List = struct {
             std.debug.assert(attribute._element == null);
         }
 
-        const existing_attribute = try self.getAttribute(attribute._name, element, frame);
+        const entry = self.findEntryNS(attribute._namespace, attribute.getLocalName()) orelse
+            self.getEntryWithNormalizedName(attribute._name);
+        const existing_attribute = if (entry) |e| try self.getOrCreateAttribute(e, element, frame) else null;
         if (existing_attribute) |ea| {
             // Per DOM "replace an attribute": one handle-attribute-changes call
             // with (old, new), not a remove-then-add that would fire two
@@ -333,7 +469,10 @@ pub const List = struct {
             ea._element = null;
         }
 
-        const name = try self.put(attribute._name, attribute._value, element, frame);
+        const name = try self.putNS(attribute._namespace, attribute._name, attribute._value, element, frame);
+        // Its entry's name: when it replaces one with another prefix, that
+        // one's qualified name stays.
+        attribute._name = .wrap(name);
         attribute._element = element;
         attribute.asNode()._owner = element.asNode()._owner;
         const page = frame.page;
@@ -356,14 +495,14 @@ pub const List = struct {
 
     // called form our parser, names already lower-cased
     /// Whether the attribute was added.
-    pub fn putNew(self: *List, name: []const u8, value: []const u8, frame: *Frame) !bool {
+    pub fn putNew(self: *List, namespace: Namespace, name: []const u8, value: []const u8, frame: *Frame) !bool {
         if (try self.getEntry(.wrap(name), frame) != null) {
             // When parsing, if there are duplicate names, it isn't valid, and
             // the first is kept
             return false;
         }
         const len = self._len;
-        if (len == max_cap or name.len > std.math.maxInt(u32) or value.len > std.math.maxInt(u32)) {
+        if (len == max_cap or name.len > max_name_len or value.len > std.math.maxInt(u32)) {
             // Bad input. Drop rather than fail the parse
             return false;
         }
@@ -371,6 +510,7 @@ pub const List = struct {
         try self.ensureUnusedCapacity(1, frame);
         self._entries[len] = .init(
             try canonicalizeName(name, frame),
+            namespace,
             try frame.dupeString(value),
         );
         self._len = len + 1;
@@ -386,6 +526,11 @@ pub const List = struct {
     pub fn deleteSafe(self: *List, name: String, element: *Element, frame: *Frame) void {
         const entry = self.getEntryWithNormalizedName(name) orelse return;
         self._delete(entry, name, element, frame);
+    }
+
+    pub fn deleteNS(self: *List, namespace: ?[]const u8, local_name: []const u8, element: *Element, frame: *Frame) void {
+        const entry = self.getEntryNS(namespace, local_name, frame) orelse return;
+        self._delete(entry, .wrap(entry.name()), element, frame);
     }
 
     fn _delete(self: *List, entry: *Entry, normalized: String, element: *Element, frame: *Frame) void {
@@ -462,6 +607,8 @@ pub const List = struct {
     const NormalizeAndEntry = struct {
         entry: ?*Entry,
         normalized: String,
+        // for a new entry
+        namespace: Namespace = .none,
     };
     fn getEntryAndNormalizedName(self: *const List, name: String, frame: *Frame) !NormalizeAndEntry {
         const normalized =
@@ -478,6 +625,19 @@ pub const List = struct {
         StyleManager.fill_check.attributeRead(name_str);
         for (self._entries[0..self._len]) |*e| {
             if (std.mem.eql(u8, e.name(), name_str)) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    fn getEntryNS(self: *const List, namespace: ?[]const u8, local_name: []const u8, frame: *const Frame) ?*Entry {
+        return self.findEntryNS(Namespace.find(namespace, frame) orelse return null, local_name);
+    }
+
+    fn findEntryNS(self: *const List, namespace: Namespace, local_name: []const u8) ?*Entry {
+        for (self._entries[0..self._len]) |*e| {
+            if (e._name_bits.namespace == namespace and std.mem.eql(u8, e.localName(), local_name)) {
                 return e;
             }
         }
@@ -508,20 +668,31 @@ pub const List = struct {
     pub const Entry = struct {
         _name_ptr: [*]const u8,
         _value_ptr: [*]const u8,
-        _name_len: u32,
+        _name_bits: NameBits,
         _value_len: u32,
 
-        fn init(canonical_name: []const u8, value_: []const u8) Entry {
+        // An attribute name is never close to 4GB, so the namespace fits in the
+        // same 4 bytes. The length comes first: reading it is a single mask.
+        const NameBits = packed struct(u32) {
+            len: u20,
+            namespace: Namespace,
+        };
+
+        fn init(canonical_name: []const u8, namespace: Namespace, value_: []const u8) Entry {
             return .{
                 ._name_ptr = canonical_name.ptr,
                 ._value_ptr = value_.ptr,
-                ._name_len = @intCast(canonical_name.len),
+                ._name_bits = .{ .len = @intCast(canonical_name.len), .namespace = namespace },
                 ._value_len = @intCast(value_.len),
             };
         }
 
         pub fn name(self: *const Entry) []const u8 {
-            return self._name_ptr[0..self._name_len];
+            return self._name_ptr[0..self._name_bits.len];
+        }
+
+        pub fn localName(self: *const Entry) []const u8 {
+            return Attribute.localName(self.name(), self._name_bits.namespace);
         }
 
         pub fn value(self: *const Entry) []const u8 {
@@ -536,7 +707,10 @@ pub const List = struct {
         /// Returns true if 2 entries are equal. Names can't be compared by
         /// pointer alone: the entries can belong to different frames.
         pub fn eql(self: *const Entry, other: *const Entry) bool {
-            if (self._name_ptr != other._name_ptr and !std.mem.eql(u8, self.name(), other.name())) {
+            if (self._name_bits.namespace != other._name_bits.namespace) {
+                return false;
+            }
+            if (self._name_ptr != other._name_ptr and !std.mem.eql(u8, self.localName(), other.localName())) {
                 return false;
             }
             return std.mem.eql(u8, self.value(), other.value());
@@ -553,6 +727,7 @@ pub const List = struct {
                 // Attribute can wrap them without duping.
                 ._name = .wrap(self.name()),
                 ._value = .wrap(self.value()),
+                ._namespace = self._name_bits.namespace,
             });
         }
     };
@@ -664,7 +839,7 @@ pub const NamedNodeMap = struct {
     }
 
     fn getByNameNS(self: *const NamedNodeMap, namespace: ?[]const u8, local_name: String, frame: *Frame) !?*Attribute {
-        return self._element.getAttributeNodeNS(namespace, local_name, frame);
+        return self.list().getAttributeNS(namespace, local_name.str(), self._element, frame);
     }
 
     pub fn set(self: *const NamedNodeMap, attribute: *Attribute, frame: *Frame) !?*Attribute {
@@ -680,7 +855,9 @@ pub const NamedNodeMap = struct {
     }
 
     fn removeByNameNS(self: *const NamedNodeMap, namespace: ?[]const u8, local_name: String, frame: *Frame) !?*Attribute {
-        return self.removeByName(try self._element.attributeNameNS(namespace, local_name, frame), frame);
+        const attr = (try self.getByNameNS(namespace, local_name, frame)) orelse return null;
+        self.list().deleteNS(namespace, local_name.str(), self._element, frame);
+        return attr;
     }
 
     pub const JsApi = struct {
@@ -725,7 +902,6 @@ pub const NamedNodeMap = struct {
         pub const getNamedItem = bridge.function(NamedNodeMap.getByName, .{});
         pub const getNamedItemNS = bridge.function(NamedNodeMap.getByNameNS, .{});
         pub const setNamedItem = bridge.function(NamedNodeMap.set, .{ .ce_reactions = true });
-        // Attributes don't carry a namespace, so this is setNamedItem.
         pub const setNamedItemNS = bridge.function(NamedNodeMap.set, .{ .ce_reactions = true });
         pub const removeNamedItem = bridge.function(NamedNodeMap.removeByName, .{ .ce_reactions = true });
         pub const removeNamedItemNS = bridge.function(NamedNodeMap.removeByNameNS, .{ .ce_reactions = true });

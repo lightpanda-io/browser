@@ -746,39 +746,9 @@ pub fn getAttributeNS(
     self: *const Element,
     namespace_: ?[]const u8,
     local_name: String,
-    frame: *Frame,
-) !?String {
-    return self.getAttribute(try self.attributeNameNS(namespace_, local_name, frame), frame);
-}
-
-// The stored name a namespaced lookup resolves to. We don't really support
-// namespaces, but if the namespace has a fixed prefix and the prefixed
-// attribute exists, that's the one.
-pub fn attributeNameNS(self: *const Element, namespace_: ?[]const u8, local_name: String, frame: *Frame) !String {
-    if (namespace_) |namespace| {
-        if (try prefixedAttributeName(namespace, local_name.str(), frame)) |prefixed| {
-            if (try self.hasAttribute(.wrap(prefixed), frame)) {
-                return .wrap(prefixed);
-            }
-        }
-    }
-    return local_name;
-}
-
-fn prefixedAttributeName(namespace: []const u8, local_name: []const u8, frame: *Frame) !?[]const u8 {
-    const prefix = blk: {
-        if (std.mem.eql(u8, namespace, "http://www.w3.org/1999/xlink")) {
-            break :blk "xlink";
-        }
-        if (std.mem.eql(u8, namespace, "http://www.w3.org/XML/1998/namespace")) {
-            break :blk "xml";
-        }
-        if (std.mem.eql(u8, namespace, "http://www.w3.org/2000/xmlns/")) {
-            break :blk "xmlns";
-        }
-        return null;
-    };
-    return try frame.local_arena.print("{s}:{s}", .{ prefix, local_name });
+    frame: *const Frame,
+) ?String {
+    return self._attributes.getNS(namespace_, local_name.str(), frame);
 }
 
 pub fn getAttributeSafe(self: *const Element, name: String) ?[]const u8 {
@@ -794,9 +764,9 @@ pub fn hasAttributeNS(
     self: *const Element,
     namespace_: ?[]const u8,
     local_name: String,
-    frame: *Frame,
-) !bool {
-    return try self.getAttributeNS(namespace_, local_name, frame) != null;
+    frame: *const Frame,
+) bool {
+    return self.getAttributeNS(namespace_, local_name, frame) != null;
 }
 
 pub fn hasAttributeSafe(self: *const Element, name: String) bool {
@@ -928,7 +898,7 @@ pub fn getAttributeNode(self: *Element, name: String, frame: *Frame) !?*Attribut
 }
 
 pub fn getAttributeNodeNS(self: *Element, namespace_: ?[]const u8, local_name: String, frame: *Frame) !?*Attribute {
-    return self.getAttributeNode(try self.attributeNameNS(namespace_, local_name, frame), frame);
+    return self._attributes.getAttributeNS(namespace_, local_name.str(), self, frame);
 }
 
 pub fn setAttribute(self: *Element, name: String, value: String, frame: *Frame) !void {
@@ -943,20 +913,9 @@ pub fn setAttributeNS(
     value: String,
     frame: *Frame,
 ) !void {
-    const local_start = if (std.mem.findScalarPos(u8, qualified_name, 0, ':')) |idx| blk: {
-        if (idx == 0 or idx == qualified_name.len - 1) {
-            // cannot be at the start or end of the qname
-            return error.InvalidCharacterError;
-        }
-        if (std.mem.findScalarPos(u8, qualified_name, idx + 1, ':') != null) {
-            // and can only have one
-            return error.InvalidCharacterError;
-        }
-        break :blk idx + 1;
-    } else 0;
-
-    const attr_name = if (namespace_ != null) qualified_name else qualified_name[local_start..];
-    return self.setAttribute(.wrap(attr_name), value, frame);
+    const extracted = try Node.Document.validateAndExtract(namespace_, qualified_name, .attribute);
+    const namespace: Attribute.Namespace = try .intern(extracted.namespace, frame);
+    _ = try self._attributes.putNS(namespace, .wrap(qualified_name), value, self, frame);
 }
 
 pub fn setAttributeSafe(self: *Element, name: String, value: String, frame: *Frame) !void {
@@ -1084,8 +1043,8 @@ pub fn removeAttribute(self: *Element, name: String, frame: *Frame) !void {
     return self._attributes.delete(name, self, frame);
 }
 
-pub fn removeAttributeNS(self: *Element, namespace_: ?[]const u8, local_name: String, frame: *Frame) !void {
-    return self.removeAttribute(try self.attributeNameNS(namespace_, local_name, frame), frame);
+pub fn removeAttributeNS(self: *Element, namespace_: ?[]const u8, local_name: String, frame: *Frame) void {
+    self._attributes.deleteNS(namespace_, local_name.str(), self, frame);
 }
 
 pub fn removeAttributeSafe(self: *Element, name: String, frame: *Frame) void {
@@ -1113,7 +1072,7 @@ pub fn removeAttributeNode(self: *Element, attr: *Attribute, frame: *Frame) !*At
     if (attr._element == null or attr._element.? != self) {
         return error.NotFound;
     }
-    try self.removeAttribute(attr._name, frame);
+    self.removeAttributeSafe(attr._name, frame);
     attr._element = null;
     return attr;
 }

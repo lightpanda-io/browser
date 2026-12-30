@@ -460,22 +460,20 @@ fn createElementNode(self: *Document, ns: Element.Namespace, name: []const u8) !
 
 fn createAttribute(self: *const Document, name: String.Global, frame: *Frame) !?*Element.Attribute {
     try Element.Attribute.validateAttributeName(name.str);
+    const lowercase = self._type == .html and Element.Attribute.needsLowerCasing(name.str.str());
     return frame._factory.node(self, Element.Attribute{
-        ._name = name.str,
+        ._name = if (lowercase) try Element.Attribute.normalizeNameForLookupAlloc(frame.page_arena, name.str) else name.str,
         ._value = String.empty,
         ._element = null,
     });
 }
 
-pub fn createAttributeNS(self: *const Document, namespace: []const u8, name: String.Global, frame: *Frame) !?*Element.Attribute {
-    if (std.mem.eql(u8, namespace, "http://www.w3.org/1999/xhtml") == false) {
-        log.debug(.not_implemented, "document.createAttributeNS", .{ .namespace = namespace });
-    }
-
-    try Element.Attribute.validateAttributeName(name.str);
+pub fn createAttributeNS(self: *const Document, namespace: ?[]const u8, name: String.Global, frame: *Frame) !?*Element.Attribute {
+    const extracted = try validateAndExtract(namespace, name.str.str(), .attribute);
     return frame._factory.node(self, Element.Attribute{
         ._name = name.str,
         ._value = String.empty,
+        ._namespace = try .intern(extracted.namespace, frame),
         ._element = null,
     });
 }

@@ -456,14 +456,16 @@
 
     const attr = document.createAttribute('data-n');
     attr.value = '1';
-    testing.diverges('Chrome: setAttribute("xlink:href") has a null namespace; we match it by its xlink: prefix', () => {
-      const plain = document.createElement('div');
-      plain.setAttribute('xlink:href', '#b');
-      testing.expectEqual('#b', plain.getAttributeNodeNS(XLINK, 'href').value);
-      testing.expectEqual('#b', plain.getAttributeNS(XLINK, 'href'));
-      plain.removeAttributeNS(XLINK, 'href');
-      testing.expectEqual(false, plain.hasAttribute('xlink:href'));
-    });
+    // The namespace is set when the attribute is created: setAttribute has none,
+    // whatever the name looks like.
+    const plain = document.createElement('div');
+    plain.setAttribute('xlink:href', '#b');
+    testing.expectEqual(null, plain.getAttributeNS(XLINK, 'href'));
+    testing.expectEqual(null, plain.getAttributeNodeNS(XLINK, 'href'));
+    testing.expectEqual('#b', plain.getAttributeNS(null, 'xlink:href'));
+    testing.expectEqual('xlink:href', plain.getAttributeNode('xlink:href').localName);
+    plain.removeAttributeNS(XLINK, 'href');
+    testing.expectEqual(true, plain.hasAttribute('xlink:href'));
 
     testing.expectEqual(null, el.setAttributeNodeNS(attr));
     testing.expectEqual(el, attr.ownerElement);
@@ -477,6 +479,167 @@
 
     testing.expectEqual(null, attrs.setNamedItemNS(attr));
     testing.expectEqual('1', el.getAttribute('data-n'));
+  }
+</script>
+
+<script id=namespacedMatching>
+  {
+    // Matched on namespace + local name, whatever the prefix
+    const el = document.createElement('div');
+    el.setAttribute('id', 'plain');
+    el.setAttributeNS('urn:u', 'u:id', 'one');
+    el.setAttributeNS('urn:v', 'v:id', 'two');
+
+    testing.expectEqual('plain', el.getAttributeNS(null, 'id'));
+    testing.expectEqual('plain', el.getAttributeNS('', 'id'));
+    testing.expectEqual('one', el.getAttributeNS('urn:u', 'id'));
+    testing.expectEqual('two', el.getAttributeNS('urn:v', 'id'));
+    testing.expectEqual(null, el.getAttributeNS('urn:w', 'id'));
+    testing.expectEqual(null, el.getAttributeNS(null, 'u:id'));
+    testing.expectEqual(null, el.getAttributeNS('urn:u', 'u:id'));
+    testing.expectEqual('one', el.getAttribute('u:id'));
+
+    testing.expectEqual(true, el.hasAttributeNS('urn:u', 'id'));
+    testing.expectEqual(false, el.hasAttributeNS('urn:w', 'id'));
+
+    // The existing attribute is updated and keeps its qualified name
+    el.setAttributeNS('urn:u', 'other:id', 'three');
+    testing.expectEqual(3, el.attributes.length);
+    testing.expectEqual('three', el.getAttribute('u:id'));
+    testing.expectEqual(false, el.hasAttribute('other:id'));
+
+    // setAttribute goes by qualified name and leaves the namespace alone
+    el.setAttribute('u:id', 'four');
+    testing.expectEqual('four', el.getAttributeNS('urn:u', 'id'));
+
+    el.removeAttributeNS('urn:w', 'id');
+    testing.expectEqual(3, el.attributes.length);
+    el.removeAttributeNS('urn:u', 'id');
+    testing.expectEqual(['id', 'v:id'], el.getAttributeNames());
+    testing.expectEqual('plain', el.id);
+  }
+</script>
+
+<script id=namespacedAttr>
+  {
+    const el = document.createElement('div');
+    el.setAttributeNS('urn:u', 'u:name', '1');
+    el.setAttribute('title', 't');
+
+    const attr = el.getAttributeNodeNS('urn:u', 'name');
+    testing.expectEqual('u:name', attr.name);
+    testing.expectEqual('name', attr.localName);
+    testing.expectEqual('u', attr.prefix);
+    testing.expectEqual('urn:u', attr.namespaceURI);
+    testing.expectEqual(attr, el.getAttributeNode('u:name'));
+    testing.expectEqual(attr, el.attributes.getNamedItemNS('urn:u', 'name'));
+    testing.expectEqual(null, el.attributes.getNamedItemNS(null, 'name'));
+
+    const title = el.getAttributeNode('title');
+    testing.expectEqual('title', title.localName);
+    testing.expectEqual(null, title.prefix);
+    testing.expectEqual(null, title.namespaceURI);
+
+    // Clones keep it, detached Attrs too
+    const clone = el.cloneNode();
+    testing.expectEqual('1', clone.getAttributeNS('urn:u', 'name'));
+    testing.expectEqual(true, clone.isEqualNode(el));
+    testing.expectEqual('urn:u', attr.cloneNode().namespaceURI);
+
+    const other = document.createElement('div');
+    other.setAttribute('u:name', '1');
+    other.setAttribute('title', 't');
+    testing.expectEqual(false, other.isEqualNode(el));
+    testing.expectEqual(false, other.getAttributeNode('u:name').isEqualNode(attr));
+
+    testing.expectEqual(attr, el.attributes.removeNamedItemNS('urn:u', 'name'));
+    testing.expectEqual(null, attr.ownerElement);
+    testing.expectEqual('urn:u', attr.namespaceURI);
+    testing.expectEqual(['title'], el.getAttributeNames());
+  }
+</script>
+
+<script id=createAttributeNS>
+  {
+    const attr = document.createAttributeNS('urn:u', 'u:Name');
+    testing.expectEqual('u:Name', attr.name);
+    testing.expectEqual('Name', attr.localName);
+    testing.expectEqual('urn:u', attr.namespaceURI);
+    testing.expectEqual(null, document.createAttributeNS(null, 'a').namespaceURI);
+    testing.expectEqual(null, document.createAttributeNS('', 'a').namespaceURI);
+    testing.withError((err) => {
+      testing.expectEqual('NamespaceError', err.name);
+    }, () => document.createAttributeNS(null, 'a:b'));
+
+    // The *NS methods are case-sensitive, even on an HTML element
+    const el = document.createElement('div');
+    attr.value = '1';
+    testing.expectEqual(null, el.setAttributeNodeNS(attr));
+    testing.expectEqual('1', el.getAttributeNS('urn:u', 'Name'));
+    testing.expectEqual(null, el.getAttributeNS('urn:u', 'name'));
+    testing.expectEqual(attr, el.getAttributeNodeNS('urn:u', 'Name'));
+
+    attr.value = '2';
+    testing.expectEqual(1, el.attributes.length);
+    testing.expectEqual('2', el.getAttributeNS('urn:u', 'Name'));
+
+    // Replaced by namespace + local name
+    const replacement = document.createAttributeNS('urn:u', 'u:Name');
+    replacement.value = '3';
+    testing.expectEqual(attr, el.attributes.setNamedItemNS(replacement));
+    testing.expectEqual(null, attr.ownerElement);
+    testing.expectEqual('3', el.getAttributeNS('urn:u', 'Name'));
+
+    testing.expectEqual(replacement, el.removeAttributeNode(replacement));
+    testing.expectEqual(0, el.attributes.length);
+
+    // createAttribute lowercases in an HTML document
+    const lower = document.createAttribute('Data-X');
+    testing.expectEqual('data-x', lower.name);
+    el.setAttributeNode(lower);
+    testing.expectEqual(lower, el.getAttributeNode('data-x'));
+    testing.expectEqual(lower, el.removeAttributeNode(lower));
+  }
+</script>
+
+<script id=attributeLimits>
+  {
+    const el = document.createElement('div');
+    const longest = 'a'.repeat(2 ** 20 - 1);
+    el.setAttribute(longest, '1');
+    testing.expectEqual('1', el.getAttribute(longest));
+    testing.diverges('Chrome has no limit on the length of a name or on the number of namespaces', () => {
+      testing.expectError('InvalidCharacterError', () => el.setAttribute(longest + 'a', '2'));
+
+      // Past the limit, an attribute still works by qualified name
+      for (let i = 0; i < 4100; i++) {
+        el.setAttributeNS('urn:n' + i, 'n:a', i);
+      }
+      testing.expectEqual('4099', el.getAttribute('n:a'));
+      testing.expectEqual(null, el.getAttributeNode('n:a').namespaceURI);
+    });
+    // Known namespaces aren't affected
+    el.setAttributeNS('urn:n0', 'n:b', 'b');
+    testing.expectEqual('b', el.getAttributeNS('urn:n0', 'b'));
+  }
+</script>
+
+<svg id=parsed-svg><use xlink:href="#i" xml:lang="en" width="1"></use></svg>
+<div id=parsed-html xlink:href="#i"></div>
+<script id=parsedNamespaces>
+  {
+    const XLINK = 'http://www.w3.org/1999/xlink';
+    const use = $('#parsed-svg').firstChild;
+    testing.expectEqual('#i', use.getAttributeNS(XLINK, 'href'));
+    testing.expectEqual(XLINK, use.getAttributeNode('xlink:href').namespaceURI);
+    testing.expectEqual('en', use.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang'));
+    testing.expectEqual('1', use.getAttributeNS(null, 'width'));
+    testing.expectEqual(null, use.getAttributeNS(null, 'href'));
+
+    // Only foreign elements get namespaced attributes from the HTML parser
+    const div = $('#parsed-html');
+    testing.expectEqual(null, div.getAttributeNS(XLINK, 'href'));
+    testing.expectEqual('xlink:href', div.getAttributeNode('xlink:href').localName);
   }
 </script>
 

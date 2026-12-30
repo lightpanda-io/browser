@@ -61,8 +61,8 @@
   testing.expectEqual('#runtime', use3.getAttribute('xlink:href'));
 
   // Not asserted: a namespace-less setAttribute('xlink:href') is a literal
-  // attribute browsers don't reflect, but attributes here have no namespace
-  // so it is indistinguishable from the xlink one and does reflect.
+  // attribute browsers don't reflect, but href is looked up by qualified name
+  // here, so it does reflect.
 
   // No href attribute at all: set writes to href.
   const link = $('#link1');

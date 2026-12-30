@@ -538,6 +538,40 @@
 }
 </script>
 
+<script id=xml-attribute-namespaces>
+{
+  const doc = new DOMParser().parseFromString(
+    '<mvc:View xmlns:mvc="sap.ui.core.mvc" xmlns="sap.m" xmlns:u="urn:u" id="view" u:id="other" U:x="1" xmlns:U="urn:big"><Input u:id="only"/></mvc:View>', 'text/xml');
+  const view = doc.documentElement;
+  testing.expectEqual('view', view.getAttributeNS(null, 'id'));
+  testing.expectEqual('other', view.getAttributeNS('urn:u', 'id'));
+  testing.expectEqual(null, view.getAttributeNS('sap.m', 'id'));
+  testing.expectEqual('1', view.getAttributeNS('urn:big', 'x'));
+  testing.expectEqual(null, view.getAttributeNS('urn:u', 'x'));
+
+  const attr = view.getAttributeNode('u:id');
+  testing.expectEqual('id', attr.localName);
+  testing.expectEqual('u', attr.prefix);
+  testing.expectEqual('urn:u', attr.namespaceURI);
+  testing.expectEqual('http://www.w3.org/2000/xmlns/', view.getAttributeNode('xmlns').namespaceURI);
+  testing.expectEqual('sap.m', view.getAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns'));
+
+  // The default namespace doesn't apply to attributes
+  const input = view.firstChild;
+  testing.expectEqual(null, input.getAttributeNS(null, 'id'));
+  testing.expectEqual(false, input.hasAttributeNS('sap.m', 'id'));
+
+  // Fixed at creation: moving the element out of the declaration's scope
+  // changes nothing, and neither does importing it.
+  view.removeChild(input);
+  testing.expectEqual('only', input.getAttributeNS('urn:u', 'id'));
+  const imported = document.importNode(input, true);
+  document.body.appendChild(imported);
+  testing.expectEqual('only', imported.getAttributeNS('urn:u', 'id'));
+  imported.remove();
+}
+</script>
+
 <script id=xml-cdata-nodes>
 {
   const p = new DOMParser();
