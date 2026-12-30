@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .column { display: flex; flex-direction: column; width: 200px; height: 100px }
+  .declared { height: 90px }
+  .rigid { height: 60px; flex-shrink: 0 }
+</style>
+<body></body>
+
+<script>
+  // The first item shrinks out of the overflow, no further than its content
+  function column() {
+    document.body.innerHTML = '<div class=column><div class=declared><div id=content style="height: 10px"></div></div><div class=rigid></div></div>';
+    return document.querySelector('.declared');
+  }
+  function measure() {
+    const [item, rigid] = document.querySelector('.column').children;
+    const column = item.parentNode;
+    return `${item.offsetHeight} ${rigid.getBoundingClientRect().top - column.getBoundingClientRect().top} ${column.scrollHeight}`;
+  }
+</script>
+
+<script id=content_height_written>
+{
+  column();
+  testing.expectEqual('40 40 100', measure());
+  const content = document.getElementById('content');
+  content.style.height = '70px';
+  testing.expectEqual('70 70 130', measure());
+  // No taller than the height it declares
+  content.style.height = '200px';
+  testing.expectEqual(90, document.querySelector('.declared').offsetHeight);
+  content.style.height = '10px';
+  testing.expectEqual('40 40 100', measure());
+}
+</script>
+
+<script id=content_moved>
+{
+  const item = column();
+  testing.expectEqual('40 40 100', measure());
+  const added = document.createElement('div');
+  added.style.height = '60px';
+  item.appendChild(added);
+  testing.expectEqual('70 70 130', measure());
+  added.remove();
+  testing.expectEqual('40 40 100', measure());
+}
+</script>

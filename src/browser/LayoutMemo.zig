@@ -98,7 +98,9 @@ pub const Entry = struct {
         // layout.escapingChild), until a change under it
         top_margin: Escape = .unknown,
         bottom_margin: Escape = .unknown,
-        _: u1 = 0,
+        // A flex column's item sized from its content's height, even with a
+        // declared one: its automatic minimum (see setCacheItemHeight)
+        sized_by_content: bool = false,
     };
 
     const Heights = packed struct(u8) {
@@ -524,6 +526,7 @@ pub fn setCacheItemHeight(self: *LayoutMemo, el: *Element, height: f64, content:
     }
     entry.put(.box_height, height);
     entry.heights.fixed = content == false;
+    entry.marks.sized_by_content = content;
     entry.heights.definite = .yes;
 }
 
@@ -842,7 +845,7 @@ pub fn heightWritten(self: *LayoutMemo, el: *Element) void {
         // html and body take the document's height, so they never stop it,
         // nor does a display: contents parent: its children are its box
         // parent's (see layout.throughBox)
-        if (parent.isRootContainer() == false and sm.generatesBox(parent) and (entry.fixedHeight() or (parent.getElementAxis(sm.frame, .height).explicit and sm.hasSizedBasis(parent) == false))) {
+        if (parent.isRootContainer() == false and sm.generatesBox(parent) and (entry.fixedHeight() or (entry.marks.sized_by_content == false and parent.getElementAxis(sm.frame, .height).explicit and sm.hasSizedBasis(parent) == false))) {
             return;
         }
         self.boxHeightChanged(parent, entry);
@@ -949,7 +952,8 @@ pub fn boxesMoved(self: *LayoutMemo, parent: *Element, index: ?u32, at: ?*Node, 
         // body take the document's height, so they never stop it.
         if (heights and el.isRootContainer() == false) {
             const fixed = if (entry_) |entry| entry.fixedHeight() else false;
-            if (fixed or sm.memoizedHeightDeclared(el)) {
+            const by_content = if (entry_) |entry| entry.marks.sized_by_content else false;
+            if (fixed or (by_content == false and sm.memoizedHeightDeclared(el))) {
                 heights = false;
             }
         }
