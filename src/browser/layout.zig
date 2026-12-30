@@ -3790,8 +3790,12 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
             }
         }
     }
+    // A column whose own height follows its content measured all of theirs
+    const follows = style_manager.layout_memo.heightIsFixed(column) == false;
     for (items.items) |item| {
-        style_manager.layout_memo.setCacheItemHeight(item.el, @max(0, item.size), item.content);
+        style_manager.layout_memo.setCacheItemHeight(item.el, @max(0, item.size), item.content or follows);
+        // All of them, not only the one whose read sized the column
+        style_manager.layout_memo.setHeightFrom(item.el, column);
     }
     return true;
 }
