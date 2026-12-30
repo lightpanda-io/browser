@@ -1805,6 +1805,62 @@ test "cdp.Fetch: Fetch.disable releases the paused requests" {
     try expectPauseReleasedBy(.{ .id = 2, .method = "Fetch.disable", .sessionId = "SID-RP" });
 }
 
+test "cdp.Fetch: Fetch.disable releases a paused synchronous request" {
+    inline for ([_][]const u8{ "Request", "Response" }) |stage| {
+        var ctx = try testing.context();
+        defer ctx.deinit();
+        const bc = try ctx.loadBrowserContext(.{ .id = "BID-SW", .session_id = "SID-SW" });
+        try enablePageFetch(&ctx, stage);
+
+        try ctx.queueMessage(.{ .id = 2, .method = "Fetch.disable", .sessionId = "SID-SW" });
+        try expectSyncFetchCompletes(&ctx, bc);
+        try ctx.expectSentResult(null, .{ .id = 2 });
+    }
+}
+
+test "cdp.Fetch: Fetch.enable and Fetch.disable keep their order during a synchronous request" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-SW", .session_id = "SID-SW" });
+    try enablePageFetch(&ctx, "Request");
+
+    try ctx.queueMessage(.{ .id = 2, .method = "Fetch.enable", .sessionId = "SID-SW" });
+    try ctx.queueMessage(.{ .id = 3, .method = "Fetch.disable", .sessionId = "SID-SW" });
+    try expectSyncFetchCompletes(&ctx, bc);
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try testing.expectEqual(null, (try testing.firstTarget(bc)).fetch_session_id);
+}
+
+// A blocking script, a stylesheet or a sync XHR: the fetch pumps the inbox
+// itself until it completes, so the commands are queued before it starts.
+fn expectSyncFetchCompletes(ctx: anytype, bc: *CDP.BrowserContext) !void {
+    const client = &bc.cdp.browser.http_client;
+    // else a request that's never released hangs the test
+    client.setWaitDeadline(lp.datetime.milliTimestamp(.boot) + 5000);
+    defer client.setWaitDeadline(null);
+
+    const transfer = try client.newRequest(.{
+        .frame_id = (try bc.session.createPage()).frame_id,
+        .loader_id = 7,
+        .method = .GET,
+        .url = "http://127.0.0.1:9582/xhr",
+        .origin = (try testing.firstTarget(bc)).security_origin,
+        .credentials_mode = .omit,
+        .request_mode = .no_cors,
+        .resource_type = .script,
+        .notification = bc.session.notification,
+        .shutdown_callback = HttpClient.noopShutdown,
+    }, null);
+    var response = try transfer.submitSync(.{});
+    defer response.deinit();
+
+    try testing.expectEqual(200, response.status);
+    try testing.expectEqualSlices(u8, repeat("1234567890", 10), response.body.items());
+    try testing.expectEqual(0, client.intercepted);
+    try ctx.expectSentEvent("Fetch.requestPaused", .{ .requestId = "INT-0000000001" }, .{ .session_id = "SID-SW" });
+}
+
 fn enableAuthHandling(ctx: anytype) !void {
     try ctx.processMessage(.{
         .id = 1,

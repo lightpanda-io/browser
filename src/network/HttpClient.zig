@@ -1830,7 +1830,12 @@ fn isTerminal(msg: *Inbox.Message) bool {
 }
 
 fn isFetchInterceptionMethod(method: []const u8) bool {
-    return std.mem.eql(u8, method, "Fetch.continueRequest") or
+    // If we're going to allow Fetch.disable (which we we should), then we kind
+    // of need to allow Fetch.enable to make sure they are processed in the
+    // intended order.
+    return std.mem.eql(u8, method, "Fetch.enable") or
+        std.mem.eql(u8, method, "Fetch.disable") or
+        std.mem.eql(u8, method, "Fetch.continueRequest") or
         std.mem.eql(u8, method, "Fetch.continueResponse") or
         std.mem.eql(u8, method, "Fetch.getResponseBody") or
         std.mem.eql(u8, method, "Fetch.failRequest") or
@@ -5377,6 +5382,8 @@ const AdBlocker = @import("adblock/AdBlocker.zig");
 var test_network: Network = undefined;
 
 test "HttpClient: isFetchInterceptionMethod matches the Fetch interception methods" {
+    try testing.expect(isFetchInterceptionMethod("Fetch.enable"));
+    try testing.expect(isFetchInterceptionMethod("Fetch.disable"));
     try testing.expect(isFetchInterceptionMethod("Fetch.continueRequest"));
     try testing.expect(isFetchInterceptionMethod("Fetch.continueResponse"));
     try testing.expect(isFetchInterceptionMethod("Fetch.getResponseBody"));
@@ -5387,8 +5394,6 @@ test "HttpClient: isFetchInterceptionMethod matches the Fetch interception metho
 
 test "HttpClient: isFetchInterceptionMethod rejects unrelated methods" {
     try testing.expect(!isFetchInterceptionMethod(""));
-    try testing.expect(!isFetchInterceptionMethod("Fetch.enable"));
-    try testing.expect(!isFetchInterceptionMethod("Fetch.disable"));
     try testing.expect(!isFetchInterceptionMethod("Page.navigate"));
     try testing.expect(!isFetchInterceptionMethod("Runtime.evaluate"));
     // strict-equality check: a prefix of a valid name must not match
@@ -5433,6 +5438,8 @@ test "HttpClient: allowDuringSyncWait allows only Fetch interception CDP methods
     var raw_buf: [16]u8 = undefined;
 
     inline for ([_][]const u8{
+        "Fetch.enable",
+        "Fetch.disable",
         "Fetch.continueRequest",
         "Fetch.failRequest",
         "Fetch.fulfillRequest",
@@ -5460,8 +5467,7 @@ test "HttpClient: allowDuringSyncWait denies non-Fetch CDP methods" {
         "Page.navigate",
         "Runtime.evaluate",
         "Target.createTarget",
-        "Fetch.enable",
-        "Fetch.disable",
+        "Target.detachFromTarget",
         "",
     }) |method| {
         var msg = Inbox.Message{
