@@ -36,11 +36,20 @@ which lives in the same frame.
 
   // A worker the document started, which goes away with it.
   const worker_url = new URL('../worker/echo-worker.js', location.href).href;
-  const old_worker = new iframe.contentWindow.Worker(worker_url);
-  before.worker_echo = await new Promise((r) => {
-    old_worker.onmessage = (e) => r(e.data.echo);
-    old_worker.postMessage('ping');
-  });
+  let old_worker;
+  // Chrome sometimes never starts a worker created from an iframe: try another.
+  while (true) {
+    old_worker = new iframe.contentWindow.Worker(worker_url);
+    before.worker_echo = await new Promise((r) => {
+      old_worker.onmessage = (e) => r(e.data.echo);
+      old_worker.postMessage('ping');
+      setTimeout(r, 300);
+    });
+    if (before.worker_echo !== undefined) {
+      break;
+    }
+    old_worker.terminate();
+  }
 
   loaded = onceLoad(iframe);
   iframe.src = 'support/win_b.html';
