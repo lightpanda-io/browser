@@ -24,7 +24,8 @@
       testing.expectEqual(0, doc.querySelectorAll('script').length);
       const imgs = doc.querySelectorAll('img');
       testing.expectEqual(1, imgs.length);
-      testing.expectEqual(url, imgs[0].getAttribute('src'));
+      // Navigation parses the URL, so the fragment comes back percent-encoded.
+      testing.expectEqual('http://127.0.0.1:9582/images/small.png#%22%3E%3Cscript%3Eparent.injected=1%3C/script%3E&amp;', imgs[0].getAttribute('src'));
     });
   }
 </script>

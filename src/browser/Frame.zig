@@ -1069,10 +1069,6 @@ pub fn scheduleNavigation(self: *Frame, request_url: []const u8, opts: NavigateO
 // frame that it's acting on.
 fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url: []const u8, opts: NavigateOpts, nt: Navigation) !void {
     const resolved_url, const is_about_something = blk: {
-        if (URL.isCompleteHTTPUrl(request_url)) {
-            break :blk .{ try arena.dupeSentinel(u8, request_url, 0), false };
-        }
-
         if (URL.isAboutBlank(request_url)) {
             // navigate will handle this special case
             break :blk .{ try URL.resolve(arena.allocator(), "", request_url, .{}), true };
@@ -1083,8 +1079,6 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
             break :blk .{ "about:srcdoc", true };
         }
 
-        // request_url isn't a "complete" URL, so it has to be resolved with the
-        // originator's base.
         const u = try URL.resolve(
             arena.allocator(),
             originator.navigationBase(),
