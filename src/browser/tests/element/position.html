@@ -1279,9 +1279,16 @@
     testing.expectEqual(200, second.offsetWidth, css);
     row.remove();
   }
-  for (const css of ['flex: 0 1 auto', 'flex: auto', 'flex-shrink: 2']) {
+  for (const css of ['flex: 0 1 auto', 'flex: auto']) {
     const { row, first } = pair(css, '');
     testing.expectEqual(300, first.offsetWidth, css);
+    row.remove();
+  }
+  // A larger flex-shrink gives up more of the overflow: twice the other's
+  {
+    const { row, first, second } = pair('flex-shrink: 2', '');
+    testing.expectEqual(267, first.offsetWidth);
+    testing.expectEqual(333, second.offsetWidth);
     row.remove();
   }
 
