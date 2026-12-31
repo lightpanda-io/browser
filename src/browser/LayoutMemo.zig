@@ -50,6 +50,8 @@ unscoped_sizing: bool = false,
 line_resume: ?LineResume = null,
 // The last wrapping row's line layout.zig measured whole, see WrapLine
 wrap_line: ?WrapLine = null,
+// The columns of the last sized grids read, latest first (see SizedColumns)
+sized_columns: [4]?SizedColumns = @splat(null),
 // Where layout.zig's last walk of a block flow stopped beside a float
 flow_resume: ?FlowResume = null,
 origin_memo: ?OriginMemo = null,
@@ -185,6 +187,16 @@ const LineResume = struct {
     cursor: Element.LineCursor,
 };
 
+/// The widths layout.zig gave a grid's columns: every item's left reads them,
+/// and they can come from every item's content. A few, for grids in grids.
+const SizedColumns = struct {
+    version: usize, // hitVersion: no box moved, no text changed
+    grid: *Element,
+    widths: Widths,
+
+    const Widths = [StyleManager.max_sized_columns]f64;
+};
+
 /// The height of the last line of a wrapping flex row that layout.zig
 /// measured to its end: its stretched items, read in order, share it. Like
 /// LineResume, one line only.
@@ -250,6 +262,7 @@ fn styleManager(self: *LayoutMemo) *StyleManager {
 pub fn forgetLast(self: *LayoutMemo) void {
     self.line_resume = null;
     self.wrap_line = null;
+    self.sized_columns = @splat(null);
     self.flow_resume = null;
     self.origin_memo = null;
     self.bottom_margin = null;
@@ -681,6 +694,29 @@ pub fn wrapLineHeight(self: *LayoutMemo, row: *Element, index: u32) ?f64 {
         return null;
     }
     return saved.height;
+}
+
+pub fn getSizedColumns(self: *LayoutMemo, grid: *Element) ?SizedColumns.Widths {
+    if (self.fresh() == false) {
+        return null;
+    }
+    const version = self.styleManager().hitVersion();
+    for (self.sized_columns, 0..) |saved_, i| {
+        const saved = saved_ orelse continue;
+        if (saved.grid == grid and saved.version == version) {
+            // The grids in its items don't push it out
+            std.mem.copyBackwards(?SizedColumns, self.sized_columns[1 .. i + 1], self.sized_columns[0..i]);
+            self.sized_columns[0] = saved;
+            return saved.widths;
+        }
+    }
+    return null;
+}
+
+pub fn setSizedColumns(self: *LayoutMemo, grid: *Element, widths: SizedColumns.Widths) void {
+    const saved = &self.sized_columns;
+    std.mem.copyBackwards(?SizedColumns, saved[1..], saved[0 .. saved.len - 1]);
+    saved[0] = .{ .version = self.styleManager().hitVersion(), .grid = grid, .widths = widths };
 }
 
 pub fn setWrapLine(self: *LayoutMemo, row: *Element, first: u32, end: u32, height: f64) void {

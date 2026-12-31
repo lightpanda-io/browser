@@ -58,6 +58,11 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
         }
         const edges: Edges = .of(self, .width, true, owner);
         if (style_manager.gridOf(self)) |grid| {
+            if (own.explicit == false) {
+                if (sizedItemWidth(self, grid, owner)) |width| {
+                    break :blk width;
+                }
+            }
             const width = if (own.explicit) edges.outer(own.value) else gridItemWidth(self, grid, edges, owner);
             break :blk clampWidth(self, width, .box, edges, owner);
         }
@@ -723,14 +728,6 @@ const TableColumns = struct {
         return self;
     }
 
-    fn sum(values: []const f64) f64 {
-        var total: f64 = 0;
-        for (values) |value| {
-            total += value;
-        }
-        return total;
-    }
-
     // The least the table can be
     fn minWidth(self: *const TableColumns) f64 {
         return sum(self.least[0..self.count]);
@@ -807,6 +804,14 @@ const TableColumns = struct {
         return result;
     }
 };
+
+fn sum(values: []const f64) f64 {
+    var total: f64 = 0;
+    for (values) |value| {
+        total += value;
+    }
+    return total;
+}
 
 // A table's cells, row by row, with the column each starts at
 const TableCells = struct {
@@ -1912,11 +1917,17 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     }
 
     const child_flow = style_manager.childFlow(self);
+    if (child_flow == .grid and mode != .scrollable) {
+        if (sizedContentWidth(self, mode == .min, owner)) |width| {
+            style_manager.layout_memo.setCacheLayout(self, kind, width);
+            return width;
+        }
+    }
     const in_row = child_flow != .block;
     // A display: contents box's children are its box parent's items
     const row_box = if (child_flow == .row) style_manager.boxElement(self) orelse self else self;
-    // A wrapping grid's columns aren't counted: its items are summed as one
-    // line, already more than it takes
+    // A wrapping grid's even columns aren't counted: its items are summed as
+    // one line, already more than it takes
     const gap = if (child_flow == .row) style_manager.gap(row_box, .width) else 0;
     // At its least, a wrapping flex row has each item on its own line
     const item_per_line = if (comptime mode == .min) style_manager.flexWraps(row_box) else false;
@@ -4504,7 +4515,7 @@ const Flow = struct {
                     self.offset += self.line + self.gap;
                     self.line = 0;
                 }
-                self.column = cell.column + cell.span;
+                self.pass(cell);
             },
         }
         self.line = @max(self.line, box_height);
@@ -4540,12 +4551,36 @@ const Flow = struct {
         const column = if (start) |s| s else if (end) |e| (if (e >= span) e - span else 0) else null;
         if (column) |c| {
             const at_column = @min(c, tracks - 1);
-            return .{ .wraps = at_column < self.column, .column = at_column, .span = span };
+            const wraps = at_column < self.column and besidePrevious(el, owner) == false;
+            return .{ .wraps = wraps, .column = at_column, .span = span };
         }
         if (self.column > 0 and self.column + span > tracks) {
             return .{ .wraps = true, .column = 0, .span = span };
         }
         return .{ .wraps = false, .column = self.column, .span = span };
+    }
+
+    // Moves past an item of the row, which can be before the last one (see
+    // besidePrevious)
+    fn pass(self: *Flow, cell: GridCell) void {
+        const end = cell.column + cell.span;
+        self.column = if (cell.wraps) end else @max(self.column, end);
+    }
+
+    // Whether el's named area starts on the row of the item before it, though
+    // in an earlier column
+    fn besidePrevious(el: *Element, owner: *Frame) bool {
+        const style_manager = &owner._style_manager;
+        const grid = style_manager.boxParent(el) orelse return false;
+        var previous = el.asNode().previousSibling();
+        while (previous) |node| : (previous = node.previousSibling()) {
+            const item = node.is(Element) orelse continue;
+            switch (style_manager.flowRole(item)) {
+                .none, .out_of_flow => continue,
+                .block, .line, .float, .line_break => return style_manager.sameAreaRow(grid, el, item),
+            }
+        }
+        return false;
     }
 
     // How many columns an item takes
@@ -4601,8 +4636,8 @@ fn fitContent(self: *Element, available: f64, edges: Edges, owner: *Frame) f64 {
     return @max(available, contentWidth(self, .min, owner) + edges.total);
 }
 
-// The columns share the grid's width, less the gaps between them, evenly: fr
-// tracks; a px or auto track among them isn't sized.
+// The columns share the grid's width, less the gaps between them, evenly: those
+// of a grid sizedColumns doesn't size.
 fn gridTrackWidth(grid: *Element, tracks: u32, gap: f64, owner: *Frame) f64 {
     const count: f64 = @floatFromInt(tracks);
     return @max(0, innerWidth(grid, owner) - gap * (count - 1)) / count;
@@ -4619,7 +4654,348 @@ pub fn gridItemLeft(item: *Element, grid: *Element, owner: *Frame) f64 {
     _ = boxOffset(item, grid, owner);
     const column = if (style_manager.layout_memo.getCachedPlacement(item, grid)) |placement| placement.column else gridColumnByWalk(item, grid, tracks, owner);
     const gap = style_manager.gap(grid, .width);
+    if (sizedColumns(grid, tracks, gap, owner)) |widths| {
+        const before = @min(column, tracks);
+        return sum(widths[0..before]) + gap * @as(f64, @floatFromInt(before));
+    }
     return (gridTrackWidth(grid, tracks, gap, owner) + gap) * @as(f64, @floatFromInt(column));
+}
+
+// gridItemWidth in a grid whose columns declare sizes, null in another. All of
+// the grid's items are cached at once: each one's column comes from the walk.
+fn sizedItemWidth(item: *Element, grid: *Element, owner: *Frame) ?f64 {
+    const style_manager = &owner._style_manager;
+    // Most grids' don't: before anything gridItemWidth reads again
+    if (style_manager.gridTracks(grid).sized == false) {
+        return null;
+    }
+    const tracks = gridTrackCount(grid, owner);
+    const gap = style_manager.gap(grid, .width);
+    const widths = sizedColumns(grid, tracks, gap, owner) orelse return null;
+    const memo = &style_manager.layout_memo;
+    // An item added or gone moves the ones after it to columns of other widths
+    memo.setSizesOthers(grid);
+
+    var own: ?f64 = null;
+    var cells: GridCells = .init(grid, tracks, owner);
+    while (cells.next()) |cell| {
+        const el = cell.el;
+        if (el != item and (memo.getCachedLayout(el, .box_width) != null or el.getElementAxis(owner, .width).explicit)) {
+            continue;
+        }
+        const end = @min(cell.column + cell.span, tracks);
+        const area = sum(widths[cell.column..end]) + gap * @as(f64, @floatFromInt(end - cell.column - 1));
+        const edges: Edges = .of(el, .width, true, owner);
+        const room = @max(0, area - style_manager.inlineMargins(el, area));
+        const fits = style_manager.gridItem(el, grid).fits;
+        const width = clampWidth(el, if (fits) fitContent(el, room, edges, owner) else room, .box, edges, owner);
+        if (el == item) {
+            own = width;
+        } else {
+            memo.setCacheLayout(el, .box_width, width);
+        }
+    }
+    return own;
+}
+
+// A wrapping grid's items, in order, with their columns
+const GridCells = struct {
+    owner: *Frame,
+    tracks: u32,
+    flow: Flow,
+    children: TreeWalker.FlatChildren,
+
+    fn init(grid: *Element, tracks: u32, owner: *Frame) GridCells {
+        return .{ .owner = owner, .tracks = tracks, .flow = .{ .mode = .{ .grid = tracks } }, .children = .init(grid.asNode(), .{ .frame = owner }) };
+    }
+
+    const Cell = struct { el: *Element, column: u32, span: u32 };
+
+    fn next(self: *GridCells) ?Cell {
+        while (self.children.next()) |node| {
+            const el = node.is(Element) orelse continue;
+            switch (self.owner._style_manager.flowRole(el)) {
+                .none, .out_of_flow => continue,
+                .block, .line, .float, .line_break => {},
+            }
+            const cell = self.flow.gridCell(el, self.tracks, self.owner);
+            self.flow.pass(cell);
+            return .{ .el = el, .column = cell.column, .span = cell.span };
+        }
+        return null;
+    }
+};
+
+// The widths of a grid's columns, when they declare sizes: null when they share
+// the grid's width evenly (see gridTrackWidth)
+fn sizedColumns(grid: *Element, tracks: u32, gap: f64, owner: *Frame) ?[StyleManager.max_sized_columns]f64 {
+    const style_manager = &owner._style_manager;
+    if (tracks > StyleManager.max_sized_columns or style_manager.gridTracks(grid).sized == false) {
+        return null;
+    }
+    if (style_manager.layout_memo.getSizedColumns(grid)) |widths| {
+        return widths;
+    }
+    const inner = innerWidth(grid, owner);
+    const declared = style_manager.gridColumns(grid, inner);
+    const columns: GridColumns = .measure(grid, declared[0..tracks], false, owner);
+    const widths = columns.widths(inner - gap * @as(f64, @floatFromInt(tracks - 1)));
+    style_manager.layout_memo.setSizedColumns(grid, widths);
+    return widths;
+}
+
+// contentWidth of a grid whose columns declare sizes, null for another
+noinline fn sizedContentWidth(grid: *Element, least: bool, owner: *Frame) ?f64 {
+    const style_manager = &owner._style_manager;
+    const declared = style_manager.gridTracks(grid);
+    if (declared.sized == false or declared.tracks > StyleManager.max_sized_columns) {
+        return null;
+    }
+    const tracks = style_manager.gridColumns(grid, null);
+    const columns: GridColumns = .measure(grid, tracks[0..declared.tracks], true, owner);
+    const gaps = style_manager.gap(grid, .width) * @as(f64, @floatFromInt(declared.tracks - 1));
+    return columns.contentWidth(least) + gaps;
+}
+
+// A grid's columns, sized as CSS Grid §12 does. An fr column holds its
+// content only when another one is sized by its own: measuring every item for
+// a `200px 1fr` isn't worth it.
+const GridColumns = struct {
+    const max = StyleManager.max_sized_columns;
+
+    tracks: []const StyleManager.GridTrack,
+    // What each column's items ask of it: an auto one's least (their
+    // automatic minimum), their min-content and their max-content widths
+    least: [max]f64 = @splat(0),
+    min: [max]f64 = @splat(0),
+    full: [max]f64 = @splat(0),
+
+    // `fractions`: whether the fr ones' content is needed too
+    fn measure(grid: *Element, tracks: []const StyleManager.GridTrack, fractions: bool, owner: *Frame) GridColumns {
+        var self: GridColumns = .{ .tracks = tracks };
+        const by_content = for (tracks) |track| {
+            if (byContent(track) or (fractions and track.max == .fr)) break true;
+        } else false;
+        if (by_content == false) {
+            return self;
+        }
+        const gap = owner._style_manager.gap(grid, .width);
+        // One column's items first, then what those spanning more need past them
+        for ([_]bool{ false, true }) |spanning| {
+            var cells: GridCells = .init(grid, @intCast(tracks.len), owner);
+            while (cells.next()) |cell| {
+                if ((cell.span > 1) != spanning) {
+                    continue;
+                }
+                const start = cell.column;
+                const end = @min(start + cell.span, tracks.len);
+                if (needsContent(tracks[start..end]) == false) {
+                    continue;
+                }
+                const min = widthContribution(cell.el, .min, owner);
+                const full = @max(min, widthContribution(cell.el, .full, owner));
+                const least = automaticMinimum(cell.el, min, owner);
+                if (spanning == false) {
+                    self.least[start] = @max(self.least[start], least);
+                    self.min[start] = @max(self.min[start], min);
+                    self.full[start] = @max(self.full[start], full);
+                    continue;
+                }
+                const gaps = gap * @as(f64, @floatFromInt(end - start - 1));
+                self.span(&self.least, start, end, least - gaps);
+                self.span(&self.min, start, end, min - gaps);
+                self.span(&self.full, start, end, full - gaps);
+            }
+        }
+        return self;
+    }
+
+    fn byContent(track: StyleManager.GridTrack) bool {
+        return switch (track.max) {
+            .auto, .min_content, .max_content, .fit_content => true,
+            .fr => track.min == .min_content or track.min == .max_content,
+            .px => track.min != .px,
+        };
+    }
+
+    fn needsContent(tracks: []const StyleManager.GridTrack) bool {
+        for (tracks) |track| {
+            if (track.min != .px or track.max != .px) return true;
+        }
+        return false;
+    }
+
+    // Shares what an item needs past the columns it spans between those its
+    // content can size: the fr ones if it spans any
+    fn span(self: *const GridColumns, sizes: *[max]f64, start: usize, end: usize, needed: f64) void {
+        var missing = needed;
+        var flexible = false;
+        for (self.tracks[start..end], sizes[start..end]) |track, size| {
+            missing -= if (track.max == .px and track.min == .px) track.min.px else size;
+            flexible = flexible or track.max == .fr;
+        }
+        if (missing <= 0) {
+            return;
+        }
+        var count: f64 = 0;
+        for (self.tracks[start..end]) |track| {
+            if (takes(track, flexible)) count += 1;
+        }
+        for (self.tracks[start..end], sizes[start..end]) |track, *size| {
+            if (takes(track, flexible)) size.* += missing / count;
+        }
+    }
+
+    fn takes(track: StyleManager.GridTrack, flexible: bool) bool {
+        return if (flexible) track.max == .fr else track.max != .px or track.min != .px;
+    }
+
+    // The grid's content width, when that's what sizes it
+    fn contentWidth(self: *const GridColumns, least: bool) f64 {
+        const bases, const limits = self.bounds();
+        var total: f64 = 0;
+        // Wide enough for each fr column's content at its share
+        var fraction: f64 = 0;
+        var factors: f64 = 0;
+        for (self.tracks, 0..) |track, i| {
+            if (least) {
+                total += bases[i];
+            } else if (track.max == .fr) {
+                factors += track.max.fr;
+                fraction = @max(fraction, @max(bases[i], self.full[i]) / @max(1, track.max.fr));
+            } else {
+                total += limits[i];
+            }
+        }
+        return total + fraction * factors;
+    }
+
+    // Each column's least width, and what it grows to
+    fn bounds(self: *const GridColumns) struct { [max]f64, [max]f64 } {
+        var bases: [max]f64 = @splat(0);
+        var limits: [max]f64 = @splat(0);
+        for (self.tracks, 0..) |track, i| {
+            const base = switch (track.min) {
+                .px => |px| px,
+                .auto => switch (track.max) {
+                    .px => |px| @min(self.least[i], px),
+                    .fit_content => |px| @min(self.least[i], px),
+                    else => self.least[i],
+                },
+                .min_content => self.min[i],
+                .max_content => self.full[i],
+                .fr, .fit_content => unreachable,
+            };
+            const limit = switch (track.max) {
+                .px => |px| px,
+                .auto, .max_content => self.full[i],
+                .min_content => self.min[i],
+                .fit_content => |px| @min(self.full[i], px),
+                .fr => base,
+            };
+            bases[i] = base;
+            limits[i] = @max(base, limit);
+        }
+        return .{ bases, limits };
+    }
+
+    // The columns' widths in `room`, the grid's less its gaps
+    fn widths(self: *const GridColumns, room: f64) [max]f64 {
+        const count = self.tracks.len;
+        var result, const limits = self.bounds();
+
+        // Up to their limits, by equal shares
+        var free = room - sum(result[0..count]);
+        while (free > 1e-6) {
+            var growing: f64 = 0;
+            for (result[0..count], limits[0..count]) |width, limit| {
+                if (width < limit) growing += 1;
+            }
+            if (growing == 0) {
+                break;
+            }
+            const share = free / growing;
+            for (result[0..count], limits[0..count]) |*width, limit| {
+                if (width.* < limit) {
+                    const more = @min(share, limit - width.*);
+                    // Not by adding: a rounding error would leave it growing
+                    width.* = if (more < share) limit else width.* + more;
+                    free -= more;
+                }
+            }
+        }
+
+        if (self.shareFractions(room, &result)) {
+            return result;
+        }
+        // Without an fr column, the auto ones stretch
+        var autos: f64 = 0;
+        for (self.tracks) |track| {
+            if (track.max == .auto) autos += 1;
+        }
+        if (free > 0 and autos > 0) {
+            for (self.tracks, result[0..count]) |track, *width| {
+                if (track.max == .auto) width.* += free / autos;
+            }
+        }
+        return result;
+    }
+
+    // Shares what the other columns leave between the fr ones. One whose
+    // content is wider than its share keeps that. False without an fr column.
+    fn shareFractions(self: *const GridColumns, room: f64, result: *[max]f64) bool {
+        var frozen: [max]bool = @splat(false);
+        while (true) {
+            var left = room;
+            var factors: f64 = 0;
+            var any = false;
+            for (self.tracks, 0..) |track, i| {
+                if (track.max == .fr) {
+                    any = true;
+                    if (frozen[i] == false) {
+                        factors += track.max.fr;
+                        continue;
+                    }
+                }
+                left -= result[i];
+            }
+            if (any == false) {
+                return false;
+            }
+            // Factors under 1 in all don't take the whole
+            const share = @max(0, left) / @max(1, factors);
+            var again = false;
+            for (self.tracks, 0..) |track, i| {
+                if (track.max == .fr and frozen[i] == false and result[i] > share * track.max.fr) {
+                    frozen[i] = true;
+                    again = true;
+                }
+            }
+            if (again) {
+                continue;
+            }
+            for (self.tracks, 0..) |track, i| {
+                if (track.max == .fr and frozen[i] == false) {
+                    result[i] = share * track.max.fr;
+                }
+            }
+            return true;
+        }
+    }
+};
+
+// What an auto column gives an item at least: its min-content, `min`, unless it
+// scrolls or its min-width says otherwise (CSS Grid §6.6)
+fn automaticMinimum(self: *Element, min: f64, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    if (style_manager.widthLimits(self).min == null and style_manager.clipsOverflowX(self) == false) {
+        return min;
+    }
+    if (self.getElementAxis(owner, .width).explicit) {
+        return min;
+    }
+    const edges: Edges = .of(self, .width, false, owner);
+    return clampWidth(self, edges.total, .contribution, edges, owner) + style_manager.inlineMargins(self, null);
 }
 
 // The item's column without the cache: the row replayed from its first item
@@ -4640,7 +5016,7 @@ fn gridColumnByWalk(item: *Element, grid: *Element, tracks: u32, owner: *Frame) 
         if (el == item) {
             return cell.column;
         }
-        flow.column = cell.column + cell.span;
+        flow.pass(cell);
     }
     return 0;
 }
