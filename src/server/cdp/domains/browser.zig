@@ -121,32 +121,25 @@ fn setDownloadBehavior(cmd: *CDP.Command) !void {
 
     // Drivers (notably Playwright) send Browser.setDownloadBehavior at the
     // browser level during connection setup, before any target/context has
-    // been created. Chromium accepts this; we have nowhere to store the config
-    // yet (it lives on the Session), so treat it as a success no-op rather than
-    // erroring, which would abort the driver's whole connection. The config is
-    // applied once a context exists (drivers re-send it per context).
+    // been created, and don't send it again for the context they then use.
+    // Like Chrome's default context, a context created later takes it.
     const bc = cmd.browser_context orelse {
+        const arena = cmd.cdp.browser_session_arena.allocator();
+        cmd.cdp.default_download = .{
+            .behavior = behavior,
+            .path = if (params.downloadPath) |p| try arena.dupe(u8, p) else null,
+            .events_enabled = events_enabled,
+        };
         return cmd.sendResult(null, .{});
     };
-    const session = bc.session;
 
-    session.download_behavior = behavior;
-    // downloadPath comes from the (transient) command arena; persist it on the
-    // session arena since Frame reads it on later navigations.
-    session.download_path = if (params.downloadPath) |p| try session.arena.dupe(u8, p) else null;
-    session.download_events_enabled = events_enabled;
     // Like Chrome, download events go to the session that asked for them, and
     // stay sessionless when asked at the browser level (as Playwright does).
-    bc.download_session_id = blk: {
+    const session_id = blk: {
         const sid = cmd.input.session_id orelse break :blk null;
         break :blk cmd.cdp.resolveSessionId(sid);
     };
-
-    if (session.download_events_enabled) {
-        try bc.downloadEventsEnable();
-    } else {
-        bc.downloadEventsDisable();
-    }
+    try bc.setDownload(.{ .behavior = behavior, .path = params.downloadPath, .events_enabled = events_enabled }, session_id);
 
     return cmd.sendResult(null, .{});
 }
@@ -488,19 +481,64 @@ test "cdp.browser: setDownloadBehavior checks browserContextId" {
     try testing.expectEqual(.allow, bc.session.download_behavior);
 }
 
-test "cdp.browser: setDownloadBehavior is a no-op when no context is loaded" {
+test "cdp.browser: setDownloadBehavior before a context is loaded is the next context's" {
     // Drivers (e.g. Playwright) send this at the browser level during
-    // connection setup, before any target/context exists. It must succeed
-    // rather than error, otherwise the driver aborts the whole connection.
+    // connection setup, before any target/context exists, and don't send it
+    // again for the context they then use. It must succeed rather than
+    // error, otherwise the driver aborts the whole connection.
     var ctx = try testing.context();
     defer ctx.deinit();
 
     try ctx.processMessage(.{
         .id = 33,
         .method = "Browser.setDownloadBehavior",
-        .params = .{ .behavior = "deny", .eventsEnabled = true },
+        .params = .{ .behavior = "allowAndName", .downloadPath = "/tmp/lp-downloads", .eventsEnabled = true },
     });
     try ctx.expectSentResult(null, .{ .id = 33, .session_id = null });
+
+    const bc = try ctx.loadBrowserContext(.{});
+    try testing.expectEqual(.allow_and_name, bc.session.download_behavior);
+    try testing.expectEqualSlices(u8, "/tmp/lp-downloads", bc.session.download_path.?);
+    try testing.expect(bc.session.download_events_enabled);
+    try testing.expect(bc.download_session_id == null);
+
+    // A context's own setting is its own: the next context still takes the
+    // browser-level one
+    try ctx.processMessage(.{
+        .id = 34,
+        .method = "Browser.setDownloadBehavior",
+        .params = .{ .behavior = "deny" },
+    });
+    try testing.expectEqual(.deny, bc.session.download_behavior);
+    const next = try ctx.loadBrowserContext(.{});
+    try testing.expectEqual(.allow_and_name, next.session.download_behavior);
+}
+
+test "cdp.browser: setDownloadBehavior before a context writes the context's <a download>" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const download_path = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(download_path);
+
+    // As Playwright's connectOverCDP: once, at the browser level, then a
+    // page in the default context
+    try ctx.processMessage(.{
+        .id = 33,
+        .method = "Browser.setDownloadBehavior",
+        .params = .{ .behavior = "allowAndName", .downloadPath = download_path, .eventsEnabled = true },
+    });
+    try ctx.expectSentResult(null, .{ .id = 33, .session_id = null });
+
+    const bc = try ctx.loadBrowserContext(.{ .session_id = "SID-DL", .url = "cdp/download_link.html" });
+    try clickDownloadLink(&ctx, bc, 45, "csv");
+    try ctx.expectSentEvent("Browser.downloadWillBegin", .{
+        .url = "data:text/csv,name%2Cvalue%0Aexample%2C42",
+        .suggestedFilename = "report.csv",
+    }, .{ .session_id = null });
+    try ctx.expectSentEvent("Browser.downloadProgress", .{ .state = "completed", .totalBytes = 21 }, .{ .session_id = null });
 }
 
 test "cdp.browser: setDownloadBehavior rejects an unknown behavior" {
