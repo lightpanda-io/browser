@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>#a { color: red }</style>
+<div id=a></div>
+
+<script id=names>
+{
+  const style = document.createElement('div').style;
+  const names = Object.getOwnPropertyNames(style);
+
+  testing.expectEqual(true, names.length > 700);
+  testing.expectEqual(names.length, new Set(names).size);
+  testing.expectEqual([...names].sort().join(), names.join());
+  testing.expectEqual(names.join(), Reflect.ownKeys(style).join());
+
+  for (const name of ['width', 'float', 'backgroundColor', 'webkitTransform', 'zoom']) {
+    testing.expectEqual(true, names.includes(name), name);
+    testing.expectEqual('', style[name], name);
+  }
+  // Readable, but not listed
+  for (const name of ['background-color', '-webkit-transform', 'WebkitTransform']) {
+    testing.expectEqual(false, names.includes(name), name);
+    testing.expectEqual('', style[name], name);
+    testing.expectEqual(true, name in style, name);
+    testing.expectEqual(true, Object.hasOwn(style, name), name);
+  }
+  testing.expectEqual(false, names.includes('cssFloat'));
+  testing.expectEqual(false, 'nope' in style);
+  testing.expectEqual(false, Object.hasOwn(style, 'cssText'));
+}
+</script>
+
+<script id=enumerable>
+{
+  const style = document.createElement('div').style;
+  const keys = Object.keys(style);
+  testing.expectEqual(true, keys.includes('width'));
+  testing.expectEqual(keys.length, Object.entries(style).length);
+  testing.expectEqual(keys.length, Object.keys({ ...style }).length);
+
+  // Listed, but without a value
+  testing.expectEqual(true, Object.getOwnPropertyNames(style).includes('epubWordBreak'));
+  testing.expectEqual(false, keys.includes('epubWordBreak'));
+  testing.expectEqual(undefined, style.epubWordBreak);
+
+  const descriptor = Object.getOwnPropertyDescriptor(style, 'width');
+  testing.expectEqual({ value: '', writable: true, enumerable: true, configurable: true }, descriptor);
+
+  const seen = [];
+  for (const name in style) seen.push(name);
+  testing.expectEqual(keys.join(), seen.slice(0, keys.length).join());
+  testing.expectEqual(true, seen.includes('cssText'));
+}
+</script>
+
+<script id=declarations>
+{
+  const style = document.createElement('div').style;
+  const count = Object.getOwnPropertyNames(style).length;
+  style.color = 'red';
+  style.width = '1px';
+  style.expando = 1;
+
+  const names = Object.getOwnPropertyNames(style);
+  testing.expectEqual(count + 3, names.length);
+  testing.expectEqual('0,1,expando,accentColor', names.slice(0, 4).join());
+  testing.expectEqual('red', { ...style }.color);
+  testing.expectEqual('1px', { ...style }.width);
+  testing.expectEqual(1, style.expando);
+  testing.expectEqual(true, delete style.expando);
+  testing.expectEqual(false, 'expando' in style);
+}
+</script>
+
+<script id=other_declarations>
+{
+  const named = (style) => Object.getOwnPropertyNames(style).filter((name) => isNaN(name)).join();
+  const inline = named(document.createElement('div').style);
+  testing.expectEqual(inline, named(document.styleSheets[0].cssRules[0].style));
+
+  const computed = getComputedStyle(document.getElementById('a'));
+  testing.expectEqual(inline, named(computed));
+  testing.expectEqual('rgb(255, 0, 0)', { ...computed }.color);
+}
+</script>

@@ -100,6 +100,15 @@ fn getNamed(self: *CSSStyleProperties, name: []const u8, frame: *Frame) ![]const
     return value;
 }
 
+fn queryNamed(self: *CSSStyleProperties, name: []const u8, frame: *Frame) !u32 {
+    // Without the value, which a computed style has to resolve
+    const dash_case = try camelCaseToDashCase(frame.local_arena, name);
+    if (properties.isKnown(dash_case) == false) {
+        _ = try self.getNamed(name, frame);
+    }
+    return js.v8.None;
+}
+
 fn camelCaseToDashCase(allocator: Allocator, name: []const u8) ![]const u8 {
     if (name.len == 0) {
         return name;
@@ -194,7 +203,16 @@ pub const JsApi = struct {
     };
 
     pub const @"[int]" = bridge.indexed(getIndexed, getIndexes, .{});
-    pub const @"[str]" = bridge.namedIndexed(CSSStyleProperties.getNamed, CSSStyleProperties.setNamed, null, null, null, .{ .ce_reactions = true });
+    pub const @"[str]" = bridge.namedIndexed(CSSStyleProperties.getNamed, CSSStyleProperties.setNamed, null, getNames, CSSStyleProperties.queryNamed, .{ .ce_reactions = true });
+
+    fn getNames(_: *CSSStyleProperties, exec: *const js.Execution) !js.Array {
+        const names = properties.attribute_names;
+        var arr = exec.js.local.?.newArray(names.len);
+        for (names, 0..) |name, i| {
+            _ = try arr.set(@intCast(i), name, .{});
+        }
+        return arr;
+    }
 
     fn getIndexes(self: *CSSStyleProperties, exec: *const js.Execution) !js.Array {
         const len = self.asCSSStyleDeclaration().length();
@@ -205,3 +223,8 @@ pub const JsApi = struct {
         return arr;
     }
 };
+
+const testing = @import("../../../testing.zig");
+test "WebApi: CSSStyleProperties names" {
+    try testing.htmlRunner("css/style_property_names.html", .{});
+}

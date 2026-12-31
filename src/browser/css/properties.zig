@@ -63,6 +63,35 @@ pub const Id = blk: {
 
 pub const known_count = properties.keys().len;
 
+/// The names a style object lists, sorted: marginTop for margin-top.
+pub const attribute_names: []const []const u8 = blk: {
+    @setEvalBranchQuota(1_000_000);
+    const keys = properties.keys();
+    var names: [keys.len][]const u8 = undefined;
+    for (keys, &names) |key, *name| {
+        name.* = camelCase(key);
+    }
+    std.mem.sort([]const u8, &names, {}, struct {
+        fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.lessThan);
+    const final = names;
+    break :blk &final;
+};
+
+fn camelCase(comptime name: []const u8) []const u8 {
+    comptime {
+        var result: []const u8 = "";
+        var parts = std.mem.tokenizeScalar(u8, name, '-');
+        while (parts.next()) |part| {
+            const first = if (result.len == 0) part[0] else std.ascii.toUpper(part[0]);
+            result = result ++ .{first} ++ part[1..];
+        }
+        return result;
+    }
+}
+
 /// The id of a known property, null for any other name.
 pub fn idOf(name: []const u8) ?Id {
     const index = properties.getIndex(name) orelse return null;
