@@ -2722,9 +2722,10 @@ fn queueEvent(self: *Frame, event: QueuedEvent) !void {
 }
 
 fn scheduleQueuedEvents(self: *Frame) !void {
-    if (self._queued_events_scheduled or self._queued_events.len == 0) {
+    if (self._queued_events_scheduled) {
         return;
     }
+    const next = self._queued_events.front() orelse return;
     try self.js.scheduler.add(self, struct {
         fn run(ctx: *anyopaque) !?u32 {
             const f: *Frame = @ptrCast(@alignCast(ctx));
@@ -2735,7 +2736,11 @@ fn scheduleQueuedEvents(self: *Frame) !void {
             try f.dispatchQueuedEvents(.one_image);
             return null;
         }
-    }.run, 0, .{ .name = "frame.dispatchQueuedEvents" });
+    }.run, 0, .{
+        .name = "frame.dispatchQueuedEvents",
+        // Not the current task: it may have fired an event from other work.
+        .parent = next.task,
+    });
     self._queued_events_scheduled = true;
 }
 

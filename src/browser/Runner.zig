@@ -979,6 +979,37 @@ test "Runner: a task from tracked work holds settled until it runs" {
     try testing.expectEqual(0, frame.page.settle.pending);
 }
 
+test "Runner: a queued image event from tracked work holds settled until it fires" {
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    var ls: lp.js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    // The first image comes from untracked work, the two behind it don't.
+    _ = try ls.local.exec(
+        \\globalThis.fired = 0;
+        \\globalThis.addImage = () => {
+        \\  const img = new Image();
+        \\  img.onload = () => fired++;
+        \\  img.src = 'x.png';
+        \\};
+        \\addImage();
+    , null);
+    const attribution = frame.js.attribution;
+    const task_scope = attribution.enter(attribution.begin(.script, .{ .root = true }));
+    _ = try ls.local.exec("addImage(); addImage();", null);
+    task_scope.exit();
+
+    // One image event per run
+    for ([_]u32{ 1, 1, 0 }, 1..) |pending, fired| {
+        try frame.js.scheduler.run();
+        try testing.expectEqual(@as(i32, @intCast(fired)), try (try ls.local.exec("fired", null)).toI32());
+        try testing.expectEqual(pending, frame.page.settle.pending);
+    }
+}
+
 test "Runner: fresh initial about blank advances timers and promise continuations" {
     const page = try testing.test_session.createPage();
     defer page.close();
