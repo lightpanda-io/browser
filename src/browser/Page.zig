@@ -87,6 +87,10 @@ input_hover_target: ?*Element = null,
 // Shared across frames because a hovered child designates its containing iframe.
 hover_selector_observed: bool = false,
 
+// Whether a style attribute or an inline write declared `order` or grid areas,
+// in any of the page's documents (see StyleManager.mayOrder)
+inline_order: bool = false,
+
 // How each kind of style change was taken, reported when the page goes (see
 // Frame.change.report)
 style_changes: Frame.change.Tallies = .initFill(.{}),

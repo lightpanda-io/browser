@@ -1487,7 +1487,7 @@ const HitLevel = struct {
             x += layout.marginOn(element, .left, owner);
         }
 
-        const placing = flowLevel(levels, index, owner);
+        const placing = flowLevel(levels, index);
         const level = &levels[placing];
         const parent = level.element orelse return x;
         x += level.content_left orelse blk: {
@@ -1529,16 +1529,12 @@ const HitLevel = struct {
 
     // The level whose children a child of the element at `index` sits among
     // (see StyleManager.Place)
-    fn flowLevel(levels: []const HitLevel, index: u32, owner: *Frame) u32 {
-        if (levels[index].facts.contents == false or levels[index].row) {
-            return index;
-        }
+    fn flowLevel(levels: []const HitLevel, index: u32) u32 {
         var i = index;
         while (levels[i].facts.contents) {
             i = levels[i].up;
         }
-        const box = levels[i].element orelse return index;
-        return if (owner._style_manager.childFlow(box) == .block) i else index;
+        return i;
     }
 
     fn leftOfLevel(levels: []HitLevel, index: u32, owner: *Frame, frame: *Frame) f64 {

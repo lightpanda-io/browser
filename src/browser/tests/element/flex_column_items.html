@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .column { display: flex; flex-direction: column; width: 120px }
+  .c { display: contents }
+  .grow { flex: 1; min-height: 0 }
+  .bar { height: 30px; flex-shrink: 0 }
+</style>
+<body></body>
+
+<script>
+  // The [top, height] of the marked boxes, whichever box is read first
+  function boxes(style, html) {
+    const read = (reverse) => {
+      document.body.innerHTML = `<div class=column style="${style}">${html}</div>`;
+      const els = [...document.body.querySelectorAll('*')];
+      const rects = new Map();
+      for (const el of reverse ? els.reverse() : els) {
+        const rect = el.getBoundingClientRect();
+        rects.set(el, [rect.top, rect.height]);
+      }
+      return [...document.querySelectorAll('.x')].map((el) => rects.get(el));
+    };
+    const outer = read(false);
+    testing.expectEqual(outer, read(true));
+    return outer;
+  }
+  const bar = '<div class="bar x"></div>';
+  const grow = '<div class="grow x"></div>';
+  const wrap = (...items) => `<div class=c>${items.join('')}</div>`;
+</script>
+
+<script id=wrapped_items_are_sized>
+{
+  testing.expectEqual([[0, 30], [30, 170]], boxes('height: 200px', bar + wrap(grow)));
+  testing.expectEqual([[0, 30], [30, 170]], boxes('height: 200px', wrap(bar, grow)));
+  testing.expectEqual([[0, 60], [70, 60], [140, 60]], boxes('height: 200px; gap: 10px', wrap(grow, wrap(grow)) + grow));
+  // Empty wrappers aren't items
+  testing.expectEqual([[0, 95], [105, 95]], boxes('height: 200px; gap: 10px', wrap() + grow + wrap(' ') + grow));
+  // They shrink with the others
+  const tall = '<div class=x style="height: 150px"></div>';
+  testing.expectEqual([[0, 100], [100, 100]], boxes('height: 200px', tall + wrap(tall)));
+}
+</script>
+
+<script id=wrapped_items_change>
+{
+  document.body.innerHTML = `<div class=column style="height: 200px">${wrap(bar)}${wrap(grow)}</div>`;
+  const grower = document.querySelector('.grow');
+  const first = document.querySelector('.bar');
+  testing.expectEqual(170, grower.offsetHeight);
+  first.style.height = '50px';
+  testing.expectEqual(150, grower.offsetHeight);
+  testing.expectEqual(50, grower.offsetTop);
+  document.querySelector('.column').style.height = '300px';
+  testing.expectEqual(250, grower.offsetHeight);
+  first.remove();
+  testing.expectEqual(300, grower.offsetHeight);
+  grower.parentNode.insertAdjacentHTML('afterbegin', bar);
+  testing.expectEqual(270, grower.offsetHeight);
+  testing.expectEqual(30, grower.offsetTop);
+}
+</script>
+
+<script id=text_is_an_item>
+{
+  // As tall as a line, whatever that is
+  document.body.innerHTML = '<div class=column>text</div>';
+  const line = document.body.firstChild.offsetHeight;
+  testing.expectTrue(line > 10);
+
+  testing.expectEqual([[line, 200 - line]], boxes('height: 200px', 'text' + grow));
+  testing.expectEqual([[line + 10, 190 - line]], boxes('height: 200px; gap: 10px', 'text' + grow));
+  testing.expectEqual([[0, 30], [50 + line, 150 - line]], boxes('height: 200px; gap: 10px', bar + 'text' + grow));
+  boxes('gap: 10px', bar + 'text' + bar);
+  testing.expectEqual(80 + line, document.body.firstChild.offsetHeight);
+  // It goes on through a wrapper
+  testing.expectEqual([[line, 30]], boxes('gap: 0', 'a' + wrap('b') + bar));
+  // White space alone isn't one, even where it's kept
+  testing.expectEqual([[0, 30], [30, 30]], boxes('white-space: pre', `\n ${bar}\n\n${bar}\n`));
+  // The free space goes round it too
+  testing.expectEqual([[0, 30], [270, 30]], boxes('height: 300px; justify-content: space-between', bar + 'text' + bar));
+
+  document.body.innerHTML = `<div class=column style="height: 200px">text${grow}</div>`;
+  const text = document.body.firstChild.firstChild;
+  const grower = document.querySelector('.grow');
+  testing.expectEqual(line, grower.offsetTop);
+  text.data = ' ';
+  testing.expectEqual(0, grower.offsetTop);
+  testing.expectEqual(200, grower.offsetHeight);
+  text.data = 'text';
+  testing.expectEqual(line, grower.offsetTop);
+  testing.expectEqual(200 - line, grower.offsetHeight);
+  // It wraps at the column's width
+  text.data = 'some long words '.repeat(5);
+  const wide = grower.offsetTop;
+  testing.expectTrue(wide > line);
+  document.body.firstChild.style.width = '60px';
+  testing.expectTrue(grower.offsetTop > wide);
+}
+</script>
+
+<script id=wrapped_items_width>
+{
+  // Stacked, not side by side
+  document.body.innerHTML = `<div class=column style="width: max-content">${wrap('<div style="width: 50px"></div>')}${wrap('<div style="width: 70px"></div>')}</div>`;
+  testing.expectEqual(70, document.body.firstChild.offsetWidth);
+}
+</script>

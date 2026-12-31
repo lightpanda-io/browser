@@ -39,6 +39,13 @@
   testing.expectEqual(20, root.firstChild.offsetHeight);
 </script>
 
+<script id=positioned_wrapper>
+  // It has no box to take out of the flow: its children are still items
+  const positioned = `<div class=c style="position: absolute">${w}</div>`;
+  testing.expectEqual([[100, 0, 150], [250, 0, 150]], boxes('flex-wrap: nowrap; justify-content: flex-end', positioned, w));
+  testing.expectEqual([[0, 0, 150], [250, 0, 150]], boxes('flex-wrap: nowrap; justify-content: space-between', positioned, w));
+</script>
+
 <script id=sizes_the_row>
   const width = (row, ...items) => {
     boxes(row, ...items);

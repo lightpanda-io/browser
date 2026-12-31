@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  .first { order: -1 }
+  .last { order: 3 }
+  .bad { order: 1.5 }
+  .kept { order: -1; order: 1.5 }
+  .marked::before { content: ""; height: 8px }
+  .marked::after { content: ""; height: 6px }
+</style>
+
+<div id=inline style="display:flex; width:400px">
+  <div id=i1 style="width:50px; height:10px; order:2"></div>
+  <div id=i2 style="width:70px; height:10px; order:1"></div>
+</div>
+
+<div id=sheet style="display:flex; width:400px">
+  <div id=s1 style="width:10px; height:10px"></div>
+  <div id=s2 class=first style="width:20px; height:10px"></div>
+  <div id=s3 style="width:30px; height:10px"></div>
+  <div id=s4 class=last style="width:40px; height:10px"></div>
+  <div id=s5 class=first style="width:50px; height:10px"></div>
+</div>
+
+<div id=spaced style="display:flex; width:400px; gap:10px; justify-content:space-between">
+  <div id=p1 style="width:50px; height:10px; order:1"></div>
+  <div id=p2 style="width:50px; height:10px"></div>
+  <div id=p3 style="width:50px; height:10px"></div>
+</div>
+
+<div id=invalid style="display:flex; width:400px">
+  <div id=v1 class=bad style="width:50px; height:10px"></div>
+  <div id=v2 style="width:70px; height:10px"></div>
+</div>
+
+<div id=cssom style="display:flex; width:400px">
+  <div id=c1 style="width:50px; height:10px"></div>
+  <div id=c2 style="width:70px; height:10px"></div>
+</div>
+
+<div id=texts style="display:flex; width:400px; font: 10px monospace">a<span id=t1 style="width:50px; order:-1">x</span></div>
+
+<script id=flex_order>
+  const left = (id, row) => document.getElementById(id).getBoundingClientRect().left - document.getElementById(row).getBoundingClientRect().left;
+  const lefts = (row, ids) => ids.map((id) => left(id, row)).join(' ');
+
+  // order: 2 after order: 1
+  testing.expectEqual('70 0', lefts('inline', ['i1', 'i2']));
+  // By order, then in source order: s2 s5 (-1), s1 s3 (0), s4 (3)
+  testing.expectEqual('70 0 80 110 20', lefts('sheet', ['s1', 's2', 's3', 's4', 's5']));
+  // The free space and the gaps go between the items in their order
+  testing.expectEqual('350 0 175', lefts('spaced', ['p1', 'p2', 'p3']));
+  // Not an integer: the declaration is dropped
+  testing.expectEqual('0 50', lefts('invalid', ['v1', 'v2']));
+  // A text run is an item of order 0
+  testing.expectEqual(0, left('t1', 'texts'));
+</script>
+
+<script id=flex_order_cssom>
+  // Set from script
+  document.getElementById('c2').style.order = '-1';
+  testing.expectEqual('70 0', lefts('cssom', ['c1', 'c2']));
+  document.getElementById('c2').style.order = '';
+  testing.expectEqual('0 50', lefts('cssom', ['c1', 'c2']));
+</script>
+
+<script>
+  // The [left, top] of the marked boxes, whichever box is read first
+  function places(style, html, classes = '') {
+    const read = (reverse) => {
+      host.innerHTML = `<div class="${classes}" style="width: 300px; ${style}">${html}</div>`;
+      const origin = host.firstChild.getBoundingClientRect();
+      const els = [...host.querySelectorAll('*')];
+      const rects = new Map();
+      for (const el of reverse ? els.reverse() : els) {
+        const rect = el.getBoundingClientRect();
+        rects.set(el, [rect.left - origin.left, rect.top - origin.top]);
+      }
+      return [...host.querySelectorAll('.x')].map((el) => rects.get(el));
+    };
+    const outer = read(false);
+    testing.expectEqual(outer, read(true));
+    return outer;
+  }
+  const host = document.body.appendChild(document.createElement('div'));
+  const x = (order, style = '') => `<div class=x style="width: 100px; height: 20px; order: ${order}; ${style}"></div>`;
+  const wrap = (...items) => `<div style="display: contents">${items.join('')}</div>`;
+</script>
+
+<script id=wrapping_rows>
+{
+  const row = 'display: flex; flex-wrap: wrap; align-items: flex-start';
+  testing.expectEqual([[0, 20], [0, 0], [100, 0], [200, 0]], places(row, x(1) + x(0) + x(0) + x(0)));
+  // A taller item makes its new line taller
+  testing.expectEqual([[0, 0], [0, 50], [200, 0], [100, 0]], places(row, x(-1, 'height: 50px') + x(1) + x(0) + x(-1)));
+  // Lines break on the grown widths in that order
+  const wide = (order) => x(order, 'flex: 1 1 200px');
+  testing.expectEqual([[0, 40], [0, 20], [0, 0]], places(row, wide(3) + wide(2) + wide(1)));
+}
+</script>
+
+<script id=columns>
+{
+  const column = 'display: flex; flex-direction: column';
+  testing.expectEqual([[0, 40], [0, 0], [0, 20]], places(column, x(1) + x(0) + x(0)));
+  testing.expectEqual([[0, 80], [0, 40], [0, 0]], places(column + '; height: 100px; justify-content: space-between', x(3) + x(2) + x(1)));
+  // Through wrappers, whose own order does nothing
+  testing.expectEqual([[0, 40], [0, 0], [0, 20]], places(column, x(0) + `<div style="display: contents; order: 5">${x(-2)}${x(-1)}</div>`));
+}
+</script>
+
+<script id=grids>
+{
+  const grid = 'display: grid; grid-template-columns: repeat(3, 1fr); align-items: start';
+  testing.expectEqual([[0, 20], [0, 0], [100, 0], [200, 0]], places(grid, x(1) + x(0) + x(0) + x(0)));
+  testing.expectEqual([[100, 0], [0, 20], [0, 0], [200, 0]], places(grid, x(0) + x(2) + wrap(x(-1), x(0))));
+  const sized = 'display: grid; grid-template-columns: 60px 1fr 90px';
+  testing.expectEqual([[210, 0], [60, 0], [0, 0]], places(sized, x(2) + x(1) + x(0)));
+}
+</script>
+
+<script id=before_and_after>
+{
+  // They have order 0: an item can go before the one, or after the other
+  const grid = 'display: grid; grid-template-columns: repeat(3, 1fr); align-items: start';
+  testing.expectEqual([[200, 0], [0, 0], [100, 20]], places(grid, x(0) + x(-1) + x(1), 'marked'));
+  const column = 'display: flex; flex-direction: column';
+  testing.expectEqual([[0, 28], [0, 0], [0, 54]], places(column, x(0) + x(-1) + x(1), 'marked'));
+  testing.expectEqual(74, host.firstChild.offsetHeight);
+  // A text's lines are as wide as the column it lands in
+  const line = (html) => {
+    places('display: grid; grid-template-columns: 50px 1fr; width: 900px', html);
+    return host.firstChild.offsetHeight;
+  };
+  testing.expectEqual(line(x(0, 'width: 50px') + 'some words on one line' + x(0)), line(x(1) + x(-1, 'width: 50px') + 'some words on one line'));
+}
+</script>
+
+<script id=order_values>
+{
+  const row = 'display: flex';
+  const last = (order) => places(row, `<div class="x last" style="width: 50px; height: 20px; ${order}"></div>` + x(1, 'width: 50px'));
+  testing.expectEqual([[50, 0], [0, 0]], last(''));
+  for (const reset of ['initial', 'unset', 'revert']) {
+    testing.expectEqual([[0, 0], [50, 0]], last(`order: ${reset}`));
+  }
+  // An invalid value leaves the one before it
+  testing.expectEqual([[100, 0], [0, 0]], places(row, x(0) + x('-1; order: 1.5')));
+  testing.expectEqual([[100, 0], [0, 0]], places(row, x(0) + x(0).replace('class=x', 'class="x kept"').replace('order: 0;', '')));
+  host.style.order = '3';
+  host.style.order = 'x';
+  testing.expectEqual('3', host.style.order);
+  host.style.order = '';
+  testing.expectEqual([[200, 0], [100, 0], [0, 0]], places(row, x('99999999999') + x(50000) + x(40000)));
+  testing.expectEqual([[100, 0], [0, 0]], places(row, x(-40000) + x(-50000)));
+}
+</script>
+
+<script id=order_changes>
+{
+  const at = (el) => [el.offsetLeft - host.offsetLeft, el.offsetTop - host.firstChild.offsetTop];
+  for (const style of ['flex-direction: column', 'flex-wrap: wrap', 'display: grid']) {
+    places('display: flex; ' + style, x(0) + x(0) + x(0));
+    const row = host.firstChild;
+    const [a, b, c] = row.children;
+    const wraps = style === 'flex-wrap: wrap';
+    const nth = (n) => wraps ? [n * 100, 0] : [0, n * 20];
+    testing.expectEqual(nth(2), at(c));
+    // It goes before the ones already placed
+    c.style.order = '-1';
+    testing.expectEqual(nth(1), at(a));
+    testing.expectEqual(nth(0), at(c));
+    // So does a new one
+    b.remove();
+    b.className = 'first';
+    b.style.order = '';
+    testing.expectEqual(nth(1), at(a));
+    a.after(b);
+    testing.expectEqual(nth(2), at(a));
+    testing.expectEqual(nth(0), at(b));
+    b.className = '';
+    testing.expectEqual(nth(2), at(b));
+    // The ones after it in that order move with it, wherever they are
+    if (wraps === false) {
+      c.style.height = '50px';
+      testing.expectEqual([0, 50], at(a));
+      testing.expectEqual([0, 70], at(b));
+    }
+    c.style.order = '';
+    testing.expectEqual([0, 0], at(a));
+  }
+}
+</script>
