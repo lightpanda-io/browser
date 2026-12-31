@@ -1145,6 +1145,10 @@
   [DATA-UP] { cursor: grab; }
   rect[viewBox] { cursor: copy; }
   rect[data-tint] { cursor: cell; }
+  div[class*=attr-col-] { cursor: text; }
+  [class^=attr-any] { cursor: alias; }
+  div[class][data-two] { cursor: no-drop; }
+  :where([data-where]) { cursor: progress; }
 </style>
 <div id=attr_a data-tint></div>
 <div id=attr_b data-kind=b data-tint></div>
@@ -1171,5 +1175,28 @@
   // a foreign element's, by case
   testing.expectEqual('copy', cursor('attr_e'));
   testing.expectEqual('cell', cursor('attr_f'));
+}
+</script>
+
+<div id=attr_g></div>
+<span id=attr_h class=attr-col-1></span>
+
+<script id=attribute_rules_class>
+{
+  // Rules on the class attribute, with and without a tag
+  const cursor = (id) => getComputedStyle(document.getElementById(id)).cursor;
+  const g = document.getElementById('attr_g');
+  testing.expectEqual('auto', cursor('attr_g'));
+  g.className = 'attr-col-1';
+  testing.expectEqual('text', cursor('attr_g'));
+  testing.expectEqual('wait', cursor('attr_h'));
+  g.className = 'attr-any';
+  testing.expectEqual('alias', cursor('attr_g'));
+  g.setAttribute('data-two', '');
+  testing.expectEqual('no-drop', cursor('attr_g'));
+  g.removeAttribute('class');
+  testing.expectEqual('auto', cursor('attr_g'));
+  g.setAttribute('data-where', '');
+  testing.expectEqual('progress', cursor('attr_g'));
 }
 </script>
