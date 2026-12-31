@@ -192,7 +192,7 @@ pub fn init(self: *Session, browser: *Browser, notification: *Notification) !voi
         .arena = arena,
         .arena_factory = arena_factory,
         .storage_shed = .{},
-        .idb = IdbManager.init(allocator),
+        .idb = IdbManager.init(allocator, .memory),
         .cache_store = CacheStore.init(allocator),
         .browser = browser,
         .notification = notification,

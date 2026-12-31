@@ -572,3 +572,33 @@ test "IDB - Key: encode/decode round-trip for every key type" {
         try testing.expect(eql(case, dec));
     }
 }
+
+// Keys and key paths are persisted. If this fails, change IDB_VERSION in Engine.zig.
+test "IDB - Key: encoding is stable" {
+    const enc = try Key.array(&.{
+        .{ .number = 1.5 },
+        .{ .number = -1.5 },
+        .{ .date = 1000 },
+        .{ .string = "a\x00b" },
+        .{ .binary = &.{ 0x00, 0xFF } },
+        .{ .array = &.{} },
+    }).encode(testing.allocator);
+    defer testing.allocator.free(enc);
+    try testing.expectEqualSlices(u8, "\x32" ++ // array
+        "\x0a\xbf\xf8\x00\x00\x00\x00\x00\x00" ++ // 1.5
+        "\x0a\x40\x07\xff\xff\xff\xff\xff\xff" ++ // -1.5
+        "\x14\xc0\x8f\x40\x00\x00\x00\x00\x00" ++ // date
+        "\x1ea\x00\xffb\x00" ++ // string, escaped NUL
+        "\x28\x00\xff\xff\x00" ++ // binary, escaped NUL
+        "\x32\x00" ++ // empty array
+        "\x00", enc);
+
+    const single = try encodeKeyPathColumn(testing.allocator, .{ .string = "a.b" });
+    try testing.expectEqual("a.b", single.text);
+    try testing.expectEqual(0, single.component_length);
+
+    const compound = try encodeKeyPathColumn(testing.allocator, .{ .list = &.{ "a.b", "c" } });
+    defer testing.allocator.free(compound.text);
+    try testing.expectEqual("a.b,c", compound.text);
+    try testing.expectEqual(2, compound.component_length);
+}
