@@ -3935,8 +3935,8 @@ pub fn nodeIsReadySubtree(self: *Frame, node: *Node) !void {
 fn hasReadyWork(node: *Node) bool {
     const el = node.is(Element) orelse return false;
     return switch (el.getTag()) {
-        // base: its Build.connected
-        .script, .iframe, .meta, .link, .style, .base => true,
+        // base, dialog: their Build.connected
+        .script, .iframe, .meta, .link, .style, .base, .dialog => true,
         else => false,
     };
 }
@@ -3944,7 +3944,7 @@ fn hasReadyWork(node: *Node) bool {
 // A <meta> or <base> has no effect in a shadow tree.
 fn hasShadowReadyWork(el: *Element) bool {
     return switch (el.getTag()) {
-        .script, .iframe, .link, .style => true,
+        .script, .iframe, .link, .style, .dialog => true,
         else => false,
     };
 }

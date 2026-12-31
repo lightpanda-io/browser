@@ -39,6 +39,15 @@ pub const Proto = HtmlElement;
 // internal state, not reflected to an attribute
 _return_value: []const u8 = "",
 _previously_focused: ?*Element = null,
+// Its cancel event is being dispatched: a requestClose() from a cancel
+// listener fires no other
+_in_cancel: bool = false,
+// requestClose() is running: its close watcher is enabled whatever closedby
+// says. A requestClose() from a cancel listener turns it off as it returns.
+_request_close: bool = false,
+// The return value of the last requestClose(). Whatever runs the close watcher
+// next closes the dialog with it, Escape and light dismiss included.
+_request_close_value: ?[]const u8 = null,
 _proto_canary: if (lp.IS_DEBUG) *HtmlElement else void = undefined,
 
 pub fn asHtml(self: *Dialog) *HtmlElement {
@@ -80,9 +89,6 @@ pub fn showModal(self: *Dialog, frame: *Frame) !void {
     }
     try self.asElement().setAttributeSafe(comptime .wrap("open"), .wrap(""), frame);
     try modal_dialogs.append(frame.page_arena, self);
-    // Same close-watcher stack as an auto popover, so whichever was shown
-    // last answers Escape.
-    try popover.watchClose(self.asElement(), frame);
     try self.focusOnOpen(frame);
 }
 
@@ -118,21 +124,110 @@ fn focusOnOpen(self: *Dialog, frame: *Frame) !void {
     try target.focus(owner);
 }
 
-/// https://html.spec.whatwg.org/multipage/interactive-elements.html#close-requests
-/// A modal dialog's answer to Escape's close request (see popover.requestClose,
-/// which picks the topmost close watcher): fire `cancel` and, unless a listener
-/// cancels it, close without changing returnValue. Chrome makes `cancel`
-/// cancelable only with history-action user activation; that isn't tracked,
-/// so it always is. `return_value`: requestClose()'s and a request-close
-/// command's, which a cancel listener can still refuse.
+/// https://html.spec.whatwg.org/multipage/interactive-elements.html#dom-dialog-requestclose
+/// Closes it the way a close request would, whatever its closedby: fires
+/// `cancel`, then closes with `return_value` unless that was canceled.
 pub fn requestClose(self: *Dialog, return_value: ?[]const u8, frame: *Frame) !void {
     if (!self.getOpen()) return;
-    const event = try Event.init("cancel", .{ .bubbles = false, .cancelable = true }, frame.page);
-    if (try frame._event_manager.dispatchCancelable(self.asElement().asEventTarget(), event)) {
+    // A disconnected dialog has no close watcher
+    if (!self.asNode().isConnected()) return;
+    self._request_close = true;
+    defer self._request_close = false;
+    self._request_close_value = if (return_value) |v| try frame.page_arena.dupe(u8, v) else null;
+    try self.runCloseWatcher(frame);
+}
+
+/// A close request (Escape) or a light dismiss reaching the dialog: what its
+/// closedby allows. False when it doesn't, and the request goes on to the
+/// next close watcher.
+pub fn closeRequested(self: *Dialog, light_dismiss: bool, frame: *Frame) !bool {
+    switch (self.closedBy(frame)) {
+        .none => return false,
+        .closerequest => if (light_dismiss) return false,
+        .any => {},
+    }
+    try self.runCloseWatcher(frame);
+    return true;
+}
+
+// Chrome makes `cancel` cancelable only with history-action user activation;
+// that isn't tracked, so it always is.
+fn runCloseWatcher(self: *Dialog, frame: *Frame) !void {
+    if (self._in_cancel) return;
+    const canceled = blk: {
+        self._in_cancel = true;
+        defer self._in_cancel = false;
+        const event = try Event.init("cancel", .{ .bubbles = false, .cancelable = true }, frame.page);
+        break :blk try frame._event_manager.dispatchCancelable(self.asElement().asEventTarget(), event);
+    };
+    if (canceled) return;
+    // Disabled meanwhile (the close watcher's getEnabledState)
+    if (!self._request_close and self.closedBy(frame) == .none) return;
+    // A cancel listener may already have closed it; close() is then a no-op.
+    try self.close(self._request_close_value, frame);
+}
+
+/// What may close it besides its own script: `closedby`, or by default a
+/// close request for a modal dialog and nothing for another.
+pub const ClosedBy = enum { any, closerequest, none };
+
+pub fn closedBy(self: *Dialog, frame: *Frame) ClosedBy {
+    if (self.asConstElement().getAttributeSafe(comptime .wrap("closedby"))) |value| {
+        inline for (.{ ClosedBy.any, ClosedBy.closerequest, ClosedBy.none }) |state| {
+            if (std.ascii.eqlIgnoreCase(value, @tagName(state))) return state;
+        }
+    }
+    return if (self.isModal(frame)) .closerequest else .none;
+}
+
+fn getClosedBy(self: *Dialog, frame: *Frame) []const u8 {
+    return @tagName(self.closedBy(frame));
+}
+
+fn setClosedBy(self: *Dialog, value: []const u8, frame: *Frame) !void {
+    try self.asElement().setAttributeSafe(comptime .wrap("closedby"), .wrap(value), frame);
+}
+
+/// https://html.spec.whatwg.org/multipage/interactive-elements.html#light-dismiss-open-dialogs
+/// A trusted pointerdown remembers the open dialog it is in; the pointerup,
+/// in the same one, requests the topmost open dialog close when it's another
+/// one and its closedby is any.
+pub fn lightDismiss(node: *Node, pointer_down: bool, frame: *Frame) !void {
+    const owner = node.ownerFrame(frame) orelse return;
+    const doc = owner.document;
+    const topmost = topmostOpen(owner) orelse {
+        doc._dialog_pointerdown_target = null;
+        return;
+    };
+    const clicked = nearestOpen(node, owner);
+    if (pointer_down) {
+        doc._dialog_pointerdown_target = clicked;
         return;
     }
-    // A cancel listener may already have closed it; close() is then a no-op.
-    try self.close(return_value, frame);
+    const same = clicked == doc._dialog_pointerdown_target;
+    doc._dialog_pointerdown_target = null;
+    if (!same or clicked == topmost) return;
+    _ = try topmost.closeRequested(true, owner);
+}
+
+fn topmostOpen(frame: *Frame) ?*Dialog {
+    const items = frame.document._close_watchers.items;
+    var i = items.len;
+    while (i > 0) {
+        i -= 1;
+        const dialog = items[i].is(Dialog) orelse continue;
+        if (dialog.getOpen()) return dialog;
+    }
+    return null;
+}
+
+fn nearestOpen(node: *Node, frame: *Frame) ?*Dialog {
+    var current: ?*Node = node;
+    while (current) |n| : (current = n.flatTreeParent(frame)) {
+        const dialog = n.is(Dialog) orelse continue;
+        if (dialog.getOpen()) return dialog;
+    }
+    return null;
 }
 
 /// Whether the dialog is in its document's modal stack, i.e. matches `:modal`.
@@ -196,9 +291,32 @@ pub fn getOpen(self: *const Dialog) bool {
     return self.asConstElement().getAttributeSafe(comptime .wrap("open")) != null;
 }
 
+// The dialog setup steps: a connected dialog with [open] has a close watcher,
+// however it got there. On the same stack as auto popovers, so whichever was
+// shown last answers Escape.
+fn watchClose(element: *Element, frame: *Frame) !void {
+    if (!element.asNode().isConnected()) return;
+    const list = element.asNode().getDocument(frame)._close_watchers.items;
+    // Setting [open] again keeps its place
+    if (std.mem.findScalar(*Element, list, element) != null) return;
+    try popover.watchClose(element, frame);
+}
+
 // The dialog cleanup steps: a dialog that loses [open] (close() included) or
 // leaves the document stops being modal.
 pub const Build = struct {
+    pub fn connected(element: *Element, frame: *Frame) !void {
+        if (element.as(Dialog).getOpen()) {
+            try watchClose(element, frame);
+        }
+    }
+
+    pub fn attributeChange(element: *Element, name: String, _: String, frame: *Frame) !void {
+        if (name.eql(comptime .wrap("open"))) {
+            try watchClose(element, frame);
+        }
+    }
+
     pub fn attributeRemove(element: *Element, name: String, frame: *Frame) !void {
         if (name.eql(comptime .wrap("open"))) {
             removeModal(element, frame);
@@ -227,12 +345,14 @@ pub const JsApi = struct {
     pub const showModal = bridge.function(Dialog.showModal, .{});
     pub const close = bridge.function(Dialog.close, .{});
     pub const requestClose = bridge.function(Dialog.requestClose, .{});
+    pub const closedBy = bridge.accessor(Dialog.getClosedBy, Dialog.setClosedBy, .{ .ce_reactions = true });
 };
 
 const testing = @import("../../../../testing.zig");
 test "WebApi: HTML.Dialog" {
     try testing.htmlRunner("element/html/dialog.html", .{});
     try testing.htmlRunner("element/html/dialog_layout.html", .{});
+    try testing.htmlRunner("element/html/dialog_request_close.html", .{});
 }
 
 test "WebApi: HTML.Dialog close request" {
@@ -264,6 +384,22 @@ test "WebApi: HTML.Dialog close request" {
         .{ "reset(); A.showModal(); B.showModal(); B.remove()", true, "a:false b:true rv:| log:cancel@a,close@a!" },
         // With no modal dialog, Escape does nothing.
         .{ "reset()", true, "a:false b:false rv:| log:" },
+        // closedby: a dialog shown with show() closes when it allows close
+        // requests, a modal one doesn't when it allows none
+        .{ "reset(); A.closedBy = 'closerequest'; A.show()", true, "a:false b:false rv:| log:cancel@a,close@a!" },
+        .{ "reset(); A.closedBy = 'any'; A.show()", true, "a:false b:false rv:| log:cancel@a,close@a!" },
+        .{ "reset(); A.closedBy = 'none'; A.showModal()", true, "a:true b:false rv:| log:" },
+        // One that allows none passes the request to the one below
+        .{ "reset(); A.removeAttribute('closedby'); A.showModal(); B.closedBy = 'none'; B.showModal()", true, "a:false b:true rv:| log:cancel@a,close@a!" },
+        // Not connected, it has no close watcher. Appending it adds one.
+        .{ "reset(); B.closedBy = 'any'; B.showModal(); A.closedBy = 'any'; A.remove(); A.show()", true, "a:true b:false rv:| log:cancel@b,close@b!" },
+        .{ "document.body.append(A)", true, "a:false b:false rv:| log:cancel@b,close@b!,cancel@a,close@a!" },
+        // The open attribute is enough
+        .{ "reset(); A.setAttribute('open', '')", true, "a:false b:false rv:| log:cancel@a,close@a!" },
+        .{ "reset(); const p = document.createElement('p'); p.append(A); A.show(); document.body.append(p)", true, "a:false b:false rv:| log:cancel@a,close@a!" },
+        // It closes with the return value of the last requestClose()
+        .{ "reset(); A.showModal(); preventCancel = true; A.requestClose('asked'); preventCancel = false", true, "a:false b:false rv:asked| log:cancel@a,cancel@a,close@a!" },
+        .{ "reset(); A.removeAttribute('closedby'); B.removeAttribute('closedby')", false, "a:false b:false rv:| log:" },
     };
     for (steps) |step| {
         const script, const press, const expected = step;
@@ -285,6 +421,35 @@ test "WebApi: HTML.Dialog close request" {
     try testing.expectEqual(true, (try ls.local.compileAndRun("C().open", null)).toBool());
     try pressEscape(child);
     try testing.expectEqual(false, (try ls.local.compileAndRun("C().open", null)).toBool());
+}
+
+test "WebApi: HTML.Dialog light dismiss" {
+    const page = try testing.pageTest("element/html/dialog_close_request.html", .{});
+    defer page.close();
+    const frame = page.frame().?;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    const steps = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "reset(); A.closedBy = 'any'; A.show()", "outside", "a:false b:false rv:| log:cancel@a,close@a!" },
+        .{ "reset(); A.showModal()", "outside", "a:false b:false rv:| log:cancel@a,close@a!" },
+        .{ "reset(); A.show()", "a", "a:true b:false rv:| log:" },
+        // Only the topmost one, for a click in the one below too
+        .{ "reset(); B.closedBy = 'any'; A.show(); B.show()", "a", "a:true b:false rv:| log:cancel@b,close@b!" },
+        // The topmost one doesn't allow it: the one below isn't asked
+        .{ "reset(); B.closedBy = 'closerequest'; A.show(); B.show()", "outside", "a:true b:true rv:| log:" },
+    };
+    for (steps) |step| {
+        const script, const id, const expected = step;
+        _ = try ls.local.compileAndRun(script, null);
+        const target = frame.document.getElementById(id) orelse return error.NotFound;
+        try Frame.user_input.triggerClick(frame, target, .{});
+        // close is a queued event
+        try frame.js.scheduler.run();
+        const actual = try (try ls.local.compileAndRun("state()", null)).toStringSliceWithAlloc(testing.arena_allocator);
+        try testing.expectString(expected, actual);
+    }
 }
 
 fn pressEscape(frame: *Frame) !void {
