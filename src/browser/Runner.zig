@@ -96,11 +96,10 @@ pub fn waitForFrameCDP(self: *Runner, frame_id: u32, timeout_ms: u32, until: lp.
     _ = try self._wait(true, timeout_ms, &conditions);
 }
 
-// Helper to wait for all currently loaded frames
-pub fn waitForAll(self: *Runner, timeout_ms: u32, opts: WaitForFrameOpts) !void {
+/// Waits for all currently loaded frames. A condition still `.pending` in the
+/// result ran out of time.
+pub fn waitForAll(self: *Runner, arena: std.mem.Allocator, timeout_ms: u32, opts: WaitForFrameOpts) ![]const WaitCondition {
     const session = self.session;
-    const arena = try session.getArena("Runner.waitForAll");
-    defer arena.release();
 
     var pages_to_wait: usize = 0;
     for (session.pages.items) |page| {
@@ -119,6 +118,7 @@ pub fn waitForAll(self: *Runner, timeout_ms: u32, opts: WaitForFrameOpts) !void 
     }
     _ = try self._wait(false, timeout_ms, conditions);
     try firstConditionError(conditions);
+    return conditions;
 }
 
 pub fn wait(self: *Runner, timeout_ms: u32, conditions: []WaitCondition) !void {
@@ -176,7 +176,9 @@ fn _wait(self: *Runner, comptime is_cdp: bool, timeout_ms: u32, conditions: []Wa
         if (comptime is_cdp == false) {
             const elapsed_ms: u32 = @intCast(timer.untilNow(io, .boot).toMilliseconds());
             const remaining_ms = timeout_ms -| elapsed_ms;
-            self.http_client.setWaitDeadline(lp.datetime.milliTimestamp(.boot) + remaining_ms);
+            // +1 because both clocks round down: a fetch cut before timeout_ms
+            // would let the wait complete instead of timing out.
+            self.http_client.setWaitDeadline(lp.datetime.milliTimestamp(.boot) + remaining_ms + 1);
         }
 
         const tick_result = self._tick(is_cdp, 200, conditions) catch |err| {
