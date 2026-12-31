@@ -1039,7 +1039,7 @@ fn measureText(parent: *Node.Element, text: []const u8, frame: *Frame) ?DOMRect.
 
 fn lineWidth(box: *Node.Element, owner: *Frame) f64 {
     const block = owner._style_manager.blockContainer(box) orelse {
-        return @floatFromInt(owner.page.getViewport().width);
+        return @floatFromInt(owner.getViewport().width);
     };
     return layout.innerWidth(block, owner);
 }

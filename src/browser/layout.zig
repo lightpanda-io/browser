@@ -1720,7 +1720,7 @@ fn fillWidth(self: *Element, owner: *Frame) f64 {
 pub fn containingBlockWidth(self: *Element, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     const parent = style_manager.containingBlock(self) orelse {
-        return @floatFromInt(owner.page.getViewport().width);
+        return @floatFromInt(owner.getViewport().width);
     };
     if (style_manager.position(self) == .absolute) {
         return paddingBoxSize(parent, .width, owner);
@@ -2026,11 +2026,11 @@ fn textLineWidth(self: *Element, comptime mode: ContentMode, white_space: text_m
     }
     return switch (mode) {
         .full => std.math.inf(f64),
-        .clipped => @floatFromInt(owner.page.getViewport().width),
+        .clipped => @floatFromInt(owner.getViewport().width),
         .min => 0,
         .scrollable => {
             const block = owner._style_manager.blockContainer(self) orelse {
-                return @floatFromInt(owner.page.getViewport().width);
+                return @floatFromInt(owner.getViewport().width);
             };
             return innerWidth(block, owner);
         },
@@ -2752,7 +2752,7 @@ fn containingSize(base: ?*Element, comptime axis: Axis, owner: *Frame) f64 {
     if (base) |b| {
         return paddingBoxSize(b, if (axis == .vertical) .height else .width, owner);
     }
-    const viewport = owner.page.getViewport();
+    const viewport = owner.getViewport();
     return @floatFromInt(if (axis == .vertical) viewport.height else viewport.width);
 }
 
@@ -3530,7 +3530,7 @@ fn ratioHeight(self: *Element, aspect: StyleManager.UsedAspectRatio, edges: Edge
 fn percentHeight(self: *Element, percent: StyleManager.Percent, owner: *Frame) ?f64 {
     const style_manager = &owner._style_manager;
     const base = style_manager.containingBlock(self) orelse {
-        return percent.of(@floatFromInt(owner.page.getViewport().height));
+        return percent.of(@floatFromInt(owner.getViewport().height));
     };
     const space = if (style_manager.isOutOfFlow(self)) blk: {
         if (definiteFor(self, base, .percent, owner) == false) return null;

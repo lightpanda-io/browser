@@ -22,6 +22,7 @@ const lp = @import("lightpanda");
 const JS = @import("js/js.zig");
 const Mime = @import("Mime.zig");
 const Page = @import("Page.zig");
+const Viewport = @import("Viewport.zig");
 const PageGroup = @import("PageGroup.zig");
 const Factory = @import("Factory.zig");
 const Session = @import("Session.zig");
@@ -597,6 +598,13 @@ fn openerFrame(window: *const Window) ?*Frame {
 // (CDP, fetch), where no Caller resets it.
 pub fn resetLocalArena(self: *Frame) void {
     self.main_js.env.resetLocalArena();
+}
+
+/// The viewport this frame's document lays out in: an iframe's is its
+/// content box.
+/// page.getViewport() is the top-level one, whatever the frame.
+pub fn getViewport(self: *Frame) Viewport {
+    return self._style_manager.getViewport();
 }
 
 pub fn viewportChanged(self: *Frame) void {

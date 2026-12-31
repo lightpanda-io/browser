@@ -25,7 +25,6 @@ const js = @import("../js/js.zig");
 const URL = @import("../URL.zig");
 const PageGroup = @import("../PageGroup.zig");
 const Frame = @import("../Frame.zig");
-const layout = @import("../layout.zig");
 
 const Console = @import("Console.zig");
 const History = @import("History.zig");
@@ -1018,30 +1017,14 @@ pub fn getScrollY(self: *const Window) u32 {
 
 pub fn getInnerWidth(self: *const Window) u32 {
     const frame = self._frame.get() orelse return 0;
-    return iframeViewport(frame, .width) orelse frame.page.getViewport().width;
+    return frame.getViewport().width;
 }
 
 // Faux-layout viewport height, used to decide whether an element is already
 // within view (e.g. scrollIntoViewIfNeeded).
 pub fn getInnerHeight(self: *const Window) u32 {
     const frame = self._frame.get() orelse return 0;
-    return iframeViewport(frame, .height) orelse frame.page.getViewport().height;
-}
-
-// The viewport of a window inside an iframe is the iframe's content box.
-fn iframeViewport(frame: *const Frame, comptime axis: Element.Axis) ?u32 {
-    const iframe = frame.iframe orelse return null;
-    const parent = frame.parent orelse return null;
-    const el = iframe.asElement();
-    if (!el.isVisible(parent)) {
-        return 0;
-    }
-    const size = switch (axis) {
-        .width => layout.innerWidth(el, parent),
-        .height => layout.innerHeight(el, parent),
-    };
-    // lossyCast saturates: a `width=1e10` or `inf` attribute is out of u32 range
-    return std.math.lossyCast(u32, size);
+    return frame.getViewport().height;
 }
 
 fn getDevicePixelRatio(self: *const Window) f32 {
