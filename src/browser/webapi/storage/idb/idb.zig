@@ -73,6 +73,7 @@ pub fn cachedKeyPathJs(cache: *?*js.GlobalSlot, txn: *IDBTransaction, kp: ?Key.K
 
 const testing = @import("../../../../testing.zig");
 test "WebApi: IndexedDB" {
+    testing.expectLog(&.{.storage});
     try testing.htmlRunner("indexeddb.html", .{});
 }
 
