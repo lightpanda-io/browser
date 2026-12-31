@@ -314,10 +314,34 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
     const timer: std.Io.Timestamp = .now(io, .boot);
 
     if (resolveWaitUntil(opts)) |wu| {
-        runner.waitForAll(opts.wait_ms, .{ .until = wu }) catch |err| switch (err) {
-            error.Cancelled => {},
-            else => return err,
-        };
+        const wait_arena = try session.getArena("fetch.wait");
+        defer wait_arena.release();
+
+        var conditions: std.ArrayList(Session.Runner.WaitCondition) = .empty;
+        var condition_results: std.ArrayList(*PageResult) = .empty;
+        for (results) |*result| {
+            if (result.err != null) continue;
+            const frame = result.frame() orelse continue;
+            try conditions.append(wait_arena.allocator(), .{ .frame_id = frame._frame_id, .until = wu });
+            try condition_results.append(wait_arena.allocator(), result);
+        }
+        if (conditions.items.len > 0) {
+            const wait_result: ?Session.Runner.WaitResult = runner.waitResult(opts.wait_ms, conditions.items) catch |err| switch (err) {
+                error.Cancelled => null,
+                else => return err,
+            };
+            if (wait_result) |wr| {
+                for (conditions.items, condition_results.items) |cond, result| {
+                    switch (cond.status) {
+                        .err => |err| return err,
+                        .pending => if (wr == .timeout) {
+                            result.timeout = true;
+                        },
+                        .complete => {},
+                    }
+                }
+            }
+        }
     }
 
     if (opts.wait_selector) |selector| {
@@ -329,6 +353,7 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
             };
             const remaining = remainingMs(timer, opts.wait_ms);
             _ = runner.waitForSelector(frame._frame_id, selector, remaining) catch |err| {
+                if (err == error.Timeout) result.timeout = true;
                 result.err = err;
             };
         }
@@ -343,6 +368,7 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
             };
             const remaining = remainingMs(timer, opts.wait_ms);
             runner.waitForScript(frame._frame_id, wait_script, remaining) catch |err| {
+                if (err == error.Timeout) result.timeout = true;
                 result.err = err;
             };
         }
@@ -537,6 +563,8 @@ const PageResult = struct {
     err: ?anyerror = null,
     // `page` is the markdown alternate for the `url`
     is_alternate: bool = false,
+    // True when a wait timed out for this page.
+    timeout: bool = false,
 
     fn frame(self: *const PageResult) ?*Frame {
         const page = self.page orelse return null;
@@ -635,6 +663,7 @@ fn writeJsonEnvelope(writer: *std.Io.Writer, result: *const PageResult, dump_mod
         .content = content,
         .@"error" = if (result.err) |err| @errorName(err) else null,
         .terminated = if (frame) |f| f.js.env.terminatePending() else false,
+        .timeout = result.timeout,
         .bot_challenge = if (frame) |f| f._bot_challenge else null,
         .page_status = if (frame) |f| &f.page.status else null,
     }, .{}, writer);
@@ -765,6 +794,7 @@ test "writeJsonEnvelope: null frame" {
         .http_status = 0,
         .dump = "",
         .content = "",
+        .timeout = false,
     }, aw.written());
     try testing.expect(std.mem.find(u8, aw.written(), "\"error\":null") != null);
     try testing.expect(std.mem.find(u8, aw.written(), "\"page_status\":null") != null);
@@ -794,6 +824,7 @@ test "writeJsonEnvelope: page status" {
     try testing.expectJson(.{
         .http_status = 200,
         .terminated = false,
+        .timeout = false,
         .page_status = .{
             .js_errors = 2,
             .unsupported = .{ .webgl = 0, .canvas2d = 0 },
@@ -825,6 +856,28 @@ test "writeJsonEnvelope: null frame with dump mode and content" {
         .dump = "html",
         .content = "<html><body>hello</body></html>",
     }, aw.written());
+}
+
+test "writeJsonEnvelope: timeout" {
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+
+    try writeJsonEnvelope(&aw.writer, &.{ .url = "http://lightpanda.io/", .timeout = true }, null, "");
+    try testing.expectJson(.{
+        .url = "http://lightpanda.io/",
+        .timeout = true,
+        .terminated = false,
+    }, aw.written());
+    try testing.expect(std.mem.find(u8, aw.written(), "\"error\":null") != null);
+
+    aw.clearRetainingCapacity();
+    try writeJsonEnvelope(&aw.writer, &.{ .url = "http://lightpanda.io/", .timeout = false }, null, "");
+    try testing.expectJson(.{
+        .url = "http://lightpanda.io/",
+        .timeout = false,
+        .terminated = false,
+    }, aw.written());
+    try testing.expect(std.mem.find(u8, aw.written(), "\"error\":null") != null);
 }
 
 test "dumpContent: structured_data" {
@@ -963,6 +1016,144 @@ test "fetch: writeResults with a page that failed to open" {
     aw.clearRetainingCapacity();
     try writeResults(testing.test_app, .{ .dump = .{}, .dump_mode = .html, .writer = &aw.writer }, &results);
     try testing.expectString("", aw.written());
+}
+
+test "fetch: wait_ms timeout sets timeout flag in json" {
+    var browser: Browser = undefined;
+    try browser.init(testing.test_app, .{});
+    defer browser.deinit();
+
+    const urls = [_][:0]const u8{"http://127.0.0.1:9582/goto_timeout/page?delay_ms=500"};
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+
+    try fetch(testing.test_app, &browser, &urls, .{
+        .dump = .{},
+        .dump_mode = .html,
+        .json = true,
+        .wait_ms = 50,
+        .writer = &aw.writer,
+    });
+    try testing.expectJson(.{
+        .timeout = true,
+        .terminated = false,
+    }, aw.written());
+    try testing.expect(std.mem.find(u8, aw.written(), "\"error\":null") != null);
+
+    aw.clearRetainingCapacity();
+    try fetch(testing.test_app, &browser, &urls, .{
+        .dump = .{},
+        .dump_mode = .html,
+        .json = true,
+        .wait_ms = 2000,
+        .writer = &aw.writer,
+    });
+    try testing.expectJson(.{
+        .timeout = false,
+        .terminated = false,
+    }, aw.written());
+    try testing.expect(std.mem.find(u8, aw.written(), "\"error\":null") != null);
+}
+
+test "fetch: wait_ms timeout sets timeout flag only on pending urls" {
+    var browser: Browser = undefined;
+    try browser.init(testing.test_app, .{});
+    defer browser.deinit();
+
+    const urls = [_][:0]const u8{
+        "http://127.0.0.1:9582/goto_timeout/page?delay_ms=0",
+        "http://127.0.0.1:9582/goto_timeout/page?delay_ms=500",
+    };
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+
+    try fetch(testing.test_app, &browser, &urls, .{
+        .dump = .{},
+        .dump_mode = .html,
+        .json = true,
+        .wait_ms = 100,
+        .writer = &aw.writer,
+    });
+    try testing.expectJson(.{
+        .results = .{
+            .{ .timeout = false, .terminated = false },
+            .{ .timeout = true, .terminated = false },
+        },
+    }, aw.written());
+}
+
+test "fetch: wait_selector and wait_script timeout sets timeout flag in json" {
+    var browser: Browser = undefined;
+    try browser.init(testing.test_app, .{});
+    defer browser.deinit();
+
+    const urls = [_][:0]const u8{"http://127.0.0.1:9582/goto_timeout/page?delay_ms=0"};
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+
+    try testing.expectError(error.PageFailed, fetch(testing.test_app, &browser, &urls, .{
+        .dump = .{},
+        .dump_mode = .html,
+        .json = true,
+        .wait_ms = 200,
+        .wait_selector = "#never-exists",
+        .writer = &aw.writer,
+    }));
+    try testing.expectJson(.{
+        .timeout = true,
+        .@"error" = "Timeout",
+        .terminated = false,
+    }, aw.written());
+
+    aw.clearRetainingCapacity();
+    try testing.expectError(error.PageFailed, fetch(testing.test_app, &browser, &urls, .{
+        .dump = .{},
+        .dump_mode = .html,
+        .json = true,
+        .wait_ms = 200,
+        .wait_script = "false",
+        .writer = &aw.writer,
+    }));
+    try testing.expectJson(.{
+        .timeout = true,
+        .@"error" = "Timeout",
+        .terminated = false,
+    }, aw.written());
+}
+
+test "fetch: cancelled wait does not set timeout flag in json" {
+    const CancelCtx = struct {
+        fn isCancelled(_: *anyopaque) bool {
+            return true;
+        }
+    };
+
+    var browser: Browser = undefined;
+    try browser.init(testing.test_app, .{});
+    defer browser.deinit();
+
+    const urls = [_][:0]const u8{"http://127.0.0.1:9582/goto_timeout/page?delay_ms=500"};
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+
+    var dummy: u8 = 0;
+    try fetch(testing.test_app, &browser, &urls, .{
+        .dump = .{},
+        .dump_mode = .html,
+        .json = true,
+        .wait_ms = 50,
+        .writer = &aw.writer,
+        .cancel_hook = .{ .context = &dummy, .check = CancelCtx.isCancelled },
+    });
+    try testing.expectJson(.{
+        .timeout = false,
+        .terminated = false,
+    }, aw.written());
+    try testing.expect(std.mem.find(u8, aw.written(), "\"error\":null") != null);
 }
 
 test {
