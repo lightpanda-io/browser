@@ -1946,15 +1946,16 @@ pub fn computedAxis(self: *Element, frame: *Frame, comptime axis: Axis) f64 {
 /// reads it (one sum, so they agree to the bit).
 fn documentOrigin(self: *Element, frame: *Frame) layout.Origin {
     const owner = self.ownerFrame(frame) orelse return .{};
-    return layout.untransformedOrigin(self, owner, frame);
+    // A sticky box's offset counts, as in Chrome
+    return layout.untransformedOrigin(self, owner, frame).plus(layout.stickyShift(self, owner, frame));
 }
 
 /// Where the box is shown, in document coordinates: documentOrigin moved by
-/// transforms and by the scroll containers it's in. offsetTop and offsetLeft
+/// transforms, by the scroll containers it's in and by position: sticky. offsetTop and offsetLeft
 /// don't move.
 fn shownOrigin(self: *Element, frame: *Frame) layout.Origin {
     const owner = self.ownerFrame(frame) orelse return .{};
-    return layout.boxOrigin(self, owner, frame).minus(layout.scrollShift(self, owner));
+    return layout.boxOrigin(self, owner, frame).minus(layout.scrollShift(self, owner)).plus(layout.stickyShift(self, owner, frame));
 }
 
 // Plain rect values, no JS-backed allocation: the internal fast path shared by
