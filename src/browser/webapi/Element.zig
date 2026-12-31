@@ -2366,8 +2366,8 @@ pub const LineCursor = struct {
         return false;
     }
 
-    // The node after `node`: on a line, into a display: contents element
-    // (`through`), whose children are on it in its place, and back out
+    // The node after `node`: into a display: contents element (`through`),
+    // whose children are on the line or in the row in its place, and back out
     inline fn after(self: *const LineCursor, node: *Node, through: bool, owner: *Frame) ?*Node {
         if (through == false) {
             if (node.flatNextSibling(self.frame)) |next| {
@@ -2380,7 +2380,7 @@ pub const LineCursor = struct {
     // noinline: most steps go to the next sibling
     noinline fn throughNext(self: *const LineCursor, node: *Node, through: bool, owner: *Frame) ?*Node {
         const parent = self.parent orelse return null;
-        return if (self.mode == .line) layout.flowNext(node, parent, through, owner) else null;
+        return layout.flowNext(node, parent, through, owner);
     }
 
     // Before measuring `node`, a text on the line: in the style of the element
@@ -2390,6 +2390,10 @@ pub const LineCursor = struct {
         const parent = (node.flatParent(owner) orelse return).is(Element) orelse return;
         const t = &self.text.?;
         if (t.parent == parent) {
+            return;
+        }
+        if (self.mode == .row and t.wrap != null) {
+            // An item's text is one run, in its first text's style
             return;
         }
         t.parent = parent;
@@ -2407,8 +2411,8 @@ pub const LineCursor = struct {
     pub fn offsetOf(self: *LineCursor, node: *Node, owner: *Frame) f64 {
         const style_manager = &owner._style_manager;
         if (self.mode == .row) {
-            if (self.text) |t| {
-                if (style_manager.wrappingRow(t.parent)) |row| {
+            if (self.parent) |row| {
+                if (style_manager.flexWraps(row)) {
                     if (node.is(Element)) |el| {
                         if (layout.wrappedLeft(el, row, owner)) |x| {
                             return x;
@@ -2418,15 +2422,13 @@ pub const LineCursor = struct {
             }
         }
         const space: ?layout.RowSpace = self.space orelse blk: {
-            const space = if (self.mode == .row and self.text != null) layout.rowSpace(self.text.?.parent, owner) else null;
+            const space = if (self.mode == .row and self.parent != null) layout.rowSpace(self.parent.?, owner) else null;
             self.space = space;
             break :blk space;
         };
         if (self.mode == .row and self.gap == null) {
             self.gap = 0;
-            if (self.text) |t| {
-                // A display: contents parent's children are its box parent's items
-                const row = style_manager.boxElement(t.parent) orelse t.parent;
+            if (self.parent) |row| {
                 self.gap = style_manager.gap(row, .width);
                 self.reversed = if (style_manager.flexRow(row)) |r| r.reversed else false;
             }
@@ -2481,29 +2483,32 @@ pub const LineCursor = struct {
                 style_manager.line_steps += 1;
             }
             const width = layout.boxWidth(sibling, owner);
+            if (width == 0 and self.parent != null and style_manager.flowsThrough(sibling)) {
+                through = true;
+                self.through = true;
+                continue;
+            }
             if (self.mode == .row) {
                 // The text since the last item is an item of its own
                 self.addTextItem();
                 if (space != null and space.?.auto != 0) {
                     self.autos += @floatFromInt(style_manager.autoMargins(sibling));
                 }
-                if (width == 0 and style_manager.widthSizing(sibling) == .contents) {
-                    // No box, but its children are the row's items
-                    self.addItem(layout.contentsItemWidth(sibling, owner));
-                } else {
-                    self.addItem(width + layout.inlineMargins(sibling, owner));
-                }
-                continue;
-            }
-            if (width == 0 and self.parent != null and style_manager.flowsThrough(sibling)) {
-                through = true;
-                self.through = true;
+                self.addItem(width + layout.inlineMargins(sibling, owner));
                 continue;
             }
             self.x += width + layout.inlineMargins(sibling, owner);
         }
         if (self.mode == .row) {
-            self.addTextItem();
+            // The text goes on into a display: contents node: ending it here
+            // would split it for the next read (see resumed)
+            const has_text = if (self.text) |t| t.wrap != null else false;
+            if (has_text) {
+                const goes_on = if (node.is(Element)) |el| style_manager.flowsThrough(el) else false;
+                if (goes_on == false) {
+                    self.addTextItem();
+                }
+            }
             // The node goes a gap after the item before it
             const x = if (self.items > 0) self.x + self.gap.? else self.x;
             var from_start = x;
@@ -2519,7 +2524,7 @@ pub const LineCursor = struct {
             if (self.reversed) {
                 // Callers only ask for elements: Range puts a row's text at
                 // the row's content start
-                return layout.reversedLeft(node.as(Element), self.text.?.parent, from_start, owner);
+                return layout.reversedLeft(node.as(Element), self.parent.?, from_start, owner);
             }
             return from_start;
         }

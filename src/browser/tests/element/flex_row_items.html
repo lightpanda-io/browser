@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .row { display: flex; width: 300px }
+  .c { display: contents }
+  .x { height: 10px }
+</style>
+<body></body>
+
+<script>
+  // The [left, width] of the marked boxes, whichever box is read first
+  function boxes(style, html) {
+    const read = (reverse) => {
+      document.body.innerHTML = `<div class=row style="${style}">${html}</div>`;
+      const els = [...document.body.querySelectorAll('*')];
+      const rects = new Map();
+      for (const el of reverse ? els.reverse() : els) {
+        const rect = el.getBoundingClientRect();
+        rects.set(el, [rect.left, rect.width]);
+      }
+      return [...document.querySelectorAll('.x')].map((el) => rects.get(el));
+    };
+    const outer = read(false);
+    testing.expectEqual(outer, read(true));
+    return outer;
+  }
+  const item = (style) => `<div class=x style="${style}"></div>`;
+  const wrap = (...items) => `<div class=c>${items.join('')}</div>`;
+  const row = () => document.body.firstChild;
+</script>
+
+<script id=wrapped_items_shrink>
+{
+  const w = item('width: 150px');
+  const thirds = [[0, 100], [100, 100], [200, 100]];
+  testing.expectEqual(thirds, boxes('', wrap(w, w) + w));
+  testing.expectEqual(thirds, boxes('', wrap(w) + wrap(w) + wrap(w)));
+  testing.expectEqual(thirds, boxes('', wrap(w, wrap(w)) + wrap() + w));
+  testing.expectEqual([[0, 150], [150, 75], [225, 75]], boxes('', wrap(item('width: 150px; flex-shrink: 0'), w) + w));
+  // The hit lands on what is there
+  testing.expectEqual(document.querySelectorAll('.x')[2], document.elementFromPoint(250, 5));
+}
+</script>
+
+<script id=wrapped_items_free_space>
+{
+  const w = item('width: 50px');
+  // Each one is an item, an empty wrapper isn't
+  testing.expectEqual([[0, 50], [125, 50], [250, 50]], boxes('justify-content: space-between', wrap(w, w) + wrap() + w));
+  testing.expectEqual([[25, 50], [125, 50], [225, 50]], boxes('justify-content: space-around', wrap(w) + wrap(w, w)));
+  testing.expectEqual([[65, 50], [125, 50], [185, 50]], boxes('justify-content: center; gap: 10px', w + wrap(w, wrap(w))));
+  testing.expectEqual([[0, 50], [200, 50], [250, 50]], boxes('', wrap(w, item('width: 50px; margin-left: auto')) + w));
+  testing.expectEqual([[250, 50], [200, 50], [150, 50]], boxes('flex-direction: row-reverse', wrap(w, w) + w));
+  testing.expectEqual([[0, 50], [50, 125], [175, 125]], boxes('', w + wrap(item('flex: 1'), item('flex: 1'))));
+}
+</script>
+
+<script id=wrapped_items_change>
+{
+  const w = item('width: 150px');
+  boxes('', wrap(w) + wrap(w) + w);
+  const items = document.querySelectorAll('.x');
+  testing.expectEqual(200, items[2].offsetLeft);
+  items[0].remove();
+  testing.expectEqual(150, items[2].offsetLeft);
+  items[1].style.width = '50px';
+  testing.expectEqual(50, items[2].offsetLeft);
+  items[1].parentNode.append(items[0]);
+  // 350px of items in 300
+  testing.expectEqual(171, items[2].offsetLeft);
+}
+</script>
+
+<script id=text_goes_on_through_a_wrapper>
+{
+  const w = item('width: 50px');
+  const width = (style, html) => {
+    boxes(style, html);
+    // Chrome snaps each piece of a text to 1/64px
+    return Math.round(document.querySelector('.x').getBoundingClientRect().left);
+  };
+  // One item: no gap in it
+  testing.expectEqual(width('gap: 10px', 'abcd' + w), width('gap: 10px', 'ab' + wrap('cd') + w));
+  testing.expectEqual(width('gap: 10px', 'abcd' + w), width('gap: 10px', wrap('ab') + 'cd' + w));
+
+  const outer = (style, html) => {
+    document.body.innerHTML = `<div style="${style}">${html}</div>`;
+    return Math.round(row().getBoundingClientRect().width);
+  };
+  const inline = 'display: inline-flex; gap: 10px';
+  testing.expectEqual(outer(inline, 'abcd' + w), outer(inline, 'ab' + wrap('cd') + w));
+  const column = 'display: inline-flex; flex-direction: column';
+  testing.expectEqual(outer(column, 'abcd'), outer(column, 'ab' + wrap('cd')));
+}
+</script>
+
+<script id=wrapped_blocks_width>
+{
+  // Blocks in wrappers stack: as wide as the widest
+  document.body.innerHTML = `<div style="float: left">${wrap(item('width: 50px'))}${wrap(item('width: 70px'), item('width: 20px'))}</div>`;
+  testing.expectEqual(70, row().offsetWidth);
+}
+</script>

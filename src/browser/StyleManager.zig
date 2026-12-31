@@ -6119,22 +6119,17 @@ pub const Alongside = enum {
 
 pub const Place = struct {
     alongside: Alongside,
-    // The element whose children el sits among: its parent, or where that's
-    // a display: contents one in a block flow or a grid, the box whose flow
-    // it's in. Null for the root element.
+    // The box el sits in: its parent, or past the display: contents ones it's
+    // in. Null for the root element.
     parent: ?*Element,
 };
 
 /// Where el's left comes from.
 pub fn placeOf(self: *StyleManager, el: *Element) Place {
-    const parent = el.asNode().flatTreeParentElement(self.frame);
     self.assertOwns(el);
-    self.rebuildIfDirty() catch return .{ .alongside = .line, .parent = parent };
+    self.rebuildIfDirty() catch return .{ .alongside = .line, .parent = el.asNode().flatTreeParentElement(self.frame) };
     const box = self.boxParent(el);
-    return .{
-        .alongside = self.alongsideIn(el, box),
-        .parent = if (box != null and box != parent and self.childFlow(box.?) != .row) box else parent,
-    };
+    return .{ .alongside = self.alongsideIn(el, box), .parent = box };
 }
 
 /// How el sits among its siblings, for its left (see Element.LineCursor):
@@ -6314,17 +6309,6 @@ pub fn collapsesMargins(self: *StyleManager, el: *Element) bool {
         .flex, .grid => false,
         .none, .other => true,
     };
-}
-
-/// Whether el's children are items that stack: a flex column's, a one-column
-/// grid's, and those of a display: contents element in one.
-pub fn stacksItems(self: *StyleManager, el: *Element) bool {
-    self.assertOwns(el);
-    self.rebuildIfDirty() catch return false;
-    if (self.visibilityProps(el).children_are == .none) {
-        return false;
-    }
-    return self.childFlow(self.boxElement(el) orelse el) == .block;
 }
 
 /// The gap between a flex or grid container's columns (.width) or its rows
@@ -17798,6 +17782,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.box { display: grid; width: 200px; grid-template-columns: 1fr 1fr 1fr; gap: 3px 5px } .row { display: grid; grid-template-columns: max-content 1fr }
         \\.box::before { content: ""; height: 8px } .row::after { content: "x"; padding-top: 4px } .same + .row::before { content: ""; display: table }
         \\.wide { grid-column: span 2 } .ib { justify-self: start; height: 5px } .on > .box { grid-column: 2 } .abs { position: absolute } .hid { display: none }
+        ,
+        // Rows whose growing and shrinking items are in display: contents boxes
+        \\.blk { height: 10px; width: 60px } .tall { height: 30px; width: 150px } .same { display: contents } .on { display: contents; font-size: 20px }
+        \\.box { display: flex; width: 200px; gap: 3px 5px } .row { display: flex; justify-content: space-between } .same > .box { flex-direction: row-reverse }
+        \\.wide { flex: 1; height: 8px } .ib { width: 90px; flex-shrink: 0 } .on > .blk { margin-left: auto } .same + .row { align-items: center; float: left }
+        \\.abs { position: absolute } .hid { display: none }
         ,
         // The UA's margins and paddings (see ua_tags), and declarations that
         // beat them
