@@ -488,9 +488,8 @@ pub fn beginSizingItems(self: *LayoutMemo, column: *Element) bool {
     entry.heights.sizing_items = true;
     // Until they're sized, their heights aren't definite: a box under one
     // asking finds out from the column (layout.definiteHeight)
-    var children: TreeWalker.FlatChildren = .init(column.asNode(), .{ .frame = sm.frame });
-    while (children.next()) |node| {
-        const el = node.is(Element) orelse continue;
+    var children: ItemWalk = .init(column, sm);
+    while (children.next()) |el| {
         if (self.map.getPtr(el)) |item| {
             item.heights.definite = .unknown;
             self.forgetDefiniteReaders(el);
@@ -498,6 +497,30 @@ pub fn beginSizingItems(self: *LayoutMemo, column: *Element) bool {
     }
     return true;
 }
+
+// A flex container's element children, and those of its display: contents
+// ones, which are its items too.
+const ItemWalk = struct {
+    container: *Element,
+    next_node: ?*Node,
+    sm: *StyleManager,
+
+    fn init(container: *Element, sm: *StyleManager) ItemWalk {
+        return .{ .container = container, .next_node = container.asNode().flatFirstChild(sm.frame), .sm = sm };
+    }
+
+    fn next(self: *ItemWalk) ?*Element {
+        while (self.next_node) |node| {
+            const el = node.is(Element) orelse {
+                self.next_node = layout.flowNext(node, self.container, false, self.sm.frame);
+                continue;
+            };
+            self.next_node = layout.flowNext(node, self.container, self.sm.generatesBox(el) == false, self.sm.frame);
+            return el;
+        }
+        return null;
+    }
+};
 
 // Forgets whether the boxes under el that found theirs from above
 // (Entry.heights.from_above) are definite, and so on down from those: it
@@ -924,12 +947,15 @@ fn itemsRedefined(self: *LayoutMemo, container: *Element) void {
         entry.heights.sizes_items = false;
     }
     self.forgetOffsetsFrom(container, 0, container.asNode().flatFirstChild(sm.frame), null);
-    var children: TreeWalker.FlatChildren = .init(container.asNode(), .{ .frame = sm.frame });
+    var children: ItemWalk = .init(container, sm);
     const in_row = sm.visibilityProps(container).flex_column == false;
-    while (children.next()) |node| {
-        const el = node.is(Element) orelse continue;
+    while (children.next()) |el| {
         const item = self.map.getPtr(el) orelse continue;
         item.drop(.box_height);
+        if (sm.generatesBox(el) == false) {
+            // As tall as the items in it
+            item.drop(.content_height);
+        }
         item.heights.definite = .unknown;
         if (item.heights.read) {
             self.dropReaders(el);
@@ -950,10 +976,13 @@ fn itemsResized(self: *LayoutMemo, column: *Element) void {
     const entry = self.map.getPtr(column) orelse return;
     entry.heights.sizes_items = false;
     self.forgetOffsetsFrom(column, 0, column.asNode().flatFirstChild(sm.frame), null);
-    var children: TreeWalker.FlatChildren = .init(column.asNode(), .{ .frame = sm.frame });
-    while (children.next()) |node| {
-        const el = node.is(Element) orelse continue;
+    var children: ItemWalk = .init(column, sm);
+    while (children.next()) |el| {
         if (self.map.getPtr(el)) |item| {
+            if (sm.generatesBox(el) == false) {
+                // As tall as the items in it
+                item.drop(.content_height);
+            }
             self.boxHeightChanged(el, item);
         }
     }

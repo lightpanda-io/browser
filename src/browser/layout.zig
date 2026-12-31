@@ -936,13 +936,13 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
         // It doesn't grow: it isn't a box
         var total: FlexBase = .{ .base = 0, .floor = 0, .grow_base = 0 };
         var count: f64 = 0;
-        var items: Items(.{ .text = true }) = .init(self, owner);
+        var items: Items(.{ .text = .width }) = .init(self, owner);
         while (items.next(owner)) |found| {
             count += 1;
             switch (found) {
                 .text => |text| {
-                    total.base += text.width;
-                    total.floor += text.width;
+                    total.base += text.size;
+                    total.floor += text.size;
                 },
                 .el, .wrapper => |child| {
                     const item = flexBase(child, row_width, owner);
@@ -1141,11 +1141,11 @@ fn rowFit(self: *Element, owner: *Frame) f64 {
     var count: f64 = 0;
     var autos: f64 = 0;
     var grows = false;
-    var items: Items(.{ .text = true }) = .init(self, owner);
+    var items: Items(.{ .text = .width }) = .init(self, owner);
     while (items.next(owner)) |item| {
         count += 1;
         switch (item) {
-            .text => |text| total += text.width,
+            .text => |text| total += text.size,
             .el, .wrapper => |el| {
                 total += flexBase(el, row_width, owner).base + flexItemMargins(el, row_width, style_manager);
                 // A wrapper has no box to grow
@@ -1246,8 +1246,9 @@ fn shrinkRatio(self: *Element, overflow: f64, row_width: f64, owner: *Frame) f64
 const ItemsOptions = struct {
     // Goes into the display: contents children, whose children are items
     through: bool = false,
-    // Each run of text is an anonymous item
-    text: bool = false,
+    // Each run of text is an anonymous item, of its width in a row and of
+    // its height where items stack
+    text: enum { none, width, height } = .none,
     // A flex column's ::before and ::after are its first and last items
     generated: bool = false,
     // Also returns the children that aren't items
@@ -1260,9 +1261,13 @@ fn Items(comptime options: ItemsOptions) type {
     return struct {
         container: *Element,
         next_node: ?*Node,
-        text: if (options.text) LineText(.full) else void,
+        text: switch (options.text) {
+            .none => void,
+            .width => LineText(.full),
+            .height => StackedText,
+        },
         // The child after the run of text next() last returned
-        held: if (options.text) ?Item else void = if (options.text) null else {},
+        held: if (options.text != .none) ?Item else void = if (options.text != .none) null else {},
         // Whether the walk can be in a display: contents child
         inside: if (options.through) bool else void = if (options.through) false else {},
         side: if (options.generated) enum { before, children, done } else void = if (options.generated) .before else {},
@@ -1274,22 +1279,28 @@ fn Items(comptime options: ItemsOptions) type {
             // A display: contents child: no box. Going through, its children
             // come next.
             wrapper: *Element,
-            text: if (options.text) Text else noreturn,
+            text: if (options.text != .none) Text else noreturn,
             generated: if (options.generated) StyleManager.GeneratedBox else noreturn,
             // Hidden, or out of the flow
             other: if (options.others) *Element else noreturn,
         };
 
-        const Text = struct {
+        const Text = if (options.text == .width) struct {
             parent: *Element, // whose style it has
-            width: f64, // never 0
+            size: f64, // never 0
+        } else struct {
+            size: f64, // never 0
         };
 
         fn init(container: *Element, owner: *Frame) Self {
             return .{
                 .container = container,
                 .next_node = container.asNode().flatFirstChild(owner),
-                .text = if (options.text) .{ .parent = container } else {},
+                .text = switch (options.text) {
+                    .none => {},
+                    .width => .{ .parent = container },
+                    .height => .{ .container = container },
+                },
             };
         }
 
@@ -1303,7 +1314,7 @@ fn Items(comptime options: ItemsOptions) type {
                     }
                 }
             }
-            if (comptime options.text) {
+            if (comptime options.text != .none) {
                 if (self.held) |item| {
                     self.held = null;
                     return item;
@@ -1311,16 +1322,20 @@ fn Items(comptime options: ItemsOptions) type {
             }
             while (self.next_node) |node| {
                 const el = node.is(Element) orelse {
-                    if (comptime options.text) {
+                    if (comptime options.text != .none) {
                         if (node.is(Node.CData.Text)) |data| {
-                            if (comptime options.through) {
+                            if (comptime options.through and options.text == .width) {
                                 if (self.inside) {
                                     if (self.leaveText(node, owner)) |run| {
                                         return run;
                                     }
                                 }
                             }
-                            self.text.add(data.ownData(), owner);
+                            if (comptime options.text == .height) {
+                                self.text.add(node, data.ownData(), owner);
+                            } else {
+                                self.text.add(data.ownData(), owner);
+                            }
                         }
                     }
                     self.next_node = self.after(node, false, owner);
@@ -1338,15 +1353,19 @@ fn Items(comptime options: ItemsOptions) type {
                 const is_wrapper = role == .line and style_manager.flowsThrough(el);
                 self.next_node = self.after(node, is_wrapper, owner);
                 const item: Item = if (is_wrapper) .{ .wrapper = el } else .{ .el = el };
-                if (comptime options.text) {
-                    if (self.textRun()) |run| {
-                        self.held = item;
-                        return run;
+                // Stacked text goes on into a display: contents child: only an
+                // item ends it
+                if (comptime options.text != .none) {
+                    if (options.text == .width or is_wrapper == false) {
+                        if (self.textRun()) |run| {
+                            self.held = item;
+                            return run;
+                        }
                     }
                 }
                 return item;
             }
-            if (comptime options.text) {
+            if (comptime options.text != .none) {
                 if (self.textRun()) |run| {
                     return run;
                 }
@@ -1391,21 +1410,60 @@ fn Items(comptime options: ItemsOptions) type {
             if (self.textRun()) |run| {
                 return run;
             }
-            self.text = .{ .parent = parent };
+            self.text.parent = parent;
+            self.text.wrap = null;
             return null;
         }
 
-        // The text since the last item, as an item: snapped to Chrome's
-        // 1/64px layout unit, like an element item. Null for none.
+        // The text since the last item, as an item. Null for none.
         fn textRun(self: *Self) ?Item {
-            const width = snapWidth(self.text.end());
-            if (width <= 0) {
+            const end = self.text.end();
+            // A width is snapped to Chrome's 1/64px layout unit, like an
+            // element item's
+            const size = if (comptime options.text == .width) snapWidth(end) else end;
+            if (size <= 0) {
                 return null;
             }
-            return .{ .text = .{ .parent = self.text.parent, .width = width } };
+            return .{ .text = if (comptime options.text == .width) .{ .parent = self.text.parent, .size = size } else .{ .size = size } };
         }
     };
 }
+
+// A run of text in a flex column or a one-column grid, an item of its own: its
+// lines wrap at the container's width. Only an item ends it: text in a
+// display: contents child goes on with what's around that.
+const StackedText = struct {
+    container: *Element,
+    // Set up at the first text with content: a run of white space is no item,
+    // even where white-space keeps it (CSS Flexbox 1 §4)
+    wrap: ?text_measure.LineWrap = null,
+
+    // `node` holds the text
+    fn add(self: *StackedText, node: *Node, data: []const u8, owner: *Frame) void {
+        if (self.wrap == null) {
+            if (isAllWhitespace(data)) {
+                return;
+            }
+            const style_manager = &owner._style_manager;
+            // The whole run's style is its first text's
+            const parent = node.flatParent(owner).?.as(Element);
+            style_manager.layout_memo.setHeightReadsWidth(self.container);
+            self.wrap = .{
+                .line_width = innerWidth(self.container, owner),
+                .font_size = style_manager.computedFontSize(parent),
+                .white_space = style_manager.whiteSpace(parent),
+            };
+        }
+        self.wrap.?.add(data);
+    }
+
+    // The run's height, 0 for none; the next one starts afresh
+    fn end(self: *StackedText) f64 {
+        const wrap = self.wrap orelse return 0;
+        self.wrap = null;
+        return wrap.wrappedHeight();
+    }
+};
 
 // A wrapping flex row's items, put on lines in source order: an item that
 // doesn't fit what's left of its line starts the next (CSS Flexbox §9.3). A
@@ -1416,7 +1474,7 @@ fn Items(comptime options: ItemsOptions) type {
 // take the positions after it (see LayoutMemo.nextInFlow).
 const WrapWalk = struct {
     row: *Element,
-    items: Items(.{ .through = true, .text = true, .others = true }),
+    items: Items(.{ .through = true, .text = .width, .others = true }),
     available: f64,
     gap: f64,
     row_gap: f64,
@@ -1480,7 +1538,7 @@ const WrapWalk = struct {
         const item = self.items.next(owner) orelse return null;
         switch (item) {
             .el => |el| return self.placeElement(el, owner),
-            .text => |text| return self.place(null, text.width, textLineHeight(text.parent, owner), 0),
+            .text => |text| return self.place(null, text.size, textLineHeight(text.parent, owner), 0),
             .wrapper => |el| {
                 owner._style_manager.layout_memo.setWalksThrough(self.row);
                 return self.pass(el);
@@ -1822,11 +1880,11 @@ const GrowLine = struct {
     // items.
     fn addItems(self: *GrowLine, parent: *Element, owner: *Frame) void {
         const style_manager = &owner._style_manager;
-        var items: Items(.{ .text = true }) = .init(parent, owner);
+        var items: Items(.{ .text = .width }) = .init(parent, owner);
         while (items.next(owner)) |found| {
             const el = switch (found) {
                 .text => |text| {
-                    self.add(text.width, owner);
+                    self.add(text.size, owner);
                     continue;
                 },
                 .wrapper => |el| blk: {
@@ -1993,6 +2051,9 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     var line: f64 = 0;
     var text: LineText(mode) = .{ .parent = self };
     var keeps_newlines: ?bool = null;
+    // Whether its children stack whatever their display, read at the first one
+    // that isn't a block: a display: contents one, in a flex column
+    var stacks: ?bool = null;
     var children: TreeWalker.FlatChildren = .init(self.asNode(), .{ .frame = owner });
     while (children.next()) |node| {
         const el = node.is(Element) orelse {
@@ -2041,7 +2102,12 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
             // as rowFit counts it
             line = addRowText(line, &text, gap);
         }
-        if (in_row or role != .block) {
+        const on_line = in_row or (role != .block and blk: {
+            const known = stacks orelse style_manager.stacksItems(self);
+            stacks = known;
+            break :blk known == false;
+        });
+        if (on_line) {
             if (line > 0) {
                 line += gap;
             }
@@ -2892,13 +2958,17 @@ noinline fn mainShift(self: *Element, column: *Element, owner: *Frame) f64 {
     var before: f64 = 0;
     var autos: f64 = 0;
     var autos_above: f64 = 0;
-    var items: Items(.{ .through = true, .generated = true }) = .init(column, owner);
+    var items: Items(.{ .through = true, .text = .height, .generated = true }) = .init(column, owner);
     while (items.next(owner)) |item| {
         const margins = switch (item) {
             .wrapper => continue,
             .generated => |box| box.auto_margins,
             .el => |el| style_manager.autoBlockMargins(el),
-            .text, .other => comptime unreachable,
+            .text => {
+                count += 1;
+                continue;
+            },
+            .other => comptime unreachable,
         };
         if (item == .el and item.el == self) {
             before = count;
@@ -3083,11 +3153,18 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
     var line_height: ?f64 = null;
     // Whether next goes into the node (see flowNext)
     var through = false;
+    // The text before the next item, where items stack
+    const stacks = flow.mode == .block and flow.collapses == false;
+    var item_text: StackedText = .{ .container = parent };
     while (next) |node| : (next = if (flow.mode == .block) flowNext(node, parent, through, owner) else node.flatNextSibling(owner)) {
         through = false;
         const el = node.is(Element) orelse {
             if (flow.mode == .block) {
                 if (node.is(Node.CData.Text)) |text| {
+                    if (stacks) {
+                        item_text.add(node, text.ownData(), owner);
+                        continue;
+                    }
                     var lines: ForcedLines = .init(text.ownData(), parent, &keeps_newlines, owner);
                     _ = lines.next();
                     while (lines.next()) |_| {
@@ -3118,6 +3195,9 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
                 return .{ .offset = offset };
             }
             continue;
+        }
+        if (stacks and item_text.wrap != null and role != .none and role != .out_of_flow) {
+            flow.passText(item_text.end());
         }
         if (el == self and position <= placed and within_line == false and flow.floats.len != 0 and flow.floats.bottom() > flow.offset) {
             // Reading the siblings after it goes on from here, once its
@@ -3719,7 +3799,7 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
         }
         defer style_manager.layout_memo.endSizingItems(column);
         var item_count: usize = 0;
-        var children: Items(.{ .generated = true }) = .init(column, owner);
+        var children: Items(.{ .through = true, .text = .height, .generated = true }) = .init(column, owner);
         while (children.next(owner)) |found| {
             const el = switch (found) {
                 .el => |el| el,
@@ -3730,7 +3810,13 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
                     item_count += 1;
                     continue;
                 },
-                .text, .other => comptime unreachable,
+                // As tall as its lines: it doesn't grow, nor shrink under them
+                .text => |text| {
+                    taken += text.size;
+                    item_count += 1;
+                    continue;
+                },
+                .other => comptime unreachable,
             };
             item_count += 1;
             const edges: Edges = .of(el, .height, true, owner);
@@ -3993,6 +4079,9 @@ fn childrenHeight(self: *Element, owner: *Frame) f64 {
         // whose height they can take
         return 0;
     }
+    if (flow.mode == .block and flow.collapses == false) {
+        return itemsHeight(self, &flow, owner);
+    }
     var next = self.asNode().flatFirstChild(owner);
     // Whether next goes into the node (see flowNext)
     var through = false;
@@ -4090,6 +4179,21 @@ fn childrenHeight(self: *Element, owner: *Frame) f64 {
     if (wrap) |w| {
         // Its lines share the last line's height with the inline boxes there
         flow.line = @max(flow.line, w.wrappedHeight());
+    }
+    return flow.height(owner);
+}
+
+// childrenHeight of a flex column or a one-column grid
+fn itemsHeight(self: *Element, flow: *Flow, owner: *Frame) f64 {
+    // The flow has the ::before and ::after
+    var items: Items(.{ .through = true, .text = .height }) = .init(self, owner);
+    while (items.next(owner)) |item| {
+        switch (item) {
+            .el => |el| flow.advance(el, .block, owner),
+            .text => |text| flow.passText(text.size),
+            .wrapper => {},
+            .generated, .other => comptime unreachable,
+        }
     }
     return flow.height(owner);
 }
@@ -4342,9 +4446,8 @@ const Flow = struct {
         } else if (self.mode == .block) {
             if (self.parent) |parent| {
                 if (generatedColumnItem(parent, .after, owner)) |after| {
-                    // A box above it left its gap, a text didn't
-                    const above = if (self.line == 0) 0 else self.gap;
-                    return @max(0, total + above + after.outer());
+                    // What's above it left its gap
+                    return @max(0, total + after.outer());
                 }
             }
         }
@@ -4385,6 +4488,12 @@ const Flow = struct {
         self.offset += @max(self.line, text_height);
         self.line = 0;
         self.trailing_gap = false;
+    }
+
+    // A run of text among stacked items is one too (see StackedText)
+    fn passText(self: *Flow, text_height: f64) void {
+        self.offset += text_height + self.gap;
+        self.trailing_gap = true;
     }
 
     fn marginsOf(self: *Flow, el: *Element, owner: *Frame) [2]f64 {

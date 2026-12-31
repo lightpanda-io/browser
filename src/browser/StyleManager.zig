@@ -6311,6 +6311,17 @@ pub fn collapsesMargins(self: *StyleManager, el: *Element) bool {
     };
 }
 
+/// Whether el's children are items that stack: a flex column's, a one-column
+/// grid's, and those of a display: contents element in one.
+pub fn stacksItems(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    if (self.visibilityProps(el).children_are == .none) {
+        return false;
+    }
+    return self.childFlow(self.boxElement(el) orelse el) == .block;
+}
+
 /// The gap between a flex or grid container's columns (.width) or its rows
 /// (.height), in px. A percentage is no gap: it's of the content box, which
 /// the gaps size.
@@ -17760,6 +17771,11 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.on::before { content: "x"; margin-bottom: auto } .on::after { content: ""; float: left; margin-top: 3px } .same > .on::before { display: none }
         \\.wide { width: 300px; min-height: 60px; justify-content: center } .ib { flex: 1; min-height: 5px } .same { display: contents }
         \\.abs { position: absolute; top: 3px } .hid { display: none } .on + .row { height: 80px } .same + .box::after { content: ""; height: 6px }
+        ,
+        // Flex columns whose items and text are in display: contents boxes
+        \\.box { display: flex; flex-direction: column; width: 90px; height: 160px; gap: 4px } .same { display: contents } .on { display: contents; font-size: 20px }
+        \\.row { display: flex; flex-direction: column; justify-content: space-between; min-height: 60px } .blk { height: 10px; margin: 2px 0 } .tall { height: 90px }
+        \\.ib { flex: 1; min-height: 5px } .same > .box { flex: 1 } .on + .row { height: 80px } .wide { width: 30px } .abs { position: absolute } .hid { display: none }
         ,
         // Grids with columns of different sizes, some of them their content's
         \\.blk { height: 10px } .tall { height: 30px; width: 90px } .box { display: grid; width: 400px; grid-template: "a b" / auto 1fr; gap: 3px 5px }
