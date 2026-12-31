@@ -269,6 +269,8 @@ has: HasKeys = .{},
 // A rule declares a z-index other than auto. Without one, zIndex skips the
 // geometry memo for boxes without an inline style.
 z_index_rules: bool = false,
+// Whether a rule declares `order` (see mayOrder)
+order_rules: bool = false,
 
 focus_reach: ?ClassReach = null,
 focus_sizing: Compounds = .{},
@@ -1011,6 +1013,8 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
                     boxes = boxes.widest(.ofMemos(propertyReach(declaration.id)));
                     if (declaration.id == .@"z-index") {
                         self.z_index_rules = true;
+                    } else if (declaration.id == .order) {
+                        self.order_rules = true;
                     }
                 }
             }
@@ -1023,6 +1027,9 @@ fn addTrackedRule(self: *StyleManager, selector: Selector.Selector, props: *cons
         if ((z orelse .auto) != .auto) {
             self.z_index_rules = true;
         }
+    }
+    if (props.grid.order != null or important.grid.order != null) {
+        self.order_rules = true;
     }
     const rank_and_order = try self.nextPriority(layer);
     const rank_order_spec = rank_and_order | (@as(u64, computeSpecificity(selector)) << SPEC_SHIFT);
@@ -3466,6 +3473,9 @@ pub fn inlineStyleWritten(self: *StyleManager, el: *Element, id: properties.Id) 
     if (properties.borderParts(id) != null) {
         el._flags.has_inline_border = true;
     }
+    if (id == .order) {
+        self.frame.page.inline_order = true;
+    }
     if (el.asNode().isConnected() == false) {
         return self.detachedChanged(el.asNode());
     }
@@ -4325,6 +4335,7 @@ fn rebuild(self: *StyleManager) !void {
     self.focus_within_reach = null;
     self.hover = .{};
     self.z_index_rules = false;
+    self.order_rules = false;
     self.class_subjects = .empty;
     self.class_attribute = null;
     self.class_attribute_selectors = .empty;
@@ -5423,6 +5434,39 @@ pub fn flexBasis(self: *StyleManager, el: *Element) FlexBasis {
     return if (basis.unit == .content) .content else .auto;
 }
 
+/// Whether an element can have an order: a rule or a style attribute declared
+/// one. False on most pages. As of the last rebuild: an invalidation asks, and
+/// mustn't start one (see LayoutMemo.boxesMoved).
+pub fn mayOrder(self: *const StyleManager) bool {
+    return self.order_rules or self.frame.page.inline_order;
+}
+
+/// A flex or grid item's order.
+pub fn itemOrder(self: *StyleManager, el: *Element) i16 {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return 0;
+    if (self.order_rules == false and el._flags.has_inline_style == false) {
+        return 0;
+    }
+    return self.grid.ownProp(self.arena.allocator(), el, "order", self.frame);
+}
+
+/// Whether a declaration block's text can declare `order`: the word, not a
+/// part of another one (border-top).
+pub fn declaresOrder(text: []const u8) bool {
+    var from: usize = 0;
+    while (std.ascii.findIgnoreCasePos(text, from, "order")) |at| : (from = at + 5) {
+        if (at == 0) {
+            return true;
+        }
+        const before = text[at - 1];
+        if (std.ascii.isAlphanumeric(before) == false and before != '-' and before != '_') {
+            return true;
+        }
+    }
+    return false;
+}
+
 pub fn itemGrows(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
@@ -6308,6 +6352,16 @@ pub fn collapsesMargins(self: *StyleManager, el: *Element) bool {
     return switch (self.visibilityProps(el).display) {
         .flex, .grid => false,
         .none, .other => true,
+    };
+}
+
+/// Whether el's children are items: it's a flex or a grid container
+pub fn hasItems(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    return switch (self.visibilityProps(el).display) {
+        .flex, .grid => true,
+        .none, .other => false,
     };
 }
 
@@ -12021,7 +12075,7 @@ pub const Container = struct {
 const Grid = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis", "flex-grow", "flex-shrink" };
+        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis", "flex-grow", "flex-shrink", "order" };
         const reaches = [_]Reach.Field{};
 
         tracks: ?u8 = null,
@@ -12043,6 +12097,7 @@ const Grid = struct {
         flex_basis: ?Length = null,
         flex_grow: ?FlexFactor = null,
         flex_shrink: ?FlexFactor = null,
+        order: ?i16 = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
@@ -12059,6 +12114,7 @@ const Grid = struct {
                 .@"flex-shrink" => if (Geometry.Declared.flexFactor(value)) |factor| {
                     self.flex_shrink = .of(factor);
                 },
+                .order => self.order = parseOrder(value),
                 .@"justify-items" => self.justify_items = SelfAlignment.parse(value),
                 .@"justify-self" => self.justify_self = SelfAlignment.parse(value),
                 // row [column]
@@ -12121,6 +12177,20 @@ const Grid = struct {
                 },
                 else => {},
             }
+        }
+
+        // An <integer>; null for anything else, which drops the declaration.
+        // A very large one is clamped: only the items' relative order counts.
+        fn parseOrder(value: []const u8) ?i16 {
+            const trimmed = std.mem.trim(u8, value, &std.ascii.whitespace);
+            const negative = std.mem.startsWith(u8, trimmed, "-");
+            const digits = if (negative or std.mem.startsWith(u8, trimmed, "+")) trimmed[1..] else trimmed;
+            // parseInt also takes 1_000
+            if (digits.len == 0 or std.mem.findNone(u8, digits, "0123456789") != null) {
+                return null;
+            }
+            const n = std.fmt.parseInt(i64, trimmed, 10) catch return if (negative) std.math.minInt(i16) else std.math.maxInt(i16);
+            return @intCast(std.math.clamp(n, std.math.minInt(i16), std.math.maxInt(i16)));
         }
 
         // Read only when Geometry's flex_sized_basis says there's one: the
@@ -12261,7 +12331,7 @@ const Grid = struct {
         }
     };
 
-    const Computed = packed struct(u256) {
+    const Computed = packed struct(u272) {
         tracks: u8 = 0,
         fill_px: u16 = 0,
         sized: bool = false,
@@ -12282,6 +12352,7 @@ const Grid = struct {
         flex_basis: Length = .{},
         flex_grow: FlexFactor = .of(0),
         flex_shrink: FlexFactor = .of(1),
+        order: i16 = 0,
     };
 };
 
@@ -17788,6 +17859,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.box { display: flex; width: 200px; gap: 3px 5px } .row { display: flex; justify-content: space-between } .same > .box { flex-direction: row-reverse }
         \\.wide { flex: 1; height: 8px } .ib { width: 90px; flex-shrink: 0 } .on > .blk { margin-left: auto } .same + .row { align-items: center; float: left }
         \\.abs { position: absolute } .hid { display: none }
+        ,
+        // Containers whose items have an order, their children coming and going
+        \\.blk { height: 10px; order: -1 } .tall { height: 30px; width: 80px; order: 2 } .same { display: contents } .ib { order: 1; flex: 1; min-height: 5px }
+        \\.box { display: flex; flex-wrap: wrap; width: 200px; gap: 3px 5px; order: 1 } .row { display: flex; flex-direction: column; justify-content: center }
+        \\.on { display: grid; grid-template-columns: 60px 1fr max-content; order: -2 } .wide { width: 120px; height: 8px } .on.box { flex-wrap: nowrap }
+        \\.abs { position: absolute; order: -3 } .hid { display: none } .same > .row { height: 90px } .box > .on { width: 90px }
         ,
         // The UA's margins and paddings (see ua_tags), and declarations that
         // beat them

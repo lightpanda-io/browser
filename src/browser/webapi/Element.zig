@@ -1154,19 +1154,22 @@ pub fn inlineStyle(self: *Element, frame: *Frame) ?*CSSStyleProperties {
 // Marks the element as possibly having inline style once a `style` attribute
 // lands on it. Attribute population paths that bypass attributeChange (the
 // parser, cloneNode) call this after filling the list.
-pub fn noteStyleAttribute(self: *Element) void {
+pub fn noteStyleAttribute(self: *Element, frame: *Frame) void {
     if (self._attributes.getSafe(comptime .wrap("style"))) |value| {
-        self.noteInlineStyle(value);
+        self.noteInlineStyle(value, frame);
     }
 }
 
-pub fn noteInlineStyle(self: *Element, value: []const u8) void {
+pub fn noteInlineStyle(self: *Element, value: []const u8, frame: *Frame) void {
     self._flags.has_inline_style = true;
     if (self._flags.has_inline_transform == false and std.ascii.findIgnoreCase(value, "trans") != null) {
         self._flags.has_inline_transform = true;
     }
     if (self._flags.has_inline_border == false and std.ascii.findIgnoreCase(value, "border") != null) {
         self._flags.has_inline_border = true;
+    }
+    if (frame.page.inline_order == false and StyleManager.declaresOrder(value)) {
+        frame.page.inline_order = true;
     }
 }
 
@@ -2294,6 +2297,8 @@ pub const LineCursor = struct {
     // auto margins
     items: f64 = 0,
     autos: f64 = 0,
+    // Whether the row's items have an `order`, read at the first offsetOf
+    ordered: ?bool = null,
     // Whether the row's items start from its right edge, read with gap. x is
     // then from there.
     reversed: bool = false,
@@ -2418,6 +2423,15 @@ pub const LineCursor = struct {
                             return x;
                         }
                     }
+                }
+            }
+        }
+        if (self.mode == .row) {
+            if (self.parent) |row| {
+                const ordered = self.ordered orelse layout.hasOrder(row, owner);
+                self.ordered = ordered;
+                if (ordered) {
+                    return layout.orderedLeft(node, row, owner);
                 }
             }
         }

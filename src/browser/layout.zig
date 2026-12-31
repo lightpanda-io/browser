@@ -1216,6 +1216,8 @@ const ItemsOptions = struct {
     generated: bool = false,
     // Also returns the children that aren't items
     others: bool = false,
+    // In the order `order` gives them, not their source's
+    order: bool = false,
 };
 
 // The items of a flex or grid container, in order: its rendered, in-flow
@@ -1234,6 +1236,10 @@ fn Items(comptime options: ItemsOptions) type {
         held: if (options.text != .none) ?Item else void = if (options.text != .none) null else {},
         // Whether the walk can be in a display: contents child
         inside: if (options.through) bool else void = if (options.through) false else {},
+        // Whether they have an `order`, and then the items left in that order,
+        // null until next() sorts them
+        ordered: if (options.order) bool else void,
+        sorted: if (options.order) ?[]const Sorted else void = if (options.order) null else {},
         side: if (options.generated) enum { before, children, done } else void = if (options.generated) .before else {},
 
         const Self = @This();
@@ -1268,6 +1274,7 @@ fn Items(comptime options: ItemsOptions) type {
             return .{
                 .container = container,
                 .next_node = container.asNode().flatFirstChild(owner),
+                .ordered = if (options.order) hasOrder(container, owner) else {},
                 .text = switch (options.text) {
                     .none => {},
                     .height => .{ .container = container },
@@ -1277,6 +1284,49 @@ fn Items(comptime options: ItemsOptions) type {
         }
 
         fn next(self: *Self, owner: *Frame) ?Item {
+            if (comptime options.order) {
+                if (self.ordered) {
+                    return self.nextInOrder(owner);
+                }
+            }
+            return self.nextInSource(owner);
+        }
+
+        const Sorted = struct {
+            item: Item,
+            order: i16,
+
+            fn before(_: void, a: Sorted, b: Sorted) bool {
+                return a.order < b.order;
+            }
+        };
+
+        // Order-modified document order (CSS Flexbox 1 §5.4): by order, then
+        // the source's. Text, ::before and ::after have order 0.
+        noinline fn nextInOrder(self: *Self, owner: *Frame) ?Item {
+            const sorted = self.sorted orelse blk: {
+                var list: std.ArrayList(Sorted) = .empty;
+                var source = self.*;
+                while (source.nextInSource(owner)) |item| {
+                    const order = if (item == .el) owner._style_manager.itemOrder(item.el) else 0;
+                    list.append(owner.local_arena, .{ .item = item, .order = order }) catch {
+                        // Without memory, they stay in their source's
+                        self.ordered = false;
+                        return self.nextInSource(owner);
+                    };
+                }
+                std.mem.sort(Sorted, list.items, {}, Sorted.before);
+                break :blk list.items;
+            };
+            if (sorted.len == 0) {
+                self.sorted = sorted;
+                return null;
+            }
+            self.sorted = sorted[1..];
+            return sorted[0].item;
+        }
+
+        fn nextInSource(self: *Self, owner: *Frame) ?Item {
             const style_manager = &owner._style_manager;
             if (comptime options.generated) {
                 if (self.side == .before) {
@@ -1383,6 +1433,33 @@ fn Items(comptime options: ItemsOptions) type {
     };
 }
 
+/// Whether a container's items have an `order`, which can place them in another
+/// order than their source's.
+pub fn hasOrder(container: *Element, owner: *Frame) bool {
+    const style_manager = &owner._style_manager;
+    style_manager.rebuildIfDirty() catch return false;
+    return style_manager.mayOrder() and findOrder(container, owner);
+}
+
+// noinline: most pages have no order
+noinline fn findOrder(container: *Element, owner: *Frame) bool {
+    const style_manager = &owner._style_manager;
+    if (style_manager.layout_memo.itemsOrdered(container)) |ordered| {
+        return ordered;
+    }
+    const ordered = style_manager.hasItems(container) and blk: {
+        var items: Items(.{ .through = true }) = .init(container, owner);
+        while (items.next(owner)) |item| {
+            if (item == .el and style_manager.itemOrder(item.el) != 0) {
+                break :blk true;
+            }
+        }
+        break :blk false;
+    };
+    style_manager.layout_memo.setItemsOrdered(container, ordered);
+    return ordered;
+}
+
 // A run of text in a flex row, an item of its own, on one line
 const RowText = struct {
     // Set up at the first text with content, whose style is the whole run's
@@ -1484,7 +1561,7 @@ const ColumnText = struct {
 // take the positions after it (see LayoutMemo.nextInFlow).
 const WrapWalk = struct {
     row: *Element,
-    items: Items(.{ .through = true, .text = .width, .others = true }),
+    items: Items(.{ .through = true, .text = .width, .others = true, .order = true }),
     available: f64,
     gap: f64,
     row_gap: f64,
@@ -1626,7 +1703,11 @@ fn walkWrapped(self: *Element, row: *Element, comptime whole_line: bool, owner: 
     const start = contentStart(row, .height, owner);
     var walk: WrapWalk = .init(row, owner);
     var placed: u32 = 0;
-    if (wrapResumePoint(self, row, start, walk.items.inside, owner)) |point| {
+    // Its children's offsets are then all cached at once (see
+    // LayoutMemo.Entry.ordered)
+    const ordered = hasOrder(row, owner);
+    const resume_point = if (ordered) null else wrapResumePoint(self, row, start, walk.items.inside, owner);
+    if (resume_point) |point| {
         walk.resumeAt(point);
         // The children replayed up to there keep the offsets they have
         placed = style_manager.layout_memo.getCachedPlaced(row);
@@ -1634,13 +1715,18 @@ fn walkWrapped(self: *Element, row: *Element, comptime whole_line: bool, owner: 
     defer style_manager.layout_memo.setCachePlaced(row, placed);
 
     var found: ?WrappedItem = null;
+    // Whether found's line is measured
+    var ended = false;
     while (walk.step(owner)) |s| {
         if (found) |*f| {
-            if (s.item and s.starts_line) {
+            if (ended == false and s.item and s.starts_line) {
                 f.line = walk.ended;
                 // The next line's first child ends this one
                 f.end = walk.line.first;
-                return f.*;
+                if (ordered == false) {
+                    return f.*;
+                }
+                ended = true;
             }
         }
         const el = s.el orelse continue;
@@ -1656,13 +1742,15 @@ fn walkWrapped(self: *Element, row: *Element, comptime whole_line: bool, owner: 
         }
         if (el == self) {
             found = .{ .offset = offset, .available = walk.available, .step = s, .line = .{} };
-            if (comptime whole_line == false) {
+            if (whole_line == false and ordered == false) {
                 return found;
             }
         }
     }
     if (found) |*f| {
-        f.line = walk.line;
+        if (ended == false) {
+            f.line = walk.line;
+        }
         return f.*;
     }
     return null;
@@ -1784,6 +1872,40 @@ pub fn startMarginAuto(el: *Element, reversed: bool, owner: *Frame) bool {
     return margin == .auto and style_manager.takesMargins(el);
 }
 
+/// A child's left edge in a row whose items have an `order`, from the row's
+/// content left: after the items before it in that order.
+pub noinline fn orderedLeft(node: *Node, row: *Element, owner: *Frame) f64 {
+    const self = node.is(Element) orelse return 0;
+    const style_manager = &owner._style_manager;
+    const space = rowSpace(row, owner) orelse RowSpace{};
+    const gap = style_manager.gap(row, .width);
+    const reversed = if (style_manager.flexRow(row)) |r| r.reversed else false;
+    var x: f64 = 0;
+    var count: f64 = 0;
+    var autos: f64 = 0;
+    var items: Items(.{ .through = true, .text = .width, .others = true, .order = true }) = .init(row, owner);
+    while (items.next(owner)) |item| {
+        const width = switch (item) {
+            .wrapper, .other => |el| {
+                if (el == self) break;
+                continue;
+            },
+            .text => |text| text.size,
+            .el => |el| blk: {
+                if (el == self) break;
+                autos += @floatFromInt(style_manager.autoMargins(el));
+                break :blk boxWidth(el, owner) + inlineMargins(el, owner);
+            },
+            .generated => comptime unreachable,
+        };
+        x += width + gap;
+        count += 1;
+    }
+    autos += @floatFromInt(@intFromBool(startMarginAuto(self, reversed, owner)));
+    const from_start = x + space.lead + space.between * count + space.auto * autos;
+    return if (reversed) reversedLeft(self, row, from_start, owner) else from_start;
+}
+
 /// The left edge of an item of a flex row whose items start from the right,
 /// `from_start` away from there.
 pub noinline fn reversedLeft(el: *Element, row: *Element, from_start: f64, owner: *Frame) f64 {
@@ -1876,7 +1998,7 @@ const GrowLine = struct {
 
     fn addItems(self: *GrowLine, owner: *Frame) void {
         const style_manager = &owner._style_manager;
-        var items: Items(.{ .through = true, .text = .width }) = .init(self.row, owner);
+        var items: Items(.{ .through = true, .text = .width, .order = true }) = .init(self.row, owner);
         while (items.next(owner)) |found| {
             const el = switch (found) {
                 .text => |text| {
@@ -2985,7 +3107,7 @@ noinline fn mainShift(self: *Element, column: *Element, owner: *Frame) f64 {
     var before: f64 = 0;
     var autos: f64 = 0;
     var autos_above: f64 = 0;
-    var items: Items(.{ .through = true, .text = .height, .generated = true }) = .init(column, owner);
+    var items: Items(.{ .through = true, .text = .height, .generated = true, .order = true }) = .init(column, owner);
     while (items.next(owner)) |item| {
         const margins = switch (item) {
             .wrapper => continue,
@@ -3131,6 +3253,9 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
         // own top margin (see Flow.at): nothing to stack, so nothing to cache.
         return .{ .offset = start + blockMargins(self, owner)[0] + crossShift(self, owner) };
     }
+    if (hasOrder(parent, owner)) {
+        return placeOrdered(self, parent, &flow, start, owner);
+    }
 
     var next = parent.asNode().flatFirstChild(owner);
     // How many children, from the first, have their offset cached. A failed
@@ -3256,6 +3381,64 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
         flow.advance(el, role, owner);
     }
     return .{ .offset = 0 };
+}
+
+// placeChild in a flex column or a grid whose items have an `order`: caches the
+// offsets of all its children (see LayoutMemo.Entry.ordered).
+noinline fn placeOrdered(self: *Element, parent: *Element, flow: *Flow, start: f64, owner: *Frame) Placed {
+    const style_manager = &owner._style_manager;
+    const justify = if (flow.mode == .block) style_manager.flexColumnJustify(parent) else null;
+    var auto_above = false;
+    var result: Placed = .{ .offset = 0 };
+    var shifted = false;
+    var placed: u32 = 0;
+    var items: Items(.{ .through = true, .text = .height, .generated = true, .others = true, .order = true }) = .init(parent, owner);
+    if (flow.mode == .grid) {
+        items.text.grid = flow;
+    }
+    while (items.next(owner)) |item| {
+        const el = switch (item) {
+            .text => |text| {
+                flow.passText(text.size);
+                continue;
+            },
+            .el, .wrapper, .other => |el| el,
+            .generated => |box| {
+                flow.passText(outerOf(parent, box, owner));
+                auto_above = auto_above or box.auto_margins.count() != 0;
+                continue;
+            },
+        };
+        const role = style_manager.flowRole(el);
+        var shifts = false;
+        const offset = start + if (item == .wrapper) blk: {
+            style_manager.layout_memo.setWalksThrough(parent);
+            break :blk flow.offset;
+        } else blk: {
+            if (justify) |j| {
+                shifts = columnShifts(el, role, j, &auto_above, style_manager);
+                if (role == .out_of_flow) {
+                    break :blk blockMargins(el, owner)[0];
+                }
+            }
+            break :blk flow.at(el, role, owner);
+        };
+        if (style_manager.layout_memo.setCacheOffset(el, placed, offset, if (shifts) main_shifted else flow.columnOf(el))) {
+            placed += 1;
+        }
+        if (el == self) {
+            result.offset = offset;
+            shifted = shifts;
+        }
+        if (item == .el) {
+            flow.advance(el, role, owner);
+        }
+    }
+    style_manager.layout_memo.setCachePlaced(parent, placed);
+    if (shifted) {
+        result.offset += mainShift(self, parent, owner);
+    }
+    return result;
 }
 
 /// Where a walk of a block flow stopped, a float beside it: no offset there is
@@ -3874,8 +4057,7 @@ fn sizeColumn(column: *Element, space: f64, owner: *Frame) bool {
                 .el => |el| el,
                 .wrapper => continue,
                 .generated => |box| {
-                    const generated: GeneratedHeight = .{ .box = box, .height = generatedBoxHeight(column, &box, owner) };
-                    taken += generated.outer();
+                    taken += outerOf(column, box, owner);
                     item_count += 1;
                     continue;
                 },
@@ -4149,7 +4331,7 @@ fn childrenHeight(self: *Element, owner: *Frame) f64 {
         return 0;
     }
     if (flow.mode == .grid or (flow.mode == .block and flow.collapses == false)) {
-        return itemsHeight(self, &flow, owner);
+        return if (flow.ordered) itemsHeight(true, self, &flow, owner) else itemsHeight(false, self, &flow, owner);
     }
     var next = self.asNode().flatFirstChild(owner);
     // Whether next goes into the node (see flowNext)
@@ -4253,9 +4435,9 @@ fn childrenHeight(self: *Element, owner: *Frame) f64 {
 }
 
 // childrenHeight of a flex column or a grid
-fn itemsHeight(self: *Element, flow: *Flow, owner: *Frame) f64 {
-    // The flow has the ::before and ::after
-    var items: Items(.{ .through = true, .text = .height }) = .init(self, owner);
+fn itemsHeight(comptime ordered: bool, self: *Element, flow: *Flow, owner: *Frame) f64 {
+    // Not in order, the flow has the ::before and ::after
+    var items: Items(.{ .through = true, .text = .height, .generated = ordered, .order = ordered }) = .init(self, owner);
     if (flow.mode == .grid) {
         items.text.grid = flow;
     }
@@ -4264,7 +4446,8 @@ fn itemsHeight(self: *Element, flow: *Flow, owner: *Frame) f64 {
             .el => |el| flow.advance(el, .block, owner),
             .text => |text| flow.passText(text.size),
             .wrapper => {},
-            .generated, .other => comptime unreachable,
+            .generated => |box| if (comptime ordered) flow.passText(outerOf(self, box, owner)) else comptime unreachable,
+            .other => comptime unreachable,
         }
     }
     return flow.height(owner);
@@ -4408,6 +4591,12 @@ fn generatedItem(column: *Element, comptime side: @EnumLiteral(), owner: *Frame)
     return .{ .box = box, .height = generatedBoxHeight(column, &box, owner) };
 }
 
+// The height a ::before or ::after of self takes, with its margins
+fn outerOf(self: *Element, box: StyleManager.GeneratedBox, owner: *Frame) f64 {
+    const generated: GeneratedHeight = .{ .box = box, .height = generatedBoxHeight(self, &box, owner) };
+    return generated.outer();
+}
+
 fn generatedBoxHeight(self: *Element, box: *const StyleManager.GeneratedBox, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
     var edges = box.edges.px;
@@ -4439,6 +4628,9 @@ const Flow = struct {
     margin: Collapsed = .{},
     // Whether stacked boxes' margins collapse: not in a flex column or a grid
     collapses: bool = true,
+    // Whether its items have an `order`: the ::before and ::after are then among
+    // them, not where the flow starts and ends
+    ordered: bool = false,
     // The grid cell at() found, for advance() past the same item
     cell: ?struct { el: *Element, cell: GridCell } = null,
     // The margins at() read, for advance() past the same box
@@ -4475,6 +4667,7 @@ const Flow = struct {
 
     fn of(parent: *Element, owner: *Frame) Flow {
         const style_manager = &owner._style_manager;
+        const ordered = hasOrder(parent, owner);
         return switch (style_manager.childFlow(parent)) {
             .block => blk: {
                 const collapses = style_manager.collapsesMargins(parent);
@@ -4482,6 +4675,7 @@ const Flow = struct {
                     .mode = .block,
                     .gap = style_manager.gap(parent, .height),
                     .collapses = collapses,
+                    .ordered = ordered,
                     .parent = parent,
                     .top_child = if (collapses) escapingChild(parent, .top, owner) else null,
                 };
@@ -4490,17 +4684,20 @@ const Flow = struct {
                         flow.offset = @max(0, before.box.margin_top + before.height);
                         flow.margin = .of(before.box.margin_bottom);
                     }
-                } else if (generatedItem(parent, .before, owner)) |before| {
-                    flow.offset = before.outer() + flow.gap;
-                    flow.trailing_gap = true;
+                } else if (ordered == false) {
+                    if (generatedItem(parent, .before, owner)) |before| {
+                        flow.passText(before.outer());
+                    }
                 }
                 break :blk flow;
             },
             .row => .{ .mode = .row },
             .grid => blk: {
-                var flow: Flow = .{ .mode = .{ .grid = gridTrackCount(parent, owner) }, .gap = style_manager.gap(parent, .height), .parent = parent };
-                if (generatedItem(parent, .before, owner)) |before| {
-                    flow.passAuto(before.outer());
+                var flow: Flow = .{ .mode = .{ .grid = gridTrackCount(parent, owner) }, .gap = style_manager.gap(parent, .height), .parent = parent, .ordered = ordered };
+                if (ordered == false) {
+                    if (generatedItem(parent, .before, owner)) |before| {
+                        flow.passAuto(before.outer());
+                    }
                 }
                 break :blk flow;
             },
@@ -4522,14 +4719,14 @@ const Flow = struct {
                     return @max(0, total + after.height + after.box.margin_bottom, self.floats.bottom());
                 }
             }
-        } else if (self.mode == .block) {
+        } else if (self.mode == .block and self.ordered == false) {
             if (self.parent) |parent| {
                 if (generatedItem(parent, .after, owner)) |after| {
                     // What's above it left its gap
                     return @max(0, total + after.outer());
                 }
             }
-        } else if (self.mode == .grid) {
+        } else if (self.mode == .grid and self.ordered == false) {
             if (self.parent) |parent| {
                 if (generatedItem(parent, .after, owner)) |after| {
                     var past = self.*;
@@ -4964,7 +5161,7 @@ const GridCells = struct {
     flow: Flow,
     items: GridItems,
 
-    const GridItems = Items(.{ .through = true, .text = .column, .generated = true });
+    const GridItems = Items(.{ .through = true, .text = .column, .generated = true, .order = true });
 
     fn init(grid: *Element, tracks: u32, owner: *Frame) GridCells {
         return .{ .owner = owner, .tracks = tracks, .flow = .{ .mode = .{ .grid = tracks } }, .items = .init(grid, owner) };

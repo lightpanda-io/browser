@@ -1319,14 +1319,14 @@ fn populateElementAttributes(frame: *Frame, element: *Element, list: anytype) !v
     if (@TypeOf(list) == *Element.Attribute.List or @TypeOf(list) == *const Element.Attribute.List) {
         // from cloneNode
         try element._attributes.cloneFrom(list, frame);
-        element.noteStyleAttribute();
+        element.noteStyleAttribute(frame);
         return noteEventHandlerAttributes(element, frame);
     }
 
     if (@TypeOf(list) == Parser.RebuiltAttributes) {
         // from the parser, rebuilding an element in another document
         try element._attributes.cloneFrom(list.list, frame);
-        element.noteStyleAttribute();
+        element.noteStyleAttribute(frame);
         return noteEventHandlerAttributes(element, frame);
     }
 
@@ -1345,7 +1345,7 @@ fn populateElementAttributes(frame: *Frame, element: *Element, list: anytype) !v
         const namespace: Element.Attribute.Namespace = try .intern(attr.name.ns.slice(), frame);
         _ = try attributes.putNew(namespace, name, attr.value.slice(), frame);
     }
-    element.noteStyleAttribute();
+    element.noteStyleAttribute(frame);
     try noteEventHandlerAttributes(element, frame);
 }
 

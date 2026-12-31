@@ -82,6 +82,11 @@ pub const Entry = struct {
     // What its box parent makes of its height (see flexHeight): what it
     // depends on moves or restyles the element, which drops the entry
     flex: StyleManager.FlexHeight = .unknown,
+    // A flex or grid container's: whether its items have an `order` (see
+    // layout.hasOrder). Its children's offsets are then all cached at once,
+    // and go together. recheck: its children changed, the cached offsets only
+    // count if there's still no order.
+    ordered: enum(u8) { unknown, no, yes, recheck } = .unknown,
 
     // One byte: the entry is at its size budget
     const Marks = packed struct(u8) {
@@ -477,6 +482,31 @@ pub fn setHeightFrom(self: *LayoutMemo, reader: *Element, container: *Element) v
     }
 }
 
+/// Whether container's items have an `order`, null when that isn't known yet
+pub fn itemsOrdered(self: *LayoutMemo, container: *Element) ?bool {
+    if (self.fresh() == false) {
+        return null;
+    }
+    const entry = self.map.getPtr(container) orelse return null;
+    return switch (entry.ordered) {
+        .unknown, .recheck => null,
+        .no => false,
+        .yes => true,
+    };
+}
+
+pub fn setItemsOrdered(self: *LayoutMemo, container: *Element, ordered: bool) void {
+    if (self.fresh() == false) {
+        return;
+    }
+    const entry = self.layoutEntry(container) orelse return;
+    entry.ordered = if (ordered) .yes else .no;
+    if (ordered) {
+        // What was cached is in the source's order
+        self.forgetOffsetsFrom(container, 0, null, null);
+    }
+}
+
 /// Starts sizing a flex column's items (layout.sizeColumn); false when that
 /// can't be remembered, which leaves them at their own heights.
 pub fn beginSizingItems(self: *LayoutMemo, column: *Element) bool {
@@ -668,8 +698,11 @@ pub fn getCachedPlacement(self: *LayoutMemo, el: *Element, parent: *Element) ?Ca
     }
     const entry = self.map.getPtr(el) orelse return null;
     const offset = entry.get(.offset) orelse return null;
-    const placed = if (self.map.getPtr(parent)) |p| p.placed else 0;
-    return if (entry.position < placed) .{ .offset = offset, .position = entry.position, .column = entry.column } else null;
+    const up = self.map.getPtr(parent) orelse return null;
+    if (up.ordered == .recheck) {
+        return null;
+    }
+    return if (entry.position < up.placed) .{ .offset = offset, .position = entry.position, .column = entry.column } else null;
 }
 
 /// How many of parent's first element children have their offset cached.
@@ -1009,8 +1042,24 @@ pub fn boxesMoved(self: *LayoutMemo, parent: *Element, index: ?u32, at: ?*Node, 
     // can be outside el: el moves then, and what's around it grows or shrinks
     var tops = sm.startsFlow(parent, if (at) |node| node.previousSibling() else parent.asNode().lastChild());
     var sizing: ?*Element = null;
+    // Whether el's items changed, not only what's in them: their order can too
+    var items_changed = sm.mayOrder();
     while (true) {
         var entry_: ?*Entry = null;
+        if (items_changed) {
+            items_changed = sm.generatesBox(el) == false;
+            const display = sm.visibilityProps(el).display;
+            if (items_changed == false and (display == .flex or display == .grid)) {
+                // A child that comes first now moves all the others. Whether one
+                // does is found out at the next read.
+                if (self.map.getPtr(el)) |entry| {
+                    if (entry.ordered == .yes) {
+                        self.forgetOffsetsFrom(el, 0, null, restyled);
+                    }
+                    entry.ordered = .recheck;
+                }
+            }
+        }
         if (self.map.getPtr(el)) |entry| {
             if (entry.marks.sizes_others) {
                 sizing = el;
@@ -1154,13 +1203,17 @@ fn nextThrough(self: *LayoutMemo, node: *Node, parent: *Element, restyled: ?*Nod
 // one would make a stale offset valid again. So no child past `placed`
 // ever holds an offset, and every cut of `placed` comes through here.
 // `restyled` lost its styles: see boxesMoved.
-fn forgetOffsetsFrom(self: *LayoutMemo, parent: *Element, index: u32, next: ?*Node, restyled: ?*Node) void {
+fn forgetOffsetsFrom(self: *LayoutMemo, parent: *Element, index_: u32, next_: ?*Node, restyled: ?*Node) void {
     const sm = self.styleManager();
     const entry = self.map.getPtr(parent) orelse return;
+    // Positions are in the items' order there, not their source's
+    const ordered = entry.ordered == .yes;
+    const index = if (ordered) 0 else index_;
+    const next = if (ordered) parent.asNode().flatFirstChild(sm.frame) else next_;
     if (entry.placed <= index) {
         return;
     }
-    var stale = entry.placed - index;
+    var stale = if (ordered) std.math.maxInt(u32) else entry.placed - index;
     entry.placed = index;
     if (self.flow_resume) |saved| {
         // Its state came from the siblings before it: a walk caching its

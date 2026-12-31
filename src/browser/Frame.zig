@@ -3765,7 +3765,7 @@ pub fn attributeChange(self: *Frame, element: *Element, name: String, value: Str
         const old = if (old_value) |o| o.str() else null;
         popover.attributeChanged(element, old, value.str(), self);
     } else if (name.eql(comptime .wrap("style"))) {
-        element.noteInlineStyle(value.str());
+        element.noteInlineStyle(value.str(), self);
         self.styleAttributeChanged(element, value.str());
     } else if (name.eql(comptime .wrap("inert"))) {
         self.scheduleFocusFixup() catch |err| {
