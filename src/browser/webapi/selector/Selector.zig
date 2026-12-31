@@ -422,6 +422,7 @@ pub const PseudoClass = union(enum) {
 
     // Functional
     lang: []const u8,
+    dir: []const u8, // ltr or rtl; any other identifier is valid but matches nothing
     not: []const Selector, // :not() - CSS Level 4: supports full selectors and comma-separated lists
     is: []const Selector, // :is() - matches any of the selectors
     where: []const Selector, // :where() - like :is() but with zero specificity
@@ -491,7 +492,7 @@ pub const Compound = struct {
                         try formatList(writer, nth.selectors);
                         try writer.writeByte(')');
                     },
-                    .lang => |lang| try writer.print("({s})", .{lang}),
+                    .lang, .dir => |arg| try writer.print("({s})", .{arg}),
                     else => {},
                 }
             },
@@ -734,6 +735,7 @@ test "Selector: format prints functional pseudo-class arguments" {
         .{ "p:nth-of-type(3)", "p:nth-of-type(0n+3)" },
         .{ "div:has(> p)", "div:has(:scope > p)" },
         .{ "p:lang(en)", "p:lang(en)" },
+        .{ "p:dir(rtl)", "p:dir(rtl)" },
     };
     for (cases) |case| {
         const selectors = try Parser.parseList(arena, case[0]);
