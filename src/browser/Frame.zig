@@ -2730,10 +2730,11 @@ fn scheduleQueuedEvents(self: *Frame) !void {
         fn run(ctx: *anyopaque) !?u32 {
             const f: *Frame = @ptrCast(@alignCast(ctx));
             f._queued_events_scheduled = false;
-            defer f.scheduleQueuedEvents() catch |err| {
+            // A listener can remove its own frame, which reset the scheduler
+            defer if (f.window._closed == false) f.scheduleQueuedEvents() catch |err| {
                 log.err(.frame, "schedule queued events", .{ .err = err });
             };
-            try f.dispatchQueuedEvents(.one_image);
+            try f.dispatchQueuedEvents(.budget);
             return null;
         }
     }.run, 0, .{
@@ -2955,10 +2956,14 @@ fn fireElementEvent(self: *Frame, el: *Element, name: String, opts: Event.Option
     try self._event_manager.dispatch(el.asEventTarget(), event);
 }
 
-// `.one_image` stops after the first image event that ran a listener: in a
-// browser each one is a task, so timers and messages run between two of them.
-fn dispatchQueuedEvents(self: *Frame, mode: enum { all, one_image }) !void {
+// How long one tick fires queued events. In a browser each one is a task, so
+// slow listeners must leave timers, messages and the watchdog a turn.
+const QUEUED_EVENTS_BUDGET_MS = 50;
+
+// `.budget` stops once QUEUED_EVENTS_BUDGET_MS is spent.
+fn dispatchQueuedEvents(self: *Frame, mode: enum { all, budget }) !void {
     const has_dom_load_listener = self._event_manager.has_dom_load_listener;
+    const start = lp.datetime.milliTimestamp(.boot);
 
     // Events queued during the dispatch fire on a later tick
     for (0..self._queued_events.len) |_| {
@@ -3010,7 +3015,11 @@ fn dispatchQueuedEvents(self: *Frame, mode: enum { all, one_image }) !void {
             .close => try self.fireElementEvent(element, comptime .wrap("close"), .{}),
         }
 
-        if (mode == .one_image and html_element.is(Element.Html.Image) != null) {
+        if (self.window._closed) {
+            // the listener removed our frame, or closed our window
+            break;
+        }
+        if (mode == .budget and lp.datetime.milliTimestamp(.boot) - start >= QUEUED_EVENTS_BUDGET_MS) {
             break;
         }
     }

@@ -992,7 +992,11 @@ test "Runner: a queued image event from tracked work holds settled until it fire
         \\globalThis.fired = 0;
         \\globalThis.addImage = () => {
         \\  const img = new Image();
-        \\  img.onload = () => fired++;
+        \\  img.onload = () => {
+        \\    fired++;
+        \\    const start = performance.now();
+        \\    while (performance.now() - start < 60);
+        \\  };
         \\  img.src = 'x.png';
         \\};
         \\addImage();
@@ -1002,7 +1006,7 @@ test "Runner: a queued image event from tracked work holds settled until it fire
     _ = try ls.local.exec("addImage(); addImage();", null);
     task_scope.exit();
 
-    // One image event per run
+    // Each listener spends the tick's budget: one image event per run
     for ([_]u32{ 1, 1, 0 }, 1..) |pending, fired| {
         try frame.js.scheduler.run();
         try testing.expectEqual(@as(i32, @intCast(fired)), try (try ls.local.exec("fired", null)).toI32());

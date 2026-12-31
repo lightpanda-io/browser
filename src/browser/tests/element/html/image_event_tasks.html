@@ -4,9 +4,18 @@
 <script src="../../testing.js"></script>
 
 <!--
-  Each image's event is a task of its own: what the first one queues runs
-  before the second. The second image loads later in a browser that fetches it.
+  Image events don't all fire in one task: what a slow listener queues runs
+  before the next image's. The second image loads later in a browser that
+  fetches it.
 -->
+<script>
+  // Longer than a tick spends on queued events
+  function spin() {
+    const start = performance.now();
+    while (performance.now() - start < 60);
+  }
+</script>
+
 <script id=image_event_tasks type=module>
   const state = await testing.async();
   if (document.readyState !== 'complete') {
@@ -24,6 +33,7 @@
     setTimeout(() => events.push('timeout'), 0);
     // Queued while the second one waits, so it fires after it
     third.src = base + '?delay_ms=600';
+    spin();
   };
   second.onload = () => events.push('second');
   third.onload = () => {
@@ -34,6 +44,36 @@
   second.src = base + '?delay_ms=300';
 
   await state.done(() => testing.expectEqual(['first', 'timeout', 'second', 'third'], events));
+</script>
+
+<!-- Once a listener removes its iframe, the other images there don't fire. -->
+<script id=image_events_removed_frame type=module>
+  const state = await testing.async();
+
+  const firedWith = async (listener) => {
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument;
+    let fired = 0;
+    await new Promise((resolve) => {
+      for (let i = 0; i < 3; i++) {
+        const img = doc.createElement('img');
+        img.onload = () => {
+          fired += 1;
+          listener();
+          iframe.remove();
+          setTimeout(resolve, 100);
+        };
+        img.src = testing.BASE_URL + 'fixtures/images/320x240.png?removed' + i;
+      }
+    });
+    return fired;
+  };
+
+  const fast = await firedWith(() => {});
+  const slow = await firedWith(spin);
+  state.resolve();
+  await state.done(() => testing.expectEqual([1, 1], [fast, slow]));
 </script>
 
 <script id=image_events_before_load>
