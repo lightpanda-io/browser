@@ -122,8 +122,9 @@ fn serveRaw(req: *std.http.Server.Request, name: []const u8) !void {
 }
 
 // /beacon/store/<id> records the request it gets, /beacon/read/<id> answers
-// "METHOD|content-type|body" for it, or "(missing)". The test HTTP server runs
-// a thread per connection, so access goes through beacon_mutex.
+// "METHOD|content-type|body" for it, or "(missing)". /beacon/store_origin/<id>
+// records its Origin header instead. The test HTTP server runs a thread per
+// connection, so access goes through beacon_mutex.
 const BeaconRecord = struct {
     id: [32]u8 = undefined,
     id_len: usize = 0,
@@ -1270,13 +1271,17 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
-    if (std.mem.startsWith(u8, path, "/beacon/store/")) {
+    const store_origin = std.mem.startsWith(u8, path, "/beacon/store_origin/");
+    if (store_origin or std.mem.startsWith(u8, path, "/beacon/store/")) {
+        const prefix = if (store_origin) "/beacon/store_origin/" else "/beacon/store/";
         // Copied: reading the body invalidates the head's strings.
-        const id = try req_allocator.dupe(u8, path["/beacon/store/".len..]);
+        const id = try req_allocator.dupe(u8, path[prefix.len..]);
         var content_type: []const u8 = "(missing)";
+        var origin_header: []const u8 = "none";
         var it = req.iterateHeaders();
         while (it.next()) |h| {
             if (std.ascii.eqlIgnoreCase(h.name, "content-type")) content_type = try req_allocator.dupe(u8, h.value);
+            if (std.ascii.eqlIgnoreCase(h.name, "origin")) origin_header = try req_allocator.dupe(u8, h.value);
         }
         var body_buf: [4096]u8 = undefined;
         const body = if (req.head.method.requestHasBody())
@@ -1293,7 +1298,10 @@ pub fn handle(req: *std.http.Server.Request) !void {
                 @memcpy(r.id[0..id.len], id);
                 r.id_len = id.len;
                 const shown = body[0..@min(body.len, 64)];
-                const line = std.mem.print(&r.record, "{s}|{s}|{d}|{s}", .{ @tagName(req.head.method), content_type, body.len, shown }) catch "";
+                const line = if (store_origin)
+                    std.mem.print(&r.record, "{s}", .{origin_header}) catch ""
+                else
+                    std.mem.print(&r.record, "{s}|{s}|{d}|{s}", .{ @tagName(req.head.method), content_type, body.len, shown }) catch "";
                 r.record_len = line.len;
             }
         }

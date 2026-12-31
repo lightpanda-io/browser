@@ -711,8 +711,9 @@ pub fn headersForRequest(self: *Frame, transfer: *HttpClient.Transfer, opts: JS.
     const arena = transfer.arena.allocator();
     if (try referrer.compute(arena, self.referrer_policy, self.referrerSource(), transfer.req.url)) |ref| {
         try transfer.setHeader("Referer", ref, .{});
-        transfer.req.referrer_policy = self.referrer_policy;
     }
+    // Even without a Referer: the policy also applies to the Origin.
+    transfer.req.referrer_policy = self.referrer_policy;
 }
 
 pub fn getArena(self: *Frame, debug: []const u8) !*lp.Arena {
