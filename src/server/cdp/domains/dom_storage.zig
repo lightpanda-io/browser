@@ -164,9 +164,7 @@ fn findFirstFrame(frame: *Frame, origin: []const u8) ?*Frame {
     return null;
 }
 
-// Compares the key that selects the storage, not `frame.origin`: that one is
-// set when a navigation starts, while the key still is the parent's or an
-// opaque one until the response arrives.
+// Compares the key that selects the storage, not `frame.origin`.
 fn hasOrigin(frame: *const Frame, origin: []const u8) bool {
     const key = frame.js.origin.key;
     if (std.mem.eql(u8, key, origin)) {

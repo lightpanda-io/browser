@@ -654,6 +654,14 @@ pub fn referrerSource(self: *const Frame) [:0]const u8 {
         // use the parents.
         frame = frame.parent orelse return frame.url;
     }
+    if (std.mem.startsWith(u8, frame.url, "http")) {
+        // While the frame loads, its url is already its destination's. Its
+        // document is still the initial about:blank, which has no referrer.
+        const origin = frame.origin orelse return "about:blank";
+        if (URL.isSameOrigin(frame.url, origin) == false) {
+            return "about:blank";
+        }
+    }
     return frame.url;
 }
 
@@ -720,8 +728,8 @@ pub fn isCompletelyLoaded(self: *const Frame) bool {
     return self._load_state == .complete and self._load_event_in_progress == false;
 }
 
-// Not for access checks: a loading frame's `origin` is already its destination's,
-// while its document still has the previous one, `js.origin`.
+// Not for access checks: those compare `js.origin`, which document.domain
+// changes.
 fn sameOrigin(a: *const Frame, b: *const Frame) bool {
     const a_origin = a.origin orelse return false;
     const b_origin = b.origin orelse return false;
@@ -950,7 +958,8 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
         break :blk try std.mem.concatWithSentinel(self.page_arena, u8, &.{ "http://", request_url }, 0);
     };
     self._requested_url = self.url;
-    self.origin = try URL.getOrigin(self.page_arena, self.url);
+    // `origin` stays the current document's until the response commits.
+    const target_origin = try URL.getOrigin(self.page_arena, self.url);
 
     self._navigated_options = .{
         .cdp_id = opts.cdp_id,
@@ -969,7 +978,7 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
         // do, they probably don't want the cached version.
         .skip_cache = self.parent == null,
         .throttle = self.parent == null,
-        .origin = self.origin,
+        .origin = target_origin,
         .initiator_origin = opts.initiator_origin,
         // Our own url is already the destination, so our owner's site for
         // cookies would judge the request against itself.
@@ -1900,8 +1909,8 @@ fn frameHeaderDoneCallback(transfer: *HttpClient.Transfer) !HttpClient.Transfer.
     if (std.mem.eql(u8, response_url, self.url) == false) {
         // would be different than self.url in the case of a redirect
         self.url = try self.page_arena.dupeSentinel(u8, response_url, 0);
-        self.origin = try URL.getOrigin(self.page_arena, self.url);
     }
+    self.origin = try URL.getOrigin(self.page_arena, self.url);
 
     if (self.parent != null and framing.allowed(self, transfer) == false) {
         log.debug(.frame, "x-frame-options blocked", .{ .url = self.url });
@@ -2461,6 +2470,7 @@ pub fn iframeAddedCallback(self: *Frame, iframe: *IFrame) !void {
     errdefer session.removeNavigation(frame_id);
 
     // until the navigate commits, the iframe is about:blank and inherits the parent's origin
+    new_frame.origin = self.origin;
     try new_frame.js.setOrigin(self.origin);
 
     const delays_load = iframe.isLazyLoading() == false;
@@ -2611,6 +2621,9 @@ pub fn openPopup(self: *Frame, opts: OpenPopupOpts) !*Frame {
     // this check lazily, per function invocation. But we don't have that in
     // place right now. So the best we can do is set the origin now, before the
     // async navigation completed.
+    if (std.mem.startsWith(u8, popup.url, "http")) {
+        popup.origin = try URL.getOrigin(popup.page_arena, popup.url);
+    }
     try popup.js.setOrigin(popup.origin);
 
     return popup;

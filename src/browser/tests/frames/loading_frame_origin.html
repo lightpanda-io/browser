@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- Until the response of its navigation arrives, an iframe shows an initial
+     document of its parent's origin. It has no right on the origin it loads. -->
+
+<script>
+  const HERE = 'http://127.0.0.1:9582';
+  const OTHER = 'http://localhost:9582';
+
+  function loadingFrame() {
+    const frame = document.createElement('iframe');
+    frame.src = `${OTHER}/xhr/slow`;
+    document.body.appendChild(frame);
+    return frame;
+  }
+</script>
+
+<body></body>
+
+<script id=loading_frame_origin>
+  {
+    const frame = loadingFrame();
+    testing.expectEqual(HERE, frame.contentWindow.origin);
+    frame.remove();
+  }
+</script>
+
+<script id=loading_frame_cross_origin_xhr>
+  {
+    const frame = loadingFrame();
+    const send = (url) => {
+      const xhr = new frame.contentWindow.XMLHttpRequest();
+      // Sync: the frame can't get its response in the meantime.
+      xhr.open('GET', url, false);
+      try {
+        xhr.send();
+      } catch (e) {
+        return e.name;
+      }
+      return xhr.status;
+    };
+    // Served without CORS headers.
+    const path = '/src/browser/tests/window/support/frame1.html';
+    testing.expectEqual('NetworkError', send(OTHER + path));
+    testing.expectEqual(200, send(HERE + path));
+    frame.remove();
+  }
+</script>
+
+<script id=loading_frame_popup_initiator type=module>
+  {
+    const state = await testing.async();
+    const frame = loadingFrame();
+    const popup = frame.contentWindow.open(`${HERE}/echo_headers`);
+    let headers = null;
+    while (headers === null) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      try {
+        const doc = popup.document;
+        if (doc.location.pathname === '/echo_headers' && doc.readyState === 'complete') {
+          headers = doc.body.textContent.toLowerCase();
+        }
+      } catch (e) {
+        // no access to the window until the response commits
+      }
+    }
+    popup.close();
+    frame.remove();
+    state.resolve();
+
+    await state.done(() => {
+      testing.expectEqual(true, headers.includes('sec-fetch-site: same-origin\n'));
+    });
+  }
+</script>
