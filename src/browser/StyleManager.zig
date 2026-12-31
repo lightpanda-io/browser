@@ -6143,7 +6143,8 @@ pub fn alongside(self: *StyleManager, el: *Element) Alongside {
 
 inline fn alongsideIn(self: *StyleManager, el: *Element, box: ?*Element) Alongside {
     const vis = self.visibilityProps(el);
-    if (vis.position.outOfFlow()) {
+    // display: contents has no box to take out of the flow
+    if (vis.position.outOfFlow() and vis.box != .contents) {
         return .line;
     }
     if (box) |parent| {
