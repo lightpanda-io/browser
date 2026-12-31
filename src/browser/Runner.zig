@@ -176,7 +176,10 @@ fn _wait(self: *Runner, comptime is_cdp: bool, timeout_ms: u32, conditions: []Wa
         if (comptime is_cdp == false) {
             const elapsed_ms: u32 = @intCast(timer.untilNow(io, .boot).toMilliseconds());
             const remaining_ms = timeout_ms -| elapsed_ms;
-            self.http_client.setWaitDeadline(lp.datetime.milliTimestamp(.boot) + remaining_ms);
+            // Round up by 1ms so milliTimestamp(.boot) truncation never fires
+            // WaitDeadlineExceeded before timer.untilNow(...) reaches timeout_ms.
+            const deadline_ms = lp.datetime.milliTimestamp(.boot) + remaining_ms + @intFromBool(remaining_ms > 0);
+            self.http_client.setWaitDeadline(deadline_ms);
         }
 
         const tick_result = self._tick(is_cdp, 200, conditions) catch |err| {
