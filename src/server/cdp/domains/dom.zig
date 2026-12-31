@@ -814,11 +814,15 @@ fn setAttributeValue(cmd: *CDP.Command) !void {
     })) orelse return error.InvalidParams;
 
     const element = try elementOf(cmd, params.nodeId);
-    const frame = (try cmd.target()).mainFrame() orelse return error.FrameNotLoaded;
-    element.setAttribute(.wrap(params.name), .wrap(params.value), frame) catch |err| switch (err) {
-        error.InvalidCharacterError => return cmd.sendError(-32000, "Invalid attribute name", .{}),
-        else => return err,
-    };
+    const frame = try elementFrame(cmd, element);
+    {
+        const ce_checkpoint = frame._ce_reactions.push();
+        defer frame._ce_reactions.popAndInvoke(ce_checkpoint, frame);
+        element.setAttribute(.wrap(params.name), .wrap(params.value), frame) catch |err| switch (err) {
+            error.InvalidCharacterError => return cmd.sendError(-32000, "Invalid attribute name", .{}),
+            else => return err,
+        };
+    }
     return cmd.sendResult(null, .{});
 }
 
@@ -830,8 +834,12 @@ fn removeAttribute(cmd: *CDP.Command) !void {
     })) orelse return error.InvalidParams;
 
     const element = try elementOf(cmd, params.nodeId);
-    const frame = (try cmd.target()).mainFrame() orelse return error.FrameNotLoaded;
-    try element.removeAttribute(.wrap(params.name), frame);
+    const frame = try elementFrame(cmd, element);
+    {
+        const ce_checkpoint = frame._ce_reactions.push();
+        defer frame._ce_reactions.popAndInvoke(ce_checkpoint, frame);
+        try element.removeAttribute(.wrap(params.name), frame);
+    }
     return cmd.sendResult(null, .{});
 }
 
@@ -845,8 +853,12 @@ fn setOuterHTML(cmd: *CDP.Command) !void {
     })) orelse return error.InvalidParams;
 
     const element = try elementOf(cmd, params.nodeId);
-    const frame = (try cmd.target()).mainFrame() orelse return error.FrameNotLoaded;
-    try element.setOuterHTML(params.outerHTML, frame);
+    const frame = try elementFrame(cmd, element);
+    {
+        const ce_checkpoint = frame._ce_reactions.push();
+        defer frame._ce_reactions.popAndInvoke(ce_checkpoint, frame);
+        try element.setOuterHTML(params.outerHTML, frame);
+    }
     return cmd.sendResult(null, .{});
 }
 
@@ -855,6 +867,13 @@ fn elementOf(cmd: *CDP.Command, node_id: NodeRegistry.Id) !*DOMNode.Element {
     const target = try cmd.target();
     const node = try getNode(cmd.arena, target, cmd.routing_session_id, node_id, null, null);
     return node.dom.is(DOMNode.Element) orelse error.NodeIsNotAnElement;
+}
+
+// The frame to edit an element with: its own, so that the observers and the
+// custom elements of an iframe see the change.
+fn elementFrame(cmd: *CDP.Command, element: *const DOMNode.Element) !*Frame {
+    const main_frame = (try cmd.target()).mainFrame() orelse return error.FrameNotLoaded;
+    return element.ownerFrame(main_frame) orelse main_frame;
 }
 
 // https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-getNodeForLocation
@@ -1160,6 +1179,36 @@ test "cdp.dom: getAttributes, setAttributeValue, removeAttribute and setOuterHTM
     try ctx.expectSentResult(null, .{ .id = 11 });
     try ctx.processMessage(.{ .id = 12, .method = "Runtime.evaluate", .params = .{ .expression = "[!!document.querySelector('#box'), document.body.firstElementChild.outerHTML, document.body.children.length].join()", .returnByValue = true } });
     try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "false,<section id=\"new\">x</section>,3" } }, .{ .id = 12 });
+}
+
+test "cdp.dom: attribute and outerHTML edits run the reactions of the element's own frame" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-A", .url = "cdp/dom_edit_iframe.html" });
+    const target = try testing.firstTarget(bc);
+    const main = target.mainFrame().?;
+    const child = main.child_frames.items[0];
+
+    const element = child.window._document.getElementById("ce").?;
+    const node = try target.node_registry.register(element.asNode());
+    const take_log = "document.querySelector('iframe').contentWindow.takeLog()";
+
+    // The callback has run when the reply is sent
+    try ctx.processMessage(.{ .id = 1, .method = "DOM.setAttributeValue", .params = .{ .nodeId = node.id, .name = "foo", .value = "2" } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try ctx.processMessage(.{ .id = 2, .method = "Runtime.evaluate", .params = .{ .expression = take_log, .returnByValue = true } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "attr:1>2 records:attributes" } }, .{ .id = 2 });
+
+    try ctx.processMessage(.{ .id = 3, .method = "DOM.removeAttribute", .params = .{ .nodeId = node.id, .name = "foo" } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try ctx.processMessage(.{ .id = 4, .method = "Runtime.evaluate", .params = .{ .expression = take_log, .returnByValue = true } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "attr:2>null records:attributes" } }, .{ .id = 4 });
+
+    try ctx.processMessage(.{ .id = 5, .method = "DOM.setOuterHTML", .params = .{ .nodeId = node.id, .outerHTML = "<p>new</p>" } });
+    try ctx.expectSentResult(null, .{ .id = 5 });
+    try ctx.processMessage(.{ .id = 6, .method = "Runtime.evaluate", .params = .{ .expression = take_log, .returnByValue = true } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "disconnected records:childList" } }, .{ .id = 6 });
 }
 
 test "cdp.dom: focus errors on an element that can't take focus" {
