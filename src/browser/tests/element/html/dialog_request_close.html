@@ -100,16 +100,17 @@
 
 <script id=close_event type=module>
   const state = await testing.async();
-  // close is queued: it comes after requestClose returns
+  // close is queued: it comes after requestClose returns, in Chrome with the
+  // next animation frame
   const d = $('#d');
   // the ones the scripts above queued first
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await testing.nextFrame();
   let closed = 0;
   d.addEventListener('close', () => closed++);
   d.show();
   d.requestClose();
   const sync = closed;
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await testing.nextFrame();
   state.resolve();
   await state.done(() => {
     testing.expectEqual(0, sync);
