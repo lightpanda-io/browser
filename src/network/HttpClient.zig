@@ -1257,7 +1257,7 @@ fn pipeline(self: *Client, transfer: *Transfer, from: SubmitFrom) !void {
 fn setOriginHeader(transfer: *Transfer) !void {
     const req = &transfer.req;
 
-    const cross_origin = transfer._cors_origin_tainted or blk: {
+    const cross_origin = transfer._origin_tainted or blk: {
         const origin = req.origin orelse break :blk true;
         break :blk URL.isSameOrigin(req.url, origin) == false;
     };
@@ -1282,7 +1282,9 @@ fn setOriginHeader(transfer: *Transfer) !void {
         return;
     }
 
-    try transfer.setHeader("Origin", transfer.effectiveOrigin(), .{});
+    const hidden = req.request_mode != .cors and transfer.policyHidesOrigin();
+    const origin = if (hidden) "null" else transfer.effectiveOrigin();
+    try transfer.setHeader("Origin", origin, .{});
 }
 
 pub fn setFetchMetadataHeaders(transfer: *Transfer, dest: []const u8) !void {
@@ -2807,9 +2809,10 @@ pub const Transfer = struct {
     _retired: bool = false,
 
     _cors_cross_origin: bool = false,
-    // Set once a redirect target origin differs from origin of the URL
-    // that redirected to it.
-    _cors_origin_tainted: bool = false,
+    // Set once a URL of another origin than the initiator's redirects to yet
+    // another origin. The Origin header is "null" from then on.
+    // https://fetch.spec.whatwg.org/#concept-request-tainted-origin
+    _origin_tainted: bool = false,
 
     // Sec-Fetch-Site so far. null until the first hop is evaluated.
     _fetch_site: ?FetchSite = null,
@@ -3315,8 +3318,24 @@ pub const Transfer = struct {
     }
 
     pub fn effectiveOrigin(transfer: *const Transfer) []const u8 {
-        if (transfer._cors_origin_tainted) return "null";
-        return transfer.req.origin orelse "null";
+        if (transfer._origin_tainted) return "null";
+        return transfer.req.initiatorOrigin();
+    }
+
+    // Whether the referrer policy hides the Origin of a non-CORS request.
+    // https://fetch.spec.whatwg.org/#append-a-request-origin-header
+    fn policyHidesOrigin(transfer: *const Transfer) bool {
+        const req = &transfer.req;
+        const origin = req.initiatorOrigin();
+        return switch (req.referrer_policy orelse referrer.Policy.default) {
+            .no_referrer => true,
+            .same_origin => !URL.isSameOrigin(req.url, origin),
+            .no_referrer_when_downgrade,
+            .strict_origin,
+            .strict_origin_when_cross_origin,
+            => URL.isSecure(origin) and !URL.isSecure(req.url),
+            .origin, .origin_when_cross_origin, .unsafe_url => false,
+        };
     }
 
     /// How this request reaches its target, which is what a cross-site
@@ -4217,11 +4236,8 @@ pub const Transfer = struct {
 
         transfer.redirectTaint(url);
 
-        if (transfer.req.request_mode == .cors and !transfer._cors_origin_tainted) {
-            const already_cross_origin = if (req.origin) |o| !URL.isSameOrigin(base, o) else true;
-            if (already_cross_origin and !URL.isSameOrigin(url, base)) {
-                transfer._cors_origin_tainted = true;
-            }
+        if (!URL.isSameOrigin(url, base) and !URL.isSameOrigin(base, req.initiatorOrigin())) {
+            transfer._origin_tainted = true;
         }
 
         try transfer.updateURL(url);
@@ -6418,6 +6434,70 @@ test "HttpClient: fetch metadata headers" {
         transfer.req.url = "https://a.test/";
         try setFetchMetadataHeaders(&transfer, transfer.destination());
         try testing.expectEqual("cross-site", transfer.findRequestHeader("sec-fetch-site").?);
+    }
+}
+
+test "HttpClient: Origin header of a navigation" {
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
+    var client: Client = undefined;
+    initTestClient(&client, &factory);
+
+    const Hop = struct { status: u16 = 307, url: []const u8 };
+    const Case = struct {
+        method: Method = .POST,
+        url: [:0]const u8,
+        initiator: ?[]const u8 = "https://a.test",
+        policy: ?referrer.Policy = null,
+        hops: []const Hop = &.{},
+        expected: ?[]const u8,
+    };
+    for ([_]Case{
+        .{ .url = "https://a.test/", .expected = "https://a.test" },
+        .{ .url = "https://b.test/", .expected = "https://a.test" },
+        .{ .url = "https://b.test/", .method = .GET, .expected = null },
+        // started by the user, or by a document with an opaque origin
+        .{ .url = "https://b.test/", .initiator = null, .expected = "null" },
+
+        // from https to http
+        .{ .url = "http://b.test/", .expected = "null" },
+        .{ .url = "http://b.test/", .policy = .no_referrer_when_downgrade, .expected = "null" },
+        .{ .url = "http://b.test/", .policy = .strict_origin, .expected = "null" },
+        .{ .url = "http://b.test/", .policy = .origin, .expected = "https://a.test" },
+        .{ .url = "http://b.test/", .policy = .origin_when_cross_origin, .expected = "https://a.test" },
+        .{ .url = "http://b.test/", .policy = .unsafe_url, .expected = "https://a.test" },
+        .{ .url = "http://b.test/", .initiator = "http://a.test", .expected = "http://a.test" },
+
+        .{ .url = "https://a.test/", .policy = .no_referrer, .expected = "null" },
+        .{ .url = "https://a.test/", .policy = .same_origin, .expected = "https://a.test" },
+        .{ .url = "https://b.test/", .policy = .same_origin, .expected = "null" },
+
+        // redirects
+        .{ .url = "https://a.test/", .hops = &.{.{ .url = "https://b.test/" }}, .expected = "https://a.test" },
+        .{ .url = "https://b.test/", .hops = &.{.{ .url = "/2" }}, .expected = "https://a.test" },
+        .{ .url = "https://b.test/", .hops = &.{.{ .url = "https://a.test/" }}, .expected = "null" },
+        .{ .url = "https://b.test/", .hops = &.{ .{ .url = "https://a.test/" }, .{ .url = "/2" } }, .expected = "null" },
+        // the rewrite to GET drops the first hop's header
+        .{ .url = "https://b.test/", .hops = &.{.{ .status = 302, .url = "https://a.test/" }}, .expected = null },
+    }) |case| {
+        const arena = try factory.acquire("navigation origin test");
+        defer arena.release();
+        var transfer = testTransfer(arena);
+        transfer.client = &client;
+        transfer.req.method = case.method;
+        transfer.req.url = case.url;
+        transfer.req.request_mode = .navigate;
+        // The target's, as set by Frame.navigate. Never the one to send.
+        transfer.req.origin = "https://target.test";
+        transfer.req.initiator_origin = case.initiator;
+        transfer.req.referrer_policy = case.policy;
+
+        try setOriginHeader(&transfer);
+        for (case.hops) |hop| {
+            try transfer.applyRedirectTarget(transfer.req.url, hop.url, hop.status);
+            try setOriginHeader(&transfer);
+        }
+        try testing.expectEqual(case.expected orelse "none", transfer.findRequestHeader("origin") orelse "none");
     }
 }
 

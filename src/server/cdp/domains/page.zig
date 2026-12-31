@@ -492,11 +492,12 @@ fn doReload(cmd: *CDP.Command) !void {
     // re-submit, GET navigations re-fetch.
     const reload_url = try cmd.arena.dupeSentinel(u8, frame.url, 0);
     const prev_nav = frame._navigated_options;
-    const prev_body: ?[]const u8, const prev_header: ?[:0]const u8 = blk: {
-        const p = prev_nav orelse break :blk .{ null, null };
+    const prev_body: ?[]const u8, const prev_header: ?[:0]const u8, const prev_initiator: ?[]const u8 = blk: {
+        const p = prev_nav orelse break :blk .{ null, null, null };
         break :blk .{
             if (p.body) |b| try cmd.arena.dupe(u8, b) else null,
             if (p.header) |h| try cmd.arena.dupeSentinel(u8, h, 0) else null,
+            if (p.reloadInitiatorOrigin()) |o| try cmd.arena.dupe(u8, o) else null,
         };
     };
 
@@ -508,6 +509,8 @@ fn doReload(cmd: *CDP.Command) !void {
         .method = if (prev_nav) |p| p.method else .GET,
         .body = prev_body,
         .header = prev_header,
+        .initiator_origin = prev_initiator,
+        .referrer_policy = if (prev_initiator != null) prev_nav.?.referrer_policy else null,
     });
 }
 
@@ -3107,6 +3110,37 @@ test "cdp.frame: reload replays POST navigation" {
         defer ls.deinit();
         const v = try ls.local.exec("document.body.innerText.includes('method=POST')", null);
         try testing.expect(v.toBool());
+    }
+}
+
+test "cdp.frame: reload of a form POST keeps the Origin of its initiator" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-RORI", .url = "hi.html", .target_id = "FID-000000RORI".* });
+    const target = try testing.firstTarget(bc);
+
+    const page = "http://localhost:9582/src/browser/tests/frames/support/form_post_origin.html?action=http://127.0.0.1:9582/echo_headers";
+    const cases = [_]struct { url: []const u8, expected: [:0]const u8 }{
+        .{ .url = page, .expected = "/^origin: http:\\/\\/localhost:9582$/im.test(document.body.textContent)" },
+        // the reload doesn't reveal what the policy hid
+        .{ .url = page ++ "&policy=no-referrer", .expected = "/^origin: null$/im.test(document.body.textContent)" },
+    };
+    for (cases) |case| {
+        try ctx.processMessage(.{ .id = 1, .method = "Page.navigate", .params = .{ .url = case.url } });
+        try testing.waitForPage(bc);
+
+        for (0..2) |i| {
+            if (i == 1) {
+                try ctx.processMessage(.{ .id = 2, .method = "Page.reload" });
+                try testing.waitForPage(bc);
+            }
+            const f = target.mainFrame() orelse unreachable;
+            var ls: js.Local.Scope = undefined;
+            f.js.localScope(&ls);
+            defer ls.deinit();
+            const v = try ls.local.exec(case.expected, null);
+            try testing.expect(v.toBool());
+        }
     }
 }
 

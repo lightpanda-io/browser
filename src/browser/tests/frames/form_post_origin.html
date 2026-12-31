@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- The Origin of a form POST is the one of the document that submits it, not
+     the one of its target.
+     https://fetch.spec.whatwg.org/#append-a-request-origin-header -->
+
+<script>
+  const HERE = 'http://127.0.0.1:9582';
+  const OTHER = 'http://localhost:9582';
+
+  // Has a page of `from` submit a form to `action`, which ends on this page's
+  // origin, and returns the Origin header of the last request.
+  function submitFrom(from, action, opts = {}) {
+    const params = new URLSearchParams({ action, ...opts });
+    return new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.onload = () => {
+        // null while the frame is on the other origin
+        const doc = frame.contentDocument;
+        if (doc === null || doc.location.pathname !== '/echo_headers') return;
+        const line = doc.body.textContent.split('\n').find((l) => l.toLowerCase().startsWith('origin:'));
+        frame.remove();
+        resolve(line === undefined ? 'none' : line.slice('origin:'.length).trim());
+      };
+      frame.src = `${from}/src/browser/tests/frames/support/form_post_origin.html?${params}`;
+      document.body.appendChild(frame);
+    });
+  }
+</script>
+
+<body></body>
+
+<script id=form_post_origin type=module>
+  {
+    const state = await testing.async();
+    const target = `${HERE}/echo_headers`;
+
+    const same = await submitFrom(HERE, target);
+    const cross = await submitFrom(OTHER, target);
+    const get = await submitFrom(OTHER, target, { method: 'get' });
+    state.resolve();
+
+    await state.done(() => {
+      testing.expectEqual(HERE, same);
+      testing.expectEqual(OTHER, cross);
+      testing.expectEqual('none', get);
+    });
+  }
+</script>
+
+<script id=form_post_origin_redirect type=module>
+  {
+    const state = await testing.async();
+    // The other origin chose the last target: it isn't a request of this one.
+    const back = await submitFrom(HERE, `${OTHER}/redirect-127-keep-method/echo_headers`);
+    // Leaving the submitter's own origin doesn't hide it.
+    const away = await submitFrom(OTHER, `${OTHER}/redirect-127-keep-method/echo_headers`);
+    state.resolve();
+
+    await state.done(() => {
+      testing.expectEqual('null', back);
+      testing.diverges('Chrome hides the origin after any cross-origin redirect, the spec does not', () => {
+        testing.expectEqual(OTHER, away);
+      });
+    });
+  }
+</script>
+
+<script id=form_post_origin_of_the_form_document type=module>
+  {
+    const state = await testing.async();
+    // Submitted by this document: the policy is still the one of the form's.
+    const params = new URLSearchParams({ action: '/echo_headers', policy: 'no-referrer', manual: '1' });
+    const frame = document.createElement('iframe');
+    frame.src = `support/form_post_origin.html?${params}`;
+    const loaded = () => new Promise((resolve) => frame.onload = resolve);
+    let load = loaded();
+    document.body.appendChild(frame);
+    await load;
+    load = loaded();
+    // This document's submit(): the form's own runs in the frame's realm.
+    HTMLFormElement.prototype.submit.call(frame.contentDocument.forms[0]);
+    await load;
+    const headers = frame.contentDocument.body.textContent.toLowerCase();
+    frame.remove();
+    state.resolve();
+
+    await state.done(() => {
+      testing.expectEqual(true, headers.includes('origin: null\n'));
+      testing.expectEqual(false, headers.includes('referer:'));
+    });
+  }
+</script>
+
+<script id=form_post_origin_loading_frame type=module>
+  {
+    const state = await testing.async();
+    // Until the other origin answers, the frame shows an initial document of
+    // this page's origin: its requests can't claim the other one.
+    async function submitWhileLoading(domain) {
+      const frame = document.createElement('iframe');
+      frame.src = `${OTHER}/echo_headers`;
+      document.body.appendChild(frame);
+      const doc = frame.contentDocument;
+      const form = doc.createElement('form');
+      form.method = 'post';
+      form.action = `${HERE}/echo_headers`;
+      const root = doc.body ?? doc.documentElement ?? doc.appendChild(doc.createElement('html'));
+      root.appendChild(form);
+      if (domain) {
+        try { doc.domain = domain; } catch (e) {}
+      }
+      const loaded = new Promise((resolve) => {
+        frame.onload = () => {
+          if (frame.contentDocument?.location.pathname === '/echo_headers') resolve();
+        };
+      });
+      form.submit();
+      await loaded;
+      const headers = frame.contentDocument.body.textContent.toLowerCase();
+      frame.remove();
+      return headers;
+    }
+
+    const headers = await submitWhileLoading();
+    const with_domain = await submitWhileLoading('localhost');
+    state.resolve();
+
+    await state.done(() => {
+      testing.expectEqual(true, headers.includes(`origin: ${HERE}\n`));
+      testing.expectEqual(true, headers.includes('sec-fetch-site: same-origin\n'));
+      testing.expectEqual(false, headers.includes('referer:'));
+      testing.expectEqual(false, with_domain.includes(OTHER));
+    });
+  }
+</script>
+
+<script id=form_post_origin_policy_without_referrer type=module>
+  {
+    const state = await testing.async();
+    // about:blank and blob: documents have no Referer to send, but their
+    // policy still hides the Origin.
+    async function echoedOrigin(win) {
+      while (true) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        let doc;
+        try {
+          doc = win.document;
+        } catch (e) {
+          continue; // no access to the window until the response commits
+        }
+        if (doc.location.pathname !== '/echo_headers' || doc.readyState !== 'complete') continue;
+        return doc.body.textContent.toLowerCase().split('\n').find((l) => l.startsWith('origin:'));
+      }
+    }
+    const form = `<form method=post action="${HERE}/echo_headers"><input name=via value=form></form>`;
+
+    // The popup inherits the policy of its opener.
+    const opener = document.createElement('iframe');
+    opener.src = 'support/form_post_origin.html?action=/&policy=no-referrer&manual=1';
+    await new Promise((resolve) => {
+      opener.onload = resolve;
+      document.body.appendChild(opener);
+    });
+    const popup = opener.contentWindow.open('about:blank');
+    popup.document.body.innerHTML = form;
+    popup.document.forms[0].submit();
+    const from_popup = await echoedOrigin(popup);
+    popup.close();
+    opener.remove();
+
+    async function submitFromBlob(policy) {
+      const html = `<meta name=referrer content="${policy}"><body>${form}</body>`;
+      const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+      const frame = document.createElement('iframe');
+      frame.src = url;
+      await new Promise((resolve) => {
+        frame.onload = resolve;
+        document.body.appendChild(frame);
+      });
+      frame.contentDocument.forms[0].submit();
+      const origin = await echoedOrigin(frame.contentWindow);
+      frame.remove();
+      URL.revokeObjectURL(url);
+      return origin;
+    }
+    const from_blob = await submitFromBlob('no-referrer');
+    const from_blob_origin = await submitFromBlob('origin');
+    state.resolve();
+
+    await state.done(() => {
+      testing.expectEqual('origin: null', from_popup);
+      testing.expectEqual('origin: null', from_blob);
+      testing.expectEqual(`origin: ${HERE}`, from_blob_origin);
+    });
+  }
+</script>
+
+<script id=form_post_origin_referrer_policy type=module>
+  {
+    const state = await testing.async();
+    const target = `${HERE}/echo_headers`;
+
+    const no_referrer = await submitFrom(OTHER, target, { policy: 'no-referrer' });
+    const no_referrer_same = await submitFrom(HERE, target, { policy: 'no-referrer' });
+    const same_origin = await submitFrom(OTHER, target, { policy: 'same-origin' });
+    const unsafe_url = await submitFrom(OTHER, target, { policy: 'unsafe-url' });
+    state.resolve();
+
+    await state.done(() => {
+      testing.expectEqual('null', no_referrer);
+      testing.expectEqual('null', no_referrer_same);
+      testing.expectEqual('null', same_origin);
+      testing.expectEqual(OTHER, unsafe_url);
+    });
+  }
+</script>

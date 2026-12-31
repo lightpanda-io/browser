@@ -280,6 +280,10 @@ pub fn reload(cmd: *BiDi.Command, ctx: *Context, wait: NavigateOpts.Wait) !void 
         nav_opts.method = prev.method;
         nav_opts.body = if (prev.body) |b| try arena.dupe(u8, b) else null;
         nav_opts.header = if (prev.header) |h| try arena.dupeSentinel(u8, h, 0) else null;
+        if (prev.reloadInitiatorOrigin()) |o| {
+            nav_opts.initiator_origin = try arena.dupe(u8, o);
+            nav_opts.referrer_policy = prev.referrer_policy;
+        }
     }
     return startNavigation(cmd, ctx, frame, url, nav_opts, wait);
 }
@@ -1295,6 +1299,38 @@ test "bidi.browsing_context: traverseHistory and reload" {
     try ctx.processMessage(.{ .id = 8, .method = "browsingContext.reload", .params = .{ .context = context_id, .wait = "complete" } });
     try ctx.wait();
     try ctx.expectSentResult(.{ .url = testing.test_server ++ "bidi/values.html" }, .{ .id = 8 });
+}
+
+test "bidi.browsing_context: reload of a form POST keeps the Origin of its initiator" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const context_id = try ctx.createContext(.{});
+
+    const page = testing.test_server ++ "frames/support/form_post_origin.html?action=http://localhost:9582/echo_headers";
+    const cases = [_]struct { url: []const u8, expected: [:0]const u8 }{
+        .{ .url = page, .expected = "/^origin: http:\\/\\/127\\.0\\.0\\.1:9582$/im.test(document.body.textContent)" },
+        // the reload doesn't reveal what the policy hid
+        .{ .url = page ++ "&policy=no-referrer", .expected = "/^origin: null$/im.test(document.body.textContent)" },
+    };
+    for (cases, 0..) |case, n| {
+        try ctx.processMessage(.{ .id = 10 * n + 1, .method = "browsingContext.navigate", .params = .{ .context = context_id, .url = case.url, .wait = "none" } });
+        // the page submits the form by itself
+        try ctx.wait();
+
+        for (0..2) |i| {
+            if (i == 1) {
+                try ctx.processMessage(.{ .id = 10 * n + 2, .method = "browsingContext.reload", .params = .{ .context = context_id, .wait = "complete" } });
+                try ctx.wait();
+                try ctx.expectSentResult(.{ .url = "http://localhost:9582/echo_headers" }, .{ .id = 10 * n + 2 });
+            }
+            const frame = try ctx.frame();
+            var ls: js.Local.Scope = undefined;
+            frame.js.localScope(&ls);
+            defer ls.deinit();
+            const v = try ls.local.exec(case.expected, null);
+            try testing.expect(v.toBool());
+        }
+    }
 }
 
 test "bidi.browsing_context: handleUserPrompt" {

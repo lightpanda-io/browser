@@ -395,6 +395,22 @@ pub fn handle(req: *std.http.Server.Request) !void {
         });
     }
 
+    // Same as /redirect-127/, with a 307: a POST stays a POST.
+    if (std.mem.startsWith(u8, path, "/redirect-127-keep-method/")) {
+        // Reading the body invalidates the head's strings.
+        const location = try req_allocator.print("http://127.0.0.1:9582/{s}", .{path["/redirect-127-keep-method/".len..]});
+        var body_buf: [4096]u8 = undefined;
+        if (req.head.method.requestHasBody()) {
+            _ = try req.readerExpectNone(&body_buf).allocRemaining(req_allocator, .limited(body_buf.len));
+        }
+        return req.respond("", .{
+            .status = .temporary_redirect,
+            .extra_headers = &.{
+                .{ .name = "Location", .value = location },
+            },
+        });
+    }
+
     if (std.mem.eql(u8, path, "/set-cookie-lax")) {
         return req.respond("<p>lax", .{
             .extra_headers = &.{

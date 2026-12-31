@@ -967,6 +967,8 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
         .method = opts.method,
         .body = if (opts.body) |b| try self.page_arena.dupe(u8, b) else null,
         .header = if (opts.header) |h| try self.page_arena.dupeSentinel(u8, h, 0) else null,
+        .initiator_origin = if (opts.initiator_origin) |o| try self.page_arena.dupe(u8, o) else null,
+        .referrer_policy = opts.referrer_policy,
     };
 
     const transfer = try http_client.newRequest(.{
@@ -1007,8 +1009,9 @@ pub fn navigate(self: *Frame, request_url: [:0]const u8, opts: NavigateOpts) !vo
         if (opts.referer) |ref| {
             try transfer.setHeader("Referer", ref, .{});
             self._referrer = try self.page_arena.dupe(u8, ref);
-            transfer.req.referrer_policy = opts.referrer_policy;
         }
+        // Even without a Referer: the policy also applies to the Origin.
+        transfer.req.referrer_policy = opts.referrer_policy;
     }
 
     // A root navigation issued against a pending Page (i.e. one allocated by
@@ -1293,8 +1296,11 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
     if (std.mem.startsWith(u8, referrer_source, "http")) {
         if (nav_opts.referer == null) {
             nav_opts.referer = try referrer.compute(arena.allocator(), originator.referrer_policy, referrer_source, resolved_url);
-            nav_opts.referrer_policy = originator.referrer_policy;
         }
+    }
+    // Even without a Referer: the policy also applies to the Origin.
+    if (nav_opts.referrer_policy == null) {
+        nav_opts.referrer_policy = originator.referrer_policy;
     }
     // A subframe navigation's SameSite initiator is the frame's whole ancestor
     // chain, not the document that triggered the navigation; the request gets
@@ -4213,6 +4219,18 @@ pub const NavigatedOpts = struct {
     // navigation's HTTP method — matches Chrome's F5 behavior on POST pages.
     body: ?[]const u8 = null,
     header: ?[:0]const u8 = null,
+    // Replayed with the method: the reload of a POST page sends the same Origin,
+    // which the policy can hide.
+    initiator_origin: ?[]const u8 = null,
+    referrer_policy: ?referrer.Policy = null,
+
+    // The initiator_origin for a reload, null when it doesn't replay a POST.
+    pub fn reloadInitiatorOrigin(self: *const NavigatedOpts) ?[]const u8 {
+        return switch (self.method) {
+            .GET, .HEAD => null,
+            else => self.initiator_origin,
+        };
+    }
 };
 
 const NavigationType = enum {
@@ -4491,6 +4509,10 @@ pub fn submitForm(self: *Frame, submitter_: ?*Element, form_: ?*Element.Html.For
 
     const is_post = std.mem.eql(u8, method, "post");
 
+    // The form's document starts the navigation, which isn't the calling one
+    // when a script submits a form of another same-origin window.
+    const form_frame = form_element.ownerFrame(self) orelse return;
+
     const arena = try self._session.getArena("submitForm");
     errdefer arena.release();
 
@@ -4549,9 +4571,9 @@ pub fn submitForm(self: *Frame, submitter_: ?*Element, form_: ?*Element.Html.For
     // no stray window.
     const target_frame = switch (target) {
         .frame => |f| f,
-        .blank => try (form_element.ownerFrame(self) orelse return).openBlankTarget(form_element, ""),
+        .blank => try form_frame.openBlankTarget(form_element, ""),
     };
-    return self.scheduleNavigationWithArena(arena, action, opts, .{ .form = target_frame });
+    return form_frame.scheduleNavigationWithArena(arena, action, opts, .{ .form = target_frame });
 }
 
 const testing = @import("../testing.zig");

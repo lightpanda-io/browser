@@ -179,9 +179,9 @@ fn submit(request: *Request, body: ?[]const u8, sink: Sink, exec: *const Executi
             const policy = request._referrer_policy orelse exec.referrerPolicy();
             if (try referrer.compute(transfer.arena.allocator(), policy, s, transfer.req.url)) |ref| {
                 try transfer.setHeader("Referer", ref, .{});
-                transfer.req.referrer_policy = policy;
             }
         }
+        transfer.req.referrer_policy = request._referrer_policy orelse exec.referrerPolicy();
 
         if (fetch._signal) |signal| {
             try signal._dependents.append(exec.page_arena, .{ .fetch = fetch });
