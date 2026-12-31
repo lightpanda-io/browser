@@ -37,7 +37,7 @@ const DEFAULT_RESOURCE_BUFFER_SIZE = 250;
 const BUFFER_FULL = "resourcetimingbufferfull";
 
 pub fn registerTypes() []const type {
-    return &.{ Performance, Entry, Mark, Measure, ResourceTiming, NavigationTiming, PerformanceTiming, PerformanceNavigation };
+    return &.{ Performance, Entry, Mark, Measure, ResourceTiming, NavigationTiming, PaintTiming, PerformanceTiming, PerformanceNavigation };
 }
 
 const Performance = @This();
@@ -66,6 +66,7 @@ _navigation: PerformanceNavigation = .{},
 _navigation_timing: ?*NavigationTiming = null,
 // Set by the Frame before it fetches the document.
 _navigation_type: NavigationTiming.Type = .navigate,
+_paint_reported: bool = false,
 _event_counts: EventCounts = .{},
 _resource_buffer_size: u32 = DEFAULT_RESOURCE_BUFFER_SIZE,
 _buffer_full_pending: bool = false,
@@ -395,6 +396,31 @@ pub fn markNavigation(self: *Performance, comptime phase: NavigationPhase) void 
     field.* = self.now();
     if (phase == .load_event_end) {
         nt._proto._proto._duration = field.*;
+    }
+}
+
+// Nothing is painted, so the Frame picks the moment. Scripts read these entries
+// to know whether the page is on screen, and some hide it when there are none.
+// Only the first time counts: document.open() can run the load steps again.
+pub fn addPaint(self: *Performance) !void {
+    if (self._paint_reported) {
+        return;
+    }
+    self._paint_reported = true;
+
+    const time = self.now();
+    for ([_][]const u8{ "first-paint", "first-contentful-paint" }) |name| {
+        const pt = try self._factory.chained(.{
+            Entry{
+                ._start_time = time,
+                ._name = name,
+                ._type = undefined,
+            },
+            PaintTiming{ ._proto = undefined },
+        });
+        pt._proto._type = .{ .paint = pt };
+        try self.insertOrdered(&self._entries, pt._proto);
+        try self.notifyObservers(pt._proto);
     }
 }
 
@@ -829,7 +855,7 @@ pub const Entry = struct {
         longtask,
         measure: *Measure,
         navigation: *ResourceTiming,
-        paint,
+        paint: *PaintTiming,
         resource: *ResourceTiming,
         taskattribution,
         @"visibility-state",
@@ -1314,6 +1340,55 @@ const NavigationTiming = struct {
     };
 };
 
+/// PerformancePaintTiming, see addPaint.
+/// https://w3c.github.io/paint-timing/#sec-PerformancePaintTiming
+const PaintTiming = struct {
+    pub const Proto = Entry;
+
+    _proto: *Entry,
+
+    fn getPaintTime(self: *const PaintTiming) f64 {
+        return self._proto._start_time;
+    }
+
+    fn getPresentationTime(_: *const PaintTiming) ?f64 {
+        // Nothing is presented on a screen.
+        return null;
+    }
+
+    pub fn toJSON(self: *const PaintTiming) struct {
+        name: []const u8,
+        entryType: []const u8,
+        startTime: f64,
+        duration: f64,
+        paintTime: f64,
+        presentationTime: ?f64,
+    } {
+        const entry = self._proto.toJSON();
+        return .{
+            .name = entry.name,
+            .entryType = entry.entryType,
+            .startTime = entry.startTime,
+            .duration = entry.duration,
+            .paintTime = self.getPaintTime(),
+            .presentationTime = self.getPresentationTime(),
+        };
+    }
+
+    pub const JsApi = struct {
+        pub const bridge = js.Bridge(PaintTiming);
+
+        pub const Meta = struct {
+            pub const name = "PerformancePaintTiming";
+            pub var class_id: bridge.ClassId = undefined;
+        };
+
+        pub const paintTime = bridge.accessor(PaintTiming.getPaintTime, null, .{});
+        pub const presentationTime = bridge.accessor(PaintTiming.getPresentationTime, null, .{});
+        pub const toJSON = bridge.function(PaintTiming.toJSON, .{});
+    };
+};
+
 // Navigation Timing Level 1: the document's NavigationTiming in Unix epoch
 // milliseconds, 0 for a step that hasn't happened (or isn't exposed).
 // https://w3c.github.io/navigation-timing/#performancetiming
@@ -1460,6 +1535,11 @@ test "WebApi: Performance.resource_timing" {
 
 test "WebApi: Performance.navigation_timing" {
     try testing.htmlRunner("performance_navigation_timing.html", .{});
+}
+
+test "WebApi: Performance.paint_timing" {
+    try testing.htmlRunner("performance_paint.html", .{});
+    try testing.htmlRunner("performance_paint_navigation.html", .{});
 }
 
 test "Performance: minimizeMimeType" {

@@ -1686,6 +1686,12 @@ fn _documentIsLoaded(self: *Frame) !void {
     );
     perf.markNavigation(.dom_content_loaded_event_end);
 
+    // The parser and the deferred scripts are done: a browser would have the
+    // content on screen by now.
+    perf.addPaint() catch |err| {
+        log.err(.frame, "add paint", .{ .err = err, .type = self._type, .url = self.url });
+    };
+
     self._session.notification.dispatch(.frame_dom_content_loaded, &.{
         .req_id = self._req_id,
         .frame_id = self._frame_id,

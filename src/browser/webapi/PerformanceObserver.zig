@@ -169,8 +169,11 @@ fn takeRecords(self: *PerformanceObserver) ![]*Performance.Entry {
     return records;
 }
 
-fn getSupportedEntryTypes() []const []const u8 {
-    return &.{ "mark", "measure", "navigation", "resource" };
+fn getSupportedEntryTypes(exec: *const Execution) []const []const u8 {
+    return switch (exec.js.global) {
+        .frame => &.{ "mark", "measure", "navigation", "paint", "resource" },
+        .worker => &.{ "mark", "measure", "navigation", "resource" },
+    };
 }
 
 /// Returns true if observer interested with given entry.

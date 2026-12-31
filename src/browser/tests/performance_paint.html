@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<link rel=icon href="data:,">
+<meta name=lp-mode content=test>
+<script src="testing.js"></script>
+
+<script>
+  // A browser that renders can add the entries some time after the load event.
+  async function painted(win) {
+    while (win.performance.getEntriesByType('paint').length < 2) await testing.nextFrame();
+  }
+</script>
+
+<script id=while_parsing>
+  testing.expectEqual(0, performance.getEntriesByType('paint').length);
+  testing.expectEqual(true, PerformanceObserver.supportedEntryTypes.includes('paint'));
+</script>
+
+<p>Hello world</p>
+
+<script id=after_load type=module>
+  {
+    const state = await testing.async();
+    painted(window).then(state.resolve);
+    await state.done(() => {
+      const list = performance.getEntriesByType('paint');
+      testing.expectEqual(['first-paint', 'first-contentful-paint'], list.map((e) => e.name));
+      for (const e of list) {
+        testing.expectEqual(true, e instanceof PerformancePaintTiming);
+        testing.expectEqual(true, e instanceof PerformanceEntry);
+        testing.expectEqual('paint', e.entryType);
+        testing.expectEqual(0, e.duration);
+        testing.expectEqual(true, e.startTime > 0);
+        testing.expectEqual(true, e.startTime <= performance.now());
+        testing.expectEqual(true, e.paintTime > 0);
+        testing.expectEqual(e.startTime, e.presentationTime ?? e.paintTime);
+
+        const json = e.toJSON();
+        testing.expectEqual(e.name, json.name);
+        testing.expectEqual('paint', json.entryType);
+        testing.expectEqual(0, json.duration);
+        testing.expectEqual(e.startTime, json.startTime);
+        testing.expectEqual(e.paintTime, json.paintTime);
+        testing.expectEqual(e.presentationTime, json.presentationTime);
+      }
+      testing.expectEqual(list[1], performance.getEntriesByName('first-contentful-paint')[0]);
+      testing.expectEqual(1, performance.getEntriesByName('first-contentful-paint', 'paint').length);
+      testing.expectError('TypeError', () => new PerformancePaintTiming());
+    });
+  }
+</script>
+
+<script id=document_order>
+  {
+    let during = null;
+    let at_load = null;
+    const paints = () => performance.getEntriesByType('paint').length;
+    document.addEventListener('DOMContentLoaded', () => { during = paints(); });
+    window.addEventListener('load', () => { at_load = paints(); });
+    testing.onload(() => {
+      testing.expectEqual(true, during !== null && at_load !== null);
+      // A browser that renders can paint at any time.
+      if (testing.IS_TEST_RUNNER) {
+        testing.expectEqual(0, during);
+        testing.expectEqual(2, at_load);
+      }
+    });
+  }
+</script>
+
+<script id=observer>
+  testing.async().then((state) => {
+    const names = [];
+    new PerformanceObserver((list, observer) => {
+      for (const e of list.getEntries()) names.push(e.name);
+      if (names.length < 2) return;
+      observer.disconnect();
+      // A late observer gets them from the buffer.
+      const late = [];
+      new PerformanceObserver((list, observer) => {
+        for (const e of list.getEntries()) late.push(e.name);
+        if (late.length < 2) return;
+        observer.disconnect();
+        state.resolve(late);
+      }).observe({ type: 'paint', buffered: true });
+    }).observe({ entryTypes: ['paint'] });
+    state.done((late) => {
+      testing.expectEqual(['first-paint', 'first-contentful-paint'], names);
+      testing.expectEqual(['first-paint', 'first-contentful-paint'], late);
+    });
+  });
+</script>
+
+<iframe id=child srcdoc="<p>child</p>"></iframe>
+<script id=iframe>
+  testing.async().then((state) => {
+    window.addEventListener('load', async () => {
+      await painted(document.getElementById('child').contentWindow);
+      state.resolve();
+    });
+    state.done(() => {
+      const list = document.getElementById('child').contentWindow.performance.getEntriesByType('paint');
+      testing.expectEqual(['first-paint', 'first-contentful-paint'], list.map((e) => e.name));
+    });
+  });
+</script>
+
+<script id=document_open>
+  testing.async().then((state) => {
+    window.addEventListener('load', async () => {
+      const iframe = document.createElement('iframe');
+      iframe.srcdoc = '<p>first</p>';
+      iframe.onload = async () => {
+        iframe.onload = null;
+        await painted(iframe.contentWindow);
+        const doc = iframe.contentDocument;
+        doc.open();
+        doc.write('<p>second</p>');
+        doc.close();
+        await testing.nextFrame();
+        state.resolve(iframe.contentWindow.performance.getEntriesByType('paint').length);
+      };
+      document.body.appendChild(iframe);
+    });
+    // Once per document, though DOMContentLoaded fired twice.
+    state.done((count) => testing.expectEqual(2, count));
+  });
+</script>

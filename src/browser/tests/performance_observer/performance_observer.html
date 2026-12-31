@@ -84,7 +84,7 @@
 
 <script id="supported_entry_types">
   testing.diverges("Chrome supports more", () => {
-    testing.expectEqual(['mark', 'measure', 'navigation', 'resource'], PerformanceObserver.supportedEntryTypes);
+    testing.expectEqual(['mark', 'measure', 'navigation', 'paint', 'resource'], PerformanceObserver.supportedEntryTypes);
   });
 </script>
 

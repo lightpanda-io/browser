@@ -9,7 +9,8 @@
   {
     const state = await testing.async();
     // Chrome also lists a visibility-state entry, which we don't implement.
-    const entries = () => performance.getEntries().filter((e) => e.entryType !== 'visibility-state');
+    // This page is blank, so Chrome has no paint entry, but we always report them.
+    const entries = () => performance.getEntries().filter((e) => e.entryType !== 'visibility-state' && e.entryType !== 'paint');
     testing.expectEqual(1, performance.getEntriesByType('resource').length);
     performance.clearResourceTimings();
     testing.expectEqual(0, performance.getEntriesByType('resource').length);
