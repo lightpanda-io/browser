@@ -927,6 +927,9 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
     if ((id == .container or id == .@"container-type" or id == .@"container-name") and color.usesSubstitution(value) == false and StyleManager.Container.Declared.accepts(id, value) == false) {
         return false;
     }
+    if (id == .order and color.usesSubstitution(value) == false and StyleManager.Grid.Declared.accepts(id, value) == false) {
+        return false;
+    }
 
     // A shorthand kept as written, rather than as its longhands
     var overrode = false;

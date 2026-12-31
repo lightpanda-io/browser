@@ -2397,13 +2397,18 @@ pub const LineCursor = struct {
         if (t.parent == parent) {
             return;
         }
-        if (self.mode == .row and t.wrap != null) {
+        if (t.begun() == false) {
+            t.* = .{ .parent = parent };
+            self.keeps_newlines = null;
+            return;
+        }
+        if (self.mode == .row) {
             // An item's text is one run, in its first text's style
             return;
         }
         t.parent = parent;
         self.keeps_newlines = null;
-        const wrap = t.wrap orelse return;
+        const wrap = t.wrap.?;
         const style_manager = &owner._style_manager;
         if (wrap.font_size != style_manager.computedFontSize(parent) or std.meta.eql(wrap.white_space, style_manager.whiteSpace(parent)) == false) {
             self.x += t.widthBefore();

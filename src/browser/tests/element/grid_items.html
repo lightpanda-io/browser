@@ -10,6 +10,11 @@
   .clearfix::before, .clearfix::after { content: ""; display: table }
   .bar::before { content: ""; height: 30px }
   .bar::after { content: ""; height: 8px }
+  .across::before { content: ""; grid-column: 1 / -1; height: 4px }
+  .two::before { content: ""; grid-column: span 2 }
+  .second::before { content: ""; grid-column: 2 }
+  .over::after { content: ""; grid-area: 1 / 1 / 2 / 2; height: 15px }
+  .row::before { content: ""; grid-row: 2 }
 </style>
 <body></body>
 
@@ -133,5 +138,42 @@
   testing.expectEqual(93, grid().offsetHeight);
   grid().classList.remove('bar');
   testing.expectEqual(0, document.querySelector('.x').offsetTop);
+}
+</script>
+
+<script id=before_and_after_placed>
+{
+  testing.expectEqual([[0, 4, 100], [100, 4, 100], [200, 4, 100]], boxes('three across', '', x + x + x));
+  testing.expectEqual([[200, 0, 100], [0, 20, 100], [100, 20, 100]], boxes('three two', '', x + x + x));
+  testing.expectEqual([[200, 0, 100], [0, 20, 100], [100, 20, 100]], boxes('three second', '', x + x + x));
+  // On a row of its own, it doesn't take the items' cells
+  testing.expectEqual([[0, 0, 100], [100, 0, 100], [200, 0, 100]], boxes('three row', '', x + x + x));
+  // Over the item in its cell, as an auto-growing textarea's
+  boxes('over', '', '<div class=x style="grid-area: 1 / 1 / 2 / 2"></div>');
+  testing.expectEqual(20, grid().offsetHeight);
+}
+</script>
+
+<script id=items_in_areas_go_first>
+{
+  const style = "grid-template: 'a b c' / 100px 100px 100px";
+  const area = (name) => `<div class=x style="grid-area: ${name}"></div>`;
+  const all = area('a') + area('b') + area('c');
+  const row = [[0, 0, 100], [100, 0, 100], [200, 0, 100]];
+  testing.expectEqual(row, boxes('', style, all));
+  // Text, ::before and ::after take the cells left, here the next row's
+  testing.expectEqual(row, boxes('', style, 'text' + all));
+  testing.expectEqual(row, boxes('', style, area('a') + 'text' + area('b') + area('c')));
+  testing.expectEqual([row[2], row[0], row[1]], boxes('', style, area('c') + 'text' + area('a') + area('b')));
+  testing.expectEqual([row[0], row[2]], boxes('', style, area('a') + 'text' + x));
+  testing.expectEqual([row[2], row[0]], boxes('', style, 'text' + x + area('a')));
+  // The others take the free cells in their order, before an area's too
+  testing.expectEqual([row[1], row[0], row[2]], boxes('', style, area('b') + x + x));
+  const ordered = (order, name) => `<div class=x style="order: ${order}; grid-area: ${name}"></div>`;
+  testing.expectEqual([row[0], row[2], row[1]], boxes('', style, ordered(2, 'a') + ordered(1, 'auto') + ordered(0, 'auto')));
+  const square = "grid-template: 'a b' 'c d' / 100px 100px; width: 200px";
+  testing.expectEqual([[100, 20, 100], [0, 0, 100], [0, 20, 100], [100, 0, 100]], boxes('', square, area('d') + area('a') + area('c') + area('b')));
+  testing.expectEqual(row, boxes('bar', style, all));
+  testing.expectEqual(50, grid().offsetHeight);
 }
 </script>

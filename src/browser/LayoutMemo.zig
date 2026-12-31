@@ -52,6 +52,8 @@ line_resume: ?LineResume = null,
 wrap_line: ?WrapLine = null,
 // The columns of the last sized grids read, latest first (see SizedColumns)
 sized_columns: [4]?SizedColumns = @splat(null),
+// The last rows read whose items have an `order`, latest first (see OrderedRow)
+ordered_rows: [4]OrderedRow = @splat(.{}),
 // Where layout.zig's last walk of a block flow stopped beside a float
 flow_resume: ?FlowResume = null,
 origin_memo: ?OriginMemo = null,
@@ -192,6 +194,23 @@ const LineResume = struct {
     cursor: Element.LineCursor,
 };
 
+/// A child of a flex row whose items have an `order`.
+pub const RowChild = struct {
+    el: *Element,
+    left: f64, // from the row's content left
+    line_height: f64 = 0, // its line's, in a wrapping row
+};
+
+/// Where layout.zig placed the children of such a row: each one's place needs
+/// all of the items sorted. A few, for rows in rows.
+const OrderedRow = struct {
+    version: usize = 0, // hitVersion: no box moved, no text changed
+    row: ?*Element = null,
+    children: std.ArrayList(RowChild) = .empty,
+    // After the last one read: most are read one after the other
+    next: usize = 0,
+};
+
 /// The widths layout.zig gave a grid's columns: every item's left reads them,
 /// and they can come from every item's content. A few, for grids in grids.
 const SizedColumns = struct {
@@ -268,6 +287,9 @@ pub fn forgetLast(self: *LayoutMemo) void {
     self.line_resume = null;
     self.wrap_line = null;
     self.sized_columns = @splat(null);
+    for (&self.ordered_rows) |*saved| {
+        saved.row = null;
+    }
     self.flow_resume = null;
     self.origin_memo = null;
     self.bottom_margin = null;
@@ -750,6 +772,49 @@ pub fn wrapLineHeight(self: *LayoutMemo, row: *Element, index: u32) ?f64 {
         return null;
     }
     return saved.height;
+}
+
+pub fn orderedChild(self: *LayoutMemo, row: *Element, el: *Element) ?RowChild {
+    if (self.fresh() == false) {
+        return null;
+    }
+    const version = self.styleManager().hitVersion();
+    for (&self.ordered_rows, 0..) |*slot, i| {
+        if (slot.row != row or slot.version != version) {
+            continue;
+        }
+        // The rows in its items don't push it out
+        const saved = slot.*;
+        std.mem.copyBackwards(OrderedRow, self.ordered_rows[1 .. i + 1], self.ordered_rows[0..i]);
+        self.ordered_rows[0] = saved;
+        const latest = &self.ordered_rows[0];
+        const children = latest.children.items;
+        for (0..children.len) |n| {
+            const at = (latest.next + n) % children.len;
+            if (children[at].el == el) {
+                latest.next = at + 1;
+                return children[at];
+            }
+        }
+        return null;
+    }
+    return null;
+}
+
+pub fn setOrderedRow(self: *LayoutMemo, row: *Element, children: []const RowChild) void {
+    const sm = self.styleManager();
+    if (self.fresh() == false) {
+        return;
+    }
+    const saved = &self.ordered_rows;
+    // The oldest one's memory
+    var list = saved[saved.len - 1].children;
+    list.clearRetainingCapacity();
+    std.mem.copyBackwards(OrderedRow, saved[1..], saved[0 .. saved.len - 1]);
+    saved[0] = .{ .children = list };
+    saved[0].children.appendSlice(sm.arena.allocator(), children) catch return;
+    saved[0].row = row;
+    saved[0].version = sm.hitVersion();
 }
 
 pub fn getSizedColumns(self: *LayoutMemo, grid: *Element) ?SizedColumns.Widths {

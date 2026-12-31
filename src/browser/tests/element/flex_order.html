@@ -5,6 +5,7 @@
   .first { order: -1 }
   .last { order: 3 }
   .bad { order: 1.5 }
+  .kept { order: -1; order: 1.5 }
   .marked::before { content: ""; height: 8px }
   .marked::after { content: ""; height: 6px }
 </style>
@@ -127,6 +128,32 @@
   const column = 'display: flex; flex-direction: column';
   testing.expectEqual([[0, 28], [0, 0], [0, 54]], places(column, x(0) + x(-1) + x(1), 'marked'));
   testing.expectEqual(74, host.firstChild.offsetHeight);
+  // A text's lines are as wide as the column it lands in
+  const line = (html) => {
+    places('display: grid; grid-template-columns: 50px 1fr; width: 900px', html);
+    return host.firstChild.offsetHeight;
+  };
+  testing.expectEqual(line(x(0, 'width: 50px') + 'some words on one line' + x(0)), line(x(1) + x(-1, 'width: 50px') + 'some words on one line'));
+}
+</script>
+
+<script id=order_values>
+{
+  const row = 'display: flex';
+  const last = (order) => places(row, `<div class="x last" style="width: 50px; height: 20px; ${order}"></div>` + x(1, 'width: 50px'));
+  testing.expectEqual([[50, 0], [0, 0]], last(''));
+  for (const reset of ['initial', 'unset', 'revert']) {
+    testing.expectEqual([[0, 0], [50, 0]], last(`order: ${reset}`));
+  }
+  // An invalid value leaves the one before it
+  testing.expectEqual([[100, 0], [0, 0]], places(row, x(0) + x('-1; order: 1.5')));
+  testing.expectEqual([[100, 0], [0, 0]], places(row, x(0) + x(0).replace('class=x', 'class="x kept"').replace('order: 0;', '')));
+  host.style.order = '3';
+  host.style.order = 'x';
+  testing.expectEqual('3', host.style.order);
+  host.style.order = '';
+  testing.expectEqual([[200, 0], [100, 0], [0, 0]], places(row, x('99999999999') + x(50000) + x(40000)));
+  testing.expectEqual([[100, 0], [0, 0]], places(row, x(-40000) + x(-50000)));
 }
 </script>
 

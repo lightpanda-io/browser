@@ -85,6 +85,21 @@
   testing.expectEqual(width('gap: 10px', 'abcd' + w), width('gap: 10px', 'ab' + wrap('cd') + w));
   testing.expectEqual(width('gap: 10px', 'abcd' + w), width('gap: 10px', wrap('ab') + 'cd' + w));
 
+  // Each run has its own first text's style, not the last run's
+  const sized = '<div class=c style="font-size: 32px">BigBig</div>';
+  const bare = width('font-size: 10px', sized + w);
+  boxes('font-size: 10px', 'a' + w + sized + w);
+  const [first, second] = document.querySelectorAll('.x');
+  testing.expectEqual(bare, Math.round(second.getBoundingClientRect().left - first.getBoundingClientRect().right));
+
+  // Each part of an item's own text keeps its size
+  const text = '<span class=c style="font-size: 32px">Big</span>small';
+  const item_width = (style) => {
+    document.body.innerHTML = `<div style="${style}; font-size: 10px"><div style="display: inline-block">${text}</div></div>`;
+    return Math.round(document.body.firstChild.firstChild.getBoundingClientRect().width);
+  };
+  testing.expectEqual(item_width('display: block'), item_width('display: flex'));
+
   const outer = (style, html) => {
     document.body.innerHTML = `<div style="${style}">${html}</div>`;
     return Math.round(row().getBoundingClientRect().width);
