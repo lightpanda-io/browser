@@ -1276,3 +1276,48 @@ test "Value: jsonStringify maps unserializable JS values to null" {
         try testing.expectEqualSlices(u8, case.expected, out);
     }
 }
+
+// If this fails, IDB_VERSION has to be incremented
+test "Value: reads persisted host object payloads" {
+    const Fixture = struct { tag: u32, hex: []const u8, check: []const u8 };
+    const fixtures = [_]Fixture{
+        .{ .tag = 0, .hex = "ff105c000a746578742f706c61696e03616263", .check = "v instanceof Blob && v.size === 3 && v.type === 'text/plain'" },
+        .{ .tag = 1, .hex = "ff105c010a746578742f706c61696e0361626305612e747874e807", .check = "v instanceof File && v.size === 3 && v.type === 'text/plain' && v.name === 'a.txt' && v.lastModified === 1000" },
+        .{ .tag = 2, .hex = "ff105c0201000361626305612e747874e807", .check = "v instanceof FileList && v.length === 1 && v[0].name === 'a.txt' && v[0].size === 3" },
+        .{ .tag = 3, .hex = "ff105c0301010401020304", .check = "v instanceof ImageData && v.width === 1 && v.height === 1 && v.data.join() === '1,2,3,4'" },
+        .{ .tag = 4, .hex = "ff105c0480808080808080f83f808080808080808040808080808080808440808080808080808840", .check = "v.constructor === DOMPointReadOnly && [v.x, v.y, v.z, v.w].join() === '1,2,3,4'" },
+        .{ .tag = 5, .hex = "ff105c0580808080808080f83f808080808080808040808080808080808440808080808080808840", .check = "v.constructor === DOMPoint && [v.x, v.y, v.z, v.w].join() === '1,2,3,4'" },
+        .{ .tag = 6, .hex = "ff105c0680808080808080f83f808080808080808040808080808080808440808080808080808840", .check = "v.constructor === DOMRectReadOnly && [v.x, v.y, v.width, v.height].join() === '1,2,3,4'" },
+        .{ .tag = 7, .hex = "ff105c0780808080808080f83f808080808080808040808080808080808440808080808080808840", .check = "v.constructor === DOMRect && [v.x, v.y, v.width, v.height].join() === '1,2,3,4'" },
+        .{ .tag = 8, .hex = "ff105c080a41626f72744572726f72036d7367", .check = "v instanceof DOMException && v.name === 'AbortError' && v.message === 'msg'" },
+        .{ .tag = 9, .hex = "ff105c090005010603010203", .check = "v instanceof EncodedAudioChunk && v.type === 'key' && v.timestamp === 5 && v.duration === 6 && v.byteLength === 3" },
+        .{ .tag = 10, .hex = "ff105c0a0105000003010203", .check = "v instanceof EncodedVideoChunk && v.type === 'delta' && v.timestamp === 5 && v.duration === null && v.byteLength === 3" },
+        .{ .tag = 11, .hex = "ff105c0b008080e8af04020105020102", .check = "v instanceof AudioData && v.format === 'u8' && v.sampleRate === 8000 && v.numberOfFrames === 2 && v.numberOfChannels === 1 && v.timestamp === 5" },
+        .{ .tag = 12, .hex = "ff105c0c1301010401020304130101000001010101000005000001030102", .check = "v instanceof VideoFrame && v.format === 'RGBA' && v.codedWidth === 1 && v.codedHeight === 1 && v.timestamp === 5" },
+        .{ .tag = 13, .hex = "ff105c0d0000010c040102030404484d414301075348412d323536000001200000", .check = "v instanceof CryptoKey && v.type === 'secret' && v.extractable && v.usages.join() === 'sign,verify' && v.algorithm.name === 'HMAC' && v.algorithm.hash.name === 'SHA-256'" },
+    };
+    comptime {
+        for (cloneable_types) |cloneable| {
+            for (fixtures) |fixture| {
+                if (fixture.tag == cloneable.tag) break;
+            } else @compileError(@typeName(cloneable.type) ++ " has no payload fixture");
+        }
+    }
+
+    const frame = try testing.createFrame();
+    defer testing.test_session.closeAllPages();
+
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+
+    var buf: [128]u8 = undefined;
+    inline for (fixtures) |fixture| {
+        const value = try deserialize(&ls.local, try std.fmt.hexToBytes(&buf, fixture.hex));
+        const check = try ls.local.exec("(v) => " ++ fixture.check, null);
+        if (try check.toFunction().call(bool, .{value}) == false) {
+            std.debug.print("payload of tag {d} was misread\n", .{fixture.tag});
+            return error.PayloadMisread;
+        }
+    }
+}

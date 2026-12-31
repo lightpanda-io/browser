@@ -27,6 +27,63 @@ const Allocator = std.mem.Allocator;
 
 const Engine = @This();
 
+// Stored in each database file. When it doesn't match, the file is deleted and
+// re-created, and the origin loses its data. Change it when this build can't
+// read what an older one wrote:
+//   - the schema below
+//   - the encoding of keys and key paths (Key.zig)
+//   - the payload of a structuredSerialize hook (cloneable_types in Value.zig)
+const IDB_VERSION = 1;
+
+const schema =
+    \\ create table idb_databases (
+    \\   id integer primary key,
+    \\   name text not null unique,
+    \\   version integer not null
+    \\ );
+    \\
+    \\ create table idb_object_stores (
+    \\   id integer primary key,
+    \\   database_id integer not null references idb_databases(id) on delete cascade,
+    \\   name text not null,
+    \\   key_path text,
+    \\   key_path_component_length integer not null default 0,
+    \\   auto_increment integer not null default 0,
+    \\   key_generator integer not null default 1,
+    \\   unique(database_id, name)
+    \\ );
+    \\
+    \\ create table idb_records (
+    \\   object_store_id integer not null references idb_object_stores(id) on delete cascade,
+    \\   key blob not null,
+    \\   value blob not null,
+    \\   primary key (object_store_id, key)
+    \\ ) without rowid;
+    \\
+    \\ create table idb_indexes (
+    \\   id integer primary key,
+    \\   object_store_id integer not null references idb_object_stores(id) on delete cascade,
+    \\   name text not null,
+    \\   key_path text not null,
+    \\   key_path_component_length integer not null default 0,
+    \\   is_unique integer not null default 0,
+    \\   multi_entry integer not null default 0,
+    \\   unique(object_store_id, name)
+    \\ );
+    \\
+    \\ create table idb_index_records (
+    \\   index_id integer not null references idb_indexes(id) on delete cascade,
+    \\   key blob not null,
+    \\   primary_key blob not null,
+    \\   is_unique integer not null,
+    \\   primary key (index_id, key, primary_key)
+    \\ ) without rowid;
+    \\ create unique index idb_index_unique
+    \\   on idb_index_records(index_id, key) where is_unique = 1;
+    \\ create index idb_index_records_pk
+    \\   on idb_index_records(index_id, primary_key);
+;
+
 conn: Sqlite.Conn,
 
 _stmt_add: ?Sqlite.Statement = null,
@@ -131,62 +188,54 @@ pub fn detach(self: *Engine, ctx: *anyopaque) void {
 }
 
 pub fn open(path: [:0]const u8) !Engine {
+    return openConn(path) catch |err| {
+        switch (err) {
+            error.NotADB, error.Corrupt, error.SchemaVersion => {},
+            else => return err,
+        }
+        log.warn(.storage, "recreating indexeddb", .{ .path = path, .err = err });
+        try deleteFiles(path);
+        return openConn(path);
+    };
+}
+
+fn openConn(path: [:0]const u8) !Engine {
     const conn = try Sqlite.Conn.open(path);
     errdefer conn.close();
 
     try conn.busyTimeout(1000);
     try conn.exec("pragma journal_mode=wal", .{});
     try conn.exec("pragma foreign_keys = on", .{});
-
-    try conn.exec(
-        \\ create table if not exists idb_databases (
-        \\   id integer primary key,
-        \\   name text not null unique,
-        \\   version integer not null
-        \\ );
-        \\
-        \\ create table if not exists idb_object_stores (
-        \\   id integer primary key,
-        \\   database_id integer not null references idb_databases(id) on delete cascade,
-        \\   name text not null,
-        \\   key_path text,
-        \\   key_path_component_length integer not null default 0,
-        \\   auto_increment integer not null default 0,
-        \\   key_generator integer not null default 1,
-        \\   unique(database_id, name)
-        \\ );
-        \\
-        \\ create table if not exists idb_records (
-        \\   object_store_id integer not null references idb_object_stores(id) on delete cascade,
-        \\   key blob not null,
-        \\   value blob not null,
-        \\   primary key (object_store_id, key)
-        \\ ) without rowid;
-        \\
-        \\ create table if not exists idb_indexes (
-        \\   id integer primary key,
-        \\   object_store_id integer not null references idb_object_stores(id) on delete cascade,
-        \\   name text not null,
-        \\   key_path text not null,
-        \\   key_path_component_length integer not null default 0,
-        \\   is_unique integer not null default 0,
-        \\   multi_entry integer not null default 0,
-        \\   unique(object_store_id, name)
-        \\ );
-        \\
-        \\ create table if not exists idb_index_records (
-        \\   index_id integer not null references idb_indexes(id) on delete cascade,
-        \\   key blob not null,
-        \\   primary_key blob not null,
-        \\   is_unique integer not null,
-        \\   primary key (index_id, key, primary_key)
-        \\ ) without rowid;
-        \\ create unique index if not exists idb_index_unique
-        \\   on idb_index_records(index_id, key) where is_unique = 1;
-        \\ create index if not exists idb_index_records_pk
-        \\   on idb_index_records(index_id, primary_key);
-    , .{});
+    try createSchema(conn);
     return .{ .conn = conn };
+}
+
+fn createSchema(conn: Sqlite.Conn) !void {
+    try conn.begin(.immediate);
+    errdefer conn.rollback() catch {};
+
+    const version = try conn.scalar(i64, "pragma user_version", .{}) orelse 0;
+    if (version != IDB_VERSION) {
+        // 0 is a new file
+        if (version != 0) {
+            return error.SchemaVersion;
+        }
+        try conn.exec(schema, .{});
+        try conn.exec(std.fmt.comptimePrint("pragma user_version = {d}", .{IDB_VERSION}), .{});
+    }
+    try conn.commit();
+}
+
+// Deletes the files of a database that isn't open. They might not exist.
+pub fn deleteFiles(path: []const u8) !void {
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    for ([_][]const u8{ "", "-wal", "-shm" }) |suffix| {
+        const file = std.mem.print(&buf, "{s}{s}", .{ path, suffix }) catch return error.NameTooLong;
+        std.Io.Dir.cwd().deleteFile(lp.io, file) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
+    }
 }
 
 pub fn close(self: *Engine) void {
@@ -1108,6 +1157,60 @@ test "IDB - Engine: rollback discards uncommitted writes" {
 
 // Seed a store with numeric keys n and values "v<n>", inserted out of order so
 // the range tests prove ORDER BY rather than insertion order.
+test "IDB - Engine: on-disk database survives a reopen" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try testing.tmpPath(&tmp, "idb.db");
+
+    {
+        var engine = try Engine.open(path);
+        defer engine.close();
+        const db_id = try engine.upsertDatabase("app", 3);
+        const store_id = try engine.createObjectStore(testing.allocator, db_id, "s", null, false);
+        try engine.add(store_id, "k", "v");
+    }
+
+    var engine = try Engine.open(path);
+    defer engine.close();
+    try testing.expectEqual(3, (try engine.databaseVersion("app")).?);
+
+    const store_id = (try engine.objectStoreId((try engine.databaseId("app")).?, "s")).?;
+    const value = (try engine.get(testing.allocator, store_id, "k")).?;
+    defer testing.allocator.free(value);
+    try testing.expectEqual("v", value);
+}
+
+test "IDB - Engine: starts over from another version" {
+    testing.expectLog(&.{.storage});
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try testing.tmpPath(&tmp, "idb.db");
+
+    {
+        var engine = try Engine.open(path);
+        defer engine.close();
+        _ = try engine.upsertDatabase("app", 1);
+        try engine.conn.exec(std.fmt.comptimePrint("pragma user_version = {d}", .{IDB_VERSION + 1}), .{});
+    }
+
+    var engine = try Engine.open(path);
+    defer engine.close();
+    try testing.expectEqual(null, try engine.databaseVersion("app"));
+    try testing.expectEqual(IDB_VERSION, (try engine.conn.scalar(i64, "pragma user_version", .{})).?);
+    _ = try engine.upsertDatabase("app", 1);
+}
+
+test "IDB - Engine: starts over from an unreadable file" {
+    testing.expectLog(&.{.storage});
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try testing.writeTmpFile(&tmp, "idb.db", "This is not an SQLite database, only a page of text where its header would be.");
+
+    var engine = try Engine.open(path);
+    defer engine.close();
+    _ = try engine.upsertDatabase("app", 1);
+}
+
 fn seedNumbers(engine: *Engine, store_id: i64, arena: Allocator, ns: []const u8) !void {
     for (ns) |n| {
         const enc = try Key.number(@floatFromInt(n)).encode(arena);
