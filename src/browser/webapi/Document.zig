@@ -1538,7 +1538,7 @@ const HitLevel = struct {
             i = levels[i].up;
         }
         const box = levels[i].element orelse return index;
-        return if (owner._style_manager.childFlow(box) == .block) i else index;
+        return if (owner._style_manager.childFlow(box) != .row) i else index;
     }
 
     fn leftOfLevel(levels: []HitLevel, index: u32, owner: *Frame, frame: *Frame) f64 {

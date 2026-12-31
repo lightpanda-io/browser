@@ -6072,11 +6072,16 @@ const GridFlow = enum {
 pub fn gridOf(self: *StyleManager, el: *Element) ?*Element {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
-    const parent = el.asNode().flatTreeParentElement(self.frame) orelse return null;
-    if (self.visibilityProps(parent).display != .grid or self.visibilityProps(el).position.outOfFlow()) {
+    // Most boxes aren't an item: before looking for the grid
+    const vis = self.visibilityProps(el);
+    if (vis.item_of != .other or vis.position.outOfFlow()) {
         return null;
     }
-    return if (self.gridFlow(parent) == .wrap) parent else null;
+    const grid = self.boxParent(el) orelse return null;
+    if (self.visibilityProps(grid).display != .grid) {
+        return null;
+    }
+    return if (self.gridFlow(grid) == .wrap) grid else null;
 }
 
 pub fn gridItemFits(self: *StyleManager, el: *Element) bool {
@@ -6087,7 +6092,7 @@ pub fn gridItemFits(self: *StyleManager, el: *Element) bool {
     if (vis.item_of != .other or vis.position.outOfFlow()) {
         return false;
     }
-    const parent = el.asNode().flatTreeParentElement(self.frame) orelse return false;
+    const parent = self.boxParent(el) orelse return false;
     if (self.visibilityProps(parent).display != .grid) {
         return false;
     }
@@ -6115,8 +6120,8 @@ pub const Alongside = enum {
 pub const Place = struct {
     alongside: Alongside,
     // The element whose children el sits among: its parent, or where that's
-    // a display: contents one in a block flow, the box whose flow it's in.
-    // Null for the root element.
+    // a display: contents one in a block flow or a grid, the box whose flow
+    // it's in. Null for the root element.
     parent: ?*Element,
 };
 
@@ -6128,7 +6133,7 @@ pub fn placeOf(self: *StyleManager, el: *Element) Place {
     const box = self.boxParent(el);
     return .{
         .alongside = self.alongsideIn(el, box),
-        .parent = if (box != null and box != parent and self.childFlow(box.?) == .block) box else parent,
+        .parent = if (box != null and box != parent and self.childFlow(box.?) != .row) box else parent,
     };
 }
 
@@ -6152,7 +6157,7 @@ inline fn alongsideIn(self: *StyleManager, el: *Element, box: ?*Element) Alongsi
         switch (parent_vis.display) {
             .flex => if (parent_vis.flex_column == false) return .row,
             // the grid places its own children (layout.Flow)
-            .grid => if (self.gridFlow(parent) == .wrap and el.asNode().flatTreeParentElement(self.frame) == parent) return .grid,
+            .grid => if (vis.box != .contents and self.gridFlow(parent) == .wrap) return .grid,
             .none, .other => {},
         }
     }
@@ -11378,7 +11383,7 @@ const Generated = struct {
     // Whether el's resets count without a block: a flex column's ::before and
     // ::after are items whatever their display. pub as isReset is.
     pub fn takesResets(p: *Computed, el: *Element, frame: *Frame) bool {
-        if (isReset(p.*) and frame._style_manager.isFlexColumn(el) == false) {
+        if (isReset(p.*) and frame._style_manager.hasGeneratedItems(el) == false) {
             return false;
         }
         p.with_resets = true;
@@ -11429,7 +11434,7 @@ const Generated = struct {
 };
 
 /// An element's ::before or ::after that is a block in its flow, or an item of
-/// the flex column it is.
+/// the flex column or grid it is.
 pub const GeneratedBox = struct {
     // Its declared height, null for its content's
     height: ?f64,
@@ -11468,12 +11473,12 @@ pub fn generatedBox(self: *StyleManager, el: *Element, comptime side: GeneratedS
     return self.generatedBoxOf(el, side, &own);
 }
 
-/// The first or last item of el, a flex column: its ::before or ::after,
-/// whatever its display or float (CSS Flexbox 1 §4).
-pub fn generatedColumnItem(self: *StyleManager, el: *Element, comptime side: GeneratedSide) ?GeneratedBox {
+/// The first or last item of el, a flex column or a grid: its ::before or
+/// ::after, whatever its display or float (CSS Flexbox 1 §4, CSS Grid 1 §6).
+pub fn generatedItem(self: *StyleManager, el: *Element, comptime side: GeneratedSide) ?GeneratedBox {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
-    if (self.isFlexColumn(el) == false) {
+    if (self.hasGeneratedItems(el) == false) {
         return null;
     }
     if (self.generated_content == false) {
@@ -11482,7 +11487,7 @@ pub fn generatedColumnItem(self: *StyleManager, el: *Element, comptime side: Gen
     }
     var own = self.generatedProps(el);
     if (own.with_resets == false) {
-        // Read before it was a flex column
+        // Read before it had items
         _ = self.generated.memo.remove(el);
         own = self.generatedProps(el);
     }
@@ -11492,11 +11497,16 @@ pub fn generatedColumnItem(self: *StyleManager, el: *Element, comptime side: Gen
     return self.generatedBoxOf(el, side, &own);
 }
 
-pub fn isFlexColumn(self: *StyleManager, el: *Element) bool {
+/// Whether el is a flex column or a grid, whose ::before and ::after are items
+pub fn hasGeneratedItems(self: *StyleManager, el: *Element) bool {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return false;
     const visibility = self.visibilityProps(el);
-    return visibility.display == .flex and visibility.flex_column;
+    return switch (visibility.display) {
+        .flex => visibility.flex_column,
+        .grid => true,
+        .none, .other => false,
+    };
 }
 
 fn generatedProps(self: *StyleManager, el: *Element) Generated.Computed {
@@ -17782,6 +17792,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.row { display: grid; grid-template-columns: 60px minmax(0, 2fr) 25% } .on.row { grid-template-columns: fit-content(80px) auto } .same { grid-area: b }
         \\.wide { grid-column: span 2; min-width: 120px } .on { padding: 0 7px } .ib { justify-self: start } .same + .on { grid-area: a }
         \\.abs { position: absolute } .hid { display: none } .on > .row { grid-template-columns: 50px 1fr; width: 200px } .blk + .same { grid-column: 1 }
+        ,
+        // Grids whose items, text, ::before and ::after are in one flow of cells
+        \\.blk { height: 10px } .tall { height: 30px; width: 90px } .same { display: contents } .on { display: contents; font-size: 20px }
+        \\.box { display: grid; width: 200px; grid-template-columns: 1fr 1fr 1fr; gap: 3px 5px } .row { display: grid; grid-template-columns: max-content 1fr }
+        \\.box::before { content: ""; height: 8px } .row::after { content: "x"; padding-top: 4px } .same + .row::before { content: ""; display: table }
+        \\.wide { grid-column: span 2 } .ib { justify-self: start; height: 5px } .on > .box { grid-column: 2 } .abs { position: absolute } .hid { display: none }
         ,
         // The UA's margins and paddings (see ua_tags), and declarations that
         // beat them

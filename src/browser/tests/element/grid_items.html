@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .grid { display: grid; width: 300px; align-items: start }
+  .three { grid-template-columns: repeat(3, 1fr) }
+  .c { display: contents }
+  .x { height: 20px }
+  .clearfix::before, .clearfix::after { content: ""; display: table }
+  .bar::before { content: ""; height: 30px }
+  .bar::after { content: ""; height: 8px }
+</style>
+<body></body>
+
+<script>
+  // The [left, top, width] of the marked boxes, whichever box is read first
+  function boxes(classes, style, html) {
+    const read = (reverse) => {
+      document.body.innerHTML = `<div class="grid ${classes}" style="${style}">${html}</div>`;
+      const els = [...document.body.querySelectorAll('*')];
+      const rects = new Map();
+      for (const el of reverse ? els.reverse() : els) {
+        const rect = el.getBoundingClientRect();
+        rects.set(el, [rect.left, rect.top, rect.width]);
+      }
+      return [...document.querySelectorAll('.x')].map((el) => rects.get(el));
+    };
+    const outer = read(false);
+    testing.expectEqual(outer, read(true));
+    return outer;
+  }
+  const x = '<div class=x></div>';
+  const wrap = (...items) => `<div class=c>${items.join('')}</div>`;
+  const grid = () => document.body.firstChild;
+</script>
+
+<script id=wrapped_items>
+{
+  const five = [[0, 0, 100], [100, 0, 100], [200, 0, 100], [0, 20, 100], [100, 20, 100]];
+  testing.expectEqual(five, boxes('three', '', wrap(x, x, x, x, x)));
+  testing.expectEqual(40, grid().offsetHeight);
+  testing.expectEqual(five, boxes('three', '', x + wrap(x, x) + x + x));
+  testing.expectEqual(five, boxes('three', '', wrap(x).repeat(5)));
+  testing.expectEqual(five, boxes('three', '', wrap(x, wrap(x, wrap(x))) + wrap() + x + wrap(' ', x)));
+  testing.expectEqual([[0, 0, 145], [155, 0, 145], [0, 24, 145]], boxes('', 'grid-template-columns: 1fr 1fr; gap: 4px 10px', wrap(x, x, x)));
+
+  // Columns of different sizes
+  testing.expectEqual([[0, 0, 60], [65, 0, 140], [210, 0, 90], [0, 25, 60]], boxes('', 'grid-template-columns: 60px 1fr 90px; gap: 5px', wrap(x, x) + wrap(x, x)));
+  // An item in a wrapper sizes its column, and its placement counts
+  const wide = '<div class=x style="width: 70px"></div>';
+  testing.expectEqual([[0, 0, 70], [70, 0, 230]], boxes('', 'grid-template-columns: max-content 1fr', wrap(wide, x)));
+  const spans = '<div class=x style="grid-column: span 2"></div>';
+  testing.expectEqual([[0, 0, 200], [0, 20, 200], [200, 20, 100]], boxes('three', '', wrap(spans, spans, x)));
+
+  // One column
+  testing.expectEqual([[0, 0, 300], [0, 25, 300], [0, 50, 300]], boxes('', 'gap: 5px', wrap(x, x) + x));
+}
+</script>
+
+<script id=wrapped_items_hit>
+{
+  boxes('three', '', x + wrap(x, x, x) + x);
+  const items = document.querySelectorAll('.x');
+  testing.expectEqual(items[1], document.elementFromPoint(150, 10));
+  testing.expectEqual(items[3], document.elementFromPoint(50, 30));
+  testing.expectEqual(items[4], document.elementFromPoint(150, 30));
+}
+</script>
+
+<script id=wrapped_items_change>
+{
+  boxes('three', '', x + wrap(x, x) + wrap(x, x));
+  const items = [...document.querySelectorAll('.x')];
+  const place = (el) => [el.offsetLeft, el.offsetTop];
+  testing.expectEqual([100, 20], place(items[4]));
+  items[1].style.height = '50px';
+  testing.expectEqual([100, 50], place(items[4]));
+  items[1].remove();
+  testing.expectEqual([0, 20], place(items[4]));
+  items[0].insertAdjacentHTML('beforebegin', x + x);
+  testing.expectEqual([200, 20], place(items[4]));
+  // It becomes an item itself
+  items[2].parentNode.style.display = 'block';
+  testing.expectEqual([200, 20], place(items[4]));
+  items[3].parentNode.style.display = 'block';
+  testing.expectEqual([100, 40], place(items[4]));
+}
+</script>
+
+<script id=text_takes_a_cell>
+{
+  testing.expectEqual([[100, 0, 100], [200, 0, 100]], boxes('three', '', 'a' + x + x));
+  testing.expectEqual([[0, 0, 100], [200, 0, 100]], boxes('three', '', x + 'a' + x));
+  // It goes on through a wrapper
+  testing.expectEqual([[0, 0, 100], [200, 0, 100]], boxes('three', '', x + 'a' + wrap('b', x)));
+  // White space doesn't
+  testing.expectEqual([[0, 0, 100], [100, 0, 100]], boxes('three', 'white-space: pre', ` \n${x}\n\n${x} `));
+
+  // It ends a row, or starts one
+  const row = boxes('three', '', x + x + x + 'a' + x);
+  testing.expectEqual([100, 20], [row[3][0], row[3][1]]);
+  const next = boxes('three', '', x + x + 'a' + x + x);
+  testing.expectEqual([0, 100], [next[2][0], next[3][0]]);
+
+  // What's on its row is found again with an empty wrapper between them
+  const after = boxes('three', '', x + x + x + 'a' + wrap() + x + x + x);
+  testing.expectEqual([100, 200, 0], after.slice(3).map((rect) => rect[0]));
+
+  // It wraps at its column's width
+  boxes('three', '', 'some long words '.repeat(4) + x + x + x);
+  const top = document.querySelectorAll('.x')[2].offsetTop;
+  testing.expectTrue(top > 40);
+  grid().style.width = '900px';
+  testing.expectTrue(document.querySelectorAll('.x')[2].offsetTop < top);
+
+  // And sizes it
+  boxes('', 'grid-template-columns: max-content 1fr', 'text' + x);
+  testing.expectTrue(document.querySelector('.x').offsetLeft > 10);
+}
+</script>
+
+<script id=before_and_after_take_a_cell>
+{
+  // A clearfix moves every item
+  testing.expectEqual([[100, 0, 100], [200, 0, 100], [0, 20, 100]], boxes('three clearfix', '', x + x + x));
+  testing.expectEqual([[100, 0, 100], [200, 0, 100], [0, 30, 100]], boxes('three bar', '', x + wrap(x, x)));
+  testing.expectEqual(50, grid().offsetHeight);
+  // The ::after starts a row
+  boxes('three bar', '', x + x);
+  testing.expectEqual(38, grid().offsetHeight);
+  testing.expectEqual([[0, 35, 300], [0, 60, 300]], boxes('bar', 'gap: 5px', x + x));
+  testing.expectEqual(93, grid().offsetHeight);
+  grid().classList.remove('bar');
+  testing.expectEqual(0, document.querySelector('.x').offsetTop);
+}
+</script>
