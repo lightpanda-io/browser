@@ -2455,6 +2455,47 @@ test "cdp.Fetch: fulfillRequest on a pause stopLoading is aborting is a no-op" {
     try expectCommandOnStoppedPauseIsNoop(.{ .id = 2, .method = "Fetch.fulfillRequest", .sessionId = "SID-SP", .params = .{ .requestId = "INT-0000000001", .responseCode = 200 } });
 }
 
+// A Fetch command dispatched during a sync wait runs inside the command that's
+// waiting: it must not reset the arena that one is still using.
+test "cdp.Fetch: a command during a sync wait keeps the waiting command's arena" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-SA", .session_id = "SID-SA", .target_id = "TID-SA-0000000".*, .url = "hi.html" });
+
+    const frame = (try testing.firstTarget(bc)).mainFrame() orelse unreachable;
+    var ls: js.Local.Scope = undefined;
+    frame.js.localScope(&ls);
+    defer ls.deinit();
+    _ = try ls.local.exec(
+        \\ window.sync_status = 0;
+        \\ const input = document.createElement('input');
+        \\ document.body.appendChild(input);
+        \\ input.addEventListener('beforeinput', () => {
+        \\   const x = new XMLHttpRequest();
+        \\   x.open('GET', 'http://127.0.0.1:9582/xhr/json', false);
+        \\   x.send();
+        \\   window.sync_status = x.status;
+        \\ });
+        \\ input.focus();
+    , null);
+
+    // The quotes are escaped in the JSON, so the strings are unescaped into the
+    // arena. If the first command reset it, the second would write over them.
+    const pattern = comptime repeat("\"", 512);
+    try ctx.queueMessage(.{ .id = 1, .method = "Fetch.enable", .sessionId = "SID-SA", .params = .{ .patterns = .{.{ .urlPattern = pattern }} } });
+    try ctx.queueMessage(.{ .id = 2, .method = "Fetch.enable", .sessionId = "SID-SA", .params = .{ .patterns = .{.{ .urlPattern = pattern }} } });
+    try ctx.processMessage(.{ .id = 3, .method = "Input.insertText", .sessionId = "SID-SA", .params = .{ .text = "say \"hello\"" } });
+
+    // both ran during the wait
+    try testing.expect(ctx.inbox.peekAfter(null) == null);
+    try ctx.expectSentResult(null, .{ .id = 1, .session_id = "SID-SA" });
+    try ctx.expectSentResult(null, .{ .id = 2, .session_id = "SID-SA" });
+    try ctx.expectSentResult(null, .{ .id = 3, .session_id = "SID-SA" });
+
+    try testing.expectEqual(200, try (try ls.local.exec("window.sync_status", null)).toI32());
+    try testing.expectEqualSlices(u8, "say \"hello\"", try (try ls.local.exec("input.value", null)).toStringSlice());
+}
+
 // Attaches a browser session (BSID-1) and enables Fetch on it for `stage`.
 fn enableBrowserFetch(ctx: anytype, comptime stage: []const u8) !void {
     return enableBrowserFetchWith(ctx, stage, false);
