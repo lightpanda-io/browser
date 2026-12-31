@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<link rel=icon href="data:,">
+<meta name=lp-mode content=test>
+<script src="testing.js"></script>
+
+<p>Hello world</p>
+
+<!-- Its own file: only a top-level document outlives a navigation to a 204. -->
+<script id=navigation_to_204>
+  testing.async().then((state) => {
+    document.addEventListener('DOMContentLoaded', () => {
+      location.href = testing.ORIGIN + '/status/204';
+    });
+    const poll = setInterval(() => {
+      const list = performance.getEntriesByType('paint');
+      if (list.length < 2) return;
+      clearInterval(poll);
+      state.resolve(list.map((e) => e.name));
+    }, 10);
+    state.done((names) => {
+      testing.expectEqual(['first-paint', 'first-contentful-paint'], names);
+    });
+  });
+</script>
