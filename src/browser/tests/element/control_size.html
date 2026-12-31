@@ -20,6 +20,7 @@
 <div><input id=files class=bare type=file multiple></div>
 <div><label id=file_label>A file <input id=file_in_label class=bare type=file></label></div>
 <div><input id=submit_go type=submit value=go><input id=submit_default type=submit><input id=button_empty type=button><input id=button_label type=button value="Click me"></div>
+<div><input id=relabeled type=submit value=go><input id=after_relabeled type=button value=next></div>
 <div><button id=tag_empty></button><button id=tag_space> </button></div>
 <div><button id=tag_icon class="bare icon"></button></div>
 <div><textarea id=cols20 class=bare></textarea></div>
@@ -75,6 +76,39 @@
   const icon = document.getElementById('tag_icon').getBoundingClientRect();
   testing.expectTrue(icon.width >= 1 && icon.height >= 1);
   testing.expectEqual('tag_icon', document.elementFromPoint(icon.left + icon.width / 2, icon.top + icon.height / 2).id);
+}
+</script>
+
+<script id=button_value_changes>
+{
+  // The width follows the label, and so does what's after it on the line
+  const button = document.getElementById('relabeled');
+  const after = document.getElementById('after_relabeled');
+  const width = () => {
+    const rect = button.getBoundingClientRect();
+    testing.expectEqual(true, Math.abs(after.getBoundingClientRect().left - rect.right) < 0.1);
+    return rect.width;
+  };
+  const short = width();
+
+  button.value = 'a much longer label';
+  const long = width();
+  testing.expectEqual(true, long > short * 2);
+
+  button.setAttribute('value', 'go');
+  testing.expectEqual(short, width());
+
+  // Its default label
+  button.removeAttribute('value');
+  const submit = width();
+  testing.expectEqual(true, submit > short && submit < long);
+
+  // No default label
+  button.type = 'button';
+  testing.expectEqual(16, width());
+
+  button.defaultValue = 'a much longer label';
+  testing.expectEqual(long, width());
 }
 </script>
 
