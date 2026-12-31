@@ -31,6 +31,7 @@ const SelectorParser = @import("../webapi/selector/Parser.zig");
 
 const color = @import("../color.zig");
 const grammar = @import("grammar.zig");
+const CssParser = @import("Parser.zig");
 const properties = @import("properties.zig");
 const shorthands = @import("shorthands.zig");
 const DeclarationBlock = @import("DeclarationBlock.zig");
@@ -565,9 +566,46 @@ fn sideAlias(el: *Element, id: properties.Id, style_manager: *StyleManager) ?pro
 }
 
 /// The mode `id`'s grammar is checked in.
-pub fn grammarMode(id: properties.Id, frame: *Frame) grammar.Mode {
+pub fn grammarMode(id: properties.Id, frame: *const Frame) grammar.Mode {
     // The document's walk only for the few the quirk changes
     return if (grammar.isQuirky(id) and frame.document.isQuirksMode()) .quirks else .standards;
+}
+
+/// Whether a declaration of `id` is kept, as far as lengths go: an invalid one
+/// is dropped, and an earlier one still holds. True for any other property.
+pub fn acceptsLength(id: properties.Id, value: []const u8, frame: *const Frame) bool {
+    if (grammar.isPlainLength(value) or grammar.isLengthProperty(id) == false) {
+        return true;
+    }
+    // The document's mode is a walk: only for what the quirk could save
+    return grammar.accepts(id, value, .standards) or
+        color.usesSubstitution(value) or
+        (grammar.accepts(id, value, .quirks) and grammarMode(id, frame) == .quirks);
+}
+
+/// Whether CSSStyleDeclaration would keep a declaration, as far as its shorthands
+/// and lengths go
+pub fn keepsDeclaration(id: properties.Id, value: []const u8, frame: *const Frame) bool {
+    if (value.len == 0) {
+        return true;
+    }
+    if (properties.boxShorthand(id)) |shorthand| {
+        return keepsSides(shorthand, value, frame) or color.usesSubstitution(value);
+    }
+    if (shorthands.isShorthand(id)) {
+        return shorthands.accepts(id, value) or color.usesSubstitution(value);
+    }
+    return acceptsLength(id, value, frame);
+}
+
+fn keepsSides(shorthand: properties.BoxShorthand, value: []const u8, frame: *const Frame) bool {
+    const values = CssParser.splitBoxSides(value) orelse return false;
+    for (shorthand.sides, values) |side, side_value| {
+        if (acceptsLength(side, side_value, frame) == false) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // A rule declares a few of hundreds of ids: one bit each, shared mod 64, tells

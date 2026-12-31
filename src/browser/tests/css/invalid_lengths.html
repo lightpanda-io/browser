@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+  <style>
+    body { margin: 0; }
+    #wrap { width: 400px; }
+    #wrap > div { height: 10px; }
+    .w50 { width: 50px; }
+    .bad { width: garbage; }
+    .same { width: 50px; width: -moz-available; }
+    .same-important { width: 50px; width: garbage !important; }
+    .number { width: 50px; width: 10; }
+    .negative { width: 50px; width: -5px; }
+    .side { margin-left: 50px; margin-left: garbage; }
+    .box { margin: 0 50px; margin: 1px garbage; }
+    .inline { margin-inline: 50px; margin-inline: garbage; }
+    .padding { padding: 5px; padding: -1px; }
+    .max { max-width: 50px; max-width: auto; }
+    .wide { width: 50px; width: initial; }
+    .var { width: 50px; width: var(--nope); }
+    .env { width: 50px; width: env(nope, 70px); }
+    .calc { width: 50px; width: calc(20px + 10%); }
+    .basis { display: flex; }
+    .basis > i { flex: none; flex-basis: 50px; flex-basis: garbage; }
+    .gap { display: flex; column-gap: 50px; column-gap: -1px; }
+    .stretch { width: 50px; width: -webkit-fill-available; }
+  </style>
+</head>
+<body><div id="wrap"></div></body>
+
+<script id="invalidLengths">
+{
+  // An invalid declaration is dropped: an earlier one, or a weaker rule's, holds
+  const wrap = document.getElementById('wrap');
+  const rect = (cls, style) => {
+    const div = document.createElement('div');
+    div.className = cls;
+    if (style) div.setAttribute('style', style);
+    wrap.appendChild(div);
+    const r = div.getBoundingClientRect();
+    div.remove();
+    return r;
+  };
+  testing.expectEqual(50, rect('w50 bad').width);
+  testing.expectEqual(50, rect('same').width);
+  testing.expectEqual(50, rect('same-important').width);
+  testing.expectEqual(50, rect('number').width);
+  testing.expectEqual(50, rect('negative').width);
+  testing.expectEqual(50, rect('side').x);
+  testing.expectEqual(50, rect('box').x);
+  testing.expectEqual(50, rect('inline').x);
+  testing.expectEqual(20, rect('padding').height);
+  testing.expectEqual(50, rect('max').width);
+
+  const secondItem = (cls) => {
+    const div = document.createElement('div');
+    div.className = cls;
+    div.innerHTML = '<i></i><i></i>';
+    wrap.appendChild(div);
+    const x = div.lastChild.getBoundingClientRect().x - div.firstChild.getBoundingClientRect().right;
+    const width = div.lastChild.getBoundingClientRect().width;
+    div.remove();
+    return [x, width];
+  };
+  testing.expectEqual(50, secondItem('basis')[1]);
+  testing.expectEqual(50, secondItem('gap')[0]);
+
+  // Valid ones still win, though some give no size
+  testing.expectEqual(400, rect('wide').width);
+  testing.expectEqual(400, rect('var').width);
+  testing.expectEqual(70, rect('env').width);
+  testing.expectEqual(60, rect('calc').width);
+  testing.expectEqual(400, rect('stretch').width);
+
+  // The style attribute, before and after a script asks for el.style
+  for (const read of [false, true]) {
+    const styled = (style) => {
+      const div = document.createElement('div');
+      div.setAttribute('style', style);
+      wrap.appendChild(div);
+      if (read) div.style.width;
+      const r = div.getBoundingClientRect();
+      div.remove();
+      return r;
+    };
+    testing.expectEqual(50, styled('width: 50px; width: garbage').width);
+    testing.expectEqual(50, styled('width: 50px; width: 10').width);
+    testing.expectEqual(400, styled('width: 100').width);
+    testing.expectEqual(50, styled('margin-left: 50px; margin: garbage').x);
+    testing.expectEqual(50, styled('margin: 0 50px; margin: 1px 2px 3px 4px 5px').x);
+    testing.expectEqual(50, styled('margin-inline: 50px; margin-inline: garbage').x);
+    testing.expectEqual(20, styled('padding: 5px; padding: 1px -1px').height);
+    testing.expectEqual(400, styled('width: 50px; width: auto').width);
+    testing.expectEqual(60, styled('width: 50px; width: calc(20px + 10%)').width);
+  }
+}
+</script>
+
+<script id="setInvalidLength">
+{
+  // From script, an invalid value changes nothing
+  const div = document.createElement('div');
+  div.style.width = '50px';
+  div.style.width = 'garbage';
+  testing.expectEqual('50px', div.style.width);
+  div.style.width = '10';
+  testing.expectEqual('50px', div.style.width);
+  div.style.setProperty('width', '-5px', 'important');
+  testing.expectEqual('50px', div.style.width);
+  testing.expectEqual('', div.style.getPropertyPriority('width'));
+  div.style.margin = '1px garbage';
+  testing.expectEqual('', div.style.margin);
+  div.style.margin = 'garbage';
+  testing.expectEqual('width: 50px;', div.style.cssText);
+  div.style.width = '';
+  testing.expectEqual('', div.style.width);
+  div.style.cssText = 'height: 5px; height: 5; width: 7';
+  testing.expectEqual('height: 5px;', div.style.cssText);
+}
+</script>
+
+<script id="quirksUnitless">
+{
+  // A quirks mode document takes a number as px, but not for a logical name
+  const iframe = document.createElement('iframe');
+  document.body.appendChild(iframe);
+  const doc = iframe.contentDocument;
+  testing.expectEqual('BackCompat', doc.compatMode);
+  doc.body.innerHTML = '<style>.q { width: 50px; width: 30 } .m { margin-left: 5px; margin-inline-start: 9 }</style>' +
+    '<div class="q"></div><div class="m" id="m"></div><div style="width: 20"></div>';
+  const [rule, margin, attribute] = doc.querySelectorAll('div');
+  testing.expectEqual(30, rule.getBoundingClientRect().width);
+  testing.expectEqual('5px', iframe.contentWindow.getComputedStyle(margin).marginLeft);
+  testing.expectEqual(20, attribute.getBoundingClientRect().width);
+  iframe.remove();
+}
+</script>
