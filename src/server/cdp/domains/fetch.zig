@@ -1958,6 +1958,8 @@ const InboxPump = struct {
 };
 
 test "cdp.Fetch: a queued detach whose release pumps the inbox runs once" {
+    testing.expectLog(&.{.cdp});
+
     var ctx = try testing.context();
     defer ctx.deinit();
     const bc = try ctx.loadBrowserContext(.{ .id = "BID-SW", .session_id = "SID-SW" });
