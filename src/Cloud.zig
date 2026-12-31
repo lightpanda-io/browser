@@ -49,7 +49,7 @@ const default_gateway_url = "https://llm.lightpanda.io";
 /// deprecation per version.
 const version_headers = [_]std.http.Header{.{ .name = "X-Lightpanda-Version", .value = lp.build_config.version }};
 
-const capture_headers = [_][]const u8{ "x-lightpanda-error", "x-lightpanda-resets-at" };
+const capture_headers = [_][]const u8{ "x-lightpanda-error", "x-lightpanda-resets-at", "x-lightpanda-model" };
 
 pub fn token() ?[:0]const u8 {
     const t = zenai.provider.envGet(lp.environ(), token_env_var_name) orelse return null;
@@ -149,13 +149,94 @@ fn decisionRoute(config: Config, forced: ?zenai.decisions.Provider) ?Route {
     return config.decisions;
 }
 
+/// The concrete model the gateway routed the last request to, or null when
+/// absent or empty.
+pub fn resolvedModel(headers: zenai.http.CapturedHeaders) ?[]const u8 {
+    const m = headers.get("x-lightpanda-model") orelse return null;
+    return if (m.len == 0) null else m;
+}
+
+/// True when the gateway refused the request because the user's or gateway's
+/// allowance is used up (so a local API key can take over for the session).
+pub fn isQuotaExceeded(headers: zenai.http.CapturedHeaders) bool {
+    const code = headers.get("x-lightpanda-error") orelse return false;
+    return std.mem.eql(u8, code, "quota_exceeded") or std.mem.eql(u8, code, "capacity_exceeded");
+}
+
+/// `/v1/me` response from the gateway.
+pub const Me = struct {
+    plan: ?[]const u8 = null,
+    llm: bool,
+    usage: Usage,
+
+    pub const Usage = struct {
+        day_micro_usd: i64,
+        daily_limit_micro_usd: ?i64 = null,
+        month_micro_usd: i64,
+        monthly_limit_micro_usd: ?i64 = null,
+        month_resets_at: []const u8,
+    };
+};
+
+/// Fetch the caller's plan and spend from `{gateway.url}/v1/me`, allocated in `arena`.
+pub fn fetchMe(self: *const Cloud, arena: std.mem.Allocator, http_client: ?*std.http.Client) !Me {
+    const url = try std.mem.concat(arena, u8, &.{ self.gateway.url, "/v1/me" });
+    const uri = try std.Uri.parse(url);
+    var host_buf: [std.Io.net.HostName.max_len]u8 = undefined;
+    const host = try std.Io.net.HostName.fromUri(uri, &host_buf);
+    const port = uri.port orelse if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) @as(u16, 443) else 80;
+    try zenai.http.probeConnect(lp.io, host, port, 3_000);
+
+    var transport: zenai.http.Transport = .init(lp.io, arena, .{
+        .request_timeout_ms = 10_000,
+        .retry_policy = .disabled,
+        .extra_headers = self.gateway.extra_headers,
+        .log_tag = "gateway",
+        .http_client = http_client,
+    });
+    defer transport.deinit();
+    var bearer: zenai.http.BearerAuth = .{};
+    const response = try transport.getJson(url, &.{try bearer.header(arena, self.gateway.key)}, Me);
+    // Not deinit'ed: its strings live in `arena`.
+    return response.value;
+}
+
+fn formatMicroUsd(buf: []u8, micro_usd: i64) []const u8 {
+    const clamped: u64 = if (micro_usd <= 0) 0 else @intCast(micro_usd);
+    const cents = clamped / 10_000;
+    return std.mem.print(buf, "${d}.{d:0>2}", .{ cents / 100, cents % 100 }) catch "$?";
+}
+
+fn formatCap(buf: []u8, spent: i64, limit: ?i64) []const u8 {
+    var spent_buf: [32]u8 = undefined;
+    const spent_s = formatMicroUsd(&spent_buf, spent);
+    const lim = limit orelse return std.mem.print(buf, "{s} (unlimited)", .{spent_s}) catch spent_s;
+    var lim_buf: [32]u8 = undefined;
+    const lim_s = formatMicroUsd(&lim_buf, lim);
+    return std.mem.print(buf, "{s} / {s}", .{ spent_s, lim_s }) catch spent_s;
+}
+
+/// Format a one-line summary of `/v1/me` for `/usage`.
+pub fn formatUsageLine(buf: []u8, me: Me) []const u8 {
+    const plan = me.plan orelse "free";
+    var day_buf: [64]u8 = undefined;
+    var month_buf: [64]u8 = undefined;
+    const day = formatCap(&day_buf, me.usage.day_micro_usd, me.usage.daily_limit_micro_usd);
+    const month = formatCap(&month_buf, me.usage.month_micro_usd, me.usage.monthly_limit_micro_usd);
+    const at = me.usage.month_resets_at;
+    const reset = if (at.len >= 10 and at[4] == '-') at[0..10] else at;
+    const suffix = if (me.llm) "" else " · model access off";
+    return std.mem.print(buf, "Lightpanda Cloud ({s}): today {s} · month {s} (resets {s}){s}", .{ plan, day, month, reset, suffix }) catch "Lightpanda Cloud";
+}
+
 /// What to tell the user about a failure the gateway itself reported, or
 /// null when it came from the provider behind it.
 pub fn describeError(buf: []u8, headers: zenai.http.CapturedHeaders) ?[]const u8 {
     const code = headers.get("x-lightpanda-error") orelse return null;
-    const Code = enum { unauthorized, llm_not_enabled, model_not_allowed, plan_required, rate_limited, quota_exceeded, upstream_rate_limited, route_removed };
+    const Code = enum { unauthorized, llm_not_enabled, model_not_allowed, plan_required, rate_limited, quota_exceeded, capacity_exceeded, upstream_rate_limited, route_removed };
     const known = std.meta.stringToEnum(Code, code) orelse return std.mem.print(buf, "Lightpanda gateway: {s}", .{code}) catch code;
     const used_up = "Lightpanda Cloud allowance used up";
+    const capacity = "Lightpanda Cloud reached its daily model capacity";
     return switch (known) {
         .unauthorized => "Lightpanda rejected the token; check " ++ token_env_var_name,
         .llm_not_enabled => "model access is off for this Lightpanda token; turn it on in the Lightpanda console",
@@ -166,6 +247,10 @@ pub fn describeError(buf: []u8, headers: zenai.http.CapturedHeaders) ?[]const u8
             std.mem.print(buf, used_up ++ "; it resets at {s}", .{at}) catch used_up
         else
             used_up,
+        .capacity_exceeded => if (headers.get("x-lightpanda-resets-at")) |at|
+            std.mem.print(buf, capacity ++ "; it resets at {s}", .{at}) catch capacity
+        else
+            capacity,
         .upstream_rate_limited => "the model provider is rate-limiting Lightpanda Cloud (not your allowance); retry shortly",
         .route_removed => "Lightpanda Cloud no longer serves this version; update lightpanda",
     };
@@ -224,5 +309,63 @@ test "Cloud.describeError: gateway codes get a message, provider errors don't" {
             .{ .name = "x-lightpanda-resets-at", .value = "2026-12-01T00:00:00Z" },
         })).?,
     );
+    try testing.expectEqualStrings(
+        "Lightpanda Cloud reached its daily model capacity",
+        describeError(&buf, captured(&.{.{ .name = "x-lightpanda-error", .value = "capacity_exceeded" }})).?,
+    );
+    try testing.expectEqualStrings(
+        "Lightpanda Cloud reached its daily model capacity; it resets at 2026-12-02T00:00:00Z",
+        describeError(&buf, captured(&.{
+            .{ .name = "x-lightpanda-error", .value = "capacity_exceeded" },
+            .{ .name = "x-lightpanda-resets-at", .value = "2026-12-02T00:00:00Z" },
+        })).?,
+    );
     try testing.expectEqualStrings("Lightpanda gateway: brand_new_code", describeError(&buf, captured(&.{.{ .name = "x-lightpanda-error", .value = "brand_new_code" }})).?);
+}
+
+test "Cloud.resolvedModel and isQuotaExceeded" {
+    try testing.expectEqual(null, resolvedModel(.{}));
+    try testing.expectEqual(null, resolvedModel(captured(&.{.{ .name = "x-lightpanda-model", .value = "" }})));
+    try testing.expectEqualStrings(
+        "gemini-2.5-flash",
+        resolvedModel(captured(&.{.{ .name = "X-Lightpanda-Model", .value = "gemini-2.5-flash" }})).?,
+    );
+
+    try testing.expect(!isQuotaExceeded(.{}));
+    try testing.expect(!isQuotaExceeded(captured(&.{.{ .name = "x-lightpanda-error", .value = "rate_limited" }})));
+    try testing.expect(isQuotaExceeded(captured(&.{.{ .name = "x-lightpanda-error", .value = "quota_exceeded" }})));
+    try testing.expect(isQuotaExceeded(captured(&.{.{ .name = "x-lightpanda-error", .value = "capacity_exceeded" }})));
+}
+
+test "Cloud.Me parsing and formatUsageLine" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var buf: [256]u8 = undefined;
+
+    const capped_json =
+        \\{"user_id":"u1","email":"a@b.c","plan":"builder","token_id":"t1","llm":true,"usage":{"day_micro_usd":120000,"daily_limit_micro_usd":1000000,"month_micro_usd":340000,"monthly_limit_micro_usd":5000000,"month_resets_at":"2027-01-01T00:00:00Z"}}
+    ;
+    const capped = try std.json.parseFromSliceLeaky(Me, arena.allocator(), capped_json, .{ .ignore_unknown_fields = true });
+    try testing.expectEqualStrings(
+        "Lightpanda Cloud (builder): today $0.12 / $1.00 · month $0.34 / $5.00 (resets 2027-01-01)",
+        formatUsageLine(&buf, capped),
+    );
+
+    const free_json =
+        \\{"user_id":"u2","email":"d@e.f","plan":null,"token_id":"t2","llm":false,"usage":{"day_micro_usd":50000,"daily_limit_micro_usd":null,"month_micro_usd":0,"monthly_limit_micro_usd":null,"month_resets_at":"2027-01-01T00:00:00Z"}}
+    ;
+    const free = try std.json.parseFromSliceLeaky(Me, arena.allocator(), free_json, .{ .ignore_unknown_fields = true });
+    try testing.expectEqualStrings(
+        "Lightpanda Cloud (free): today $0.05 (unlimited) · month $0.00 (unlimited) (resets 2027-01-01) · model access off",
+        formatUsageLine(&buf, free),
+    );
+
+    const minimal_json =
+        \\{"plan":"builder","llm":true,"usage":{"day_micro_usd":10000,"daily_limit_micro_usd":1000000,"month_micro_usd":20000,"monthly_limit_micro_usd":5000000,"month_resets_at":"2027-01-01T00:00:00Z"}}
+    ;
+    const minimal = try std.json.parseFromSliceLeaky(Me, arena.allocator(), minimal_json, .{ .ignore_unknown_fields = true });
+    try testing.expectEqualStrings(
+        "Lightpanda Cloud (builder): today $0.01 / $1.00 · month $0.02 / $5.00 (resets 2027-01-01)",
+        formatUsageLine(&buf, minimal),
+    );
 }
