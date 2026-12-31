@@ -1342,7 +1342,8 @@ fn populateElementAttributes(frame: *Frame, element: *Element, list: anytype) !v
     try attributes.ensureTotalCapacity(count, frame);
     while (list.next()) |attr| {
         const name = try parserAttributeName(frame, attr.name);
-        _ = try attributes.putNew(name, attr.value.slice(), frame);
+        const namespace: Element.Attribute.Namespace = try .intern(attr.name.ns.slice(), frame);
+        _ = try attributes.putNew(namespace, name, attr.value.slice(), frame);
     }
     element.noteStyleAttribute();
     try noteEventHandlerAttributes(element, frame);
@@ -1355,9 +1356,9 @@ fn noteEventHandlerAttributes(element: *Element, frame: *Frame) !void {
     }
 }
 
-// Attributes are keyed by qualified name (no namespace model), so a prefixed
-// attribute (`xlink:href` in foreign content, `xml:id` in XML) must keep its
-// prefix — that is what `getAttribute("xlink:href")` and `Attr.name` see in
+// Attributes are stored by qualified name, so a prefixed attribute
+// (`xlink:href` in foreign content, `xml:id` in XML) must keep its prefix —
+// that is what `getAttribute("xlink:href")` and `Attr.name` see in
 // browsers. The joined name only has to outlive putNew, which canonicalizes
 // it into the frame arena.
 fn parserAttributeName(frame: *Frame, qname: Parser.QualName) ![]const u8 {

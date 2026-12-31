@@ -1299,8 +1299,8 @@ fn elementNamespace(element: *Element, frame: *Frame) Namespace {
     };
 }
 
-// Attributes' namespaces aren't tracked, but the HTML parser only ever gives a
-// namespace to these attributes of foreign (SVG/MathML) elements.
+// By name rather than by the attribute's own namespace: the HTML parser only
+// ever gives a namespace to these attributes of foreign (SVG/MathML) elements.
 // https://html.spec.whatwg.org/#adjust-foreign-attributes
 const foreign_attributes = std.StaticStringMap(defaults.Name).initComptime(.{
     .{ "xlink:actuate", defaults.Name{ .name = "actuate", .namespace = .xlink } },

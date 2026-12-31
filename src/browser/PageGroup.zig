@@ -150,6 +150,10 @@ attribute_lookup: Element.Attribute.List.Lookup = .empty,
 // optimization (since we can compare strings by just their pointer)
 attribute_names: std.StringHashMapUnmanaged(void) = .empty,
 
+// Namespace URIs of attributes, other than the ones Attribute.Namespace names.
+// Attribute.Namespace is an index into this.
+attribute_namespaces: std.StringArrayHashMapUnmanaged(void) = .empty,
+
 // The custom property names (`--name`) declared in these documents.
 css_custom_names: properties.CustomNames = .{},
 
