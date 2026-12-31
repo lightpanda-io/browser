@@ -146,7 +146,7 @@ fn attributeChanged(element: *Element, name: String, old: ?[]const u8, new: ?[]c
     owner._style_manager.hitInputWritten();
     owner._style_manager.ancestorTokensChanged(element, name, old, new);
     cascadeReads(owner, name, frame);
-    if (owner._style_manager.readsAttribute(name.str()) == false) {
+    if (owner._style_manager.readsAttribute(name.str()) == false and sizesButton(element, name) == false) {
         // no selector reads it, and neither does the engine
         return;
     }
@@ -173,6 +173,20 @@ fn attributeChanged(element: *Element, name: String, old: ?[]const u8, new: ?[]c
         }
     }
     renderingChanged(frame, cause);
+}
+
+// A button input is as wide as its value (see Input.naturalSize). Not in
+// StyleManager's always_read: every other element's value would drop the
+// layout too.
+fn sizesButton(element: *Element, name: String) bool {
+    if (name.eql(comptime .wrap("value")) == false) {
+        return false;
+    }
+    const input = element.is(Element.Html.Input) orelse return false;
+    return switch (input._input_type) {
+        .submit, .reset, .button => true,
+        else => false,
+    };
 }
 
 pub fn childInserted(parent: *Node, child: *Node, frame: *Frame) void {
