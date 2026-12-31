@@ -706,10 +706,13 @@ fn boxSides(self: *const CSSStyleDeclaration, shorthand: properties.BoxShorthand
 
 /// The side values of a four-side shorthand, or null if any is invalid: an
 /// invalid declaration writes none of them.
-fn boxSideValues(arena: Allocator, shorthand: properties.BoxShorthand, value: []const u8) !?[4][]const u8 {
+fn boxSideValues(shorthand: properties.BoxShorthand, value: []const u8, frame: *Frame) !?[4][]const u8 {
     const values = CssParser.splitBoxSides(value) orelse return null;
     for (shorthand.sides, values) |side, side_value| {
-        if (isColorProperty(side) and try color.parse(arena, side_value) == .invalid) {
+        if (isColorProperty(side) and try color.parse(frame.local_arena, side_value) == .invalid) {
+            return null;
+        }
+        if (Cascade.acceptsLength(side, side_value, frame) == false) {
             return null;
         }
     }
@@ -871,7 +874,7 @@ fn applyParsed(self: *CSSStyleDeclaration, id: properties.Id, value: []const u8,
             // Its sides aren't known, so an !important side keeps it out whole
             if (!important and self.boxSideImportant(shorthand)) return;
         } else {
-            const values = try boxSideValues(frame.local_arena, shorthand, value) orelse return;
+            const values = try boxSideValues(shorthand, value, frame) orelse return;
             _ = try self.removeDeclared(shorthand.name, frame);
             for (shorthand.sides, values) |side, side_value| {
                 try self.applyParsed(side, side_value, important, frame);
@@ -905,7 +908,7 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
                 _ = try self.removeDeclared(side, frame);
             }
         } else {
-            const values = try boxSideValues(frame.local_arena, shorthand, value) orelse return false;
+            const values = try boxSideValues(shorthand, value, frame) orelse return false;
             var changed = (try self.removeDeclared(shorthand.name, frame)) != null;
             for (shorthand.sides, values) |side, side_value| {
                 changed = try self.setPropertyImpl(side, side_value, important, frame) or changed;
@@ -922,6 +925,9 @@ fn setPropertyImpl(self: *CSSStyleDeclaration, id: properties.Id, value: []const
 
     if (id == .display and color.usesSubstitution(value) == false and StyleManager.DisplayKeyword.isValid(value) == false) {
         // An invalid value leaves the declaration as it was
+        return false;
+    }
+    if (Cascade.acceptsLength(id, value, frame) == false) {
         return false;
     }
     if ((id == .container or id == .@"container-type" or id == .@"container-name") and color.usesSubstitution(value) == false and StyleManager.Container.Declared.accepts(id, value) == false) {

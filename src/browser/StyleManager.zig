@@ -12745,7 +12745,7 @@ fn inlineDeclared(comptime Declared: type, el: *Element, frame: *Frame) Slots(De
         return extractDeclared(Declared, style.asCSSStyleDeclaration().declarationBlock(), frame);
     }
     const attr = el.getAttributeInterned("style") orelse return .{};
-    return foldDeclarations(Declared, CssParser.parseDeclarationsList(attr));
+    return foldDeclarations(Declared, CssParser.parseDeclarationsList(attr), frame);
 }
 
 /// For the maps keyed by property id. Ids are small and dense, so a multiply
@@ -12773,14 +12773,16 @@ fn isLazy(id: properties.Id) bool {
 // materialized object is built from: a normal declaration never overrides an
 // earlier !important one, and an empty value removes the property. The tracked
 // properties are matched case-insensitively.
-fn foldDeclarations(comptime Declared: type, declarations: CssParser.DeclarationsIterator) Slots(Declared) {
+fn foldDeclarations(comptime Declared: type, declarations: CssParser.DeclarationsIterator, frame: *const Frame) Slots(Declared) {
     var slots: Slots(Declared) = .{};
     var it = declarations;
     while (it.next()) |declaration| {
         // Custom properties, `content` and the animation properties have no
         // slot: they're read from the parsed object.
         const id = trackedId(declaration.name) orelse continue;
-        slots.apply(id, declaration.value, declaration.important);
+        if (Cascade.keepsDeclaration(id, declaration.value, frame)) {
+            slots.apply(id, declaration.value, declaration.important);
+        }
     }
     return slots;
 }
@@ -14468,12 +14470,12 @@ test "StyleManager: inlineDeclared: scan matches the parsed style object" {
         .{},
         .{ .geometry = .{ .width = .{ .value = 100, .unit = .px }, .height = .{ .value = 96, .unit = .px } } },
         .{ .geometry = .{ .height = .{} } },
-        .{ .geometry = .{ .width = .{ .value = 50, .unit = .percent }, .height = .{} } },
+        .{ .geometry = .{ .width = .{ .value = 50, .unit = .percent } } },
         .{ .geometry = .{ .width = .{ .value = 2, .unit = .em } } },
         .{ .visibility = .{ .keyword = .flex } },
         .{ .visibility = .{ .keyword = .inline_grid } },
         .{ .geometry = .{ .width = .{ .unit = .content } }, .visibility = .{ .position = .absolute, .float = .left } },
-        .{ .geometry = .{ .width = .{ .unit = .content } }, .visibility = .{ .position = .relative, .float = .none } },
+        .{ .visibility = .{ .position = .relative, .float = .none } },
     };
 
     var i: usize = 0;

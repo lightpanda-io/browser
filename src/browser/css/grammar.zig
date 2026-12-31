@@ -16,9 +16,10 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-//! The grammars of the properties whose sheet values getComputedStyle checks
-//! when it reads them (css/Cascade.zig), never at sheet parse: a rule nobody
-//! reads costs nothing. A property without one here accepts any value.
+//! The grammars of the properties whose values are checked: the lengths when
+//! they're declared (see Cascade.acceptsLength), the others only when
+//! getComputedStyle reads them (css/Cascade.zig), so that a rule nobody reads
+//! costs nothing. A property without one here accepts any value.
 
 const std = @import("std");
 
@@ -101,6 +102,38 @@ fn lengthGrammar(id: properties.Id) ?LengthGrammar {
         .@"font-size" => .{ .sign = .non_negative, .keywords = &.{ "xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "larger", "smaller", "math" } },
         .@"border-top-width", .@"border-right-width", .@"border-bottom-width", .@"border-left-width", .@"outline-width", .@"column-rule-width" => .{ .sign = .non_negative, .percent = false, .keywords = &.{ "thin", "medium", "thick" } },
         else => null,
+    };
+}
+
+pub fn isLengthProperty(id: properties.Id) bool {
+    return switch (id) {
+        .@"flex-basis", .@"row-gap", .@"column-gap" => true,
+        else => lengthGrammar(id) != null,
+    };
+}
+
+/// Whether `value` is an unsigned `12px`, `1.5em` or `2rem`, or `0`, which
+/// every length property takes. Most declared lengths are one.
+pub fn isPlainLength(value: []const u8) bool {
+    var i: usize = 0;
+    while (i < value.len and std.ascii.isDigit(value[i])) {
+        i += 1;
+    }
+    if (i == 0) {
+        return false;
+    }
+    if (i + 1 < value.len and value[i] == '.' and std.ascii.isDigit(value[i + 1])) {
+        i += 2;
+        while (i < value.len and std.ascii.isDigit(value[i])) {
+            i += 1;
+        }
+    }
+    const unit = value[i..];
+    return switch (unit.len) {
+        0 => value.len == 1 and value[0] == '0',
+        2 => (unit[0] == 'p' and unit[1] == 'x') or (unit[0] == 'e' and unit[1] == 'm'),
+        3 => std.mem.eql(u8, unit, "rem"),
+        else => false,
     };
 }
 
@@ -585,6 +618,16 @@ fn isAngleUnit(unit: []const u8) bool {
 }
 
 const testing = std.testing;
+
+test "grammar: isPlainLength" {
+    for ([_][]const u8{ "0", "12px", "1.5em", "2rem", "0px" }) |value| {
+        try testing.expect(isPlainLength(value));
+        try testing.expect(accepts(.@"border-top-width", value, .standards));
+    }
+    for ([_][]const u8{ "", "10", "00", "-1px", ".5em", "1.px", "1.", "10%", "10pxx", "10px 1px", "px", "auto", "1.5.5px" }) |value| {
+        try testing.expect(isPlainLength(value) == false);
+    }
+}
 
 test "grammar: accepts" {
     try testing.expect(accepts(.@"row-gap", "normal", .standards));
