@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<head></head>
+<meta name=lp-mode content=test>
+<script src="../../../testing.js"></script>
+
+<link rel="preload" as="script" href="async_delays_load.js">
+
+<!-- The preload finishes while the parser waits for this one. -->
+<script src="empty.js?delay_ms=200"></script>
+
+<script>
+  window.addEventListener('load', () => {
+    window.ranBeforeLoad = window.asyncDelaysLoadRan === true;
+  });
+
+  function insertReady() {
+    const s = document.createElement('script');
+    s.src = 'async_delays_load.js';
+    document.head.appendChild(s);
+  }
+</script>
+
+<!-- The last deferred script inserts it: it's queued, and load waits for it. -->
+<script defer src="data:text/javascript,insertReady()"></script>
+
+<script id=async_delays_load>
+  testing.onload(() => testing.expectEqual(true, window.ranBeforeLoad));
+</script>

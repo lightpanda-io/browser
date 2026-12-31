@@ -95,7 +95,7 @@ fn tailHook(base: *ScriptManagerBase) void {
     // Page makes this safe to call multiple times.
     frame.documentIsLoaded();
 
-    if (base.async_scripts.first == null and base.ordered_scripts.first == null and base.graph_scripts.first == null and self.frame_notified_of_completion == false) {
+    if (base.async_scripts.first == null and base.ready_scripts.first == null and base.ordered_scripts.first == null and base.graph_scripts.first == null and self.frame_notified_of_completion == false) {
         self.frame_notified_of_completion = true;
         frame.scriptsCompletedLoading();
     }
@@ -593,7 +593,7 @@ fn addInlineScript(self: *ScriptManager, script_element: *Element.Html.Script, f
 // prepared still runs from a task, like one fetched later, so the markup and
 // script after its element go first.
 // https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element
-fn evaluateSoon(self: *ScriptManager) void {
+pub fn evaluateSoon(self: *ScriptManager) void {
     if (self.evaluate_scheduled) {
         return;
     }

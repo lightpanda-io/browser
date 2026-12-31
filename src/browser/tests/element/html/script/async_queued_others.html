@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<head></head>
+<meta name=lp-mode content=test>
+<script src="../../../testing.js"></script>
+
+<!--
+  Like async_queued.html, but other fetches end along with the script's: they
+  don't make it run ahead of the queued messages either.
+-->
+<script id=async_after_queued_messages_with_others>
+  testing.async().then(async (state) => {
+    function insert(src, async) {
+      const s = document.createElement('script');
+      s.async = async;
+      s.src = src;
+      document.head.appendChild(s);
+    }
+
+    function run(name, insertOther) {
+      return new Promise((resolve) => {
+        const mc = new MessageChannel();
+        const posted = [];
+        let delivered = 0;
+        let running = true;
+
+        const post = () => {
+          posted.push(performance.now());
+          mc.port2.postMessage(0);
+        };
+        mc.port1.onmessage = () => {
+          delivered += 1;
+          if (!running) return;
+          post();
+          // The fetches end while this is busy, with a message queued.
+          const start = performance.now();
+          while (performance.now() - start < 60) {}
+        };
+
+        window.asyncQueuedRan = (url) => {
+          running = false;
+          const end = performance.getEntriesByName(url)[0].responseEnd;
+          resolve({ name, before: posted.filter((t) => t < end).length, delivered });
+        };
+
+        post();
+        insert(`async_queued.js?delay_ms=90&${name}`, true);
+        for (let i = 0; i < 4; i++) {
+          insertOther(`delay_ms=90&${name}=${i}`);
+        }
+      });
+    }
+
+    const results = [
+      await run('import', (q) => import(`./empty.js?${q}`)),
+      await run('missing', (q) => insert(`async_queued_missing.js?${q}`, true)),
+      await run('ordered', (q) => insert(`empty.js?${q}`, false)),
+    ];
+    state.resolve();
+
+    state.done(() => {
+      for (const r of results) {
+        testing.expectEqual(true, r.before > 0);
+        testing.expectEqual(`${r.name}: true`, `${r.name}: ${r.delivered >= r.before}`);
+      }
+    });
+  });
+</script>

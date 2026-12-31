@@ -519,6 +519,15 @@ pub fn scriptCreatedParseDone(self: *ScriptManagerBase) void {
     self.evaluate();
 }
 
+// For the end of a fetch. In a frame, evaluates from a task: callbacks queued
+// before the fetch ended go first.
+fn evaluateSoon(self: *ScriptManagerBase) void {
+    switch (self.owner) {
+        .frame => |frame| frame._script_manager.evaluateSoon(),
+        .worker => self.evaluate(),
+    }
+}
+
 pub fn evaluate(self: *ScriptManagerBase) void {
     if (self.is_evaluating) {
         // It's possible for a script.eval to cause evaluate to be called again.
@@ -917,7 +926,7 @@ pub const Script = struct {
             .preload => unreachable, // preloads use ScriptManager.PreloadedScript.doneCallback
         }
         self.queueHintEvent(.load);
-        manager.evaluate();
+        manager.evaluateSoon();
     }
 
     pub fn errorCallback(ctx: *anyopaque, err: anyerror) void {
@@ -965,7 +974,7 @@ pub const Script = struct {
         }
         self.queueHintEvent(.@"error");
         self.deinit();
-        manager.evaluate();
+        manager.evaluateSoon();
     }
 
     // Owner-driven teardown (Frame / WorkerGlobalScope) killed this module

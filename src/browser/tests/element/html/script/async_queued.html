@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<head></head>
+<meta name=lp-mode content=test>
+<script src="../../../testing.js"></script>
+
+<!--
+  Each message posts the next, so one is queued at all times. The messages
+  posted before the script's fetch ended are delivered before it runs.
+-->
+<script id=async_after_queued_messages>
+  testing.async().then((state) => {
+    const mc = new MessageChannel();
+    const posted = [];
+    let delivered = 0;
+    let running = true;
+
+    const post = () => {
+      posted.push(performance.now());
+      mc.port2.postMessage(0);
+    };
+    mc.port1.onmessage = () => {
+      delivered += 1;
+      if (running) post();
+    };
+
+    window.asyncQueuedRan = (url) => {
+      running = false;
+      const end = performance.getEntriesByName(url)[0].responseEnd;
+      state.resolve({ before: posted.filter((t) => t < end).length, delivered });
+    };
+
+    post();
+    const s = document.createElement('script');
+    s.src = 'async_queued.js';
+    document.head.appendChild(s);
+
+    state.done((r) => {
+      testing.expectEqual(true, r.before > 0);
+      testing.expectEqual(true, r.delivered >= r.before);
+    });
+  });
+</script>
