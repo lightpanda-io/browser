@@ -168,14 +168,17 @@ pub const Declared = struct {
     as: ?properties.Id = null,
 };
 
-// Rules by the id, class or tag their subject must have: an element only
-// checks the ones filed under its own.
+// Rules by the id, class, tag or attribute their subject must have: an
+// element only checks the ones filed under its own.
 const Index = struct {
     rules: std.ArrayList(Rule) = .empty,
     id: std.StringHashMapUnmanaged(RuleIds) = .empty,
     class: std.StringHashMapUnmanaged(RuleIds) = .empty,
     tag: std.AutoHashMapUnmanaged(Element.Tag, RuleIds) = .empty,
     other: RuleIds = .empty,
+    // By attribute name (see attributeKey). Without case, as a foreign
+    // element's names are stored as written.
+    attribute: std.HashMapUnmanaged([]const u8, RuleIds, StyleManager.AttributeNameContext, std.hash_map.default_max_load_percentage) = .empty,
     // The attributes the rules' selectors read, besides class and id
     attribute_names: std.HashMapUnmanaged([]const u8, void, StyleManager.AttributeNameContext, std.hash_map.default_max_load_percentage) = .empty,
 };
@@ -353,6 +356,13 @@ fn sheetWinner(self: *Cascade, el: *Element, id: properties.Id, alias: ?properti
     };
     const index = &self.kept.index;
     lookup.check(index.other.items);
+    if (index.attribute.count() != 0) {
+        for (el.attributeEntries()) |*entry| {
+            if (index.attribute.get(entry.name())) |rules| {
+                lookup.check(rules.items);
+            }
+        }
+    }
     if (el.getId()) |el_id| {
         if (index.id.get(el_id)) |rules| {
             lookup.check(rules.items);
@@ -729,12 +739,41 @@ fn keep(self: *Cascade, source: *const Source, order: u32) !void {
         const list = switch (key) {
             .id => |id| (try index.id.getOrPutValue(arena, id, .empty)).value_ptr,
             .class => |class| (try index.class.getOrPutValue(arena, class, .empty)).value_ptr,
-            .tag => |tag| (try index.tag.getOrPutValue(arena, tag, .empty)).value_ptr,
-            .other => &index.other,
+            .tag, .other => if (attributeKey(matched.rightmost(), key == .tag)) |name|
+                (try index.attribute.getOrPutValue(arena, name, .empty)).value_ptr
+            else switch (key) {
+                .tag => |tag| (try index.tag.getOrPutValue(arena, tag, .empty)).value_ptr,
+                else => &index.other,
+            },
         };
         try list.append(arena, rule_id);
     }
 }
+
+// The lowercased name of an attribute the compound's subject must have. Most
+// elements have a class, so the tag is the better key than one of those.
+fn attributeKey(compound: Selector.Compound, has_tag: bool) ?[]const u8 {
+    var common: ?[]const u8 = null;
+    for (compound.parts) |*part| {
+        switch (part.*) {
+            .attribute => |attr| {
+                const name = attr.name.str();
+                if (common_attributes.has(name) == false) {
+                    return name;
+                }
+                common = name;
+            },
+            else => {},
+        }
+    }
+    return if (has_tag) null else common;
+}
+
+const common_attributes = std.StaticStringMap(void).initComptime(.{
+    .{ "class", {} },
+    .{ "id", {} },
+    .{ "style", {} },
+});
 
 // Like StyleManager.collectAttributeNames, into our own set.
 fn collectAttributeNames(arena: Allocator, index: *Index, selector: Selector.Selector) Allocator.Error!void {
