@@ -105,3 +105,56 @@
     testing.expectEqual("POST|text/plain;charset=UTF-8|3|bye", iframeRecord);
   });
 </script>
+
+<!-- The referrer policy hides the Origin of a no-cors POST, even when it leaves
+     no Referer to send.
+     https://fetch.spec.whatwg.org/#append-a-request-origin-header -->
+<script id=beacon-origin-policy type=module>
+  const state = await testing.async();
+  const HERE = "http://127.0.0.1:9582";
+  const OTHER = "http://localhost:9582";
+  const read = async (id) => {
+    for (let i = 0; i < 50; i++) {
+      const record = await (await fetch(`/beacon/read/${id}`)).text();
+      if (record !== "(missing)") return record;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    return "(missing)";
+  };
+
+  // The Origin of a beacon and of a no-cors fetch, sent to `to` by a document
+  // with this policy.
+  let count = 0;
+  const origins = async (policy, to) => {
+    const iframe = document.createElement("iframe");
+    iframe.src = `frames/support/form_post_origin.html?action=/&manual=1&policy=${policy}`;
+    await new Promise((resolve) => {
+      iframe.onload = resolve;
+      document.body.appendChild(iframe);
+    });
+    const id = `origin-${count++}`;
+    const win = iframe.contentWindow;
+    win.navigator.sendBeacon(`${to}/beacon/store_origin/${id}-beacon`, "x");
+    await win.fetch(`${to}/beacon/store_origin/${id}-fetch`, { method: "POST", mode: "no-cors", body: "x" });
+    const result = [await read(`${id}-beacon`), await read(`${id}-fetch`)];
+    iframe.remove();
+    return result;
+  };
+
+  const noReferrer = await origins("no-referrer", HERE);
+  const noReferrerCross = await origins("no-referrer", OTHER);
+  const sameOrigin = await origins("same-origin", HERE);
+  const sameOriginCross = await origins("same-origin", OTHER);
+  const originCross = await origins("origin", OTHER);
+
+  state.resolve();
+  await state.done(() => {
+    testing.expectEqual([HERE, HERE], sameOrigin);
+    testing.expectEqual([HERE, HERE], originCross);
+    testing.diverges("Chrome ignores the referrer policy for the Origin of a no-cors request, the spec does not", () => {
+      testing.expectEqual(["null", "null"], noReferrer);
+      testing.expectEqual(["null", "null"], noReferrerCross);
+      testing.expectEqual(["null", "null"], sameOriginCross);
+    });
+  });
+</script>

@@ -188,7 +188,7 @@ const Result = enum { allowed, pending };
 pub fn check(self: *CorsGate, transfer: *Transfer) !Result {
     const req = &transfer.req;
 
-    if (!transfer._cors_origin_tainted) {
+    if (!transfer._origin_tainted) {
         if (req.origin) |origin| {
             if (URL.isSameOrigin(req.url, origin)) {
                 log.debug(.cors, "same origin", .{ .url = req.url, .origin = origin });

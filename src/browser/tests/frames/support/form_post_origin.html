@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<body>
+<script>
+  // Submits a form to ?action, with the ?policy referrer policy if any.
+  const params = new URLSearchParams(location.search);
+  if (params.has('policy')) {
+    document.write(`<meta name=referrer content="${params.get('policy')}">`);
+  }
+  const form = document.createElement('form');
+  form.method = params.get('method') ?? 'post';
+  form.action = params.get('action');
+  form.innerHTML = '<input name=via value=form>';
+  document.body.appendChild(form);
+  // Once loaded, so that the parent only sees the load of the response as a
+  // readable document.
+  if (!params.has('manual')) {
+    window.onload = () => setTimeout(() => form.submit(), 0);
+  }
+</script>
+</body>
