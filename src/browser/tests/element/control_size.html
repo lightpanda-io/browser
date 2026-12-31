@@ -3,6 +3,7 @@
 <script src="../testing.js"></script>
 <style>
   .bare { padding: 0; border: 0; margin: 0 }
+  .icon::before { content: "X" }
 </style>
 <div><input id=size1 class=bare size=1></div>
 <div><input id=size20 class=bare></div>
@@ -20,6 +21,7 @@
 <div><label id=file_label>A file <input id=file_in_label class=bare type=file></label></div>
 <div><input id=submit_go type=submit value=go><input id=submit_default type=submit><input id=button_empty type=button><input id=button_label type=button value="Click me"></div>
 <div><button id=tag_empty></button><button id=tag_space> </button></div>
+<div><button id=tag_icon class="bare icon"></button></div>
 <div><textarea id=cols20 class=bare></textarea></div>
 <div><textarea id=cols30 class=bare cols=30></textarea></div>
 <div><textarea id=cols40 class=bare cols=40></textarea></div>
@@ -68,6 +70,11 @@
     testing.expectEqual('16x6', rect.width + 'x' + rect.height);
     testing.expectEqual(id, document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2).id);
   }
+  // Without padding and border, one whose icon is a ::before still has a
+  // size: a 0x0 box can't be clicked
+  const icon = document.getElementById('tag_icon').getBoundingClientRect();
+  testing.expectTrue(icon.width >= 1 && icon.height >= 1);
+  testing.expectEqual('tag_icon', document.elementFromPoint(icon.left + icon.width / 2, icon.top + icon.height / 2).id);
 }
 </script>
 
