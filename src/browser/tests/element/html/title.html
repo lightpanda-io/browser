@@ -56,3 +56,19 @@
     testing.expectEqual('ABC', t.textContent);
   }
 </script>
+
+<script id="document_title_child_text_content">
+  {
+    // document.title is also based on the child text content.
+    const t = $('title');
+    const span = document.createElement('span');
+    span.textContent = 'B';
+    t.appendChild(span);
+    t.appendChild(document.createTextNode('C'));
+
+    testing.expectEqual('OriginalC', document.title);
+    testing.expectEqual('OriginalBC', t.textContent);
+
+    t.text = 'Original';
+  }
+</script>
