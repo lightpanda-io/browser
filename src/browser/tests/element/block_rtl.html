@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- A block in an rtl containing block, with its width and margins all set,
+     sits against the right edge: its left margin is ignored (CSS 2 §10.3.3).
+     Every value is Chrome's. -->
+<style>
+  body { margin: 0 }
+  .box { width: 400px }
+  .box > div, .in { height: 10px }
+</style>
+
+<div id=host></div>
+
+<script>
+  // #t's left edge, from the outer box's
+  function left(outer, inner) {
+    const host = $('#host');
+    host.innerHTML = outer.replace('@', inner);
+    return $('#t').getBoundingClientRect().left - host.firstElementChild.getBoundingClientRect().left;
+  }
+  const rtl = '<div class=box dir=rtl>@</div>';
+</script>
+
+<script id=right_edge>
+{
+  testing.expectEqual(300, left(rtl, '<div id=t style="width: 100px"></div>'));
+  testing.expectEqual(280, left(rtl, '<div id=t style="width: 100px; margin-right: 20px"></div>'));
+  testing.expectEqual(300, left(rtl, '<div id=t style="width: 100px; margin-left: 30px"></div>'));
+  testing.expectEqual(305, left('<div class=box dir=rtl style="padding: 0 15px 0 5px">@</div>', '<div id=t style="width: 100px"></div>'));
+  testing.expectEqual(-100, left(rtl, '<div id=t style="width: 500px"></div>'));
+  testing.expectEqual(350, left(rtl, '<div style="width: 100px"><div id=t class=in style="width: 50px"></div></div>'));
+}
+</script>
+
+<script id=unchanged>
+{
+  // Auto margins and an auto width place it as in ltr
+  testing.expectEqual(300, left(rtl, '<div id=t style="width: 100px; margin-left: auto"></div>'));
+  testing.expectEqual(150, left(rtl, '<div id=t style="width: 100px; margin: 0 auto"></div>'));
+  testing.expectEqual(30, left(rtl, '<div id=t style="margin: 0 10px 0 30px"></div>'));
+  // The containing block's direction counts, not the box's own
+  testing.expectEqual(300, left(rtl, '<div id=t dir=ltr style="width: 100px"></div>'));
+  testing.expectEqual(0, left('<div class=box>@</div>', '<div id=t dir=rtl style="width: 100px"></div>'));
+  // A shrink-to-fit box is as wide as its widest child
+  testing.expectEqual(100, left('<div dir=rtl style="display: inline-block">@</div>', '<div id=t style="width: 100px; height: 10px"></div><div style="width: 200px; height: 10px"></div>'));
+  testing.expectEqual(200, $('#host').firstElementChild.getBoundingClientRect().width);
+}
+</script>
+
+<script id=offset_and_hits>
+{
+  left(rtl, '<div id=t style="width: 100px"></div>');
+  testing.expectEqual(300, $('#t').offsetLeft);
+  testing.expectEqual('t', document.elementFromPoint(350, 5).id);
+  testing.expectEqual('box', document.elementFromPoint(50, 5).className);
+}
+</script>

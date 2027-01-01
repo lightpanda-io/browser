@@ -550,6 +550,30 @@ fn autoMarginShare(self: *Element, free: f64, containing: f64, owner: *Frame) f6
     };
 }
 
+/// The box's left margin where it is placed. In an rtl containing block a
+/// block whose margins and width are all set sits against the block's right
+/// edge: its left margin is what the rest leaves (CSS 2 §10.3.3). What it
+/// adds to its parent's width is still marginOn's.
+pub fn placedMarginLeft(self: *Element, owner: *Frame) f64 {
+    const left = marginOn(self, .left, owner);
+    const style_manager = &owner._style_manager;
+    const place = style_manager.placeOf(self);
+    if (place.alongside != .block) {
+        return left;
+    }
+    const parent = place.parent orelse return left;
+    if (style_manager.isRtl(parent) == false) {
+        return left;
+    }
+    if (style_manager.margin(self, .left) == .auto or style_manager.margin(self, .right) == .auto) {
+        return left;
+    }
+    if (style_manager.takesMargins(self) == false) {
+        return left;
+    }
+    return containingBlockWidth(self, owner) - boxWidth(self, owner) - marginOn(self, .right, owner);
+}
+
 /// The box's size as getComputedStyle resolves it: the box `box-sizing` names.
 pub fn declaredBoxSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
     const size = switch (axis) {
@@ -2972,7 +2996,7 @@ fn originStep(el: *Element, self: *Element, owner: *Frame, frame: *Frame) Origin
     }
     const moved: Origin = if (style_manager.mayTranslate(el)) translateShifts(el, owner) else .{};
     delta = delta.plus(moved);
-    delta.x += marginOn(el, .left, owner);
+    delta.x += placedMarginLeft(el, owner);
 
     const place = style_manager.placeOf(el);
     const parent = place.parent orelse return .{ .delta = .{ .origin = delta, .moved = moved }, .up = null };

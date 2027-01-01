@@ -2233,7 +2233,7 @@ pub fn horizontalPositionIn(self: *Element, ancestor: ?*Element, frame: *Frame) 
                 current = (anchor.base orelse return x).asNode();
                 continue;
             }
-            x += layout.relativeShift(el, .horizontal, owner) + layout.marginOn(el, .left, owner);
+            x += layout.relativeShift(el, .horizontal, owner) + layout.placedMarginLeft(el, owner);
         }
         var parent = current.flatParent(frame) orelse return x;
         if (current.is(Element)) |el| {
