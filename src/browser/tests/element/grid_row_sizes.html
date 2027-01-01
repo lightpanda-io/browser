@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- grid-template-rows and grid-auto-rows. Every value is Chrome's. -->
+<style>
+  body { margin: 0 }
+  .grid { display: grid; width: 300px; align-items: start; align-content: start }
+  .scroll { overflow: auto }
+</style>
+<body></body>
+
+<script>
+  // An item as tall as its content, and one that declares its height
+  const x = (height = 20, style = '') => `<div class=x style="${style}"><div style="height: ${height}px"></div></div>`;
+  const fixed = (height, style = '') => `<div class=x style="height: ${height}px; ${style}"></div>`;
+  const grid = () => document.body.firstElementChild;
+
+  // The tops of the marked boxes, whichever box is read first, then the grid's height
+  function tops(style, ...items) {
+    const read = (reverse) => {
+      document.body.innerHTML = `<div class=grid style="${style}">${items.join('')}</div>`;
+      const els = [...document.body.querySelectorAll('*')];
+      const rects = new Map();
+      for (const el of reverse ? els.reverse() : els) {
+        rects.set(el, el.getBoundingClientRect());
+      }
+      return [...[...document.querySelectorAll('.x')].map((el) => rects.get(el).top), rects.get(grid()).height];
+    };
+    const outer = read(false);
+    testing.expectEqual(outer, read(true));
+    return outer;
+  }
+</script>
+
+<script id=lengths>
+{
+  testing.expectEqual([0, 30, 80], tops('grid-template-rows: 30px 50px', x(), x()));
+  // An empty row is as tall, and what's in one can overflow it
+  testing.expectEqual([0, 120], tops('grid-template-rows: repeat(3, 40px)', x(90)));
+  testing.expectEqual([0, 36, 92], tops('grid-template-rows: 30px 50px; gap: 6px', x(), x(), fixed(0)).toSpliced(2, 1));
+  testing.expectEqual([0, 30, 50, 60], tops('grid-template-rows: [a] 30px [b] auto [c]', x(), x(), x(10)));
+  testing.expectEqual([0, 45, 90, 135], tops('grid-auto-rows: 45px', x(), x(), x()));
+  // A list goes round
+  testing.expectEqual([0, 10, 70, 80], tops('grid-auto-rows: 10px 60px', x(), x(), x()));
+  testing.expectEqual([0, 50, 75, 100], tops('grid: 50px / 1fr; grid-auto-rows: 25px', x(), x(), x()));
+  testing.expectEqual([0, 35, 70], tops('grid: auto-flow 35px / 1fr', x(), x()));
+}
+</script>
+
+<script id=by_content>
+{
+  testing.expectEqual([0, 25, 65], tops('grid-auto-rows: minmax(25px, auto)', x(), x(40)));
+  // No more than its largest height, but for an item that declares one
+  testing.expectEqual([0, 25, 45], tops('grid-template-rows: minmax(auto, 25px)', x(60), x()));
+  testing.expectEqual([0, 60, 80], tops('grid-template-rows: minmax(auto, 25px)', fixed(60), x()));
+  testing.expectEqual([0, 0, 30, 90], tops('grid-template: 30px auto / 1fr 1fr', x(90, 'grid-row: span 2'), x(), x()));
+}
+</script>
+
+<script id=fractions>
+{
+  const shell = 'grid-template-rows: auto 1fr auto';
+  testing.expectEqual([0, 20, 270, 300], tops(`${shell}; height: 300px`, x(), x(), x(30)));
+  testing.expectEqual([0, 20, 270, 300], tops(`${shell}; min-height: 300px`, x(), x(), x(30)));
+  testing.expectEqual([0, 20, 40, 70], tops(shell, x(), x(), x(30)));
+  // One that scrolls doesn't push the last one out
+  testing.expectEqual([0, 20, 270, 300], tops(`${shell}; height: 300px`, x(), x(900, 'overflow: auto'), x(30)));
+  testing.expectEqual([0, 20, 270, 300], tops(`${shell}; max-height: 300px`, x(), x(900, 'overflow: auto'), x(30)));
+  testing.expectEqual([0, 20, 920, 300], tops(`${shell}; height: 300px`, x(), x(900), x(30)));
+  testing.expectEqual([0, 20, 270, 300], tops('grid-template-rows: auto minmax(0, 1fr) auto; height: 300px', x(), x(900), x(30)));
+  testing.expectEqual([0, 100, 300], tops('grid-template-rows: 1fr 2fr; height: 300px', x(), x()));
+  // As tall as the one that needs the most
+  testing.expectEqual([0, 50, 100], tops('grid-template-rows: 1fr 1fr', x(), x(50)));
+}
+</script>
+
+<script id=percentages>
+{
+  testing.expectEqual([0, 75, 300], tops('grid-template-rows: 25% 50%; height: 300px', x(), x()));
+  // Of the height their content gives the grid
+  testing.expectEqual([0, 10, 40], tops('grid-template-rows: 25% 50%', x(), x()));
+}
+</script>
+
+<script id=changes>
+{
+  const read = () => [...document.querySelectorAll('.x')].map((el) => el.getBoundingClientRect().top);
+  tops('grid-template-rows: auto 1fr auto; height: 300px', x(), x(), x());
+  grid().style.height = '200px';
+  testing.expectEqual([0, 20, 180], read());
+  grid().style.height = '';
+  testing.expectEqual([0, 20, 40], read());
+  grid().style.minHeight = '100px';
+  testing.expectEqual([0, 20, 80], read());
+  grid().style.gridTemplateRows = '30px 1fr 50px';
+  testing.expectEqual([0, 30, 50], read());
+  grid().firstChild.style.gridRow = '3';
+  testing.expectEqual([50, 0, 30], read());
+
+  // In a height that comes from a flex container
+  document.body.innerHTML = `<div style="display: flex; flex-direction: column; height: 200px"><div class=grid style="flex: 1; grid-template-rows: 1fr 30px">${x()}${x()}</div></div>`;
+  testing.expectEqual([0, 170], read());
+  grid().style.height = '150px';
+  testing.expectEqual([0, 120], read());
+  grid().style.flexDirection = 'row';
+  testing.expectEqual(0, read()[0]);
+}
+</script>
