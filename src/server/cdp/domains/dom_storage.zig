@@ -82,7 +82,7 @@ fn setDOMStorageItem(cmd: *CDP.Command) !void {
         return cmd.sendError(-32000, frame_not_found, .{});
     };
 
-    const bucket = try frame._session.storage_shed.getOrPut(frame._session.browser.app.allocator, frame.js.origin.key);
+    const bucket = try frame._session.storage_shed.getOrPut(frame._session.browser.app.allocator, storage.areaKey(frame));
     const lookup = if (params.storageId.isLocalStorage) &bucket.local else &bucket.session;
 
     lookup.setItem(params.key, params.value) catch |err| switch (err) {
@@ -130,7 +130,7 @@ fn clear(cmd: *CDP.Command) !void {
 // as Window.bucketForOrigin. Null when the page never used it, so there is
 // nothing to read or delete.
 fn getLookup(frame: *Frame, storage_id: StorageId) ?*storage.Lookup {
-    const bucket = frame._session.storage_shed.get(frame.js.origin.key) orelse return null;
+    const bucket = frame._session.storage_shed.get(storage.areaKey(frame)) orelse return null;
     return if (storage_id.isLocalStorage) &bucket.local else &bucket.session;
 }
 

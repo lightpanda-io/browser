@@ -24,6 +24,7 @@ const Frame = @import("../../Frame.zig");
 const Event = @import("../Event.zig");
 
 const String = lp.String;
+const Storage = @import("../storage/storage.zig").Storage;
 
 // https://html.spec.whatwg.org/multipage/webstorage.html#the-storageevent-interface
 const StorageEvent = @This();
@@ -35,6 +36,8 @@ _key: ?[]const u8 = null,
 _old_value: ?[]const u8 = null,
 _new_value: ?[]const u8 = null,
 _url: []const u8 = "",
+// The receiving window's Storage object. A constructed event leaves this null.
+_storage_area: ?*Storage = null,
 
 const StorageEventOptions = struct {
     key: ?[]const u8 = null,
@@ -97,9 +100,12 @@ pub fn getUrl(self: *const StorageEvent) []const u8 {
     return self._url;
 }
 
-// The initiating Storage object is not tracked; always null.
-fn getStorageArea(_: *const StorageEvent) ?bool {
-    return null;
+pub fn setStorageArea(self: *StorageEvent, area: *Storage) void {
+    self._storage_area = area;
+}
+
+fn getStorageArea(self: *const StorageEvent) ?*Storage {
+    return self._storage_area;
 }
 
 fn initStorageEvent(
