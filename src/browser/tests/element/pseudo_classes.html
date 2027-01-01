@@ -23,7 +23,7 @@
         ':root', ':empty', ':first-child', ':last-child', ':only-child',
         ':first-of-type', ':last-of-type', ':only-of-type',
         ':nth-child(2)', ':nth-last-child(2)', ':nth-of-type(2)', ':nth-last-of-type(2)',
-        ':defined', ':not(div)', ':is(div, span)', ':where(p, a)', ':has(span)', ':lang(en)'
+        ':defined', ':not(div)', ':is(div, span)', ':where(p, a)', ':has(span)', ':lang(en)', ':dir(rtl)', ':dir(ltr)'
     ];
 
     // Each querySelector should not throw an error
@@ -128,6 +128,67 @@
     document.body.appendChild(outer);
     testing.expectEqual(2, document.querySelectorAll(':lang(en)').length);
     outer.remove();
+}
+</script>
+
+<script id="dir">
+{
+    // Nothing sets dir: everything is left to right.
+    testing.expectEqual(0, document.querySelectorAll(':dir(rtl)').length);
+    testing.expectTrue(document.body.matches(':dir(ltr)'));
+
+    const outer = document.createElement('div');
+    outer.innerHTML = '<p dir="RTL"><span id="d_inherits"></span><span id="d_ltr" dir="ltr"></span><span id="d_bad" dir="sideways"></span><input id="d_tel" type="tel"></p><i id="d_none"></i>';
+    const p = outer.querySelector('p');
+
+    testing.expectTrue(p.matches(':dir(rtl)'));
+    testing.expectFalse(p.matches(':dir(ltr)'));
+    testing.expectTrue(p.matches(':dir( rtl )'));
+    testing.expectTrue(outer.querySelector('#d_inherits').matches(':dir(rtl)'));
+    testing.expectTrue(outer.querySelector('#d_ltr').matches(':dir(ltr)'));
+    testing.expectTrue(outer.querySelector('#d_bad').matches(':dir(rtl)'));
+    testing.expectTrue(outer.querySelector('#d_tel').matches(':dir(ltr)'));
+    testing.expectTrue(outer.querySelector('#d_none').matches(':dir(ltr)'));
+
+    // Any other identifier is valid and matches nothing.
+    testing.expectFalse(p.matches(':dir(auto)'));
+    testing.expectEqual(0, outer.querySelectorAll(':dir(up)').length);
+
+    // An argument is required.
+    let threw = false;
+    try { outer.querySelector(':dir()'); } catch (e) { threw = true; }
+    testing.expectTrue(threw);
+
+    testing.expectEqual(3, outer.querySelectorAll(':dir(rtl)').length);
+    p.setAttribute('dir', 'ltr');
+    testing.expectEqual(0, outer.querySelectorAll(':dir(rtl)').length);
+}
+</script>
+
+<script id="dir_shadow">
+{
+    // A shadow tree takes its host's direction.
+    const host = document.createElement('div');
+    host.innerHTML = '<u></u>';
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<style>b { display: block; width: 10px } b:dir(rtl) { width: 50px }</style><p><b></b></p><div dir="ltr"><slot></slot></div>';
+    const b = root.querySelector('b');
+    testing.expectTrue(b.matches(':dir(ltr)'));
+    testing.expectEqual(10, b.getBoundingClientRect().width);
+
+    host.dir = 'rtl';
+    testing.expectTrue(b.matches(':dir(rtl)'));
+    testing.expectEqual(1, root.querySelectorAll('b:dir(rtl)').length);
+    testing.expectEqual(50, b.getBoundingClientRect().width);
+
+    // A slotted element takes its parent's, not its slot's.
+    testing.expectTrue(root.querySelector('slot').matches(':dir(ltr)'));
+    testing.expectTrue(host.querySelector('u').matches(':dir(rtl)'));
+
+    host.removeAttribute('dir');
+    testing.expectEqual(10, b.getBoundingClientRect().width);
+    host.remove();
 }
 </script>
 

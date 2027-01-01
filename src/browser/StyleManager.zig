@@ -1319,6 +1319,7 @@ pub fn pseudoClassAttributes(pseudo: Selector.PseudoClass) []const []const u8 {
     return switch (pseudo) {
         .link, .any_link => &.{"href"},
         .lang => &.{"lang"},
+        .dir => &.{ "dir", "type" },
         .disabled, .enabled => &.{"disabled"},
         .checked => &.{ "checked", "selected" },
         .default => &.{ "checked", "selected", "form", "command", "commandfor" },

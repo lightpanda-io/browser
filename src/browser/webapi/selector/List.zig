@@ -974,6 +974,11 @@ fn matchesPseudoClass(el: *Node.Element, pseudo: Selector.PseudoClass, ctx: Cont
             }
             return lang.len == expected.len or lang[expected.len] == '-';
         },
+        .dir => |expected| {
+            const rtl = std.ascii.eqlIgnoreCase(expected, "rtl");
+            if (!rtl and !std.ascii.eqlIgnoreCase(expected, "ltr")) return false;
+            return directionIsRtl(el) == rtl;
+        },
         .not => |selectors| {
             for (selectors) |selector| {
                 if (matchesIn(node, selector, ctx, nth, frame)) {
@@ -1604,4 +1609,30 @@ test "Selector.List: matching in a shadow tree's context" {
         try testing.expectEqual(case[2], matchesIn(case[1], selector, in_tree, null, frame));
         try testing.expectEqual(case[3], matchesIn(case[1], selector, in_document, null, frame));
     }
+}
+
+/// An element's directionality: the nearest ancestor-or-self HTML element
+/// with dir="ltr" or dir="rtl", a shadow tree's host included, else left to
+/// right. An <input type=tel> is left to right. dir=auto and <bdi> would take
+/// the direction of their first strong character; like the direction property's
+/// mapping of dir, they inherit instead.
+/// https://html.spec.whatwg.org/multipage/dom.html#the-directionality
+fn directionIsRtl(el: *Node.Element) bool {
+    var current: ?*Node = el.asNode();
+    while (current) |node| {
+        if (node.is(ShadowRoot)) |root| {
+            current = root.getHost().asNode();
+            continue;
+        }
+        current = node.parentNode();
+        const cur = node.is(Node.Element) orelse continue;
+        if (cur._type != .html) continue;
+        if (cur.getDir()) |dir| {
+            if (std.ascii.eqlIgnoreCase(dir, "rtl")) return true;
+            if (std.ascii.eqlIgnoreCase(dir, "ltr")) return false;
+        } else if (cur.is(Node.Element.Html.Input)) |input| {
+            if (input._input_type == .tel) return false;
+        }
+    }
+    return false;
 }
