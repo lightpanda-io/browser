@@ -52,6 +52,8 @@ line_resume: ?LineResume = null,
 wrap_line: ?WrapLine = null,
 // The columns of the last sized grids read, latest first (see SizedColumns)
 sized_columns: [4]?SizedColumns = @splat(null),
+// The same for how many columns a grid-auto-flow: column one has
+column_counts: [4]?ColumnCount = @splat(null),
 // The last rows read whose items have an `order`, latest first (see OrderedRow)
 ordered_rows: [4]OrderedRow = @splat(.{}),
 // Where layout.zig's last walk of a block flow stopped beside a float
@@ -211,14 +213,26 @@ const OrderedRow = struct {
     next: usize = 0,
 };
 
-/// The widths layout.zig gave a grid's columns: every item's left reads them,
+/// The columns layout.zig sized for a grid: every item's left reads them,
 /// and they can come from every item's content. A few, for grids in grids.
-const SizedColumns = struct {
+pub const SizedColumns = struct {
     version: usize, // hitVersion: no box moved, no text changed
     grid: *Element,
-    widths: Widths,
+    columns: Columns,
 
-    const Widths = [StyleManager.max_sized_columns]f64;
+    pub const Columns = struct {
+        widths: [StyleManager.max_sized_columns]f64,
+        // What justify-content puts before the first one
+        lead: f64,
+        // Between two of them: the grid's gap, and justify-content's
+        gap: f64,
+    };
+};
+
+const ColumnCount = struct {
+    version: usize, // hitVersion: no item came or went
+    grid: *Element,
+    count: u32,
 };
 
 /// The height of the last line of a wrapping flex row that layout.zig
@@ -287,6 +301,7 @@ pub fn forgetLast(self: *LayoutMemo) void {
     self.line_resume = null;
     self.wrap_line = null;
     self.sized_columns = @splat(null);
+    self.column_counts = @splat(null);
     for (&self.ordered_rows) |*saved| {
         saved.row = null;
     }
@@ -817,7 +832,7 @@ pub fn setOrderedRow(self: *LayoutMemo, row: *Element, children: []const RowChil
     saved[0].version = sm.hitVersion();
 }
 
-pub fn getSizedColumns(self: *LayoutMemo, grid: *Element) ?SizedColumns.Widths {
+pub fn getSizedColumns(self: *LayoutMemo, grid: *Element) ?SizedColumns.Columns {
     if (self.fresh() == false) {
         return null;
     }
@@ -828,16 +843,36 @@ pub fn getSizedColumns(self: *LayoutMemo, grid: *Element) ?SizedColumns.Widths {
             // The grids in its items don't push it out
             std.mem.copyBackwards(?SizedColumns, self.sized_columns[1 .. i + 1], self.sized_columns[0..i]);
             self.sized_columns[0] = saved;
-            return saved.widths;
+            return saved.columns;
         }
     }
     return null;
 }
 
-pub fn setSizedColumns(self: *LayoutMemo, grid: *Element, widths: SizedColumns.Widths) void {
+pub fn setSizedColumns(self: *LayoutMemo, grid: *Element, columns: SizedColumns.Columns) void {
     const saved = &self.sized_columns;
     std.mem.copyBackwards(?SizedColumns, saved[1..], saved[0 .. saved.len - 1]);
-    saved[0] = .{ .version = self.styleManager().hitVersion(), .grid = grid, .widths = widths };
+    saved[0] = .{ .version = self.styleManager().hitVersion(), .grid = grid, .columns = columns };
+}
+
+pub fn getColumnCount(self: *LayoutMemo, grid: *Element) ?u32 {
+    if (self.fresh() == false) {
+        return null;
+    }
+    const version = self.styleManager().hitVersion();
+    for (self.column_counts) |saved_| {
+        const saved = saved_ orelse continue;
+        if (saved.grid == grid and saved.version == version) {
+            return saved.count;
+        }
+    }
+    return null;
+}
+
+pub fn setColumnCount(self: *LayoutMemo, grid: *Element, count: u32) void {
+    const saved = &self.column_counts;
+    std.mem.copyBackwards(?ColumnCount, saved[1..], saved[0 .. saved.len - 1]);
+    saved[0] = .{ .version = self.styleManager().hitVersion(), .grid = grid, .count = count };
 }
 
 pub fn setWrapLine(self: *LayoutMemo, row: *Element, first: u32, end: u32, height: f64) void {
