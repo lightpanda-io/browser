@@ -5540,7 +5540,7 @@ pub fn itemOrder(self: *StyleManager, el: *Element) i32 {
 
 fn reorders(id: properties.Id) bool {
     return switch (id) {
-        .order, .grid, .@"grid-template", .@"grid-template-areas", .@"grid-template-rows", .@"grid-auto-rows", .@"grid-auto-flow" => true,
+        .order, .grid, .@"grid-template", .@"grid-template-columns", .@"grid-template-areas", .@"grid-template-rows", .@"grid-auto-rows", .@"grid-auto-flow" => true,
         .@"grid-area", .@"grid-row", .@"grid-row-start", .@"grid-row-end", .@"grid-column", .@"grid-column-start", .@"grid-column-end" => true,
         else => false,
     };
@@ -5551,6 +5551,9 @@ fn reorders(id: properties.Id) bool {
 /// than its columns' and its gaps.
 pub fn declaresOrder(text: []const u8) bool {
     var grid_from: usize = 0;
+    if (std.ascii.findIgnoreCase(text, "auto-fit") != null) {
+        return true;
+    }
     while (std.ascii.findIgnoreCasePos(text, grid_from, "grid")) |at| : (grid_from = at + 4) {
         const rest = std.mem.trimStart(u8, text[at + 4 ..], &std.ascii.whitespace);
         if (std.mem.startsWith(u8, rest, ":")) {
@@ -6455,7 +6458,7 @@ fn gridFlow(self: *StyleManager, el: *Element) GridFlow {
 }
 
 fn flowOf(grid: Grid.Computed) GridFlow {
-    return if (grid.flow_column or fixedTracks(grid) >= 2 or grid.fill_px > 0) .wrap else .stack;
+    return if (grid.flow_column or fixedTracks(grid) >= 2 or grid.fills) .wrap else .stack;
 }
 
 pub const GridTracks = struct {
@@ -6463,9 +6466,10 @@ pub const GridTracks = struct {
     tracks: u8 = 0,
     // whether they declare sizes (see gridColumns), or share the width evenly
     sized: bool = false,
-    // the least width of each track a repeat(auto-fill/auto-fit, …) adds as
-    // many of as fit; 0 for none
-    fill_px: u16 = 0,
+    // whether a repeat(auto-fill) or (auto-fit) adds as many more as fit (see
+    // gridFill), and the latter, whose empty ones at the end go
+    fills: bool = false,
+    fits: bool = false,
     // grid-auto-flow: column, so as many more as its items need
     flow_column: bool = false,
 };
@@ -6479,14 +6483,14 @@ pub fn gridTracks(self: *StyleManager, el: *Element) GridTracks {
 // content's width when justify-content places it
 fn tracksIn(self: *StyleManager, el: *Element, grid: Grid.Computed) GridTracks {
     var tracks = tracksOf(grid);
-    if (tracks.sized == false and tracks.tracks == 0 and tracks.fill_px == 0 and self.visibilityProps(el).justify != .flex_start) {
+    if (tracks.sized == false and tracks.tracks == 0 and tracks.fills == false and self.visibilityProps(el).justify != .flex_start) {
         tracks.sized = true;
     }
     return tracks;
 }
 
 fn tracksOf(grid: Grid.Computed) GridTracks {
-    return .{ .tracks = fixedTracks(grid), .sized = grid.sized or grid.flow_column, .fill_px = grid.fill_px, .flow_column = grid.flow_column };
+    return .{ .tracks = fixedTracks(grid), .sized = grid.sized or grid.flow_column, .fills = grid.fills, .fits = grid.fits, .flow_column = grid.flow_column };
 }
 
 // grid-template-areas makes the columns grid-template-columns doesn't
@@ -6510,25 +6514,49 @@ pub const GridTrack = struct {
     };
 };
 
-pub const max_sized_columns = GridTemplate.max_columns;
+/// How many columns a grid's repeat(auto-fill) or (auto-fit) adds in a grid that
+/// wide (CSS Grid 1 §7.2.3.2): once at least.
+pub fn gridFill(self: *StyleManager, el: *Element, width: f64, column_gap: f64) u32 {
+    const columns = self.gridTemplate(el).columns;
+    var others: f64 = 0;
+    var repeated: f64 = 0;
+    for (columns.entries[0..columns.len], columns.counts[0..columns.len], 0..) |entry, count, i| {
+        const track = self.gridTrack(el, entry, width);
+        const size = switch (track.max) {
+            .px => |px| if (track.min == .px) @max(px, track.min.px) else px,
+            else => if (track.min == .px) track.min.px else 0,
+        };
+        if (i >= columns.fill_at and i < columns.fill_at + columns.fill_len) {
+            repeated += size + column_gap;
+        } else {
+            others += (size + column_gap) * @as(f64, @floatFromInt(count));
+        }
+    }
+    const times = if (repeated > 0) @floor((width + column_gap - others) / repeated + 1e-9) else 1;
+    return @as(u32, @intFromFloat(std.math.clamp(times, 1, max_fill))) * columns.fill_len;
+}
 
-/// A sized grid's columns (see GridTracks), a percentage being of `width`, or
-/// auto when that's what they size. Those past the ones it declares are
-/// grid-auto-columns'.
-pub fn gridColumns(self: *StyleManager, el: *Element, width: ?f64) [max_sized_columns]GridTrack {
+// No grid has more columns than this, as Chrome
+const max_fill = 1_000_000;
+
+/// The sizes of a grid's columns, `before` of them implicit ones before the first
+/// it declares, and `fill` of those repeat()'s (see gridFill). A percentage is of
+/// `width`, or auto when that's what they size.
+pub fn gridColumns(self: *StyleManager, el: *Element, before: u32, fill: u32, width: ?f64, result: []GridTrack) void {
     const template = self.gridTemplate(el);
-    const columns = template.columns;
-    var result: [max_sized_columns]GridTrack = @splat(self.gridTrack(el, template.auto_columns, width));
-    for (columns.tracks[0..columns.len], result[0..columns.len]) |track, *resolved| {
-        resolved.* = self.gridTrack(el, track, width);
+    const auto = self.gridTrack(el, template.auto_columns, width);
+    const props = self.gridProps(el);
+    const declared = if (template.columns.len == 0) props.tracks else template.columns.count() + fill;
+    for (result, 0..) |*track, i| {
+        if (i < before or i - before >= declared) {
+            track.* = auto;
+        } else if (template.columns.len == 0) {
+            // Those whose sizes aren't known share the width
+            track.* = .{ .min = .{ .px = 0 }, .max = .{ .fr = 1 } };
+        } else {
+            track.* = self.gridTrack(el, template.columns.at(@intCast(i - before), fill), width);
+        }
     }
-    if (columns.len == 0) {
-        // Those whose sizes aren't read share the width, as they do where
-        // the items aren't placed
-        const declared = @min(self.gridProps(el).tracks, max_sized_columns);
-        @memset(result[0..declared], .{ .min = .{ .px = 0 }, .max = .{ .fr = 1 } });
-    }
-    return result;
 }
 
 fn gridTrack(self: *StyleManager, el: *Element, track: GridTemplate.Track, width: ?f64) GridTrack {
@@ -6559,7 +6587,10 @@ pub fn gridJustify(self: *StyleManager, el: *Element) Justify {
 }
 
 fn trackSize(self: *StyleManager, el: *Element, size: GridTemplate.Size, width: ?f64) GridTrack.Size {
-    const px = if (size.length.percentage()) |percent| percent.of(width orelse return .auto) else size.length.resolve(self, el) orelse 0;
+    var px = if (size.length.percentage()) |percent| percent.of(width orelse return .auto) else size.length.resolve(self, el) orelse 0;
+    if (size.within) {
+        px = @min(px, width orelse return .auto);
+    }
     return switch (size.kind) {
         .auto => .auto,
         .min_content => .min_content,
@@ -6618,19 +6649,20 @@ pub fn gridItemPlace(self: *StyleManager, item: *Element, grid: *Element) GridIt
     if (own.column_start_name == 0 and own.column_end_name == 0 and own.row_start_name == 0 and own.row_end_name == 0) {
         return place;
     }
-    const areas = self.gridTemplate(grid).areas;
-    const declared = self.gridProps(grid);
+    const template = self.gridTemplate(grid);
     inline for (.{ "column", "row" }) |axis| {
         const lines = &@field(place, axis);
+        const names = &@field(template, axis ++ "_lines");
         inline for (.{ "start", "end" }) |side| {
             const name = @field(own, axis ++ "_" ++ side ++ "_name");
             if (name != 0) {
-                if (areas.find(name)) |area| {
-                    const first, const last = if (comptime std.mem.eql(u8, axis, "column")) .{ area.first, area.last } else .{ area.row, area.last_row };
-                    @field(lines, side) = @intCast(if (comptime std.mem.eql(u8, side, "start")) @min(first, 125) + 1 else @min(last, 125) + 2);
-                } else if (areas.more == false and @field(declared, axis ++ "_names") == false) {
-                    // TODO: the lines' [names], auto until then
-                    @field(lines, side ++ "_unknown") = true;
+                const number = @field(lines, side);
+                if (template.line(axis, side, names, name, number)) |line| {
+                    @field(lines, side) = line;
+                } else {
+                    @field(lines, side) = 0;
+                    // Auto when it can be one that isn't held
+                    @field(lines, side ++ "_unknown") = template.areas.more == false and names.more == false;
                 }
             }
         }
@@ -6670,7 +6702,7 @@ fn columnNeedsPlacing(self: *StyleManager, lines: GridLines, grid: *Element) boo
     if (lines.start == 1 and lines.end == -1) {
         return false;
     }
-    if (container.fill_px > 0 or lines.start < 0 or lines.end < 0) {
+    if (container.fills or lines.start < 0 or lines.end < 0) {
         // How many columns there are follows the grid's width
         return true;
     }
@@ -6708,15 +6740,16 @@ pub fn gridRows(self: *StyleManager, el: *Element, before: u32, height: ?f64, re
         return;
     }
     const template = self.gridTemplate(el);
-    const declared = template.rows.count();
+    // Once for auto-fill: TODO, as many as fit its height
+    const declared = @as(u32, template.rows.count()) + template.rows.fill_len;
     for (result, 0..) |*track, i| {
         const row = @as(i64, @intCast(i)) - before;
         const size = if (row >= 0 and row < declared)
-            template.rows.at(@intCast(row))
+            template.rows.at(@intCast(row), template.rows.fill_len)
         else
             // The ones after the declared rows go through grid-auto-rows' list
             // from its start, the ones before from its end
-            template.auto_rows.at(if (row < 0) row else row - declared);
+            template.auto_rows.around(if (row < 0) row else row - declared);
         track.* = self.gridTrack(el, size, height);
     }
 }
@@ -12563,7 +12596,9 @@ pub const Grid = struct {
         const reaches = [_]Reach.Field{};
 
         tracks: ?u8 = null,
-        fill_px: ?u16 = null,
+        // Whether it has a repeat(auto-fill) or (auto-fit), and the latter
+        fills: ?bool = null,
+        fits: ?bool = null,
         // Whether GridTemplate has the columns' sizes
         sized: ?bool = null,
         area_columns: ?u8 = null,
@@ -12572,9 +12607,6 @@ pub const Grid = struct {
         // Whether GridTemplate has sizes for them
         sized_rows: ?bool = null,
         sized_auto_rows: ?bool = null,
-        // Whether the lines have [names], which aren't read
-        column_names: ?bool = null,
-        row_names: ?bool = null,
         flow_column: ?bool = null,
         dense: ?bool = null,
         column_start: ?i8 = null,
@@ -12583,7 +12615,8 @@ pub const Grid = struct {
         row_start: ?i8 = null,
         row_end: ?i8 = null,
         row_span: ?u8 = null,
-        // The areas its lines name, see GridTemplate.nameHash
+        // What its lines name, see GridTemplate.nameHash: with a number, that one
+        // of the lines with that name
         column_start_name: ?u28 = null,
         column_end_name: ?u28 = null,
         row_start_name: ?u28 = null,
@@ -12601,7 +12634,7 @@ pub const Grid = struct {
         // Whether it can put an item elsewhere than after the one before it
         // (see layout.hasOrder)
         fn places(self: *const Declared) bool {
-            inline for (.{ "area_columns", "dense", "sized_rows", "sized_auto_rows", "column_start", "column_end", "column_span", "row_start", "row_end", "row_span" }) |field| {
+            inline for (.{ "fits", "area_columns", "dense", "sized_rows", "sized_auto_rows", "column_start", "column_end", "column_span", "row_start", "row_end", "row_span" }) |field| {
                 if (@field(self, field)) |value| {
                     if (if (@TypeOf(value) == bool) value else value != 0) {
                         return true;
@@ -12656,7 +12689,7 @@ pub const Grid = struct {
                         self.setRows(template.rows);
                     }
                     if (id == .grid) {
-                        self.sized_auto_rows = GridTemplate.Rows.autoFlow(template.rows).isSized();
+                        self.sized_auto_rows = GridTemplate.Tracks.autoFlow(template.rows).isSizedRows();
                     }
                     const columns = template.columns orelse return;
                     if (hasKeyword(columns, "auto-flow")) {
@@ -12667,7 +12700,7 @@ pub const Grid = struct {
                 },
                 .@"grid-template-columns" => self.setColumns(value),
                 .@"grid-template-rows" => self.setRows(value),
-                .@"grid-auto-rows" => self.sized_auto_rows = GridTemplate.Rows.parse(value).isSized(),
+                .@"grid-auto-rows" => self.sized_auto_rows = GridTemplate.Tracks.parse(value).isSizedRows(),
                 .@"grid-template-areas" => self.setAreas(value),
                 .@"grid-auto-flow" => {
                     self.flow_column = hasKeyword(value, "column");
@@ -12732,18 +12765,18 @@ pub const Grid = struct {
         }
 
         fn setColumns(self: *Declared, value: []const u8) void {
-            const count = trackCount(value);
-            self.tracks = count.tracks;
-            self.fill_px = count.fill_px;
-            self.sized = count.fill_px == 0 and GridTemplate.Columns.parse(value).isSized();
-            self.column_names = std.mem.findScalar(u8, value, '[') != null;
+            const columns: GridTemplate.Tracks = .parse(value);
+            self.tracks = if (columns.len == 0) trackCount(value) else columns.count();
+            self.fills = columns.fill_len != 0;
+            self.fits = columns.fits;
+            self.sized = columns.isSized();
         }
 
         fn setRows(self: *Declared, value: []const u8) void {
+            const rows: GridTemplate.Tracks = .parse(value);
             // Those with areas are counted by them
-            self.rows = if (std.mem.findAny(u8, value, "\"'") == null) trackCount(value).tracks else 0;
-            self.sized_rows = GridTemplate.Rows.parse(value).isSized();
-            self.row_names = std.mem.findScalar(u8, value, '[') != null;
+            self.rows = if (std.mem.findAny(u8, value, "\"'") != null) 0 else if (rows.len == 0) trackCount(value) else rows.count() +| rows.fill_len;
+            self.sized_rows = rows.isSizedRows();
         }
 
         fn setAreas(self: *Declared, value: []const u8) void {
@@ -12782,7 +12815,8 @@ pub const Grid = struct {
 
             // `value` if it's a name, else auto
             fn named(value: []const u8) []const u8 {
-                return if (parse(value).name != 0) value else "auto";
+                const line = parse(value);
+                return if (line.name != 0 and line.number == 0) value else "auto";
             }
 
             fn isName(token: []const u8) bool {
@@ -12816,8 +12850,8 @@ pub const Grid = struct {
                 if (is_span and line.span == 0) {
                     line.span = 1;
                 }
-                if (is_span or line.number != 0) {
-                    // The nth line of that name, which isn't an area's
+                if (is_span) {
+                    // TODO: a span to a line of that name
                     line.name = 0;
                 }
                 return line;
@@ -12834,68 +12868,36 @@ pub const Grid = struct {
             return false;
         }
 
-        const TrackCount = struct {
-            tracks: u8 = 0,
-            fill_px: u16 = 0,
-        };
-
-        // A track list's tracks. `[names]` aren't tracks; a function
-        // (minmax(), fit-content()) is one, repeat(n, …) is n times its list.
-        // repeat(auto-fill/auto-fit, …) adds as many as fit: its least track
-        // width when it has one in px, else it counts as two.
-        fn trackCount(value: []const u8) TrackCount {
-            var count: TrackCount = .{};
+        // How many tracks a list has whose sizes GridTemplate.Tracks can't hold
+        fn trackCount(value: []const u8) u8 {
+            var count: u8 = 0;
             var it: GridTemplate.TrackIterator = .{ .value = value };
             while (it.next()) |token| {
                 if (std.ascii.eqlIgnoreCase(token, "none") or std.ascii.eqlIgnoreCase(token, "subgrid")) {
                     continue;
                 }
                 const args = GridTemplate.arguments(token, "repeat") orelse {
-                    count.tracks +|= 1;
+                    count +|= 1;
                     continue;
                 };
                 const comma = std.mem.indexOfScalar(u8, args, ',') orelse continue;
-                const list = args[comma + 1 ..];
-                const times = std.mem.trim(u8, args[0..comma], &std.ascii.whitespace);
-                if (std.fmt.parseInt(u8, times, 10)) |n| {
-                    count.tracks +|= n *| trackCount(list).tracks;
-                } else |_| if (leastPx(list)) |px| {
-                    count.fill_px = px;
-                } else {
-                    count.tracks +|= 2;
-                }
+                const times = std.fmt.parseInt(u8, std.mem.trim(u8, args[0..comma], &std.ascii.whitespace), 10) catch 2;
+                count +|= times *| trackCount(args[comma + 1 ..]);
             }
             return count;
         }
-
-        // The first px length in a repeat()'s track list: minmax(200px, 1fr),
-        // 200px
-        fn leastPx(list: []const u8) ?u16 {
-            var it = std.mem.tokenizeAny(u8, list, " \t\n\r(),");
-            while (it.next()) |token| {
-                if (std.ascii.endsWithIgnoreCase(token, "px") == false) {
-                    continue;
-                }
-                const px = std.fmt.parseFloat(f32, token[0 .. token.len - 2]) catch continue;
-                if (px >= 1) {
-                    return @intFromFloat(@min(px, std.math.maxInt(u16)));
-                }
-            }
-            return null;
-        }
     };
 
-    const Computed = packed struct(u397) {
+    const Computed = packed struct(u381) {
         tracks: u8 = 0,
-        fill_px: u16 = 0,
+        fills: bool = false,
+        fits: bool = false,
         sized: bool = false,
         area_columns: u8 = 0,
         area_rows: u8 = 0,
         rows: u8 = 0,
         sized_rows: bool = false,
         sized_auto_rows: bool = false,
-        column_names: bool = false,
-        row_names: bool = false,
         flow_column: bool = false,
         dense: bool = false,
         column_start: i8 = 0,
@@ -12928,36 +12930,35 @@ pub const Grid = struct {
 /// which every flex and grid item reads: only a grid that declares one of the two
 /// has a use for this.
 pub const GridTemplate = struct {
-    // More columns than this share the width evenly
-    const max_columns = 8;
-
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
         const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-columns", "grid-template-rows", "grid-auto-rows" };
         const reaches = [_]Reach.Field{};
 
-        columns: ?Columns = null,
+        columns: ?Tracks = null,
+        column_lines: ?LineNames = null,
         areas: ?Areas = null,
         // The first one, when it's a list
         auto_columns: ?Track = null,
-        rows: ?Rows = null,
-        auto_rows: ?Rows = null,
+        rows: ?Tracks = null,
+        row_lines: ?LineNames = null,
+        auto_rows: ?Tracks = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
                 .grid, .@"grid-template" => {
                     const template: Shorthand = .parse(value);
                     self.areas = .parse(template.rows);
-                    self.columns = .parse(template.columns orelse "none");
-                    self.rows = .parse(template.rows);
+                    self.setColumns(template.columns orelse "none");
+                    self.setRows(template.rows);
                     if (id == .grid) {
                         self.auto_columns = autoFlowTrack(template.columns orelse "");
                         self.auto_rows = .autoFlow(template.rows);
                     }
                 },
-                .@"grid-template-columns" => self.columns = .parse(value),
+                .@"grid-template-columns" => self.setColumns(value),
                 .@"grid-template-areas" => self.areas = .parse(value),
-                .@"grid-template-rows" => self.rows = .parse(value),
+                .@"grid-template-rows" => self.setRows(value),
                 .@"grid-auto-rows" => self.auto_rows = .parse(value),
                 .@"grid-auto-columns" => {
                     var it: TrackIterator = .{ .value = value };
@@ -12965,6 +12966,16 @@ pub const GridTemplate = struct {
                 },
                 else => {},
             }
+        }
+
+        fn setColumns(self: *Declared, value: []const u8) void {
+            self.columns = .parse(value);
+            self.column_lines = .parse(value);
+        }
+
+        fn setRows(self: *Declared, value: []const u8) void {
+            self.rows = .parse(value);
+            self.row_lines = .parse(value);
         }
 
         // The size after the grid shorthand's `auto-flow [dense]`, auto without
@@ -12983,78 +12994,335 @@ pub const GridTemplate = struct {
     };
 
     const Computed = struct {
-        columns: Columns = .{},
+        columns: Tracks = .{},
+        column_lines: LineNames = .{},
         areas: Areas = .{},
         auto_columns: Track = .{},
-        rows: Rows = .{},
-        auto_rows: Rows = .{},
+        rows: Tracks = .{},
+        row_lines: LineNames = .{},
+        auto_rows: Tracks = .{},
+
+        // The line, from 1 or from the end, that an item's `name` is for (CSS Grid
+        // 1 §8.3): its area's, else the first one with that name, or the `number`th
+        fn line(self: *const Computed, comptime axis: []const u8, comptime side: []const u8, names: *const LineNames, name: u28, number: i8) ?i8 {
+            const is_start = comptime std.mem.eql(u8, side, "start");
+            if (number != 0) {
+                return names.find(name, number);
+            }
+            for (self.areas.items[0..self.areas.len]) |area| {
+                const first, const last = if (comptime std.mem.eql(u8, axis, "column")) .{ area.first, area.last } else .{ area.row, area.last_row };
+                if (area.name == name) {
+                    return @intCast(if (is_start) @min(first, 125) + 1 else @min(last, 125) + 2);
+                }
+                // An area names its lines too
+                if (hashMore(area.name, "-start") == name) {
+                    return @intCast(@min(first, 125) + 1);
+                }
+                if (hashMore(area.name, "-end") == name) {
+                    return @intCast(@min(last, 125) + 2);
+                }
+            }
+            return names.find(hashMore(name, "-" ++ side), 1) orelse names.find(name, 1);
+        }
     };
 
-    // A list of rows: `list`, `times` over
-    const Rows = struct {
-        list: Columns = .{},
-        times: u8 = 1,
+    // The [names] of a track list's lines
+    const LineNames = struct {
+        len: u8 = 0,
+        // Whether it has more than `items` holds
+        more: bool = false,
+        items: [12]Name = @splat(.{}),
 
-        fn parse(value: []const u8) Rows {
+        const Name = packed struct(u36) {
+            name: u28 = 0,
+            // From 1, or from the end (-1) after a repeat(auto-fill)
+            line: i8 = 0,
+        };
+
+        fn parse(value: []const u8) LineNames {
+            var self: LineNames = .{};
+            if (std.mem.findScalar(u8, value, '[') == null) {
+                return self;
+            }
+            var line: i32 = 1;
+            var filled: ?u8 = null;
+            self.append(value, &line, &filled);
+            if (filled) |first| {
+                // `line` is past the last track: counted from it
+                for (self.items[first..self.len]) |*item| {
+                    item.line = @intCast(@max(-127, item.line - line - 1));
+                }
+            }
+            return self;
+        }
+
+        // `filled`: how many names come before the repeat(auto-fill)
+        fn append(self: *LineNames, value: []const u8, line: *i32, filled: *?u8) void {
+            var it: TrackIterator = .{ .value = value };
+            while (true) {
+                while (it.pos < value.len and std.ascii.isWhitespace(value[it.pos])) {
+                    it.pos += 1;
+                }
+                if (it.pos == value.len) {
+                    return;
+                }
+                if (value[it.pos] == '[') {
+                    const close = std.mem.findScalarPos(u8, value, it.pos, ']') orelse return;
+                    var names = std.mem.tokenizeAny(u8, value[it.pos + 1 .. close], &std.ascii.whitespace);
+                    while (names.next()) |name| {
+                        if (self.len == self.items.len or line.* > 126) {
+                            self.more = true;
+                            break;
+                        }
+                        self.items[self.len] = .{ .name = nameHash(name), .line = @intCast(line.*) };
+                        self.len += 1;
+                    }
+                    it.pos = close + 1;
+                    continue;
+                }
+                const token = it.next() orelse return;
+                const args = arguments(token, "repeat") orelse {
+                    line.* += 1;
+                    continue;
+                };
+                const comma = std.mem.findScalar(u8, args, ',') orelse return;
+                const list = args[comma + 1 ..];
+                if (std.fmt.parseInt(u8, std.mem.trim(u8, args[0..comma], &std.ascii.whitespace), 10)) |times| {
+                    for (0..times) |_| {
+                        if (self.more) break;
+                        self.append(list, line, filled);
+                    }
+                } else |_| {
+                    // Its own names are on as many lines as it's repeated: TODO
+                    self.more = self.more or std.mem.findScalar(u8, list, '[') != null;
+                    filled.* = self.len;
+                }
+            }
+        }
+
+        // The nth line with that name, from the last one below 0
+        fn find(self: *const LineNames, name: u28, nth: i8) ?i8 {
+            var left: i32 = @intCast(@abs(nth));
+            for (0..self.len) |i| {
+                const item = self.items[if (nth > 0) i else self.len - 1 - i];
+                if (item.name == name) {
+                    left -= 1;
+                    if (left == 0) {
+                        return item.line;
+                    }
+                }
+            }
+            return null;
+        }
+    };
+
+    // A list of tracks: each entry so many times over, or all of them `times`
+    const Tracks = struct {
+        len: u8 = 0,
+        times: u8 = 1,
+        // The entries of a repeat(auto-fill) or (auto-fit), none without
+        fill_at: u8 = 0,
+        fill_len: u8 = 0,
+        fits: bool = false,
+        counts: [max_entries]u8 = @splat(0),
+        entries: [max_entries]Track = @splat(.{}),
+
+        const max_entries = 8;
+
+        // Empty when there are none, or their sizes aren't known: subgrid, or too
+        // many of different sizes
+        fn parse(value: []const u8) Tracks {
             if (std.mem.findAny(u8, value, "\"'") != null) {
-                return .{ .list = withAreas(value) };
+                return withAreas(value);
             }
             var it: TrackIterator = .{ .value = value };
             const first = it.next() orelse return .{};
+            var self: Tracks = .{};
             if (it.next() == null) {
                 if (arguments(first, "repeat")) |args| {
                     const comma = std.mem.findScalar(u8, args, ',') orelse return .{};
-                    const times = std.mem.trim(u8, args[0..comma], &std.ascii.whitespace);
-                    // Once for auto-fill and auto-fit: how many fit isn't known
-                    return .{ .list = .parse(args[comma + 1 ..]), .times = std.fmt.parseInt(u8, times, 10) catch 1 };
+                    if (std.fmt.parseInt(u8, std.mem.trim(u8, args[0..comma], &std.ascii.whitespace), 10)) |times| {
+                        if (self.append(args[comma + 1 ..], false) == false) {
+                            return .{};
+                        }
+                        if (self.len == 1) {
+                            self.counts[0] *|= times;
+                        } else {
+                            self.times = @max(1, times);
+                        }
+                        return self;
+                    } else |_| {}
                 }
             }
-            return .{ .list = .parse(value) };
+            return if (self.append(value, true)) self else .{};
+        }
+
+        fn append(self: *Tracks, value: []const u8, repeats: bool) bool {
+            var it: TrackIterator = .{ .value = value };
+            while (it.next()) |token| {
+                if (arguments(token, "repeat")) |args| {
+                    const comma = std.mem.findScalar(u8, args, ',') orelse return false;
+                    const list = args[comma + 1 ..];
+                    const keyword = std.mem.trim(u8, args[0..comma], &std.ascii.whitespace);
+                    // repeat() doesn't nest
+                    if (repeats == false) {
+                        return false;
+                    }
+                    if (std.fmt.parseInt(u8, keyword, 10)) |times| {
+                        for (0..times) |_| {
+                            if (self.append(list, false) == false) return false;
+                        }
+                        continue;
+                    } else |_| {}
+                    self.fits = std.ascii.eqlIgnoreCase(keyword, "auto-fit");
+                    if (self.fill_len != 0 or (self.fits == false and std.ascii.eqlIgnoreCase(keyword, "auto-fill") == false)) {
+                        return false;
+                    }
+                    const at_entry = self.len;
+                    var repeated: TrackIterator = .{ .value = list };
+                    while (repeated.next()) |t| {
+                        if (self.add(parseTrack(t) orelse return false, false) == false) return false;
+                    }
+                    self.fill_at = at_entry;
+                    self.fill_len = self.len - at_entry;
+                    continue;
+                }
+                if (self.add(parseTrack(token) orelse return false, self.len > self.fill_at + self.fill_len) == false) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // `merges`: whether it can be one more of the last entry
+        fn add(self: *Tracks, track: Track, merges: bool) bool {
+            if (merges and self.len != 0 and std.meta.eql(self.entries[self.len - 1], track) and self.counts[self.len - 1] != 255) {
+                self.counts[self.len - 1] += 1;
+                return true;
+            }
+            if (self.len == max_entries) {
+                return false;
+            }
+            self.entries[self.len] = track;
+            self.counts[self.len] = 1;
+            self.len += 1;
+            return true;
+        }
+
+        // One whose size isn't read, a clamp(), shares the width, no smaller than
+        // the first px length in it
+        fn parseTrack(token: []const u8) ?Track {
+            if (Track.parse(token)) |track| {
+                return track;
+            }
+            if (std.mem.findScalar(u8, token, '(') == null) {
+                return null;
+            }
+            var track: Track = .{ .min = .{ .kind = .length, .length = .{ .unit = .px } }, .max = .{ .kind = .fr, .length = .{ .value = 1 } } };
+            var it = std.mem.tokenizeAny(u8, token, " \t\n\r(),");
+            while (it.next()) |part| {
+                if (std.ascii.endsWithIgnoreCase(part, "px")) {
+                    track.min.length = .parse(part);
+                    break;
+                }
+            }
+            return track;
         }
 
         // The size after each row's areas, auto without one
-        fn withAreas(value: []const u8) Columns {
-            var rows: Columns = .{};
+        fn withAreas(value: []const u8) Tracks {
+            var rows: Tracks = .{};
             var rest = value;
             while (std.mem.findAny(u8, rest, "\"'")) |open| {
                 const close = std.mem.findScalarPos(u8, rest, open + 1, rest[open]) orelse break;
                 rest = rest[close + 1 ..];
-                if (rows.len == max_columns) {
-                    return .{};
-                }
                 const end = std.mem.findAny(u8, rest, "\"'") orelse rest.len;
                 var it: TrackIterator = .{ .value = rest[0..end] };
-                rows.tracks[rows.len] = Track.parse(it.next() orelse "auto") orelse .{};
-                rows.len += 1;
+                if (rows.add(Track.parse(it.next() orelse "auto") orelse .{}, true) == false) {
+                    return .{};
+                }
             }
             return rows;
         }
 
         // Those after the grid shorthand's `auto-flow [dense]`, none without
-        fn autoFlow(value: []const u8) Rows {
+        fn autoFlow(value: []const u8) Tracks {
             const keyword = std.ascii.findIgnoreCase(value, "auto-flow") orelse return .{};
             const rest = std.mem.trimStart(u8, value[keyword + "auto-flow".len ..], &std.ascii.whitespace);
             return parse(if (std.ascii.startsWithIgnoreCase(rest, "dense")) rest["dense".len..] else rest);
         }
 
-        fn count(self: *const Rows) u32 {
-            return @as(u32, self.list.len) * self.times;
+        // Without those of a repeat(auto-fill)
+        fn count(self: *const Tracks) u8 {
+            return self.once() *| self.times;
         }
 
-        // Row `i`, the list going on both ways
-        fn at(self: *const Rows, i: i64) Track {
-            return if (self.list.len == 0) .{} else self.list.tracks[@intCast(@mod(i, self.list.len))];
+        fn once(self: *const Tracks) u8 {
+            var total: u8 = 0;
+            for (self.counts[0..self.len], 0..) |n, i| {
+                if (i < self.fill_at or i >= self.fill_at + self.fill_len) total +|= n;
+            }
+            return total;
         }
 
-        fn isSized(self: *const Rows) bool {
-            for (self.list.tracks[0..self.list.len]) |track| {
+        // Track `i`, `fill` of them being the repeat(auto-fill)'s
+        fn at(self: *const Tracks, i: u32, fill: u32) Track {
+            var left = if (self.times > 1) i % @max(1, self.once()) else i;
+            var entry: usize = 0;
+            while (entry < self.len) : (entry += 1) {
+                if (entry == self.fill_at and self.fill_len != 0) {
+                    if (left < fill) {
+                        return self.entries[entry + left % self.fill_len];
+                    }
+                    left -= fill;
+                    entry += self.fill_len;
+                    if (entry >= self.len) break;
+                }
+                if (left < self.counts[entry]) {
+                    return self.entries[entry];
+                }
+                left -= self.counts[entry];
+            }
+            return .{};
+        }
+
+        // The same with the list going on both ways, auto without one
+        fn around(self: *const Tracks, i: i64) Track {
+            const total = self.count();
+            return if (total == 0) .{} else self.at(@intCast(@mod(i, total)), 0);
+        }
+
+        // Whether columns aren't what most grids have: ones that share the width
+        // evenly, like repeat(3, 1fr)
+        fn isSized(self: *const Tracks) bool {
+            if (self.len == 0) {
+                return false;
+            }
+            const first = self.entries[0];
+            if (self.fill_len != 0) {
+                // As many as their least width lets fit, so each has it
+                return self.len != 1 or first.max.kind != .fr or first.max.length.value < 1 or first.min.kind != .length;
+            }
+            if (first.max.kind != .fr or first.max.length.value * @as(f32, @floatFromInt(self.count())) < 1) {
+                return true;
+            }
+            for (self.entries[0..self.len]) |track| {
+                if (track.max != first.max or (track.min.kind != .auto and track.min.isZero() == false)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        fn isSizedRows(self: *const Tracks) bool {
+            for (self.entries[0..self.len]) |track| {
                 if (track.min.kind != .auto or track.max.kind != .auto) return true;
             }
             return false;
         }
 
-        fn hasPercent(self: *const Rows) bool {
-            for (self.list.tracks[0..self.list.len]) |track| {
+        fn hasPercent(self: *const Tracks) bool {
+            for (self.entries[0..self.len]) |track| {
                 if (track.min.length.percentage() != null or track.max.length.percentage() != null) return true;
             }
             return false;
@@ -13076,9 +13344,20 @@ pub const GridTemplate = struct {
         // A .fr's factor is its value
         length: Length = .{},
         kind: enum(u4) { auto, min_content, max_content, length, fr, fit_content } = .auto,
-        _: u24 = 0,
+        // min(100%, length): no more than the grid's
+        within: bool = false,
+        _: u23 = 0,
 
         fn parse(token: []const u8) ?Size {
+            if (arguments(token, "min")) |args| {
+                const comma = std.mem.findScalar(u8, args, ',') orelse return null;
+                const a = std.mem.trim(u8, args[0..comma], &std.ascii.whitespace);
+                const b = std.mem.trim(u8, args[comma + 1 ..], &std.ascii.whitespace);
+                const other = if (std.mem.eql(u8, a, "100%")) b else if (std.mem.eql(u8, b, "100%")) a else return null;
+                var size = parse(other) orelse return null;
+                size.within = true;
+                return if (size.kind == .length and size.length.percentage() == null) size else null;
+            }
             inline for (.{ .{ "auto", .auto }, .{ "min-content", .min_content }, .{ "max-content", .max_content } }) |keyword| {
                 if (std.ascii.eqlIgnoreCase(token, keyword[0])) {
                     return .{ .kind = keyword[1] };
@@ -13129,63 +13408,6 @@ pub const GridTemplate = struct {
             }
             const size = Size.parse(token) orelse return null;
             return .{ .min = if (size.kind == .fr) .{} else size, .max = size };
-        }
-    };
-
-    const Columns = struct {
-        len: u8 = 0,
-        tracks: [max_columns]Track = @splat(.{}),
-
-        // Empty when their sizes aren't known: none, subgrid, a repeat() that
-        // fills the grid, too many
-        fn parse(value: []const u8) Columns {
-            var columns: Columns = .{};
-            return if (columns.append(value, 0)) columns else .{};
-        }
-
-        fn append(self: *Columns, value: []const u8, depth: u8) bool {
-            var it: TrackIterator = .{ .value = value };
-            while (it.next()) |token| {
-                if (arguments(token, "repeat")) |args| {
-                    const comma = std.mem.findScalar(u8, args, ',') orelse return false;
-                    const times = std.fmt.parseInt(u32, std.mem.trim(u8, args[0..comma], &std.ascii.whitespace), 10) catch return false;
-                    // repeat() doesn't nest
-                    if (depth != 0 or times > max_columns) {
-                        return false;
-                    }
-                    for (0..times) |_| {
-                        if (self.append(args[comma + 1 ..], depth + 1) == false) {
-                            return false;
-                        }
-                    }
-                    continue;
-                }
-                if (self.len == max_columns) {
-                    return false;
-                }
-                self.tracks[self.len] = Track.parse(token) orelse return false;
-                self.len += 1;
-            }
-            return true;
-        }
-
-        // Whether they aren't what most grids have: columns that share the
-        // width evenly, like repeat(3, 1fr)
-        fn isSized(self: *const Columns) bool {
-            if (self.len == 0) {
-                return false;
-            }
-            const first = self.tracks[0];
-            const count: f32 = @floatFromInt(self.len);
-            if (first.max.kind != .fr or first.max.length.value * count < 1) {
-                return true;
-            }
-            for (self.tracks[0..self.len]) |track| {
-                if (track.max != first.max or (track.min.kind != .auto and track.min.isZero() == false)) {
-                    return true;
-                }
-            }
-            return false;
         }
     };
 
@@ -13260,7 +13482,16 @@ pub const GridTemplate = struct {
     // An area's name, never 0: a computed value can't hold slices of its
     // declarations
     fn nameHash(name: []const u8) u28 {
-        return @max(1, @as(u28, @truncate(std.hash.Wyhash.hash(0, name))));
+        return hashMore(0xbf29ce4, name);
+    }
+
+    // FNV-1a: that of a name and a suffix, from the name's
+    fn hashMore(hash: u28, name: []const u8) u28 {
+        var result: u32 = hash;
+        for (name) |c| {
+            result = ((result ^ c) *% 0x01000193) & std.math.maxInt(u28);
+        }
+        return @intCast(@max(1, result));
     }
 
     // A track list's tracks as written, a function with its arguments. Skips
@@ -18545,6 +18776,13 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.row { display: grid; grid-template-columns: 1fr 1fr 1fr } .on.row { height: 120px; align-content: center } .wide { min-height: 60px; margin: auto 0 } .wide.row { place-content: space-between }
         \\.same { display: grid; height: 90px; place-items: center } .ib { height: 50% } .on { align-self: stretch; margin: 2px 0 } .same > .on { height: 100%; display: flex; flex-direction: column }
         \\.abs { position: absolute } .hid { display: none } .on > .blk { flex: 1 } .box > .same { height: auto } .box > .row { display: contents } .blk + .box { height: 25% }
+        ,
+        // Grids with as many columns as fit, without the empty ones, and names for
+        // their lines
+        \\.blk { height: 10px } .tall { height: 30px; grid-column: main } .box { display: grid; width: 300px; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 3px 5px }
+        \\.row { display: grid; grid-template-columns: [full-start] 20px [main-start] 1fr [main-end] 20px [full-end] } .on.row { width: 250px; grid-template-columns: 30px repeat(auto-fill, 40px 20px) }
+        \\.same { display: grid; grid-template-columns: 15px repeat(10, 1fr) } .wide { grid-column: full } .ib { display: contents } .on { grid-column-end: span 2; margin: 2px 0 } .same + .on { width: 40px }
+        \\.abs { position: absolute } .hid { display: none } .box.box::after { content: ""; height: 7px } .on > .box { width: auto; grid-template-columns: repeat(auto-fit, 60px) }
         ,
         // Grids whose items, text, ::before and ::after are in one flow of cells
         \\.blk { height: 10px } .tall { height: 30px; width: 90px } .same { display: contents } .on { display: contents; font-size: 20px }

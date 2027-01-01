@@ -1597,12 +1597,21 @@ fn placeItems(grid: *Element, owner: *Frame) !PlacedItems {
         place.* = entry.place;
     }
     const cells = try arena.alloc(GridPlacement.Cell, list.items.len);
-    const placement: GridPlacement = try .place(arena, places, cells, .{
+    var placement: GridPlacement = try .place(arena, places, cells, .{
         .columns = columns,
         .rows = auto.rows,
         .by_column = auto.by_column,
         .dense = auto.dense,
     });
+    const tracks = style_manager.gridTracks(grid);
+    if (tracks.fits) {
+        // As fittedColumns
+        var used: u32 = placement.columns_before + @max(1, tracks.tracks);
+        for (cells) |cell| {
+            used = @max(used, cell.column + cell.columns);
+        }
+        placement.columns = @min(placement.columns, used);
+    }
     const placed = try arena.alloc(LayoutMemo.GridItem, list.items.len);
     for (list.items, cells, placed) |entry, cell, *item| {
         item.* = .{ .item = entry.item.item, .cell = cell };
@@ -1639,7 +1648,7 @@ fn trackLine(line: i8, unknown: bool, tracks: u32) ?i32 {
 // How many columns a grid declares, 0 for none
 fn declaredColumns(grid: *Element, owner: *Frame) u32 {
     var tracks = owner._style_manager.gridTracks(grid);
-    if (tracks.tracks == 0 and tracks.fill_px == 0) {
+    if (tracks.tracks == 0 and tracks.fills == false) {
         return 0;
     }
     tracks.flow_column = false;
@@ -5767,7 +5776,7 @@ fn gridItemWidth(item: *Element, grid: *Element, sizing: StyleManager.WidthSizin
     const tracks = gridTrackCount(grid, owner);
     const gap = style_manager.gap(grid, .width);
     const is_placed = isPlaced(grid, owner);
-    if (is_placed or (tracks > StyleManager.max_sized_columns and style_manager.gridTracks(grid).flow_column)) {
+    if (is_placed or style_manager.gridTracks(grid).flow_column) {
         // An item added or gone is a column more or less
         style_manager.layout_memo.setSizesOthers(grid);
     }
@@ -5806,20 +5815,6 @@ fn fitContent(self: *Element, available: f64, edges: Edges, owner: *Frame) f64 {
 // The columns share the grid's width, less the gaps between them, evenly: those
 // of a grid sizedColumns doesn't size.
 fn gridTrackWidth(grid: *Element, tracks: u32, gap: f64, owner: *Frame) f64 {
-    if (tracks > StyleManager.max_sized_columns) {
-        const style_manager = &owner._style_manager;
-        if (style_manager.gridTracks(grid).flow_column) {
-            // The slides of a carousel have a size. TODO: size the others by
-            // their content, past max_sized_columns
-            const columns = style_manager.gridColumns(grid, innerWidth(grid, owner));
-            // grid-auto-columns', unless the template declares as many as
-            // columns holds
-            const last = columns[columns.len - 1];
-            if (last.min == .px and last.max == .px) {
-                return @max(last.min.px, last.max.px);
-            }
-        }
-    }
     const count: f64 = @floatFromInt(tracks);
     return @max(0, innerWidth(grid, owner) - gap * (count - 1)) / count;
 }
@@ -5904,7 +5899,7 @@ fn gridItemStart(item: *Element, grid: *Element, place: *const StyleManager.Inli
     if (place.wraps == false and place.tracks.sized == false) {
         return 0;
     }
-    const tracks = trackCount(grid, place.tracks, owner);
+    const tracks = if (place.tracks.fits) gridTrackCount(grid, owner) else trackCount(grid, place.tracks, owner);
     const column = if (place.wraps) gridItemColumn(item, grid, tracks, owner) else 0;
     return columnStart(grid, column, tracks, owner._style_manager.gap(grid, .width), owner);
 }
@@ -5934,7 +5929,9 @@ fn sizedItemWidth(item: *Element, grid: *Element, owner: *Frame) ?f64 {
     }
     const tracks = gridTrackCount(grid, owner);
     const gap = style_manager.gap(grid, .width);
-    const columns = sizedColumns(grid, tracks, gap, owner) orelse return null;
+    var columns = sizedColumns(grid, tracks, gap, owner) orelse return null;
+    // The grids in its items can take their place
+    columns.widths = owner.local_arena.dupe(f64, columns.widths) catch return null;
     const memo = &style_manager.layout_memo;
     // An item added or gone moves the ones after it to columns of other widths
     memo.setSizesOthers(grid);
@@ -6018,31 +6015,23 @@ const GridCells = struct {
 // width evenly (see gridTrackWidth)
 fn sizedColumns(grid: *Element, tracks: u32, gap: f64, owner: *Frame) ?LayoutMemo.SizedColumns.Columns {
     const style_manager = &owner._style_manager;
-    if (tracks > StyleManager.max_sized_columns or (style_manager.gridTracks(grid).sized == false and isPlaced(grid, owner) == false)) {
+    if (tracks > max_sized_columns or (style_manager.gridTracks(grid).sized == false and isPlaced(grid, owner) == false)) {
         return null;
     }
     if (style_manager.layout_memo.getSizedColumns(grid)) |columns| {
         return columns;
     }
     const inner = innerWidth(grid, owner);
-    var declared = style_manager.gridColumns(grid, inner);
-    var template = style_manager.gridTracks(grid);
-    if (template.fill_px > 0) {
-        // Only in one whose items can need more columns than repeat(auto-fill)
-        // adds: placed, or grid-auto-flow: column. Those share the width, as
-        // they do in a grid that isn't sized.
-        template.flow_column = false;
-        const filled = @min(trackCount(grid, template, owner), tracks);
-        @memset(declared[0..filled], .{ .min = .{ .px = @floatFromInt(template.fill_px) }, .max = .{ .fr = 1 } });
-    }
-    shiftColumns(grid, &declared, owner);
-    const measured: GridColumns = .measure(grid, declared[0..tracks], false, owner);
+    const declared = owner.local_arena.alloc(StyleManager.GridTrack, tracks) catch return null;
+    const fill = if (style_manager.gridTracks(grid).fills) style_manager.gridFill(grid, inner, gap) else 0;
+    style_manager.gridColumns(grid, columnsBefore(grid, owner), fill, inner, declared);
+    const measured = GridColumns.measure(grid, declared, false, owner) catch return null;
     const count: f64 = @floatFromInt(tracks);
     const room = inner - gap * (count - 1);
     const justify = style_manager.gridJustify(grid);
-    var columns: LayoutMemo.SizedColumns.Columns = .{ .widths = measured.widths(room, justify == .flex_start), .lead = 0, .gap = gap };
+    var columns: LayoutMemo.SizedColumns.Columns = .{ .widths = measured.widths(room, justify == .flex_start, owner) catch return null, .lead = 0, .gap = gap };
     // Below 0 when they overflow, which center and end do on the other side
-    const free = room - sum(columns.widths[0..tracks]);
+    const free = room - sum(columns.widths);
     switch (justify) {
         .flex_start, .start => {},
         .center => columns.lead = free / 2,
@@ -6064,57 +6053,59 @@ fn sizedColumns(grid: *Element, tracks: u32, gap: f64, owner: *Frame) ?LayoutMem
     return columns;
 }
 
-// Makes room for the implicit columns before those a placed grid declares
-fn shiftColumns(grid: *Element, tracks: *[StyleManager.max_sized_columns]StyleManager.GridTrack, owner: *Frame) void {
-    if (isPlaced(grid, owner) == false) {
-        return;
-    }
-    const before = gridPlacement(grid, owner).columns_before;
-    if (before == 0) {
-        return;
-    }
-    // Past the last declared one, they're all grid-auto-columns'
-    const implicit = tracks[@min(declaredColumns(grid, owner), tracks.len - 1)];
-    std.mem.copyBackwards(StyleManager.GridTrack, tracks[before..], tracks[0 .. tracks.len - before]);
-    @memset(tracks[0..before], implicit);
+// Past this many, columns share the width evenly
+const max_sized_columns = 10_000;
+
+// How many implicit columns a grid has before the first it declares
+fn columnsBefore(grid: *Element, owner: *Frame) u32 {
+    return if (isPlaced(grid, owner)) gridPlacement(grid, owner).columns_before else 0;
 }
 
-// contentWidth of a grid whose columns declare sizes, null for another
+// contentWidth of a grid, from its columns; null when those follow its width
 noinline fn sizedContentWidth(grid: *Element, least: bool, owner: *Frame) ?f64 {
     const style_manager = &owner._style_manager;
     const declared = style_manager.gridTracks(grid);
     const is_placed = isPlaced(grid, owner);
-    if ((declared.sized or is_placed) == false or declared.fill_px > 0) {
-        // repeat(auto-fill) follows the grid's width
+    if (is_placed and declared.fills) {
+        // Where those are placed follows the grid's width
         return null;
     }
-    const count = if (is_placed) gridPlacement(grid, owner).columns else if (declared.flow_column) flowColumnCount(grid, owner) else declared.tracks;
-    if (count > StyleManager.max_sized_columns) {
+    // A repeat(auto-fill) is there once
+    const fill = if (declared.fills) style_manager.gridFill(grid, 0, 0) else 0;
+    const count = @max(1, if (is_placed) gridPlacement(grid, owner).columns else if (declared.flow_column) flowColumnCount(grid, owner) else declared.tracks + fill);
+    if (count > max_sized_columns) {
         return null;
     }
-    var tracks = style_manager.gridColumns(grid, null);
-    shiftColumns(grid, &tracks, owner);
-    const columns: GridColumns = .measure(grid, tracks[0..count], true, owner);
+    const tracks = owner.local_arena.alloc(StyleManager.GridTrack, count) catch return null;
+    style_manager.gridColumns(grid, columnsBefore(grid, owner), fill, null, tracks);
+    const columns = GridColumns.measure(grid, tracks, true, owner) catch return null;
     const gaps = style_manager.gap(grid, .width) * @as(f64, @floatFromInt(count - 1));
-    return columns.contentWidth(least) + gaps;
+    return (columns.contentWidth(least, owner) catch return null) + gaps;
 }
 
 // A grid's columns, sized as CSS Grid §12 does. An fr column holds its
 // content only when another one is sized by its own: measuring every item for
 // a `200px 1fr` isn't worth it.
 const GridColumns = struct {
-    const max = StyleManager.max_sized_columns;
-
     tracks: []const StyleManager.GridTrack,
     // What each column's items ask of it: an auto one's least (their
     // automatic minimum), their min-content and their max-content widths
-    least: [max]f64 = @splat(0),
-    min: [max]f64 = @splat(0),
-    full: [max]f64 = @splat(0),
+    least: []f64,
+    min: []f64,
+    full: []f64,
 
     // `fractions`: whether the fr ones' content is needed too
-    fn measure(grid: *Element, tracks: []const StyleManager.GridTrack, fractions: bool, owner: *Frame) GridColumns {
-        var self: GridColumns = .{ .tracks = tracks };
+    fn measure(grid: *Element, tracks: []const StyleManager.GridTrack, fractions: bool, owner: *Frame) !GridColumns {
+        const arena = owner.local_arena;
+        const self: GridColumns = .{
+            .tracks = tracks,
+            .least = try arena.alloc(f64, tracks.len),
+            .min = try arena.alloc(f64, tracks.len),
+            .full = try arena.alloc(f64, tracks.len),
+        };
+        for ([_][]f64{ self.least, self.min, self.full }) |sizes| {
+            @memset(sizes, 0);
+        }
         const by_content = for (tracks) |track| {
             if (byContent(track) or (fractions and track.max == .fr)) break true;
         } else false;
@@ -6151,9 +6142,9 @@ const GridColumns = struct {
                     continue;
                 }
                 const gaps = gap * @as(f64, @floatFromInt(end - start - 1));
-                self.span(&self.least, start, end, least - gaps);
-                self.span(&self.min, start, end, min - gaps);
-                self.span(&self.full, start, end, full - gaps);
+                self.span(self.least, start, end, least - gaps);
+                self.span(self.min, start, end, min - gaps);
+                self.span(self.full, start, end, full - gaps);
             }
         }
         return self;
@@ -6176,7 +6167,7 @@ const GridColumns = struct {
 
     // Shares what an item needs past the columns it spans between those its
     // content can size: the fr ones if it spans any
-    fn span(self: *const GridColumns, sizes: *[max]f64, start: usize, end: usize, needed: f64) void {
+    fn span(self: *const GridColumns, sizes: []f64, start: usize, end: usize, needed: f64) void {
         var missing = needed;
         var flexible = false;
         for (self.tracks[start..end], sizes[start..end]) |track, size| {
@@ -6200,8 +6191,8 @@ const GridColumns = struct {
     }
 
     // The grid's content width, when that's what sizes it
-    fn contentWidth(self: *const GridColumns, least: bool) f64 {
-        const bases, const limits = self.bounds();
+    fn contentWidth(self: *const GridColumns, least: bool, owner: *Frame) !f64 {
+        const bases, const limits = try self.bounds(owner);
         var total: f64 = 0;
         // Wide enough for each fr column's content at its share
         var fraction: f64 = 0;
@@ -6220,9 +6211,9 @@ const GridColumns = struct {
     }
 
     // Each column's least width, and what it grows to
-    fn bounds(self: *const GridColumns) struct { [max]f64, [max]f64 } {
-        var bases: [max]f64 = @splat(0);
-        var limits: [max]f64 = @splat(0);
+    fn bounds(self: *const GridColumns, owner: *Frame) !struct { []f64, []f64 } {
+        const bases = try owner.local_arena.alloc(f64, self.tracks.len);
+        const limits = try owner.local_arena.alloc(f64, self.tracks.len);
         for (self.tracks, 0..) |track, i| {
             const base = switch (track.min) {
                 .px => |px| px,
@@ -6250,9 +6241,9 @@ const GridColumns = struct {
 
     // The columns' widths in `room`, the grid's less its gaps. `stretch`:
     // whether the auto ones take what's left of it.
-    fn widths(self: *const GridColumns, room: f64, stretch: bool) [max]f64 {
+    fn widths(self: *const GridColumns, room: f64, stretch: bool, owner: *Frame) ![]f64 {
         const count = self.tracks.len;
-        var result, const limits = self.bounds();
+        const result, const limits = try self.bounds(owner);
 
         // Up to their limits, by equal shares
         var free = room - sum(result[0..count]);
@@ -6275,7 +6266,7 @@ const GridColumns = struct {
             }
         }
 
-        if (self.shareFractions(room, &result)) {
+        if (try self.shareFractions(room, result, owner)) {
             return result;
         }
         if (stretch == false) {
@@ -6296,8 +6287,9 @@ const GridColumns = struct {
 
     // Shares what the other columns leave between the fr ones. One whose
     // content is wider than its share keeps that. False without an fr column.
-    fn shareFractions(self: *const GridColumns, room: f64, result: *[max]f64) bool {
-        var frozen: [max]bool = @splat(false);
+    fn shareFractions(self: *const GridColumns, room: f64, result: []f64, owner: *Frame) !bool {
+        const frozen = try owner.local_arena.alloc(bool, result.len);
+        @memset(frozen, false);
         while (true) {
             var left = room;
             var factors: f64 = 0;
@@ -6362,9 +6354,6 @@ fn gridColumnByWalk(item: *Element, grid: *Element, tracks: u32, owner: *Frame) 
     return 0;
 }
 
-// Chrome's limit. Column arithmetic relies on it to fit a u32.
-const max_grid_tracks = 10_000_000;
-
 fn gridPlacement(grid: *Element, owner: *Frame) GridPlacement {
     return owner._style_manager.layout_memo.gridPlacement(grid) orelse placedItems(grid, owner).placement;
 }
@@ -6375,17 +6364,42 @@ fn gridTrackCount(grid: *Element, owner: *Frame) u32 {
     if (isPlaced(grid, owner)) {
         return gridPlacement(grid, owner).columns;
     }
-    return trackCount(grid, owner._style_manager.gridTracks(grid), owner);
+    const tracks = owner._style_manager.gridTracks(grid);
+    if (tracks.fits and tracks.flow_column == false) {
+        const memo = &owner._style_manager.layout_memo;
+        if (memo.getColumnCount(grid)) |count| {
+            return count;
+        }
+        const count = fittedColumns(grid, owner);
+        memo.setColumnCount(grid, count);
+        memo.setFitted(grid, count);
+        return count;
+    }
+    return trackCount(grid, tracks, owner);
+}
+
+/// How many columns a grid with a repeat(auto-fit) keeps: not the empty ones at
+/// its end (CSS Grid 1 §7.2.3.2). Its items follow each other, so those are
+/// past the ones on its first row. TODO: one between two of them goes too.
+pub fn fittedColumns(grid: *Element, owner: *Frame) u32 {
+    const tracks = owner._style_manager.gridTracks(grid);
+    const declared = trackCount(grid, tracks, owner);
+    var count: u32 = @max(1, tracks.tracks);
+    var cells: GridCells = .init(grid, declared, owner);
+    while (cells.next()) |cell| {
+        count = @max(count, cell.column + cell.span);
+        if (count >= declared) {
+            return declared;
+        }
+    }
+    return count;
 }
 
 fn trackCount(grid: *Element, tracks: StyleManager.GridTracks, owner: *Frame) u32 {
     const style_manager = &owner._style_manager;
     var count: u32 = tracks.tracks;
-    if (tracks.fill_px > 0) {
-        const fill: f64 = @floatFromInt(tracks.fill_px);
-        const gap = style_manager.gap(grid, .width);
-        const fits = @floor((innerWidth(grid, owner) + gap) / (fill + gap));
-        count += @intFromFloat(std.math.clamp(fits, 1, max_grid_tracks));
+    if (tracks.fills) {
+        count += style_manager.gridFill(grid, innerWidth(grid, owner), style_manager.gap(grid, .width));
     }
     if (tracks.flow_column) {
         count = @max(count, flowColumnCount(grid, owner));

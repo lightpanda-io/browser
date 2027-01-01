@@ -58,6 +58,8 @@ grid_lines: GridLines = .{},
 sized_columns: [4]?SizedColumns = @splat(null),
 // The same for how many columns a grid-auto-flow: column one has
 column_counts: [4]?ColumnCount = @splat(null),
+// How many columns each grid with a repeat(auto-fit) was last found to have
+fitted: std.AutoHashMapUnmanaged(*Element, u32) = .empty,
 // The last rows read whose items have an `order`, latest first (see OrderedRow)
 ordered_rows: [4]OrderedRow = @splat(.{}),
 // The last grids read whose items are placed, latest first (see PlacedGrid)
@@ -281,9 +283,12 @@ pub const SizedColumns = struct {
     version: usize, // hitVersion: no box moved, no text changed
     grid: *Element,
     columns: Columns,
+    // columns.widths'
+    memory: std.ArrayList(f64) = .empty,
 
     pub const Columns = struct {
-        widths: [StyleManager.max_sized_columns]f64,
+        // Only until other grids' are sized
+        widths: []const f64,
         // What justify-content puts before the first one
         lead: f64,
         // Between two of them: the grid's gap, and justify-content's
@@ -423,10 +428,20 @@ pub fn checkGrids(self: *LayoutMemo) void {
     }
     for (changed_grids[0..len]) |changed| {
         const entry = self.map.getPtr(changed.grid) orelse continue;
-        if (entry.ordered == .yes or layout.startsPlacing(changed.grid, changed.node, sm.frame) == false) {
+        if (entry.ordered == .yes) {
             continue;
         }
-        self.setItemsOrdered(changed.grid, true);
+        if (layout.startsPlacing(changed.grid, changed.node, sm.frame)) {
+            self.setItemsOrdered(changed.grid, true);
+        } else if (self.fitted.get(changed.grid)) |count| {
+            // Its repeat(auto-fit) can keep more columns, or fewer
+            if (layout.fittedColumns(changed.grid, sm.frame) == count) {
+                continue;
+            }
+            self.forgetOffsetsFrom(changed.grid, 0, changed.grid.asNode().flatFirstChild(sm.frame), null);
+        } else {
+            continue;
+        }
         self.dropLayout(changed.grid.asNode(), .{ .widths = true, .heights = true });
     }
 }
@@ -1110,8 +1125,24 @@ pub fn getSizedColumns(self: *LayoutMemo, grid: *Element) ?SizedColumns.Columns 
 
 pub fn setSizedColumns(self: *LayoutMemo, grid: *Element, columns: SizedColumns.Columns) void {
     const saved = &self.sized_columns;
+    // The oldest one's memory
+    var memory: std.ArrayList(f64) = if (saved[saved.len - 1]) |oldest| oldest.memory else .empty;
+    memory.clearRetainingCapacity();
     std.mem.copyBackwards(?SizedColumns, saved[1..], saved[0 .. saved.len - 1]);
-    saved[0] = .{ .version = self.styleManager().hitVersion(), .grid = grid, .columns = columns };
+    saved[0] = null;
+    memory.appendSlice(self.styleManager().arena.allocator(), columns.widths) catch return;
+    saved[0] = .{
+        .version = self.styleManager().hitVersion(),
+        .grid = grid,
+        .columns = .{ .widths = memory.items, .lead = columns.lead, .gap = columns.gap },
+        .memory = memory,
+    };
+}
+
+pub fn setFitted(self: *LayoutMemo, grid: *Element, count: u32) void {
+    self.fitted.put(self.styleManager().arena.allocator(), grid, count) catch {
+        self.unscoped_sizing = true;
+    };
 }
 
 pub fn getColumnCount(self: *LayoutMemo, grid: *Element) ?u32 {

@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- repeat(auto-fill) and (auto-fit), more columns than a few, and [names] for
+     the lines. Every value is Chrome's. -->
+<style>
+  body { margin: 0 }
+  .grid { display: grid; width: 300px }
+  .x { height: 10px }
+  .article { grid-template-columns: [full-start] 20px [main-start] 1fr [main-end] 20px [full-end] }
+  .article > * { grid-column: main }
+  .article > .wide { grid-column: full }
+</style>
+<body></body>
+
+<script>
+  const x = (style = '') => `<div class=x style="${style}"></div>`;
+  const grid = () => document.body.firstElementChild;
+  const read = () => [...document.querySelectorAll('.x')].map((el) => el.getBoundingClientRect()).map((r) => [r.left, r.width]);
+
+  // The [left, width] of the marked boxes
+  function boxes(columns, ...items) {
+    document.body.innerHTML = `<div class=grid style="grid-template-columns: ${columns}">${items.join('')}</div>`;
+    return read();
+  }
+</script>
+
+<script id=auto_fit>
+{
+  const fit = 'repeat(auto-fit, minmax(60px, 1fr))';
+  // Two cards take the whole width, as many as fit when there are enough
+  testing.expectEqual([[0, 150], [150, 150]], boxes(fit, x(), x()));
+  testing.expectEqual([[0, 300]], boxes(fit, x()));
+  testing.expectEqual([[0, 60], [60, 60], [120, 60], [180, 60], [240, 60], [0, 60]], boxes(fit, x(), x(), x(), x(), x(), x()));
+  testing.expectEqual([[0, 60], [60, 60]], boxes('repeat(auto-fill, minmax(60px, 1fr))', x(), x()));
+  testing.expectEqual([[0, 300], [0, 60]], boxes(fit, x('grid-column: 1 / -1'), x()));
+  testing.expectEqual([[0, 50], [50, 125], [175, 125]], boxes(`50px ${fit}`, x(), x(), x()));
+  testing.expectEqual([[0, 150], [150, 150]], boxes('repeat(auto-fit, minmax(min(100%, 90px), 1fr))', x(), x()));
+  testing.expectEqual([[0, 300], [0, 300]], boxes('repeat(auto-fit, minmax(min(100%, 400px), 1fr))', x(), x()));
+
+  boxes(fit, x(), x());
+  grid().insertAdjacentHTML('beforeend', x());
+  testing.expectEqual([[0, 100], [100, 100], [200, 100]], read());
+  grid().firstChild.remove();
+  grid().firstChild.remove();
+  testing.expectEqual([[0, 300]], read());
+}
+</script>
+
+<script id=auto_fill>
+{
+  // A size that doesn't grow
+  testing.expectEqual([[0, 80], [80, 80], [160, 80], [0, 80]], boxes('repeat(auto-fill, 80px)', x(), x(), x(), x()));
+  testing.expectEqual([[0, 40], [40, 60], [100, 40], [140, 60], [200, 40], [240, 60]], boxes('repeat(auto-fill, 40px 60px)', x(), x(), x(), x(), x(), x()));
+  testing.expectEqual([[0, 75], [75, 75]], boxes('repeat(auto-fill, 25%)', x(), x()));
+  testing.expectEqual([[0, 80], [80, 80]], boxes('repeat(auto-fill, minmax(5em, 1fr))', x(), x()).map(([left, width]) => [Math.min(left, 80), Math.min(width, 80)]));
+  testing.expectEqual([[0, 100], [100, 50], [150, 50], [200, 50], [250, 50], [0, 100]], boxes('100px repeat(auto-fill, 50px)', x(), x(), x(), x(), x(), x()));
+}
+</script>
+
+<script id=many>
+{
+  const lefts = (columns, count) => boxes(columns, ...Array(count).fill(x())).map(([left]) => left);
+  testing.expectEqual([0, 25, 50, 75, 100, 125, 150, 175, 200, 225, 0], lefts('repeat(10, 25px)', 11));
+  testing.expectEqual([0, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240, 260, 280, 0], lefts('60px repeat(12, 1fr)', 14));
+  testing.expectEqual([0, 30, 40, 70, 80, 110, 120, 150, 160, 190, 0], lefts('repeat(5, 30px 10px)', 11));
+}
+</script>
+
+<script id=line_names>
+{
+  // The text of an article, and what goes past it
+  document.body.innerHTML = `<div class="grid article">${x()}<div class="x wide"></div>${x('grid-column: full-start / main-end')}</div>`;
+  testing.expectEqual([[20, 260], [0, 300], [0, 280]], read());
+
+  const named = '[x] 50px [x y] 60px [x] 1fr [y]';
+  testing.expectEqual([[0, 50]], boxes(named, x('grid-column: x')));
+  testing.expectEqual([[50, 60]], boxes(named, x('grid-column: x 2')));
+  testing.expectEqual([[110, 190]], boxes(named, x('grid-column: x -1')));
+  testing.expectEqual([[0, 50]], boxes(named, x('grid-column: x / y')));
+  testing.expectEqual([[0, 300]], boxes(named, x('grid-column: x / y 2')));
+  testing.expectEqual([[80, 60]], boxes('repeat(3, [a] 60px [b] 20px)', x('grid-column: a 2')));
+  // From the end, past a repeat(auto-fill)
+  testing.expectEqual([[250, 50]], boxes('repeat(auto-fill, 50px) [last] 50px', x('grid-column: last')));
+
+  document.body.innerHTML = `<div class=grid style="grid-template-rows: [top] 30px [low] 40px">${x('grid-row: low')}${x()}</div>`;
+  testing.expectEqual(30, grid().firstChild.getBoundingClientRect().top);
+  // An area names its lines
+  document.body.innerHTML = `<div class=grid style="grid-template: 'a b c' / 50px 100px 150px">${x('grid-column: b-start / c-end')}</div>`;
+  testing.expectEqual([[50, 250]], read());
+}
+</script>
