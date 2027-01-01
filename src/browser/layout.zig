@@ -23,6 +23,7 @@ const log = lp.log;
 const Frame = @import("Frame.zig");
 const LayoutMemo = @import("LayoutMemo.zig");
 const GridPlacement = @import("GridPlacement.zig");
+const GridRows = @import("GridRows.zig");
 const StyleManager = @import("StyleManager.zig");
 
 const Node = @import("webapi/Node.zig");
@@ -1469,7 +1470,7 @@ noinline fn findOrder(container: *Element, owner: *Frame) bool {
 fn needsPlacing(grid: *Element, owner: *Frame) bool {
     const style_manager = &owner._style_manager;
     const auto = style_manager.gridAuto(grid);
-    if (auto.by_column and auto.rows > 1) {
+    if (auto.rows > 1 or auto.sized_rows) {
         return true;
     }
     var items: Items(.{ .through = true, .generated = true }) = .init(grid, owner);
@@ -1658,75 +1659,75 @@ fn placedCell(item: *Element, grid: *Element, owner: *Frame) GridPlacement.Cell 
     return .{};
 }
 
-// The height of each row of a placed grid: its items', what one that spans
-// several needs past them being shared between those (CSS Grid 1 §12.5).
-// TODO: grid-template-rows and grid-auto-rows.
-fn rowHeights(grid: *Element, placed: *const PlacedItems, owner: *Frame) ![]f64 {
+const PlacedRows = struct {
+    heights: []f64,
+    // The grid's content height
+    total: f64,
+};
+
+// The height of each row of a placed grid (see GridRows), in the grid's
+// height when that's definite.
+fn placedRows(grid: *Element, placed: *const PlacedItems, owner: *Frame) !PlacedRows {
+    const style_manager = &owner._style_manager;
     const arena = owner.local_arena;
-    const gap = owner._style_manager.gap(grid, .height);
-    const rows = try arena.alloc(f64, placed.placement.rows);
-    @memset(rows, 0);
-    // Those an item was sized in: the others take all that a larger one needs
-    const filled = try arena.alloc(bool, rows.len);
-    @memset(filled, false);
-    const heights = try arena.alloc(f64, placed.items.len);
-    var widest: u32 = 1;
-    for (placed.items, heights) |*item, *height| {
-        height.* = switch (item.item) {
-            .el => |el| blk: {
+    const items = try arena.alloc(GridRows.Item, placed.items.len);
+    for (placed.items, items) |*from, *item| {
+        item.* = .{ .row = from.cell.row, .rows = from.cell.rows, .height = undefined, .least = undefined };
+        switch (from.item) {
+            .el => |el| {
                 const above, const below = blockMargins(el, owner);
-                break :blk above + boxHeight(el, owner) + below;
-            },
-            .text => |text| textHeight(grid, text.first, GridArea.ofCell(item.cell, grid, placed.placement.columns, owner).width, owner),
-            .generated => |*box| outerOf(grid, box.*, owner),
-        };
-        if (item.cell.rows == 1) {
-            rows[item.cell.row] = @max(rows[item.cell.row], height.*);
-            filled[item.cell.row] = true;
-        } else {
-            widest = @max(widest, item.cell.rows);
-        }
-    }
-    // Those of one span together, before the larger ones
-    var more: []f64 = &.{};
-    var span: u32 = 1;
-    while (span < widest) {
-        var next = widest;
-        for (placed.items) |item| {
-            if (item.cell.rows > span) {
-                next = @min(next, item.cell.rows);
-            }
-        }
-        span = next;
-        if (more.len == 0) {
-            more = try arena.alloc(f64, rows.len);
-        }
-        @memset(more, 0);
-        for (placed.items, heights) |item, height| {
-            if (item.cell.rows != span) {
+                item.height = above + boxHeight(el, owner) + below;
+                item.least = item.height;
+                if (el.getElementAxis(owner, .height).explicit) {
+                    item.capped = false;
+                } else if (hasMinHeight(el, owner) or style_manager.overflowClipAxes(el).y) {
+                    const edges: Edges = .of(el, .height, true, owner);
+                    item.least = above + clampHeight(el, edges.total, edges, owner) + below;
+                }
                 continue;
-            }
-            const spanned = rows[item.cell.row..][0..span];
-            const missing = height - sum(spanned) - gap * @as(f64, @floatFromInt(span - 1));
-            const all_filled = std.mem.findScalar(bool, filled[item.cell.row..][0..span], false) == null;
-            var count: f64 = 0;
-            for (filled[item.cell.row..][0..span]) |is_filled| {
-                if (is_filled == all_filled) count += 1;
-            }
-            for (more[item.cell.row..][0..span], filled[item.cell.row..][0..span]) |*m, is_filled| {
-                if (is_filled == all_filled) m.* = @max(m.*, missing / count);
-            }
+            },
+            .text => |text| item.height = textHeight(grid, text.first, GridArea.ofCell(from.cell, grid, placed.placement.columns, owner).width, owner),
+            .generated => |*box| item.height = outerOf(grid, box.*, owner),
         }
-        for (rows, more) |*row, m| {
-            row.* += m;
-        }
-        for (placed.items) |item| {
-            if (item.cell.rows == span) {
-                @memset(filled[item.cell.row..][0..span], true);
-            }
-        }
+        item.least = item.height;
     }
-    return rows;
+
+    const before = placed.placement.rows_before;
+    const tracks = try arena.alloc(StyleManager.GridTrack, placed.placement.rows);
+    const gap = style_manager.gap(grid, .height);
+    const space = if (style_manager.gridAuto(grid).sized_rows) ownInnerHeight(grid, owner) else null;
+    style_manager.gridRows(grid, before, space, tracks);
+    var rows: GridRows = try .init(arena, tracks, items, gap);
+    const heights = try rows.sizes(space);
+    const total = rows.total(heights);
+    const has_percent = style_manager.gridRowsPercent(grid);
+    if (space != null or (has_percent == false and rows.hasFractions() == false)) {
+        return .{ .heights = heights, .total = total };
+    }
+
+    // Now that they give the grid its height, percentages are of it, and the
+    // fr rows fill it: its min-height, and no more than its max-height
+    const limits = heightLimits(grid, owner);
+    const edges: Edges = .of(grid, .height, true, owner);
+    var height = total;
+    if (limits.max) |max| {
+        height = @min(height, edges.inner(edges.outer(max)));
+    }
+    if (limits.min) |min| {
+        height = @max(height, edges.inner(edges.outer(min)));
+    }
+    if (has_percent) {
+        style_manager.gridRows(grid, before, height, tracks);
+        rows = try .init(arena, tracks, items, gap);
+    }
+    const filled = try rows.sizes(height);
+    return .{ .heights = filled, .total = if (height < total) @max(height, rows.total(filled)) else height };
+}
+
+// A box's content height when it's definite, for its content to read: a change
+// to it drops what that made of it (see LayoutMemo.dropReaders)
+fn ownInnerHeight(self: *Element, owner: *Frame) ?f64 {
+    return definiteInnerHeight(self, self, .percent, owner);
 }
 
 // The height of a grid's run of text from `first`, in a column that wide
@@ -1745,9 +1746,8 @@ fn textHeight(grid: *Element, first: *Node, width: f64, owner: *Frame) f64 {
 
 noinline fn placedHeight(grid: *Element, owner: *Frame) f64 {
     const placed = placedItems(grid, owner);
-    const rows = rowHeights(grid, &placed, owner) catch return 0;
-    const gaps: f64 = @floatFromInt(rows.len -| 1);
-    return sum(rows) + owner._style_manager.gap(grid, .height) * gaps;
+    const rows = placedRows(grid, &placed, owner) catch return 0;
+    return rows.total;
 }
 
 // boxOffset in a placed grid: caches the offsets of all its children (see
@@ -1756,7 +1756,8 @@ noinline fn placeInCells(self: *Element, grid: *Element, start: f64, owner: *Fra
     const style_manager = &owner._style_manager;
     const memo = &style_manager.layout_memo;
     const placed = placedItems(grid, owner);
-    const rows = rowHeights(grid, &placed, owner) catch return start;
+    const sized = placedRows(grid, &placed, owner) catch return start;
+    const rows = sized.heights;
     // Each one's height becomes its top
     const gap = style_manager.gap(grid, .height);
     var top: f64 = start;

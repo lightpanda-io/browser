@@ -5540,7 +5540,7 @@ pub fn itemOrder(self: *StyleManager, el: *Element) i32 {
 
 fn reorders(id: properties.Id) bool {
     return switch (id) {
-        .order, .grid, .@"grid-template", .@"grid-template-areas", .@"grid-template-rows", .@"grid-auto-flow" => true,
+        .order, .grid, .@"grid-template", .@"grid-template-areas", .@"grid-template-rows", .@"grid-auto-rows", .@"grid-auto-flow" => true,
         .@"grid-area", .@"grid-row", .@"grid-row-start", .@"grid-row-end", .@"grid-column", .@"grid-column-start", .@"grid-column-end" => true,
         else => false,
     };
@@ -6620,15 +6620,48 @@ fn columnNeedsPlacing(self: *StyleManager, lines: GridLines, grid: *Element) boo
 pub const GridAuto = struct {
     // The rows it declares
     rows: u32,
+    // Whether its rows have sizes (see gridRows)
+    sized_rows: bool,
     by_column: bool,
     dense: bool,
 };
 
 pub fn gridAuto(self: *StyleManager, el: *Element) GridAuto {
     self.assertOwns(el);
-    self.rebuildIfDirty() catch return .{ .rows = 0, .by_column = false, .dense = false };
+    self.rebuildIfDirty() catch return .{ .rows = 0, .sized_rows = false, .by_column = false, .dense = false };
     const grid = self.gridProps(el);
-    return .{ .rows = @max(grid.rows, grid.area_rows), .by_column = grid.flow_column, .dense = grid.dense };
+    return .{ .rows = @max(grid.rows, grid.area_rows), .sized_rows = grid.sized_rows or grid.sized_auto_rows, .by_column = grid.flow_column, .dense = grid.dense };
+}
+
+/// The sizes of a grid's rows, `before` of them implicit ones before the first
+/// it declares. A percentage is of `height`, or auto without one.
+pub fn gridRows(self: *StyleManager, el: *Element, before: u32, height: ?f64, result: []GridTrack) void {
+    const auto = self.gridAuto(el);
+    if (auto.sized_rows == false) {
+        @memset(result, .{});
+        return;
+    }
+    const template = self.gridTemplate(el);
+    const declared = template.rows.count();
+    for (result, 0..) |*track, i| {
+        const row = @as(i64, @intCast(i)) - before;
+        const size = if (row >= 0 and row < declared)
+            template.rows.at(@intCast(row))
+        else
+            // The ones after the declared rows go through grid-auto-rows' list
+            // from its start, the ones before from its end
+            template.auto_rows.at(if (row < 0) row else row - declared);
+        track.* = self.gridTrack(el, size, height);
+    }
+}
+
+/// Whether a percentage is among those
+pub fn gridRowsPercent(self: *StyleManager, el: *Element) bool {
+    if (self.gridAuto(el).sized_rows == false) {
+        return false;
+    }
+    const template = self.gridTemplate(el);
+    return template.rows.hasPercent() or template.auto_rows.hasPercent();
 }
 
 pub fn isGrid(self: *StyleManager, el: *Element) bool {
@@ -12440,7 +12473,7 @@ pub const Container = struct {
 pub const Grid = struct {
     pub const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis", "flex-grow", "flex-shrink", "order", "grid-template-rows", "grid-row", "grid-row-start", "grid-row-end" };
+        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis", "flex-grow", "flex-shrink", "order", "grid-template-rows", "grid-auto-rows", "grid-row", "grid-row-start", "grid-row-end" };
         const reaches = [_]Reach.Field{};
 
         tracks: ?u8 = null,
@@ -12450,6 +12483,9 @@ pub const Grid = struct {
         area_columns: ?u8 = null,
         area_rows: ?u8 = null,
         rows: ?u8 = null,
+        // Whether GridTemplate has sizes for them
+        sized_rows: ?bool = null,
+        sized_auto_rows: ?bool = null,
         // Whether the lines have [names], which aren't read
         column_names: ?bool = null,
         row_names: ?bool = null,
@@ -12478,7 +12514,7 @@ pub const Grid = struct {
         // Whether it can put an item elsewhere than after the one before it
         // (see layout.hasOrder)
         fn places(self: *const Declared) bool {
-            inline for (.{ "area_columns", "dense", "column_start", "column_end", "column_span", "row_start", "row_end", "row_span" }) |field| {
+            inline for (.{ "area_columns", "dense", "sized_rows", "sized_auto_rows", "column_start", "column_end", "column_span", "row_start", "row_end", "row_span" }) |field| {
                 if (@field(self, field)) |value| {
                     if (if (@TypeOf(value) == bool) value else value != 0) {
                         return true;
@@ -12525,8 +12561,11 @@ pub const Grid = struct {
                     self.dense = hasKeyword(value, "dense");
                     const template: GridTemplate.Shorthand = .parse(value);
                     self.setAreas(template.rows);
-                    if (self.area_rows == 0 and hasKeyword(template.rows, "auto-flow") == false) {
+                    if (hasKeyword(template.rows, "auto-flow") == false) {
                         self.setRows(template.rows);
+                    }
+                    if (id == .grid) {
+                        self.sized_auto_rows = GridTemplate.Rows.autoFlow(template.rows).isSized();
                     }
                     const columns = template.columns orelse return;
                     if (hasKeyword(columns, "auto-flow")) {
@@ -12537,6 +12576,7 @@ pub const Grid = struct {
                 },
                 .@"grid-template-columns" => self.setColumns(value),
                 .@"grid-template-rows" => self.setRows(value),
+                .@"grid-auto-rows" => self.sized_auto_rows = GridTemplate.Rows.parse(value).isSized(),
                 .@"grid-template-areas" => self.setAreas(value),
                 .@"grid-auto-flow" => {
                     self.flow_column = hasKeyword(value, "column");
@@ -12609,7 +12649,9 @@ pub const Grid = struct {
         }
 
         fn setRows(self: *Declared, value: []const u8) void {
-            self.rows = trackCount(value).tracks;
+            // Those with areas are counted by them
+            self.rows = if (std.mem.findAny(u8, value, "\"'") == null) trackCount(value).tracks else 0;
+            self.sized_rows = GridTemplate.Rows.parse(value).isSized();
             self.row_names = std.mem.findScalar(u8, value, '[') != null;
         }
 
@@ -12752,13 +12794,15 @@ pub const Grid = struct {
         }
     };
 
-    const Computed = packed struct(u391) {
+    const Computed = packed struct(u393) {
         tracks: u8 = 0,
         fill_px: u16 = 0,
         sized: bool = false,
         area_columns: u8 = 0,
         area_rows: u8 = 0,
         rows: u8 = 0,
+        sized_rows: bool = false,
+        sized_auto_rows: bool = false,
         column_names: bool = false,
         row_names: bool = false,
         flow_column: bool = false,
@@ -12796,13 +12840,15 @@ pub const GridTemplate = struct {
 
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-columns" };
+        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-columns", "grid-template-rows", "grid-auto-rows" };
         const reaches = [_]Reach.Field{};
 
         columns: ?Columns = null,
         areas: ?Areas = null,
         // The first one, when it's a list
         auto_columns: ?Track = null,
+        rows: ?Rows = null,
+        auto_rows: ?Rows = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
@@ -12810,12 +12856,16 @@ pub const GridTemplate = struct {
                     const template: Shorthand = .parse(value);
                     self.areas = .parse(template.rows);
                     self.columns = .parse(template.columns orelse "none");
+                    self.rows = .parse(template.rows);
                     if (id == .grid) {
                         self.auto_columns = autoFlowTrack(template.columns orelse "");
+                        self.auto_rows = .autoFlow(template.rows);
                     }
                 },
                 .@"grid-template-columns" => self.columns = .parse(value),
                 .@"grid-template-areas" => self.areas = .parse(value),
+                .@"grid-template-rows" => self.rows = .parse(value),
+                .@"grid-auto-rows" => self.auto_rows = .parse(value),
                 .@"grid-auto-columns" => {
                     var it: TrackIterator = .{ .value = value };
                     self.auto_columns = Track.parse(it.next() orelse "") orelse .{};
@@ -12843,6 +12893,79 @@ pub const GridTemplate = struct {
         columns: Columns = .{},
         areas: Areas = .{},
         auto_columns: Track = .{},
+        rows: Rows = .{},
+        auto_rows: Rows = .{},
+    };
+
+    // A list of rows: `list`, `times` over
+    const Rows = struct {
+        list: Columns = .{},
+        times: u8 = 1,
+
+        fn parse(value: []const u8) Rows {
+            if (std.mem.findAny(u8, value, "\"'") != null) {
+                return .{ .list = withAreas(value) };
+            }
+            var it: TrackIterator = .{ .value = value };
+            const first = it.next() orelse return .{};
+            if (it.next() == null) {
+                if (arguments(first, "repeat")) |args| {
+                    const comma = std.mem.findScalar(u8, args, ',') orelse return .{};
+                    const times = std.mem.trim(u8, args[0..comma], &std.ascii.whitespace);
+                    // Once for auto-fill and auto-fit: how many fit isn't known
+                    return .{ .list = .parse(args[comma + 1 ..]), .times = std.fmt.parseInt(u8, times, 10) catch 1 };
+                }
+            }
+            return .{ .list = .parse(value) };
+        }
+
+        // The size after each row's areas, auto without one
+        fn withAreas(value: []const u8) Columns {
+            var rows: Columns = .{};
+            var rest = value;
+            while (std.mem.findAny(u8, rest, "\"'")) |open| {
+                const close = std.mem.findScalarPos(u8, rest, open + 1, rest[open]) orelse break;
+                rest = rest[close + 1 ..];
+                if (rows.len == max_columns) {
+                    return .{};
+                }
+                const end = std.mem.findAny(u8, rest, "\"'") orelse rest.len;
+                var it: TrackIterator = .{ .value = rest[0..end] };
+                rows.tracks[rows.len] = Track.parse(it.next() orelse "auto") orelse .{};
+                rows.len += 1;
+            }
+            return rows;
+        }
+
+        // Those after the grid shorthand's `auto-flow [dense]`, none without
+        fn autoFlow(value: []const u8) Rows {
+            const keyword = std.ascii.findIgnoreCase(value, "auto-flow") orelse return .{};
+            const rest = std.mem.trimStart(u8, value[keyword + "auto-flow".len ..], &std.ascii.whitespace);
+            return parse(if (std.ascii.startsWithIgnoreCase(rest, "dense")) rest["dense".len..] else rest);
+        }
+
+        fn count(self: *const Rows) u32 {
+            return @as(u32, self.list.len) * self.times;
+        }
+
+        // Row `i`, the list going on both ways
+        fn at(self: *const Rows, i: i64) Track {
+            return if (self.list.len == 0) .{} else self.list.tracks[@intCast(@mod(i, self.list.len))];
+        }
+
+        fn isSized(self: *const Rows) bool {
+            for (self.list.tracks[0..self.list.len]) |track| {
+                if (track.min.kind != .auto or track.max.kind != .auto) return true;
+            }
+            return false;
+        }
+
+        fn hasPercent(self: *const Rows) bool {
+            for (self.list.tracks[0..self.list.len]) |track| {
+                if (track.min.length.percentage() != null or track.max.length.percentage() != null) return true;
+            }
+            return false;
+        }
     };
 
     // `rows / columns`, the rows holding the areas' strings
@@ -18317,6 +18440,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.row { display: grid; grid-template-areas: "a b" "a c"; grid-auto-columns: 20px } .on.row { grid-auto-flow: column dense; grid-template-rows: auto auto }
         \\.same { grid-area: 1 / 1 } .wide { grid-column: span 3 } .ib { display: contents } .on { grid-row: 2; margin: 2px 0 } .same + .on { grid-area: c }
         \\.abs { position: absolute } .hid { display: none } .box::after { content: ""; grid-row: 1; height: 7px } .on > .box { display: inline-grid } .blk + .same { order: -1 }
+        ,
+        // Grids whose rows have sizes, in heights that come from around them
+        \\.blk { min-height: 10px } .tall { height: 30px; grid-row: span 2 } .box { display: grid; height: 200px; grid-template-rows: auto 1fr 20%; gap: 3px 5px }
+        \\.row { display: grid; min-height: 90px; grid-auto-rows: minmax(15px, auto) 2fr } .on.row { height: 50%; grid-template-rows: 1fr fit-content(12px) }
+        \\.same { display: flex; height: 120px } .wide { min-height: 0; grid-column: 2 } .ib { display: contents } .on { margin: 2px 0 } .same + .on { display: flex; flex-direction: column; height: 150px }
+        \\.abs { position: absolute; top: 2px; bottom: 9px } .hid { display: none } .on > .box { flex: 1; height: auto } .wide > .row { max-height: 40px } .blk + .same { height: 25% }
         ,
         // Grids whose items, text, ::before and ::after are in one flow of cells
         \\.blk { height: 10px } .tall { height: 30px; width: 90px } .same { display: contents } .on { display: contents; font-size: 20px }

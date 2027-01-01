@@ -719,7 +719,7 @@ pub fn setCacheItemHeight(self: *LayoutMemo, el: *Element, height: f64, content:
         return;
     }
     const entry = self.layoutEntry(el) orelse return;
-    if (content and entry.heights.read) {
+    if (entry.heights.read and (content or entry.ordered == .yes)) {
         self.dropReaders(el);
     }
     if (self.styleManager().visibilityProps(el).display == .flex) {
@@ -1515,7 +1515,8 @@ fn dropReaders(self: *LayoutMemo, el: *Element) void {
         // between) from el
         self.dropReaders(child);
     }
-    if (moved) {
+    // A placed grid's rows can follow its own height (see layout.placedRows)
+    if (moved or entry.ordered == .yes) {
         self.forgetOffsetsFrom(el, 0, el.asNode().flatFirstChild(sm.frame), null);
     }
 }
