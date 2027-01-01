@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<div id="box"><x-edit id="ce" foo="1"></x-edit></div>
+<script>
+  let log = [];
+  customElements.define('x-edit', class extends HTMLElement {
+    static observedAttributes = ['foo'];
+    attributeChangedCallback(name, old, value) { log.push(`attr:${old}>${value}`); }
+    disconnectedCallback() { log.push('disconnected'); }
+  });
+  let records = [];
+  const observer = new MutationObserver((r) => records.push(...r));
+  observer.observe(document.getElementById('box'), { attributes: true, childList: true, subtree: true });
+  log = [];
+
+  function takeLog() {
+    // Some records may not be delivered yet
+    records.push(...observer.takeRecords());
+    const types = new Set(records.map((r) => r.type));
+    const out = [...log, `records:${[...types].join()}`].join(' ');
+    log = [];
+    records = [];
+    return out;
+  }
+</script>

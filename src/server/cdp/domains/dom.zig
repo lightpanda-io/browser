@@ -59,6 +59,10 @@ pub fn processMessage(cmd: *CDP.Command) !void {
         setFileInputFiles,
         focus,
         getNodeForLocation,
+        getAttributes,
+        setAttributeValue,
+        removeAttribute,
+        setOuterHTML,
     }, cmd.input.action) orelse return error.UnknownMethod;
 
     switch (action) {
@@ -82,6 +86,10 @@ pub fn processMessage(cmd: *CDP.Command) !void {
         .setFileInputFiles => return setFileInputFiles(cmd),
         .focus => return focus(cmd),
         .getNodeForLocation => return getNodeForLocation(cmd),
+        .getAttributes => return getAttributes(cmd),
+        .setAttributeValue => return setAttributeValue(cmd),
+        .removeAttribute => return removeAttribute(cmd),
+        .setOuterHTML => return setOuterHTML(cmd),
     }
 }
 
@@ -780,6 +788,94 @@ fn focus(cmd: *CDP.Command) !void {
     return cmd.sendResult(null, .{});
 }
 
+// https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-getAttributes
+// Names and values interleaved, as in a node's `attributes`.
+fn getAttributes(cmd: *CDP.Command) !void {
+    const params = (try cmd.params(struct {
+        nodeId: NodeRegistry.Id,
+    })) orelse return error.InvalidParams;
+
+    const element = try elementOf(cmd, params.nodeId);
+    const entries = element.attributeEntries();
+    const attributes = try cmd.arena.alloc([]const u8, entries.len * 2);
+    for (entries, 0..) |*attr, i| {
+        attributes[i * 2] = attr.name();
+        attributes[i * 2 + 1] = attr.value();
+    }
+    return cmd.sendResult(.{ .attributes = attributes }, .{});
+}
+
+// https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-setAttributeValue
+fn setAttributeValue(cmd: *CDP.Command) !void {
+    const params = (try cmd.params(struct {
+        nodeId: NodeRegistry.Id,
+        name: []const u8,
+        value: []const u8,
+    })) orelse return error.InvalidParams;
+
+    const element = try elementOf(cmd, params.nodeId);
+    const frame = try elementFrame(cmd, element);
+    {
+        const ce_checkpoint = frame._ce_reactions.push();
+        defer frame._ce_reactions.popAndInvoke(ce_checkpoint, frame);
+        element.setAttribute(.wrap(params.name), .wrap(params.value), frame) catch |err| switch (err) {
+            error.InvalidCharacterError => return cmd.sendError(-32000, "Invalid attribute name", .{}),
+            else => return err,
+        };
+    }
+    return cmd.sendResult(null, .{});
+}
+
+// https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-removeAttribute
+fn removeAttribute(cmd: *CDP.Command) !void {
+    const params = (try cmd.params(struct {
+        nodeId: NodeRegistry.Id,
+        name: []const u8,
+    })) orelse return error.InvalidParams;
+
+    const element = try elementOf(cmd, params.nodeId);
+    const frame = try elementFrame(cmd, element);
+    {
+        const ce_checkpoint = frame._ce_reactions.push();
+        defer frame._ce_reactions.popAndInvoke(ce_checkpoint, frame);
+        try element.removeAttribute(.wrap(params.name), frame);
+    }
+    return cmd.sendResult(null, .{});
+}
+
+// https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-setOuterHTML
+// The element is replaced as by its outerHTML setter: the nodes parsed from
+// the markup take its place, and its nodeId no longer reaches the page.
+fn setOuterHTML(cmd: *CDP.Command) !void {
+    const params = (try cmd.params(struct {
+        nodeId: NodeRegistry.Id,
+        outerHTML: []const u8,
+    })) orelse return error.InvalidParams;
+
+    const element = try elementOf(cmd, params.nodeId);
+    const frame = try elementFrame(cmd, element);
+    {
+        const ce_checkpoint = frame._ce_reactions.push();
+        defer frame._ce_reactions.popAndInvoke(ce_checkpoint, frame);
+        try element.setOuterHTML(params.outerHTML, frame);
+    }
+    return cmd.sendResult(null, .{});
+}
+
+// The element a command's nodeId names
+fn elementOf(cmd: *CDP.Command, node_id: NodeRegistry.Id) !*DOMNode.Element {
+    const target = try cmd.target();
+    const node = try getNode(cmd.arena, target, cmd.routing_session_id, node_id, null, null);
+    return node.dom.is(DOMNode.Element) orelse error.NodeIsNotAnElement;
+}
+
+// The frame to edit an element with: its own, so that the observers and the
+// custom elements of an iframe see the change.
+fn elementFrame(cmd: *CDP.Command, element: *const DOMNode.Element) !*Frame {
+    const main_frame = (try cmd.target()).mainFrame() orelse return error.FrameNotLoaded;
+    return element.ownerFrame(main_frame) orelse main_frame;
+}
+
 // https://chromedevtools.github.io/devtools-protocol/tot/DOM/#method-getNodeForLocation
 fn getNodeForLocation(cmd: *CDP.Command) !void {
     const params = (try cmd.params(struct {
@@ -1042,6 +1138,77 @@ test "cdp.dom: scrollIntoViewIfNeeded scrolls the containers the node is in" {
 
     try testing.expect((try ls.local.compileAndRun("list.scrollTop > 0 && window.scrollY === 0", null)).isTrue());
     try testing.expect((try ls.local.compileAndRun("document.elementFromPoint(" ++ rect ++ ".x + 1, " ++ rect ++ ".y + 1) === far", null)).isTrue());
+}
+
+test "cdp.dom: getAttributes, setAttributeValue, removeAttribute and setOuterHTML" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-A", .url = "cdp/dom_attributes.html" });
+
+    try ctx.processMessage(.{ .id = 1, .method = "DOM.performSearch", .params = .{ .query = "#box" } });
+    try ctx.expectSentResult(.{ .searchId = "0", .resultCount = 1 }, .{ .id = 1 });
+    try ctx.processMessage(.{ .id = 2, .method = "DOM.getSearchResults", .params = .{ .searchId = "0", .fromIndex = 0, .toIndex = 1 } });
+    try ctx.expectSentResult(.{ .nodeIds = &.{1} }, .{ .id = 2 });
+
+    try ctx.processMessage(.{ .id = 3, .method = "DOM.getAttributes", .params = .{ .nodeId = 1 } });
+    try ctx.expectSentResult(.{ .attributes = &.{ "id", "box", "class", "a", "data-x", "1" } }, .{ .id = 3 });
+
+    // An existing attribute keeps its place, a new one goes last
+    try ctx.processMessage(.{ .id = 4, .method = "DOM.setAttributeValue", .params = .{ .nodeId = 1, .name = "data-x", .value = "2" } });
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try ctx.processMessage(.{ .id = 5, .method = "DOM.setAttributeValue", .params = .{ .nodeId = 1, .name = "title", .value = "a longer title value" } });
+    try ctx.expectSentResult(null, .{ .id = 5 });
+    try ctx.processMessage(.{ .id = 6, .method = "DOM.setAttributeValue", .params = .{ .nodeId = 1, .name = "1 bad", .value = "x" } });
+    try ctx.expectSentError(-32000, "Invalid attribute name", .{ .id = 6 });
+
+    try ctx.processMessage(.{ .id = 7, .method = "DOM.removeAttribute", .params = .{ .nodeId = 1, .name = "class" } });
+    try ctx.expectSentResult(null, .{ .id = 7 });
+    // Removing one that isn't there is no error, as in Chrome
+    try ctx.processMessage(.{ .id = 8, .method = "DOM.removeAttribute", .params = .{ .nodeId = 1, .name = "missing" } });
+    try ctx.expectSentResult(null, .{ .id = 8 });
+
+    try ctx.processMessage(.{ .id = 9, .method = "DOM.getAttributes", .params = .{ .nodeId = 1 } });
+    try ctx.expectSentResult(.{ .attributes = &.{ "id", "box", "data-x", "2", "title", "a longer title value" } }, .{ .id = 9 });
+
+    // The page's own DOM sees the changes
+    try ctx.processMessage(.{ .id = 10, .method = "Runtime.evaluate", .params = .{ .expression = "document.querySelector('#box').title + ',' + document.querySelector('#box').className", .returnByValue = true } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "a longer title value," } }, .{ .id = 10 });
+
+    try ctx.processMessage(.{ .id = 11, .method = "DOM.setOuterHTML", .params = .{ .nodeId = 1, .outerHTML = "<section id=\"new\">x</section><i></i>" } });
+    try ctx.expectSentResult(null, .{ .id = 11 });
+    try ctx.processMessage(.{ .id = 12, .method = "Runtime.evaluate", .params = .{ .expression = "[!!document.querySelector('#box'), document.body.firstElementChild.outerHTML, document.body.children.length].join()", .returnByValue = true } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "false,<section id=\"new\">x</section>,3" } }, .{ .id = 12 });
+}
+
+test "cdp.dom: attribute and outerHTML edits run the reactions of the element's own frame" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-A", .url = "cdp/dom_edit_iframe.html" });
+    const target = try testing.firstTarget(bc);
+    const main = target.mainFrame().?;
+    const child = main.child_frames.items[0];
+
+    const element = child.window._document.getElementById("ce").?;
+    const node = try target.node_registry.register(element.asNode());
+    const take_log = "document.querySelector('iframe').contentWindow.takeLog()";
+
+    // The callback has run when the reply is sent
+    try ctx.processMessage(.{ .id = 1, .method = "DOM.setAttributeValue", .params = .{ .nodeId = node.id, .name = "foo", .value = "2" } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try ctx.processMessage(.{ .id = 2, .method = "Runtime.evaluate", .params = .{ .expression = take_log, .returnByValue = true } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "attr:1>2 records:attributes" } }, .{ .id = 2 });
+
+    try ctx.processMessage(.{ .id = 3, .method = "DOM.removeAttribute", .params = .{ .nodeId = node.id, .name = "foo" } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try ctx.processMessage(.{ .id = 4, .method = "Runtime.evaluate", .params = .{ .expression = take_log, .returnByValue = true } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "attr:2>null records:attributes" } }, .{ .id = 4 });
+
+    try ctx.processMessage(.{ .id = 5, .method = "DOM.setOuterHTML", .params = .{ .nodeId = node.id, .outerHTML = "<p>new</p>" } });
+    try ctx.expectSentResult(null, .{ .id = 5 });
+    try ctx.processMessage(.{ .id = 6, .method = "Runtime.evaluate", .params = .{ .expression = take_log, .returnByValue = true } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "disconnected records:childList" } }, .{ .id = 6 });
 }
 
 test "cdp.dom: focus errors on an element that can't take focus" {
