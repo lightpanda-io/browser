@@ -1510,7 +1510,19 @@ pub fn startsPlacing(grid: *Element, changed: ?*Node, owner: *Frame) bool {
 // Whether `grid` is one, and its items are placed
 fn isPlaced(grid: *Element, owner: *Frame) bool {
     const style_manager = &owner._style_manager;
-    return style_manager.mayOrder() and findOrder(grid, owner) and style_manager.isGrid(grid);
+    if (style_manager.mayOrder() == false) {
+        return false;
+    }
+    // A walk of its items asks again for each
+    const memo = &style_manager.layout_memo;
+    if (memo.isPlain(grid)) {
+        return false;
+    }
+    if (findOrder(grid, owner) and style_manager.isGrid(grid)) {
+        return true;
+    }
+    memo.setPlain(grid);
+    return false;
 }
 
 // The grid that places el (see isPlaced), when it's one of its items
@@ -1864,11 +1876,14 @@ fn gridItemHeight(self: *Element, owner: *Frame) ?f64 {
 // without its area
 noinline fn cellHeight(self: *Element, natural: f64, is_percent: bool, owner: *Frame) f64 {
     const style_manager = &owner._style_manager;
-    const grid = style_manager.boxParent(self) orelse return natural;
-    if (hasRows(grid, owner) and (style_manager.layout_memo.sizingItems(grid) or definiteFor(self, grid, .item, owner))) {
-        return natural;
-    }
-    const area = areaHeight(self, grid, owner);
+    const area = style_manager.layout_memo.gridLineHeight(self) orelse blk: {
+        const grid = style_manager.boxParent(self) orelse return natural;
+        const has_rows = hasRows(grid, owner);
+        if (has_rows and (style_manager.layout_memo.sizingItems(grid) or definiteFor(self, grid, .item, owner))) {
+            return natural;
+        }
+        break :blk areaHeight(self, grid, has_rows, owner);
+    };
     if (area == null and is_percent == false) {
         return natural;
     }
@@ -1883,8 +1898,8 @@ noinline fn cellHeight(self: *Element, natural: f64, is_percent: bool, owner: *F
 }
 
 // The height of a grid's item's area, null when it's what the item takes
-fn areaHeight(item: *Element, grid: *Element, owner: *Frame) ?f64 {
-    if (hasRows(grid, owner)) {
+fn areaHeight(item: *Element, grid: *Element, has_rows: bool, owner: *Frame) ?f64 {
+    if (has_rows) {
         const row = rowsOf(placedCell(item, grid, owner), grid, owner) orelse return null;
         return row.height;
     }
@@ -1893,10 +1908,24 @@ fn areaHeight(item: *Element, grid: *Element, owner: *Frame) ?f64 {
 }
 
 // Whether an item isn't at the top of its row (see crossShift): one that
-// stretches is
-fn crossesInGrid(el: *Element, owner: *Frame) bool {
+// stretches is. `known`: what its entry says of its height.
+fn crossesInGrid(el: *Element, known: StyleManager.FlexHeight, owner: *Frame) bool {
     const style_manager = &owner._style_manager;
-    return flexOf(el, style_manager.layout_memo.getCachedHeights(el), owner) != .cell and style_manager.crossPlace(el) != null;
+    const flex = if (known != .unknown) known else flexOf(el, style_manager.layout_memo.getCachedHeights(el), owner);
+    return flex != .cell and style_manager.crossPlace(el) != null;
+}
+
+// Caches where an item of a grid is, the next one to be placed: whether it
+// crosses
+fn cacheInGrid(el: *Element, position: u32, offset: f64, column: u16, placed: *u32, owner: *Frame) bool {
+    const memo = &owner._style_manager.layout_memo;
+    const known = memo.setGridOffset(el, position, offset, column) orelse return crossesInGrid(el, .unknown, owner);
+    placed.* += 1;
+    if (crossesInGrid(el, known, owner) == false) {
+        return false;
+    }
+    _ = memo.setCacheOffset(el, position, offset, column | cross_shifted);
+    return true;
 }
 
 // The height of the row an item is on, in a grid whose items follow each other
@@ -1958,9 +1987,7 @@ fn lineHeight(item: *Element, grid: *Element, owner: *Frame) ?f64 {
                 }
                 if (found and placed == position) {
                     const column: u16 = @intCast(@min(cell.column, cross_shifted - 1));
-                    if (memo.setCacheOffset(el, position, top + flow.marginsOf(el, owner)[0], if (crossesInGrid(el, owner)) column | cross_shifted else column)) {
-                        placed += 1;
-                    }
+                    _ = cacheInGrid(el, position, top + flow.marginsOf(el, owner)[0], column, &placed, owner);
                 }
                 position += 1;
                 found = found or el == item;
@@ -3811,7 +3838,7 @@ noinline fn crossShift(self: *Element, owner: *Frame) f64 {
     const place = style_manager.crossPlace(self) orelse return 0;
     // An out-of-flow child is placed as if it were the row's only item
     const space = if (style_manager.isGrid(place.row))
-        areaHeight(self, place.row, owner) orelse return 0
+        areaHeight(self, place.row, hasRows(place.row, owner), owner) orelse return 0
     else if (place.wraps and style_manager.isOutOfFlow(self) == false)
         wrappedLineHeight(self, place.row, owner) orelse return 0
     else
@@ -4032,9 +4059,11 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
         // item (CSS Flexbox 1 §4.1): from the top, not below the items before
         const offset = start + if (justify != null and role == .out_of_flow) blockMargins(el, owner)[0] else at;
         const shifts = if (justify) |j| columnShifts(el, role, j, &auto_above, style_manager) else false;
-        const crosses = flow.mode == .grid and role != .none and role != .out_of_flow and crossesInGrid(el, owner);
-        if (placed == position) {
-            const cached = style_manager.layout_memo.setCacheOffset(el, position, offset, if (shifts) main_shifted else if (crosses) flow.columnOf(el) | cross_shifted else flow.columnOf(el));
+        var crosses = false;
+        if (flow.mode == .grid and role != .none and role != .out_of_flow) {
+            crosses = if (placed == position) cacheInGrid(el, position, offset, flow.columnOf(el), &placed, owner) else crossesInGrid(el, .unknown, owner);
+        } else if (placed == position) {
+            const cached = style_manager.layout_memo.setCacheOffset(el, position, offset, if (shifts) main_shifted else flow.columnOf(el));
             if (cached) {
                 placed += 1;
             }
@@ -4375,13 +4404,13 @@ pub fn boxHeight(self: *Element, owner: *Frame) f64 {
     const cached = style_manager.layout_memo.getCachedHeights(self);
     const flex = flexOf(self, cached, owner);
     const natural = naturalHeight(self, cached, flex, owner);
+    if (flex.isNatural()) {
+        return natural;
+    }
     if (flex.inCell()) {
         return cellHeight(self, natural, flex == .cell_percent, owner);
     }
     // A wrapping row's item stretches to its line's height (align-self)
-    if (flex != .line) {
-        return natural;
-    }
     const row = style_manager.boxParent(self) orelse return natural;
     if (self.getElementAxis(owner, .height).explicit) {
         return natural;
@@ -4403,7 +4432,8 @@ fn flexOf(self: *Element, cached: LayoutMemo.CachedHeights, owner: *Frame) Style
     return flex;
 }
 
-fn naturalBoxHeight(self: *Element, owner: *Frame) f64 {
+// inline: the walks of wrapping rows and grids read one for every item
+inline fn naturalBoxHeight(self: *Element, owner: *Frame) f64 {
     // Both in one read: a box without its height usually lacks its content's
     const cached = owner._style_manager.layout_memo.getCachedHeights(self);
     return naturalHeight(self, cached, flexOf(self, cached, owner), owner);
