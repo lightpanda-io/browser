@@ -6102,6 +6102,13 @@ pub fn flexRow(self: *StyleManager, el: *Element) ?FlexRow {
     };
 }
 
+/// Where a wrapping flex row's align-content puts its free height
+pub fn alignContent(self: *StyleManager, el: *Element) AlignContent {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .flex_start;
+    return self.visibilityProps(el).align_content;
+}
+
 /// What places a flex column's free space, when its items' auto margins
 /// don't take it (see layout.mainShift). Null for a box that isn't one.
 pub fn flexColumnJustify(self: *StyleManager, el: *Element) ?Justify {
@@ -9333,6 +9340,44 @@ pub const Justify = enum(u4) {
     }
 };
 
+/// Where align-content puts a wrapping flex row's free height: between and
+/// around its lines, or into them (stretch).
+pub const AlignContent = enum(u3) {
+    // normal, stretch: each line grows by the same share
+    stretch,
+    // flex-start, start, baseline: none before the first line
+    flex_start,
+    flex_end,
+    center,
+    space_between,
+    space_around,
+    space_evenly,
+
+    fn parse(value: []const u8) AlignContent {
+        var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
+        while (it.next()) |token| {
+            inline for (.{
+                .{ "normal", .stretch },
+                .{ "stretch", .stretch },
+                .{ "flex-start", .flex_start },
+                .{ "start", .flex_start },
+                .{ "baseline", .flex_start },
+                .{ "flex-end", .flex_end },
+                .{ "end", .flex_end },
+                .{ "center", .center },
+                .{ "space-between", .space_between },
+                .{ "space-around", .space_around },
+                .{ "space-evenly", .space_evenly },
+            }) |keyword| {
+                if (std.ascii.eqlIgnoreCase(token, keyword[0])) {
+                    return keyword[1];
+                }
+            }
+        }
+        return .stretch;
+    }
+};
+
 const Box = enum(u3) {
     block_level,
     // A plain inline box: not a block container, so not a containing block
@@ -10337,7 +10382,7 @@ pub const Calc = struct {
 const Visibility = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "place-content", "justify-content", "place-items", "align-items", "place-self", "align-self", "position", "float", "content-visibility", "direction", "table-layout" };
+        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "place-content", "justify-content", "align-content", "place-items", "align-items", "place-self", "align-self", "position", "float", "content-visibility", "direction", "table-layout" };
 
         const reaches = [_]Reach.Field{
             .{ .field = "visibility_hidden", .reach = .none, .properties = &.{"visibility"} },
@@ -10352,6 +10397,7 @@ const Visibility = struct {
         flex_wrap: ?bool = null,
         table_fixed: ?bool = null,
         justify: ?Justify = null,
+        align_content: ?AlignContent = null,
         align_items: ?SelfAlignment = null,
         align_self: ?SelfAlignment = null,
         // Inner null: an explicit inherit, which still wins the cascade
@@ -10391,8 +10437,13 @@ const Visibility = struct {
                 .@"align-items" => self.align_items = SelfAlignment.parse(value),
                 .@"place-items" => self.align_items = SelfAlignment.parse(placeParts(value)[0]),
                 .@"place-self" => self.align_self = SelfAlignment.parse(placeParts(value)[0]),
-                .@"place-content" => self.justify = .parse(placeParts(value)[1]),
+                .@"place-content" => {
+                    const parts = placeParts(value);
+                    self.align_content = AlignContent.parse(parts[0]);
+                    self.justify = .parse(parts[1]);
+                },
                 .@"align-self" => self.align_self = SelfAlignment.parse(value),
+                .@"align-content" => self.align_content = AlignContent.parse(value),
                 .@"justify-content" => {
                     self.justify = Justify.parse(value);
                 },
@@ -10480,6 +10531,7 @@ const Visibility = struct {
         flex_wrap: bool = false,
         table_fixed: bool = false,
         justify: Justify = .flex_start,
+        align_content: AlignContent = .stretch,
         align_items: SelfAlignment = .stretch,
         align_self: SelfAlignment = .auto,
         author_display: bool = false,
@@ -10524,6 +10576,7 @@ const Visibility = struct {
         // table-layout: fixed, which only a table reads
         table_fixed: bool = false,
         justify: Justify = .flex_start,
+        align_content: AlignContent = .stretch,
         align_items: SelfAlignment = .stretch,
         align_self: SelfAlignment = .auto,
         visibility_hidden: bool = false, // inherited
@@ -10550,7 +10603,7 @@ const Visibility = struct {
         // A <br> that breaks its line (see FlowRole.line_break): not in a
         // flex or grid container, whose items are blockified
         line_break: bool = false,
-        _: u21 = 0,
+        _: u18 = 0,
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
@@ -10568,6 +10621,7 @@ const Visibility = struct {
                 .flex_wrap = own.flex_wrap,
                 .table_fixed = own.table_fixed,
                 .justify = own.justify,
+                .align_content = own.align_content,
                 .align_items = own.align_items,
                 .align_self = own.align_self,
                 .visibility_hidden = own.visibility_hidden orelse parent.visibility_hidden,

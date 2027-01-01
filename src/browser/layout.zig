@@ -2310,6 +2310,8 @@ const WrapWalk = struct {
     line: Line = .{},
     // The line before the current one, once there's one
     ended: Line = .{},
+    // What align-content adds to the lines (see initSpread)
+    spread: Spread = .{},
     // The index among the row's element children of the next element
     position: u32 = 0,
 
@@ -2352,6 +2354,22 @@ const WrapWalk = struct {
             .gap = style_manager.gap(row, .width),
             .row_gap = style_manager.gap(row, .height),
         };
+    }
+
+    // Its lines as placed, spread out by align-content. init's are as
+    // tall as their items, for the content's height.
+    fn initSpread(row: *Element, owner: *Frame) WrapWalk {
+        var walk: WrapWalk = .init(row, owner);
+        walk.spread = spreadOf(row, owner);
+        walk.top = walk.spread.lead;
+        return walk;
+    }
+
+    // A line's size as its items are placed in it: stretch grows it
+    fn placedLine(self: *const WrapWalk, line: Line) Line {
+        var placed = line;
+        placed.height += self.spread.grow;
+        return placed;
     }
 
     fn resumeAt(self: *WrapWalk, point: ResumePoint) void {
@@ -2400,7 +2418,7 @@ const WrapWalk = struct {
         // The same lines as GrowLine.add, from the widths after they grew:
         // that fills a line, and never past its end
         if (starts_line == false and pastLine(self.line.width + self.gap + width, self.available)) {
-            self.top += self.line.height + self.row_gap;
+            self.top += self.line.height + self.row_gap + self.spread.between;
             self.ended = self.line;
             self.line = .{ .first = index };
             starts_line = true;
@@ -2423,6 +2441,56 @@ const WrapWalk = struct {
     }
 };
 
+/// What align-content adds to a wrapping flex row's lines, when its height
+/// is definite and its lines leave some of it, or need more: before the
+/// first, between each and the next, and to each (stretch). Fallbacks as
+/// in CSS Box Alignment §4.3: space-between's start, the others' safe center.
+pub const Spread = struct {
+    lead: f64 = 0,
+    between: f64 = 0,
+    grow: f64 = 0,
+
+    fn of(align_content: StyleManager.AlignContent, free: f64, lines: f64) Spread {
+        if (lines == 0 or free == 0) {
+            return .{};
+        }
+        return switch (align_content) {
+            .flex_start => .{},
+            .flex_end => .{ .lead = free },
+            .center => .{ .lead = free / 2 },
+            .stretch => if (free < 0) .{} else .{ .between = free / lines, .grow = free / lines },
+            .space_between => if (free < 0 or lines == 1) .{} else .{ .between = free / (lines - 1) },
+            .space_around => if (free < 0) .{} else .{ .lead = free / lines / 2, .between = free / lines },
+            .space_evenly => if (free < 0) .{} else .{ .lead = free / (lines + 1), .between = free / (lines + 1) },
+        };
+    }
+};
+
+fn spreadOf(row: *Element, owner: *Frame) Spread {
+    const style_manager = &owner._style_manager;
+    const align_content = style_manager.alignContent(row);
+    if (align_content == .flex_start) {
+        return .{};
+    }
+    // Not while a column above sizes its items: not definite yet
+    if ((knownDefinite(row, owner) orelse false) == false) {
+        return .{};
+    }
+    if (style_manager.layout_memo.spreadOf(row)) |spread| {
+        return spread;
+    }
+    var walk: WrapWalk = .init(row, owner);
+    var lines: f64 = 0;
+    while (walk.step(owner)) |s| {
+        if (s.item and s.starts_line) {
+            lines += 1;
+        }
+    }
+    const spread: Spread = .of(align_content, innerHeight(row, owner) - walk.contentHeight(), lines);
+    style_manager.layout_memo.setSpread(row, spread);
+    return spread;
+}
+
 // Where an item of a wrapping row is, and the line it's on.
 const WrappedItem = struct {
     offset: f64, // its top, as boxOffset gives it
@@ -2441,7 +2509,7 @@ const WrappedItem = struct {
 fn walkWrapped(self: *Element, row: *Element, comptime whole_line: bool, owner: *Frame) ?WrappedItem {
     const style_manager = &owner._style_manager;
     const start = contentStart(row, .height, owner);
-    var walk: WrapWalk = .init(row, owner);
+    var walk: WrapWalk = .initSpread(row, owner);
     var placed: u32 = 0;
     // Its children's offsets are then all cached at once (see
     // LayoutMemo.Entry.ordered)
@@ -2460,7 +2528,7 @@ fn walkWrapped(self: *Element, row: *Element, comptime whole_line: bool, owner: 
     while (walk.step(owner)) |s| {
         if (found) |*f| {
             if (ended == false and s.item and s.starts_line) {
-                f.line = walk.ended;
+                f.line = walk.placedLine(walk.ended);
                 // The next line's first child ends this one
                 f.end = walk.line.first;
                 if (ordered == false) {
@@ -2489,7 +2557,7 @@ fn walkWrapped(self: *Element, row: *Element, comptime whole_line: bool, owner: 
     }
     if (found) |*f| {
         if (ended == false) {
-            f.line = walk.line;
+            f.line = walk.placedLine(walk.line);
         }
         return f.*;
     }
@@ -2683,12 +2751,12 @@ fn placeOrderedLines(row: *Element, children: *std.ArrayList(LayoutMemo.RowChild
     const Pending = struct { el: *Element, step: WrapWalk.Step };
     // The current line's: its free space isn't known before its end
     var pending: std.ArrayList(Pending) = .empty;
-    var walk: WrapWalk = .init(row, owner);
+    var walk: WrapWalk = .initSpread(row, owner);
     while (true) {
         const step = walk.step(owner);
         const ends_line = if (step) |s| s.item and s.starts_line else true;
         if (ends_line) {
-            const line = if (step == null) walk.line else walk.ended;
+            const line = walk.placedLine(if (step == null) walk.line else walk.ended);
             for (pending.items) |p| {
                 // An out-of-flow child is placed as if it were the only item
                 const left = if (p.step.item) lineLeft(p.el, row, &p.step, &line, walk.available, owner) else 0;

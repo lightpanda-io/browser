@@ -54,6 +54,9 @@ wrap_line: ?WrapLine = null,
 // The rows measured, since a box last moved, in grids whose rows only follow
 // their items (see layout.hasRows)
 grid_lines: GridLines = .{},
+// The align-content spreads of the last wrapping rows read, latest first
+// (see SpreadRow)
+spread_rows: [4]?SpreadRow = @splat(null),
 // The columns of the last sized grids read, latest first (see SizedColumns)
 sized_columns: [4]?SizedColumns = @splat(null),
 forgotten: usize = 0, // see lastVersion
@@ -307,6 +310,14 @@ const WrapLine = struct {
     first: u32,
     end: u32,
     height: f64,
+};
+
+/// What align-content adds to a wrapping flex row's lines: reading each of
+/// its items would otherwise walk all its lines again.
+const SpreadRow = struct {
+    version: usize, // lastVersion
+    row: *Element,
+    spread: layout.Spread,
 };
 
 const FlowResume = struct {
@@ -1185,6 +1196,23 @@ pub fn setColumnCount(self: *LayoutMemo, grid: *Element, count: u32) void {
     const saved = &self.column_counts;
     std.mem.copyBackwards(?ColumnCount, saved[1..], saved[0 .. saved.len - 1]);
     saved[0] = .{ .version = self.lastVersion(), .grid = grid, .count = count };
+}
+
+pub fn spreadOf(self: *LayoutMemo, row: *Element) ?layout.Spread {
+    const version = self.lastVersion();
+    for (self.spread_rows) |saved| {
+        const s = saved orelse continue;
+        if (s.row == row and s.version == version) {
+            return s.spread;
+        }
+    }
+    return null;
+}
+
+pub fn setSpread(self: *LayoutMemo, row: *Element, spread: layout.Spread) void {
+    const saved = &self.spread_rows;
+    std.mem.copyBackwards(?SpreadRow, saved[1..], saved[0 .. saved.len - 1]);
+    saved[0] = .{ .version = self.lastVersion(), .row = row, .spread = spread };
 }
 
 pub fn setWrapLine(self: *LayoutMemo, row: *Element, first: u32, end: u32, height: f64) void {
