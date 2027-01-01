@@ -25,6 +25,7 @@ const lp = @import("lightpanda");
 
 const layout = @import("layout.zig");
 const StyleManager = @import("StyleManager.zig");
+const GridPlacement = @import("GridPlacement.zig");
 
 const Node = @import("webapi/Node.zig");
 const Element = @import("webapi/Element.zig");
@@ -56,6 +57,12 @@ sized_columns: [4]?SizedColumns = @splat(null),
 column_counts: [4]?ColumnCount = @splat(null),
 // The last rows read whose items have an `order`, latest first (see OrderedRow)
 ordered_rows: [4]OrderedRow = @splat(.{}),
+// The last grids read whose items are placed, latest first (see PlacedGrid)
+placed_grids: [4]PlacedGrid = @splat(.{}),
+// Grids whose items weren't placed, and where a child changed since (see
+// checkGrids)
+changed_grids: [4]ChangedGrid = undefined,
+changed_grids_len: u8 = 0,
 // Where layout.zig's last walk of a block flow stopped beside a float
 flow_resume: ?FlowResume = null,
 origin_memo: ?OriginMemo = null,
@@ -86,8 +93,8 @@ pub const Entry = struct {
     // What its box parent makes of its height (see flexHeight): what it
     // depends on moves or restyles the element, which drops the entry
     flex: StyleManager.FlexHeight = .unknown,
-    // A flex or grid container's: whether its items have an `order` (see
-    // layout.hasOrder). Its children's offsets are then all cached at once,
+    // A flex or grid container's: whether its items have an `order`, or a
+    // place in the grid (see layout.hasOrder). Its children's offsets are then all cached at once,
     // and go together. recheck: its children changed, the cached offsets only
     // count if there's still no order.
     ordered: enum(u8) { unknown, no, yes, recheck } = .unknown,
@@ -213,6 +220,38 @@ const OrderedRow = struct {
     next: usize = 0,
 };
 
+/// An item of a grid, and its cell
+pub const GridItem = struct {
+    item: union(enum) {
+        el: *Element,
+        text: struct {
+            first: *Node,
+            // What it asks of its column, `full` never 0
+            min: f64,
+            full: f64,
+        },
+        generated: StyleManager.GeneratedBox,
+    },
+    cell: GridPlacement.Cell,
+};
+
+/// Where layout.zig placed the items of a grid that aren't one after the other
+/// (see layout.hasOrder). A few, for grids in grids.
+const PlacedGrid = struct {
+    version: usize = 0, // hitVersion: no box moved, no text changed
+    grid: ?*Element = null,
+    placement: GridPlacement = undefined,
+    items: std.ArrayList(GridItem) = .empty,
+    // After the last one read: most are read one after the other
+    next: usize = 0,
+};
+
+const ChangedGrid = struct {
+    grid: *Element,
+    // The child, null for several
+    node: ?*Node,
+};
+
 /// The columns layout.zig sized for a grid: every item's left reads them,
 /// and they can come from every item's content. A few, for grids in grids.
 pub const SizedColumns = struct {
@@ -305,6 +344,9 @@ pub fn forgetLast(self: *LayoutMemo) void {
     for (&self.ordered_rows) |*saved| {
         saved.row = null;
     }
+    for (&self.placed_grids) |*saved| {
+        saved.grid = null;
+    }
     self.flow_resume = null;
     self.origin_memo = null;
     self.bottom_margin = null;
@@ -321,6 +363,47 @@ pub fn remove(self: *LayoutMemo, el: *Element) void {
         if (saved.state.parent == el) {
             self.flow_resume = null;
         }
+    }
+}
+
+// An item that comes, or one's new styles, can have all of a grid's items
+// placed (see layout.hasOrder), in columns of other widths. Only its styles
+// tell, which an invalidation can't read: the next read does, first.
+fn gridChanged(self: *LayoutMemo, grid: *Element, node: ?*Node) void {
+    const sm = self.styleManager();
+    for (self.changed_grids[0..self.changed_grids_len]) |*changed| {
+        if (changed.grid == grid) {
+            if (changed.node != node) {
+                changed.node = null;
+            }
+            return;
+        }
+    }
+    if (self.changed_grids_len == self.changed_grids.len) {
+        self.changed_grids_len = 0;
+        sm.bumpLayout();
+        return;
+    }
+    self.changed_grids[self.changed_grids_len] = .{ .grid = grid, .node = node };
+    self.changed_grids_len += 1;
+}
+
+/// Drops the layout of the grids whose items have to be placed now
+pub fn checkGrids(self: *LayoutMemo) void {
+    const sm = self.styleManager();
+    const changed_grids = self.changed_grids;
+    const len = self.changed_grids_len;
+    self.changed_grids_len = 0;
+    if (self.live() == false) {
+        return;
+    }
+    for (changed_grids[0..len]) |changed| {
+        const entry = self.map.getPtr(changed.grid) orelse continue;
+        if (entry.ordered == .yes or layout.startsPlacing(changed.grid, changed.node, sm.frame) == false) {
+            continue;
+        }
+        self.setItemsOrdered(changed.grid, true);
+        self.dropLayout(changed.grid.asNode(), .{ .widths = true, .heights = true });
     }
 }
 
@@ -832,6 +915,64 @@ pub fn setOrderedRow(self: *LayoutMemo, row: *Element, children: []const RowChil
     saved[0].version = sm.hitVersion();
 }
 
+fn placedGrid(self: *LayoutMemo, grid: *Element) ?*PlacedGrid {
+    if (self.fresh() == false) {
+        return null;
+    }
+    const version = self.styleManager().hitVersion();
+    for (&self.placed_grids, 0..) |*slot, i| {
+        if (slot.grid == grid and slot.version == version) {
+            // The grids in its items don't push it out
+            const saved = slot.*;
+            std.mem.copyBackwards(PlacedGrid, self.placed_grids[1 .. i + 1], self.placed_grids[0..i]);
+            self.placed_grids[0] = saved;
+            return &self.placed_grids[0];
+        }
+    }
+    return null;
+}
+
+pub fn gridPlacement(self: *LayoutMemo, grid: *Element) ?GridPlacement {
+    const saved = self.placedGrid(grid) orelse return null;
+    return saved.placement;
+}
+
+/// Only until another grid is placed
+pub fn gridItems(self: *LayoutMemo, grid: *Element) ?[]const GridItem {
+    const saved = self.placedGrid(grid) orelse return null;
+    return saved.items.items;
+}
+
+pub fn gridCell(self: *LayoutMemo, grid: *Element, el: *Element) ?GridPlacement.Cell {
+    const saved = self.placedGrid(grid) orelse return null;
+    const items = saved.items.items;
+    for (0..items.len) |n| {
+        const at = (saved.next + n) % items.len;
+        if (items[at].item == .el and items[at].item.el == el) {
+            saved.next = at + 1;
+            return items[at].cell;
+        }
+    }
+    return null;
+}
+
+pub fn setPlacedGrid(self: *LayoutMemo, grid: *Element, placement: GridPlacement, items: []const GridItem) void {
+    const sm = self.styleManager();
+    if (self.fresh() == false) {
+        return;
+    }
+    const saved = &self.placed_grids;
+    // The oldest one's memory
+    var list = saved[saved.len - 1].items;
+    list.clearRetainingCapacity();
+    std.mem.copyBackwards(PlacedGrid, saved[1..], saved[0 .. saved.len - 1]);
+    saved[0] = .{ .items = list };
+    saved[0].items.appendSlice(sm.arena.allocator(), items) catch return;
+    saved[0].grid = grid;
+    saved[0].placement = placement;
+    saved[0].version = sm.hitVersion();
+}
+
 pub fn getSizedColumns(self: *LayoutMemo, grid: *Element) ?SizedColumns.Columns {
     if (self.fresh() == false) {
         return null;
@@ -1130,7 +1271,8 @@ fn itemsResized(self: *LayoutMemo, column: *Element) void {
 // that does goes, and with them the heights there (text wraps at them) and
 // the offsets those place. `restyled`, a child of `parent` whose subtree
 // loses its entries next, may have changed whether layout goes through it.
-pub fn boxesMoved(self: *LayoutMemo, parent: *Element, index: ?u32, at: ?*Node, restyled: ?*Node) bool {
+// `changed`: the child that appeared, left or was restyled.
+pub fn boxesMoved(self: *LayoutMemo, parent: *Element, index: ?u32, at: ?*Node, restyled: ?*Node, changed: *Node) bool {
     const sm = self.styleManager();
     self.bottom_margin = null;
     var el = parent;
@@ -1153,10 +1295,14 @@ pub fn boxesMoved(self: *LayoutMemo, parent: *Element, index: ?u32, at: ?*Node, 
                 // A child that comes first now moves all the others. Whether one
                 // does is found out at the next read.
                 if (self.map.getPtr(el)) |entry| {
-                    if (entry.ordered == .yes) {
-                        self.forgetOffsetsFrom(el, 0, null, restyled);
+                    if (display == .grid and (entry.ordered == .no or entry.ordered == .unknown)) {
+                        self.gridChanged(el, if (entry.ordered == .no) changed else null);
+                    } else {
+                        if (entry.ordered == .yes) {
+                            self.forgetOffsetsFrom(el, 0, null, restyled);
+                        }
+                        entry.ordered = .recheck;
                     }
-                    entry.ordered = .recheck;
                 }
             }
         }

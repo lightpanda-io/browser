@@ -22,6 +22,7 @@ const log = lp.log;
 
 const Frame = @import("Frame.zig");
 const LayoutMemo = @import("LayoutMemo.zig");
+const GridPlacement = @import("GridPlacement.zig");
 const StyleManager = @import("StyleManager.zig");
 
 const Node = @import("webapi/Node.zig");
@@ -57,7 +58,7 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
             break :blk 0;
         }
         const edges: Edges = .of(self, .width, true, owner);
-        if (style_manager.gridOf(self)) |grid| {
+        if (style_manager.gridOf(self) orelse placedGridOf(self, owner)) |grid| {
             if (own.explicit == false) {
                 if (sizedItemWidth(self, grid, owner)) |width| {
                     break :blk width;
@@ -1297,9 +1298,7 @@ fn Items(comptime options: ItemsOptions) type {
 
         const Sorted = struct {
             item: Item,
-            order: i64,
-            // The first node of a text whose lines' width follows its place
-            text: ?*Node = null,
+            order: i32,
 
             fn before(_: void, a: Sorted, b: Sorted) bool {
                 return a.order < b.order;
@@ -1314,23 +1313,13 @@ fn Items(comptime options: ItemsOptions) type {
                 var list: std.ArrayList(Sorted) = .empty;
                 var source = self.*;
                 while (source.nextInSource(owner)) |item| {
-                    var entry: Sorted = .{ .item = item, .order = if (item == .el) style_manager.itemOrder(item.el) else 0 };
-                    if (comptime options.text == .height) {
-                        if (item == .text and self.text.grid != null) {
-                            entry.text = source.text.first;
-                        }
-                    }
-                    list.append(owner.local_arena, entry) catch {
+                    list.append(owner.local_arena, .{ .item = item, .order = if (item == .el) style_manager.itemOrder(item.el) else 0 }) catch {
                         // Without memory, they stay in their source's
                         self.ordered = false;
                         return self.nextInSource(owner);
                     };
                 }
                 std.mem.sort(Sorted, list.items, {}, Sorted.before);
-                if (style_manager.hasAreas(self.container)) {
-                    fillCells(list.items, self.container, owner);
-                    std.mem.sort(Sorted, list.items, {}, Sorted.before);
-                }
                 break :blk list.items;
             };
             if (sorted.len == 0) {
@@ -1338,84 +1327,7 @@ fn Items(comptime options: ItemsOptions) type {
                 return null;
             }
             self.sorted = sorted[1..];
-            if (comptime options.text == .height) {
-                if (sorted[0].text) |first| {
-                    return self.textAgain(first, owner);
-                }
-            }
             return sorted[0].item;
-        }
-
-        // In a grid with named areas, the items' order is that of their cells: the
-        // ones in areas have theirs, and the others, in order already, take the
-        // next that are free (CSS Grid 1 §8.5).
-        fn fillCells(sorted: []Sorted, grid: *Element, owner: *Frame) void {
-            const style_manager = &owner._style_manager;
-            const tracks = gridTrackCount(grid, owner);
-            var taken_buf: [8]StyleManager.GridTemplate.Areas.Area = undefined;
-            var taken: std.ArrayList(StyleManager.GridTemplate.Areas.Area) = .initBuffer(&taken_buf);
-            for (sorted) |*entry| {
-                const area = (if (entry.item == .el) style_manager.areaOf(entry.item.el, grid) else null) orelse continue;
-                for (taken.items) |t| {
-                    if (t.name == area.name) break;
-                } else taken.appendBounded(area) catch {};
-            }
-            var row: u32 = 0;
-            var column: u32 = 0;
-            for (sorted) |*entry| {
-                const placement: StyleManager.GridColumn = switch (entry.item) {
-                    .el => |el| blk: {
-                        if (style_manager.areaOf(el, grid)) |area| {
-                            entry.order = @as(i64, area.row) * tracks + area.first;
-                            continue;
-                        }
-                        break :blk style_manager.gridColumn(el);
-                    },
-                    .text => .{ .start = 0, .end = 0, .span = 0 },
-                    .generated => |box| box.column,
-                    // They take no cell
-                    .wrapper, .other => {
-                        entry.order = -1;
-                        continue;
-                    },
-                };
-                const flow: Flow = .{ .mode = .{ .grid = tracks } };
-                const cell = flow.placedCell(placement, tracks);
-                const fixed = placement.start != 0 or placement.end != 0;
-                while (true) {
-                    if (fixed) {
-                        if (column > cell.column) row += 1;
-                        column = cell.column;
-                    } else if (column > 0 and column + cell.span > tracks) {
-                        row += 1;
-                        column = 0;
-                    }
-                    const free = for (taken.items) |t| {
-                        if (row >= t.row and row <= t.last_row and column <= t.last and column + cell.span > t.first) break false;
-                    } else true;
-                    if (free) break;
-                    column += 1;
-                }
-                entry.order = @as(i64, row) * tracks + column;
-                column += cell.span;
-            }
-        }
-
-        // A run of text, now that the items before it are placed
-        fn textAgain(self: *const Self, first: *Node, owner: *Frame) ?Item {
-            var source = self.*;
-            source.next_node = first;
-            source.held = null;
-            source.text = .{ .container = self.container, .grid = self.text.grid };
-            if (comptime options.through) {
-                source.inside = true;
-            }
-            while (source.nextInSource(owner)) |item| {
-                if (item == .text) {
-                    return item;
-                }
-            }
-            return null;
         }
 
         fn nextInSource(self: *Self, owner: *Frame) ?Item {
@@ -1525,8 +1437,10 @@ fn Items(comptime options: ItemsOptions) type {
     };
 }
 
-/// Whether a container's items can be placed in another order than their
-/// source's: one has an `order`, or is in a grid's area (see Items.fillCells).
+/// Whether a container's items can't be placed one after the other, in their
+/// source's order: a flex container's that have an `order`, and a grid's that
+/// have one too, a row, or a column that isn't among those it declares. The
+/// grid's are then placed together (see placeItems).
 pub fn hasOrder(container: *Element, owner: *Frame) bool {
     const style_manager = &owner._style_manager;
     style_manager.rebuildIfDirty() catch return false;
@@ -1539,48 +1453,354 @@ noinline fn findOrder(container: *Element, owner: *Frame) bool {
     if (style_manager.layout_memo.itemsOrdered(container)) |ordered| {
         return ordered;
     }
-    const ordered = style_manager.hasItems(container) and blk: {
+    const ordered = if (style_manager.isGrid(container)) needsPlacing(container, owner) else style_manager.mayOrderFlex() and style_manager.hasItems(container) and blk: {
         var items: Items(.{ .through = true }) = .init(container, owner);
         while (items.next(owner)) |item| {
             if (item == .el and style_manager.itemOrder(item.el) != 0) {
                 break :blk true;
             }
         }
-        break :blk areasReorder(container, owner);
+        break :blk false;
     };
     style_manager.layout_memo.setItemsOrdered(container, ordered);
     return ordered;
 }
 
-// Whether a grid has items in areas, and not only those, in their areas' order
-fn areasReorder(container: *Element, owner: *Frame) bool {
+fn needsPlacing(grid: *Element, owner: *Frame) bool {
     const style_manager = &owner._style_manager;
-    if (style_manager.hasAreas(container) == false) {
-        return false;
+    const auto = style_manager.gridAuto(grid);
+    if (auto.by_column and auto.rows > 1) {
+        return true;
     }
-    var in_area = false;
-    var others = false;
-    var row: u8 = 0;
-    var column: u8 = 0;
-    var items: Items(.{ .through = true, .text = .width, .generated = true }) = .init(container, owner);
+    var items: Items(.{ .through = true, .generated = true }) = .init(grid, owner);
     while (items.next(owner)) |item| {
-        const area = switch (item) {
-            .wrapper => continue,
-            .el => |el| style_manager.areaOf(el, container),
-            .text, .generated => null,
-            .other => comptime unreachable,
-        } orelse {
-            others = true;
-            continue;
+        const needs = switch (item) {
+            .el => |el| style_manager.needsPlacing(el, grid),
+            .generated => |box| style_manager.generatedNeedsPlacing(&box, grid),
+            .wrapper => false,
+            .text, .other => comptime unreachable,
         };
-        if (in_area and (area.row < row or (area.row == row and area.first < column))) {
+        if (needs) {
             return true;
         }
-        in_area = true;
-        row = area.row;
-        column = area.first;
     }
-    return in_area and others;
+    return false;
+}
+
+/// Whether the items of `grid`, which weren't placed, have to be now that
+/// `changed` came, left or has other styles: null when that's not known.
+pub fn startsPlacing(grid: *Element, changed: ?*Node, owner: *Frame) bool {
+    const style_manager = &owner._style_manager;
+    if (style_manager.isGrid(grid) == false) {
+        return false;
+    }
+    const node = changed orelse return needsPlacing(grid, owner);
+    const el = node.is(Element) orelse return false;
+    if (node.flatTreeParentElement(owner) != grid) {
+        // It left, or it's in a display: contents child
+        return node.isConnected() and needsPlacing(grid, owner);
+    }
+    return switch (style_manager.flowRole(el)) {
+        .none, .out_of_flow => false,
+        else => if (style_manager.flowsThrough(el)) needsPlacing(grid, owner) else style_manager.needsPlacing(el, grid),
+    };
+}
+
+// Whether `grid` is one, and its items are placed
+fn isPlaced(grid: *Element, owner: *Frame) bool {
+    const style_manager = &owner._style_manager;
+    return style_manager.mayOrder() and findOrder(grid, owner) and style_manager.isGrid(grid);
+}
+
+// The grid that places el (see isPlaced), when it's one of its items
+fn placedGridOf(el: *Element, owner: *Frame) ?*Element {
+    const style_manager = &owner._style_manager;
+    if (style_manager.mayOrder() == false) {
+        return null;
+    }
+    const grid = style_manager.boxParent(el) orelse return null;
+    if (isPlaced(grid, owner) == false) {
+        return null;
+    }
+    return switch (style_manager.flowRole(el)) {
+        .none, .out_of_flow => null,
+        else => grid,
+    };
+}
+
+const PlacedItems = struct {
+    placement: GridPlacement,
+    items: []const LayoutMemo.GridItem,
+};
+
+// The items of a placed grid (see hasOrder), by order, with their cells
+fn placedItems(grid: *Element, owner: *Frame) PlacedItems {
+    const memo = &owner._style_manager.layout_memo;
+    if (memo.gridPlacement(grid)) |placement| {
+        // A copy: measuring the items can place the grids in them
+        if (owner.local_arena.dupe(LayoutMemo.GridItem, memo.gridItems(grid).?)) |items| {
+            return .{ .placement = placement, .items = items };
+        } else |_| {}
+    }
+    return placeItems(grid, owner) catch .{
+        .placement = .{ .columns = 1, .rows = 0, .columns_before = 0, .rows_before = 0 },
+        .items = &.{},
+    };
+}
+
+fn placeItems(grid: *Element, owner: *Frame) !PlacedItems {
+    const style_manager = &owner._style_manager;
+    const arena = owner.local_arena;
+    const auto = style_manager.gridAuto(grid);
+    const columns = declaredColumns(grid, owner);
+
+    const Unplaced = struct {
+        item: LayoutMemo.GridItem,
+        order: i32,
+        place: GridPlacement.Item,
+
+        fn before(_: void, a: @This(), b: @This()) bool {
+            return a.order < b.order;
+        }
+    };
+    var list: std.ArrayList(Unplaced) = .empty;
+    var sorted = true;
+    var items: Items(.{ .through = true, .text = .column, .generated = true }) = .init(grid, owner);
+    while (items.next(owner)) |item| {
+        var entry: Unplaced = .{ .item = .{ .item = undefined, .cell = .{} }, .order = 0, .place = .{} };
+        switch (item) {
+            .el => |el| {
+                const place = style_manager.gridItemPlace(el, grid);
+                entry.item.item = .{ .el = el };
+                entry.order = place.order;
+                entry.place = .{ .column = trackRange(place.column, columns), .row = trackRange(place.row, auto.rows) };
+            },
+            .text => |text| entry.item.item = .{ .text = .{ .first = items.text.first.?, .min = text.min, .full = text.full } },
+            .generated => |box| {
+                entry.item.item = .{ .generated = box };
+                entry.place = .{ .column = trackRange(box.column, columns), .row = trackRange(box.row, auto.rows) };
+            },
+            .wrapper => continue,
+            .other => comptime unreachable,
+        }
+        sorted = sorted and entry.order == 0;
+        try list.append(arena, entry);
+    }
+    if (sorted == false) {
+        // Text, ::before and ::after have order 0
+        std.mem.sort(Unplaced, list.items, {}, Unplaced.before);
+    }
+
+    const places = try arena.alloc(GridPlacement.Item, list.items.len);
+    for (list.items, places) |entry, *place| {
+        place.* = entry.place;
+    }
+    const cells = try arena.alloc(GridPlacement.Cell, list.items.len);
+    const placement: GridPlacement = try .place(arena, places, cells, .{
+        .columns = columns,
+        .rows = auto.rows,
+        .by_column = auto.by_column,
+        .dense = auto.dense,
+    });
+    const placed = try arena.alloc(LayoutMemo.GridItem, list.items.len);
+    for (list.items, cells, placed) |entry, cell, *item| {
+        item.* = .{ .item = entry.item.item, .cell = cell };
+    }
+    style_manager.layout_memo.setPlacedGrid(grid, placement, placed);
+    return .{ .placement = placement, .items = placed };
+}
+
+// The tracks an item's lines put it on, in a grid that declares `tracks`
+// (CSS Grid 1 §8.3)
+fn trackRange(lines: StyleManager.GridLines, tracks: u32) GridPlacement.Range {
+    const len: i32 = @max(1, lines.span);
+    const start = trackLine(lines.start, lines.start_unknown, tracks);
+    const end = trackLine(lines.end, lines.end_unknown, tracks);
+    if (start) |s| {
+        const e = end orelse return .{ .start = s, .len = @intCast(len) };
+        // The wrong way round they're swapped, and one line is only a start
+        return .{ .start = @min(s, e), .len = @max(1, @abs(e - s)) };
+    }
+    return .{ .start = if (end) |e| e - len else null, .len = @intCast(len) };
+}
+
+fn trackLine(line: i8, unknown: bool, tracks: u32) ?i32 {
+    const last: i32 = @intCast(tracks);
+    if (unknown) {
+        return last + 1;
+    }
+    if (line == 0) {
+        return null;
+    }
+    return if (line > 0) line - 1 else last + 1 + line;
+}
+
+// How many columns a grid declares, 0 for none
+fn declaredColumns(grid: *Element, owner: *Frame) u32 {
+    var tracks = owner._style_manager.gridTracks(grid);
+    if (tracks.tracks == 0 and tracks.fill_px == 0) {
+        return 0;
+    }
+    tracks.flow_column = false;
+    return trackCount(grid, tracks, owner);
+}
+
+fn placedCell(item: *Element, grid: *Element, owner: *Frame) GridPlacement.Cell {
+    const memo = &owner._style_manager.layout_memo;
+    if (memo.gridPlacement(grid) != null) {
+        return memo.gridCell(grid, item) orelse .{};
+    }
+    for (placedItems(grid, owner).items) |placed| {
+        if (placed.item == .el and placed.item.el == item) {
+            return placed.cell;
+        }
+    }
+    return .{};
+}
+
+// The height of each row of a placed grid: its items', what one that spans
+// several needs past them being shared between those (CSS Grid 1 §12.5).
+// TODO: grid-template-rows and grid-auto-rows.
+fn rowHeights(grid: *Element, placed: *const PlacedItems, owner: *Frame) ![]f64 {
+    const arena = owner.local_arena;
+    const gap = owner._style_manager.gap(grid, .height);
+    const rows = try arena.alloc(f64, placed.placement.rows);
+    @memset(rows, 0);
+    // Those an item was sized in: the others take all that a larger one needs
+    const filled = try arena.alloc(bool, rows.len);
+    @memset(filled, false);
+    const heights = try arena.alloc(f64, placed.items.len);
+    var widest: u32 = 1;
+    for (placed.items, heights) |*item, *height| {
+        height.* = switch (item.item) {
+            .el => |el| blk: {
+                const above, const below = blockMargins(el, owner);
+                break :blk above + boxHeight(el, owner) + below;
+            },
+            .text => |text| textHeight(grid, text.first, GridArea.ofCell(item.cell, grid, placed.placement.columns, owner).width, owner),
+            .generated => |*box| outerOf(grid, box.*, owner),
+        };
+        if (item.cell.rows == 1) {
+            rows[item.cell.row] = @max(rows[item.cell.row], height.*);
+            filled[item.cell.row] = true;
+        } else {
+            widest = @max(widest, item.cell.rows);
+        }
+    }
+    // Those of one span together, before the larger ones
+    var more: []f64 = &.{};
+    var span: u32 = 1;
+    while (span < widest) {
+        var next = widest;
+        for (placed.items) |item| {
+            if (item.cell.rows > span) {
+                next = @min(next, item.cell.rows);
+            }
+        }
+        span = next;
+        if (more.len == 0) {
+            more = try arena.alloc(f64, rows.len);
+        }
+        @memset(more, 0);
+        for (placed.items, heights) |item, height| {
+            if (item.cell.rows != span) {
+                continue;
+            }
+            const spanned = rows[item.cell.row..][0..span];
+            const missing = height - sum(spanned) - gap * @as(f64, @floatFromInt(span - 1));
+            const all_filled = std.mem.findScalar(bool, filled[item.cell.row..][0..span], false) == null;
+            var count: f64 = 0;
+            for (filled[item.cell.row..][0..span]) |is_filled| {
+                if (is_filled == all_filled) count += 1;
+            }
+            for (more[item.cell.row..][0..span], filled[item.cell.row..][0..span]) |*m, is_filled| {
+                if (is_filled == all_filled) m.* = @max(m.*, missing / count);
+            }
+        }
+        for (rows, more) |*row, m| {
+            row.* += m;
+        }
+        for (placed.items) |item| {
+            if (item.cell.rows == span) {
+                @memset(filled[item.cell.row..][0..span], true);
+            }
+        }
+    }
+    return rows;
+}
+
+// The height of a grid's run of text from `first`, in a column that wide
+fn textHeight(grid: *Element, first: *Node, width: f64, owner: *Frame) f64 {
+    var items: Items(.{ .through = true, .text = .height }) = .init(grid, owner);
+    items.next_node = first;
+    items.inside = true;
+    items.text.width = width;
+    while (items.next(owner)) |item| {
+        if (item == .text) {
+            return item.text.size;
+        }
+    }
+    return 0;
+}
+
+noinline fn placedHeight(grid: *Element, owner: *Frame) f64 {
+    const placed = placedItems(grid, owner);
+    const rows = rowHeights(grid, &placed, owner) catch return 0;
+    const gaps: f64 = @floatFromInt(rows.len -| 1);
+    return sum(rows) + owner._style_manager.gap(grid, .height) * gaps;
+}
+
+// boxOffset in a placed grid: caches the offsets of all its children (see
+// LayoutMemo.Entry.ordered)
+noinline fn placeInCells(self: *Element, grid: *Element, start: f64, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const memo = &style_manager.layout_memo;
+    const placed = placedItems(grid, owner);
+    const rows = rowHeights(grid, &placed, owner) catch return start;
+    // Each one's height becomes its top
+    const gap = style_manager.gap(grid, .height);
+    var top: f64 = start;
+    for (rows) |*row| {
+        const height = row.*;
+        row.* = top;
+        top += height + gap;
+    }
+
+    var result: f64 = start;
+    var count: u32 = 0;
+    for (placed.items) |item| {
+        if (item.item == .el) {
+            const el = item.item.el;
+            const offset = rows[item.cell.row] + blockMargins(el, owner)[0];
+            if (memo.setCacheOffset(el, count, offset, 0)) {
+                count += 1;
+            }
+            if (el == self) {
+                result = offset;
+            }
+        }
+    }
+    // Those without a cell, at the grid's top
+    var children: Items(.{ .through = true, .others = true }) = .init(grid, owner);
+    while (children.next(owner)) |child| {
+        const el, const offset = switch (child) {
+            .el => continue,
+            .wrapper => |el| blk: {
+                memo.setWalksThrough(grid);
+                break :blk .{ el, start };
+            },
+            .other => |el| .{ el, if (style_manager.flowRole(el) == .out_of_flow) start + blockMargins(el, owner)[0] else start },
+            .text, .generated => comptime unreachable,
+        };
+        if (memo.setCacheOffset(el, count, offset, 0)) {
+            count += 1;
+        }
+        if (el == self) {
+            result = offset;
+        }
+    }
+    memo.setCachePlaced(grid, count);
+    return result;
 }
 
 // A run of text in a flex row, an item of its own, on one line
@@ -1615,11 +1835,11 @@ const StackedText = struct {
     container: *Element,
     // A wrapping grid's, past the items before the text
     grid: ?*const Flow = null,
+    // A placed grid's column's
+    width: ?f64 = null,
     // Set up at the first text with content: a run of white space is no item,
     // even where white-space keeps it (CSS Flexbox 1 §4)
     wrap: ?text_measure.LineWrap = null,
-    // That text
-    first: ?*Node = null,
 
     // `node` holds the text
     fn add(self: *StackedText, node: *Node, data: []const u8, owner: *Frame) void {
@@ -1631,9 +1851,8 @@ const StackedText = struct {
             // The whole run's style is its first text's
             const parent = node.flatParent(owner).?.as(Element);
             style_manager.layout_memo.setHeightReadsWidth(self.container);
-            self.first = node;
             self.wrap = .{
-                .line_width = if (self.grid) |flow| flow.nextColumnWidth(self.container, owner) else innerWidth(self.container, owner),
+                .line_width = self.width orelse if (self.grid) |flow| flow.nextColumnWidth(self.container, owner) else innerWidth(self.container, owner),
                 .font_size = style_manager.computedFontSize(parent),
                 .white_space = style_manager.whiteSpace(parent),
             };
@@ -1653,6 +1872,8 @@ const StackedText = struct {
 const ColumnText = struct {
     min: ?LineText(.min) = null,
     full: ?LineText(.full) = null,
+    // The first text with content
+    first: ?*Node = null,
 
     fn add(self: *ColumnText, node: *Node, data: []const u8, owner: *Frame) void {
         if (self.full == null) {
@@ -1662,6 +1883,7 @@ const ColumnText = struct {
             const parent = node.flatParent(owner).?.as(Element);
             self.min = .{ .parent = parent };
             self.full = .{ .parent = parent };
+            self.first = node;
         }
         self.min.?.add(data, owner);
         self.full.?.add(data, owner);
@@ -1673,7 +1895,7 @@ const ColumnText = struct {
             return .{ 0, 0 };
         }
         const widths: [2]f64 = .{ snapWidth(self.min.?.end()), snapWidth(self.full.?.end()) };
-        self.* = .{};
+        self.* = .{ .first = self.first };
         return widths;
     }
 };
@@ -2323,7 +2545,7 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     }
 
     const child_flow = style_manager.childFlow(self);
-    if (child_flow == .grid and mode != .scrollable) {
+    if (mode != .scrollable and (child_flow == .grid or (child_flow == .block and isPlaced(self, owner)))) {
         if (sizedContentWidth(self, mode == .min, owner)) |width| {
             style_manager.layout_memo.setCacheLayout(self, kind, width);
             return width;
@@ -3434,6 +3656,9 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
     defer StyleManager.fill_check.exit(fill);
 
     const start = contentStart(parent, .height, owner);
+    if (isPlaced(parent, owner)) {
+        return .{ .offset = placeInCells(self, parent, start, owner) };
+    }
     var flow: Flow = .of(parent, owner);
     if (flow.mode == .row) {
         if (style_manager.flexWraps(parent)) {
@@ -3446,7 +3671,7 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
         // own top margin (see Flow.at): nothing to stack, so nothing to cache.
         return .{ .offset = start + blockMargins(self, owner)[0] + crossShift(self, owner) };
     }
-    if (hasOrder(parent, owner)) {
+    if (flow.ordered) {
         return placeOrdered(self, parent, &flow, start, owner);
     }
 
@@ -3576,19 +3801,16 @@ fn placeChild(self: *Element, parent: *Element, owner: *Frame) Placed {
     return .{ .offset = 0 };
 }
 
-// placeChild in a flex column or a grid whose items have an `order`: caches the
+// placeChild in a flex column whose items have an `order`: caches the
 // offsets of all its children (see LayoutMemo.Entry.ordered).
 noinline fn placeOrdered(self: *Element, parent: *Element, flow: *Flow, start: f64, owner: *Frame) Placed {
     const style_manager = &owner._style_manager;
-    const justify = if (flow.mode == .block) style_manager.flexColumnJustify(parent) else null;
+    const justify = style_manager.flexColumnJustify(parent);
     var auto_above = false;
     var result: Placed = .{ .offset = 0 };
     var shifted = false;
     var placed: u32 = 0;
     var items: Items(.{ .through = true, .text = .height, .generated = true, .others = true, .order = true }) = .init(parent, owner);
-    if (flow.mode == .grid) {
-        items.text.grid = flow;
-    }
     while (items.next(owner)) |item| {
         const el = switch (item) {
             .text => |text| {
@@ -4519,6 +4741,9 @@ fn childrenHeight(self: *Element, owner: *Frame) f64 {
     var line_height: ?f64 = null;
     var keeps_newlines: ?bool = null;
 
+    if (isPlaced(self, owner)) {
+        return placedHeight(self, owner);
+    }
     var flow: Flow = .of(self, owner);
     if (flow.mode == .row and style_manager.wrappingRow(self) != null) {
         // display: contents: its children are on the lines of its box parent,
@@ -4811,7 +5036,6 @@ const Flow = struct {
     line: f64 = 0, // The current line's height
     offset: f64 = 0, // The current line's top, from the parent's
     column: u32 = 0, // A grid's next free column on the current row
-    previous: ?*Element = null, // A grid's item before it, when an element
     // A flex column's or a grid's gap between its rows. A stacked block
     // leaves it below itself for the next one: offset is past it.
     gap: f64 = 0,
@@ -4862,10 +5086,11 @@ const Flow = struct {
 
     fn of(parent: *Element, owner: *Frame) Flow {
         const style_manager = &owner._style_manager;
-        const ordered = hasOrder(parent, owner);
         return switch (style_manager.childFlow(parent)) {
             .block => blk: {
                 const collapses = style_manager.collapsesMargins(parent);
+                // Only a flex column's: a grid whose items are placed has no Flow
+                const ordered = collapses == false and hasOrder(parent, owner);
                 var flow: Flow = .{
                     .mode = .block,
                     .gap = style_manager.gap(parent, .height),
@@ -4888,11 +5113,9 @@ const Flow = struct {
             },
             .row => .{ .mode = .row },
             .grid => blk: {
-                var flow: Flow = .{ .mode = .{ .grid = gridTrackCount(parent, owner) }, .gap = style_manager.gap(parent, .height), .parent = parent, .ordered = ordered };
-                if (ordered == false) {
-                    if (generatedItem(parent, .before, owner)) |before| {
-                        flow.passGenerated(&before.box, before.outer());
-                    }
+                var flow: Flow = .{ .mode = .{ .grid = gridTrackCount(parent, owner) }, .gap = style_manager.gap(parent, .height), .parent = parent };
+                if (generatedItem(parent, .before, owner)) |before| {
+                    flow.passGenerated(&before.box, before.outer());
                 }
                 break :blk flow;
             },
@@ -5146,7 +5369,7 @@ const Flow = struct {
                     self.offset += self.line + self.gap;
                     self.line = 0;
                 }
-                self.pass(cell, el);
+                self.pass(cell);
                 const top, const bottom = self.marginsOf(el, owner);
                 self.line = @max(self.line, top + box_height + bottom);
             },
@@ -5171,18 +5394,14 @@ const Flow = struct {
 
     // Where a grid item goes on the current row, or whether it wraps
     fn gridCell(self: *const Flow, el: *Element, tracks: u32, owner: *Frame) GridCell {
-        const placement = owner._style_manager.gridColumn(el);
-        var cell = self.placedCell(placement, tracks);
-        if (cell.wraps and (placement.start != 0 or placement.end != 0) and self.besidePrevious(el, owner)) {
-            cell.wraps = false;
-        }
-        return cell;
+        return self.placedCell(owner._style_manager.gridColumn(el), tracks);
     }
 
     // Auto-placed items fill the columns in order, an item with a start line
     // goes at it, on the next row if the row is past it. Sparse, as
-    // grid-auto-flow: row is; rows themselves aren't modelled.
-    fn placedCell(self: *const Flow, placement: StyleManager.GridColumn, tracks: u32) GridCell {
+    // grid-auto-flow: row is. An item with a row is placed elsewhere
+    // (see hasOrder).
+    fn placedCell(self: *const Flow, placement: StyleManager.GridLines, tracks: u32) GridCell {
         // Lines are 1 to tracks + 1, negative ones counted from the end
         const start = gridLine(placement.start, tracks);
         const end = gridLine(placement.end, tracks);
@@ -5209,7 +5428,7 @@ const Flow = struct {
             self.offset += self.line + self.gap;
             self.line = 0;
         }
-        self.pass(cell, null);
+        self.pass(cell);
         self.line = @max(self.line, item_height);
     }
 
@@ -5229,27 +5448,13 @@ const Flow = struct {
         return columns.widths[self.autoCell(1).column];
     }
 
-    // Moves past an item of the row, which can be before the last one (see
-    // besidePrevious). `el` is null for one that isn't an element.
-    fn pass(self: *Flow, cell: GridCell, el: ?*Element) void {
-        const end = cell.column + cell.span;
-        self.column = if (cell.wraps) end else @max(self.column, end);
-        if (el != null) {
-            self.previous = el;
-        }
-    }
-
-    // Whether el's named area starts on the row of the item before it, though
-    // in an earlier column
-    fn besidePrevious(self: *const Flow, el: *Element, owner: *Frame) bool {
-        const previous = self.previous orelse return false;
-        const style_manager = &owner._style_manager;
-        const grid = style_manager.boxParent(el) orelse return false;
-        return style_manager.sameAreaRow(grid, el, previous);
+    // Moves past an item of the row
+    fn pass(self: *Flow, cell: GridCell) void {
+        self.column = cell.column + cell.span;
     }
 
     // How many columns an item takes
-    fn gridSpan(placement: StyleManager.GridColumn, tracks: u32) u32 {
+    fn gridSpan(placement: StyleManager.GridLines, tracks: u32) u32 {
         const span: u32 = if (placement.span != 0) placement.span else blk: {
             const s = gridLine(placement.start, tracks) orelse break :blk 1;
             const e = gridLine(placement.end, tracks) orelse break :blk 1;
@@ -5277,12 +5482,13 @@ fn gridItemWidth(item: *Element, grid: *Element, sizing: StyleManager.WidthSizin
     const style_manager = &owner._style_manager;
     const tracks = gridTrackCount(grid, owner);
     const gap = style_manager.gap(grid, .width);
-    if (tracks > StyleManager.max_sized_columns and style_manager.gridTracks(grid).flow_column) {
+    const is_placed = isPlaced(grid, owner);
+    if (is_placed or (tracks > StyleManager.max_sized_columns and style_manager.gridTracks(grid).flow_column)) {
         // An item added or gone is a column more or less
         style_manager.layout_memo.setSizesOthers(grid);
     }
     const placed = style_manager.gridItem(item, grid);
-    const span: f64 = @floatFromInt(Flow.gridSpan(placed.column, tracks));
+    const span: f64 = @floatFromInt(if (is_placed) placedCell(item, grid, owner).columns else Flow.gridSpan(placed.column, tracks));
     const area = gridTrackWidth(grid, tracks, gap, owner) * span + gap * (span - 1);
     return widthInArea(item, area, sizing, placed.fits, edges, owner);
 }
@@ -5368,14 +5574,25 @@ const GridArea = struct {
 
     fn of(item: *Element, grid: *Element, owner: *Frame) GridArea {
         const style_manager = &owner._style_manager;
+        if (isPlaced(grid, owner)) {
+            return ofCell(placedCell(item, grid, owner), grid, gridTrackCount(grid, owner), owner);
+        }
         const wraps = style_manager.childFlow(grid) == .grid;
         if (wraps == false and style_manager.gridTracks(grid).sized == false) {
             return .{ .start = 0, .width = innerWidth(grid, owner), .sized = false };
         }
         const tracks = gridTrackCount(grid, owner);
-        const column = if (wraps) gridItemColumn(item, grid, tracks, owner) else 0;
-        const span = Flow.gridSpan(style_manager.gridColumn(item), tracks);
-        const gap = style_manager.gap(grid, .width);
+        return ofCell(.{
+            .column = if (wraps) gridItemColumn(item, grid, tracks, owner) else 0,
+            .columns = Flow.gridSpan(style_manager.gridColumn(item), tracks),
+        }, grid, tracks, owner);
+    }
+
+    // `tracks`: how many the grid has
+    fn ofCell(cell: GridPlacement.Cell, grid: *Element, tracks: u32, owner: *Frame) GridArea {
+        const gap = owner._style_manager.gap(grid, .width);
+        const column = cell.column;
+        const span = cell.columns;
         const start = columnStart(grid, column, tracks, gap, owner);
         if (sizedColumns(grid, tracks, gap, owner)) |columns| {
             const first = @min(column, tracks);
@@ -5397,6 +5614,9 @@ const GridArea = struct {
 
 // How far an item's first column is from the edge the grid's first one is at
 fn gridItemStart(item: *Element, grid: *Element, place: *const StyleManager.InlinePlace, owner: *Frame) f64 {
+    if (isPlaced(grid, owner)) {
+        return GridArea.of(item, grid, owner).start;
+    }
     if (place.wraps == false and place.tracks.sized == false) {
         return 0;
     }
@@ -5425,7 +5645,7 @@ fn gridItemColumn(item: *Element, grid: *Element, tracks: u32, owner: *Frame) u3
 fn sizedItemWidth(item: *Element, grid: *Element, owner: *Frame) ?f64 {
     const style_manager = &owner._style_manager;
     // Most grids' don't: before anything gridItemWidth reads again
-    if (style_manager.gridTracks(grid).sized == false) {
+    if (style_manager.gridTracks(grid).sized == false and isPlaced(grid, owner) == false) {
         return null;
     }
     const tracks = gridTrackCount(grid, owner);
@@ -5459,22 +5679,42 @@ fn sizedItemWidth(item: *Element, grid: *Element, owner: *Frame) ?f64 {
     return own;
 }
 
-// A wrapping grid's items, in order, with their columns
+// A grid's items, with their columns
 const GridCells = struct {
     owner: *Frame,
     tracks: u32,
     flow: Flow,
     items: GridItems,
+    // Those of a grid whose items are placed
+    placed: ?[]const LayoutMemo.GridItem,
 
-    const GridItems = Items(.{ .through = true, .text = .column, .generated = true, .order = true });
+    const GridItems = Items(.{ .through = true, .text = .column, .generated = true });
 
     fn init(grid: *Element, tracks: u32, owner: *Frame) GridCells {
-        return .{ .owner = owner, .tracks = tracks, .flow = .{ .mode = .{ .grid = tracks } }, .items = .init(grid, owner) };
+        return .{
+            .owner = owner,
+            .tracks = tracks,
+            .flow = .{ .mode = .{ .grid = tracks } },
+            .items = .init(grid, owner),
+            .placed = if (isPlaced(grid, owner)) placedItems(grid, owner).items else null,
+        };
     }
 
     const Cell = struct { item: GridItems.Item, column: u32, span: u32 };
 
     fn next(self: *GridCells) ?Cell {
+        if (self.placed) |placed| {
+            if (placed.len == 0) {
+                return null;
+            }
+            self.placed = placed[1..];
+            const item: GridItems.Item = switch (placed[0].item) {
+                .el => |el| .{ .el = el },
+                .text => |text| .{ .text = .{ .min = text.min, .full = text.full } },
+                .generated => |box| .{ .generated = box },
+            };
+            return .{ .item = item, .column = placed[0].cell.column, .span = placed[0].cell.columns };
+        }
         while (self.items.next(self.owner)) |item| {
             const cell = switch (item) {
                 .el => |el| self.flow.gridCell(el, self.tracks, self.owner),
@@ -5483,7 +5723,7 @@ const GridCells = struct {
                 .wrapper => continue,
                 .other => comptime unreachable,
             };
-            self.flow.pass(cell, if (item == .el) item.el else null);
+            self.flow.pass(cell);
             return .{ .item = item, .column = cell.column, .span = cell.span };
         }
         return null;
@@ -5494,7 +5734,7 @@ const GridCells = struct {
 // width evenly (see gridTrackWidth)
 fn sizedColumns(grid: *Element, tracks: u32, gap: f64, owner: *Frame) ?LayoutMemo.SizedColumns.Columns {
     const style_manager = &owner._style_manager;
-    if (tracks > StyleManager.max_sized_columns or style_manager.gridTracks(grid).sized == false) {
+    if (tracks > StyleManager.max_sized_columns or (style_manager.gridTracks(grid).sized == false and isPlaced(grid, owner) == false)) {
         return null;
     }
     if (style_manager.layout_memo.getSizedColumns(grid)) |columns| {
@@ -5504,13 +5744,14 @@ fn sizedColumns(grid: *Element, tracks: u32, gap: f64, owner: *Frame) ?LayoutMem
     var declared = style_manager.gridColumns(grid, inner);
     var template = style_manager.gridTracks(grid);
     if (template.fill_px > 0) {
-        // Only in a grid-auto-flow: column one, whose items can need more
-        // columns than repeat(auto-fill) adds. Those share the width, as they
-        // do in a grid that isn't sized.
+        // Only in one whose items can need more columns than repeat(auto-fill)
+        // adds: placed, or grid-auto-flow: column. Those share the width, as
+        // they do in a grid that isn't sized.
         template.flow_column = false;
         const filled = @min(trackCount(grid, template, owner), tracks);
         @memset(declared[0..filled], .{ .min = .{ .px = @floatFromInt(template.fill_px) }, .max = .{ .fr = 1 } });
     }
+    shiftColumns(grid, &declared, owner);
     const measured: GridColumns = .measure(grid, declared[0..tracks], false, owner);
     const count: f64 = @floatFromInt(tracks);
     const room = inner - gap * (count - 1);
@@ -5539,15 +5780,36 @@ fn sizedColumns(grid: *Element, tracks: u32, gap: f64, owner: *Frame) ?LayoutMem
     return columns;
 }
 
+// Makes room for the implicit columns before those a placed grid declares
+fn shiftColumns(grid: *Element, tracks: *[StyleManager.max_sized_columns]StyleManager.GridTrack, owner: *Frame) void {
+    if (isPlaced(grid, owner) == false) {
+        return;
+    }
+    const before = gridPlacement(grid, owner).columns_before;
+    if (before == 0) {
+        return;
+    }
+    // Past the last declared one, they're all grid-auto-columns'
+    const implicit = tracks[@min(declaredColumns(grid, owner), tracks.len - 1)];
+    std.mem.copyBackwards(StyleManager.GridTrack, tracks[before..], tracks[0 .. tracks.len - before]);
+    @memset(tracks[0..before], implicit);
+}
+
 // contentWidth of a grid whose columns declare sizes, null for another
 noinline fn sizedContentWidth(grid: *Element, least: bool, owner: *Frame) ?f64 {
     const style_manager = &owner._style_manager;
     const declared = style_manager.gridTracks(grid);
-    const count = if (declared.flow_column) flowColumnCount(grid, owner) else declared.tracks;
-    if (declared.sized == false or count > StyleManager.max_sized_columns) {
+    const is_placed = isPlaced(grid, owner);
+    if ((declared.sized or is_placed) == false or declared.fill_px > 0) {
+        // repeat(auto-fill) follows the grid's width
         return null;
     }
-    const tracks = style_manager.gridColumns(grid, null);
+    const count = if (is_placed) gridPlacement(grid, owner).columns else if (declared.flow_column) flowColumnCount(grid, owner) else declared.tracks;
+    if (count > StyleManager.max_sized_columns) {
+        return null;
+    }
+    var tracks = style_manager.gridColumns(grid, null);
+    shiftColumns(grid, &tracks, owner);
     const columns: GridColumns = .measure(grid, tracks[0..count], true, owner);
     const gaps = style_manager.gap(grid, .width) * @as(f64, @floatFromInt(count - 1));
     return columns.contentWidth(least) + gaps;
@@ -5819,9 +6081,16 @@ fn gridColumnByWalk(item: *Element, grid: *Element, tracks: u32, owner: *Frame) 
 // Chrome's limit. Column arithmetic relies on it to fit a u32.
 const max_grid_tracks = 10_000_000;
 
+fn gridPlacement(grid: *Element, owner: *Frame) GridPlacement {
+    return owner._style_manager.layout_memo.gridPlacement(grid) orelse placedItems(grid, owner).placement;
+}
+
 // A wrapping grid's columns: its fixed tracks, and as many repeat(auto-fill)
 // ones as its width holds with a gap between each.
 fn gridTrackCount(grid: *Element, owner: *Frame) u32 {
+    if (isPlaced(grid, owner)) {
+        return gridPlacement(grid, owner).columns;
+    }
     return trackCount(grid, owner._style_manager.gridTracks(grid), owner);
 }
 
@@ -5854,9 +6123,9 @@ fn flowColumnCount(grid: *Element, owner: *Frame) u32 {
     // areas is put in order by its columns
     var items: Items(.{ .through = true, .text = .column, .generated = true }) = .init(grid, owner);
     while (items.next(owner)) |item| {
-        const placement: StyleManager.GridColumn = switch (item) {
+        const placement: StyleManager.GridLines = switch (item) {
             .el => |el| style_manager.gridColumn(el),
-            .text => .{ .start = 0, .end = 0, .span = 0 },
+            .text => .{},
             .generated => |box| box.column,
             .wrapper => continue,
             .other => comptime unreachable,
