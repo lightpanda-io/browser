@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- Where a grid's rows and items are down the page: stretched, or as
+     align-content, align-items and align-self say. Every value is Chrome's. -->
+<style>
+  body { margin: 0 }
+  .grid { display: grid; width: 300px }
+  .two { grid-template-columns: 1fr 1fr }
+</style>
+<body></body>
+
+<script>
+  const x = (height = 20, style = '') => `<div class=x style="${style}"><div style="height: ${height}px"></div></div>`;
+  const grid = () => document.body.firstElementChild;
+
+  // The [top, height] of the marked boxes, whichever box is read first
+  function boxes(classes, style, ...items) {
+    const read = (reverse) => {
+      document.body.innerHTML = `<div class="grid ${classes}" style="${style}">${items.join('')}</div>`;
+      const els = [...document.body.querySelectorAll('*')];
+      const rects = new Map();
+      for (const el of reverse ? els.reverse() : els) {
+        rects.set(el, el.getBoundingClientRect());
+      }
+      return [...document.querySelectorAll('.x')].map((el) => [rects.get(el).top, rects.get(el).height]);
+    };
+    const outer = read(false);
+    testing.expectEqual(outer, read(true));
+    return outer;
+  }
+</script>
+
+<script id=stretch>
+{
+  testing.expectEqual([[0, 50], [0, 50], [50, 35], [50, 35]], boxes('two', '', x(20), x(50), x(35), x(10)));
+  testing.expectEqual(85, grid().offsetHeight);
+  // Less its margins, within its limits, and not one with a height
+  testing.expectEqual([[5, 48], [0, 60]], boxes('two', '', x(20, 'margin: 5px 0 7px'), x(60)));
+  testing.expectEqual([[0, 30], [0, 60]], boxes('two', '', x(20, 'max-height: 30px'), x(60)));
+  testing.expectEqual([[0, 20], [0, 60]], boxes('two', '', x(0, 'height: 20px'), x(60)));
+  // To a row shorter than it
+  testing.expectEqual([[0, 30], [30, 30]], boxes('', 'grid-auto-rows: 30px', x(90), x()));
+  // The rows stretch too
+  testing.expectEqual([[0, 85], [85, 115]], boxes('', 'height: 200px', x(20), x(50)));
+  testing.expectEqual([[0, 200]], boxes('', 'min-height: 200px', x()));
+}
+</script>
+
+<script id=items>
+{
+  testing.expectEqual([[15, 20], [0, 50]], boxes('two', 'align-items: center', x(20), x(50)));
+  testing.expectEqual([[30, 20], [0, 50]], boxes('two', 'align-items: end', x(20), x(50)));
+  testing.expectEqual([[0, 20], [0, 50]], boxes('two', 'align-items: start', x(20), x(50)));
+  testing.expectEqual([[20, 20], [0, 60], [60, 30], [75, 15]], boxes('two', '', x(20, 'align-self: center'), x(60), x(30), x(15, 'align-self: end')));
+  // An auto margin takes the room first
+  testing.expectEqual([[20, 20], [0, 60]], boxes('two', '', x(20, 'margin: auto 0'), x(60)));
+  // In the middle of the page
+  testing.expectEqual([[90, 20]], boxes('', 'height: 200px; place-items: center', x()));
+  testing.expectEqual([[90, 20]], boxes('', 'min-height: 200px; place-items: center', x()));
+  testing.expectEqual([[0, 90], [20, 50]], boxes('two', 'height: 50px; align-items: center', x(90), x(50)));
+  testing.expectEqual([[0, 90]], boxes('', 'height: 50px; align-items: safe center', x(90)));
+}
+</script>
+
+<script id=content>
+{
+  const at = (style) => boxes('', `height: 200px; ${style}`, x(20), x(40)).map(([top]) => top);
+  testing.expectEqual([70, 90], at('align-content: center'));
+  testing.expectEqual([140, 160], at('align-content: end'));
+  testing.expectEqual([0, 20], at('align-content: start'));
+  testing.expectEqual([0, 160], at('align-content: space-between'));
+  testing.expectEqual([35, 125], at('align-content: space-around'));
+  testing.expectEqual([65, 95], at('align-content: center; gap: 10px'));
+
+  // Across too
+  document.body.innerHTML = '<div class=grid style="height: 200px; place-content: center"><div style="width: 60px; height: 40px"></div></div>';
+  const box = grid().firstChild.getBoundingClientRect();
+  testing.expectEqual([120, 80, 60], [box.left, box.top, box.width]);
+  testing.expectEqual(true, document.elementFromPoint(150, 100) === grid().firstChild);
+}
+</script>
+
+<script id=percentages>
+{
+  // Of an item's area, which its own content's percentages are of in turn
+  const shell = (inner) => boxes('', 'height: 300px; grid-template-rows: 50px 1fr 50px', x(), `<div class=x>${inner}</div>`, x());
+  testing.expectEqual([[0, 50], [50, 200], [50, 200], [250, 50]], shell('<div class=x style="height: 100%"></div>'));
+  testing.expectEqual([[0, 50], [50, 200], [50, 100], [250, 50]], shell('<div class=x style="height: 50%"></div>'));
+  testing.expectEqual([[0, 50], [50, 200]], boxes('', 'height: 250px; grid-template-rows: 50px 1fr', x(), x(20, 'height: 100%')));
+  // A column in it fills it
+  testing.expectEqual(
+    [[0, 50], [50, 200], [50, 170], [220, 30], [250, 50]],
+    boxes('', 'height: 300px; grid-template-rows: 50px 1fr 50px', x(), `<div class=x style="display: flex; flex-direction: column">${x(20, 'flex: 1')}${x(30)}</div>`, x()),
+  );
+}
+</script>
+
+<script id=changes>
+{
+  const read = () => [...document.querySelectorAll('.x')].map((el) => el.getBoundingClientRect()).map((r) => [r.top, r.height]);
+  boxes('two', '', x(20), x(50), x(10));
+  const [a, b, c] = grid().children;
+  b.firstChild.style.height = '30px';
+  testing.expectEqual([[0, 30], [0, 30], [30, 10]], read());
+  a.style.alignSelf = 'end';
+  testing.expectEqual([[10, 20], [0, 30], [30, 10]], read());
+  grid().style.height = '100px';
+  testing.expectEqual([[40, 20], [0, 60], [60, 40]], read());
+  c.innerHTML = '<div class=x style="height: 100%"><div style="height: 10px"></div></div>';
+  testing.expectEqual([[40, 20], [0, 60], [60, 40], [60, 40]], read());
+  grid().style.height = '';
+  testing.expectEqual([10, 20], read()[0]);
+  b.remove();
+  testing.expectEqual([0, 20], read()[0]);
+}
+</script>

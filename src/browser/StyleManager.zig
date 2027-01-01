@@ -5868,6 +5868,20 @@ const SelfAlignment = enum(u3) {
     }
 };
 
+// A place-* shorthand's two values, the block axis's first: one alone is both
+fn placeParts(value: []const u8) [2][]const u8 {
+    var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
+    while (it.next()) |token| {
+        for ([_][]const u8{ "safe", "unsafe", "first", "last" }) |modifier| {
+            if (std.ascii.eqlIgnoreCase(token, modifier)) break;
+        } else {
+            const rest = std.mem.trim(u8, value[it.index..], &std.ascii.whitespace);
+            return .{ value[0..it.index], if (rest.len == 0) value[0..it.index] else rest };
+        }
+    }
+    return .{ value, value };
+}
+
 /// justify-self or justify-items: SelfAlignment, and the sides that only
 /// exist across.
 const InlineAlignment = packed struct(u5) {
@@ -5912,8 +5926,8 @@ const InlineAlignment = packed struct(u5) {
     }
 };
 
-/// Where a flex row puts one of its items on the cross axis, when it isn't at
-/// the top (see layout.crossShift).
+/// Where a flex row, or a grid's area, puts one of its items on the cross axis,
+/// when it isn't at the top (see layout.crossShift).
 pub const CrossPlace = struct {
     row: *Element, // its box parent
     wraps: bool,
@@ -5923,16 +5937,19 @@ pub const CrossPlace = struct {
     safe: bool,
 };
 
-/// Null for one at the top, or that isn't a flex row's child.
+/// Null for one at the top, or that isn't a flex row's or a grid's child.
 pub fn crossPlace(self: *StyleManager, el: *Element) ?CrossPlace {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
     const own = self.visibilityProps(el);
-    if (own.item_of != .row or own.box == .contents or own.display == .none) {
+    if (own.item_of == .none or own.box == .contents or own.display == .none) {
         return null;
     }
     const row = self.boxParent(el) orelse return null;
     const row_props = self.visibilityProps(row);
+    if (own.item_of != .row and (row_props.display != .grid or own.position.outOfFlow())) {
+        return null;
+    }
     if (own.position.outOfFlow() == false) {
         // An auto margin takes the free space before the alignment does
         const top, const bottom = self.geometry.ownPair(self.arena.allocator(), el, "margin_top", "margin_bottom", self.frame);
@@ -5962,13 +5979,21 @@ pub fn crossPlace(self: *StyleManager, el: *Element) ?CrossPlace {
 /// align-self (auto: the row's align-items), unless an auto top or bottom
 /// margin takes the free space. Every boxHeight asks (see setFlexHeight):
 /// the parent's props come first, and el's only for a flex container's child.
-pub const FlexHeight = enum(u8) {
+pub const FlexHeight = enum(u7) {
     // Not asked yet (see CachedHeights)
     unknown,
     none,
     column,
     row,
     line,
+    // A grid's item, which stretches to its area
+    cell,
+    // or is a percentage of it
+    cell_percent,
+
+    pub fn inCell(self: FlexHeight) bool {
+        return self == .cell or self == .cell_percent;
+    }
 };
 
 pub fn flexHeight(self: *StyleManager, el: *Element) FlexHeight {
@@ -5982,14 +6007,22 @@ pub fn flexHeight(self: *StyleManager, el: *Element) FlexHeight {
             break props;
         }
     } else return .none;
-    if (row_props.display != .flex) {
+    if (row_props.display != .flex and row_props.display != .grid) {
         return .none;
     }
     const own = self.visibilityProps(el);
     if (own.position.outOfFlow() or own.box == .contents or own.display == .none) {
         return .none;
     }
-    if (row_props.flex_column) {
+    if (row_props.display == .grid) {
+        const height = self.geometry.ownProp(self.arena.allocator(), el, "height", self.frame);
+        if (height.percentage() != null) {
+            return .cell_percent;
+        }
+        if (height.unit != .auto) {
+            return .none;
+        }
+    } else if (row_props.flex_column) {
         return .column;
     }
     const stretches = switch (own.align_self) {
@@ -6004,7 +6037,17 @@ pub fn flexHeight(self: *StyleManager, el: *Element) FlexHeight {
     if (top.unit == .auto or bottom.unit == .auto) {
         return .none;
     }
+    if (row_props.display == .grid) {
+        return if (self.keepsNaturalHeight(el)) .none else .cell;
+    }
     return if (row_props.flex_wrap) .line else .row;
+}
+
+// Whether a grid's area doesn't stretch el (CSS Grid 1 §6.2): one with a ratio,
+// or replaced. TODO: `stretch` itself does.
+fn keepsNaturalHeight(self: *StyleManager, el: *Element) bool {
+    const tag = el.getTag();
+    return (tag.isReplacedOrControl() and tag != .button) or self.aspectRatio(el) != null;
 }
 
 /// A percentage height, of the containing block's when that's definite
@@ -6198,7 +6241,10 @@ fn plainInline(self: *StyleManager, el: *Element) bool {
 /// The children lay out side by side: a flex row, a grid or a table row.
 /// Elsewhere block children stack and only inline-level ones share a line.
 pub fn laysOutInRow(self: *StyleManager, el: *Element) bool {
-    return self.childFlow(el) != .block;
+    return switch (self.childFlow(el)) {
+        .block, .in_grid => false,
+        .row, .grid => true,
+    };
 }
 
 pub const ChildFlow = enum {
@@ -6208,6 +6254,8 @@ pub const ChildFlow = enum {
     row,
     // a grid's items fill its columns, then wrap onto the next row
     grid,
+    // none: a display: contents child of a grid, whose children are in its rows
+    in_grid,
 };
 
 /// Whether el's text wraps at el's own width: anything but an inline box,
@@ -6249,7 +6297,7 @@ noinline fn contentsFlow(self: *StyleManager, el: *Element) ChildFlow {
     if (vis.display == .flex and vis.flex_column == false) {
         return .row;
     }
-    return .block;
+    return if (vis.display == .grid) .in_grid else .block;
 }
 
 const GridFlow = enum {
@@ -6334,7 +6382,7 @@ pub fn inlinePlace(self: *StyleManager, item: *Element, grid: *Element) InlinePl
         },
         .safe = justify.safe,
         .rtl = rtl,
-        .tracks = tracksOf(container),
+        .tracks = self.tracksIn(grid, container),
         .wraps = flowOf(container) == .wrap,
     };
 }
@@ -6424,7 +6472,17 @@ pub const GridTracks = struct {
 
 /// A .wrap grid's column tracks.
 pub fn gridTracks(self: *StyleManager, el: *Element) GridTracks {
-    return tracksOf(self.gridProps(el));
+    return self.tracksIn(el, self.gridProps(el));
+}
+
+// tracksOf, for the grid itself: the only column of one without a template is its
+// content's width when justify-content places it
+fn tracksIn(self: *StyleManager, el: *Element, grid: Grid.Computed) GridTracks {
+    var tracks = tracksOf(grid);
+    if (tracks.sized == false and tracks.tracks == 0 and tracks.fill_px == 0 and self.visibilityProps(el).justify != .flex_start) {
+        tracks.sized = true;
+    }
+    return tracks;
 }
 
 fn tracksOf(grid: Grid.Computed) GridTracks {
@@ -6475,6 +6533,14 @@ pub fn gridColumns(self: *StyleManager, el: *Element, width: ?f64) [max_sized_co
 
 fn gridTrack(self: *StyleManager, el: *Element, track: GridTemplate.Track, width: ?f64) GridTrack {
     return .{ .min = self.trackSize(el, track.min, width), .max = self.trackSize(el, track.max, width) };
+}
+
+/// Where a grid puts the space its rows leave: .flex_start when it stretches its
+/// auto ones instead.
+pub fn gridAlign(self: *StyleManager, el: *Element) Justify {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .flex_start;
+    return self.gridProps(el).align_content;
 }
 
 /// Where a grid puts the space its columns leave: .flex_start when it
@@ -9177,6 +9243,23 @@ pub const Justify = enum(u4) {
     space_around,
     space_evenly,
 
+    // align-content, for a grid's rows: flex_start is only normal and stretch
+    fn parseRows(value: []const u8) Justify {
+        var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
+        while (it.next()) |token| {
+            for ([_][]const u8{ "flex-start", "baseline" }) |start| {
+                if (std.ascii.eqlIgnoreCase(token, start)) {
+                    return .start;
+                }
+            }
+        }
+        return switch (parse(value)) {
+            .flex_end => .end,
+            .left, .right => .start,
+            else => |justify| justify,
+        };
+    }
+
     fn parse(value: []const u8) Justify {
         var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
         while (it.next()) |token| {
@@ -10069,7 +10152,7 @@ pub const Calc = struct {
 const Visibility = struct {
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "justify-content", "align-items", "align-self", "position", "float", "content-visibility", "direction" };
+        const names = [_][]const u8{ "display", "visibility", "opacity", "pointer-events", "flex-flow", "flex-direction", "flex-wrap", "place-content", "justify-content", "place-items", "align-items", "place-self", "align-self", "position", "float", "content-visibility", "direction" };
 
         const reaches = [_]Reach.Field{
             .{ .field = "visibility_hidden", .reach = .none, .properties = &.{"visibility"} },
@@ -10112,6 +10195,9 @@ const Visibility = struct {
                     self.flex_wrap = isWrap(value);
                 },
                 .@"align-items" => self.align_items = SelfAlignment.parse(value),
+                .@"place-items" => self.align_items = SelfAlignment.parse(placeParts(value)[0]),
+                .@"place-self" => self.align_self = SelfAlignment.parse(placeParts(value)[0]),
+                .@"place-content" => self.justify = .parse(placeParts(value)[1]),
                 .@"align-self" => self.align_self = SelfAlignment.parse(value),
                 .@"justify-content" => {
                     self.justify = Justify.parse(value);
@@ -12473,7 +12559,7 @@ pub const Container = struct {
 pub const Grid = struct {
     pub const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "justify-items", "justify-self", "flex", "flex-basis", "flex-grow", "flex-shrink", "order", "grid-template-rows", "grid-auto-rows", "grid-row", "grid-row-start", "grid-row-end" };
+        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-flow", "grid-area", "grid-column", "grid-column-start", "grid-column-end", "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap", "align-content", "place-content", "place-items", "justify-items", "place-self", "justify-self", "flex", "flex-basis", "flex-grow", "flex-shrink", "order", "grid-template-rows", "grid-auto-rows", "grid-row", "grid-row-start", "grid-row-end" };
         const reaches = [_]Reach.Field{};
 
         tracks: ?u8 = null,
@@ -12504,6 +12590,7 @@ pub const Grid = struct {
         row_end_name: ?u28 = null,
         row_gap: ?Length = null,
         column_gap: ?Length = null,
+        align_content: ?Justify = null,
         justify_items: ?InlineAlignment = null,
         justify_self: ?InlineAlignment = null,
         flex_basis: ?Length = null,
@@ -12541,6 +12628,10 @@ pub const Grid = struct {
                     self.flex_shrink = .of(factor);
                 },
                 .order => self.order = parseOrder(value),
+                .@"align-content" => self.align_content = .parseRows(value),
+                .@"place-content" => self.align_content = .parseRows(placeParts(value)[0]),
+                .@"place-items" => self.justify_items = .parse(placeParts(value)[1]),
+                .@"place-self" => self.justify_self = .parse(placeParts(value)[1]),
                 .@"justify-items" => self.justify_items = .parse(value),
                 .@"justify-self" => self.justify_self = .parse(value),
                 // row [column]
@@ -12794,7 +12885,7 @@ pub const Grid = struct {
         }
     };
 
-    const Computed = packed struct(u393) {
+    const Computed = packed struct(u397) {
         tracks: u8 = 0,
         fill_px: u16 = 0,
         sized: bool = false,
@@ -12821,6 +12912,8 @@ pub const Grid = struct {
         row_gap: Length = .{},
         column_gap: Length = .{},
         // `normal` stretches
+        // .flex_start for `normal`: its auto rows stretch
+        align_content: Justify = .flex_start,
         justify_items: InlineAlignment = .{ .to = .stretch },
         justify_self: InlineAlignment = .{ .to = .auto },
         // A flex item's: here and not with its width, which every box has
@@ -18446,6 +18539,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.row { display: grid; min-height: 90px; grid-auto-rows: minmax(15px, auto) 2fr } .on.row { height: 50%; grid-template-rows: 1fr fit-content(12px) }
         \\.same { display: flex; height: 120px } .wide { min-height: 0; grid-column: 2 } .ib { display: contents } .on { margin: 2px 0 } .same + .on { display: flex; flex-direction: column; height: 150px }
         \\.abs { position: absolute; top: 2px; bottom: 9px } .hid { display: none } .on > .box { flex: 1; height: auto } .wide > .row { max-height: 40px } .blk + .same { height: 25% }
+        ,
+        // Grids that align and stretch their items, with heights and without
+        \\.blk { min-height: 10px } .tall { height: 30px; align-self: center } .box { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: 3px 5px }
+        \\.row { display: grid; grid-template-columns: 1fr 1fr 1fr } .on.row { height: 120px; align-content: center } .wide { min-height: 60px; margin: auto 0 } .wide.row { place-content: space-between }
+        \\.same { display: grid; height: 90px; place-items: center } .ib { height: 50% } .on { align-self: stretch; margin: 2px 0 } .same > .on { height: 100%; display: flex; flex-direction: column }
+        \\.abs { position: absolute } .hid { display: none } .on > .blk { flex: 1 } .box > .same { height: auto } .box > .row { display: contents } .blk + .box { height: 25% }
         ,
         // Grids whose items, text, ::before and ::after are in one flow of cells
         \\.blk { height: 10px } .tall { height: 30px; width: 90px } .same { display: contents } .on { display: contents; font-size: 20px }

@@ -80,8 +80,8 @@ pub fn init(arena: Allocator, tracks: []const Track, items: []const Item, gap: f
 }
 
 /// The rows' heights in `space`, the grid's content height: null when that
-/// follows them
-pub fn sizes(self: *const GridRows, space: ?f64) ![]f64 {
+/// follows them. `stretch`: whether the auto ones take what's left of it.
+pub fn sizes(self: *const GridRows, space: ?f64, stretch: bool) ![]f64 {
     const result = try self.arena.dupe(f64, self.bases);
     const room = (space orelse {
         // All grow to their limits, and the fr ones to hold their items
@@ -100,6 +100,16 @@ pub fn sizes(self: *const GridRows, space: ?f64) ![]f64 {
     for (self.tracks, result, self.bases) |track, *size, base| {
         if (track.max == .fr) {
             size.* = @max(base, fraction * track.max.fr);
+        }
+    }
+    const free = room - sum(result);
+    if (stretch and free > 0) {
+        var autos: f64 = 0;
+        for (self.tracks) |track| {
+            if (track.max == .auto) autos += 1;
+        }
+        for (self.tracks, result) |track, *size| {
+            if (track.max == .auto) size.* += free / autos;
         }
     }
     return result;
@@ -391,7 +401,7 @@ const testing = @import("../testing.zig");
 
 fn expectRows(expected: []const f64, tracks: []const Track, items: []const Item, space: ?f64) !void {
     const rows: GridRows = try .init(testing.arena_allocator, tracks, items, 0);
-    const got = try rows.sizes(space);
+    const got = try rows.sizes(space, false);
     try testing.expectEqual(expected.len, got.len);
     for (expected, got) |e, g| {
         try testing.expectEqual(true, @abs(e - g) < 1e-6);

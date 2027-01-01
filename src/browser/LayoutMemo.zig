@@ -51,6 +51,9 @@ unscoped_sizing: bool = false,
 line_resume: ?LineResume = null,
 // The last wrapping row's line layout.zig measured whole, see WrapLine
 wrap_line: ?WrapLine = null,
+// The rows measured, since a box last moved, in grids whose rows only follow
+// their items (see layout.hasRows)
+grid_lines: GridLines = .{},
 // The columns of the last sized grids read, latest first (see SizedColumns)
 sized_columns: [4]?SizedColumns = @splat(null),
 // The same for how many columns a grid-auto-flow: column one has
@@ -92,12 +95,19 @@ pub const Entry = struct {
     heights: Heights = .{},
     // What its box parent makes of its height (see flexHeight): what it
     // depends on moves or restyles the element, which drops the entry
-    flex: StyleManager.FlexHeight = .unknown,
+    parent: packed struct(u8) {
+        flex: StyleManager.FlexHeight = .unknown,
+        // A grid's: its rows only follow its items (see layout.hasRows), as long
+        // as it's not definite (see rowless)
+        rowless: bool = false,
+    } = .{},
     // A flex or grid container's: whether its items have an `order`, or a
     // place in the grid (see layout.hasOrder). Its children's offsets are then all cached at once,
     // and go together. recheck: its children changed, the cached offsets only
     // count if there's still no order.
-    ordered: enum(u8) { unknown, no, yes, recheck } = .unknown,
+    // together: there is none, but its rows follow its own height (see
+    // setOffsetsTogether).
+    ordered: enum(u8) { unknown, no, yes, recheck, together } = .unknown,
 
     // One byte: the entry is at its size budget
     const Marks = packed struct(u8) {
@@ -235,6 +245,9 @@ pub const GridItem = struct {
     cell: GridPlacement.Cell,
 };
 
+/// A row of a grid, its top from the grid's content
+pub const GridRow = struct { top: f64, height: f64 };
+
 /// Where layout.zig placed the items of a grid that aren't one after the other
 /// (see layout.hasOrder). A few, for grids in grids.
 const PlacedGrid = struct {
@@ -242,8 +255,18 @@ const PlacedGrid = struct {
     grid: ?*Element = null,
     placement: GridPlacement = undefined,
     items: std.ArrayList(GridItem) = .empty,
+    // None until they're measured
+    rows: std.ArrayList(GridRow) = .empty,
+    // The grid's content height, null until then
+    height: ?f64 = null,
     // After the last one read: most are read one after the other
     next: usize = 0,
+};
+
+const GridLines = struct {
+    version: ?usize = null, // hitVersion: no box moved, no text changed
+    // Each of their items, with the height of its row
+    items: std.AutoHashMapUnmanaged(*Element, f64) = .empty,
 };
 
 const ChangedGrid = struct {
@@ -339,6 +362,7 @@ fn styleManager(self: *LayoutMemo) *StyleManager {
 pub fn forgetLast(self: *LayoutMemo) void {
     self.line_resume = null;
     self.wrap_line = null;
+    self.grid_lines.version = null;
     self.sized_columns = @splat(null);
     self.column_counts = @splat(null);
     for (&self.ordered_rows) |*saved| {
@@ -507,12 +531,13 @@ pub const CachedHeights = struct {
 
 /// getCachedLayout of box_height and content_height, in one read, with what
 /// setFlexHeight saved
-pub fn getCachedHeights(self: *LayoutMemo, el: *Element) CachedHeights {
+// inline: every height read starts here, and LLVM stops inlining it on its own
+pub inline fn getCachedHeights(self: *LayoutMemo, el: *Element) CachedHeights {
     if (self.fresh() == false) {
         return .{};
     }
     const entry = self.map.getPtr(el) orelse return .{};
-    return .{ .box = entry.get(.box_height), .content = entry.get(.content_height), .flex = entry.flex };
+    return .{ .box = entry.get(.box_height), .content = entry.get(.content_height), .flex = entry.parent.flex };
 }
 
 /// Whether el's cached height doesn't follow its content (see
@@ -531,7 +556,7 @@ pub fn setFlexHeight(self: *LayoutMemo, el: *Element, flex: StyleManager.FlexHei
         return;
     }
     const entry = self.layoutEntry(el) orelse return;
-    entry.flex = flex;
+    entry.parent.flex = flex;
 }
 
 /// setCacheLayout of content_height and box_height, in one write
@@ -610,7 +635,7 @@ pub fn itemsOrdered(self: *LayoutMemo, container: *Element) ?bool {
     const entry = self.map.getPtr(container) orelse return null;
     return switch (entry.ordered) {
         .unknown, .recheck => null,
-        .no => false,
+        .no, .together => false,
         .yes => true,
     };
 }
@@ -620,6 +645,9 @@ pub fn setItemsOrdered(self: *LayoutMemo, container: *Element, ordered: bool) vo
         return;
     }
     const entry = self.layoutEntry(container) orelse return;
+    if (ordered == false and entry.ordered == .together) {
+        return;
+    }
     entry.ordered = if (ordered) .yes else .no;
     if (ordered) {
         // What was cached is in the source's order
@@ -719,10 +747,11 @@ pub fn setCacheItemHeight(self: *LayoutMemo, el: *Element, height: f64, content:
         return;
     }
     const entry = self.layoutEntry(el) orelse return;
-    if (entry.heights.read and (content or entry.ordered == .yes)) {
+    const display = self.styleManager().visibilityProps(el).display;
+    if (entry.heights.read and (content or display == .grid)) {
         self.dropReaders(el);
     }
-    if (self.styleManager().visibilityProps(el).display == .flex) {
+    if (display == .flex or display == .grid) {
         // Its own items found it not definite without marking it (see
         // layout.definiteFor), whether or not this column read its content
         entry.drop(.content_height);
@@ -965,12 +994,101 @@ pub fn setPlacedGrid(self: *LayoutMemo, grid: *Element, placement: GridPlacement
     // The oldest one's memory
     var list = saved[saved.len - 1].items;
     list.clearRetainingCapacity();
+    var rows = saved[saved.len - 1].rows;
+    rows.clearRetainingCapacity();
     std.mem.copyBackwards(PlacedGrid, saved[1..], saved[0 .. saved.len - 1]);
-    saved[0] = .{ .items = list };
+    saved[0] = .{ .items = list, .rows = rows };
     saved[0].items.appendSlice(sm.arena.allocator(), items) catch return;
     saved[0].grid = grid;
     saved[0].placement = placement;
     saved[0].version = sm.hitVersion();
+}
+
+/// The content height of a grid whose rows are measured
+pub fn gridHeight(self: *LayoutMemo, grid: *Element) ?f64 {
+    const saved = self.placedGrid(grid) orelse return null;
+    return saved.height;
+}
+
+/// The rows a cell takes, when they're measured
+pub fn gridRow(self: *LayoutMemo, grid: *Element, cell: GridPlacement.Cell) ?GridRow {
+    const saved = self.placedGrid(grid) orelse return null;
+    const rows = saved.rows.items;
+    if (saved.height == null or cell.row + cell.rows > rows.len) {
+        return null;
+    }
+    const first = rows[cell.row];
+    const last = rows[cell.row + cell.rows - 1];
+    return .{ .top = first.top, .height = last.top + last.height - first.top };
+}
+
+pub fn setGridRows(self: *LayoutMemo, grid: *Element, rows: []const GridRow, height: f64) void {
+    const saved = self.placedGrid(grid) orelse return;
+    saved.rows.clearRetainingCapacity();
+    saved.rows.appendSlice(self.styleManager().arena.allocator(), rows) catch return;
+    saved.height = height;
+}
+
+// Its height, or whether it's definite, changed without a change of version:
+// what its rows were measured in
+fn forgetGridRows(self: *LayoutMemo, grid: *Element) void {
+    for (&self.placed_grids) |*saved| {
+        if (saved.grid == grid) {
+            saved.height = null;
+        }
+    }
+}
+
+/// The height of the row an item of such a grid is on, when it was measured
+pub fn gridLineHeight(self: *LayoutMemo, item: *Element) ?f64 {
+    const lines = &self.grid_lines;
+    if (self.fresh() == false or lines.version != self.styleManager().hitVersion()) {
+        return null;
+    }
+    return lines.items.get(item);
+}
+
+pub fn setGridLine(self: *LayoutMemo, items: []const *Element, height: f64) void {
+    const sm = self.styleManager();
+    const lines = &self.grid_lines;
+    if (self.fresh() == false) {
+        return;
+    }
+    const version = sm.hitVersion();
+    if (lines.version != version) {
+        lines.version = version;
+        lines.items.clearRetainingCapacity();
+    }
+    for (items) |item| {
+        lines.items.put(sm.arena.allocator(), item, height) catch return;
+    }
+}
+
+/// Whether layout.hasRows said no for that grid, and would again: it also
+/// depends on its items being placed and its height being definite, which are
+/// kept apart
+pub fn rowless(self: *LayoutMemo, grid: *Element) bool {
+    if (self.fresh() == false) {
+        return false;
+    }
+    const entry = self.map.getPtr(grid) orelse return false;
+    return entry.parent.rowless and entry.heights.definite == .no and entry.ordered != .yes and entry.ordered != .recheck;
+}
+
+pub fn setRowless(self: *LayoutMemo, grid: *Element) void {
+    if (self.layoutEntry(grid)) |entry| {
+        entry.parent.rowless = true;
+    }
+}
+
+/// The offsets of a grid's children, all cached at once though they're in their
+/// source's order, go together too
+pub fn setOffsetsTogether(self: *LayoutMemo, grid: *Element) void {
+    if (self.layoutEntry(grid)) |entry| {
+        if (entry.ordered != .yes) {
+            entry.ordered = .together;
+        }
+    }
 }
 
 pub fn getSizedColumns(self: *LayoutMemo, grid: *Element) ?SizedColumns.Columns {
@@ -1161,13 +1279,16 @@ pub fn heightWritten(self: *LayoutMemo, el: *Element) void {
     if (self.map.getPtr(el)) |entry| {
         // Whether it's definite can change with it
         entry.heights.definite = .unknown;
+        // and whether its grid stretches it
+        entry.parent = .{};
         entry.forgetEscapes();
         entry.drop(.box_height);
         if (entry.heights.read) {
             self.dropReaders(el);
         }
     }
-    if (sm.visibilityProps(el).display == .flex) {
+    const display = sm.visibilityProps(el).display;
+    if (display == .flex or display == .grid) {
         // Its items found out whether its height is definite without
         // marking it (layout.definiteFor)
         self.itemsRedefined(el);
@@ -1217,6 +1338,7 @@ fn boxHeightChanged(self: *LayoutMemo, el: *Element, entry: *Entry) void {
 // change, and with it its items' heights.
 fn itemsRedefined(self: *LayoutMemo, container: *Element) void {
     const sm = self.styleManager();
+    self.forgetGridRows(container);
     if (self.map.getPtr(container)) |entry| {
         entry.heights.sizes_items = false;
     }
@@ -1234,7 +1356,8 @@ fn itemsRedefined(self: *LayoutMemo, container: *Element) void {
         if (item.heights.read) {
             self.dropReaders(el);
         }
-        if (in_row and sm.visibilityProps(el).display == .flex) {
+        const display = sm.visibilityProps(el).display;
+        if (in_row and (display == .flex or display == .grid)) {
             // The row can give it a height (layout.stretchedHeight). A column
             // sizes its items, which redefines theirs: setCacheItemHeight.
             item.drop(.content_height);
@@ -1243,11 +1366,24 @@ fn itemsRedefined(self: *LayoutMemo, container: *Element) void {
     }
 }
 
+/// Drops the heights a grid gave its items, if it did
+pub fn forgetItemHeights(self: *LayoutMemo, grid: *Element) void {
+    const entry = self.map.getPtr(grid) orelse return;
+    if (entry.heights.sizes_items) {
+        self.itemsResized(grid);
+    }
+}
+
 // A flex column's items size each other (layout.sizeColumn): one changed,
 // so all of their heights can, and the offsets they place.
 fn itemsResized(self: *LayoutMemo, column: *Element) void {
     const sm = self.styleManager();
     const entry = self.map.getPtr(column) orelse return;
+    if (sm.visibilityProps(column).display == .grid) {
+        // It measures each item without the height it gives it, and so what's
+        // in the ones that are containers
+        return self.itemsRedefined(column);
+    }
     entry.heights.sizes_items = false;
     self.forgetOffsetsFrom(column, 0, column.asNode().flatFirstChild(sm.frame), null);
     var children: ItemWalk = .init(column, sm);
@@ -1288,6 +1424,11 @@ pub fn boxesMoved(self: *LayoutMemo, parent: *Element, index: ?u32, at: ?*Node, 
     var items_changed = sm.mayOrder();
     while (true) {
         var entry_: ?*Entry = null;
+        if (self.map.getPtr(el)) |entry| {
+            if (entry.ordered == .together) {
+                self.forgetOffsetsFrom(el, 0, null, restyled);
+            }
+        }
         if (items_changed) {
             items_changed = sm.generatesBox(el) == false;
             const display = sm.visibilityProps(el).display;
@@ -1295,8 +1436,8 @@ pub fn boxesMoved(self: *LayoutMemo, parent: *Element, index: ?u32, at: ?*Node, 
                 // A child that comes first now moves all the others. Whether one
                 // does is found out at the next read.
                 if (self.map.getPtr(el)) |entry| {
-                    if (display == .grid and (entry.ordered == .no or entry.ordered == .unknown)) {
-                        self.gridChanged(el, if (entry.ordered == .no) changed else null);
+                    if (display == .grid and entry.ordered != .yes and entry.ordered != .recheck) {
+                        self.gridChanged(el, if (entry.ordered == .unknown) null else changed);
                     } else {
                         if (entry.ordered == .yes) {
                             self.forgetOffsetsFrom(el, 0, null, restyled);
@@ -1453,7 +1594,7 @@ fn forgetOffsetsFrom(self: *LayoutMemo, parent: *Element, index_: u32, next_: ?*
     const sm = self.styleManager();
     const entry = self.map.getPtr(parent) orelse return;
     // Positions are in the items' order there, not their source's
-    const ordered = entry.ordered == .yes;
+    const ordered = entry.ordered == .yes or entry.ordered == .together;
     const index = if (ordered) 0 else index_;
     const next = if (ordered) parent.asNode().flatFirstChild(sm.frame) else next_;
     if (entry.placed <= index) {
@@ -1514,9 +1655,16 @@ fn dropReaders(self: *LayoutMemo, el: *Element) void {
         // The boxes under it that took theirs from it, or (an inline box
         // between) from el
         self.dropReaders(child);
+        const display = sm.visibilityProps(child).display;
+        if (display == .flex or display == .grid) {
+            // Its items too, which found it not definite without marking it
+            // (see heightWritten)
+            self.itemsRedefined(child);
+        }
     }
-    // A placed grid's rows can follow its own height (see layout.placedRows)
-    if (moved or entry.ordered == .yes) {
+    self.forgetGridRows(el);
+    // A grid's rows can follow its own height (see layout.measureRows)
+    if (moved or sm.visibilityProps(el).display == .grid) {
         self.forgetOffsetsFrom(el, 0, el.asNode().flatFirstChild(sm.frame), null);
     }
 }
