@@ -165,6 +165,33 @@
 }
 </script>
 
+<script id="dir_shadow">
+{
+    // A shadow tree takes its host's direction.
+    const host = document.createElement('div');
+    host.innerHTML = '<u></u>';
+    document.body.appendChild(host);
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = '<style>b { display: block; width: 10px } b:dir(rtl) { width: 50px }</style><p><b></b></p><div dir="ltr"><slot></slot></div>';
+    const b = root.querySelector('b');
+    testing.expectTrue(b.matches(':dir(ltr)'));
+    testing.expectEqual(10, b.getBoundingClientRect().width);
+
+    host.dir = 'rtl';
+    testing.expectTrue(b.matches(':dir(rtl)'));
+    testing.expectEqual(1, root.querySelectorAll('b:dir(rtl)').length);
+    testing.expectEqual(50, b.getBoundingClientRect().width);
+
+    // A slotted element takes its parent's, not its slot's.
+    testing.expectTrue(root.querySelector('slot').matches(':dir(ltr)'));
+    testing.expectTrue(host.querySelector('u').matches(':dir(rtl)'));
+
+    host.removeAttribute('dir');
+    testing.expectEqual(10, b.getBoundingClientRect().width);
+    host.remove();
+}
+</script>
+
 <div id="rw">
     <input id="rw_text">
     <input id="rw_readonly" readonly>
