@@ -1654,7 +1654,7 @@ pub fn getTitle(self: *Document, frame: *Frame) ![]const u8 {
     const title_element = walker.next() orelse return "";
 
     var buf = std.Io.Writer.Allocating.init(frame.local_arena);
-    try title_element.asNode().getTextContent(&buf.writer);
+    try title_element.asNode().getChildTextContent(&buf.writer);
     const text = buf.written();
 
     if (text.len == 0) {

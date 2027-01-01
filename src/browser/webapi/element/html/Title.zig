@@ -15,9 +15,11 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 
+const std = @import("std");
 const lp = @import("lightpanda");
 
 const js = @import("../../../js/js.zig");
+const Frame = @import("../../../Frame.zig");
 const Factory = @import("../../../Factory.zig");
 
 const Node = @import("../../Node.zig");
@@ -38,6 +40,12 @@ pub fn asNode(self: *Title) *Node {
     return self.asElement().asNode();
 }
 
+// https://html.spec.whatwg.org/multipage/semantics.html#dom-title-text
+// On setting, the spec does a "string replace all", which setTextContent is.
+fn setText(self: *Title, value: []const u8, frame: *Frame) !void {
+    try self.asNode().setTextContent(value, frame);
+}
+
 pub const JsApi = struct {
     pub const bridge = js.Bridge(Title);
 
@@ -45,4 +53,17 @@ pub const JsApi = struct {
         pub const name = "HTMLTitleElement";
         pub var class_id: bridge.ClassId = undefined;
     };
+
+    // Child text content, not textContent: a nested element's text is skipped.
+    pub const text = bridge.accessor(_text, Title.setText, .{ .ce_reactions = true });
+    fn _text(self: *Title, frame: *const Frame) ![]const u8 {
+        var buf = std.Io.Writer.Allocating.init(frame.local_arena);
+        try self.asNode().getChildTextContent(&buf.writer);
+        return buf.written();
+    }
 };
+
+const testing = @import("../../../../testing.zig");
+test "WebApi: HTML.Title" {
+    try testing.htmlRunner("element/html/title.html", .{});
+}

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<title>Original</title>
+<script src="../../testing.js"></script>
+
+<script id="get">
+  {
+    const t = $('title');
+    testing.expectEqual('Original', t.text);
+    testing.expectEqual('Original', document.title);
+  }
+</script>
+
+<script id="set">
+  {
+    const t = $('title');
+
+    t.text = 'Replaced';
+    testing.expectEqual('Replaced', t.text);
+    testing.expectEqual('Replaced', document.title);
+
+    t.text = '';
+    testing.expectEqual('', t.text);
+
+    t.text = 'Original';
+  }
+</script>
+
+<script id="detached">
+  {
+    const t = document.createElement('title');
+    testing.expectEqual('', t.text);
+
+    t.text = 'Detached';
+    testing.expectEqual('Detached', t.text);
+    testing.expectEqual('Detached', t.textContent);
+
+    // Setting is a string replace all, so the previous child is gone.
+    testing.expectEqual(1, t.childNodes.length);
+  }
+</script>
+
+<script id="child_text_content">
+  {
+    // text is the child text content, so text in a descendant element is not
+    // included, unlike textContent. A parser-built title cannot hold an
+    // element, so build one through the DOM.
+    const t = document.createElement('title');
+    t.appendChild(document.createTextNode('A'));
+    const span = document.createElement('span');
+    span.appendChild(document.createTextNode('B'));
+    t.appendChild(span);
+    t.appendChild(document.createTextNode('C'));
+
+    testing.expectEqual('AC', t.text);
+    testing.expectEqual('ABC', t.textContent);
+  }
+</script>
+
+<script id="document_title_child_text_content">
+  {
+    // document.title is also based on the child text content.
+    const t = $('title');
+    const span = document.createElement('span');
+    span.textContent = 'B';
+    t.appendChild(span);
+    t.appendChild(document.createTextNode('C'));
+
+    testing.expectEqual('OriginalC', document.title);
+    testing.expectEqual('OriginalBC', t.textContent);
+
+    t.text = 'Original';
+  }
+</script>
