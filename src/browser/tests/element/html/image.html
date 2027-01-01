@@ -287,3 +287,29 @@
   testing.expectEqual(false, Object.keys(window).includes('Image'))
   testing.expectEqual(false, Object.keys(window).includes('HTMLImageElement'))
 </script>
+
+<script id="fetch_priority">
+{
+  const img = document.createElement('img');
+
+  // missing value default
+  testing.expectEqual('auto', img.fetchPriority);
+
+  img.setAttribute('fetchpriority', 'high');
+  testing.expectEqual('high', img.fetchPriority);
+
+  // keywords are ASCII case-insensitive and reflect back canonically
+  img.setAttribute('fetchpriority', 'LOW');
+  testing.expectEqual('low', img.fetchPriority);
+
+  // invalid value default is auto too
+  img.setAttribute('fetchpriority', 'urgent');
+  testing.expectEqual('auto', img.fetchPriority);
+
+  img.setAttribute('fetchpriority', '');
+  testing.expectEqual('auto', img.fetchPriority);
+
+  img.fetchPriority = 'high';
+  testing.expectEqual('high', img.getAttribute('fetchpriority'));
+}
+</script>

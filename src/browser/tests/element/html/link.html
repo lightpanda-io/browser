@@ -198,3 +198,29 @@
   testing.onload(() => testing.expectEqual(true, result));
 }
 </script>
+
+<script id="fetch_priority">
+{
+  const l = document.createElement('link');
+
+  // missing value default
+  testing.expectEqual('auto', l.fetchPriority);
+
+  l.setAttribute('fetchpriority', 'high');
+  testing.expectEqual('high', l.fetchPriority);
+
+  // keywords are ASCII case-insensitive and reflect back canonically
+  l.setAttribute('fetchpriority', 'LOW');
+  testing.expectEqual('low', l.fetchPriority);
+
+  // invalid value default is auto too
+  l.setAttribute('fetchpriority', 'urgent');
+  testing.expectEqual('auto', l.fetchPriority);
+
+  l.setAttribute('fetchpriority', '');
+  testing.expectEqual('auto', l.fetchPriority);
+
+  l.fetchPriority = 'high';
+  testing.expectEqual('high', l.getAttribute('fetchpriority'));
+}
+</script>

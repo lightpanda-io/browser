@@ -707,6 +707,7 @@ pub const JsApi = struct {
     pub const isMap = reflect.boolean("ismap");
     pub const referrerPolicy = reflect.referrerPolicy();
     pub const decoding = reflect.enumerated("decoding", &.{ "async", "sync", "auto" }, .{ .missing = "auto" });
+    pub const fetchPriority = reflect.fetchPriority();
     // Obsolete
     pub const name = reflect.string("name");
     pub const lowsrc = reflect.url("lowsrc");

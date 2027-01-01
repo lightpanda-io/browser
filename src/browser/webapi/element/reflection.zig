@@ -147,6 +147,12 @@ pub fn Reflect(comptime T: type) type {
             return enumerated("referrerpolicy", &referrer_policies, .{});
         }
 
+        // https://html.spec.whatwg.org/multipage/urls-and-fetching.html#fetch-priority-attributes
+        // Shared by img, link and script, which define it identically.
+        pub fn fetchPriority() js.bridge.Accessor {
+            return enumerated("fetchpriority", &.{ "high", "low", "auto" }, .{ .missing = "auto" });
+        }
+
         pub fn long(comptime attr: []const u8, comptime default: i32) js.bridge.Accessor {
             const R = struct {
                 fn get(self: *const T) i32 {

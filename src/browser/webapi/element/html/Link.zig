@@ -200,6 +200,7 @@ pub const JsApi = struct {
     pub const href = bridge.accessor(Link.getHref, Link.setHref, .{ .ce_reactions = true });
     pub const crossOrigin = reflect.enumerated("crossorigin", &.{ "anonymous", "use-credentials" }, .{ .missing = null, .nullable = true, .invalid = "anonymous" });
     pub const referrerPolicy = reflect.referrerPolicy();
+    pub const fetchPriority = reflect.fetchPriority();
     pub const charset = reflect.string("charset");
     pub const hreflang = reflect.string("hreflang");
     pub const integrity = reflect.string("integrity");
