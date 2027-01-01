@@ -4850,7 +4850,8 @@ pub const HitFacts = struct {
     contents: bool = false,
     // A flex row: its children with a box sit side by side (isFlexRowItem)
     row: bool = false,
-    // A wrapping grid: its in-flow children sit in its columns (gridOf)
+    // A grid that doesn't flow by column: it places its in-flow children
+    // (Alongside.grid)
     grid: bool = false,
     position: Position = .static,
     line: Line = .line,
@@ -4881,7 +4882,7 @@ pub fn hitFacts(self: *StyleManager, el: *Element) HitFacts {
         .hittable = !visibility.visibility_hidden and !visibility.pointer_events_none and contents == false,
         .contents = contents,
         .row = visibility.display == .flex and visibility.flex_column == false,
-        .grid = visibility.display == .grid and self.childFlow(el) == .grid,
+        .grid = visibility.display == .grid and self.childFlow(el) != .row,
         .position = visibility.position,
         .line = if (visibility.floated and visibility.box != .contents) .float else switch (visibility.box) {
             .block_level, .table, .table_row, .table_row_group => if (in_flow) .block else .line,
@@ -5827,6 +5828,50 @@ const SelfAlignment = enum(u3) {
     }
 };
 
+/// justify-self or justify-items: SelfAlignment, and the sides that only
+/// exist across.
+const InlineAlignment = packed struct(u5) {
+    to: To,
+    // Like start when the item is larger than its area
+    safe: bool = false,
+
+    const To = enum(u4) { auto, stretch, start, center, end, self_start, self_end, left, right };
+
+    const keywords: std.StaticStringMapWithEql(To, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
+        .{ "auto", .auto },
+        .{ "normal", .stretch },
+        .{ "stretch", .stretch },
+        .{ "center", .center },
+        .{ "end", .end },
+        .{ "flex-end", .end },
+        .{ "self-start", .self_start },
+        .{ "self-end", .self_end },
+        .{ "left", .left },
+        .{ "right", .right },
+        // `last baseline`, which isn't modelled
+        .{ "last", .end },
+    });
+
+    fn parse(value: []const u8) InlineAlignment {
+        var it = std.mem.tokenizeAny(u8, value, &std.ascii.whitespace);
+        var keyword = it.next() orelse return .{ .to = .start };
+        const safe = std.ascii.eqlIgnoreCase(keyword, "safe");
+        if (safe or std.ascii.eqlIgnoreCase(keyword, "unsafe")) {
+            keyword = it.next() orelse return .{ .to = .start };
+        }
+        if (std.ascii.eqlIgnoreCase(keyword, "legacy")) {
+            // Alone, or with left, right or center
+            keyword = it.next() orelse "normal";
+        }
+        return .{ .to = keywords.get(keyword) orelse .start, .safe = safe };
+    }
+
+    // Whether the item is as wide as its content, not its area
+    fn fits(self: InlineAlignment) bool {
+        return self.to != .stretch and self.to != .auto;
+    }
+};
+
 /// Where a flex row puts one of its items on the cross axis, when it isn't at
 /// the top (see layout.crossShift).
 pub const CrossPlace = struct {
@@ -6179,8 +6224,8 @@ const GridFlow = enum {
     wrap,
 };
 
-/// The wrapping grid (ChildFlow.grid) whose column el, an in-flow item,
-/// sits in (see layout.gridItemLeft).
+/// The grid whose columns size el, an in-flow item: a wrapping one
+/// (ChildFlow.grid), or one with a single column that declares its size.
 pub fn gridOf(self: *StyleManager, el: *Element) ?*Element {
     self.assertOwns(el);
     self.rebuildIfDirty() catch return null;
@@ -6193,7 +6238,11 @@ pub fn gridOf(self: *StyleManager, el: *Element) ?*Element {
     if (self.visibilityProps(grid).display != .grid) {
         return null;
     }
-    return if (self.gridFlow(grid) == .wrap) grid else null;
+    return switch (self.gridFlow(grid)) {
+        .wrap => grid,
+        .stack => if (self.gridTracks(grid).sized) grid else null,
+        .row => null,
+    };
 }
 
 pub fn gridItemFits(self: *StyleManager, el: *Element) bool {
@@ -6208,12 +6257,44 @@ pub fn gridItemFits(self: *StyleManager, el: *Element) bool {
     if (self.visibilityProps(parent).display != .grid) {
         return false;
     }
-    return self.justifiedIn(self.gridProps(el), parent);
+    return self.justifyIn(self.gridProps(el), parent).fits();
 }
 
-fn justifiedIn(self: *StyleManager, item: Grid.Computed, grid: *Element) bool {
-    const alignment = if (item.justify_self == .auto) self.gridProps(grid).justify_items else item.justify_self;
-    return alignment != .stretch and alignment != .auto;
+fn justifyIn(self: *StyleManager, item: Grid.Computed, grid: *Element) InlineAlignment {
+    return if (item.justify_self.to == .auto) self.gridProps(grid).justify_items else item.justify_self;
+}
+
+/// Where a grid puts an item in its area, across (see layout.gridItemLeft).
+pub const InlinePlace = struct {
+    // The fraction of the area's free space left of the item
+    before: f64,
+    // Like start when the item is larger than its area
+    safe: bool,
+    // The grid's columns go from its right edge to its left one
+    rtl: bool,
+};
+
+pub fn inlinePlace(self: *StyleManager, item: *Element, grid: *Element) InlinePlace {
+    self.assertOwns(item);
+    self.rebuildIfDirty() catch return .{ .before = 0, .safe = false, .rtl = false };
+    // One value of each: a position walk reads this for every item
+    const own = self.grid.ownProp(self.arena.allocator(), item, "justify_self", self.frame);
+    const justify = if (own.to == .auto) self.grid.ownProp(self.arena.allocator(), grid, "justify_items", self.frame) else own;
+    const rtl = self.visibilityProps(grid).rtl;
+    const at_start: f64 = if (rtl) 1 else 0;
+    return .{
+        .before = switch (justify.to) {
+            .auto, .stretch, .start => at_start,
+            .end => 1 - at_start,
+            .center => 0.5,
+            .left => 0,
+            .right => 1,
+            .self_start => if (self.visibilityProps(item).rtl) 1 else 0,
+            .self_end => if (self.visibilityProps(item).rtl) 0 else 1,
+        },
+        .safe = justify.safe,
+        .rtl = rtl,
+    };
 }
 
 pub const Alongside = enum {
@@ -6223,7 +6304,7 @@ pub const Alongside = enum {
     line,
     // beside every sibling before it: a flex row's item, a table cell
     row,
-    // in a wrapping grid's column (gridOf)
+    // in a grid's column (layout.gridItemLeft)
     grid,
     // beside the floats before it (layout.floatLeft)
     float,
@@ -6245,7 +6326,7 @@ pub fn placeOf(self: *StyleManager, el: *Element) Place {
 }
 
 /// How el sits among its siblings, for its left (see Element.LineCursor):
-/// isFlexRowItem, isTableCell, isBlockLevel and gridOf in one read of its
+/// isFlexRowItem, isTableCell, isBlockLevel and its grid in one read of its
 /// props and its parent's.
 pub fn alongside(self: *StyleManager, el: *Element) Alongside {
     self.assertOwns(el);
@@ -6264,7 +6345,7 @@ inline fn alongsideIn(self: *StyleManager, el: *Element, box: ?*Element) Alongsi
         switch (parent_vis.display) {
             .flex => if (parent_vis.flex_column == false) return .row,
             // the grid places its own children (layout.Flow)
-            .grid => if (vis.box != .contents and self.gridFlow(parent) == .wrap) return .grid,
+            .grid => if (vis.box != .contents and self.gridFlow(parent) != .row) return .grid,
             .none, .other => {},
         }
     }
@@ -6416,13 +6497,13 @@ pub const GridItem = struct {
     fits: bool,
 };
 
-/// gridColumn and gridItemFits for an item of wrapping grid `grid` (gridOf),
+/// gridColumn and gridItemFits for an item of `grid` (gridOf),
 /// from one read of its props.
 pub fn gridItem(self: *StyleManager, item: *Element, grid: *Element) GridItem {
     self.assertOwns(item);
     self.rebuildIfDirty() catch return .{ .column = .{ .start = 0, .end = 0, .span = 0 }, .fits = false };
     const props = self.gridProps(item);
-    return .{ .column = self.columnOf(item, props), .fits = self.justifiedIn(props, grid) };
+    return .{ .column = self.columnOf(item, props), .fits = self.justifyIn(props, grid).fits() };
 }
 
 /// Whether the margins of el's stacked children collapse where they meet
@@ -12210,8 +12291,8 @@ pub const Grid = struct {
         end_name: ?u28 = null,
         row_gap: ?Length = null,
         column_gap: ?Length = null,
-        justify_items: ?SelfAlignment = null,
-        justify_self: ?SelfAlignment = null,
+        justify_items: ?InlineAlignment = null,
+        justify_self: ?InlineAlignment = null,
         flex_basis: ?Length = null,
         flex_grow: ?FlexFactor = null,
         flex_shrink: ?FlexFactor = null,
@@ -12235,8 +12316,8 @@ pub const Grid = struct {
                     self.flex_shrink = .of(factor);
                 },
                 .order => self.order = parseOrder(value),
-                .@"justify-items" => self.justify_items = SelfAlignment.parse(value),
-                .@"justify-self" => self.justify_self = SelfAlignment.parse(value),
+                .@"justify-items" => self.justify_items = .parse(value),
+                .@"justify-self" => self.justify_self = .parse(value),
                 // row [column]
                 .gap, .@"grid-gap" => {
                     var it: Geometry.Declared.Components = .{ .value = value };
@@ -12476,7 +12557,7 @@ pub const Grid = struct {
         }
     };
 
-    const Computed = packed struct(u289) {
+    const Computed = packed struct(u293) {
         tracks: u8 = 0,
         fill_px: u16 = 0,
         sized: bool = false,
@@ -12491,8 +12572,8 @@ pub const Grid = struct {
         row_gap: Length = .{},
         column_gap: Length = .{},
         // `normal` stretches
-        justify_items: SelfAlignment = .stretch,
-        justify_self: SelfAlignment = .auto,
+        justify_items: InlineAlignment = .{ .to = .stretch },
+        justify_self: InlineAlignment = .{ .to = .auto },
         // A flex item's: here and not with its width, which every box has
         flex_basis: Length = .{},
         flex_grow: FlexFactor = .of(0),
@@ -18002,6 +18083,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.box { display: grid; width: 200px; grid-template-columns: 1fr 1fr 1fr; gap: 3px 5px } .row { display: grid; grid-template-columns: max-content 1fr }
         \\.box::before { content: ""; height: 8px } .row::after { content: "x"; padding-top: 4px } .same + .row::before { content: ""; display: table }
         \\.wide { grid-column: span 2 } .ib { justify-self: start; height: 5px } .on > .box { grid-column: 2 } .abs { position: absolute } .hid { display: none }
+        ,
+        // Grids that place their items in their areas, from the left or the right
+        \\.blk { height: 10px; width: 60px } .tall { height: 30px; justify-self: end } .box { display: grid; width: 260px; justify-items: center; padding-left: 10px }
+        \\.row { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 5px } .on.row { grid-template-columns: 90px max-content } .on { direction: rtl } .same { display: contents }
+        \\.wide { width: 200px; justify-self: safe center } .ib { width: 50%; height: 5px; justify-self: self-start } .box > .box { grid-template-columns: 120px }
+        \\.abs { position: absolute } .hid { display: none } .on > .blk { margin-left: auto } .on + .tall { grid-column: 2; margin: 0 4px } .blk + .blk { justify-self: right }
         ,
         // Rows whose growing and shrinking items are in display: contents boxes
         \\.blk { height: 10px; width: 60px } .tall { height: 30px; width: 150px } .same { display: contents } .on { display: contents; font-size: 20px }

@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- Where a grid puts its items across: its columns, from the right edge in
+     rtl, and justify-self in them. Every value is Chrome's. -->
+<style>
+  body { margin: 0 }
+  .grid { display: grid; width: 400px }
+  .i { width: 100px; height: 10px }
+  .two { grid-template-columns: 1fr 1fr }
+</style>
+
+<div id=host></div>
+
+<script>
+  // The left edges of the items, from the grid's
+  function lefts(style, children, dir = 'ltr', cls = '') {
+    const host = $('#host');
+    host.innerHTML = `<div class="grid ${cls}" style="${style}" dir=${dir}>${children}</div>`;
+    const grid = host.firstChild;
+    return Array.from(grid.querySelectorAll('.i'), (el) => el.getBoundingClientRect().left - grid.getBoundingClientRect().left);
+  }
+  const item = (style = '', attrs = '') => `<div class=i style="${style}" ${attrs}></div>`;
+  const each = (...values) => values.map((v) => item(`justify-self: ${v}`)).join('');
+</script>
+
+<script id=justify_self>
+{
+  const all = each('start', 'center', 'end', 'left', 'right', 'flex-end', 'stretch', 'normal');
+  testing.expectEqual([0, 150, 300, 0, 300, 300, 0, 0], lefts('', all));
+  testing.expectEqual([300, 150, 0, 0, 300, 0, 300, 300], lefts('', all, 'rtl'));
+
+  // The same with a column that declares its size (#5494)
+  testing.expectEqual([0, 150, 300], lefts('grid-template-columns: 400px', each('start', 'center', 'end')));
+  testing.expectEqual([300, 150, 0], lefts('grid-template-columns: 400px', each('start', 'center', 'end'), 'rtl'));
+  testing.expectEqual([0, 50, 100], lefts('grid-template-columns: 200px', each('start', 'center', 'end')));
+  testing.expectEqual([300, 250, 200], lefts('grid-template-columns: 200px', each('start', 'center', 'end'), 'rtl'));
+
+  // self-start and self-end are the item's own sides
+  testing.expectEqual([300, 0], lefts('', item('justify-self: self-start', 'dir=rtl') + item('justify-self: self-end', 'dir=rtl')));
+}
+</script>
+
+<script id=justify_items>
+{
+  testing.expectEqual([150], lefts('justify-items: center', item()));
+  testing.expectEqual([300], lefts('justify-items: legacy right', item()));
+  testing.expectEqual([0], lefts('justify-items: center', item('justify-self: start')));
+  testing.expectEqual([150], lefts('place-items: center', item()));
+  testing.expectEqual([150], lefts('justify-items: center', `<div style="display: contents">${item()}</div>`));
+}
+</script>
+
+<script id=columns>
+{
+  // The first item is on the right in rtl (#5491)
+  const four = item().repeat(4);
+  testing.expectEqual([0, 200, 0, 200], lefts('', four, 'ltr', 'two'));
+  testing.expectEqual([300, 100, 300, 100], lefts('', four, 'rtl', 'two'));
+  testing.expectEqual([300, 95], lefts('gap: 10px', item() + item(), 'rtl', 'two'));
+  testing.expectEqual([200, 0], lefts('', '<div class=i style="width: auto"></div>'.repeat(2), 'rtl', 'two'));
+  testing.expectEqual([300, 180, 70], lefts('grid-template-columns: 120px 110px 1fr', item().repeat(3), 'rtl'));
+
+  testing.expectEqual([50, 250], lefts('justify-items: center', item() + item(), 'ltr', 'two'));
+  testing.expectEqual([250, 50], lefts('justify-items: center', item() + item(), 'rtl', 'two'));
+  testing.expectEqual([200, 0], lefts('justify-items: end', item() + item(), 'rtl', 'two'));
+  testing.expectEqual([150], lefts('justify-items: center', item('grid-column: span 2'), 'rtl', 'two'));
+  testing.expectEqual([100], lefts('', item('grid-column: 2'), 'rtl', 'two'));
+}
+</script>
+
+<script id=margins>
+{
+  testing.expectEqual([155], lefts('justify-items: center', item('margin: 0 10px 0 20px')));
+  testing.expectEqual([290], lefts('', item('margin-right: 10px'), 'rtl'));
+
+  // Auto margins take the free space first
+  testing.expectEqual([150, 300, 0], lefts('justify-items: end', item('margin: 0 auto') + item('margin-left: auto') + item('margin-right: auto')));
+  testing.expectEqual([50, 250], lefts('', item('margin: 0 auto').repeat(2), 'ltr', 'two'));
+}
+</script>
+
+<script id=overflow>
+{
+  const wide = (justify) => item(`width: 300px; justify-self: ${justify}`);
+  const narrow = 'grid-template-columns: 200px';
+  testing.expectEqual([0, -50, -100, 0, 0], lefts(narrow, wide('start') + wide('center') + wide('end') + wide('safe center') + wide('safe end')));
+  testing.expectEqual([100, 150, 200, 100, 100], lefts(narrow, wide('start') + wide('center') + wide('end') + wide('safe center') + wide('safe end'), 'rtl'));
+
+  // An auto column grows to hold it
+  testing.expectEqual([0], lefts('', item('width: 500px; justify-self: center')));
+  testing.expectEqual([-100], lefts('', item('width: 500px; justify-self: center'), 'rtl'));
+}
+</script>
+
+<script id=percentWidth>
+{
+  const width = (style, cls) => {
+    lefts(style, item('width: 50%'), 'ltr', cls);
+    return $('.i').getBoundingClientRect().width;
+  };
+  testing.expectEqual(200, width('', ''));
+  testing.expectEqual(100, width('grid-template-columns: 200px', ''));
+  testing.expectEqual(100, width('', 'two'));
+  testing.expectEqual(60, width('grid-template-columns: 120px 1fr', ''));
+}
+</script>
+
+<script id=hitTestAndOffsets>
+{
+  lefts('grid-template-columns: 400px', item('justify-self: center'));
+  const el = $('.i');
+  testing.expectEqual(el, document.elementFromPoint(155, 5));
+  testing.expectEqual(el.parentNode, document.elementFromPoint(5, 5));
+  testing.expectEqual(150, el.offsetLeft);
+
+  lefts('', item() + item(), 'rtl', 'two');
+  testing.expectEqual($('.i'), document.elementFromPoint(305, 5));
+  testing.expectEqual($('.i').nextSibling, document.elementFromPoint(105, 5));
+
+  // A change moves an item already read
+  lefts('', item());
+  const moved = $('.i');
+  testing.expectEqual(0, moved.getBoundingClientRect().left);
+  moved.style.justifySelf = 'end';
+  testing.expectEqual(300, moved.getBoundingClientRect().left);
+  moved.style.width = '50px';
+  testing.expectEqual(350, moved.getBoundingClientRect().left);
+  moved.parentNode.dir = 'rtl';
+  testing.expectEqual(0, moved.getBoundingClientRect().left);
+}
+</script>
