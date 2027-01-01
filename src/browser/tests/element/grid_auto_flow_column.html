@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- A grid-auto-flow: column grid: a column for each item. Every value is
+     Chrome's. -->
+<style>
+  body { margin: 0 }
+  .grid { display: grid; grid-auto-flow: column; width: 300px }
+  .w30 { width: 30px; height: 10px }
+  .w60 { width: 60px; height: 10px }
+  .contents { display: contents }
+</style>
+
+<div id=host></div>
+
+<script>
+  const a = '<div class=i><div class=w30></div></div>';
+  const b = '<div class=i><div class=w60></div></div>';
+
+  // Each item's left, from the grid's, and its width
+  function boxes(style, children, dir = 'ltr') {
+    const host = $('#host');
+    host.innerHTML = `<div class=grid style="${style}" dir=${dir}>${children}</div>`;
+    const left = host.firstChild.getBoundingClientRect().left;
+    return Array.from(host.querySelectorAll('.i'), (el) => {
+      const box = el.getBoundingClientRect();
+      return [box.left - left, box.width];
+    });
+  }
+</script>
+
+<script id=autoColumns>
+{
+  // Auto columns share what their content leaves
+  testing.expectEqual([[0, 135], [135, 165]], boxes('', a + b));
+  testing.expectEqual([[0, 130], [140, 160]], boxes('gap: 10px', a + b));
+  testing.expectEqual([[165, 135], [0, 165]], boxes('', a + b, 'rtl'));
+
+  testing.expectEqual([[0, 30], [30, 60]], boxes('grid-auto-columns: max-content', a + b));
+  testing.expectEqual([[0, 100], [100, 100], [200, 100]], boxes('grid-auto-columns: 1fr', a + b + a));
+  testing.expectEqual([[0, 80], [90, 80]], boxes('grid-auto-columns: 80px; gap: 10px', a + b));
+  testing.expectEqual([[0, 30], [30, 60]], boxes('grid: auto / auto-flow max-content', a + b));
+
+  // After the ones it declares
+  testing.expectEqual([[0, 50], [50, 220], [270, 30]], boxes('grid-template-columns: 50px 1fr', a + b + a));
+  testing.expectEqual([[0, 50], [50, 40], [90, 40]], boxes('grid-template-columns: 50px; grid-auto-columns: 40px', a + b + a));
+}
+</script>
+
+<script id=autoFill>
+{
+  // An item past the columns auto-fill adds gets one of its own
+  const fill = 'grid-template-columns: repeat(auto-fill, minmax(100px, 1fr))';
+  const empty = '<div class=i></div>';
+  testing.expectEqual([[0, 100], [100, 100], [200, 100], [300, 0]], boxes(fill, empty.repeat(4)));
+  testing.expectEqual([[0, 100], [100, 100], [200, 100], [300, 60]], boxes(fill, a + a + a + b));
+  testing.expectEqual([[0, 100], [100, 100]], boxes(fill, a + b));
+}
+</script>
+
+<script id=justifyContent>
+{
+  testing.expectEqual([[0, 30], [30, 60]], boxes('justify-content: start', a + b));
+  testing.expectEqual([[105, 30], [135, 60]], boxes('justify-content: center', a + b));
+  testing.expectEqual([[210, 30], [240, 60]], boxes('justify-content: end', a + b));
+  testing.expectEqual([[0, 30], [240, 60]], boxes('justify-content: space-between', a + b));
+  testing.expectEqual([[70, 30], [170, 60]], boxes('justify-content: space-evenly', a + b));
+  testing.expectEqual([[52.5, 30], [187.5, 60]], boxes('justify-content: space-around', a + b));
+  testing.expectEqual([[270, 30], [210, 60]], boxes('justify-content: start', a + b, 'rtl'));
+
+  // Columns that flow by row too
+  testing.expectEqual([[50, 100], [150, 100]], boxes('grid-auto-flow: row; grid-template-columns: 100px 100px; justify-content: center', a + b));
+}
+</script>
+
+<script id=items>
+{
+  testing.expectEqual([[52.5, 30], [187.5, 60]], boxes('justify-items: center', a + b));
+  testing.expectEqual([[0, 135], [135, 165]], boxes('', `<div class=contents>${a}</div>${b}`));
+  testing.expectEqual([[60, 30], [0, 60]], boxes('grid-auto-columns: max-content', a + b.replace('class=i', 'class=i style="order: -1"')));
+
+  // One added is a column more
+  boxes('grid-auto-columns: 1fr', a + b);
+  const grid = $('.grid');
+  const first = grid.firstChild;
+  testing.expectEqual(150, first.getBoundingClientRect().width);
+  grid.appendChild(first.cloneNode(true));
+  testing.expectEqual(100, first.getBoundingClientRect().width);
+  testing.expectEqual(200, grid.lastChild.getBoundingClientRect().left);
+  grid.lastChild.remove();
+  testing.expectEqual(150, first.getBoundingClientRect().width);
+
+  // A carousel's slides go past its edge
+  const slides = boxes('grid-auto-columns: 200px; gap: 10px', a.repeat(12));
+  testing.expectEqual([2310, 200], slides[11]);
+}
+</script>
+
+<script id=shrinkToFit>
+{
+  boxes('display: inline-grid; width: auto; gap: 10px', a + b);
+  testing.expectEqual(100, $('.grid').getBoundingClientRect().width);
+}
+</script>
+
+<script id=hitTest>
+{
+  boxes('', a + b);
+  const [first, second] = document.querySelectorAll('.i');
+  testing.expectEqual(first, document.elementFromPoint(100, 5));
+  testing.expectEqual(second, document.elementFromPoint(250, 5));
+}
+</script>
+
+<script id=verticalMargins>
+{
+  const tops = (style) => {
+    const item = (margin) => `<div class=i style="height: 10px; margin: ${margin}"></div>`;
+    boxes(style, item('5px 0 0') + item('0') + item('3px 0 8px') + item('2px 0'));
+    return Array.from(document.querySelectorAll('.i, .grid'), (el) => el === $('.grid') ? el.getBoundingClientRect().height : el.getBoundingClientRect().top);
+  };
+  // The grid's height, then each item's top
+  testing.expectEqual([21, 5, 0, 3, 2], tops(''));
+  testing.expectEqual([36, 5, 0, 18, 17], tops('grid-auto-flow: row; grid-template-columns: 1fr 1fr'));
+  testing.expectEqual([40, 5, 0, 22, 21], tops('grid-auto-flow: row; grid-template-columns: 1fr 1fr; gap: 4px'));
+}
+</script>

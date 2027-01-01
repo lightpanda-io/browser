@@ -4850,8 +4850,7 @@ pub const HitFacts = struct {
     contents: bool = false,
     // A flex row: its children with a box sit side by side (isFlexRowItem)
     row: bool = false,
-    // A grid that doesn't flow by column: it places its in-flow children
-    // (Alongside.grid)
+    // It places its in-flow children (Alongside.grid)
     grid: bool = false,
     position: Position = .static,
     line: Line = .line,
@@ -4882,7 +4881,7 @@ pub fn hitFacts(self: *StyleManager, el: *Element) HitFacts {
         .hittable = !visibility.visibility_hidden and !visibility.pointer_events_none and contents == false,
         .contents = contents,
         .row = visibility.display == .flex and visibility.flex_column == false,
-        .grid = visibility.display == .grid and self.childFlow(el) != .row,
+        .grid = visibility.display == .grid,
         .position = visibility.position,
         .line = if (visibility.floated and visibility.box != .contents) .float else switch (visibility.box) {
             .block_level, .table, .table_row, .table_row_group => if (in_flow) .block else .line,
@@ -6164,8 +6163,7 @@ pub fn laysOutInRow(self: *StyleManager, el: *Element) bool {
 pub const ChildFlow = enum {
     // blocks stack, line-level boxes share a line
     block,
-    // every child on one line: a flex row, a table row, a grid flowing by
-    // column
+    // every child on one line: a flex row, a table row
     row,
     // a grid's items fill its columns, then wrap onto the next row
     grid,
@@ -6193,7 +6191,6 @@ pub inline fn childFlow(self: *StyleManager, el: *Element) ChildFlow {
         .flex => if (vis.flex_column) .block else .row,
         .grid => switch (self.gridFlow(el)) {
             .stack => .block,
-            .row => .row,
             .wrap => .grid,
         },
         else => switch (vis.box) {
@@ -6217,10 +6214,9 @@ noinline fn contentsFlow(self: *StyleManager, el: *Element) ChildFlow {
 const GridFlow = enum {
     // one column: the items stack, like blocks
     stack,
-    // grid-auto-flow: column, each item a column of its own on one row
-    row,
     // the items fill the columns, then wrap onto the next row (see
-    // layout.Flow)
+    // layout.Flow). grid-auto-flow: column is this too, with a column for each
+    // item. TODO: its rows, when grid-template-rows has several.
     wrap,
 };
 
@@ -6241,7 +6237,6 @@ pub fn gridOf(self: *StyleManager, el: *Element) ?*Element {
     return switch (self.gridFlow(grid)) {
         .wrap => grid,
         .stack => if (self.gridTracks(grid).sized) grid else null,
-        .row => null,
     };
 }
 
@@ -6267,19 +6262,23 @@ fn justifyIn(self: *StyleManager, item: Grid.Computed, grid: *Element) InlineAli
 /// Where a grid puts an item in its area, across (see layout.gridItemLeft).
 pub const InlinePlace = struct {
     // The fraction of the area's free space left of the item
-    before: f64,
+    before: f64 = 0,
     // Like start when the item is larger than its area
-    safe: bool,
+    safe: bool = false,
     // The grid's columns go from its right edge to its left one
-    rtl: bool,
+    rtl: bool = false,
+    // The grid's gridTracks, and whether its childFlow is .grid
+    tracks: GridTracks = .{},
+    wraps: bool = false,
 };
 
 pub fn inlinePlace(self: *StyleManager, item: *Element, grid: *Element) InlinePlace {
     self.assertOwns(item);
-    self.rebuildIfDirty() catch return .{ .before = 0, .safe = false, .rtl = false };
-    // One value of each: a position walk reads this for every item
+    self.rebuildIfDirty() catch return .{};
+    // A position walk reads this for every item: one read of each
     const own = self.grid.ownProp(self.arena.allocator(), item, "justify_self", self.frame);
-    const justify = if (own.to == .auto) self.grid.ownProp(self.arena.allocator(), grid, "justify_items", self.frame) else own;
+    const container = self.gridProps(grid);
+    const justify = if (own.to == .auto) container.justify_items else own;
     const rtl = self.visibilityProps(grid).rtl;
     const at_start: f64 = if (rtl) 1 else 0;
     return .{
@@ -6294,6 +6293,8 @@ pub fn inlinePlace(self: *StyleManager, item: *Element, grid: *Element) InlinePl
         },
         .safe = justify.safe,
         .rtl = rtl,
+        .tracks = tracksOf(container),
+        .wraps = flowOf(container) == .wrap,
     };
 }
 
@@ -6345,7 +6346,7 @@ inline fn alongsideIn(self: *StyleManager, el: *Element, box: ?*Element) Alongsi
         switch (parent_vis.display) {
             .flex => if (parent_vis.flex_column == false) return .row,
             // the grid places its own children (layout.Flow)
-            .grid => if (vis.box != .contents and self.gridFlow(parent) != .row) return .grid,
+            .grid => if (vis.box != .contents) return .grid,
             .none, .other => {},
         }
     }
@@ -6361,27 +6362,32 @@ inline fn alongsideIn(self: *StyleManager, el: *Element, box: ?*Element) Alongsi
 
 /// How a grid places its items.
 fn gridFlow(self: *StyleManager, el: *Element) GridFlow {
-    const grid = self.gridProps(el);
-    if (grid.flow_column) {
-        return .row;
-    }
-    return if (fixedTracks(grid) >= 2 or grid.fill_px > 0) .wrap else .stack;
+    return flowOf(self.gridProps(el));
+}
+
+fn flowOf(grid: Grid.Computed) GridFlow {
+    return if (grid.flow_column or fixedTracks(grid) >= 2 or grid.fill_px > 0) .wrap else .stack;
 }
 
 pub const GridTracks = struct {
     // tracks of a fixed count
-    tracks: u8,
+    tracks: u8 = 0,
     // whether they declare sizes (see gridColumns), or share the width evenly
-    sized: bool,
+    sized: bool = false,
     // the least width of each track a repeat(auto-fill/auto-fit, …) adds as
     // many of as fit; 0 for none
-    fill_px: u16,
+    fill_px: u16 = 0,
+    // grid-auto-flow: column, so as many more as its items need
+    flow_column: bool = false,
 };
 
 /// A .wrap grid's column tracks.
 pub fn gridTracks(self: *StyleManager, el: *Element) GridTracks {
-    const grid = self.gridProps(el);
-    return .{ .tracks = fixedTracks(grid), .sized = grid.sized, .fill_px = grid.fill_px };
+    return tracksOf(self.gridProps(el));
+}
+
+fn tracksOf(grid: Grid.Computed) GridTracks {
+    return .{ .tracks = fixedTracks(grid), .sized = grid.sized or grid.flow_column, .fill_px = grid.fill_px, .flow_column = grid.flow_column };
 }
 
 // grid-template-areas makes the columns grid-template-columns doesn't
@@ -6408,14 +6414,35 @@ pub const GridTrack = struct {
 pub const max_sized_columns = GridTemplate.max_columns;
 
 /// A sized grid's columns (see GridTracks), a percentage being of `width`, or
-/// auto when that's what they size. Those past the ones it declares are auto.
+/// auto when that's what they size. Those past the ones it declares are
+/// grid-auto-columns'.
 pub fn gridColumns(self: *StyleManager, el: *Element, width: ?f64) [max_sized_columns]GridTrack {
-    var result: [max_sized_columns]GridTrack = @splat(.{});
-    const columns = self.gridTemplate(el).columns;
+    const template = self.gridTemplate(el);
+    const columns = template.columns;
+    var result: [max_sized_columns]GridTrack = @splat(self.gridTrack(el, template.auto_columns, width));
     for (columns.tracks[0..columns.len], result[0..columns.len]) |track, *resolved| {
-        resolved.* = .{ .min = self.trackSize(el, track.min, width), .max = self.trackSize(el, track.max, width) };
+        resolved.* = self.gridTrack(el, track, width);
     }
     return result;
+}
+
+fn gridTrack(self: *StyleManager, el: *Element, track: GridTemplate.Track, width: ?f64) GridTrack {
+    return .{ .min = self.trackSize(el, track.min, width), .max = self.trackSize(el, track.max, width) };
+}
+
+/// Where a grid puts the space its columns leave: .flex_start when it
+/// stretches its auto ones instead (normal), never left or right. TODO:
+/// Justify.parse gives flex-start that value too, and it doesn't stretch them.
+pub fn gridJustify(self: *StyleManager, el: *Element) Justify {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return .flex_start;
+    const visibility = self.visibilityProps(el);
+    return switch (visibility.justify) {
+        .flex_end => .end,
+        .left => if (visibility.rtl) .end else .start,
+        .right => if (visibility.rtl) .start else .end,
+        else => |justify| justify,
+    };
 }
 
 fn trackSize(self: *StyleManager, el: *Element, size: GridTemplate.Size, width: ?f64) GridTrack.Size {
@@ -12592,11 +12619,13 @@ pub const GridTemplate = struct {
 
     const Declared = struct {
         // A shorthand comes before its longhands, so a later longhand wins
-        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas" };
+        const names = [_][]const u8{ "grid", "grid-template", "grid-template-columns", "grid-template-areas", "grid-auto-columns" };
         const reaches = [_]Reach.Field{};
 
         columns: ?Columns = null,
         areas: ?Areas = null,
+        // The first one, when it's a list
+        auto_columns: ?Track = null,
 
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
@@ -12604,17 +12633,39 @@ pub const GridTemplate = struct {
                     const template: Shorthand = .parse(value);
                     self.areas = .parse(template.rows);
                     self.columns = .parse(template.columns orelse "none");
+                    if (id == .grid) {
+                        self.auto_columns = autoFlowTrack(template.columns orelse "");
+                    }
                 },
                 .@"grid-template-columns" => self.columns = .parse(value),
                 .@"grid-template-areas" => self.areas = .parse(value),
+                .@"grid-auto-columns" => {
+                    var it: TrackIterator = .{ .value = value };
+                    self.auto_columns = Track.parse(it.next() orelse "") orelse .{};
+                },
                 else => {},
             }
+        }
+
+        // The size after the grid shorthand's `auto-flow [dense]`, auto without
+        fn autoFlowTrack(columns: []const u8) Track {
+            var auto_flow = false;
+            var it: TrackIterator = .{ .value = columns };
+            while (it.next()) |token| {
+                if (std.ascii.eqlIgnoreCase(token, "auto-flow")) {
+                    auto_flow = true;
+                } else if (std.ascii.eqlIgnoreCase(token, "dense") == false) {
+                    return if (auto_flow) Track.parse(token) orelse .{} else .{};
+                }
+            }
+            return .{};
         }
     };
 
     const Computed = struct {
         columns: Columns = .{},
         areas: Areas = .{},
+        auto_columns: Track = .{},
     };
 
     // `rows / columns`, the rows holding the areas' strings
@@ -18089,6 +18140,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.row { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 5px } .on.row { grid-template-columns: 90px max-content } .on { direction: rtl } .same { display: contents }
         \\.wide { width: 200px; justify-self: safe center } .ib { width: 50%; height: 5px; justify-self: self-start } .box > .box { grid-template-columns: 120px }
         \\.abs { position: absolute } .hid { display: none } .on > .blk { margin-left: auto } .on + .tall { grid-column: 2; margin: 0 4px } .blk + .blk { justify-self: right }
+        ,
+        // Grids with a column for each item, their vertical margins in the row
+        \\.blk { height: 10px; margin: 3px 0 } .tall { height: 30px; width: 90px } .box { display: grid; width: 260px; grid-auto-flow: column; gap: 2px 4px; justify-content: center }
+        \\.row { display: grid; grid: auto / auto-flow 1fr } .on.row { grid-auto-columns: 40px } .on { direction: rtl; margin-top: 6px } .same { display: contents }
+        \\.wide { display: grid; grid-template-columns: 1fr 1fr } .ib { justify-self: end; height: 5px; margin-bottom: 7px } .box > .box { justify-content: normal; width: auto } .on > .box { grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)) }
+        \\.abs { position: absolute } .hid { display: none } .box::after { content: "x" } .on + .tall { grid-column: span 2 } .blk + .row { justify-content: space-between }
         ,
         // Rows whose growing and shrinking items are in display: contents boxes
         \\.blk { height: 10px; width: 60px } .tall { height: 30px; width: 150px } .same { display: contents } .on { display: contents; font-size: 20px }
