@@ -108,6 +108,7 @@ pub const JsApi = struct {
     pub const crossOrigin = reflect.enumerated("crossorigin", &.{ "anonymous", "use-credentials" }, .{ .missing = null, .nullable = true, .invalid = "anonymous" });
     pub const integrity = reflect.string("integrity");
     pub const referrerPolicy = reflect.referrerPolicy();
+    pub const fetchPriority = reflect.fetchPriority();
     pub const htmlFor = reflect.string("for");
     pub const event = reflect.string("event");
 

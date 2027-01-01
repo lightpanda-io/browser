@@ -70,3 +70,29 @@
   testing.expectEqual('', s.referrerPolicy);
 }
 </script>
+
+<script id="fetch_priority">
+{
+  const s = document.createElement('script');
+
+  // missing value default
+  testing.expectEqual('auto', s.fetchPriority);
+
+  s.setAttribute('fetchpriority', 'high');
+  testing.expectEqual('high', s.fetchPriority);
+
+  // keywords are ASCII case-insensitive and reflect back canonically
+  s.setAttribute('fetchpriority', 'LOW');
+  testing.expectEqual('low', s.fetchPriority);
+
+  // invalid value default is auto too
+  s.setAttribute('fetchpriority', 'urgent');
+  testing.expectEqual('auto', s.fetchPriority);
+
+  s.setAttribute('fetchpriority', '');
+  testing.expectEqual('auto', s.fetchPriority);
+
+  s.fetchPriority = 'high';
+  testing.expectEqual('high', s.getAttribute('fetchpriority'));
+}
+</script>
