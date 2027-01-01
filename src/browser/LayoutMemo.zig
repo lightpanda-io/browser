@@ -67,10 +67,9 @@ fitted: std.AutoHashMapUnmanaged(*Element, u32) = .empty,
 ordered_rows: [4]OrderedRow = @splat(.{}),
 // The last grids read whose items are placed, latest first (see PlacedGrid)
 placed_grids: [4]PlacedGrid = @splat(.{}),
-// Grids whose items weren't placed, and where a child changed since (see
-// checkGrids)
-changed_grids: [4]ChangedGrid = undefined,
-changed_grids_len: u8 = 0,
+// Grids whose items weren't placed, and the child that changed since, null for
+// several (see checkGrids)
+changed_grids: std.AutoArrayHashMapUnmanaged(*Element, ?*Node) = .empty,
 // Where layout.zig's last walk of a block flow stopped beside a float
 flow_resume: ?FlowResume = null,
 origin_memo: ?OriginMemo = null,
@@ -273,12 +272,6 @@ const GridLines = struct {
     items: std.AutoHashMapUnmanaged(*Element, f64) = .empty,
 };
 
-const ChangedGrid = struct {
-    grid: *Element,
-    // The child, null for several
-    node: ?*Node,
-};
-
 /// The columns layout.zig sized for a grid: every item's left reads them,
 /// and they can come from every item's content. A few, for grids in grids.
 pub const SizedColumns = struct {
@@ -400,49 +393,47 @@ pub fn remove(self: *LayoutMemo, el: *Element) void {
 // tell, which an invalidation can't read: the next read does, first.
 fn gridChanged(self: *LayoutMemo, grid: *Element, node: ?*Node) void {
     const sm = self.styleManager();
-    for (self.changed_grids[0..self.changed_grids_len]) |*changed| {
-        if (changed.grid == grid) {
-            if (changed.node != node) {
-                changed.node = null;
-            }
-            return;
-        }
-    }
-    if (self.changed_grids_len == self.changed_grids.len) {
-        self.changed_grids_len = 0;
+    const changed = self.changed_grids.getOrPut(sm.arena.allocator(), grid) catch {
         sm.bumpLayout();
         return;
+    };
+    if (changed.found_existing == false) {
+        changed.value_ptr.* = node;
+    } else if (changed.value_ptr.* != node) {
+        changed.value_ptr.* = null;
     }
-    self.changed_grids[self.changed_grids_len] = .{ .grid = grid, .node = node };
-    self.changed_grids_len += 1;
 }
 
 /// Drops the layout of the grids whose items have to be placed now
 pub fn checkGrids(self: *LayoutMemo) void {
     const sm = self.styleManager();
-    const changed_grids = self.changed_grids;
-    const len = self.changed_grids_len;
-    self.changed_grids_len = 0;
+    var changed_grids = self.changed_grids;
+    self.changed_grids = .empty;
+    defer if (self.changed_grids.count() == 0) {
+        // Its memory, for the next ones
+        changed_grids.clearRetainingCapacity();
+        self.changed_grids = changed_grids;
+    };
     if (self.live() == false) {
         return;
     }
-    for (changed_grids[0..len]) |changed| {
-        const entry = self.map.getPtr(changed.grid) orelse continue;
+    for (changed_grids.keys(), changed_grids.values()) |grid, node| {
+        const entry = self.map.getPtr(grid) orelse continue;
         if (entry.ordered == .yes) {
             continue;
         }
-        if (layout.startsPlacing(changed.grid, changed.node, sm.frame)) {
-            self.setItemsOrdered(changed.grid, true);
-        } else if (self.fitted.get(changed.grid)) |count| {
+        if (layout.startsPlacing(grid, node, sm.frame)) {
+            self.setItemsOrdered(grid, true);
+        } else if (self.fitted.get(grid)) |count| {
             // Its repeat(auto-fit) can keep more columns, or fewer
-            if (layout.fittedColumns(changed.grid, sm.frame) == count) {
+            if (layout.fittedColumns(grid, sm.frame) == count) {
                 continue;
             }
-            self.forgetOffsetsFrom(changed.grid, 0, changed.grid.asNode().flatFirstChild(sm.frame), null);
+            self.forgetOffsetsFrom(grid, 0, grid.asNode().flatFirstChild(sm.frame), null);
         } else {
             continue;
         }
-        self.dropLayout(changed.grid.asNode(), .{ .widths = true, .heights = true });
+        self.dropLayout(grid.asNode(), .{ .widths = true, .heights = true });
     }
 }
 

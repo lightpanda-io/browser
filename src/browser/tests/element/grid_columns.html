@@ -68,6 +68,18 @@
 }
 </script>
 
+<script id=invalid_lists>
+{
+  // repeat() doesn't nest: one column, and no time spent on it
+  const deep = '[a] ' + 'repeat(255, '.repeat(8) + '1fr' + ')'.repeat(8);
+  const style = document.createElement('style');
+  style.textContent = `.deep { display: grid; width: 300px; grid-template-columns: ${deep} }`;
+  document.head.append(style);
+  document.body.innerHTML = `<div class=deep>${x()}${x()}</div>`;
+  testing.expectEqual([[0, 300], [0, 300]], read());
+}
+</script>
+
 <script id=line_names>
 {
   // The text of an article, and what goes past it

@@ -143,6 +143,20 @@
 }
 </script>
 
+<script id=many_changes>
+{
+  // Items that come to many grids between two reads, some with a place
+  const items = x() + x();
+  document.body.innerHTML = `<div class="grid two">${items}</div>`.repeat(7);
+  const grids = [...document.body.children];
+  const lefts = () => grids.map((g) => g.lastChild.getBoundingClientRect().left);
+  testing.expectEqual(Array(7).fill(150), lefts());
+  grids.forEach((g, i) => g.insertAdjacentHTML('beforeend', x(i % 2 ? 'grid-column: 3' : '')));
+  testing.expectEqual([0, 300, 0, 300, 0, 300, 0], lefts());
+  testing.expectEqual([150, 150, 150], [0, 1, 2].map((i) => grids[i].firstChild.getBoundingClientRect().width));
+}
+</script>
+
 <script id=changes>
 {
   // The first item with a place, in a grid read without one

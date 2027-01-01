@@ -2844,7 +2844,7 @@ fn apply(self: *StyleManager, change: Change) bool {
 // changed still has its old styles (see LayoutMemo.checkGrids)
 fn endApply(self: *StyleManager, outer: bool) void {
     self.applying = outer;
-    if (self.layout_memo.changed_grids_len != 0) {
+    if (self.layout_memo.changed_grids.count() != 0) {
         self.unsynced = true;
     }
 }
@@ -4382,7 +4382,7 @@ noinline fn sync(self: *StyleManager) !void {
     if (self.queries_stale) {
         self.recheckQueries();
     }
-    if (self.layout_memo.changed_grids_len != 0 and self.applying == false) {
+    if (self.layout_memo.changed_grids.count() != 0 and self.applying == false) {
         self.layout_memo.checkGrids();
     }
 }
@@ -12772,7 +12772,7 @@ pub const Grid = struct {
 
         fn setColumns(self: *Declared, value: []const u8) void {
             const columns: GridTemplate.Tracks = .parse(value);
-            self.tracks = if (columns.len == 0) trackCount(value) else columns.count();
+            self.tracks = if (columns.len == 0) trackCount(value, true) else columns.count();
             self.fills = columns.fill_len != 0;
             self.fits = columns.fits;
             self.sized = columns.isSized();
@@ -12781,7 +12781,7 @@ pub const Grid = struct {
         fn setRows(self: *Declared, value: []const u8) void {
             const rows: GridTemplate.Tracks = .parse(value);
             // Those with areas are counted by them
-            self.rows = if (std.mem.findAny(u8, value, "\"'") != null) 0 else if (rows.len == 0) trackCount(value) else rows.count() +| rows.fill_len;
+            self.rows = if (std.mem.findAny(u8, value, "\"'") != null) 0 else if (rows.len == 0) trackCount(value, true) else rows.count() +| rows.fill_len;
             self.sized_rows = rows.isSizedRows();
         }
 
@@ -12875,7 +12875,7 @@ pub const Grid = struct {
         }
 
         // How many tracks a list has whose sizes GridTemplate.Tracks can't hold
-        fn trackCount(value: []const u8) u8 {
+        fn trackCount(value: []const u8, repeats: bool) u8 {
             var count: u8 = 0;
             var it: GridTemplate.TrackIterator = .{ .value = value };
             while (it.next()) |token| {
@@ -12886,9 +12886,13 @@ pub const Grid = struct {
                     count +|= 1;
                     continue;
                 };
+                if (repeats == false) {
+                    // repeat() doesn't nest
+                    return 0;
+                }
                 const comma = std.mem.indexOfScalar(u8, args, ',') orelse continue;
                 const times = std.fmt.parseInt(u8, std.mem.trim(u8, args[0..comma], &std.ascii.whitespace), 10) catch 2;
-                count +|= times *| trackCount(args[comma + 1 ..]);
+                count +|= times *| trackCount(args[comma + 1 ..], false);
             }
             return count;
         }
@@ -13053,7 +13057,7 @@ pub const GridTemplate = struct {
             }
             var line: i32 = 1;
             var filled: ?u8 = null;
-            self.append(value, &line, &filled);
+            self.append(value, &line, &filled, true);
             if (filled) |first| {
                 // `line` is past the last track: counted from it
                 for (self.items[first..self.len]) |*item| {
@@ -13064,7 +13068,7 @@ pub const GridTemplate = struct {
         }
 
         // `filled`: how many names come before the repeat(auto-fill)
-        fn append(self: *LineNames, value: []const u8, line: *i32, filled: *?u8) void {
+        fn append(self: *LineNames, value: []const u8, line: *i32, filled: *?u8, repeats: bool) void {
             var it: TrackIterator = .{ .value = value };
             while (true) {
                 while (it.pos < value.len and std.ascii.isWhitespace(value[it.pos])) {
@@ -13092,12 +13096,16 @@ pub const GridTemplate = struct {
                     line.* += 1;
                     continue;
                 };
+                if (repeats == false) {
+                    // repeat() doesn't nest: the list isn't valid (see Tracks)
+                    return;
+                }
                 const comma = std.mem.findScalar(u8, args, ',') orelse return;
                 const list = args[comma + 1 ..];
                 if (std.fmt.parseInt(u8, std.mem.trim(u8, args[0..comma], &std.ascii.whitespace), 10)) |times| {
                     for (0..times) |_| {
                         if (self.more) break;
-                        self.append(list, line, filled);
+                        self.append(list, line, filled, false);
                     }
                 } else |_| {
                     // Its own names are on as many lines as it's repeated: TODO

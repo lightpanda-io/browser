@@ -128,8 +128,8 @@ pub fn place(arena: Allocator, items: []const Item, cells: []Cell, options: Opti
                 continue;
             }
             at[1] = if (options.dense) 0 else reached[at[0]];
-            while (taken.isFree(at.*, range) == false) {
-                at[1] += 1;
+            while (taken.blockedAt(at.*, range)) |cell| {
+                at[1] = cell + 1;
             }
             try taken.take(at.*, range);
             reached[at[0]] = at[1] + range[1].len;
@@ -162,7 +162,7 @@ pub fn place(arena: Allocator, items: []const Item, cells: []Cell, options: Opti
             if (at[1] < next[1]) {
                 line += 1;
             }
-            while (taken.isFree(.{ line, at[1] }, range) == false) {
+            while (taken.blockedAt(.{ line, at[1] }, range) != null) {
                 line += 1;
             }
         } else {
@@ -172,10 +172,7 @@ pub fn place(arena: Allocator, items: []const Item, cells: []Cell, options: Opti
                     line += 1;
                     at[1] = 0;
                 }
-                if (taken.isFree(.{ line, at[1] }, range)) {
-                    break;
-                }
-                at[1] += 1;
+                at[1] = 1 + (taken.blockedAt(.{ line, at[1] }, range) orelse break);
             }
         }
         at[0] = line;
@@ -207,19 +204,23 @@ const Taken = struct {
     stride: usize,
     bits: std.DynamicBitSetUnmanaged = .{},
 
-    fn isFree(self: *const Taken, at: [2]u32, range: [2]Range) bool {
+    // The last cell taken on the first line an item can't be on, which the next
+    // place to try is past. Null when it's free.
+    fn blockedAt(self: *const Taken, at: [2]u32, range: [2]Range) ?u32 {
         for (at[0]..at[0] + range[0].len) |line| {
-            for (at[1]..at[1] + range[1].len) |cell| {
-                const i = line * self.stride + cell;
-                if (i >= self.bits.bit_length) {
-                    return true;
-                }
-                if (self.bits.isSet(i)) {
-                    return false;
+            const start = line * self.stride + at[1];
+            if (start >= self.bits.bit_length) {
+                return null;
+            }
+            var cell = range[1].len;
+            while (cell > 0) {
+                cell -= 1;
+                if (start + cell < self.bits.bit_length and self.bits.isSet(start + cell)) {
+                    return at[1] + cell;
                 }
             }
         }
-        return true;
+        return null;
     }
 
     fn isFull(self: *const Taken, line: u32) bool {
