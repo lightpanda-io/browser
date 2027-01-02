@@ -1484,7 +1484,7 @@ const HitLevel = struct {
 
         if (facts.contents == false) {
             // The walk already knows it has a box
-            x += layout.marginOn(element, .left, owner);
+            x += layout.placedMarginLeft(element, owner);
         }
 
         const placing = flowLevel(levels, index);
