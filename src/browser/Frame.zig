@@ -140,12 +140,8 @@ _media_query_lists: std.ArrayList(*MediaQueryList) = .empty,
 
 /// Element `load`/`error` events queued to fire on the next scheduler tick,
 /// and flushed before window's `load` event.
-/// A call to `documentIsComplete` (which calls `_documentIsComplete`) resets it.
-/// Double-buffered so that dispatching events (which may trigger JS that
-/// creates new elements) doesn't invalidate the list while iterating.
-_queued_events_1: std.ArrayList(QueuedEvent) = .empty,
-_queued_events_2: std.ArrayList(QueuedEvent) = .empty,
-_queued_events: *std.ArrayList(QueuedEvent) = undefined,
+_queued_events: std.Deque(QueuedEvent) = .empty,
+_queued_events_scheduled: bool = false,
 
 _image_decodes: Element.Html.Image.Decodes = .{},
 
@@ -398,7 +394,6 @@ pub fn init(self: *Frame, frame_id: u32, page: *Page, opts: InitOpts) !void {
         ._event_manager = EventManager.init(&page.group.event_listeners, self),
         ._http_owner = undefined,
     };
-    self._queued_events = &self._queued_events_1;
 
     var screen: *Screen = undefined;
     var visual_viewport: *VisualViewport = undefined;
@@ -1817,7 +1812,7 @@ fn _documentIsComplete(self: *Frame) !void {
     if (self.loadEventsAborted()) return;
 
     // Run element load/error events before window.load.
-    try self.dispatchQueuedEvents();
+    try self.dispatchQueuedEvents(.all);
     if (self.loadEventsAborted()) return;
 
     // A close() from within our own load handler, or from the iframe
@@ -2756,16 +2751,32 @@ fn queueLinkEvent(self: *Frame, link: *Element.Html.Link, kind: QueuedEvent.Kind
 fn queueEvent(self: *Frame, event: QueuedEvent) !void {
     var queued = event;
     queued.task = self.js.attribution.current();
-    try self._queued_events.append(self.page_arena, queued);
-    if (self._queued_events.items.len == 1) {
-        try self.js.scheduler.add(self, struct {
-            fn cleanup(ctx: *anyopaque) !?u32 {
-                const f: *Frame = @ptrCast(@alignCast(ctx));
-                try f.dispatchQueuedEvents();
-                return null;
-            }
-        }.cleanup, 0, .{ .name = "frame.dispatchQueuedEvents" });
+    try self._queued_events.pushBack(self.page_arena, queued);
+    try self.scheduleQueuedEvents();
+}
+
+fn scheduleQueuedEvents(self: *Frame) !void {
+    if (self._queued_events_scheduled) {
+        return;
     }
+    const next = self._queued_events.front() orelse return;
+    try self.js.scheduler.add(self, struct {
+        fn run(ctx: *anyopaque) !?u32 {
+            const f: *Frame = @ptrCast(@alignCast(ctx));
+            f._queued_events_scheduled = false;
+            // A listener can remove its own frame, which reset the scheduler
+            defer if (f.window._closed == false) f.scheduleQueuedEvents() catch |err| {
+                log.err(.frame, "schedule queued events", .{ .err = err });
+            };
+            try f.dispatchQueuedEvents(.budget);
+            return null;
+        }
+    }.run, 0, .{
+        .name = "frame.dispatchQueuedEvents",
+        // Not the current task: it may have fired an event from other work.
+        .parent = next.task,
+    });
+    self._queued_events_scheduled = true;
 }
 
 // A focused element that stops being focusable (inert, hidden, outside the
@@ -2979,17 +2990,19 @@ fn fireElementEvent(self: *Frame, el: *Element, name: String, opts: Event.Option
     try self._event_manager.dispatch(el.asEventTarget(), event);
 }
 
-fn dispatchQueuedEvents(self: *Frame) !void {
+// How long one tick fires queued events. In a browser each one is a task, so
+// slow listeners must leave timers, messages and the watchdog a turn.
+const QUEUED_EVENTS_BUDGET_MS = 50;
+
+// `.budget` stops once QUEUED_EVENTS_BUDGET_MS is spent.
+fn dispatchQueuedEvents(self: *Frame, mode: enum { all, budget }) !void {
     const has_dom_load_listener = self._event_manager.has_dom_load_listener;
+    const start = lp.datetime.milliTimestamp(.boot);
 
-    // Swap buffers - new additions during dispatch go to the other buffer
-    const to_process = self._queued_events;
-    self._queued_events = if (self._queued_events == &self._queued_events_1)
-        &self._queued_events_2
-    else
-        &self._queued_events_1;
-
-    for (to_process.items) |queued| {
+    // Events queued during the dispatch fire on a later tick
+    for (0..self._queued_events.len) |_| {
+        // Empty when a listener completed the document, which fires them all
+        const queued = self._queued_events.popFront() orelse break;
         const html_element = queued.element;
         if (html_element.is(Element.Html.Image)) |image| {
             if (image._generation != queued.generation) {
@@ -3011,12 +3024,13 @@ fn dispatchQueuedEvents(self: *Frame) !void {
         const element = html_element.asElement();
         switch (queued.kind) {
             .load => {
-                if (has_dom_load_listener or self._event_manager.hasHandler(element.asEventTarget(), "load")) {
-                    if (html_element.is(IFrame)) |iframe| {
-                        try self.fireIFrameLoad(iframe);
-                    } else {
-                        try self.fireElementEvent(element, comptime .wrap("load"), .{});
-                    }
+                if (has_dom_load_listener == false and self._event_manager.hasHandler(element.asEventTarget(), "load") == false) {
+                    continue;
+                }
+                if (html_element.is(IFrame)) |iframe| {
+                    try self.fireIFrameLoad(iframe);
+                } else {
+                    try self.fireElementEvent(element, comptime .wrap("load"), .{});
                 }
             },
             .@"error" => {
@@ -3034,9 +3048,16 @@ fn dispatchQueuedEvents(self: *Frame) !void {
             },
             .close => try self.fireElementEvent(element, comptime .wrap("close"), .{}),
         }
+
+        if (self.window._closed) {
+            // the listener removed our frame, or closed our window
+            break;
+        }
+        if (mode == .budget and lp.datetime.milliTimestamp(.boot) - start >= QUEUED_EVENTS_BUDGET_MS) {
+            break;
+        }
     }
 
-    to_process.clearRetainingCapacity();
     Element.Html.Image.settleDecodes(self);
 }
 

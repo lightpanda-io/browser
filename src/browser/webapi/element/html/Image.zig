@@ -767,6 +767,10 @@ test "WebApi: HTML.Image frameless load listener" {
     try testing.htmlRunner("element/html/image_frameless_load.html", .{});
 }
 
+test "WebApi: HTML.Image event tasks" {
+    try testing.htmlRunner("element/html/image_event_tasks.html", .{});
+}
+
 test "WebApi: HTML.Image fetch" {
     try testing.htmlRunner("element/html/image_fetch.html", .{ .load_resources = .{ .image = true } });
 }
