@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../../testing.js"></script>
+
+<svg id=attrs width=200 height=100></svg>
+<svg id=px_attrs width="120px" height="80px"></svg>
+<svg id=styled width=200 height=100 style="width:50px;height:40px"></svg>
+<svg id=width_only width=200></svg>
+
+<script id=presentation_attributes>
+{
+  // width and height on <svg> are presentation attributes (SVG 2 §8.3)
+  const r = document.getElementById('attrs').getBoundingClientRect();
+  testing.expectEqual(200, r.width);
+  testing.expectEqual(100, r.height);
+}
+</script>
+
+<script id=presentation_attributes_px>
+{
+  const r = document.getElementById('px_attrs').getBoundingClientRect();
+  testing.expectEqual(120, r.width);
+  testing.expectEqual(80, r.height);
+}
+</script>
+
+<script id=style_beats_attributes>
+{
+  const r = document.getElementById('styled').getBoundingClientRect();
+  testing.expectEqual(50, r.width);
+  testing.expectEqual(40, r.height);
+}
+</script>
+
+<script id=width_attribute_alone>
+{
+  // A missing height doesn't drop the width
+  const r = document.getElementById('width_only').getBoundingClientRect();
+  testing.expectEqual(200, r.width);
+}
+</script>

@@ -11240,6 +11240,14 @@ const Geometry = struct {
                 p.clear_left = both or std.ascii.eqlIgnoreCase(value, "left");
                 p.clear_right = both or std.ascii.eqlIgnoreCase(value, "right");
             },
+            .svg => {
+                if (priorities.get(.width) == 0) {
+                    if (attributeDimension(el, comptime .wrap("width"), true)) |w| p.width = w;
+                }
+                if (priorities.get(.height) == 0) {
+                    if (attributeDimension(el, comptime .wrap("height"), true)) |h| p.height = h;
+                }
+            },
             else => {},
         }
     }
