@@ -10743,7 +10743,7 @@ fn inList(el: *Element) bool {
 /// An element's box: its size and how it scrolls.
 const Geometry = struct {
     const Declared = struct {
-        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "aspect-ratio", "clear", "all", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing" };
+        const names = [_][]const u8{ "overflow-x", "overflow-y", "overscroll-behavior-x", "overscroll-behavior-y", "width", "height", "min-width", "max-width", "min-height", "max-height", "inline-size", "block-size", "min-inline-size", "max-inline-size", "min-block-size", "max-block-size", "flex", "flex-grow", "flex-shrink", "flex-basis", "margin", "margin-inline", "margin-block", "margin-left", "margin-right", "margin-top", "margin-bottom", "margin-inline-start", "margin-inline-end", "margin-block-start", "margin-block-end", "inset", "inset-inline", "left", "right", "inset-inline-start", "inset-inline-end", "inset-block", "top", "bottom", "inset-block-start", "inset-block-end", "z-index", "aspect-ratio", "clear", "all", "padding", "padding-inline", "padding-block", "padding-top", "padding-right", "padding-bottom", "padding-left", "padding-inline-start", "padding-inline-end", "padding-block-start", "padding-block-end", "box-sizing" };
 
         // z-index only orders a hit. A left or a right is cached when the
         // other side pins the box too (see insetOnlyMoves).
@@ -10753,9 +10753,9 @@ const Geometry = struct {
             .{ .field = "z_index", .reach = .none, .properties = &.{"z-index"} },
             .{ .field = "top", .reach = .hit, .properties = &.{ "top", "inset-block", "inset-block-start" } },
             .{ .field = "bottom", .reach = .hit, .properties = &.{ "bottom", "inset-block", "inset-block-end" } },
-            .{ .field = "height", .reach = .heights, .properties = &.{"height"} },
-            .{ .field = "min_height", .reach = .heights, .properties = &.{"min-height"} },
-            .{ .field = "max_height", .reach = .heights, .properties = &.{"max-height"} },
+            .{ .field = "height", .reach = .heights, .properties = &.{ "height", "block-size" } },
+            .{ .field = "min_height", .reach = .heights, .properties = &.{ "min-height", "min-block-size" } },
+            .{ .field = "max_height", .reach = .heights, .properties = &.{ "max-height", "max-block-size" } },
         };
 
         overflow_x_scrolls: ?bool = null,
@@ -10892,22 +10892,23 @@ const Geometry = struct {
                 .@"overscroll-behavior-y" => {
                     self.overscroll_y_contains = overscrollContains(value);
                 },
-                .width => {
+                // A horizontal writing mode's: inline is across, block down
+                .width, .@"inline-size" => {
                     self.width = Length.parse(value);
                 },
-                .height => {
+                .height, .@"block-size" => {
                     self.height = Length.parse(value);
                 },
-                .@"min-width" => {
+                .@"min-width", .@"min-inline-size" => {
                     self.min_width = Length.parse(value);
                 },
-                .@"max-width" => {
+                .@"max-width", .@"max-inline-size" => {
                     self.max_width = Length.parse(value);
                 },
-                .@"min-height" => {
+                .@"min-height", .@"min-block-size" => {
                     self.min_height = Length.parse(value);
                 },
-                .@"max-height" => {
+                .@"max-height", .@"max-block-size" => {
                     self.max_height = Length.parse(value);
                 },
                 .@"z-index" => {
@@ -14273,6 +14274,17 @@ fn Slots(comptime Declared: type) type {
             self.uses_var = self.uses_var or uses_var;
             if (value.len != 0) {
                 self.dropSides(id, important);
+                self.dropAlias(id, important);
+            }
+        }
+
+        // A size's two names fold into one value, in the order of `names`:
+        // the one written last in a block must win
+        fn dropAlias(self: *Self, id: properties.Id, important: bool) void {
+            const alias = properties.sizeAlias(id) orelse return;
+            const slot = slot_of[@backingInt(alias)];
+            if (slot != untracked and self.set.isSet(slot) and (important or self.slots[slot].important == false)) {
+                self.set.unset(slot);
             }
         }
 

@@ -45,6 +45,7 @@ pub const Kind = enum {
 pub fn kind(id: properties.Id) ?Kind {
     return switch (id) {
         .width, .height, .@"min-width", .@"min-height", .@"max-width", .@"max-height" => .length,
+        .@"inline-size", .@"block-size", .@"min-inline-size", .@"min-block-size", .@"max-inline-size", .@"max-block-size" => .length,
         .@"margin-top", .@"margin-right", .@"margin-bottom", .@"margin-left" => .length,
         .@"padding-top", .@"padding-right", .@"padding-bottom", .@"padding-left" => .padding,
         .top, .right, .bottom, .left, .@"inset-block-start", .@"inset-block-end", .@"inset-inline-start", .@"inset-inline-end" => .length,

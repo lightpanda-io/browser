@@ -1040,7 +1040,7 @@ fn removeOverridden(self: *CSSStyleDeclaration, shorthand: properties.Id, import
     return removed;
 }
 
-// Between a physical side and its logical name the last declared wins, so a
+// Between a physical side or size and its logical name the last declared wins, so a
 // declaration written again goes after the other name's. So does a border
 // one, after any that sets a part of what it does (border-top, border-width),
 // and `all` and what it resets, after each other:
@@ -1049,7 +1049,8 @@ fn moveAfterAliases(self: *CSSStyleDeclaration, id: properties.Id) bool {
     const group = properties.sideGroup(id);
     const parts = properties.borderParts(id);
     const reset = properties.resetByAll(id);
-    if (group == null and parts == null and reset == false) {
+    const size_alias = properties.sizeAlias(id);
+    if (group == null and parts == null and reset == false and size_alias == null) {
         return false;
     }
     const block = self.storage();
@@ -1061,6 +1062,8 @@ fn moveAfterAliases(self: *CSSStyleDeclaration, id: properties.Id) bool {
             true
         else if (group) |g|
             (if (properties.sideGroup(entry._id)) |other| g.aliases(other) else false)
+        else if (size_alias) |alias|
+            entry._id == alias
         else
             (properties.borderParts(entry._id) orelse 0) & (parts orelse 0) != 0;
         if (covers) {

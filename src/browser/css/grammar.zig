@@ -87,9 +87,9 @@ const max_size_keywords = [_][]const u8{ "none", "min-content", "max-content", "
 
 fn lengthGrammar(id: properties.Id) ?LengthGrammar {
     return switch (id) {
-        .width, .height => .{ .sign = .non_negative, .keywords = &size_keywords, .functions = &.{ "anchor-size", "calc-size" } },
-        .@"min-width", .@"min-height" => .{ .sign = .non_negative, .keywords = &size_keywords, .functions = &.{ "anchor-size", "calc-size" } },
-        .@"max-width", .@"max-height" => .{ .sign = .non_negative, .keywords = &max_size_keywords, .functions = &.{"anchor-size"} },
+        .width, .height, .@"inline-size", .@"block-size" => .{ .sign = .non_negative, .keywords = &size_keywords, .functions = &.{ "anchor-size", "calc-size" } },
+        .@"min-width", .@"min-height", .@"min-inline-size", .@"min-block-size" => .{ .sign = .non_negative, .keywords = &size_keywords, .functions = &.{ "anchor-size", "calc-size" } },
+        .@"max-width", .@"max-height", .@"max-inline-size", .@"max-block-size" => .{ .sign = .non_negative, .keywords = &max_size_keywords, .functions = &.{"anchor-size"} },
         .@"margin-top", .@"margin-right", .@"margin-bottom", .@"margin-left" => .{ .keywords = &.{"auto"}, .functions = &.{"anchor-size"} },
         .@"margin-block-start", .@"margin-block-end", .@"margin-inline-start", .@"margin-inline-end" => .{ .keywords = &.{"auto"}, .functions = &.{"anchor-size"} },
         .@"padding-top", .@"padding-right", .@"padding-bottom", .@"padding-left" => .{ .sign = .non_negative },
