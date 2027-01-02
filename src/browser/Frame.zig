@@ -2326,6 +2326,13 @@ fn frameErrorCallback(ctx: *anyopaque, err: anyerror) void {
             }
             return;
         };
+    }
+
+    // In-place root navigations (e.g. when a popup shares the PageGroup)
+    // also replace the old context. If no headers were processed, announce
+    // the error document so clients can find its new default context.
+    // Once headers have been processed, frame_navigated was already sent.
+    if (self.parent == null and self._http_status == null) {
         // Like Chrome, the error document's frameNavigated goes out before
         // the Page.navigate answer: a client that starts its next navigation
         // on that answer would otherwise take this document's events for it.
@@ -2366,9 +2373,9 @@ fn navigateFailed(self: *Frame, err: anyerror) void {
     });
 }
 
-// The parts of frameHeaderDoneCallback an error document committed in place of
-// a pending root navigation needs. Like Chrome's error page, its origin is
-// opaque.
+// The parts of frameHeaderDoneCallback an error document needs when a root
+// navigation fails before processing headers. Like Chrome's error page, its
+// origin is opaque.
 fn errorPageNavigated(self: *Frame) !void {
     self.origin = null;
     try self.js.setOrigin(null);
@@ -2379,7 +2386,7 @@ fn errorPageNavigated(self: *Frame) !void {
     self.window._location = location;
 
     var opts = self._navigated_options orelse return;
-    // frame_navigate_failed already answered the Page.navigate command.
+    // frame_navigate_failed answers the Page.navigate command separately.
     opts.cdp_id = null;
     self._session.notification.dispatch(.frame_navigated, &.{
         .opts = opts,

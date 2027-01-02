@@ -1761,6 +1761,75 @@ test "cdp.target: a page with a popup navigates in place, and closing it closes 
     try testing.expectEqual(0, bc.session.pages.items.len);
 }
 
+fn expectFailedNavigationWithPopup(comptime script: bool) !void {
+    testing.silenceLog(&.{.frame});
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const a = (try createTargets(&ctx, 1))[0];
+    const session_id = a.session_id.?;
+    const bc = &ctx.cdp().browser_context.?;
+    try navigateTarget(&ctx, a, 2, "cdp/dom1.html");
+    try ctx.processMessage(.{ .id = 3, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "window.open('about:blank', 'p'); 1" } });
+    try testing.expectEqual(2, bc.targets.items.len);
+    const popup_session_id = bc.targets.items[1].session_id.?;
+    try ctx.processMessage(.{ .id = 4, .method = "Runtime.enable", .sessionId = session_id });
+    try ctx.processMessage(.{ .id = 5, .method = "Page.setLifecycleEventsEnabled", .sessionId = session_id, .params = .{ .enabled = true } });
+
+    const url = "http://127.0.0.1:65534/unreachable";
+    if (script) {
+        try ctx.processMessage(.{ .id = 6, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "location.assign('" ++ url ++ "'); 1" } });
+        _ = try a.session.processQueuedNavigation();
+    } else {
+        try ctx.processMessage(.{ .id = 6, .method = "Page.navigate", .sessionId = session_id, .params = .{ .url = url } });
+    }
+    var runner = a.session.runner(.{});
+    try runner.waitForFrame(a.frame_id.?, 2000, .{ .until = .done });
+
+    // The old context is gone. The error document needs a new default context
+    // even when the root had to navigate in place to keep its popup alive.
+    try ctx.processMessage(.{ .id = 7, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "location.href + ' ' + document.querySelector('h1').textContent" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = url ++ " Navigation failed" } }, .{ .id = 7, .session_id = session_id });
+    const frame_id = &id.toFrameId(a.frame_id.?);
+    const loader_id = &id.toLoaderId(a.mainFrame().?._loader_id);
+    try ctx.expectSentEvent("Page.frameNavigated", .{ .frame = .{ .id = frame_id, .url = url, .loaderId = loader_id } }, .{ .session_id = session_id });
+    try ctx.expectSentEvent("Page.lifecycleEvent", .{ .name = "load", .loaderId = loader_id }, .{ .session_id = session_id });
+
+    if (!script) {
+        try ctx.expectSentResult(.{ .frameId = frame_id, .loaderId = loader_id, .errorText = "CouldntConnect" }, .{ .id = 6, .session_id = session_id });
+        var answers: usize = 0;
+        var navigated = false;
+        for (ctx.received.items) |msg| {
+            if (msg.object.get("method")) |method| {
+                if (std.mem.eql(u8, method.string, "Page.frameNavigated")) {
+                    const loader = msg.object.get("params").?.object.get("frame").?.object.get("loaderId").?;
+                    if (std.mem.eql(u8, loader.string, loader_id)) navigated = true;
+                }
+            }
+            const msg_id = msg.object.get("id") orelse continue;
+            if (msg_id.integer == 6) {
+                try testing.expect(navigated);
+                answers += 1;
+            }
+        }
+        try testing.expectEqual(1, answers);
+    }
+
+    try ctx.processMessage(.{ .id = 8, .method = "Runtime.evaluate", .sessionId = popup_session_id, .params = .{ .expression = "location.href" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "about:blank" } }, .{ .id = 8, .session_id = popup_session_id });
+    try navigateTarget(&ctx, a, 9, "cdp/dom2.html");
+    try ctx.processMessage(.{ .id = 10, .method = "Runtime.evaluate", .sessionId = session_id, .params = .{ .expression = "location.pathname" } });
+    try ctx.expectSentResult(.{ .result = .{ .type = "string", .value = "/src/browser/tests/cdp/dom2.html" } }, .{ .id = 10, .session_id = session_id });
+}
+
+test "cdp.target: failed CDP navigation with a popup exposes the error document" {
+    try expectFailedNavigationWithPopup(false);
+}
+
+test "cdp.target: failed script navigation with a popup exposes the error document" {
+    try expectFailedNavigationWithPopup(true);
+}
+
 test "cdp.target: a popup is reported and attached, and window.close() destroys its target" {
     var ctx = try testing.context();
     defer ctx.deinit();
