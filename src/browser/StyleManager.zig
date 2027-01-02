@@ -1360,6 +1360,7 @@ const always_read = std.StaticStringMapWithEql(void, std.static_string_map.eqlAs
     .{"multiple"}, // a select's: a menu list or a list box (inMenuList)
     .{"frameborder"}, .{"noshade"}, .{"color"}, // an iframe's and an hr's (uaBorder)
     .{"colspan"}, // the columns a table cell spans (layout.TableCells)
+    .{"cellpadding"}, // a table's cells' padding (uaEdges)
 });
 
 /// When an attribute changes, we only want to invalidate the caches if we care
@@ -10596,6 +10597,7 @@ pub fn uaEdges(el: *Element, frame: *const Frame) ?UaEdges {
         },
         .button => .{ .padding = padding_button },
         .textarea => .{ .padding = @splat(.{ .value = 2, .unit = .px }) },
+        .td, .th => .{ .padding = @splat(.{ .value = cellPadding(el), .unit = .px }) },
         else => null,
     };
 }
@@ -10681,6 +10683,22 @@ pub fn uaBorderBox(el: *const Element) bool {
         },
         else => false,
     };
+}
+
+// A table cell's padding: the UA's 1px (td, th { padding: 1px }), or its
+// table's cellpadding attribute's
+fn cellPadding(cell: *Element) f32 {
+    var el: ?*Element = cell.parentElement();
+    for (0..3) |_| {
+        const e = el orelse return 1;
+        if (e.getTag() == .table) {
+            const attr = e.getAttributeSafe(comptime .wrap("cellpadding")) orelse return 1;
+            const v = std.fmt.parseFloat(f32, std.mem.trim(u8, attr, &std.ascii.whitespace)) catch return 1;
+            return if (v >= 0 and std.math.isFinite(v)) @floor(v) else 1;
+        }
+        el = e.parentElement();
+    }
+    return 1;
 }
 
 /// A width or height attribute's value as the property's, for an element
