@@ -305,6 +305,17 @@ const Gesture = struct {
     width: f64 = 1,
     height: f64 = 1,
     pressure: f64 = 0.5,
+    // A coordinate-based touch stays in its start viewport even when a
+    // different document captures its pointer.
+    translate_for_capture: bool = false,
+
+    fn inFrame(self: Gesture, from: *Frame, to: *Frame) Gesture {
+        const point = pointInFrame(from, to, self.x, self.y);
+        var result = self;
+        result.x = point.x;
+        result.y = point.y;
+        return result;
+    }
 };
 
 /// Dispatch a trusted pointer event; returns whether its default action is off:
@@ -318,7 +329,8 @@ fn emitPointer(
     detail: u32,
 ) !bool {
     const owner = target.ownerFrame(frame) orelse frame;
-    return dispatchPointer(owner, target.asEventTarget(), typ, g, detail);
+    const local = if (g.translate_for_capture and owner != frame) g.inFrame(frame, owner) else g;
+    return dispatchPointer(owner, target.asEventTarget(), typ, local, detail);
 }
 
 fn dispatchPointer(
@@ -593,11 +605,7 @@ fn emitCapture(frame: *Frame, target: *Element, comptime typ: []const u8, g: Ges
         target.asEventTarget()
     else
         (target.asNode().ownerDocument(owner) orelse return).asEventTarget();
-    const point = pointInFrame(frame, owner, g.x, g.y);
-    var cg = g;
-    cg.x = point.x;
-    cg.y = point.y;
-    _ = try dispatchPointer(owner, event_target, typ, cg, 0);
+    _ = try dispatchPointer(owner, event_target, typ, g.inFrame(frame, owner), 0);
 }
 
 /// Processes the mouse's pending capture, then sends a mouse event at (`x`,
@@ -1225,6 +1233,7 @@ const multi_tap_slop_px = 20;
 
 const TouchContact = struct {
     target: *Element,
+    // Events use the target viewport. Slop and tap counts compare input coordinates.
     point: Touch.Point,
     start: Touch.Point,
     pointer_id: i32,
@@ -1246,6 +1255,15 @@ const TouchContact = struct {
         // A scroll the touch-action allows: the pointer was cancelled.
         pan,
     };
+
+    fn localPoint(self: TouchContact, frame: *Frame, owner: *Frame, input: Touch.Point) Touch.Point {
+        if (self.pinned) return input;
+        const local = pointInFrame(frame, owner, input.x, input.y);
+        var point = input;
+        point.x = local.x;
+        point.y = local.y;
+        return point;
+    }
 
     fn dispatch(self: TouchContact, modifiers: Modifiers) TouchDispatch {
         return .{ .modifiers = modifiers, .scrolling = self.phase == .scroll or self.phase == .pan };
@@ -1270,6 +1288,7 @@ const TouchContact = struct {
             .width = if (released) 1 else point.radiusX * 2,
             .height = if (released) 1 else point.radiusY * 2,
             .pressure = point.force,
+            .translate_for_capture = !self.pinned,
         };
     }
 };
@@ -1331,6 +1350,7 @@ const TouchDispatch = struct {
 /// preventDefault() cancelled it.
 fn dispatchTouchEvent(frame: *Frame, target: *Element, typ: TouchType, point: Touch.Point, opts: TouchDispatch) !bool {
     const owner = target.ownerFrame(frame) orelse frame;
+    if (owner.window._closed) return true;
     const event: *TouchEvent = try .initTrustedWithTouch(@tagName(typ), .{
         .bubbles = true,
         .composed = true,
@@ -1352,13 +1372,20 @@ fn dispatchTouchEvent(frame: *Frame, target: *Element, typ: TouchType, point: To
 /// A point that misses every element falls back to the document element, as
 /// WebDriver's pointerMove does, rather than dropping the contact. `target`
 /// replaces the hit-test for WebDriver, whose actions have no viewport point.
-pub fn touchStart(frame: *Frame, target: ?*Element, point: Touch.Point, modifiers: Modifiers) !void {
+pub fn touchStart(frame: *Frame, target: ?*Element, input: Touch.Point, modifiers: Modifiers) !void {
     const touch = &frame.page.input_touch;
     if (touch.contact != null) {
         return;
     }
-    const owner = if (target) |el| el.ownerFrame(frame) orelse frame else frame;
-    const resolved = target orelse try touchHit(owner, point) orelse return;
+    const hit: MouseHit = if (target) |el|
+        .{ .frame = el.ownerFrame(frame) orelse frame, .target = el, .x = input.x, .y = input.y }
+    else
+        try mouseHitTest(frame, input.x, input.y);
+    const owner = hit.frame;
+    const resolved = hit.target orelse owner.document.getDocumentElement() orelse return;
+    var point = input;
+    point.x = hit.x;
+    point.y = hit.y;
     if (comptime lp.IS_DEBUG) {
         log.debug(.frame, "frame touch", .{
             .url = owner.url,
@@ -1371,14 +1398,19 @@ pub fn touchStart(frame: *Frame, target: ?*Element, point: Touch.Point, modifier
     var contact: TouchContact = .{
         .target = resolved,
         .point = point,
-        .start = point,
+        .start = input,
         .pointer_id = touch.next_pointer_id,
-        .tap_count = nextTapCount(touch.last_tap, point, target),
+        .tap_count = nextTapCount(touch.last_tap, input, target),
         .pinned = target != null,
     };
     touch.last_tap = null;
     touch.next_pointer_id = if (contact.pointer_id == std.math.maxInt(i32)) first_touch_pointer_id else contact.pointer_id + 1;
     const g = contact.gesture(point, .down, modifiers);
+    // A listener can detach the iframe before forgetFrame can see this contact.
+    defer if (owner.window._closed) {
+        touch.pointer = null;
+    };
+
     // A direct manipulation pointer is captured to its pointerdown target, as
     // if setPointerCapture were called before pointerdown fires.
     touch.pointer = .{ .id = contact.pointer_id };
@@ -1386,7 +1418,7 @@ pub fn touchStart(frame: *Frame, target: ?*Element, point: Touch.Point, modifier
     touch.pointer.?.capture.pending = resolved;
     contact.suppress_mouse = try emitPointer(owner, resolved, "pointerdown", g, 0);
     contact.start_prevented = try dispatchTouchEvent(owner, resolved, .touchstart, point, .{ .modifiers = modifiers });
-    touch.contact = contact;
+    if (!owner.window._closed) touch.contact = contact;
 }
 
 /// Taps count 1, 2, 3, then start over, as in Chrome.
@@ -1405,13 +1437,14 @@ fn nextTapCount(last_tap: ?LastTap, start: Touch.Point, pinned: ?*Element) u32 {
 /// for WebDriver, which has no viewport distance, onto another element `over`.
 /// A drag the page doesn't cancel scrolls: its touch events stop being
 /// cancelable, and where touch-action allows the pan the pointer is cancelled.
-pub fn touchMove(frame: *Frame, over: ?*Element, point: Touch.Point, modifiers: Modifiers) !void {
+pub fn touchMove(frame: *Frame, over: ?*Element, input: Touch.Point, modifiers: Modifiers) !void {
     const touch = &frame.page.input_touch;
     var contact = touch.contact orelse return;
     const owner = contact.target.ownerFrame(frame) orelse frame;
+    const point = contact.localPoint(frame, owner, input);
     contact.point = point;
-    const dx = point.x - contact.start.x;
-    const dy = point.y - contact.start.y;
+    const dx = input.x - contact.start.x;
+    const dy = input.y - contact.start.y;
     const moved_off = if (over) |el| el != contact.target else false;
     const leaves_slop = contact.phase == .slop and (moved_off or dx * dx + dy * dy > tap_slop_px * tap_slop_px);
     if (leaves_slop) {
@@ -1421,11 +1454,13 @@ pub fn touchMove(frame: *Frame, over: ?*Element, point: Touch.Point, modifiers: 
         const g = contact.gesture(point, .move, modifiers);
         _ = try emitPointer(owner, try routeTouch(owner, contact, over, point, g), "pointermove", g, 0);
     }
+    if (owner.window._closed) return;
     if (contact.phase == .slop) {
         touch.contact = contact;
         return;
     }
     const prevented = try dispatchTouchEvent(owner, contact.target, .touchmove, point, contact.dispatch(modifiers));
+    if (owner.window._closed) return;
     if (leaves_slop and !prevented and !contact.start_prevented) {
         contact.phase = .scroll;
         if (allowsPan(owner, contact.target, dx, dy)) {
@@ -1433,7 +1468,7 @@ pub fn touchMove(frame: *Frame, over: ?*Element, point: Touch.Point, modifiers: 
             try cancelTouchPointer(owner, contact, contact.gesture(point, .cancel, modifiers));
         }
     }
-    touch.contact = contact;
+    if (!owner.window._closed) touch.contact = contact;
 }
 
 /// Whether `target`'s effective touch-action allows a pan in the drag's
@@ -1468,7 +1503,7 @@ pub fn touchEnd(frame: *Frame, point: ?Touch.Point, modifiers: Modifiers) !void 
     // contact blocking every later touchStart.
     touch.contact = null;
     const pinned: ?*Element = if (contact.pinned) contact.target else null;
-    const lift = point orelse contact.point;
+    const lift = if (point) |p| contact.localPoint(frame, owner, p) else contact.point;
 
     const g = contact.gesture(lift, .up, modifiers);
     if (contact.phase != .pan) {
@@ -1569,6 +1604,7 @@ fn cancelTouchPointer(frame: *Frame, contact: TouchContact, g: Gesture) !void {
 }
 
 fn touchCompatTarget(frame: *Frame, point: Touch.Point, pinned: ?*Element) !?*Element {
+    if (frame.window._closed) return null;
     if (pinned) |el| return el;
     return frame.window._document.hitTest(point.x, point.y, frame);
 }
