@@ -109,6 +109,9 @@ in_use: std.DoublyLinkedList = .{},
 // Queue for request that are waiting an available connection (aka, easy)
 pending_queue: std.DoublyLinkedList = .{},
 
+hosts: std.StringHashMapUnmanaged(*Host) = .empty,
+host_waiting_count: usize = 0,
+
 // Transfers waiting out the per-host navigation throttle, ordered by _run_at.
 delayed_queue: std.DoublyLinkedList = .{},
 delayed_count: usize = 0,
@@ -289,6 +292,12 @@ pub fn deinit(self: *Client) void {
     self.cors.deinit();
     self.blocking_requests.deinit(self.allocator);
     self.transfers.deinit(self.allocator);
+    var hosts = self.hosts.valueIterator();
+    while (hosts.next()) |host| {
+        self.allocator.free(host.*.key);
+        self.allocator.destroy(host.*);
+    }
+    self.hosts.deinit(self.allocator);
     self.cache.maintenance(lp.datetime.timestamp(.real));
 }
 
@@ -541,10 +550,15 @@ pub fn abort(self: *Client) void {
     if (comptime lp.IS_DEBUG) {
         std.debug.assert(self.transfers.size == 0);
         std.debug.assert(self.pending_queue.first == null);
+        std.debug.assert(self.host_waiting_count == 0);
         std.debug.assert(self.delayed_queue.first == null);
         std.debug.assert(self.dispatch_queue.first == null);
         std.debug.assert(self.gated_queue.first == null);
         std.debug.assert(self.in_use.first == null);
+        var hosts = self.hosts.valueIterator();
+        while (hosts.next()) |host| {
+            std.debug.assert(host.*.active == 0);
+        }
         std.debug.assert(self.ws_dispatch_queue.first == null);
         // - self.robots.pending : each robots fetch's shutdown_callback
         //   drops its entry; parked waiters unlink in their own deinit.
@@ -650,7 +664,7 @@ pub fn activity(self: *const Client) Activity {
         .http = self.http_active + self.dispatch_count + self.intercepted + self.delayed_count,
         .ws_events = self.ws_dispatch_count,
         .ws_conns = self.ws_active,
-        .pending = self.pending_queue.first != null,
+        .pending = self.pending_queue.first != null or self.host_waiting_count > 0,
     };
 }
 
@@ -1037,12 +1051,15 @@ fn isGated(self: *const Client, transfer: *const Transfer) bool {
 
 fn startPending(self: *Client) !void {
     try self.startDelayed();
-    while (self.pending_queue.popFirst()) |queue_node| {
+    while (self.pending_queue.first) |queue_node| {
         const transfer: *Transfer = @fieldParentPtr("_node", queue_node);
-        const conn = self.network.getConnection() orelse {
-            self.pending_queue.prepend(queue_node);
-            return;
-        };
+        if (self.fullHost(transfer)) |host| {
+            self.pending_queue.remove(queue_node);
+            self.waitForHost(host, transfer, .front);
+            continue;
+        }
+        const conn = self.network.getConnection() orelse return;
+        self.pending_queue.remove(queue_node);
         // Bridge state to .created so a failure inside makeRequest before
         // any commit cleans up via the failAsync below. makeRequest flips to
         // .inflight on a successful trackConn.
@@ -1654,12 +1671,125 @@ const SyncContext = struct {
 };
 
 fn processTransfer(self: *Client, transfer: *Transfer) !void {
+    if (self.fullHost(transfer)) |host| {
+        return self.waitForHost(host, transfer, .back);
+    }
+
     if (self.network.getConnection()) |conn| {
         return self.makeRequest(conn, transfer);
     }
 
     self.pending_queue.append(&transfer._node);
     transfer.state = .queued;
+}
+
+pub const Host = struct {
+    key: []const u8,
+    active: u32 = 0,
+    waiting: std.DoublyLinkedList = .{},
+    multiplexed: bool = false,
+};
+
+const MULTIPLEXED_STREAMS = 100;
+const MAX_IDLE_HOSTS = 256;
+const MAX_HOST_KEY = 512;
+
+fn hostKey(buf: []u8, url: []const u8) ?[]const u8 {
+    return std.fmt.bufPrint(buf, "{s}//{s}", .{ URL.getProtocol(url), URL.getHost(url) }) catch null;
+}
+
+fn hostLimit(self: *const Client, host: *const Host) u32 {
+    const max: u32 = self.network.config.httpMaxHostOpen();
+    if (max == 0) {
+        return std.math.maxInt(u32);
+    }
+    return if (host.multiplexed) max * MULTIPLEXED_STREAMS else max;
+}
+
+fn fullHost(self: *Client, transfer: *const Transfer) ?*Host {
+    var buf: [MAX_HOST_KEY]u8 = undefined;
+    const key = hostKey(&buf, transfer.req.url) orelse return null;
+    const host = self.hosts.get(key) orelse return null;
+    return if (host.active >= self.hostLimit(host)) host else null;
+}
+
+fn waitForHost(self: *Client, host: *Host, transfer: *Transfer, at: enum { front, back }) void {
+    switch (at) {
+        .front => host.waiting.prepend(&transfer._node),
+        .back => host.waiting.append(&transfer._node),
+    }
+    transfer._waiting_on = host;
+    transfer.state = .queued;
+    self.host_waiting_count += 1;
+}
+
+fn stopWaitingForHost(self: *Client, transfer: *Transfer) void {
+    const host = transfer._waiting_on.?;
+    host.waiting.remove(&transfer._node);
+    transfer._waiting_on = null;
+    self.host_waiting_count -= 1;
+    self.dropIdleHost(host);
+}
+
+fn claimHost(self: *Client, transfer: *Transfer) !void {
+    if (comptime lp.IS_DEBUG) {
+        std.debug.assert(transfer._host == null);
+    }
+    var buf: [MAX_HOST_KEY]u8 = undefined;
+    const key = hostKey(&buf, transfer.req.url) orelse return;
+    const gop = try self.hosts.getOrPut(self.allocator, key);
+    if (gop.found_existing == false) {
+        errdefer self.hosts.removeByPtr(gop.key_ptr);
+        const host = try self.allocator.create(Host);
+        errdefer self.allocator.destroy(host);
+        const owned = try self.allocator.dupe(u8, key);
+        host.* = .{ .key = owned };
+        gop.key_ptr.* = owned;
+        gop.value_ptr.* = host;
+    }
+    const host = gop.value_ptr.*;
+    host.active += 1;
+    transfer._host = host;
+}
+
+fn releaseHost(self: *Client, transfer: *Transfer) void {
+    const host = transfer._host orelse return;
+    transfer._host = null;
+    host.active -= 1;
+    self.promote(host, 1);
+    self.dropIdleHost(host);
+}
+
+fn markMultiplexed(self: *Client, transfer: *const Transfer) void {
+    const host = transfer._host orelse return;
+    if (host.multiplexed) {
+        return;
+    }
+    host.multiplexed = true;
+    self.promote(host, self.hostLimit(host) -| host.active);
+}
+
+fn promote(self: *Client, host: *Host, count: u32) void {
+    var remaining = count;
+    while (remaining > 0) : (remaining -= 1) {
+        const node = host.waiting.popFirst() orelse return;
+        const transfer: *Transfer = @fieldParentPtr("_node", node);
+        transfer._waiting_on = null;
+        self.host_waiting_count -= 1;
+        self.pending_queue.append(node);
+    }
+}
+
+fn dropIdleHost(self: *Client, host: *Host) void {
+    if (host.active > 0 or host.waiting.first != null) {
+        return;
+    }
+    if (host.multiplexed and self.hosts.count() <= MAX_IDLE_HOSTS) {
+        return;
+    }
+    _ = self.hosts.remove(host.key);
+    self.allocator.free(host.key);
+    self.allocator.destroy(host);
 }
 
 // Until released, a sync tick delivers only `transfer_id`
@@ -1717,12 +1847,14 @@ fn makeRequest(self: *Client, conn: *http.Connection, transfer: *Transfer) anyer
         errdefer self.releaseConn(conn);
 
         try transfer.configureConn(conn);
+        try self.claimHost(transfer);
     }
 
     // As soon as trackConn succeeds, the multi handle owns the transfer's
     // lifecycle. perform/processMessages will eventually invoke completion
     // callbacks and call transfer.deinit.
     self.trackConn(conn) catch |err| {
+        self.releaseHost(transfer);
         self.releaseConn(conn);
         return err;
     };
@@ -2087,7 +2219,10 @@ pub fn trackConn(self: *Client, conn: *http.Connection) !void {
 pub fn removeConn(self: *Client, conn: *http.Connection) void {
     self.in_use.remove(&conn.node);
     switch (conn.transport) {
-        .http => self.http_active -= 1,
+        .http => |transfer| {
+            self.http_active -= 1;
+            self.releaseHost(transfer);
+        },
         .websocket => {
             self.ws_active -= 1;
             self.updateMaxHostOpen();
@@ -2742,6 +2877,9 @@ pub const Transfer = struct {
     // node is always free by then).
     _node: std.DoublyLinkedList.Node = .{},
 
+    _waiting_on: ?*Client.Host = null,
+    _host: ?*Client.Host = null,
+
     // Buffered response ordered events awaiting dispatch.
     _events: std.ArrayList(Event) = .empty,
 
@@ -3147,7 +3285,11 @@ pub const Transfer = struct {
         // Unlink from client.pending_queue if we were waiting for a handle,
         // or from client.delayed_queue if we were waiting for our slot.
         if (self.state == .queued) {
-            self.client.pending_queue.remove(&self._node);
+            if (self._waiting_on != null) {
+                self.client.stopWaitingForHost(self);
+            } else {
+                self.client.pending_queue.remove(&self._node);
+            }
         } else if (self.state == .delayed) {
             self.client.delayed_queue.remove(&self._node);
             self.client.delayed_count -= 1;
@@ -4532,7 +4674,11 @@ pub const Transfer = struct {
         const line = buffer[0..chunk_len];
         if (std.mem.startsWith(u8, line, "HTTP/")) {
             const conn: *http.Connection = @ptrCast(@alignCast(data));
-            conn.transport.http.res.status_text = .fromStatusLine(line);
+            const transfer = conn.transport.http;
+            transfer.res.status_text = .fromStatusLine(line);
+            if (std.mem.startsWith(u8, line, "HTTP/2") or std.mem.startsWith(u8, line, "HTTP/3")) {
+                transfer.client.markMultiplexed(transfer);
+            }
             return chunk_len;
         }
 
@@ -5264,6 +5410,8 @@ fn initTestClient(client: *Client, factory: *ArenaFactory) void {
     client.transfers = .empty;
     client.blocking_requests = .empty;
     client.pending_queue = .{};
+    client.hosts = .empty;
+    client.host_waiting_count = 0;
     client.delayed_queue = .{};
     client.delayed_count = 0;
     client.dispatch_queue = .{};
@@ -7023,6 +7171,122 @@ test "HttpClient: throttled navigations wait for their per-host slot" {
     try testing.expectEqual(0, client.delayed_count);
     try testing.expectEqual(null, client.delayed_queue.first);
     try testing.expectEqual(null, client.pending_queue.first);
+}
+
+test "HttpClient: transfers over a host's cap wait for it without a handle" {
+    var factory = ArenaFactory.init(testing.allocator);
+    defer factory.deinit();
+
+    var net: Network = undefined;
+    net.cache = Cache.noop;
+    net.adblocker = null;
+    net.web_bot_auth = null;
+    net.rate_limiter = null;
+    net.config = &testing.test_config;
+    net.available = .{};
+    net.conn_mutex = .init;
+
+    var client: Client = undefined;
+    initTestClient(&client, &factory);
+    defer client.processGraveyard();
+    client.network = &net;
+    defer client.transfers.deinit(testing.allocator);
+    defer client.hosts.deinit(testing.allocator);
+
+    const Helper = struct {
+        fn newTransfer(c: *Client, p: *ArenaFactory, id: u32, url: [:0]const u8) !*Transfer {
+            const arena = try p.acquire("test");
+            const transfer = try arena.create(Transfer);
+            transfer.* = .{
+                .arena = arena,
+                .owner = null,
+                .req = .{
+                    .method = .GET,
+                    .url = url,
+                    .origin = null,
+                    .credentials_mode = .omit,
+                    .request_mode = .no_cors,
+                    .resource_type = .script,
+                    .shutdown_callback = noopShutdown,
+                    .ctx = undefined,
+                },
+                .client = c,
+                .id = id,
+                .start_time = 0,
+            };
+            try c.transfers.putNoClobber(testing.allocator, transfer.id, transfer);
+            return transfer;
+        }
+    };
+
+    const max = testing.test_config.httpMaxHostOpen();
+
+    var active: [64]*Transfer = undefined;
+    for (active[0..max], 0..) |*t, i| {
+        t.* = try Helper.newTransfer(&client, &factory, @intCast(100 + i), "http://slow.example.com/script.js");
+        try client.claimHost(t.*);
+    }
+    const host = client.hosts.get("http://slow.example.com").?;
+    try testing.expectEqual(max, host.active);
+
+    const w1 = try Helper.newTransfer(&client, &factory, 1, "http://slow.example.com/1");
+    try w1.submit();
+    const w2 = try Helper.newTransfer(&client, &factory, 2, "http://slow.example.com/2");
+    try w2.submit();
+    const w3 = try Helper.newTransfer(&client, &factory, 3, "http://slow.example.com/3");
+    try w3.submit();
+    try testing.expectEqual(true, w1.state == .queued and w1._waiting_on == host);
+    try testing.expectEqual(true, w3.state == .queued and w3._waiting_on == host);
+    try testing.expectEqual(null, client.pending_queue.first);
+    try testing.expectEqual(3, client.host_waiting_count);
+    try testing.expectEqual(true, client.activity().pending);
+
+    w2.deinit();
+    try testing.expectEqual(2, client.host_waiting_count);
+
+    client.releaseHost(active[0]);
+    try testing.expectEqual(null, w1._waiting_on);
+    try testing.expectEqual(true, w1.state == .queued);
+    try testing.expectEqual(&w1._node, client.pending_queue.last.?);
+    try testing.expectEqual(host, w3._waiting_on.?);
+
+    const other = try Helper.newTransfer(&client, &factory, 4, "http://slow.example.com:8080/1");
+    try other.submit();
+    try testing.expectEqual(null, other._waiting_on);
+    try testing.expectEqual(&other._node, client.pending_queue.last.?);
+
+    try client.claimHost(active[0]);
+    try client.startPending();
+    try testing.expectEqual(host, w1._waiting_on.?);
+    try testing.expectEqual(&w1._node, host.waiting.first.?);
+    try testing.expectEqual(&other._node, client.pending_queue.first.?);
+
+    client.markMultiplexed(active[0]);
+    try testing.expectEqual(0, client.host_waiting_count);
+    try testing.expectEqual(null, w3._waiting_on);
+    try testing.expectEqual(null, client.fullHost(w3));
+
+    for ([_]*Transfer{ w1, w3, other }) |t| {
+        t.deinit();
+    }
+    for (active[0..max]) |t| {
+        client.releaseHost(t);
+        t.deinit();
+    }
+    try testing.expectEqual(null, client.pending_queue.first);
+    try testing.expectEqual(0, client.host_waiting_count);
+
+    try testing.expectEqual(host, client.hosts.get("http://slow.example.com").?);
+    try testing.expectEqual(0, host.active);
+    const plain = try Helper.newTransfer(&client, &factory, 5, "https://plain.example.com/");
+    try client.claimHost(plain);
+    try testing.expectEqual(2, client.hosts.count());
+    client.releaseHost(plain);
+    plain.deinit();
+    try testing.expectEqual(1, client.hosts.count());
+
+    client.allocator.free(host.key);
+    client.allocator.destroy(host);
 }
 
 test "HttpClient: bodyless status announcing a body" {
