@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<head>
+  <meta name=lp-mode content=test>
+  <script src="../testing.js"></script>
+</head>
+
+<body>
+<!-- Scripts written with document.write while the page is parsing are
+     parser-blocking: they run in the order they were written, even when an
+     earlier one downloads last, and before the parser reads on. -->
+<script>
+  window.writeOrder = [];
+  // The slow one comes from the other loopback name, so it can't hold up the
+  // fast ones' connections.
+  const slow = new URL('write_script_order_a.js', location.href);
+  slow.hostname = slow.hostname === 'localhost' ? '127.0.0.1' : 'localhost';
+  slow.search = 'delay_ms=200';
+  [slow.href, 'write_script_order_b.js', 'write_script_order_c.js'].forEach(function (src) {
+    document.write('<script src="' + src + '"><\/script>');
+  });
+</script>
+
+<script id=written_scripts_run_in_order>
+  testing.expectEqual('a b c', window.writeOrder.join(' '));
+</script>
+</body>

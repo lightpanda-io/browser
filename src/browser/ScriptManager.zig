@@ -247,6 +247,14 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
         return;
     }
 
+    // A script that a parser-blocking script wrote with document.write is
+    // parser-inserted too, though Document.writeInternal inserts it after
+    // parsing it into a fragment: it blocks, so written scripts run in the
+    // order they were written whatever order they download in.
+    const parser_inserted = from_parser or
+        (self.frame._parse_mode == .document_write and script_element._parser_inserted);
+    script_element._parser_inserted = false;
+
     const element = script_element.asElement();
     if (element.getAttributeSafe(comptime .wrap("nomodule")) != null) {
         // these scripts should only be loaded if we don't support modules
@@ -289,7 +297,7 @@ pub fn addFromElement(self: *ScriptManager, comptime from_parser: bool, script_e
             break :blk .async;
         }
 
-        if (comptime from_parser) {
+        if (parser_inserted) {
             // dynamic script ignores defre
             if (kind == .module or element.getAttributeInterned("defer") != null) {
                 break :blk .@"defer";

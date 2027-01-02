@@ -144,9 +144,13 @@ pub const Build = struct {
     // The parser prepares the script now, whether or not it then runs it
     // (detached, in a template): it stops being parser-inserted, and is
     // force-async until the prepare goes ahead (Frame.scriptAddedCallback).
-    // A fragment parse (innerHTML, DOMParser) doesn't prepare.
+    // A fragment parse (innerHTML, DOMParser) doesn't prepare. Neither does
+    // document.write's: it parses into a detached fragment that
+    // Document.writeInternal then appends, and the script stays
+    // parser-inserted until that insertion prepares it
+    // (ScriptManager.addFromElement).
     pub fn complete(node: *Node, frame: *Frame) !void {
-        if (frame._parse_mode == .fragment) {
+        if (frame._parse_mode == .fragment or frame._parse_mode == .document_write) {
             return;
         }
         const self = node.as(Script);
