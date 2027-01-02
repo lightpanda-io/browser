@@ -97,6 +97,12 @@ browser_session_arena: std.heap.ArenaAllocator,
 browser_context: ?BrowserContext,
 disable_set_cache_disabled: bool = false,
 
+// Browser.setDownloadBehavior sent at the browser level before any context
+// exists, as Playwright does once when it connects: like Chrome's default
+// context, each context created after it takes it. Its path is in
+// browser_session_arena.
+default_download: ?DefaultDownload = null,
+
 // Re-used arena for processing a message. Retained until the outermost message
 // is processed.
 message_depth: u32 = 0,
@@ -631,6 +637,13 @@ fn attachedElsewhere(self: *const CDP, session_id: []const u8, link: *const Link
     return attached.link != link;
 }
 
+/// Browser.setDownloadBehavior's config, see default_download
+pub const DefaultDownload = struct {
+    behavior: Session.DownloadBehavior,
+    path: ?[]const u8,
+    events_enabled: bool,
+};
+
 pub fn createBrowserContext(self: *CDP) ![]const u8 {
     if (self.browser_context != null) {
         return error.AlreadyExists;
@@ -641,6 +654,9 @@ pub fn createBrowserContext(self: *CDP) ![]const u8 {
     const browser_context = &self.browser_context.?;
 
     try BrowserContext.init(browser_context, id, self);
+    if (self.default_download) |download| {
+        try browser_context.setDownload(download, null);
+    }
     return id;
 }
 
@@ -1025,6 +1041,23 @@ pub const BrowserContext = struct {
         const self: *BrowserContext = @ptrCast(@alignCast(ctx));
         const target = self.targetForFrame(msg.frame_id) orelse return;
         return @import("domains/page.zig").javascriptDialogClosed(target, msg);
+    }
+
+    // Browser.setDownloadBehavior's config, the events going to `session_id`
+    // (sessionless when null, as asked at the browser level).
+    pub fn setDownload(self: *BrowserContext, download: DefaultDownload, session_id: ?[]const u8) !void {
+        const session = self.session;
+        session.download_behavior = download.behavior;
+        // Frame reads the path on later navigations: it lives in the
+        // session's arena
+        session.download_path = if (download.path) |p| try session.arena.dupe(u8, p) else null;
+        session.download_events_enabled = download.events_enabled;
+        self.download_session_id = session_id;
+        if (download.events_enabled) {
+            try self.downloadEventsEnable();
+        } else {
+            self.downloadEventsDisable();
+        }
     }
 
     // Registers for the download notifications dispatched by Frame when a
