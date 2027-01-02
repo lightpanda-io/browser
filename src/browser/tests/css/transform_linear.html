@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>
+  body { margin: 0 }
+  .at { position: absolute; width: 50px; height: 10px }
+  #sc { top: 100px; left: 100px; transform: scale(2) }
+  #ro { top: 200px; left: 100px; transform: rotate(90deg) }
+  #or { top: 300px; left: 100px; transform: scale(2); transform-origin: 0 0 }
+  #props { top: 400px; left: 100px; scale: 2 1 }
+  #sk { top: 500px; left: 100px; transform: skewX(45deg) }
+  #mx { top: 600px; left: 100px; transform: matrix(2, 0, 0, 3, 0, 0) }
+  #both { top: 700px; left: 100px; transform: translate(10px, 0) scale(2) }
+  #parent { position: absolute; top: 100px; left: 300px; width: 100px; height: 100px; transform: scale(0.5) }
+  #child { width: 20px; height: 20px }
+  #corner { top: 800px; left: 100px; transform: rotate(180deg); transform-origin: right bottom }
+</style>
+<div class=at id=sc></div>
+<div class=at id=ro></div>
+<div class=at id=or></div>
+<div class=at id=props></div>
+<div class=at id=sk></div>
+<div class=at id=mx></div>
+<div class=at id=both></div>
+<div id=parent><div id=child></div></div>
+<div class=at id=corner></div>
+<script id=rects>
+{
+  // The box round where a scale, rotation or skew takes its corners, round
+  // its transform-origin (the middle by default)
+  const rect = (id) => {
+    const r = document.getElementById(id).getBoundingClientRect();
+    return [r.left, r.top, r.width, r.height].map(Math.round).join();
+  };
+  testing.expectEqual('75,95,100,20', rect('sc'));
+  testing.expectEqual('120,180,10,50', rect('ro'));
+  testing.expectEqual('100,300,100,20', rect('or'));
+  testing.expectEqual('75,400,100,10', rect('props'));
+  testing.expectEqual('95,500,60,10', rect('sk'));
+  testing.expectEqual('75,590,100,30', rect('mx'));
+  testing.expectEqual('85,695,100,20', rect('both'));
+  testing.expectEqual('150,810,50,10', rect('corner'));
+  // A transformed box's subtree turns with it
+  testing.expectEqual('325,125,50,50', rect('parent'));
+  testing.expectEqual('325,125,10,10', rect('child'));
+}
+</script>
+<script id=layout_unchanged>
+{
+  // Layout is where it was: the offsets and the box's own size
+  const sc = document.getElementById('sc');
+  testing.expectEqual(50, sc.offsetWidth);
+  testing.expectEqual(100, sc.offsetLeft);
+}
+</script>
+<script id=changes>
+{
+  const el = document.getElementById('sc');
+  el.style.transform = 'scale(3)';
+  testing.expectEqual(150, Math.round(el.getBoundingClientRect().width));
+  el.style.transform = 'none';
+  testing.expectEqual(50, Math.round(el.getBoundingClientRect().width));
+  el.style.rotate = '90deg';
+  testing.expectEqual(10, Math.round(el.getBoundingClientRect().width));
+  el.style.rotate = '';
+  testing.expectEqual(50, Math.round(el.getBoundingClientRect().width));
+}
+</script>

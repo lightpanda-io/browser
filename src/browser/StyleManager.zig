@@ -3495,7 +3495,7 @@ comptime {
 pub fn inlineStyleWritten(self: *StyleManager, el: *Element, id: properties.Id) bool {
     self.assertOwns(el);
     const translated = self.mayTranslate(el);
-    if (id == .transform or id == .translate) {
+    if (id == .transform or id == .translate or id == .scale or id == .rotate) {
         // Before the style attribute is updated, which notes it too
         el._flags.has_inline_transform = true;
     }
@@ -7226,6 +7226,14 @@ pub inline fn mayTranslate(self: *const StyleManager, el: *const Element) bool {
     return el._flags.has_inline_transform or self.transform.has_rules or self.rulesPending();
 }
 
+/// False when no rule can scale, rotate or skew a box: a page's transforms
+/// most often only translate. Then only an inline style can (see
+/// Element.has_inline_transform), which a rect read's walk of el's ancestors
+/// tests first.
+pub inline fn rulesMayTurnBoxes(self: *const StyleManager) bool {
+    return self.transform.has_turning_rules or self.rulesPending();
+}
+
 /// How far el's transform translations and its translate property move it
 /// on each axis, a percentage being of its own border box. Null when they
 /// don't move it.
@@ -7250,6 +7258,32 @@ pub noinline fn translation(self: *StyleManager, el: *Element) ?[2]Percent {
     self.addTranslation(el, &y, own.transform_y);
     self.addTranslation(el, &y, own.translate_y);
     return .{ x, y };
+}
+
+pub const TransformMatrix = Transform.Linear;
+
+/// What el's transform does but move it: its scale, rotation and skew, and
+/// the point in its border box they turn round, each a percentage of the box
+/// and px. Null for none, the common case.
+pub noinline fn transformLinear(self: *StyleManager, el: *Element) ?struct { linear: TransformMatrix, origin: [2]Percent } {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return null;
+    if (self.mayTranslate(el) == false) {
+        return null;
+    }
+    const own = self.transform.ownProps(self.arena.allocator(), el, self.frame);
+    const linear = own.totalLinear();
+    if (linear.isIdentity()) {
+        return null;
+    }
+    if (self.generatesBox(el) == false or self.plainInline(el)) {
+        return null;
+    }
+    var x: Percent = .{ .fraction = 0 };
+    var y: Percent = .{ .fraction = 0 };
+    self.addTranslation(el, &x, own.origin_x);
+    self.addTranslation(el, &y, own.origin_y);
+    return .{ .linear = linear, .origin = .{ x, y } };
 }
 
 fn addTranslation(self: *StyleManager, el: *Element, sum: *Percent, length: Length) void {
@@ -7742,6 +7776,9 @@ fn Group(comptime Spec: type) type {
         // skip the cascade on the many pages without one.
         has_important: bool = false,
         has_rules: bool = false,
+        // A rule's values count for more than where they move a box (see
+        // Transform.turnsBoxes): read before walking a box's ancestors
+        has_turning_rules: bool = false,
 
         // Valid while Page.style_version == memo_version.
         memo: Records(Stored) = .{},
@@ -7792,6 +7829,7 @@ fn Group(comptime Spec: type) type {
             }
             self.has_important = false;
             self.has_rules = false;
+            self.has_turning_rules = false;
             try self.document.other_rules.ensureTotalCapacity(allocator, caps.other_rules);
         }
 
@@ -7821,6 +7859,11 @@ fn Group(comptime Spec: type) type {
             try list.append(allocator, placed);
             // Resets alone set nothing
             self.has_rules = self.has_rules or is_reset == false;
+            if (comptime @hasDecl(Spec, "turnsBoxes")) {
+                if (rule.props.unresolved != 0 or Spec.turnsBoxes(rule.props.values)) {
+                    self.has_turning_rules = true;
+                }
+            }
             if (rule.priority & IMPORTANT_BIT != 0) {
                 self.has_important = true;
             }
@@ -12307,25 +12350,39 @@ const Border = struct {
 /// nothing laid out holds them, but the hit bands and the origins do.
 const Transform = struct {
     const Declared = struct {
-        const names = [_][]const u8{ "transform", "translate" };
+        const names = [_][]const u8{ "transform", "translate", "scale", "rotate", "transform-origin" };
 
         const reaches = [_]Reach.Field{
             .{ .field = "transform_x", .reach = .hit, .properties = &.{"transform"} },
             .{ .field = "transform_y", .reach = .hit, .properties = &.{"transform"} },
             .{ .field = "translate_x", .reach = .hit, .properties = &.{"translate"} },
             .{ .field = "translate_y", .reach = .hit, .properties = &.{"translate"} },
+            .{ .field = "linear", .reach = .hit, .properties = &.{"transform"} },
+            .{ .field = "scale", .reach = .hit, .properties = &.{"scale"} },
+            .{ .field = "rotate", .reach = .hit, .properties = &.{"rotate"} },
+            .{ .field = "origin_x", .reach = .hit, .properties = &.{"transform-origin"} },
+            .{ .field = "origin_y", .reach = .hit, .properties = &.{"transform-origin"} },
         };
 
         transform_x: ?Length = null,
         transform_y: ?Length = null,
         translate_x: ?Length = null,
         translate_y: ?Length = null,
+        // What scales, rotates and skews the box round its origin (see
+        // Linear): the transform's functions but its translations, then the
+        // scale and rotate properties
+        linear: ?Linear = null,
+        scale: ?Linear = null,
+        rotate: ?Linear = null,
+        origin_x: ?Length = null,
+        origin_y: ?Length = null,
 
         // What doesn't parse (none, the CSS-wide keywords) moves nothing
         fn apply(self: *Declared, id: properties.Id, value: []const u8) void {
             switch (id) {
                 .transform => {
                     self.transform_x, self.transform_y = transformTranslation(value);
+                    self.linear = parseLinear(value) orelse .identity;
                 },
                 .translate => {
                     // x, then y and z, which default to 0
@@ -12333,16 +12390,214 @@ const Transform = struct {
                     self.translate_x = translationLength(parts.next() orelse "0");
                     self.translate_y = translationLength(parts.next() orelse "0");
                 },
+                .scale => self.scale = scaleProperty(value) orelse .identity,
+                .rotate => self.rotate = rotateProperty(value) orelse .identity,
+                .@"transform-origin" => {
+                    self.origin_x, self.origin_y = transformOrigin(value);
+                },
                 else => {},
             }
         }
     };
+
+    // A 2x2 matrix [a c; b d], as CSS's matrix(a, b, c, d, e, f) less its
+    // translation
+    pub const Linear = struct {
+        a: f32 = 1,
+        b: f32 = 0,
+        c: f32 = 0,
+        d: f32 = 1,
+
+        pub const identity: Linear = .{};
+
+        pub fn isIdentity(self: Linear) bool {
+            return self.a == 1 and self.b == 0 and self.c == 0 and self.d == 1;
+        }
+
+        // self, then other: other applies to a point first
+        pub fn times(self: Linear, other: Linear) Linear {
+            return .{
+                .a = self.a * other.a + self.c * other.b,
+                .b = self.b * other.a + self.d * other.b,
+                .c = self.a * other.c + self.c * other.d,
+                .d = self.b * other.c + self.d * other.d,
+            };
+        }
+
+        fn rotation(radians: f32) Linear {
+            const cos = @cos(radians);
+            const sin = @sin(radians);
+            return .{ .a = cos, .b = sin, .c = -sin, .d = cos };
+        }
+    };
+
+    // An angle in radians: deg, rad, grad, turn, or a bare 0
+    fn angle(text: []const u8) ?f32 {
+        const t = std.mem.trim(u8, text, &std.ascii.whitespace);
+        const units_of = [_]struct { []const u8, f32 }{
+            .{ "deg", std.math.pi / 180.0 },
+            .{ "grad", std.math.pi / 200.0 },
+            .{ "rad", 1 },
+            .{ "turn", 2 * std.math.pi },
+        };
+        for (units_of) |unit| {
+            if (t.len > unit[0].len and std.ascii.endsWithIgnoreCase(t, unit[0])) {
+                const number = std.fmt.parseFloat(f32, t[0 .. t.len - unit[0].len]) catch return null;
+                return if (std.math.isFinite(number)) number * unit[1] else null;
+            }
+        }
+        const number = std.fmt.parseFloat(f32, t) catch return null;
+        return if (number == 0) 0 else null;
+    }
+
+    // A scale factor: a number or a percentage
+    fn factor(text: []const u8) ?f32 {
+        const t = std.mem.trim(u8, text, &std.ascii.whitespace);
+        if (t.len > 1 and t[t.len - 1] == '%') {
+            const number = std.fmt.parseFloat(f32, t[0 .. t.len - 1]) catch return null;
+            return if (std.math.isFinite(number)) number / 100 else null;
+        }
+        const number = std.fmt.parseFloat(f32, t) catch return null;
+        return if (std.math.isFinite(number)) number else null;
+    }
+
+    // What a transform's functions but its translations do, in order (CSS
+    // Transforms 1 §6). Null for none and for what doesn't parse: no
+    // scale, rotation or skew.
+    fn parseLinear(value: []const u8) ?Linear {
+        var linear: Linear = .identity;
+        var rest = value;
+        while (std.mem.findScalar(u8, rest, '(')) |open| {
+            var name = std.mem.trim(u8, rest[0..open], &std.ascii.whitespace);
+            if (std.mem.findLastAny(u8, name, &std.ascii.whitespace)) |space| {
+                name = name[space + 1 ..];
+            }
+            const close = std.mem.findScalarPos(u8, rest, open, ')') orelse return null;
+            var parts = Arguments{ .value = rest[open + 1 .. close] };
+            rest = rest[close + 1 ..];
+            const eql = std.ascii.eqlIgnoreCase;
+            const step: Linear = if (eql(name, "scale") or eql(name, "scale3d")) blk: {
+                const x = factor(parts.next() orelse return null) orelse return null;
+                const y = if (parts.next()) |part| factor(part) orelse return null else x;
+                break :blk .{ .a = x, .d = y };
+            } else if (eql(name, "scalex"))
+                .{ .a = factor(parts.next() orelse return null) orelse return null }
+            else if (eql(name, "scaley"))
+                .{ .d = factor(parts.next() orelse return null) orelse return null }
+            else if (eql(name, "rotate") or eql(name, "rotatez"))
+                .rotation(angle(parts.next() orelse return null) orelse return null)
+            else if (eql(name, "skew")) blk: {
+                const x = angle(parts.next() orelse return null) orelse return null;
+                const y = if (parts.next()) |part| angle(part) orelse return null else 0;
+                break :blk .{ .c = @tan(x), .b = @tan(y) };
+            } else if (eql(name, "skewx"))
+                .{ .c = @tan(angle(parts.next() orelse return null) orelse return null) }
+            else if (eql(name, "skewy"))
+                .{ .b = @tan(angle(parts.next() orelse return null) orelse return null) }
+            else if (eql(name, "matrix")) blk: {
+                var m: [4]f32 = undefined;
+                for (&m) |*v| {
+                    v.* = factor(parts.next() orelse return null) orelse return null;
+                }
+                break :blk .{ .a = m[0], .b = m[1], .c = m[2], .d = m[3] };
+            } else .identity;
+            linear = linear.times(step);
+        }
+        return if (linear.isIdentity()) null else linear;
+    }
+
+    // The scale property: x, then y, which is x's when left out
+    fn scaleProperty(value: []const u8) ?Linear {
+        var parts = Arguments{ .value = value };
+        const x = factor(parts.next() orelse return null) orelse return null;
+        const y = if (parts.next()) |part| factor(part) orelse return null else x;
+        const linear: Linear = .{ .a = x, .d = y };
+        return if (linear.isIdentity()) null else linear;
+    }
+
+    // The rotate property: an angle, round z or with its axis first. Round x
+    // or y it turns the box out of the page: not drawn in 2D.
+    fn rotateProperty(value: []const u8) ?Linear {
+        var parts = Arguments{ .value = value };
+        var last: []const u8 = parts.next() orelse return null;
+        var axis_z = true;
+        var count: usize = 1;
+        while (parts.next()) |part| : (count += 1) {
+            if (std.ascii.eqlIgnoreCase(last, "x") or std.ascii.eqlIgnoreCase(last, "y")) axis_z = false;
+            last = part;
+        }
+        if (count == 4) {
+            // x y z angle: round z only if the axis is (0, 0, z)
+            var axis = Arguments{ .value = value };
+            const ax = factor(axis.next().?) orelse return null;
+            const ay = factor(axis.next().?) orelse return null;
+            axis_z = ax == 0 and ay == 0;
+        }
+        if (axis_z == false) {
+            return null;
+        }
+        const radians = angle(last) orelse return null;
+        return if (radians == 0) null else .rotation(radians);
+    }
+
+    // transform-origin's x and y: lengths, percentages or keywords, either
+    // order with keywords
+    fn transformOrigin(value: []const u8) [2]?Length {
+        const center: Length = .{ .value = 50, .unit = .percent };
+        var parts = Arguments{ .value = value };
+        const first = parts.next() orelse return .{ null, null };
+        const second = parts.next();
+        const Keyword = enum { left, right, top, bottom, center, other };
+        const keyword = struct {
+            fn of(text: []const u8) Keyword {
+                inline for (.{ "left", "right", "top", "bottom", "center" }) |name| {
+                    if (std.ascii.eqlIgnoreCase(text, name)) return @field(Keyword, name);
+                }
+                return .other;
+            }
+        }.of;
+        const length = struct {
+            fn of(text: []const u8, k: Keyword) ?Length {
+                return switch (k) {
+                    .left, .top => .{ .value = 0, .unit = .percent },
+                    .right, .bottom => .{ .value = 100, .unit = .percent },
+                    .center => .{ .value = 50, .unit = .percent },
+                    .other => blk: {
+                        const l = Length.parseEdge(text);
+                        break :blk if (l.unit == .auto) null else l;
+                    },
+                };
+            }
+        }.of;
+        const k1 = keyword(first);
+        const k2 = if (second) |t| keyword(t) else .center;
+        // A vertical keyword first, or a horizontal one second, swaps them
+        if (k1 == .top or k1 == .bottom or k2 == .left or k2 == .right) {
+            return .{ if (second) |t| length(t, k2) else center, length(first, k1) };
+        }
+        return .{ length(first, k1), if (second) |t| length(t, k2) else center };
+    }
+
+    // Whether a rule's values scale, rotate or skew a box
+    pub fn turnsBoxes(values: Computed) bool {
+        return values.totalLinear().isIdentity() == false;
+    }
 
     const Computed = struct {
         transform_x: Length = .{ .unit = .px },
         transform_y: Length = .{ .unit = .px },
         translate_x: Length = .{ .unit = .px },
         translate_y: Length = .{ .unit = .px },
+        linear: Linear = .identity,
+        scale: Linear = .identity,
+        rotate: Linear = .identity,
+        origin_x: Length = .{ .value = 50, .unit = .percent },
+        origin_y: Length = .{ .value = 50, .unit = .percent },
+
+        // translate, rotate, scale, then transform (CSS Transforms 2 §3)
+        fn totalLinear(self: Computed) Linear {
+            return self.rotate.times(self.scale).times(self.linear);
+        }
 
         fn isNone(self: Computed) bool {
             return self.transform_x.isNone() and self.transform_y.isNone() and self.translate_x.isNone() and self.translate_y.isNone();
