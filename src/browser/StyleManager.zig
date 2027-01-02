@@ -5994,6 +5994,8 @@ pub const FlexHeight = enum(u8) {
     cell,
     // or is a percentage of it
     cell_percent,
+    // A table's cell, as tall as its row
+    table_cell,
 
     // Whether its height is its own, or what sizes it caches it: the ones from
     // `line` on are finished when they're read (see layout.boxHeight)
@@ -6017,10 +6019,11 @@ pub fn flexHeight(self: *StyleManager, el: *Element) FlexHeight {
             break props;
         }
     } else return .none;
-    if (row_props.display != .flex and row_props.display != .grid) {
-        return .none;
-    }
     const own = self.visibilityProps(el);
+    if (row_props.display != .flex and row_props.display != .grid) {
+        const in_flow = own.position.outOfFlow() == false and own.floated == false;
+        return if (own.box == .table_cell and in_flow) .table_cell else .none;
+    }
     if (own.position.outOfFlow() or own.box == .contents or own.display == .none) {
         return .none;
     }
@@ -18890,6 +18893,12 @@ test "StyleManager: memo: tree, class and focus changes keep only boxes that did
         \\.box { display: flex; flex-wrap: wrap; width: 200px; gap: 3px 5px; order: 1 } .row { display: flex; flex-direction: column; justify-content: center }
         \\.on { display: grid; grid-template-columns: 60px 1fr max-content; order: -2 } .wide { width: 120px; height: 8px } .on.box { flex-wrap: nowrap }
         \\.abs { position: absolute; order: -3 } .hid { display: none } .same > .row { height: 90px } .box > .on { width: 90px }
+        ,
+        // Tables with fixed columns, by turns, and cells without a row
+        \\.box, .row { display: table; table-layout: fixed; width: 300px } .row { width: 100% } .on.row, .same > .box { width: auto } .on > .row { table-layout: auto }
+        \\.box > div { display: table-row } .box > div > div, .row > div { display: table-cell } .blk { height: 10px; width: 60px } .tall { width: 350px; height: 30px }
+        \\.ib { width: 25%; padding: 1px 4px } .wide { min-width: 80px; height: 20px } .on { padding: 3px } .same { display: flex; width: 200px } .same > div { flex: 1 }
+        \\.abs { position: absolute } .hid { display: none } .on + div { width: 45px }
         ,
         // The UA's margins and paddings (see ua_tags), and declarations that
         // beat them

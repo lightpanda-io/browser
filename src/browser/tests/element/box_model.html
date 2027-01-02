@@ -685,6 +685,25 @@
   // No column left: the extra goes to all in proportion
   testing.expectEqual(100, rect('tf-j').width);
   testing.expectEqual(200, rect('tf-k').width);
+
+  // A percentage width is a width too, and the cells' content doesn't widen
+  // the table: it overflows its cell
+  const wide = '<div style="width: 900px; height: 20px"></div>';
+  for (const width of ['width: 100%', 'width: 400px']) {
+    wrap.innerHTML = `<table id="tf-t" style="border-spacing: 0; table-layout: fixed; ${width}"><tr><td id="tf-l" style="padding: 0">${wide}</td>${cell('tf-m', '')}</tr></table>`;
+    const total = width === 'width: 100%' ? 800 : 400;
+    testing.expectEqual(total, rect('tf-t').width);
+    testing.expectEqual(total / 2, rect('tf-l').width);
+    testing.expectEqual(total / 2, rect('tf-m').left - rect('tf-t').left);
+  }
+  // The first row's own widths do widen it
+  wrap.innerHTML = `<table id="tf-t" style="border-spacing: 0; table-layout: fixed; width: 200px"><tr>${cell('tf-n', 'width: 150px')}${cell('tf-o', 'width: 150px')}</tr></table>`;
+  testing.expectEqual(300, rect('tf-t').width);
+  testing.expectEqual(150, rect('tf-o').width);
+  // Nor does its content widen the flex item around it
+  wrap.innerHTML = `<div style="display: flex; width: 600px"><div id="tf-p" style="flex: 1"><table id="tf-t" style="border-spacing: 0; table-layout: fixed; width: 100%"><tr><td style="padding: 0">${wide}</td></tr></table></div><div style="width: 100px; flex-shrink: 0"></div></div>`;
+  testing.expectEqual(500, rect('tf-p').width);
+  testing.expectEqual(500, rect('tf-t').width);
   wrap.remove();
 }
 </script>
