@@ -5402,7 +5402,8 @@ pub const WidthSizing = union(enum) {
     fill, // The containing block's width
     grow, // A flex item that grows
     shrink, // Shrink-to-fit its content, no wider than the space it has
-    intrinsic, // min-, max- or fit-content: its content's width, whatever the space
+    intrinsic, // max- or fit-content: its content's width, whatever the space
+    least, // min-content: its content's width with every line broken where it can be
     contents, // display: contents  generates no box
 };
 
@@ -5421,6 +5422,9 @@ pub fn widthSizing(self: *StyleManager, el: *Element) WidthSizing {
     }
     if (width.resolve(self, el)) |px| {
         return .{ .fixed = @max(0, px) };
+    }
+    if (width.unit == .min_content) {
+        return .least;
     }
     if (width.unit == .content) {
         return .intrinsic;
@@ -5512,7 +5516,7 @@ pub fn flexBasis(self: *StyleManager, el: *Element) FlexBasis {
         // a calc() can go below 0, a basis can't
         return .{ .px = @max(0, px) };
     }
-    return if (basis.unit == .content) .content else .auto;
+    return if (basis.intrinsic()) .content else .auto;
 }
 
 /// Whether items can be placed in another order than their source's: a rule or a
@@ -7209,7 +7213,7 @@ pub fn heightInsets(self: *StyleManager, el: *Element) ?[2]BoxLength {
         return null;
     }
     // min-, max- or fit-content: its content's height, not what's between
-    if (self.geometry.ownProps(self.arena.allocator(), el, self.frame).height.unit == .content) {
+    if (self.geometry.ownProps(self.arena.allocator(), el, self.frame).height.intrinsic()) {
         return null;
     }
     switch (el.getTag()) {
@@ -9633,11 +9637,13 @@ pub const Length = packed struct(u36) {
 
     // for space-saving, calc() is reduced to one relative term and a px term,
     // allowing us to store both directly.
-    const Unit = enum(u4) { auto, content, px, vw, vh, vmin, vmax, percent, em, rem, calc_percent, calc_vw, calc_vh, calc_em, calc_rem };
+    // content is max- or fit-content's; min-content, which breaks every line
+    // it can, has its own
+    const Unit = enum(u4) { auto, content, px, vw, vh, vmin, vmax, percent, em, rem, calc_percent, calc_vw, calc_vh, calc_em, calc_rem, min_content };
 
     fn parse(text: []const u8) Length {
         if (isIntrinsic(text)) {
-            return .{ .unit = .content };
+            return .{ .unit = if (std.ascii.eqlIgnoreCase(text, "min-content")) .min_content else .content };
         }
         if (Calc.isCalc(text)) {
             return Calc.parse(text);
@@ -9697,6 +9703,11 @@ pub const Length = packed struct(u36) {
         return std.ascii.startsWithIgnoreCase(text, "fit-content(");
     }
 
+    // min-, max- or fit-content
+    fn intrinsic(self: Length) bool {
+        return self.unit == .content or self.unit == .min_content;
+    }
+
     // auto, or a reset's 0
     fn isNone(self: Length) bool {
         return self.unit == .auto or (self.unit == .px and self.value == 0);
@@ -9713,7 +9724,7 @@ pub const Length = packed struct(u36) {
     // Whether resolve() gives a value
     fn resolves(self: Length) bool {
         return switch (self.unit) {
-            .auto, .content, .percent, .calc_percent => false,
+            .auto, .content, .min_content, .percent, .calc_percent => false,
             else => true,
         };
     }
@@ -9722,7 +9733,7 @@ pub const Length = packed struct(u36) {
     // sizes, a percentage).
     fn resolve(self: Length, style_manager: *StyleManager, el: *Element) ?f64 {
         return switch (self.unit) {
-            .auto, .content, .percent, .calc_percent => null,
+            .auto, .content, .min_content, .percent, .calc_percent => null,
             .px => self.value,
             else => self.resolveRelative(style_manager, el),
         };

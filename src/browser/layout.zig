@@ -97,6 +97,7 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
             else
                 @max(own.value, fitContent(self, fillWidth(self, owner), edges, owner)),
             .intrinsic => @max(own.value, intrinsicWidth(self, edges, owner)),
+            .least => @max(own.value, leastWidth(self, edges, owner)),
             .contents => unreachable,
         };
         break :blk clampWidth(self, width, .box, edges, owner);
@@ -579,6 +580,10 @@ pub const ContentMode = enum {
     min,
     // clipped, with out-of-flow boxes counted
     scrollable,
+    // min, with the line breaking round each atomic inline box too, as
+    // Chrome's does: a width: min-content box's. Not memoized: only that box
+    // reads it, and caches its box width.
+    least,
 };
 
 // What the box, with its margins, adds to its parent's content width.
@@ -593,10 +598,11 @@ fn widthContribution(self: *Element, comptime mode: ContentMode, owner: *Frame) 
     const width = if (own.explicit) tableFloor(self, edges.outer(own.value), edges, owner) else switch (sizing) {
         .fixed => |width| tableFloor(self, edges.outer(width), edges, owner),
         .shrink, .grow, .intrinsic => @max(own.value, contentWidth(self, mode, owner) + edges.total),
+        .least => @max(own.value, contentWidth(self, .least, owner) + edges.total),
         // A control's own size counts, not its children's, except for
         // min-content, where a percentage lets it compress to nothing (CSS
         // Sizing §5.2.2)
-        .percent => if (mode != .min and self.getTag().isReplacedOrControl())
+        .percent => if (mode != .min and mode != .least and self.getTag().isReplacedOrControl())
             @max(own.value, contentWidth(self, mode, owner) + edges.total)
         else
             edges.total + if (mode != .full and mode != .clipped and style_manager.clipsOverflowX(self)) 0 else contentWidth(self, mode, owner),
@@ -1076,6 +1082,7 @@ fn flexBase(self: *Element, row_width: f64, owner: *Frame) FlexBase {
         .fixed => |width| edges.outer(width),
         .percent => |percent| edges.outer(percentWidth(percent, row_width)),
         .shrink, .grow, .intrinsic, .fill => @max(own.value, contentWidth(self, .full, owner) + edges.total),
+        .least => @max(own.value, contentWidth(self, .least, owner) + edges.total),
         .contents => unreachable,
     };
     const base = clampWidth(self, width, .box, edges, owner);
@@ -2910,19 +2917,22 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
             return oracle.check("contentWidth", self, contentWidth, .{ self, mode, owner });
         }
     }
-    const kind: LayoutMemo.LayoutKind = switch (mode) {
+    const kind: ?LayoutMemo.LayoutKind = switch (mode) {
         .full => .full_content_width,
         .clipped => .content_width,
         .min => .min_content_width,
         .scrollable => .scrollable_content_width,
+        .least => null,
     };
     const style_manager = &owner._style_manager;
-    if (style_manager.layout_memo.getCachedLayout(self, kind)) |width| {
-        return width;
+    if (kind) |k| {
+        if (style_manager.layout_memo.getCachedLayout(self, k)) |width| {
+            return width;
+        }
     }
     // Sized as if empty, so its descendants' container queries can't size it
     if (mode != .scrollable and style_manager.sizeContainment(self) != .normal) {
-        style_manager.layout_memo.setCacheLayout(self, kind, 0);
+        if (kind) |k| style_manager.layout_memo.setCacheLayout(self, k, 0);
         return 0;
     }
     const fill = StyleManager.fill_check.enter(style_manager);
@@ -2931,7 +2941,7 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     if (mode != .scrollable) {
         if (self.is(Element.Html.Select)) |select| {
             const width = select.naturalSize(.width, style_manager.computedFontSize(self), owner);
-            style_manager.layout_memo.setCacheLayout(self, kind, width);
+            if (kind) |k| style_manager.layout_memo.setCacheLayout(self, k, width);
             return width;
         }
     }
@@ -2939,7 +2949,7 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     const child_flow = style_manager.childFlow(self);
     if (mode != .scrollable and (child_flow == .grid or (child_flow == .block and isPlaced(self, owner)))) {
         if (sizedContentWidth(self, mode == .min, owner)) |width| {
-            style_manager.layout_memo.setCacheLayout(self, kind, width);
+            if (kind) |k| style_manager.layout_memo.setCacheLayout(self, k, width);
             return width;
         }
     }
@@ -2950,19 +2960,23 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     // one line, already more than it takes. Those that flow by column are one.
     const gap = if (child_flow == .row or (child_flow == .grid and style_manager.gridTracks(self).flow_column)) style_manager.gap(row_box, .width) else 0;
     // At its least, a wrapping flex row has each item on its own line
-    const item_per_line = if (comptime mode == .min) style_manager.flexWraps(row_box) else false;
+    const item_per_line = if (comptime mode == .min or mode == .least) style_manager.flexWraps(row_box) else false;
     var widest: f64 = 0;
     // Its columns are as wide as their widest cells, in whichever rows those are
-    const columns: ?TableColumns = if (mode != .scrollable and style_manager.tablePart(self) == .table) .measure(self, mode, owner) else null;
+    const table_mode: ContentMode = if (mode == .least) .min else mode;
+    const columns: ?TableColumns = if (mode != .scrollable and style_manager.tablePart(self) == .table) .measure(self, table_mode, owner) else null;
     if (columns) |*c| {
-        widest = if (mode == .min) c.minWidth() else c.maxWidth();
-        if (mode == .min and hasFixedColumns(self, owner)) {
+        widest = if (table_mode == .min) c.minWidth() else c.maxWidth();
+        if (table_mode == .min and hasFixedColumns(self, owner)) {
             // Its cells' content overflows them instead of widening it
             if (FirstRow.measure(self, null, owner)) |row| {
                 widest = sum(row.widths[0..row.count]);
             }
         }
     }
+    // least: whether its lines break round an atomic inline, as its
+    // white-space says; read at the first
+    var wraps: ?bool = null;
     var line: f64 = 0;
     var text: LineText(mode) = .{ .parent = self };
     var keeps_newlines: ?bool = null;
@@ -3025,6 +3039,12 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
             continue;
         }
         const width = if (child_flow == .row) rowContribution(el, mode, owner) else widthContribution(el, mode, owner);
+        // An atomic inline is a piece of its own, the line breaking before
+        // and after it
+        const alone = if (comptime mode == .least) in_row == false and role == .line and style_manager.isPlainInline(el) == false and (wraps orelse blk: {
+            wraps = style_manager.whiteSpace(self).wrap;
+            break :blk wraps.?;
+        }) else false;
         if (item_per_line) {
             widest = @max(widest, addRowText(0, &text, 0), width);
             continue;
@@ -3034,7 +3054,7 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
             // as rowFit counts it
             line = addRowText(line, &text, gap);
         }
-        if (in_row or role != .block) {
+        if (alone == false and (in_row or role != .block)) {
             if (line > 0) {
                 line += gap;
             }
@@ -3048,7 +3068,7 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
         line = addRowText(line, &text, gap);
     }
     const width = @max(widest, line + text.end());
-    style_manager.layout_memo.setCacheLayout(self, kind, width);
+    if (kind) |k| style_manager.layout_memo.setCacheLayout(self, k, width);
     return width;
 }
 
@@ -3099,7 +3119,7 @@ fn textLineWidth(self: *Element, comptime mode: ContentMode, white_space: text_m
     return switch (mode) {
         .full => std.math.inf(f64),
         .clipped => @floatFromInt(owner.getViewport().width),
-        .min => 0,
+        .min, .least => 0,
         .scrollable => {
             const block = owner._style_manager.blockContainer(self) orelse {
                 return @floatFromInt(owner.getViewport().width);
@@ -5992,6 +6012,13 @@ fn intrinsicWidth(self: *Element, edges: Edges, owner: *Frame) f64 {
     // The boxes inside it take their width from its content's
     owner._style_manager.layout_memo.setSizesOthers(self);
     return contentWidth(self, .clipped, owner) + edges.total;
+}
+
+// min-content (CSS Sizing §5.1): its content's width with every line
+// broken where it can be
+fn leastWidth(self: *Element, edges: Edges, owner: *Frame) f64 {
+    owner._style_manager.layout_memo.setSizesOthers(self);
+    return contentWidth(self, .least, owner) + edges.total;
 }
 
 // fit-content (CSS Sizing §5.1): its content's width, but no wider than
