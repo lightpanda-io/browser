@@ -47,6 +47,7 @@ const Node = @import("webapi/Node.zig");
 const Event = @import("webapi/Event.zig");
 const EventTarget = @import("webapi/EventTarget.zig");
 const Element = @import("webapi/Element.zig");
+const Attribute = @import("webapi/element/Attribute.zig");
 const HtmlElement = @import("webapi/element/Html.zig");
 const Window = @import("webapi/Window.zig");
 const Cookie = @import("webapi/storage/Cookie.zig");
@@ -1089,10 +1090,6 @@ pub fn scheduleNavigation(self: *Frame, request_url: []const u8, opts: NavigateO
 // frame that it's acting on.
 fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url: []const u8, opts: NavigateOpts, nt: Navigation) !void {
     const resolved_url, const is_about_something = blk: {
-        if (URL.isCompleteHTTPUrl(request_url)) {
-            break :blk .{ try arena.dupeSentinel(u8, request_url, 0), false };
-        }
-
         if (URL.isAboutBlank(request_url)) {
             // navigate will handle this special case
             break :blk .{ try URL.resolve(arena.allocator(), "", request_url, .{}), true };
@@ -1103,8 +1100,6 @@ fn scheduleNavigationWithArena(originator: *Frame, arena: *lp.Arena, request_url
             break :blk .{ "about:srcdoc", true };
         }
 
-        // request_url isn't a "complete" URL, so it has to be resolved with the
-        // originator's base.
         const u = try URL.resolve(
             arena.allocator(),
             originator.navigationBase(),
@@ -2249,13 +2244,14 @@ fn frameDone(self: *Frame, body: []const u8) !void {
         .image => {
             self._parse_state = .raw_done;
 
-            // Use empty an HTML containing the image.
-            const html = try std.mem.concat(parse_arena.allocator(), u8, &.{
-                "<html><head><meta charset=\"utf-8\"></head><body><img src=\"",
-                self.url,
-                "\"></body></html>",
-            });
-            parser.parse(html);
+            // An HTML document containing the image. A script-driven
+            // navigation can hand the URL over raw (location.href =
+            // '...#"><script>'), so it goes through attribute escaping.
+            var html: std.Io.Writer.Allocating = .init(parse_arena.allocator());
+            try html.writer.writeAll("<html><head><meta charset=\"utf-8\"></head><body><img ");
+            try Attribute.formatAttribute("src", self.url, &html.writer);
+            try html.writer.writeAll("></body></html>");
+            parser.parse(html.written());
             self.documentIsComplete();
         },
         .raw => {

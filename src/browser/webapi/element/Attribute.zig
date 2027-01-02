@@ -913,7 +913,7 @@ pub const NamedNodeMap = struct {
     };
 };
 
-fn formatAttribute(name: []const u8, value: []const u8, writer: *std.Io.Writer) !void {
+pub fn formatAttribute(name: []const u8, value: []const u8, writer: *std.Io.Writer) !void {
     try writer.writeAll(name);
 
     // Boolean attributes with empty values are serialized without a value
