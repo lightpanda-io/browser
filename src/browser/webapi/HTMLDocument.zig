@@ -167,16 +167,16 @@ pub const JsApi = struct {
     }
 
     pub const @"[str]" = bridge.namedIndexed(HTMLDocument.namedItem, null, null, HTMLDocument.getNames, struct {
-        fn query(self: *HTMLDocument, name: []const u8) !u32 {
+        fn query(self: *HTMLDocument, name: []const u8) bool {
             if (name.len == 0) {
-                return error.NotHandled;
+                return false;
             }
 
             var tw = TreeWalker.FullExcludeSelf.Elements.init(self.asNode(), .{});
             if (findNamed(&tw, name) == null) {
-                return error.NotHandled;
+                return false;
             }
-            return js.v8.None;
+            return true;
         }
     }.query, .{ .null_as_undefined = true });
 };

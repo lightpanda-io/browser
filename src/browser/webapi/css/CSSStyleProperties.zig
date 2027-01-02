@@ -100,13 +100,13 @@ fn getNamed(self: *CSSStyleProperties, name: []const u8, frame: *Frame) ![]const
     return value;
 }
 
-fn queryNamed(self: *CSSStyleProperties, name: []const u8, frame: *Frame) !u32 {
+fn queryNamed(self: *CSSStyleProperties, name: []const u8, frame: *Frame) !bool {
     // Without the value, which a computed style has to resolve
     const dash_case = try camelCaseToDashCase(frame.local_arena, name);
     if (properties.isKnown(dash_case) == false) {
         _ = try self.getNamed(name, frame);
     }
-    return js.v8.None;
+    return true;
 }
 
 fn camelCaseToDashCase(allocator: Allocator, name: []const u8) ![]const u8 {
