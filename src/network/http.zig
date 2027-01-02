@@ -49,6 +49,37 @@ pub fn curl_version() [*c]const u8 {
     return libcurl.curl_version();
 }
 
+/// Lets an embedder shape the TLS of a browser's connections, e.g. to send
+/// another client's handshake. See `HttpClient.tls_hook`.
+pub const TlsHook = struct {
+    context: *anyopaque,
+    /// Each transfer, with its curl easy handle, once the browser has set it
+    /// up. Options set here also decide which connections curl reuses for it.
+    /// False fails the transfer before it starts.
+    setup: ?*const fn (context: *anyopaque, easy: *anyopaque) bool = null,
+    /// Each new connection's BoringSSL SSL_CTX, after the browser's own
+    /// setup. False aborts the connection.
+    ssl_ctx: ?*const fn (context: *anyopaque, ssl_ctx: *anyopaque) bool = null,
+
+    /// What curl's SSL_CTX callback gets for a hooked transfer: the hook,
+    /// and the certificate store to verify with, as `Connection.reset`
+    /// passes it, or null when TLS isn't verified.
+    pub const Bound = struct {
+        hook: TlsHook,
+        store: ?*crypto.X509_STORE,
+
+        fn sslCtx(easy: *libcurl.Curl, raw_ssl_ctx: *anyopaque, raw: ?*anyopaque) callconv(.c) libcurl.CurlCode {
+            const self: *const Bound = @ptrCast(@alignCast(raw.?));
+            const code = Connection.sslCtxCallback(easy, raw_ssl_ctx, self.store);
+            if (code != libcurl.CURLE.OK) return code;
+            if (!self.hook.ssl_ctx.?(self.hook.context, raw_ssl_ctx)) {
+                return libcurl.CURLE.ABORTED_BY_CALLBACK;
+            }
+            return libcurl.CURLE.OK;
+        }
+    };
+};
+
 pub const Method = enum(u8) {
     GET = 0,
     PUT = 1,
@@ -669,6 +700,20 @@ pub const Connection = struct {
             .@"1.1" => .v1_1,
         };
         try libcurl.curl_easy_setopt(self._easy, .http_version, v);
+    }
+
+    /// Applies a browser's TLS hook to the next transfer; `reset` drops it.
+    /// `bound` must outlive the transfer.
+    pub fn setTlsHook(self: *const Connection, bound: *const TlsHook.Bound) !void {
+        if (bound.hook.ssl_ctx != null) {
+            try libcurl.curl_easy_setopt(self._easy, .ssl_ctx_function, TlsHook.Bound.sslCtx);
+            try libcurl.curl_easy_setopt(self._easy, .ssl_ctx_data, @constCast(bound));
+        }
+        if (bound.hook.setup) |setup| {
+            if (!setup(bound.hook.context, self._easy)) {
+                return error.AbortedByCallback;
+            }
+        }
     }
 
     pub fn setFollowLocation(self: *const Connection, follow: bool) !void {
@@ -1456,6 +1501,78 @@ test "Connection: a proxy bearer header is sent in CONNECT and kept off the orig
     const received = capture.bytes[0..capture.len];
     try testing.expect(std.mem.startsWith(u8, received, "CONNECT example.invalid:443"));
     try testing.expect(std.mem.indexOf(u8, received, "Proxy-Authorization: Bearer secret-token") != null);
+}
+
+test "Connection.setTlsHook: a failed setup is an error" {
+    const network = &testing.test_app.network;
+    var conn = try Connection.init(network.certificates, network.config, null);
+    defer conn.deinit();
+
+    const Hook = struct {
+        fn setup(context: *anyopaque, _: *anyopaque) bool {
+            const ok: *const bool = @ptrCast(context);
+            return ok.*;
+        }
+    };
+
+    var ok = true;
+    const bound: TlsHook.Bound = .{
+        .hook = .{ .context = &ok, .setup = Hook.setup },
+        .store = null,
+    };
+    try conn.setTlsHook(&bound);
+
+    ok = false;
+    try testing.expectError(error.AbortedByCallback, conn.setTlsHook(&bound));
+}
+
+test "Connection.setTlsHook: ssl_ctx runs after the browser's setup, until reset" {
+    const network = &testing.test_app.network;
+    var conn = try Connection.init(network.certificates, network.config, null);
+    defer conn.deinit();
+
+    const Hook = struct {
+        calls: usize = 0,
+        ok: bool = true,
+        brotli_registered: bool = false,
+
+        fn sslCtx(context: *anyopaque, raw_ssl_ctx: *anyopaque) bool {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            self.calls += 1;
+            // BoringSSL refuses an algorithm that is already registered.
+            self.brotli_registered = crypto.SSL_CTX_add_cert_compression_alg(
+                @ptrCast(raw_ssl_ctx),
+                Connection.cert_compression_brotli,
+                null,
+                Connection.decompressCertBrotli,
+            ) == 0;
+            return self.ok;
+        }
+    };
+
+    var hook: Hook = .{};
+    const bound: TlsHook.Bound = .{
+        .hook = .{ .context = &hook, .ssl_ctx = Hook.sslCtx },
+        .store = network.certificates.store,
+    };
+
+    // The server doesn't speak TLS, so the handshake always fails. curl calls
+    // the hook before it.
+    const url = "https://127.0.0.1:9584/";
+    try conn.setURL(url);
+    try conn.setTlsHook(&bound);
+    try testing.expectError(error.SslConnectError, conn.perform());
+    try testing.expectEqual(1, hook.calls);
+    try testing.expect(hook.brotli_registered);
+
+    hook.ok = false;
+    try testing.expectError(error.AbortedByCallback, conn.perform());
+    try testing.expectEqual(2, hook.calls);
+
+    try conn.reset(network.config, network.certificates, null);
+    try conn.setURL(url);
+    try testing.expectError(error.SslConnectError, conn.perform());
+    try testing.expectEqual(2, hook.calls);
 }
 
 test "Connection.inHttpRange: only a real status survives" {

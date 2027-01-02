@@ -680,7 +680,7 @@ pub fn curl_easy_setopt(easy: *Curl, comptime option: CurlOption, value: anytype
         .opensocket_data,
         => @as(?*anyopaque, @ptrCast(value)),
 
-        .ssl_ctx_data => @as(?*crypto.X509_STORE, value),
+        .ssl_ctx_data => @as(?*anyopaque, value),
         .share => @as(?*CurlSH, value),
 
         .http_version => @as(c_long, @backingInt(@as(CurlHttpVersion, value))),
