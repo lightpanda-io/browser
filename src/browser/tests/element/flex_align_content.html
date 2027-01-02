@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+
+<!-- align-content in a wrapping flex row with a definite height: its free
+     height goes between and around its lines, or into them (the default,
+     stretch). Every value is Chrome's. -->
+<style>
+  body { margin: 0 }
+  .row { display: flex; flex-wrap: wrap; width: 100px; height: 100px }
+  .row > div { width: 80px }
+</style>
+
+<div id=host></div>
+
+<script>
+  const three = '<div style="height: 10px"></div><div style="height: 10px"></div><div><div style="height: 10px"></div></div>';
+  const tall = '<div style="height: 50px"></div><div style="height: 50px"></div><div style="height: 50px"></div>';
+  // Each item's offsetTop and height
+  function tops(style, children) {
+    const host = $('#host');
+    host.innerHTML = `<div class=row style="${style}">${children || three}</div>`;
+    return Array.from(host.firstChild.children, (el) => `${el.offsetTop}/${Math.round(el.getBoundingClientRect().height * 100) / 100}`).join(' ');
+  }
+</script>
+
+<script id=spread>
+{
+  testing.expectEqual('0/10 33/10 67/33.33', tops(''));
+  testing.expectEqual('0/10 33/10 67/33.33', tops('align-content: stretch'));
+  testing.expectEqual('0/10 10/10 20/10', tops('align-content: flex-start'));
+  testing.expectEqual('70/10 80/10 90/10', tops('align-content: flex-end'));
+  testing.expectEqual('35/10 45/10 55/10', tops('align-content: center'));
+  testing.expectEqual('0/10 45/10 90/10', tops('align-content: space-between'));
+  testing.expectEqual('12/10 45/10 78/10', tops('align-content: space-around'));
+  testing.expectEqual('18/10 45/10 73/10', tops('align-content: space-evenly'));
+  testing.expectEqual('0/10 45/10 90/10', tops('align-content: space-between; row-gap: 10px'));
+  testing.expectEqual('80/10 90/10 100/10', tops('padding-top: 10px; align-content: flex-end'));
+  // Centred in the stretched lines
+  testing.expectEqual('12/10 45/10 78/10', tops('align-items: center'));
+}
+</script>
+
+<script id=no_spread>
+{
+  // No definite height: the lines are the row's
+  testing.expectEqual('0/10 10/10 20/10', tops('height: auto; align-content: center'));
+  // Lines taller than the row: center overflows both ways, the others start
+  testing.expectEqual('-25/50 25/50 75/50', tops('align-content: center', tall));
+  testing.expectEqual('0/50 50/50 100/50', tops('align-content: space-between', tall));
+  // One line
+  testing.expectEqual('45/10', tops('align-content: center', '<div style="height: 10px"></div>'));
+  testing.expectEqual('0/10', tops('align-content: space-between', '<div style="height: 10px"></div>'));
+}
+</script>
+
+<script id=hits>
+{
+  tops('align-content: space-between');
+  testing.expectEqual(true, document.elementFromPoint(5, 50) === $('#host').firstChild.children[1]);
+}
+</script>
