@@ -215,13 +215,22 @@ fn setCacheDisabled(cmd: *CDP.Command) !void {
     return cmd.sendResult(null, .{});
 }
 
+// `urlPatterns` replaces the older `urls`, a list of wildcard patterns that
+// block. Chrome still takes `urls`, and either one, or none, sets the whole
+// list: `{}` or `urls: []` clears it.
 fn setBlockedURLs(cmd: *CDP.Command) !void {
     const params = (try cmd.params(struct {
-        urlPatterns: []const HttpClient.BlockPattern,
+        urlPatterns: ?[]const HttpClient.BlockPattern = null,
+        urls: ?[]const []const u8 = null,
     })) orelse return error.InvalidParams;
 
     const bc = cmd.browser_context orelse return error.BrowserContextNotLoaded;
-    try bc.cdp.browser.http_client.setBlockedUrlPatterns(params.urlPatterns);
+    const client = &bc.cdp.browser.http_client;
+    if (params.urlPatterns) |patterns| {
+        try client.setBlockedUrlPatterns(patterns);
+    } else {
+        try client.setBlockedUrls(params.urls orelse &.{});
+    }
     bc.blocked_urls_changed = true;
     return cmd.sendResult(null, .{});
 }
@@ -1457,6 +1466,41 @@ test "cdp.Network: a new browser context restores the configured URL blocklist" 
     _ = try ctx.loadBrowserContext(.{ .id = "BID-BL2" });
     try testing.expectEqual(false, client.blocksUrl("https://cdp.test/a.js"));
     try testing.expectEqual(true, client.blocksUrl("https://config.test/a.js"));
+}
+
+test "cdp.Network: setBlockedURLs takes the older urls, and clears the list without patterns" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+    _ = try ctx.loadBrowserContext(.{ .id = "BID-BL3" });
+    const client = &ctx.cdp().browser.http_client;
+    defer client.setBlockedUrls(&.{}) catch unreachable;
+
+    try ctx.processMessage(.{ .id = 1, .method = "Network.setBlockedURLs", .params = .{ .urls = &[_][]const u8{ "*data.json*", "https://exact.test/a.js" } } });
+    try ctx.expectSentResult(null, .{ .id = 1 });
+    try testing.expectEqual(true, client.blocksUrl("https://any.test/api/data.json?x=1"));
+    try testing.expectEqual(true, client.blocksUrl("https://exact.test/a.js"));
+    try testing.expectEqual(false, client.blocksUrl("https://exact.test/b.js"));
+    try testing.expectEqual(true, ctx.cdp().browser_context.?.blocked_urls_changed);
+
+    try ctx.processMessage(.{ .id = 2, .method = "Network.setBlockedURLs", .params = .{ .urls = &[_][]const u8{} } });
+    try ctx.expectSentResult(null, .{ .id = 2 });
+    try testing.expectEqual(false, client.blocksUrl("https://any.test/api/data.json"));
+
+    // urlPatterns wins over urls
+    try ctx.processMessage(.{ .id = 3, .method = "Network.setBlockedURLs", .params = .{
+        .urls = &[_][]const u8{"*a.js*"},
+        .urlPatterns = &[_]HttpClient.BlockPattern{.{ .urlPattern = "*b.js*", .block = true }},
+    } });
+    try ctx.expectSentResult(null, .{ .id = 3 });
+    try testing.expectEqual(false, client.blocksUrl("https://exact.test/a.js"));
+    try testing.expectEqual(true, client.blocksUrl("https://exact.test/b.js"));
+
+    // neither: an empty list
+    try ctx.processMessage(
+        \\{"id":4,"method":"Network.setBlockedURLs","params":{}}
+    );
+    try ctx.expectSentResult(null, .{ .id = 4 });
+    try testing.expectEqual(false, client.blocksUrl("https://exact.test/b.js"));
 }
 
 test "cdp.Network: setBlockedURLs blocks requests with inspector reason" {
