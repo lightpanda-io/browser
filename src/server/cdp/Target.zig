@@ -157,11 +157,6 @@ page_life_cycle_events: bool = false,
 node_registry: NodeRegistry,
 node_search_list: Node.Search.List,
 
-// Node ids a DOM.setChildNodes event was already sent for. CDP protocol
-// bookkeeping; ids are never reused within a registry's lifetime, so
-// entries evicted by resetFrame can linger harmlessly until reset.
-set_child_nodes_sent: std.AutoHashMapUnmanaged(NodeRegistry.Id, void) = .empty,
-
 isolated_worlds: std.ArrayList(*IsolatedWorld) = .empty,
 
 // True when Runtime.evaluate has been run in the main world. Optimization
@@ -254,7 +249,6 @@ pub fn deinit(self: *Target) void {
 
     self.node_registry.deinit();
     self.node_search_list.deinit();
-    self.set_child_nodes_sent.deinit(allocator);
     self.intercept_state.deinit();
     self.frame_arena.deinit();
     self.arena.deinit();
@@ -387,7 +381,11 @@ pub fn getTitle(self: *const Target) ?[]const u8 {
 pub fn reset(self: *Target) void {
     self.node_registry.reset();
     self.node_search_list.reset();
-    self.set_child_nodes_sent.clearRetainingCapacity();
+    for (self.bc.attached_sessions.values()) |attached| {
+        if (attached.target == self) {
+            attached.set_child_nodes_sent.clearRetainingCapacity();
+        }
+    }
 }
 
 const GetOrPutIsolatedWorld = struct {

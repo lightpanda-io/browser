@@ -21,6 +21,7 @@ const lp = @import("lightpanda");
 
 const App = @import("../../App.zig");
 const Inbox = @import("../../Inbox.zig");
+const NodeRegistry = @import("../../NodeRegistry.zig");
 const Notification = @import("../../Notification.zig");
 
 const sys_net = @import("../../sys/net.zig");
@@ -681,6 +682,11 @@ pub const BrowserContext = struct {
         // The domains this session enabled. As in Chrome, a domain's events
         // go to each session that enabled it.
         domains: std.EnumSet(Domain) = .empty,
+        // Node ids a DOM.setChildNodes event was already sent for on this
+        // session. CDP protocol bookkeeping; ids are never reused within a
+        // registry's lifetime, so entries evicted by resetFrame can linger
+        // harmlessly until reset or DOM.getDocument.
+        set_child_nodes_sent: std.AutoHashMapUnmanaged(NodeRegistry.Id, void) = .empty,
 
         pub const Domain = enum { log, network, runtime };
 
@@ -1155,6 +1161,7 @@ pub const BrowserContext = struct {
             }
         }
         self.notification.unregisterAll(attached);
+        attached.set_child_nodes_sent.deinit(self.cdp.allocator);
         attached.inspector_session.deinit();
         self.cdp.allocator.destroy(attached);
     }
