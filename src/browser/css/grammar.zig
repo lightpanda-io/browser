@@ -531,7 +531,7 @@ pub const Component = struct {
 
     /// calc() and the other math functions, whose type is left unchecked.
     pub fn isMath(self: Component) bool {
-        return self.isFunction(&.{ "calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "sign", "-webkit-calc" });
+        return self.isFunction(&.{ "calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "sign", "hypot", "-webkit-calc" });
     }
 
     /// A math function, or a substitution other than var() (which the cascade

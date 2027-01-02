@@ -21,6 +21,8 @@
     .var { width: 50px; width: var(--nope); }
     .env { width: 50px; width: env(nope, 70px); }
     .calc { width: 50px; width: calc(20px + 10%); }
+    .hypot { width: 50px; width: hypot(60px, 80px); }
+    .round { width: 50px; width: round(down, 50%, 1px); }
     .basis { display: flex; }
     .basis > i { flex: none; flex-basis: 50px; flex-basis: garbage; }
     .gap { display: flex; column-gap: 50px; column-gap: -1px; }
@@ -68,6 +70,8 @@
 
   // Valid ones still win, though some give no size
   testing.expectEqual(400, rect('wide').width);
+  testing.expectEqual(100, rect('hypot').width);
+  testing.expectEqual(200, rect('round').width);
   testing.expectEqual(400, rect('var').width);
   testing.expectEqual(70, rect('env').width);
   testing.expectEqual(60, rect('calc').width);

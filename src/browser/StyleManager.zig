@@ -9878,7 +9878,7 @@ pub const Calc = struct {
     const Packed = packed struct(u32) { px: f16, coefficient: f16 };
 
     pub fn isCalc(text: []const u8) bool {
-        inline for (.{ "calc(", "min(", "max(", "clamp(" }) |name| {
+        inline for (.{ "calc(", "min(", "max(", "clamp(", "round(", "mod(", "rem(", "abs(", "sign(", "sqrt(", "pow(", "hypot(", "exp(", "log(" }) |name| {
             if (std.ascii.startsWithIgnoreCase(text, name)) return true;
         }
         return false;
@@ -10027,7 +10027,142 @@ pub const Calc = struct {
             if (std.ascii.eqlIgnoreCase(name, "min")) return self.extreme(.min);
             if (std.ascii.eqlIgnoreCase(name, "max")) return self.extreme(.max);
             if (std.ascii.eqlIgnoreCase(name, "clamp")) return self.extreme(.clamp);
+            inline for (comptime std.enums.values(Math)) |kind| {
+                if (std.ascii.eqlIgnoreCase(name, @tagName(kind))) return self.math(kind);
+            }
             return null;
+        }
+
+        const Math = enum { round, mod, rem, abs, sign, sqrt, pow, hypot, exp, log };
+
+        // The stepped and signed functions of values in one unit, as min()
+        // and max() are: round(), mod(), rem(), abs(), sign(), hypot(); and
+        // those of numbers: sqrt(), pow(), exp(), log(). sign() is a number.
+        // Null for two units (but see round), or what isn't a number (a NaN, a
+        // 0 divisor).
+        fn math(self: *Parser, comptime kind: Math) ?Calc {
+            if (self.depth == 16) {
+                return null;
+            }
+            self.depth += 1;
+            defer self.depth -= 1;
+            const Strategy = enum { nearest, up, down, @"to-zero" };
+            var strategy: Strategy = .nearest;
+            if (kind == .round) {
+                const saved = self.tokenizer.position;
+                const token = self.nextToken();
+                if (token != null and token.? == .ident) {
+                    strategy = for (std.enums.values(Strategy)) |each| {
+                        if (std.ascii.eqlIgnoreCase(token.?.ident, @tagName(each))) break each;
+                    } else return null;
+                    if ((self.nextToken() orelse return null) != .comma) return null;
+                } else {
+                    self.tokenizer.position = saved;
+                }
+            }
+            var args: [8]Calc = undefined;
+            var n: usize = 0;
+            while (true) {
+                if (n == args.len) return null;
+                args[n] = self.sum() orelse return null;
+                n += 1;
+                switch (self.nextToken() orelse return null) {
+                    .comma => {},
+                    .close_parenthesis => break,
+                    else => return null,
+                }
+            }
+            const a = args[0];
+            const count: struct { least: usize, most: usize } = switch (kind) {
+                .abs, .sign, .sqrt, .exp => .{ .least = 1, .most = 1 },
+                .round, .log => .{ .least = 1, .most = 2 },
+                .mod, .rem, .pow => .{ .least = 2, .most = 2 },
+                .hypot => .{ .least = 1, .most = args.len },
+            };
+            if (n < count.least or n > count.most) {
+                return null;
+            }
+            switch (kind) {
+                .sqrt, .pow, .exp, .log => {
+                    for (args[0..n]) |each| {
+                        if (each.number == false) return null;
+                    }
+                    const x = a.terms[0];
+                    const y = if (n == 2) args[1].terms[0] else 0;
+                    return number(switch (kind) {
+                        .sqrt => @sqrt(x),
+                        .pow => std.math.pow(f64, x, y),
+                        .exp => @exp(x),
+                        .log => if (n == 2) @log(x) / @log(y) else @log(x),
+                        else => unreachable,
+                    });
+                },
+                .abs, .sign => {
+                    const t = sharedTerm(a, a) orelse return null;
+                    const x = a.terms[t];
+                    if (kind == .sign) return number(std.math.sign(x));
+                    var result = a;
+                    result.terms[t] = @abs(x);
+                    return result;
+                },
+                .hypot => {
+                    var result = a;
+                    for (args[1..n]) |each| {
+                        if (each.number != result.number) return null;
+                        const t = sharedTerm(result, each) orelse return null;
+                        const sum_ = std.math.hypot(result.terms[t], each.terms[t]);
+                        result = each;
+                        result.terms[t] = sum_;
+                    }
+                    if (n == 1) {
+                        const t = sharedTerm(a, a) orelse return null;
+                        result.terms[t] = @abs(a.terms[t]);
+                    }
+                    return finite(result);
+                },
+                .round, .mod, .rem => {
+                    // round(A) of a number steps by 1; of a length it needs its B
+                    const b: Calc = if (n == 2) args[1] else if (a.number) number(1) orelse unreachable else return null;
+                    if (a.number != b.number) return null;
+                    const t = sharedTerm(a, b) orelse {
+                        // round(50%, 1px) depends on what the % is of. Left
+                        // unrounded, it's less than the step off.
+                        const px_step = sharedTerm(b, b) == @backingInt(Term.px);
+                        return if (kind == .round and px_step) finite(a) else null;
+                    };
+                    const x = a.terms[t];
+                    // round() ignores its step's sign
+                    const step = if (kind == .round) @abs(b.terms[t]) else b.terms[t];
+                    if (step == 0) return null;
+                    var result = if (a.terms[t] == 0) b else a;
+                    result.terms[t] = switch (kind) {
+                        .mod => x - step * @floor(x / step),
+                        .rem => @rem(x, step),
+                        .round => step * switch (strategy) {
+                            // Halfway rounds up, toward +infinity
+                            .nearest => @floor(x / step + 0.5),
+                            .up => @ceil(x / step),
+                            .down => @floor(x / step),
+                            .@"to-zero" => @trunc(x / step),
+                        },
+                        else => unreachable,
+                    };
+                    return finite(result);
+                },
+            }
+        }
+
+        fn number(n: f64) ?Calc {
+            var result: Calc = .{ .number = true };
+            result.terms[0] = n;
+            return finite(result);
+        }
+
+        fn finite(result: Calc) ?Calc {
+            for (result.terms) |term| {
+                if (std.math.isFinite(term) == false) return null;
+            }
+            return result;
         }
 
         // min(), max() and clamp(min, value, max) of values in one unit:
@@ -18235,6 +18370,34 @@ test "StyleManager: calc() reduces to px and one relative term" {
         .{ "min(100% - 20px)", .calc_percent, 100, -20 }, // one argument, a sum
         .{ "max(0px, 10%)", .percent, 10, 0 }, // a 0 is any unit's
         .{ "min(2rem, 1rem)", .rem, 1, 0 },
+        // round(), mod(), rem(), abs(), sign(), hypot() of one unit; sqrt(), pow(), exp(), log() of numbers
+        .{ "round(47px, 10px)", .px, 50, 0 },
+        .{ "round(45px, 10px)", .px, 50, 0 }, // halfway: up
+        .{ "round(-45px, 10px)", .px, -40, 0 },
+        .{ "round(up, 41px, 10px)", .px, 50, 0 },
+        .{ "round(down, 49%, 10%)", .percent, 40, 0 },
+        .{ "round(to-zero, -47px, 10px)", .px, -40, 0 },
+        .{ "ROUND(UP, 41px, 10px)", .px, 50, 0 },
+        .{ "round(up, 41px, -10px)", .px, 50, 0 }, // the step's sign doesn't count
+        .{ "round(down, 49px, -10px)", .px, 40, 0 },
+        .{ "round(down, 50%, 1px)", .percent, 50, 0 }, // a px step of another unit: unrounded
+        .{ "round(up, 100% - 20px, 1px)", .calc_percent, 100, -20 },
+        .{ "calc(round(2.5em, 1px) + 4px)", .calc_em, 2.5, 4 },
+        .{ "calc(round(2.6) * 10px)", .px, 30, 0 },
+        .{ "mod(47px, 10px)", .px, 7, 0 },
+        .{ "mod(-47px, 10px)", .px, 3, 0 }, // the divisor's sign
+        .{ "rem(-47px, 10px)", .px, -7, 0 }, // the dividend's sign
+        .{ "abs(-30px)", .px, 30, 0 },
+        .{ "abs(-2vw)", .vw, 2, 0 },
+        .{ "calc(sign(-5px) * -40px)", .px, 40, 0 },
+        .{ "calc(sign(0px) * 40px + 1px)", .px, 1, 0 },
+        .{ "hypot(30px, 40px)", .px, 50, 0 },
+        .{ "hypot(-3em)", .em, 3, 0 },
+        .{ "calc(sqrt(16) * 10px)", .px, 40, 0 },
+        .{ "calc(pow(2, 3) * 1px)", .px, 8, 0 },
+        .{ "calc(log(8, 2) * 1px)", .px, 3, 0 },
+        .{ "calc(exp(0) * 5px)", .px, 5, 0 },
+        .{ "calc(1rem + round(13px, 5px))", .calc_rem, 1, 15 },
     };
     for (cases) |case| {
         const text, const unit, const coefficient, const px = case;
@@ -18259,6 +18422,16 @@ test "StyleManager: calc() reduces to px and one relative term" {
     for ([_][]const u8{
         "calc(100% - 2em)", // two relative terms
         "calc(100%-2px)", // no whitespace around the operator
+        "round(47px)", // a length's step is needed
+        "round(47px, 10%)", // two units, the step's not px
+        "round(50%, 0px)", // a 0 step
+        "mod(50%, 7px)", // two units
+        "round(sideways, 4px, 2px)",
+        "mod(5px, 0px)", // a 0 divisor
+        "sqrt(16px)", // of a length
+        "pow(2, 3)", // a number, not a length
+        "hypot(1px, 1%)",
+        "abs()",
         "calc(10px * 2px)",
         "calc(10px / 0)",
         "calc(10px + 2)",
