@@ -268,6 +268,15 @@ fn cascadedValue(self: *const CSSStyleDeclaration, id: properties.Id, frame: *Fr
             .@"text-transform" => return style_manager.textTransform(element).keyword(),
             .position => return style_manager.position(element).keyword(),
             .direction => return if (style_manager.isRtl(element)) "rtl" else "ltr",
+            // Inherited, a table's 2px or its cellspacing attribute's
+            .@"border-spacing" => {
+                const spacing = style_manager.borderSpacing(element).spacing;
+                if (spacing.across == spacing.down) {
+                    return frame.local_arena.print("{d}px", .{spacing.width()}) catch "0px";
+                }
+                return frame.local_arena.print("{d}px {d}px", .{ spacing.width(), spacing.height() }) catch "0px";
+            },
+            .@"border-collapse" => return if (style_manager.borderSpacing(element).collapse) "collapse" else "separate",
             else => {},
         }
     }

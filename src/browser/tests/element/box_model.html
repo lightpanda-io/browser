@@ -724,6 +724,52 @@
 }
 </script>
 
+<script id="borderSpacing">
+{
+  // A table's border-spacing goes round and between its cells, inside its
+  // width (Chrome's numbers); 2px by default, none when borders collapse
+  const wrap = document.createElement('div');
+  wrap.style.width = '800px';
+  document.body.appendChild(wrap);
+  wrap.innerHTML =
+    '<table id="bs-t" style="border-spacing:3px;width:266px"><tr><th id="bs-a" colspan="2" style="padding:0"><div style="height:20px"></div></th></tr>' +
+    '<tr><td id="bs-b" style="padding:0"><div style="height:20px"></div></td><td id="bs-c" style="padding:0"><div style="height:20px"></div></td></tr></table>' +
+    '<table id="bs-u"><tr><td id="bs-d"><div style="width:10px;height:20px"></div></td></tr></table>' +
+    '<table id="bs-v" cellspacing="0"><tr><td id="bs-e"><div style="width:10px;height:20px"></div></td></tr></table>' +
+    '<table id="bs-w" style="border-collapse:collapse"><tr><td id="bs-f"><div style="width:10px;height:20px"></div></td></tr></table>' +
+    '<table id="bs-x" style="border-spacing:10px 4px;table-layout:fixed;width:330px"><tr><td id="bs-g" style="padding:0;width:100px;height:10px"></td><td id="bs-h" style="padding:0;height:10px"></td></tr>' +
+    '<tr><td id="bs-i" colspan="2" style="padding:0;height:10px"></td></tr></table>';
+  const at = (id, table) => {
+    const r = document.getElementById(id).getBoundingClientRect(), t = document.getElementById(table).getBoundingClientRect();
+    return [Math.round(r.left - t.left), Math.round(r.top - t.top), Math.round(r.width)];
+  };
+  testing.expectEqual([3, 3, 260], at('bs-a', 'bs-t'));
+  testing.expectEqual([3, 26, 129], at('bs-b', 'bs-t'));
+  testing.expectEqual([135, 26, 129], at('bs-c', 'bs-t'));
+  testing.expectEqual(266, Math.round(document.getElementById('bs-t').getBoundingClientRect().width));
+  testing.expectEqual(49, Math.round(document.getElementById('bs-t').getBoundingClientRect().height));
+  testing.expectEqual(2, at('bs-d', 'bs-u')[0]);
+  testing.expectEqual(2, at('bs-d', 'bs-u')[1]);
+  testing.expectEqual(0, at('bs-e', 'bs-v')[0]);
+  testing.expectEqual(0, at('bs-f', 'bs-w')[0]);
+  // A fixed table's columns share its width less the spacing
+  testing.expectEqual([10, 4, 100], at('bs-g', 'bs-x'));
+  testing.expectEqual([120, 4, 200], at('bs-h', 'bs-x'));
+  testing.expectEqual([10, 18, 310], at('bs-i', 'bs-x'));
+  // getComputedStyle reports it as Chrome does, inherited by the cells
+  testing.expectEqual('3px', getComputedStyle(document.getElementById('bs-t')).borderSpacing);
+  testing.expectEqual('3px', getComputedStyle(document.getElementById('bs-b')).borderSpacing);
+  testing.expectEqual('2px', getComputedStyle(document.getElementById('bs-u')).borderSpacing);
+  testing.expectEqual('0px', getComputedStyle(document.getElementById('bs-v')).borderSpacing);
+  testing.expectEqual('0px', getComputedStyle(wrap).borderSpacing);
+  testing.expectEqual('collapse', getComputedStyle(document.getElementById('bs-w')).borderCollapse);
+  testing.expectEqual('separate', getComputedStyle(document.getElementById('bs-t')).borderCollapse);
+  document.getElementById('bs-t').style.borderSpacing = '1px 4px';
+  testing.expectEqual('1px 4px', getComputedStyle(document.getElementById('bs-t')).borderSpacing);
+  wrap.remove();
+}
+</script>
+
 <script id="hitTest">
 {
   // A box that is all padding takes a click

@@ -111,6 +111,8 @@ pub fn boxWidth(self: *Element, owner: *Frame) f64 {
 const Edges = struct {
     total: f64,
     border_box: bool,
+    // Of the padding, what a declared size holds anyway (StyleManager.BoxEdges)
+    inside: f64 = 0,
 
     // A percentage is of the containing block's width. A box's contribution
     // to that width can't read it: the percentage is 0 there.
@@ -124,13 +126,13 @@ const Edges = struct {
             }
             padding = edges.padding.of(containingBlockWidth(el, owner));
         }
-        return .{ .total = @max(0, padding) + edges.border, .border_box = edges.border_box };
+        return .{ .total = @max(0, padding) + edges.border, .border_box = edges.border_box, .inside = edges.inside };
     }
 
     // A declared size, as the border box's: one narrower than its edges
     // is all edges
     fn outer(self: Edges, size: f64) f64 {
-        return if (self.border_box) @max(size, self.total) else size + self.total;
+        return if (self.border_box) @max(size, self.total) else @max(size, self.inside) + self.total - self.inside;
     }
 
     // A border box's size, as the content box's
@@ -645,7 +647,10 @@ fn tableCellWidth(cell: *Element, owner: *Frame) ?f64 {
     const columns = TableColumns.measure(table, .full, owner) orelse return null;
     // One cell's content sizes the cells of every row
     style_manager.layout_memo.setSizesOthers(table);
-    const widths = columns.widths(innerWidth(table, owner));
+    // The border-spacing between the columns (round them it's the table's padding)
+    const across = columns.across;
+    const count = columns.count;
+    const widths = columns.widths(@max(0, innerWidth(table, owner) - columns.gaps()));
 
     var own: ?f64 = null;
     var cells: TableCells = .init(table, owner);
@@ -654,6 +659,8 @@ fn tableCellWidth(cell: *Element, owner: *Frame) ?f64 {
         for (widths[c.column .. c.column + c.span]) |w| {
             width += w;
         }
+        // A spanning cell spans the spacing between its columns too
+        width += across * @as(f64, @floatFromInt(@min(c.span, count - c.column) - 1));
         width = snapWidth(width);
         if (c.el == cell) {
             own = width;
@@ -665,9 +672,11 @@ fn tableCellWidth(cell: *Element, owner: *Frame) ?f64 {
 }
 
 // A table's columns, for its automatic layout (CSS 2 §17.5.2.2, CSS Tables 3
-// §3.9; no spacing, collapsed borders or row spans)
+// §3.9; no collapsed borders or row spans)
 const TableColumns = struct {
     count: usize = 0,
+    // The border-spacing between two columns
+    across: f64 = 0,
     // The least and largest widths of each column's cells. A declared width is
     // the largest.
     least: [TableCells.columns]f64 = @splat(0),
@@ -680,7 +689,7 @@ const TableColumns = struct {
     // Null without cells, or with too many columns
     fn measure(table: *Element, comptime mode: ContentMode, owner: *Frame) ?TableColumns {
         const style_manager = &owner._style_manager;
-        var self: TableColumns = .{};
+        var self: TableColumns = .{ .across = columnSpacing(table, owner) };
         // One column's cells first, then what those spanning more need past them
         for ([_]bool{ false, true }) |spanning| {
             var cells: TableCells = .init(table, owner);
@@ -718,8 +727,10 @@ const TableColumns = struct {
                     continue;
                 }
                 const span: f64 = @floatFromInt(c.span);
-                const more_min = @max(0, min - sum(least)) / span;
-                const more_max = @max(0, max - sum(largest)) / span;
+                // The spacing between its columns is the cell's too
+                const between = self.across * (span - 1);
+                const more_min = @max(0, min - between - sum(least)) / span;
+                const more_max = @max(0, max - between - sum(largest)) / span;
                 for (least, largest) |*l, *m| {
                     l.* += more_min;
                     m.* = @max(m.* + more_max, l.*);
@@ -738,9 +749,14 @@ const TableColumns = struct {
         return self;
     }
 
+    // The spacing between all the columns
+    fn gaps(self: *const TableColumns) f64 {
+        return self.across * @as(f64, @floatFromInt(self.count - 1));
+    }
+
     // The least the table can be
     fn minWidth(self: *const TableColumns) f64 {
-        return sum(self.least[0..self.count]);
+        return sum(self.least[0..self.count]) + self.gaps();
     }
 
     // The width at which every column has its largest, and its percentage
@@ -756,12 +772,13 @@ const TableColumns = struct {
                 others += largest;
             }
         }
-        return if (left > 1e-6) @max(width, others / left) else width;
+        return (if (left > 1e-6) @max(width, others / left) else width) + self.gaps();
     }
 
-    // Shares `room` between the columns. Each kind goes from its least width to
-    // its largest before the next starts: percentages, declared widths, the
-    // rest. What's left goes to the last kind there is.
+    // Shares `room`, the table's width less its spacing, between the columns.
+    // Each kind goes from its least width to its largest before the next
+    // starts: percentages, declared widths, the rest. What's left goes to the
+    // last kind there is.
     fn widths(self: *const TableColumns, room: f64) [TableCells.columns]f64 {
         const Kind = enum { percent, sized, auto };
         var result = self.least;
@@ -771,7 +788,7 @@ const TableColumns = struct {
             kinds[i] = if (self.percent[i] > 0) .percent else if (self.sized[i]) .sized else .auto;
             wanted[i] = if (kinds[i] == .percent) @max(self.least[i], room * self.percent[i]) else self.largest[i];
         }
-        var free = room - self.minWidth();
+        var free = room - sum(self.least[0..self.count]);
         if (free <= 0) {
             return result;
         }
@@ -841,7 +858,8 @@ const FirstRow = struct {
 
     // room is the table's inner width, null when that's what is being
     // measured: a percentage is then no width
-    fn measure(table: *Element, room: ?f64, owner: *Frame) ?FirstRow {
+    // across is the border-spacing between columns
+    fn measure(table: *Element, room: ?f64, across: f64, owner: *Frame) ?FirstRow {
         const style_manager = &owner._style_manager;
         var self: FirstRow = .{};
         var cells: TableCells = .init(table, owner);
@@ -861,7 +879,8 @@ const FirstRow = struct {
                 else => continue,
             };
             const span: f64 = @floatFromInt(c.span);
-            @memset(self.widths[c.column..end], width / span);
+            // Less the spacing between its columns
+            @memset(self.widths[c.column..end], @max(0, width - across * (span - 1)) / span);
             @memset(self.sized[c.column..end], true);
         }
         return if (self.count == 0) null else self;
@@ -875,14 +894,15 @@ fn fixedColumns(cell: *Element, table: *Element, owner: *Frame) ?f64 {
     const style_manager = &owner._style_manager;
     // One cell's width sizes the cells of every row
     style_manager.layout_memo.setSizesOthers(table);
+    const across = columnSpacing(table, owner);
     const room = innerWidth(table, owner);
-    const row = FirstRow.measure(table, room, owner) orelse return null;
+    const row = FirstRow.measure(table, room, across, owner) orelse return null;
     const count = row.count;
     const sized = row.sized;
     var widths = row.widths;
     const used = sum(widths[0..count]);
     const auto = std.mem.countScalar(bool, sized[0..count], false);
-    const left = @max(0, room - used);
+    const left = @max(0, room - across * @as(f64, @floatFromInt(count - 1)) - used);
     if (auto > 0) {
         const share = left / @as(f64, @floatFromInt(auto));
         for (widths[0..count], sized[0..count]) |*w, s| {
@@ -897,8 +917,13 @@ fn fixedColumns(cell: *Element, table: *Element, owner: *Frame) ?f64 {
     var cells: TableCells = .init(table, owner);
     while (cells.next()) |c| {
         var width: f64 = 0;
-        for (widths[@min(c.column, count)..@min(c.column + c.span, count)]) |w| {
+        const first = @min(c.column, count);
+        const last = @min(c.column + c.span, count);
+        for (widths[first..last]) |w| {
             width += w;
+        }
+        if (last > first) {
+            width += across * @as(f64, @floatFromInt(last - first - 1));
         }
         width = snapWidth(width);
         if (c.el == cell) {
@@ -916,6 +941,13 @@ fn sum(values: []const f64) f64 {
         total += value;
     }
     return total;
+}
+
+// The border-spacing between a table's columns
+fn columnSpacing(table: *Element, owner: *Frame) f64 {
+    if (table.getTag() != .table) return 0;
+    const spacing = owner._style_manager.tableSpacing(table) orelse return 0;
+    return spacing.width();
 }
 
 // A table's cells, row by row, with the column each starts at
@@ -2958,8 +2990,9 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
         widest = if (mode == .min) c.minWidth() else c.maxWidth();
         if (mode == .min and hasFixedColumns(self, owner)) {
             // Its cells' content overflows them instead of widening it
-            if (FirstRow.measure(self, null, owner)) |row| {
-                widest = sum(row.widths[0..row.count]);
+            const across = columnSpacing(self, owner);
+            if (FirstRow.measure(self, null, across, owner)) |row| {
+                widest = sum(row.widths[0..row.count]) + across * @as(f64, @floatFromInt(row.count - 1));
             }
         }
     }
