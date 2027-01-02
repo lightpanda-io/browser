@@ -3203,6 +3203,118 @@ pub fn scrollShift(self: *Element, owner: *Frame) Origin {
     return shift;
 }
 
+/// How far position: sticky has moved the box from where the flow puts it:
+/// its own stick and that of each sticky box it's in, up to a fixed box,
+/// which escapes them. Client rects add it, as hit testing does.
+pub fn stickyShift(self: *Element, owner: *Frame, frame: *Frame) Origin {
+    const style_manager = &owner._style_manager;
+    if (style_manager.inStickyBox(self) == false) {
+        return .{};
+    }
+    var shift: Origin = .{};
+    var current: ?*Element = self;
+    while (current) |el| : (current = el.asNode().flatTreeParentElement(owner)) {
+        if (style_manager.inStickyBox(el) == false) {
+            break;
+        }
+        switch (style_manager.boxPosition(el)) {
+            .sticky => shift = shift.plus(ownStickyShift(el, owner, frame)),
+            .fixed => break,
+            .static, .relative, .absolute => {},
+        }
+    }
+    return shift;
+}
+
+/// A sticky box's own offset (CSS Positioned Layout 3 §3.4): it keeps its
+/// insets inside the scrollport of its nearest scroll container, or the
+/// viewport's, as far as its containing block lets it.
+pub fn ownStickyShift(el: *Element, owner: *Frame, frame: *Frame) Origin {
+    const style_manager = &owner._style_manager;
+    const top, const bottom = style_manager.insets(el, .top, .bottom);
+    const left, const right = style_manager.insets(el, .left, .right);
+    if (top == null and bottom == null and left == null and right == null) {
+        return .{};
+    }
+    const block = style_manager.boxParent(el) orelse return .{};
+    var container: ?*Element = null;
+    var up: ?*Element = block;
+    while (up) |p| : (up = p.asNode().flatTreeParentElement(owner)) {
+        // html and body scroll the viewport
+        if (p.isRootContainer()) {
+            break;
+        }
+        if (style_manager.isScrollContainer(p)) {
+            container = p;
+            break;
+        }
+    }
+
+    // The scrollport, and the containing block's content box, in the
+    // document's unscrolled coordinates
+    var port: Span2 = undefined;
+    var limit: Span2 = undefined;
+    const block_origin = untransformedOrigin(block, owner, frame);
+    if (container) |c| {
+        const origin = untransformedOrigin(c, owner, frame);
+        const padding_box = origin.plus(.{ .x = borderStart(c, .width, owner), .y = borderStart(c, .height, owner) });
+        const scrolled = ownScroll(c, owner);
+        port = .{
+            .x = .{ padding_box.x + scrolled.x, padding_box.x + scrolled.x + paddingBoxSize(c, .width, owner) },
+            .y = .{ padding_box.y + scrolled.y, padding_box.y + scrolled.y + paddingBoxSize(c, .height, owner) },
+        };
+        if (c == block) {
+            // In the scroll container itself, it sticks all through its
+            // scrollable overflow
+            limit = .{
+                .x = .{ padding_box.x, padding_box.x + scrollSize(c, .width, owner) },
+                .y = .{ padding_box.y, padding_box.y + scrollSize(c, .height, owner) },
+            };
+        }
+    } else {
+        const x: f64 = @floatFromInt(owner.window.getScrollX());
+        const y: f64 = @floatFromInt(owner.window.getScrollY());
+        port = .{
+            .x = .{ x, x + containingSize(null, .horizontal, owner) },
+            .y = .{ y, y + containingSize(null, .vertical, owner) },
+        };
+    }
+    if (container == null or container.? != block) {
+        const start_x = block_origin.x + contentStart(block, .width, owner);
+        const start_y = block_origin.y + contentStart(block, .height, owner);
+        limit = .{
+            .x = .{ start_x, start_x + innerWidth(block, owner) },
+            .y = .{ start_y, start_y + innerHeight(block, owner) },
+        };
+    }
+
+    const origin = untransformedOrigin(el, owner, frame);
+    return .{
+        .x = stick(.{ origin.x, origin.x + boxWidth(el, owner) }, relativeInset(el, left, .horizontal, owner), relativeInset(el, right, .horizontal, owner), port.x, limit.x),
+        .y = stick(.{ origin.y, origin.y + boxHeight(el, owner) }, relativeInset(el, top, .vertical, owner), relativeInset(el, bottom, .vertical, owner), port.y, limit.y),
+    };
+}
+
+const Span2 = struct { x: [2]f64, y: [2]f64 };
+
+// One axis of ownStickyShift: the box's span, its insets, the scrollport's
+// span and its containing block's. The start inset wins over the end one.
+fn stick(box: [2]f64, start: ?f64, end: ?f64, port: [2]f64, limit: [2]f64) f64 {
+    if (start) |inset| {
+        const wanted = port[0] + inset - box[0];
+        if (wanted > 0) {
+            return @max(0, @min(wanted, limit[1] - box[1]));
+        }
+    }
+    if (end) |inset| {
+        const wanted = port[1] - inset - box[1];
+        if (wanted < 0) {
+            return @min(0, @max(wanted, limit[0] - box[0]));
+        }
+    }
+    return 0;
+}
+
 // scrollWidth or scrollHeight of a box that isn't the root.
 pub fn scrollSize(self: *Element, comptime axis: Element.Axis, owner: *Frame) f64 {
     if (comptime lp.IS_DEBUG) {

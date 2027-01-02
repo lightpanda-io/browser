@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<meta name=lp-mode content=test>
+<script src="../testing.js"></script>
+<style>body { margin: 0 }</style>
+<body>
+<div id="box" style="overflow: auto; height: 100px; width: 100px">
+  <div style="height: 50px"></div>
+  <div id="stuck" style="position: sticky; top: 5px; height: 10px"><span id="inside" style="display: block; height: 10px"></span></div>
+  <div style="height: 400px"></div>
+</div>
+<div id="limited" style="overflow: auto; height: 100px; width: 100px">
+  <div style="height: 60px"><div id="held" style="position: sticky; top: 0; height: 10px"></div></div>
+  <div style="height: 400px"></div>
+</div>
+<div id="bottom" style="overflow: auto; height: 100px; width: 100px">
+  <div style="height: 300px"></div>
+  <div id="footer" style="position: sticky; bottom: 0; height: 10px"></div>
+</div>
+<div id="header" style="position: sticky; top: 0; height: 20px"></div>
+<div style="height: 3000px"></div>
+</body>
+
+<script id="inScrollContainer">
+{
+  const box = $('#box');
+  const top = (id) => $('#' + id).getBoundingClientRect().top - box.getBoundingClientRect().top;
+
+  // Not scrolled: where the flow puts it
+  testing.expectEqual(50, top('stuck'));
+
+  // Scrolled past it: it keeps its 5px inset, and its content goes with it
+  box.scrollTop = 150;
+  testing.expectEqual(5, top('stuck'));
+  testing.expectEqual(5, top('inside'));
+  // offsetTop counts it too, as in Chrome
+  testing.expectEqual(155, $('#stuck').offsetTop - box.offsetTop);
+
+  // It sticks through all of its scroll container's overflow
+  box.scrollTop = 360;
+  testing.expectEqual(5, top('stuck'));
+
+  box.scrollTop = 0;
+  testing.expectEqual(50, top('stuck'));
+}
+</script>
+
+<script id="containingBlockLimits">
+{
+  const limited = $('#limited');
+  const top = () => $('#held').getBoundingClientRect().top - limited.getBoundingClientRect().top;
+
+  limited.scrollTop = 30;
+  testing.expectEqual(0, top());
+
+  // Its 60px parent ends: it goes up with it
+  limited.scrollTop = 100;
+  testing.expectEqual(-50, top());
+}
+</script>
+
+<script id="bottomInset">
+{
+  const bottom = $('#bottom');
+  // Below the scrollport, it sticks to its bottom
+  testing.expectEqual(90, $('#footer').getBoundingClientRect().top - bottom.getBoundingClientRect().top);
+
+  // Scrolled to the end (210), it's back where the flow puts it
+  bottom.scrollTop = 250;
+  testing.expectEqual(90, $('#footer').getBoundingClientRect().top - bottom.getBoundingClientRect().top);
+}
+</script>
+
+<script id="inViewport">
+{
+  const header = $('#header');
+  const flow = header.getBoundingClientRect().top;
+  testing.expectEqual(300, flow);
+
+  window.scrollTo(0, 800);
+  testing.expectEqual(0, header.getBoundingClientRect().top);
+  // A click at the top of the viewport lands on it
+  testing.expectEqual(header, document.elementFromPoint(5, 5));
+
+  window.scrollTo(0, 0);
+  testing.expectEqual(300, header.getBoundingClientRect().top);
+}
+</script>

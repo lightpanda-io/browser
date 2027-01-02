@@ -7152,6 +7152,13 @@ pub fn inFixedBox(self: *StyleManager, el: *Element) bool {
     return self.visibilityProps(el).in_fixed;
 }
 
+/// `position: sticky` on `el` or on a box above it.
+pub fn inStickyBox(self: *StyleManager, el: *Element) bool {
+    self.assertOwns(el);
+    self.rebuildIfDirty() catch return false;
+    return self.visibilityProps(el).in_sticky;
+}
+
 /// Overflow along x is clipped or scrolled within the box, so it doesn't
 /// widen the ancestors' scrollable area.
 pub fn clipsOverflowX(self: *StyleManager, el: *Element) bool {
@@ -10379,6 +10386,7 @@ const Visibility = struct {
         floated: bool = false,
         float_right: bool = false,
         in_fixed: bool = false, // This element or an ancestor
+        in_sticky: bool = false, // This element or an ancestor
         // What its children are to their box parent: its own, or its box
         // parent's for a display: contents box
         children_are: Items = .none,
@@ -10393,7 +10401,7 @@ const Visibility = struct {
         // A <br> that breaks its line (see FlowRole.line_break): not in a
         // flex or grid container, whose items are blockified
         line_break: bool = false,
-        _: u22 = 0,
+        _: u21 = 0,
 
         fn resolve(own: Cascaded, parent: Computed) Computed {
             const inherits = own.keyword == .inherit;
@@ -10425,6 +10433,7 @@ const Visibility = struct {
                 .floated = own.float != .none and parent.children_are == .none and own.position.outOfFlow() == false,
                 .float_right = own.float == .right,
                 .in_fixed = own.position == .fixed or parent.in_fixed,
+                .in_sticky = own.position == .sticky or parent.in_sticky,
                 .children_are = if (box == .contents) parent.children_are else switch (kind) {
                     .flex => if (own.flex_column) .other else .row,
                     .grid => .other,

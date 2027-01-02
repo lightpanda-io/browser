@@ -1224,7 +1224,13 @@ fn hitWalk(self: *Document, comptime scrolled: bool, scrollers: ?[]const layout.
             const facts = style_manager.hitFacts(element);
             const top = layout.boxTopAt(element, facts.position, above.element, above.top, owner);
             // Where the scroll containers it's in have moved it
-            const shift: layout.Origin = if (scrolled and above.under_scroller) HitLevel.shiftOf(levels.items, level, element, facts, style_manager) else layout.Origin{};
+            var shift: layout.Origin = if ((scrolled and above.under_scroller) or above.stuck) HitLevel.shiftOf(levels.items, level, element, facts, style_manager) else layout.Origin{};
+            // A sticky box moves itself and its subtree
+            const stuck = facts.position == .sticky and blk: {
+                const by = layout.ownStickyShift(element, owner, frame);
+                shift = shift.minus(by);
+                break :blk by.x != 0 or by.y != 0;
+            };
             const shown_top = top - shift.y;
             if (facts.display_none) {
                 if (recording) {
@@ -1287,6 +1293,7 @@ fn hitWalk(self: *Document, comptime scrolled: bool, scrollers: ?[]const layout.
                 .stacking = stacking,
                 .shift = if (own_scroll) |by| shift.plus(by) else shift,
                 .under_scroller = above.under_scroller or own_scroll != null,
+                .stuck = above.stuck or stuck,
             });
             level = @intCast(levels.items.len - 1);
         }
@@ -1339,6 +1346,9 @@ const HitLevel = struct {
     // element or an ancestor is a scroll container that has scrolled: below
     // none, nothing has moved and no shift is read
     under_scroller: bool = false,
+    // element or an ancestor is a sticky box that position: sticky has
+    // moved: its shift is in `shift`
+    stuck: bool = false,
     // childrenClipped's answer. Null: not read yet, like stacking.
     clipped: ?bool = null,
 
