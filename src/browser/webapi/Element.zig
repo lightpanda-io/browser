@@ -1801,7 +1801,12 @@ pub fn getElementAxis(self: *Element, frame: *Frame, comptime axis: Axis) Axis.S
     // A bar is Chrome's 10em (a progress) or 5em (a meter) by 1em
     if ((tag == .progress or tag == .meter) and self._type == .html) {
         if (self.ownerFrame(frame)) |owner| {
-            const em = owner._style_manager.computedFontSize(self);
+            const style_manager = &owner._style_manager;
+            if (axis == .width and style_manager.takesNaturalSize(self, .width) == false) {
+                // A percentage, which layout resolves
+                return .{ .value = 0 };
+            }
+            const em = style_manager.computedFontSize(self);
             return .{ .value = switch (axis) {
                 .width => em * @as(f64, if (tag == .progress) 10 else 5),
                 .height => em,

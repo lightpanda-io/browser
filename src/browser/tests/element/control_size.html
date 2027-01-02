@@ -17,6 +17,11 @@
 <div><input id=checkbox class=bare type=checkbox><input id=radio class=bare type=radio></div>
 <div id=marks style="display:flow-root"><input id=mark_check type=checkbox style="display:block"><input id=mark_radio type=radio style="display:block"></div>
 <div id=bars><progress id=bar_progress style="display:block"></progress><meter id=bar_meter style="display:block"></meter></div>
+<div style="width:400px"><progress id=bar_full style="width:100%"></progress></div>
+<div style="width:400px"><progress id=bar_calc style="width:calc(100% - 20px)"></progress></div>
+<div style="width:400px"><meter id=bar_half style="width:50%"></meter></div>
+<div style="display:flow-root"><input id=space_check type=checkbox hspace=10 vspace=7 style="display:block"></div>
+<div style="display:flow-root"><input id=space_radio type=radio hspace=10 style="display:block"></div>
 <div><input id=file class=bare type=file></div>
 <div><input id=files class=bare type=file multiple></div>
 <div><label id=file_label>A file <input id=file_in_label class=bare type=file></label></div>
@@ -79,6 +84,15 @@
     const rect = document.getElementById(id).getBoundingClientRect();
     testing.expectEqual(id, document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2).id);
   }
+
+  // hspace and vspace win, each on its axis
+  const margins = (id) => {
+    const style = getComputedStyle(document.getElementById(id));
+    return [style.marginTop, style.marginRight, style.marginBottom, style.marginLeft].join(' ');
+  };
+  testing.expectEqual('7px 10px 7px 10px', margins('space_check'));
+  testing.expectEqual('3px 10px 0px 10px', margins('space_radio'));
+  testing.expectEqual(10, document.getElementById('space_check').getBoundingClientRect().left - document.getElementById('space_check').parentNode.getBoundingClientRect().left);
 }
 </script>
 
@@ -92,6 +106,11 @@
   document.getElementById('bar_meter').style.fontSize = '20px';
   testing.expectEqual('100x20', rect('bar_meter').width + 'x' + rect('bar_meter').height);
   testing.expectEqual('bar_progress', document.elementFromPoint(rect('bar_progress').left + 80, rect('bar_progress').top + 8).id);
+
+  // A percentage is of the containing block
+  testing.expectEqual('400x16', rect('bar_full').width + 'x' + rect('bar_full').height);
+  testing.expectEqual('380x16', rect('bar_calc').width + 'x' + rect('bar_calc').height);
+  testing.expectEqual('200x16', rect('bar_half').width + 'x' + rect('bar_half').height);
 }
 </script>
 

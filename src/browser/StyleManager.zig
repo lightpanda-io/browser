@@ -9984,14 +9984,14 @@ pub fn uaEdges(el: *Element, frame: *const Frame) ?UaEdges {
         // Quirks mode only (HTML Rendering §15.3.3 "Flow content")
         .form => if (el.asNode().getDocument(frame).isQuirksMode()) .{ .margin = .{ zero, zero, em, zero } } else null,
         // Any input, as in Chrome, not only an image button
-        .img, .embed, .object, .marquee => spaceEdges(el),
+        .img, .embed, .object, .marquee => .{ .margin = spaceMargin(el, null) orelse return null },
         .input => blk: {
             const padding = inputPadding(el);
-            const ua_margin = inputMargin(el);
-            var edges = spaceEdges(el) orelse if (padding == null and ua_margin == null) break :blk null else UaEdges{};
-            edges.padding = padding orelse edges.padding;
-            edges.margin = ua_margin orelse edges.margin;
-            break :blk edges;
+            const space = spaceMargin(el, inputMargin(el));
+            if (padding == null and space == null) {
+                break :blk null;
+            }
+            break :blk .{ .margin = space orelse @splat(zero), .padding = padding orelse @splat(.{}) };
         },
         .button => .{ .padding = padding_button },
         .textarea => .{ .padding = @splat(.{ .value = 2, .unit = .px }) },
@@ -10105,8 +10105,7 @@ fn inputPadding(el: *Element) ?[4]Length {
     };
 }
 
-// Chrome's for a checkbox and a radio button (top, right, bottom, left), which
-// hspace and vspace don't change
+// Chrome's for a checkbox and a radio button (top, right, bottom, left)
 fn inputMargin(el: *Element) ?[4]Length {
     const px = struct {
         fn of(value: f32) Length {
@@ -10120,17 +10119,16 @@ fn inputMargin(el: *Element) ?[4]Length {
     };
 }
 
-// hspace and vspace map to the margins (HTML Rendering §15.4.3, §15.5.15)
-fn spaceEdges(el: *Element) ?UaEdges {
+// hspace and vspace map to the margins (HTML Rendering §15.4.3, §15.5.15),
+// each over the UA sheet's on its axis
+fn spaceMargin(el: *Element, ua: ?[4]Length) ?[4]Length {
     const h = Geometry.attributeDimension(el, comptime .wrap("hspace"), true);
     const v = Geometry.attributeDimension(el, comptime .wrap("vspace"), true);
     if (h == null and v == null) {
-        return null;
+        return ua;
     }
-    const zero: Length = .{ .unit = .px };
-    const x = h orelse zero;
-    const y = v orelse zero;
-    return .{ .margin = .{ y, x, y, x } };
+    const base = ua orelse @as([4]Length, @splat(.{ .unit = .px }));
+    return .{ v orelse base[0], h orelse base[1], v orelse base[2], h orelse base[3] };
 }
 
 fn blockMargin(px: f32) UaEdges {
