@@ -104,6 +104,9 @@ fn getDocument(cmd: *CDP.Command) !void {
 
     const target = try cmd.target();
     const frame = target.mainFrame() orelse return error.FrameNotLoaded;
+    if (cmd.attachedSession()) |attached| {
+        attached.set_child_nodes_sent.clearRetainingCapacity();
+    }
 
     const node = try target.node_registry.register(frame.window._document.asNode());
     return cmd.sendResult(.{ .root = try target.nodeWriter(node, .{ .depth = params.depth, .pierce = params.pierce }) }, .{});
@@ -198,7 +201,7 @@ fn finishSearch(cmd: *CDP.Command, target: *CDP.Target, nodes: []const *DOMNode)
 fn dispatchSetChildNodes(cmd: *CDP.Command, dom_nodes: []const *DOMNode) !void {
     const arena = cmd.arena;
     const target = try cmd.target();
-    const session_id = target.session_id orelse return error.SessionIdNotLoaded;
+    const attached = cmd.attachedSession() orelse return error.SessionIdNotLoaded;
 
     var parents: std.ArrayList(*NodeRegistry.Node) = .empty;
     for (dom_nodes) |dom_node| {
@@ -207,7 +210,7 @@ fn dispatchSetChildNodes(cmd: *CDP.Command, dom_nodes: []const *DOMNode) !void {
             const parent_node = current._parent orelse break;
 
             const node = try target.node_registry.register(parent_node);
-            if (target.set_child_nodes_sent.contains(node.id)) {
+            if (attached.set_child_nodes_sent.contains(node.id)) {
                 break;
             }
             try parents.append(arena, node);
@@ -229,7 +232,7 @@ fn dispatchSetChildNodes(cmd: *CDP.Command, dom_nodes: []const *DOMNode) !void {
         // Although our above loop won't add an already-sent node to `parents`
         // this can still be true because two nodes can share the same parent node
         // so we might have just sent the node a previous iteration of this loop
-        const gop = try target.set_child_nodes_sent.getOrPut(target.cdp.allocator, node.id);
+        const gop = try attached.set_child_nodes_sent.getOrPut(target.cdp.allocator, node.id);
         if (gop.found_existing) continue;
 
         // If the node has no parent, it's the root node.
@@ -244,7 +247,7 @@ fn dispatchSetChildNodes(cmd: *CDP.Command, dom_nodes: []const *DOMNode) !void {
             .parentId = parent_node.id,
             .nodes = .{try target.nodeWriter(node, .{ .depth = 1 })},
         }, .{
-            .session_id = session_id,
+            .session_id = attached.id,
         });
     }
 }
@@ -640,7 +643,7 @@ fn requestChildNodes(cmd: *CDP.Command) !void {
 
     if (params.depth == 0) return error.InvalidParams;
     const target = try cmd.target();
-    const session_id = target.session_id orelse return error.SessionIdNotLoaded;
+    const attached = cmd.attachedSession() orelse return error.SessionIdNotLoaded;
     const node = target.node_registry.lookup_by_id.get(params.nodeId) orelse {
         return error.InvalidNode;
     };
@@ -649,7 +652,7 @@ fn requestChildNodes(cmd: *CDP.Command) !void {
         .parentId = node.id,
         .nodes = try target.nodeWriter(node, .{ .depth = params.depth, .exclude_root = true, .pierce = params.pierce }),
     }, .{
-        .session_id = session_id,
+        .session_id = attached.id,
     });
 
     return cmd.sendResult(null, .{});
@@ -2157,4 +2160,73 @@ test "cdp.dom: getNodeForLocation goes into shadow trees" {
     const point = locationOf(inner, main, main);
     try ctx.processMessage(.{ .id = 1, .method = "DOM.getNodeForLocation", .params = .{ .x = point.x, .y = point.y } });
     try ctx.expectSentResult(.{ .backendNodeId = node.id, .nodeId = node.id }, .{ .id = 1 });
+}
+
+fn countSetChildNodes(ctx: *testing.TestContext, session_id: []const u8) !usize {
+    var count: usize = 0;
+    var i: usize = 0;
+    while (try ctx.getSentMessage(i)) |msg| : (i += 1) {
+        const obj = switch (msg) {
+            .object => |o| o,
+            else => continue,
+        };
+        const method = obj.get("method") orelse continue;
+        if (method != .string or !std.mem.eql(u8, method.string, "DOM.setChildNodes")) continue;
+        const sid = obj.get("sessionId") orelse continue;
+        if (sid == .string and std.mem.eql(u8, sid.string, session_id)) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+test "cdp.dom: DOM.setChildNodes routes to and tracks per attached session" {
+    var ctx = try testing.context();
+    defer ctx.deinit();
+
+    const bc = try ctx.loadBrowserContext(.{ .id = "BID-SCN", .url = "cdp/dom2.html", .target_id = "FID-000000000S".*, .session_id = "SID-PRIMARY" });
+    const target = try testing.firstTarget(bc);
+    _ = try bc.attachSession(target, "SID-AUX", null, &bc.cdp.link);
+
+    const frame = target.mainFrame() orelse unreachable;
+    const doc_node = try target.node_registry.register(frame.document.asNode());
+
+    // Primary queries <p> and receives DOM.setChildNodes on SID-PRIMARY.
+    try ctx.processMessage(.{ .id = 1, .method = "DOM.getDocument", .sessionId = "SID-PRIMARY", .params = .{ .depth = 2 } });
+    try ctx.processMessage(.{ .id = 2, .method = "DOM.querySelector", .sessionId = "SID-PRIMARY", .params = .{ .nodeId = doc_node.id, .selector = "p" } });
+    const p_id: u32 = @intCast((try testing.sentResult(&ctx, 2)).get("nodeId").?.integer);
+    try testing.expect(p_id > 0);
+    const primary_after_query = try countSetChildNodes(&ctx, "SID-PRIMARY");
+    try testing.expect(primary_after_query > 0);
+    try testing.expectEqual(@as(usize, 0), try countSetChildNodes(&ctx, "SID-AUX"));
+
+    // Auxiliary session queries the same <p>: must receive its own
+    // DOM.setChildNodes events on SID-AUX, not SID-PRIMARY.
+    try ctx.processMessage(.{ .id = 3, .method = "DOM.getDocument", .sessionId = "SID-AUX", .params = .{ .depth = 2 } });
+    try ctx.processMessage(.{ .id = 4, .method = "DOM.querySelector", .sessionId = "SID-AUX", .params = .{ .nodeId = doc_node.id, .selector = "p" } });
+    try ctx.expectSentResult(.{ .nodeId = p_id }, .{ .id = 4, .session_id = "SID-AUX" });
+    const aux_after_first = try countSetChildNodes(&ctx, "SID-AUX");
+    try testing.expect(aux_after_first > 0);
+    try testing.expectEqual(primary_after_query, try countSetChildNodes(&ctx, "SID-PRIMARY"));
+
+    // Repeat query on SID-AUX without DOM.getDocument is deduplicated.
+    try ctx.processMessage(.{ .id = 5, .method = "DOM.querySelector", .sessionId = "SID-AUX", .params = .{ .nodeId = doc_node.id, .selector = "p" } });
+    try ctx.expectSentResult(.{ .nodeId = p_id }, .{ .id = 5, .session_id = "SID-AUX" });
+    try testing.expectEqual(aux_after_first, try countSetChildNodes(&ctx, "SID-AUX"));
+
+    // Re-requesting DOM.getDocument on SID-AUX resets its sent state.
+    try ctx.processMessage(.{ .id = 6, .method = "DOM.getDocument", .sessionId = "SID-AUX", .params = .{ .depth = 2 } });
+    try ctx.processMessage(.{ .id = 7, .method = "DOM.querySelector", .sessionId = "SID-AUX", .params = .{ .nodeId = doc_node.id, .selector = "p" } });
+    try ctx.expectSentResult(.{ .nodeId = p_id }, .{ .id = 7, .session_id = "SID-AUX" });
+    const aux_after_redoc = try countSetChildNodes(&ctx, "SID-AUX");
+    try testing.expect(aux_after_redoc > aux_after_first);
+
+    // DOM.requestChildNodes on SID-AUX also emits DOM.setChildNodes on SID-AUX.
+    try ctx.processMessage(.{ .id = 8, .method = "DOM.requestChildNodes", .sessionId = "SID-AUX", .params = .{ .nodeId = doc_node.id, .depth = 1 } });
+    try ctx.expectSentResult(null, .{ .id = 8, .session_id = "SID-AUX" });
+    try testing.expectEqual(aux_after_redoc + 1, try countSetChildNodes(&ctx, "SID-AUX"));
+    try testing.expectEqual(primary_after_query, try countSetChildNodes(&ctx, "SID-PRIMARY"));
+
+    // Detaching SID-AUX frees its per-session map without leaking.
+    try testing.expect(bc.detachSession("SID-AUX"));
 }
