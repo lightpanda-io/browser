@@ -91,6 +91,20 @@ available to adjust waiting time before dump.
 ./lightpanda serve --obey-robots --log-format pretty  --log-level info --host 127.0.0.1 --port 9222
 ```
 
+`serve` disables iframe loading by default. `<iframe>` elements still appear in
+the DOM, but their `contentWindow` and `contentDocument` are `null`, and
+`Page.getFrameTree` omits their child frames. This applies to both `src` and
+`srcdoc` iframes. If you need frame switching or frame-scoped evaluation,
+enable iframe loading at launch:
+
+```console
+./lightpanda serve --load-resources iframe
+```
+
+When using a shared server, enable it per connection with the
+[`LP.configureLoading` command](https://lightpanda.io/docs/reference/cdp-lp-domain#lpconfigureloading)
+before navigating.
+
 To listen on a Unix-domain socket (owner-only, mode 0600) instead of TCP:
 
 ```console
