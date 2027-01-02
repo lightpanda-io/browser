@@ -247,3 +247,39 @@
   testing.expectEqual('<template xmlns="http://www.w3.org/1999/xhtml"><br /></template>', serializer.serializeToString(div.firstChild));
 }
 </script>
+
+<script id=xmlDocumentOuterHTML>
+{
+  // In a document that isn't an HTML document, innerHTML and outerHTML are
+  // the XML serialization; innerHTML's children declare their namespace.
+  const doc = new DOMParser().parseFromString('<root xmlns="urn:x"><a b="1&amp;&quot;"/><br/><p:q xmlns:p="urn:p">t&lt;</p:q><!--c--><?pi d?></root>', 'application/xml');
+  const root = doc.documentElement;
+  testing.expectEqual('<root xmlns="urn:x"><a b="1&amp;&quot;"/><br/><p:q xmlns:p="urn:p">t&lt;</p:q><!--c--><?pi d?></root>', root.outerHTML);
+  testing.expectEqual('<a xmlns="urn:x" b="1&amp;&quot;"/><br xmlns="urn:x"/><p:q xmlns:p="urn:p">t&lt;</p:q><!--c--><?pi d?>', root.innerHTML);
+
+  const xml = document.implementation.createDocument(null, '');
+  const html_ns = 'http://www.w3.org/1999/xhtml';
+  const div = xml.createElementNS(html_ns, 'div');
+  div.appendChild(xml.createElementNS(html_ns, 'br'));
+  div.appendChild(xml.createElementNS(html_ns, 'span'));
+  testing.expectEqual('<div xmlns="http://www.w3.org/1999/xhtml"><br /><span></span></div>', div.outerHTML);
+  testing.expectEqual('<br xmlns="http://www.w3.org/1999/xhtml" /><span xmlns="http://www.w3.org/1999/xhtml"></span>', div.innerHTML);
+  testing.expectEqual('<template xmlns="http://www.w3.org/1999/xhtml"></template>', xml.createElementNS(html_ns, 'template').outerHTML);
+  testing.expectEqual('<k/>', new Document().createElement('k').outerHTML);
+
+  // HTML documents are unchanged.
+  testing.expectEqual('<br>', document.createElement('br').outerHTML);
+}
+</script>
+
+<script id=templateContentAdopted>
+{
+  // The template's own document decides, even once its content is adopted
+  // into another.
+  const t = document.createElement('template');
+  const c = t.content.appendChild(document.createElementNS('xx', 'div'));
+  c.setAttributeNS('uri2', 'p:attr', 'v');
+  new Document().adoptNode(t.content);
+  testing.expectEqual('<div p:attr="v"></div>', t.innerHTML);
+}
+</script>
