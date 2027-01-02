@@ -627,15 +627,20 @@ fn tableFloor(self: *Element, width: f64, edges: Edges, owner: *Frame) f64 {
 fn tableCellWidth(cell: *Element, owner: *Frame) ?f64 {
     const style_manager = &owner._style_manager;
     const row = style_manager.boxParent(cell) orelse return null;
-    if (style_manager.tablePart(row) != .row) {
-        return null;
-    }
-    var table = style_manager.boxParent(row) orelse return null;
+    // A cell straight in a table is in a row of its own (CSS 2 §17.2.1)
+    var table = switch (style_manager.tablePart(row)) {
+        .row => style_manager.boxParent(row) orelse return null,
+        .table => row,
+        else => return null,
+    };
     if (style_manager.tablePart(table) == .group) {
         table = style_manager.boxParent(table) orelse return null;
     }
     if (style_manager.tablePart(table) != .table) {
         return null;
+    }
+    if (hasFixedColumns(table, owner)) {
+        return fixedColumns(cell, table, owner);
     }
     const columns = TableColumns.measure(table, .full, owner) orelse return null;
     // One cell's content sizes the cells of every row
@@ -810,6 +815,101 @@ const TableColumns = struct {
     }
 };
 
+// Whether table-layout: fixed applies: only to a table with a width, in
+// pixels or a percentage (CSS 2 §17.5.2)
+fn hasFixedColumns(table: *Element, owner: *Frame) bool {
+    const style_manager = &owner._style_manager;
+    if (style_manager.tableFixed(table) == false) {
+        return false;
+    }
+    if (table.getElementAxis(owner, .width).explicit) {
+        return true;
+    }
+    return switch (style_manager.widthSizing(table)) {
+        .fixed, .percent => true,
+        else => false,
+    };
+}
+
+// What the first row's cells declare for the columns of a table-layout: fixed
+// table (CSS 2 §17.5.2.1), a spanning cell's width spread evenly
+const FirstRow = struct {
+    count: usize = 0,
+    // 0 for a column without a width
+    widths: [TableCells.columns]f64 = @splat(0),
+    sized: [TableCells.columns]bool = @splat(false),
+
+    // room is the table's inner width, null when that's what is being
+    // measured: a percentage is then no width
+    fn measure(table: *Element, room: ?f64, owner: *Frame) ?FirstRow {
+        const style_manager = &owner._style_manager;
+        var self: FirstRow = .{};
+        var cells: TableCells = .init(table, owner);
+        while (cells.next()) |c| {
+            // A later row starts again at column 0
+            if (self.count > 0 and c.column == 0) break;
+            const end = c.column + c.span;
+            if (end > TableCells.columns) {
+                return null;
+            }
+            self.count = end;
+            const edges: Edges = .of(c.el, .width, room != null, owner);
+            const own = c.el.getElementAxis(owner, .width);
+            const width = if (own.explicit) edges.outer(own.value) else switch (style_manager.widthSizing(c.el)) {
+                .fixed => |w| edges.outer(w),
+                .percent => |percent| edges.outer(@max(0, percent.of(room orelse continue))),
+                else => continue,
+            };
+            const span: f64 = @floatFromInt(c.span);
+            @memset(self.widths[c.column..end], width / span);
+            @memset(self.sized[c.column..end], true);
+        }
+        return if (self.count == 0) null else self;
+    }
+};
+
+// tableCellWidth for a table-layout: fixed table: the columns its first row
+// doesn't size share what remains of the table's width; with none of those,
+// the extra goes to all in proportion.
+fn fixedColumns(cell: *Element, table: *Element, owner: *Frame) ?f64 {
+    const style_manager = &owner._style_manager;
+    // One cell's width sizes the cells of every row
+    style_manager.layout_memo.setSizesOthers(table);
+    const room = innerWidth(table, owner);
+    const row = FirstRow.measure(table, room, owner) orelse return null;
+    const count = row.count;
+    const sized = row.sized;
+    var widths = row.widths;
+    const used = sum(widths[0..count]);
+    const auto = std.mem.countScalar(bool, sized[0..count], false);
+    const left = @max(0, room - used);
+    if (auto > 0) {
+        const share = left / @as(f64, @floatFromInt(auto));
+        for (widths[0..count], sized[0..count]) |*w, s| {
+            if (s == false) w.* = share;
+        }
+    } else if (used > 0) {
+        for (widths[0..count]) |*w| {
+            w.* += left * w.* / used;
+        }
+    }
+    var own: ?f64 = null;
+    var cells: TableCells = .init(table, owner);
+    while (cells.next()) |c| {
+        var width: f64 = 0;
+        for (widths[@min(c.column, count)..@min(c.column + c.span, count)]) |w| {
+            width += w;
+        }
+        width = snapWidth(width);
+        if (c.el == cell) {
+            own = width;
+        } else {
+            style_manager.layout_memo.setCacheLayout(c.el, .box_width, width);
+        }
+    }
+    return own;
+}
+
 fn sum(values: []const f64) f64 {
     var total: f64 = 0;
     for (values) |value| {
@@ -827,6 +927,8 @@ const TableCells = struct {
     group: ?TreeWalker.FlatChildren = null,
     cells: ?TreeWalker.FlatChildren = null,
     column: usize = 0,
+    // In a run of cells straight in the table
+    in_run: bool = false,
 
     fn init(table: *Element, owner: *Frame) TableCells {
         return .{ .owner = owner, .rows = .init(table.asNode(), .{ .frame = owner }) };
@@ -841,33 +943,53 @@ const TableCells = struct {
                 while (cells.next()) |node| {
                     const el = node.is(Element) orelse continue;
                     if (style_manager.tablePart(el) != .cell) continue;
-                    const span = colSpan(el);
-                    const column = self.column;
-                    self.column += span;
-                    return .{ .el = el, .column = column, .span = span };
+                    return self.place(el);
                 }
                 self.cells = null;
             }
-            const row = self.nextRow() orelse return null;
-            self.cells = .init(row.asNode(), .{ .frame = self.owner });
-            self.column = 0;
+            switch (self.nextPart() orelse return null) {
+                .row => |row| {
+                    self.cells = .init(row.asNode(), .{ .frame = self.owner });
+                    self.column = 0;
+                    self.in_run = false;
+                },
+                // Cells straight in the table: a row of their own, up to
+                // the next row
+                .cell => |el| {
+                    if (self.in_run == false) {
+                        self.column = 0;
+                        self.in_run = true;
+                    }
+                    return self.place(el);
+                },
+            }
         }
     }
 
-    fn nextRow(self: *TableCells) ?*Element {
+    fn place(self: *TableCells, el: *Element) Cell {
+        const span = colSpan(el);
+        const column = self.column;
+        self.column += span;
+        return .{ .el = el, .column = column, .span = span };
+    }
+
+    const Part = union(enum) { row: *Element, cell: *Element };
+
+    fn nextPart(self: *TableCells) ?Part {
         const style_manager = &self.owner._style_manager;
         while (true) {
             if (self.group) |*group| {
                 while (group.next()) |node| {
                     const el = node.is(Element) orelse continue;
-                    if (style_manager.tablePart(el) == .row) return el;
+                    if (style_manager.tablePart(el) == .row) return .{ .row = el };
                 }
                 self.group = null;
             }
             const node = self.rows.next() orelse return null;
             const el = node.is(Element) orelse continue;
             switch (style_manager.tablePart(el)) {
-                .row => return el,
+                .row => return .{ .row = el },
+                .cell => return .{ .cell = el },
                 .group => self.group = .init(el.asNode(), .{ .frame = self.owner }),
                 else => {},
             }
@@ -2834,6 +2956,12 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
     const columns: ?TableColumns = if (mode != .scrollable and style_manager.tablePart(self) == .table) .measure(self, mode, owner) else null;
     if (columns) |*c| {
         widest = if (mode == .min) c.minWidth() else c.maxWidth();
+        if (mode == .min and hasFixedColumns(self, owner)) {
+            // Its cells' content overflows them instead of widening it
+            if (FirstRow.measure(self, null, owner)) |row| {
+                widest = sum(row.widths[0..row.count]);
+            }
+        }
     }
     var line: f64 = 0;
     var text: LineText(mode) = .{ .parent = self };
@@ -2878,7 +3006,7 @@ pub fn contentWidth(self: *Element, comptime mode: ContentMode, owner: *Frame) f
         }
         if (columns != null) {
             switch (style_manager.tablePart(el)) {
-                .row, .group => continue,
+                .row, .group, .cell => continue,
                 // A caption
                 else => {},
             }
@@ -4407,6 +4535,9 @@ pub fn boxHeight(self: *Element, owner: *Frame) f64 {
     if (flex.isNatural()) {
         return natural;
     }
+    if (flex == .table_cell) {
+        return rowHeight(self, natural, owner);
+    }
     if (flex.inCell()) {
         return cellHeight(self, natural, flex == .cell_percent, owner);
     }
@@ -4418,6 +4549,36 @@ pub fn boxHeight(self: *Element, owner: *Frame) f64 {
     const above, const below = blockMargins(self, owner);
     const line = wrappedLineHeight(self, row, owner) orelse return natural;
     return clampHeight(self, @max(natural, line - above - below), Edges.of(self, .height, true, owner), owner);
+}
+
+// A table cell is as tall as its row: its tallest cell's, or the row's own
+// height if that's more (CSS 2 §17.5.3; no row spans). Its own height is
+// only a least one.
+fn rowHeight(cell: *Element, natural: f64, owner: *Frame) f64 {
+    const style_manager = &owner._style_manager;
+    const row = style_manager.boxParent(cell) orelse return natural;
+    if (style_manager.tablePart(row) == .row) {
+        // Its content's height is its tallest cell's (see Flow.advance)
+        const height = @max(natural, contentHeight(row, owner));
+        const own = row.getElementAxis(owner, .height);
+        return if (own.explicit) @max(height, own.value) else height;
+    }
+    var height = natural;
+    var children: TreeWalker.FlatChildren = .init(row.asNode(), .{ .frame = owner });
+    var passed = false;
+    while (children.next()) |node| {
+        const el = node.is(Element) orelse continue;
+        if (el == cell) {
+            passed = true;
+        } else if (style_manager.isTableCell(el)) {
+            height = @max(height, naturalBoxHeight(el, owner));
+        } else if (style_manager.isBlockLevel(el)) {
+            // Without a row, only the cells beside it are in its row
+            if (passed) break;
+            height = natural;
+        }
+    }
+    return height;
 }
 
 // What el's box parent makes of its height (StyleManager.flexHeight), as
@@ -4704,7 +4865,7 @@ fn findDefinite(self: *Element, owner: *Frame) ?bool {
             }
             return knownDefiniteFor(self, grid, .item, owner);
         },
-        .unknown, .none, .line => return false,
+        .unknown, .none, .line, .table_cell => return false,
     }
 }
 
@@ -5656,8 +5817,9 @@ const Flow = struct {
             }
             return;
         }
-        // A grid's rows are as tall as their items without them
-        const box_height = if (self.collapses == false or self.mode == .grid) naturalBoxHeight(el, owner) else boxHeight(el, owner);
+        // A grid's rows are as tall as their items without them, and a
+        // table's as their cells: a cell's boxHeight reads its row's
+        const box_height = if (self.collapses == false or self.mode == .grid or role == .line) naturalBoxHeight(el, owner) else boxHeight(el, owner);
         switch (self.mode) {
             .row => {
                 const top, const bottom = self.marginsOf(el, owner);
