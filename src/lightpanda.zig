@@ -229,7 +229,8 @@ fn remainingMs(timer: std.Io.Timestamp, budget_ms: u32) u32 {
 /// are `error.Timeout` when the deadline expires while a `wait_selector` or
 /// `wait_script` is still unmet (the `wait_until` phase never raises it: when
 /// the budget runs out the page is dumped as-is), or `error.Cancelled` if the
-/// embedder's opt-in `Session.cancel_hook` returned true.
+/// embedder's opt-in `Session.cancel_hook` returned true. JSON's `timeout` tells
+/// that the waits used up `wait_ms`, a budget all the pages share.
 pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: FetchOpts) !void {
     const notification = try Notification.init(app.allocator);
     defer notification.deinit();
@@ -314,10 +315,17 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
     const timer: std.Io.Timestamp = .now(io, .boot);
 
     if (resolveWaitUntil(opts)) |wu| {
-        runner.waitForAll(opts.wait_ms, .{ .until = wu }) catch |err| switch (err) {
-            error.Cancelled => {},
+        const conditions = runner.waitForAll(session.arena.allocator(), opts.wait_ms, .{ .until = wu }) catch |err| switch (err) {
+            error.Cancelled => &.{},
             else => return err,
         };
+        for (conditions) |condition| {
+            if (condition.status != .pending) continue;
+            for (results) |*result| {
+                const page = result.page orelse continue;
+                if (page.frame_id == condition.frame_id) result.timeout = true;
+            }
+        }
     }
 
     if (opts.wait_selector) |selector| {
@@ -329,6 +337,7 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
             };
             const remaining = remainingMs(timer, opts.wait_ms);
             _ = runner.waitForSelector(frame._frame_id, selector, remaining) catch |err| {
+                if (err == error.Timeout) result.timeout = true;
                 result.err = err;
             };
         }
@@ -343,6 +352,7 @@ pub fn fetch(app: *App, browser: *Browser, urls: []const [:0]const u8, opts: Fet
             };
             const remaining = remainingMs(timer, opts.wait_ms);
             runner.waitForScript(frame._frame_id, wait_script, remaining) catch |err| {
+                if (err == error.Timeout) result.timeout = true;
                 result.err = err;
             };
         }
@@ -535,6 +545,8 @@ const PageResult = struct {
     page: ?Session.PageHandle = null,
     // The first failure sticks, but the page can still have content to dump.
     err: ?anyerror = null,
+    // The waits used up `wait_ms`. Shared by every page of the fetch.
+    timeout: bool = false,
     // `page` is the markdown alternate for the `url`
     is_alternate: bool = false,
 
@@ -635,6 +647,7 @@ fn writeJsonEnvelope(writer: *std.Io.Writer, result: *const PageResult, dump_mod
         .content = content,
         .@"error" = if (result.err) |err| @errorName(err) else null,
         .terminated = if (frame) |f| f.js.env.terminatePending() else false,
+        .timeout = result.timeout,
         .bot_challenge = if (frame) |f| f._bot_challenge else null,
         .page_status = if (frame) |f| &f.page.status else null,
     }, .{}, writer);
@@ -905,7 +918,7 @@ test "fetch: a markdown dump asks the server for markdown" {
     const not_asked = try session.createPage();
     try not_asked.navigate(url, navigateOpts(.{ .dump = .{}, .dump_mode = .markdown, .selector = "h1" }));
     var runner = session.runner(.{});
-    try runner.waitForAll(2000, .{ .until = .load });
+    _ = try runner.waitForAll(testing.arena_allocator, 2000, .{ .until = .load });
 
     var aw: std.Io.Writer.Allocating = .init(testing.arena_allocator);
     try dumpContent(testing.test_app, .markdown, .{ .dump = .{} }, asked.frame().?, false, &aw.writer);
@@ -950,6 +963,52 @@ test "fetch: a page that fails to open isn't left in the session" {
     try testing.expectError(error.TypeError, openPage(session, "127.0.0.1:99999", .{ .dump = .{} }));
     try testing.expectError(error.BlobNotFound, openPage(session, "blob:nope", .{ .dump = .{} }));
     try testing.expectEqual(0, session.pages.items.len);
+}
+
+test "fetch: timeout in json" {
+    testing.expectLog(&.{.app});
+
+    const Cancel = struct {
+        fn check(_: *anyopaque) bool {
+            return true;
+        }
+    };
+
+    var browser: Browser = undefined;
+    try browser.init(testing.test_app, .{});
+    defer browser.deinit();
+
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+
+    const fast: []const [:0]const u8 = &.{"http://127.0.0.1:9582/goto_timeout/page?delay_ms=0"};
+    const slow: []const [:0]const u8 = &.{"http://127.0.0.1:9582/goto_timeout/page?delay_ms=500"};
+    const base: FetchOpts = .{ .dump = .{}, .dump_mode = .html, .json = true, .writer = &aw.writer };
+
+    var opts = base;
+    opts.wait_ms = 5000;
+    try fetch(testing.test_app, &browser, fast, opts);
+    try testing.expectJson(.{ .http_status = 200, .timeout = false }, aw.written());
+
+    // The page is dumped as-is: a timeout isn't an error.
+    aw.clearRetainingCapacity();
+    opts.wait_ms = 100;
+    try fetch(testing.test_app, &browser, slow, opts);
+    try testing.expectJson(.{ .timeout = true }, aw.written());
+    try testing.expect(std.mem.find(u8, aw.written(), "\"error\":null") != null);
+
+    aw.clearRetainingCapacity();
+    opts.wait_selector = "#never";
+    try testing.expectError(error.PageFailed, fetch(testing.test_app, &browser, fast, opts));
+    try testing.expectJson(.{ .timeout = true, .@"error" = "Timeout" }, aw.written());
+
+    aw.clearRetainingCapacity();
+    opts = base;
+    opts.wait_ms = 5000;
+    var context: u8 = 0;
+    opts.cancel_hook = .{ .context = &context, .check = Cancel.check };
+    try fetch(testing.test_app, &browser, slow, opts);
+    try testing.expectJson(.{ .timeout = false }, aw.written());
 }
 
 test "fetch: writeResults with a page that failed to open" {
