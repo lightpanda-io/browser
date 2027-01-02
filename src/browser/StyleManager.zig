@@ -10038,19 +10038,23 @@ pub const Calc = struct {
         // The stepped and signed functions of values in one unit, as min()
         // and max() are: round(), mod(), rem(), abs(), sign(), hypot(); and
         // those of numbers: sqrt(), pow(), exp(), log(). sign() is a number.
-        // Null for two units, or what isn't a number (a NaN, a 0 divisor).
+        // Null for two units (but see round), or what isn't a number (a NaN, a
+        // 0 divisor).
         fn math(self: *Parser, comptime kind: Math) ?Calc {
             if (self.depth == 16) {
                 return null;
             }
             self.depth += 1;
             defer self.depth -= 1;
-            var strategy: enum { nearest, up, down, @"to-zero" } = .nearest;
+            const Strategy = enum { nearest, up, down, @"to-zero" };
+            var strategy: Strategy = .nearest;
             if (kind == .round) {
                 const saved = self.tokenizer.position;
                 const token = self.nextToken();
                 if (token != null and token.? == .ident) {
-                    strategy = std.meta.stringToEnum(@TypeOf(strategy), token.?.ident) orelse return null;
+                    strategy = for (std.enums.values(Strategy)) |each| {
+                        if (std.ascii.eqlIgnoreCase(token.?.ident, @tagName(each))) break each;
+                    } else return null;
                     if ((self.nextToken() orelse return null) != .comma) return null;
                 } else {
                     self.tokenizer.position = saved;
@@ -10120,9 +10124,15 @@ pub const Calc = struct {
                     // round(A) of a number steps by 1; of a length it needs its B
                     const b: Calc = if (n == 2) args[1] else if (a.number) number(1) orelse unreachable else return null;
                     if (a.number != b.number) return null;
-                    const t = sharedTerm(a, b) orelse return null;
+                    const t = sharedTerm(a, b) orelse {
+                        // round(50%, 1px) depends on what the % is of. Left
+                        // unrounded, it's less than the step off.
+                        const px_step = sharedTerm(b, b) == @backingInt(Term.px);
+                        return if (kind == .round and px_step) finite(a) else null;
+                    };
                     const x = a.terms[t];
-                    const step = b.terms[t];
+                    // round() ignores its step's sign
+                    const step = if (kind == .round) @abs(b.terms[t]) else b.terms[t];
                     if (step == 0) return null;
                     var result = if (a.terms[t] == 0) b else a;
                     result.terms[t] = switch (kind) {
@@ -18367,6 +18377,12 @@ test "StyleManager: calc() reduces to px and one relative term" {
         .{ "round(up, 41px, 10px)", .px, 50, 0 },
         .{ "round(down, 49%, 10%)", .percent, 40, 0 },
         .{ "round(to-zero, -47px, 10px)", .px, -40, 0 },
+        .{ "ROUND(UP, 41px, 10px)", .px, 50, 0 },
+        .{ "round(up, 41px, -10px)", .px, 50, 0 }, // the step's sign doesn't count
+        .{ "round(down, 49px, -10px)", .px, 40, 0 },
+        .{ "round(down, 50%, 1px)", .percent, 50, 0 }, // a px step of another unit: unrounded
+        .{ "round(up, 100% - 20px, 1px)", .calc_percent, 100, -20 },
+        .{ "calc(round(2.5em, 1px) + 4px)", .calc_em, 2.5, 4 },
         .{ "calc(round(2.6) * 10px)", .px, 30, 0 },
         .{ "mod(47px, 10px)", .px, 7, 0 },
         .{ "mod(-47px, 10px)", .px, 3, 0 }, // the divisor's sign
@@ -18407,7 +18423,9 @@ test "StyleManager: calc() reduces to px and one relative term" {
         "calc(100% - 2em)", // two relative terms
         "calc(100%-2px)", // no whitespace around the operator
         "round(47px)", // a length's step is needed
-        "round(47px, 10%)", // two units
+        "round(47px, 10%)", // two units, the step's not px
+        "round(50%, 0px)", // a 0 step
+        "mod(50%, 7px)", // two units
         "round(sideways, 4px, 2px)",
         "mod(5px, 0px)", // a 0 divisor
         "sqrt(16px)", // of a length
