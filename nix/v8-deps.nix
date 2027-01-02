@@ -11,5 +11,9 @@
       platform = "linux_x86_64";
       hash = "sha256-Cn+N8aSNNtxeLCTc1dwDwJn1YRT2iVcu/LU/ck60gLw=";
     };
+    aarch64-darwin = {
+      platform = "macos_aarch64";
+      hash = "sha256-8WwRWnTAXdDc7QPWK8Lf/204DEVU+hZcE2yqlWayJkM=";
+    };
   };
 }

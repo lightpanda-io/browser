@@ -45,6 +45,7 @@
       [
         "x86_64-linux"
         "aarch64-linux"
+        "aarch64-darwin"
       ]
       (
         system:
@@ -104,14 +105,16 @@
 
           lightpanda = pkgs.callPackage ./nix/package.nix {
             inherit craneLib;
-            buildInputs = (buildDeps pkgs) ++ (with pkgs; [ zig ]);
+            buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (buildDeps pkgs) ++ [ pkgs.zig ];
             src = ./.;
             inherit version;
           };
 
         in
         {
-          devShells.default = fhs.env;
+          devShells = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            default = fhs.env;
+          };
 
           packages = {
             inherit lightpanda;
@@ -132,7 +135,7 @@
                   ]
                 }:$PATH"
                 export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-                exec bash ${./nix/update-v8-deps.sh} "$PWD"
+                exec ${pkgs.bash}/bin/bash ${./nix/update-v8-deps.sh} "$PWD"
               ''}";
             };
 

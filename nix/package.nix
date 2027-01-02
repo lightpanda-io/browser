@@ -52,12 +52,13 @@ let
         cp -r "$ZIG_GLOBAL_CACHE_DIR/p" "$out"
       '';
 
-  # Zig's os tag is "macos", not nixpkgs' "darwin", and Darwin targets carry no abi component.
-  zigTargetTriple =
-    if stdenv.hostPlatform.isDarwin then
-      "${stdenv.hostPlatform.parsed.cpu.name}-macos-none"
-    else
-      "${stdenv.hostPlatform.parsed.cpu.name}-${stdenv.hostPlatform.parsed.kernel.name}-${stdenv.hostPlatform.parsed.abi.name}.${pkgs.glibc.version}";
+  # Baseline CPU, never the builder's. macOS keeps a native OS so Zig finds the SDK.
+  zigTargetFlag =
+    let
+      inherit (stdenv.hostPlatform.parsed) cpu kernel abi;
+      linuxTarget = "-Dtarget=${cpu.name}-${kernel.name}-${abi.name}.${pkgs.glibc.version}";
+    in
+    "-Dcpu=baseline" + lib.optionalString stdenv.hostPlatform.isLinux " ${linuxTarget}";
 
   mkZigDerivation =
     extraArgs:
@@ -96,7 +97,7 @@ let
 
       TERM=dumb zig build extras \
         -Doptimize=ReleaseFast \
-        -Dtarget=${zigTargetTriple} \
+        ${zigTargetFlag} \
         -Dprebuilt_v8_path=${v8} \
         -Dprebuilt_rust_path=${rustFfiLib}
 
@@ -125,6 +126,12 @@ mkZigDerivation {
 
   nativeBuildInputs = lib.optionals stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
 
+  # Zig turns native -L flags into rpaths, pulling the compiler into the
+  # runtime closure. The macOS binary only needs system libraries.
+  preBuild = lib.optionalString stdenv.hostPlatform.isDarwin ''
+    unset NIX_LDFLAGS NIX_CFLAGS_LINK
+  '';
+
   buildPhase = ''
     runHook preBuild
 
@@ -132,7 +139,7 @@ mkZigDerivation {
 
     TERM=dumb zig build \
       -Doptimize=ReleaseFast \
-      -Dtarget=${zigTargetTriple} \
+      ${zigTargetFlag} \
       -Dprebuilt_v8_path=${v8} \
       -Dprebuilt_rust_path=${rustFfiLib} \
       -Dsnapshot_path=../../snapshot.bin \
@@ -158,6 +165,7 @@ mkZigDerivation {
     platforms = [
       "x86_64-linux"
       "aarch64-linux"
+      "aarch64-darwin"
     ];
   };
 }
