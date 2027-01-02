@@ -26,6 +26,7 @@ const text_measure = @import("../../../text_measure.zig");
 
 const Node = @import("../../Node.zig");
 const Element = @import("../../Element.zig");
+const autofill = @import("autofill.zig");
 const HtmlElement = @import("../Html.zig");
 const Form = @import("Form.zig");
 const Selection = @import("../../Selection.zig");
@@ -1744,6 +1745,14 @@ fn getStep(self: *const Input) []const u8 {
     return self.asConstElement().getAttributeSafe(comptime .wrap("step")) orelse "";
 }
 
+fn getAutocomplete(self: *const Input, frame: *Frame) ![]const u8 {
+    return autofill.idlValue(self.asConstElement(), self._input_type == .hidden, frame.local_arena);
+}
+
+fn setAutocomplete(self: *Input, value: []const u8, frame: *Frame) !void {
+    try self.asElement().setAttributeSafe(comptime .wrap("autocomplete"), .wrap(value), frame);
+}
+
 pub const JsApi = struct {
     pub const bridge = js.Bridge(Input);
 
@@ -1802,7 +1811,7 @@ pub const JsApi = struct {
     pub const max = reflect.string("max");
     pub const step = reflect.string("step");
     pub const multiple = reflect.boolean("multiple");
-    pub const autocomplete = reflect.string("autocomplete");
+    pub const autocomplete = bridge.accessor(Input.getAutocomplete, Input.setAutocomplete, .{ .ce_reactions = true });
     pub const willValidate = bridge.accessor(Input.getWillValidate, null, .{});
     pub const validity = bridge.accessor(Input.getValidity, null, .{});
     pub const validationMessage = bridge.accessor(Input.getValidationMessage, null, .{});
@@ -1925,6 +1934,7 @@ test "WebApi: HTML.Input" {
     try testing.htmlRunner("element/html/input_file.html", .{});
     try testing.htmlRunner("element/html/input-value-as.html", .{});
     try testing.htmlRunner("element/html/input-value-mode.html", .{});
+    try testing.htmlRunner("element/html/autocomplete.html", .{});
 }
 
 test "isValidFloatingPoint" {
